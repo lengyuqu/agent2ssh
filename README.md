@@ -348,6 +348,16 @@ Released under the [MIT License](LICENSE).
 
 Copyright (c) 2026 lengyuqu
 
+### Acknowledgements
+
+Two upstreams come before the rest.
+
+**[russh](https://github.com/warp-tech/russh) is the foundation.** Every SSH operation in this project — exec, SFTP, PTY sessions, port forwarding, jump hosts — runs through it. `src-tauri/src/transport/russh_impl/` wraps the protocol; it does not implement it. The RustCrypto crates in our dependency list (`rsa`, `ed25519-dalek`, `aes-gcm`, `argon2`, `sha2`, `hmac`) are pinned to the digest generation `russh` had already chosen, so they are part of the same debt.
+
+**RSSH is the design source.** It is an SSH client built for AI-assisted operations, and its terminal model (command blocks, folds, block-level redaction), its safety layers (shape validation, risk classification) and a number of its engineering patterns were studied and adapted here. Modules that derive from it carry the attribution in their file headers: `src/lib/terminal/highlight.ts`, `folds.ts` and `block-to-image.ts` say "ported from" or "absorbed from" RSSH, as do `core`, `ssh_config`, `forward`, `sftp_transfer`, `snippets`, `container_discovery`, `osc_ipc`, `url_safety`, `shell_list`, `font_list`, `secrets`, `redaction`, `error_codes` and `sanitize` under `src-tauri/src/`.
+
+The application shell is **Tauri** with its shell, dialog, updater and single-instance plugins, and **React**; the daemon runs on **axum** and **tower** over **tokio**; the terminal is **xterm.js**; command risk classification parses with **tree-sitter** (`tree-sitter-bash`); the interface is styled with **Tailwind CSS** and edited in **Monaco**. `Cargo.lock` and `package-lock.json` are the authoritative record of everything else this project stands on.
+
 ---
 
 ## 简体中文
@@ -357,6 +367,8 @@ Copyright (c) 2026 lengyuqu
 Agent2SSH 是面向通用 Agent 的本地 SSH 能力层：同一个 Rust 核心，通过桌面应用（`agent2ssh-app`）、CLI（`agent2ssh`）、本地 daemon（`agent2ssh-daemon`）、stdio MCP server（`agent2ssh-mcp`）和 `skills/agent2ssh/SKILL.md` 暴露。主机、执行、SFTP、终端、端口转发、审批和审计走同一套规则。
 
 支持 macOS（Apple Silicon）、Linux x86_64 和 Windows x86_64。Intel Mac（`x86_64-apple-darwin`）不再发布二进制；Homebrew 会直接报错。仍可从源码构建，但该架构不再测试。
+
+主要上游组件的致谢见上文 `### Acknowledgements`：**russh** 承担全部 SSH 传输，是本项目的地基；**RSSH** 是设计灵感来源，终端模型、形态校验与多处工程做法由它移植或借鉴而来；桌面外壳为 **Tauri** 与 **React**，daemon 跑在 **axum** / **tokio** 上，终端为 **xterm.js**。
 
 ```bash
 brew tap lengyuqu/agent2ssh
