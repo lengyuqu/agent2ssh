@@ -267,3 +267,19 @@ http-body-util = "0.1"
 serde_json = "1"
 serial_test = "4"
 ctor = "1"
+
+# ── 开发态编译策略（sccache 优先）──────────────────────────────
+# sccache 不缓存带 `-C incremental` 的调用，而 Cargo 对 debug profile 的本地
+# crate 默认开增量编译——两者互斥。这里让缓存优先，使本 crate 与 718 个依赖
+# 走同一条可缓存路径。需要增量迭代时用 `CARGO_INCREMENTAL=1` 覆盖
+# （环境变量优先级高于 profile 设置）。
+[profile.dev]
+incremental = false
+# 只保留行号表：产物体积约减半，链接更快，移动固态的写入量随之下降。
+# 断点与行号仍有效，只是调试时看不到变量值；需要变量级调试时改回 2。
+debug = "line-tables-only"
+
+# 依赖以 opt-level=2 编译：首次编译多花时间，换来测试与运行期明显更快。
+# 只作用于 registry 依赖，不影响本 crate 的增量粒度。
+[profile.dev.package."*"]
+opt-level = 2
