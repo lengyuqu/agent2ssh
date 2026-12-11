@@ -51,7 +51,6 @@ import {
   setLayout,
   setFilesRatio,
   setRatios,
-  type PaneLayout,
   type TerminalState,
 } from "../features/terminal/sessions";
 import { Button } from "./ui/button";

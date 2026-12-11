@@ -283,7 +283,7 @@ export function createFoldStore(
   function fold(blockId: string): boolean {
     if (folds.has(blockId)) return false;
     const block = tracker.blocks.find((b) => b.id === blockId);
-    if (!block || !block.end) return false;
+    if (!block?.end) return false;
     if (block.start.isDisposed || block.end.isDisposed) return false;
     const startLine = block.start.line + 1;
     const endLine = block.end.line;

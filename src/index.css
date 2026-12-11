@@ -342,6 +342,7 @@
   }
 
   .terminal-surface .xterm-viewport {
+    /* biome-ignore lint/complexity/noImportantStyles: xterm.js sets its own viewport background */
     background-color: transparent !important;
   }
 

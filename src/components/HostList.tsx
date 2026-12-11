@@ -174,7 +174,7 @@ function HostList({
   // K5: surface the supervisor's liveness/reconnect state, not just presence.
   function connectionState(name: string): ConnState {
     const status = connectionStatuses.find((s) => s.host === name);
-    if (!status || !status.connected) {
+    if (!status?.connected) {
       return { connected: false, dotClass: "bg-muted-foreground/40", label: t("Disconnected") };
     }
     if (status.reconnecting) {
