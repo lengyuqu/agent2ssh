@@ -434,14 +434,14 @@ mod http_helpers {
             .route("/hosts", get(list_hosts))
             .route("/risk/check", post(risk_check))
             .route("/approvals", get(approvals_list))
-            .route("/approvals/:id/approve", post(approval_approve))
-            .route("/approvals/:id/reject", post(approval_reject))
+            .route("/approvals/{id}/approve", post(approval_approve))
+            .route("/approvals/{id}/reject", post(approval_reject))
             // Expanded endpoints
             .route("/connections", get(connection_status))
-            .route("/connections/:host/connect", post(ssh_connect))
+            .route("/connections/{host}/connect", post(ssh_connect))
             .route("/playbooks", get(list_playbooks))
             .route("/playbooks/run", post(run_playbook))
-            .route("/playbooks/:name/dry-run", post(dry_run_playbook_handler))
+            .route("/playbooks/{name}/dry-run", post(dry_run_playbook_handler))
             .route("/daemons", get(list_daemons))
             .route(
                 "/webhook/config",
@@ -2146,7 +2146,8 @@ const METHOD_BUILDERS: [(&str, &str); 5] = [
     ("patch(", "patch"),
 ];
 
-/// `:id` (axum) → `{id}` (OpenAPI), trailing slash trimmed.
+/// Axum 0.8 and OpenAPI both write `{id}`. A leftover `:id` is still rewritten
+/// to `{id}`, trailing slash trimmed.
 ///
 /// A `:` starts a parameter that runs to the next `/`, so the whole segment is
 /// renamed at once; anything else is copied verbatim.
@@ -3101,7 +3102,7 @@ fn api_yaml_documents_every_daemon_route() {
     let daemon = include_str!("../src/bin/agent2ssh-daemon.rs");
     let spec = include_str!("../../docs/api.yaml");
 
-    // `Path` parameters are `:id` in axum and `{id}` in OpenAPI.
+    // Path parameters are `{id}` in both axum 0.8 and OpenAPI.
     let parsed = daemon_routes(daemon);
     let mut routes: Vec<String> = parsed
         .iter()
@@ -5329,8 +5330,8 @@ fn resident_session_routes_run_the_shared_preflight() {
         "the /resident-sessions route is missing"
     );
     assert!(
-        daemon.contains(r#".route("/resident-sessions/:id/exec", post(resident_session_exec))"#),
-        "the /resident-sessions/:id/exec route is missing or misrouted"
+        daemon.contains(r#".route("/resident-sessions/{id}/exec", post(resident_session_exec))"#),
+        "the /resident-sessions/{{id}}/exec route is missing or misrouted"
     );
 
     // The open is itself a gated action, evaluated against the environment id
