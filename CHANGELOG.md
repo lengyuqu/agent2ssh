@@ -8,6 +8,9 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 
 ## [Unreleased]
 
+### Changed
+- **Dependency updates within the existing ranges.** Frontend packages move to the newest version their declared range already allows (Tauri JS 2.13, Vite 6.4.6, Vitest 4.1.12, Tailwind 4.3.5, Recharts 3.11). The Rust lockfile follows, including Tauri 2.13 and wry 0.58. That pull updates Linux `gtk` 0.18 / `webkit2gtk` 2 to `gtk` 0.19 / `webkit2gtk` 3 on `glib` 0.22, so the unused `glib` 0.20 pin is gone and K17 (GHSA-wrw7-89jp-8q8g on `glib` 0.18) no longer applies. `monaco-editor` stays at 0.53.0.
+
 ## [0.6.0] - 2026-11-24
 
 This release completes the console-first desktop experience overhaul — unifying navigation into four cockpit spaces, turning every major feature page into a cohesive, end-to-end operator workflow, and binding Windows daemon stops to 100 ns process creation ticks.
