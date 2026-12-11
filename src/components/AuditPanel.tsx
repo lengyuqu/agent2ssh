@@ -2,9 +2,7 @@ import { Clipboard, History, RefreshCw, RotateCcw, SlidersHorizontal, Trash2, X 
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   createColumnHelper,
-  getCoreRowModel,
-  getSortedRowModel,
-  useReactTable,
+  useTable,
   type RowSelectionState,
   type SortingState,
 } from "@tanstack/react-table";
@@ -16,7 +14,7 @@ import RiskBadge from "./RiskBadge";
 import { Badge, type BadgeProps } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
-import { ColumnVisibilityMenu, DataTable, selectColumn } from "./ui/data-table";
+import { ColumnVisibilityMenu, DataTable, dataTableFeatures, selectColumn } from "./ui/data-table";
 import { confirmDialog } from "./ui/dialog";
 import { IconButton } from "./ui/icon-button";
 import { Input } from "./ui/input";
@@ -102,7 +100,7 @@ type Props = {
   loading?: boolean;
 };
 
-const columnHelper = createColumnHelper<AuditEntry>();
+const columnHelper = createColumnHelper<typeof dataTableFeatures, AuditEntry>();
 
 function AuditPanel({
   audit,
@@ -162,8 +160,9 @@ function AuditPanel({
   }
 
   const columns = useMemo(
-    () => [
-      selectColumn<AuditEntry>({ size: 28, stopRowClick: true }),
+    () =>
+      columnHelper.columns([
+      selectColumn<AuditEntry>({ stopRowClick: true }),
       columnHelper.accessor("ts", {
         header: t("time"),
         cell: (info) => (
@@ -234,7 +233,6 @@ function AuditPanel({
         ? [
             columnHelper.display({
               id: "replay",
-              size: 40,
               header: () => null,
               cell: ({ row }) => (
                 <IconButton
@@ -253,7 +251,7 @@ function AuditPanel({
             }),
           ]
         : []),
-    ],
+    ]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [t, onReplay]
   );
@@ -263,16 +261,17 @@ function AuditPanel({
     [audit, riskLevel],
   );
 
-  const table = useReactTable({
+  const table = useTable({
+    features: dataTableFeatures,
     data: visible,
     columns,
     state: { sorting, rowSelection },
     onSortingChange: setSorting,
     onRowSelectionChange: setRowSelection,
     getRowId: (row) => row.id,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
     enableRowSelection: true,
+    // v9 turns Shift-click into range selection; keep the v8 per-row toggle.
+    enableRowRangeSelection: false,
   });
 
   const rows = table.getRowModel().rows;
