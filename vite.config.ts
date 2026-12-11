@@ -48,19 +48,18 @@ export default defineConfig({
   envPrefix: ["VITE_", "TAURI_"],
   build: {
     target: process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome105" : "safari13",
-    minify: !process.env.TAURI_ENV_DEBUG ? "esbuild" : false,
+    minify: !process.env.TAURI_ENV_DEBUG ? "oxc" : false,
     sourcemap: Boolean(process.env.TAURI_ENV_DEBUG),
-    // No manualChunks here, deliberately. A previous vendor-split config
-    // (vendor-react / vendor-monaco / vendor / …) produced a chunk cycle:
-    // vendor-react imported the monaco loader chunk, which imported the
-    // generic vendor chunk, whose CJS packages eagerly require("react") at
-    // module top level. Function-declaration hoisting let react's require run
-    // before react's module body initialized its exports object, crashing at
-    // boot with "Cannot set properties of undefined (setting 'Children')" —
-    // a fully blank window in the packaged app (0.4.5 Windows install).
+    // No code-splitting groups here, deliberately. A previous vendor-split
+    // config (vendor-react / vendor-monaco / vendor / …) produced a chunk
+    // cycle: vendor-react imported the monaco loader chunk, which imported
+    // the generic vendor chunk, whose CJS packages eagerly require("react")
+    // at module top level. Function-declaration hoisting let react's require
+    // run before react's module body initialized its exports object, crashing
+    // at boot with "Cannot set properties of undefined (setting 'Children')"
+    // — a fully blank window in the packaged app (0.4.5 Windows install).
     // Any react-out-of-tree split is unsafe while eager CJS requires exist,
     // so node_modules stay in the entry chunk; the monaco/FilePreview chain
     // remains a separate chunk on its own because it is lazy-imported.
-    rollupOptions: {}
   }
 });

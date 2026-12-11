@@ -120,7 +120,7 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Install npm deps
         run: npm install
@@ -180,7 +180,7 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Cache cargo
         uses: actions/cache@v6
@@ -289,7 +289,7 @@ jobs:
         if: runner.os != 'Windows'
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Cache cargo
         uses: actions/cache@v6
@@ -544,7 +544,7 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Cache cargo
         uses: actions/cache@v6
