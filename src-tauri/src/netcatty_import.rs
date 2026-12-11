@@ -651,7 +651,7 @@ fn libsecret_password(service: &str) -> Result<String> {
 
 #[cfg(target_os = "windows")]
 fn dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>> {
-    // `LocalFree` lives under System::Memory in windows-sys 0.48, not under
+    // `LocalFree` lives under System::Memory in windows-sys, not under
     // Foundation where the allocation-shaped name suggests it should be.
     use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
     use windows_sys::Win32::System::Memory::LocalFree;
