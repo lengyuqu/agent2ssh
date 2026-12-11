@@ -110,7 +110,7 @@ function ApprovalWorkbench({ pending, focusRequest = null, onApprove, onReject, 
     if (!focusRequest?.id) return;
     setQueueFilter("");
     const matchIndex = pending.findIndex((item) => item.id === focusRequest.id);
-    const targetIndex = matchIndex >= 0 ? matchIndex : 0;
+    const targetIndex = Math.max(matchIndex, 0);
     setSelectedIndex(targetIndex);
     const timer = window.setTimeout(() => {
       document.getElementById(`approval-queue-card-${targetIndex}`)?.focus();

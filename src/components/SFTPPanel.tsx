@@ -14,7 +14,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { memo, lazy, Suspense, useEffect, useRef, useState  } from "react";
+import { memo, lazy, Suspense, useRef, useState  } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, reportError } from "../api";
 import { useI18n } from "../i18n";

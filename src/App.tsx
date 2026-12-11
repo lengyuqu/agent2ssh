@@ -22,7 +22,6 @@ import ContainersPanel from "./components/ContainersPanel";
 import ResidentSessionsPanel from "./components/ResidentSessionsPanel";
 import ConnectionTopology from "./components/ConnectionTopology";
 import CommandPalette, {
-  type CommandPaletteModule,
   type PaletteQuickAction,
 } from "./components/CommandPalette";
 import Dashboard from "./components/Dashboard";

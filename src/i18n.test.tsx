@@ -85,6 +85,7 @@ function placeholders(text: string): Set<string> {
   return new Set(Array.from(text.matchAll(PLACEHOLDER), (match) => match[1]));
 }
 
+// biome-ignore lint/suspicious/noPrototypeBuiltins: Object.hasOwn needs lib ES2022; this project targets ES2020
 const has = (key: string) => Object.prototype.hasOwnProperty.call(zh, key);
 
 describe("i18n dictionary", () => {

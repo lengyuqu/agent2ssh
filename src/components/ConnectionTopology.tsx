@@ -57,7 +57,7 @@ type Props = {
 };
 
 function hostTone(status: ConnectionStatus | undefined): Tone {
-  if (!status || !status.connected) return "muted";
+  if (!status?.connected) return "muted";
   if (status.reconnecting) return "warning";
   if (status.healthy === false) return "destructive";
   return "success";
