@@ -21,9 +21,7 @@ import {
 import { memo, useEffect, useMemo, useRef, useState  } from "react";
 import {
   createColumnHelper,
-  getCoreRowModel,
-  getSortedRowModel,
-  useReactTable,
+  useTable,
   type RowSelectionState,
   type SortingState,
 } from "@tanstack/react-table";
@@ -33,7 +31,7 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
 import { ContextMenu } from "./ui/context-menu";
-import { ColumnVisibilityMenu, DataTable, selectColumn } from "./ui/data-table";
+import { ColumnVisibilityMenu, DataTable, dataTableFeatures, selectColumn } from "./ui/data-table";
 import { ConfirmDialog } from "./ui/dialog";
 import { IconButton } from "./ui/icon-button";
 import HostPolicyLine from "./HostPolicyLine";
@@ -97,7 +95,7 @@ type Row = {
   address: string;
 };
 
-const columnHelper = createColumnHelper<Row>();
+const columnHelper = createColumnHelper<typeof dataTableFeatures, Row>();
 
 function HostList({
   hosts,
@@ -219,8 +217,9 @@ function HostList({
   );
 
   const columns = useMemo(
-    () => [
-      selectColumn<Row>({ size: 32, stopRowClick: true }),
+    () =>
+      columnHelper.columns([
+      selectColumn<Row>({ stopRowClick: true }),
       columnHelper.accessor((row) => row.host.name, {
         id: "name",
         header: t("Name"),
@@ -384,21 +383,22 @@ function HostList({
           );
         },
       }),
-    ],
+    ]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [t, proxies, onForgetOpenssh, connectionProgress, onOpenTerminal, onOpenExecute, onOpenFiles, onEdit, onConnect, onDisconnect]
   );
 
-  const table = useReactTable({
+  const table = useTable({
+    features: dataTableFeatures,
     data: rows,
     columns,
     state: { sorting, rowSelection },
     onSortingChange: setSorting,
     onRowSelectionChange: setRowSelection,
     getRowId: (row) => row.host.name,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
     enableRowSelection: true,
+    // v9 turns Shift-click into range selection; keep the v8 per-row toggle.
+    enableRowRangeSelection: false,
   });
 
   const selectedNames = Object.keys(rowSelection).filter((name) => rowSelection[name]);

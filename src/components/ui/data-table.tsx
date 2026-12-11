@@ -1,7 +1,39 @@
 import { ChevronDown, ChevronUp, ChevronsUpDown, Columns3 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { flexRender, type ColumnDef, type Row, type Table } from "@tanstack/react-table";
+import {
+  columnVisibilityFeature,
+  createSortedRowModel,
+  flexRender,
+  rowSelectionFeature,
+  rowSortingFeature,
+  sortFn_alphanumeric,
+  sortFn_datetime,
+  sortFn_text,
+  tableFeatures,
+  type ColumnDef,
+  type Row,
+  type RowData,
+  type Table,
+} from "@tanstack/react-table";
 import { IconButton } from "./icon-button";
+
+/**
+ * Features shared by HostList and AuditPanel.
+ * `auto` sorting only resolves functions registered here (alphanumeric, text, datetime).
+ */
+export const dataTableFeatures = tableFeatures({
+  rowSortingFeature,
+  rowSelectionFeature,
+  columnVisibilityFeature,
+  sortedRowModel: createSortedRowModel(),
+  sortFns: {
+    alphanumeric: sortFn_alphanumeric,
+    text: sortFn_text,
+    datetime: sortFn_datetime,
+  },
+});
+
+type DataTableFeatures = typeof dataTableFeatures;
 
 /** V3-3: small shared bits for TanStack-Table-backed lists (HostList, AuditPanel). */
 export function SortIcon({ direction }: { direction: false | "asc" | "desc" }) {
@@ -10,7 +42,13 @@ export function SortIcon({ direction }: { direction: false | "asc" | "desc" }) {
   return <ChevronsUpDown size={12} className="opacity-40" />;
 }
 
-export function ColumnVisibilityMenu<T>({ table, label }: { table: Table<T>; label: string }) {
+export function ColumnVisibilityMenu<T extends RowData>({
+  table,
+  label,
+}: {
+  table: Table<DataTableFeatures, T>;
+  label: string;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -54,13 +92,12 @@ export function ColumnVisibilityMenu<T>({ table, label }: { table: Table<T>; lab
 }
 
 /** Shared row-selection display column: header select-all (indeterminate) + per-row checkbox. */
-export function selectColumn<T>(
-  options: { size?: number; stopRowClick?: boolean } = {}
-): ColumnDef<T, unknown> {
-  const { size = 28, stopRowClick = false } = options;
+export function selectColumn<T extends RowData>(
+  options: { stopRowClick?: boolean } = {}
+): ColumnDef<DataTableFeatures, T> {
+  const { stopRowClick = false } = options;
   return {
     id: "select",
-    size,
     header: ({ table }) => (
       <input
         type="checkbox"
@@ -87,7 +124,7 @@ export function selectColumn<T>(
 }
 
 /** Shared sortable table skeleton (header row + body rows) used by HostList / AuditPanel. */
-export function DataTable<T>({
+export function DataTable<T extends RowData>({
   table,
   rows,
   minWidth = 560,
@@ -97,13 +134,13 @@ export function DataTable<T>({
   onRowClick,
   footer,
 }: {
-  table: Table<T>;
-  rows?: Row<T>[];
+  table: Table<DataTableFeatures, T>;
+  rows?: Row<DataTableFeatures, T>[];
   minWidth?: number;
   wrapperClassName?: string;
-  rowClassName?: (row: Row<T>) => string;
-  rowAttrs?: (row: Row<T>) => Record<string, string>;
-  onRowClick?: (row: Row<T>) => void;
+  rowClassName?: (row: Row<DataTableFeatures, T>) => string;
+  rowAttrs?: (row: Row<DataTableFeatures, T>) => Record<string, string>;
+  onRowClick?: (row: Row<DataTableFeatures, T>) => void;
   footer?: ReactNode;
 }) {
   const bodyRows = rows ?? table.getRowModel().rows;
