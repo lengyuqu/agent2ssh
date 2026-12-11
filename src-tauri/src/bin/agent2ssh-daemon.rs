@@ -1645,7 +1645,7 @@ async fn delete_snippet(
 //
 // The removals take their identity in the body rather than in the path. A
 // redaction rule's identity is a regular expression — `/redact/rules/:pattern`
-// would have to survive percent-encoding `(?i)password` — and `/snippets/:name`
+// would have to survive percent-encoding `(?i)password` — and `/snippets/{name}`
 // only works because a snippet name is a name.
 
 #[derive(Debug, serde::Deserialize)]
@@ -5023,7 +5023,7 @@ async fn handle_terminal(
                 // Stop accepting new input, flush pending output, then close
                 // Any pending WS sends are tracked by drain_handle
                 let _ = ws_tx.send(Message::Text(
-                    serde_json::json!({"type":"shutdown","message":"server shutting down"}).to_string()
+                    serde_json::json!({"type":"shutdown","message":"server shutting down"}).to_string().into()
                 )).await;
                 // Drain: wait briefly for any in-flight terminal events
                 while let Ok(Some(event)) = tokio::time::timeout(
@@ -5047,7 +5047,7 @@ async fn handle_terminal(
                                 }
                             }
                             drain_handle.begin_send().await;
-                            if ws_tx.send(Message::Binary(data)).await.is_err() {
+                            if ws_tx.send(Message::Binary(data.into())).await.is_err() {
                                 break;
                             }
                             drain_handle.end_send().await;
@@ -5078,7 +5078,7 @@ async fn handle_terminal(
                                 "host_key_algorithm": info.host_key_algorithm,
                                 "recording_id": recording_id,
                                 "terminal_id": terminal_id.to_string(),
-                            }).to_string()
+                            }).to_string().into()
                         )).await;
                     }
                     Some(TerminalEvent::Output(data)) => {
@@ -5097,7 +5097,7 @@ async fn handle_terminal(
                             }
                         }
                         drain_handle.begin_send().await;
-                        if ws_tx.send(Message::Binary(data)).await.is_err() {
+                        if ws_tx.send(Message::Binary(data.into())).await.is_err() {
                             drain_handle.end_send().await;
                             break;
                         }
@@ -5105,7 +5105,7 @@ async fn handle_terminal(
                     }
                     Some(TerminalEvent::Error(error)) => {
                         let _ = ws_tx.send(Message::Text(
-                            serde_json::json!({"type":"error","error":error}).to_string()
+                            serde_json::json!({"type":"error","error":error}).to_string().into()
                         )).await;
                         let _ = ws_tx.send(Message::Close(None)).await;
                         break;
@@ -5131,7 +5131,7 @@ async fn handle_terminal(
                             {
                                 denied = true;
                                 let _ = ws_tx.send(Message::Text(
-                                    serde_json::json!({"type":"error","error":error.error}).to_string()
+                                    serde_json::json!({"type":"error","error":error.error}).to_string().into()
                                 )).await;
                                 continue;
                             }
@@ -5154,7 +5154,7 @@ async fn handle_terminal(
                                 Err((_, Json(error))) => {
                                     denied = true;
                                     let _ = ws_tx.send(Message::Text(
-                                        serde_json::json!({"type":"error","error":error.error}).to_string()
+                                        serde_json::json!({"type":"error","error":error.error}).to_string().into()
                                     )).await;
                                 }
                             }
@@ -5163,7 +5163,7 @@ async fn handle_terminal(
                         if denied {
                             continue;
                         }
-                        if terminal_tx.send(TerminalCommand::Input(data)).is_err() {
+                        if terminal_tx.send(TerminalCommand::Input(data.to_vec())).is_err() {
                             break;
                         }
                         for (command, risk) in authorized_commands {
@@ -5398,7 +5398,7 @@ async fn exec_stream(
                 let mut s = socket.lock().await;
                 let _ = s
                     .send(Message::Text(
-                        serde_json::json!({"type":"error","error":e.to_string()}).to_string(),
+                        serde_json::json!({"type":"error","error":e.to_string()}).to_string().into(),
                     ))
                     .await;
                 return;
@@ -5410,7 +5410,7 @@ async fn exec_stream(
                 let mut s = socket.lock().await;
                 let _ = s
                     .send(Message::Text(
-                        serde_json::json!({"type":"error","error":body.error}).to_string(),
+                        serde_json::json!({"type":"error","error":body.error}).to_string().into(),
                     ))
                     .await;
                 return;
@@ -5421,7 +5421,7 @@ async fn exec_stream(
             let mut s = socket.lock().await;
             let _ = s
                 .send(Message::Text(
-                    serde_json::json!({"type":"error","error":body.error}).to_string(),
+                    serde_json::json!({"type":"error","error":body.error}).to_string().into(),
                 ))
                 .await;
             return;
@@ -5430,7 +5430,7 @@ async fn exec_stream(
             let mut s = socket.lock().await;
             let _ = s
                 .send(Message::Text(
-                    serde_json::json!({"type":"error","error":"execution gate paused"}).to_string(),
+                    serde_json::json!({"type":"error","error":"execution gate paused"}).to_string().into(),
                 ))
                 .await;
             return;
@@ -5442,7 +5442,7 @@ async fn exec_stream(
             let mut s = socket.lock().await;
             let _ = s
                 .send(Message::Text(
-                    serde_json::json!({"type":"error","error":body.error}).to_string(),
+                    serde_json::json!({"type":"error","error":body.error}).to_string().into(),
                 ))
                 .await;
             return;
@@ -5475,7 +5475,7 @@ async fn exec_stream(
                 let mut s = socket.lock().await;
                 let _ = s
                     .send(Message::Text(
-                        serde_json::json!({"type":"error","error":body.error}).to_string(),
+                        serde_json::json!({"type":"error","error":body.error}).to_string().into(),
                     ))
                     .await;
                 return;
@@ -5485,7 +5485,7 @@ async fn exec_stream(
             let mut s = socket.lock().await;
             let _ = s
                 .send(Message::Text(
-                    serde_json::json!({"type":"error","error":"force required"}).to_string(),
+                    serde_json::json!({"type":"error","error":"force required"}).to_string().into(),
                 ))
                 .await;
             return;
@@ -5500,7 +5500,7 @@ async fn exec_stream(
                 let mut s = socket.lock().await;
                 let _ = s
                     .send(Message::Text(
-                        serde_json::json!({"type":"error","error":"unknown host"}).to_string(),
+                        serde_json::json!({"type":"error","error":"unknown host"}).to_string().into(),
                     ))
                     .await;
                 return;
@@ -5540,7 +5540,7 @@ async fn exec_stream(
                 _ = shutdown_token.cancelled() => {
                     let mut s = socket.lock().await;
                     let _ = s.send(Message::Text(
-                        serde_json::json!({"type":"shutdown"}).to_string(),
+                        serde_json::json!({"type":"shutdown"}).to_string().into(),
                     )).await;
                     // Drain remaining events with 500ms timeout
                     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
@@ -5550,7 +5550,7 @@ async fn exec_stream(
                                 drain_handle.begin_send().await;
                                 let mut s = socket.lock().await;
                                 let _ = s.send(Message::Text(
-                                    serde_json::json!({"type":"stdout","data":data}).to_string(),
+                                    serde_json::json!({"type":"stdout","data":data}).to_string().into(),
                                 )).await;
                                 drain_handle.end_send().await;
                             }
@@ -5558,7 +5558,7 @@ async fn exec_stream(
                                 drain_handle.begin_send().await;
                                 let mut s = socket.lock().await;
                                 let _ = s.send(Message::Text(
-                                    serde_json::json!({"type":"stderr","data":data}).to_string(),
+                                    serde_json::json!({"type":"stderr","data":data}).to_string().into(),
                                 )).await;
                                 drain_handle.end_send().await;
                             }
@@ -5592,7 +5592,7 @@ async fn exec_stream(
                     drain_handle.begin_send().await;
                     let mut s = socket.lock().await;
                     if s.send(Message::Text(
-                        serde_json::json!({"type":"stdout","data":data}).to_string(),
+                        serde_json::json!({"type":"stdout","data":data}).to_string().into(),
                     ))
                     .await
                     .is_err()
@@ -5617,7 +5617,7 @@ async fn exec_stream(
                     drain_handle.begin_send().await;
                     let mut s = socket.lock().await;
                     if s.send(Message::Text(
-                        serde_json::json!({"type":"stderr","data":data}).to_string(),
+                        serde_json::json!({"type":"stderr","data":data}).to_string().into(),
                     ))
                     .await
                     .is_err()
@@ -5632,7 +5632,7 @@ async fn exec_stream(
                     let mut s = socket.lock().await;
                     let _ = s
                         .send(Message::Text(
-                            serde_json::json!({"type":"error","error":error}).to_string(),
+                            serde_json::json!({"type":"error","error":error}).to_string().into(),
                         ))
                         .await;
                     drain_handle.end_send().await;
@@ -5696,7 +5696,7 @@ async fn exec_stream(
         let _ = tokio::time::timeout(std::time::Duration::from_millis(500), async {
             let mut s = socket.lock().await;
             let _ = s.send(Message::Text(
-                serde_json::json!({"type":"exit","code":code,"duration_ms":duration_ms}).to_string(),
+                serde_json::json!({"type":"exit","code":code,"duration_ms":duration_ms}).to_string().into(),
             )).await;
         }).await;
 
@@ -6074,10 +6074,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/gate/resume", post(gate_resume))
         .route("/hosts", get(list_hosts).post(add_host))
         .route("/hosts/import", post(import_config))
-        .route("/hosts/:name", delete(remove_host))
-        .route("/hosts/:name/policy", get(host_policy))
+        .route("/hosts/{name}", delete(remove_host))
+        .route("/hosts/{name}/policy", get(host_policy))
         .route("/snippets", get(list_snippets).post(save_snippet))
-        .route("/snippets/:name", delete(delete_snippet))
+        .route("/snippets/{name}", delete(delete_snippet))
         .route(
             "/redact/rules",
             get(redact_rules_list).post(redact_rules_add),
@@ -6116,7 +6116,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/recordings", get(recordings_list))
         .route(
-            "/recordings/:id",
+            "/recordings/{id}",
             get(recordings_read).delete(recordings_delete),
         )
         .route("/audit", get(audit))
@@ -6133,43 +6133,43 @@ async fn main() -> anyhow::Result<()> {
         .route("/sftp/rm-rf/authorize", post(sftp_rm_rf_authorize))
         .route("/shutdown", post(daemon_shutdown))
         .route("/sessions", post(session_open).get(session_list))
-        .route("/sessions/:id/write", post(session_write))
-        .route("/sessions/:id/read", get(session_read))
-        .route("/sessions/:id", delete(session_close))
+        .route("/sessions/{id}/write", post(session_write))
+        .route("/sessions/{id}/read", get(session_read))
+        .route("/sessions/{id}", delete(session_close))
         .route(
             "/resident-sessions",
             post(resident_session_open).get(resident_session_list),
         )
-        .route("/resident-sessions/:id/exec", post(resident_session_exec))
+        .route("/resident-sessions/{id}/exec", post(resident_session_exec))
         .route(
-            "/resident-sessions/:id",
+            "/resident-sessions/{id}",
             get(resident_session_get).delete(resident_session_close),
         )
         .route("/forwards", post(forward_add).get(forward_list))
         .route("/forwards/multi", post(forward_add_multi))
-        .route("/forwards/:id", delete(forward_remove))
-        .route("/forwards/:id/stop", post(forward_stop))
-        .route("/forwards/:id/start", post(forward_start))
+        .route("/forwards/{id}", delete(forward_remove))
+        .route("/forwards/{id}/stop", post(forward_stop))
+        .route("/forwards/{id}/start", post(forward_start))
         .route("/approvals", get(approvals_list))
-        .route("/approvals/:id/approve", post(approval_approve))
-        .route("/approvals/:id/reject", post(approval_reject))
-        .route("/approval/:id/respond", post(approval_respond_generic))
+        .route("/approvals/{id}/approve", post(approval_approve))
+        .route("/approvals/{id}/reject", post(approval_reject))
+        .route("/approval/{id}/respond", post(approval_respond_generic))
         .route("/approval/policies", get(list_policies).put(put_policies))
         .route("/approval/check", post(approval_check))
         .route("/risk/check", post(risk_check))
         .route("/exec/preview", post(exec_preview))
         .route("/connections", get(connection_status))
-        .route("/connections/:host/connect", post(ssh_connect))
-        .route("/connections/:host/disconnect", post(ssh_disconnect))
+        .route("/connections/{host}/connect", post(ssh_connect))
+        .route("/connections/{host}/disconnect", post(ssh_disconnect))
         .route("/playbooks", get(list_playbooks))
         .route("/playbooks/run", post(run_playbook))
-        .route("/playbooks/:name/dry-run", post(dry_run_playbook_handler))
+        .route("/playbooks/{name}/dry-run", post(dry_run_playbook_handler))
         .route("/daemons", get(list_daemons))
         .route("/daemons/view", get(daemons_view))
-        .route("/daemons/:alias/exec", post(proxy_exec))
+        .route("/daemons/{alias}/exec", post(proxy_exec))
         .route("/diagnostics", get(diagnose_all))
-        .route("/diagnostics/:alias", get(diagnose_alias))
-        .route("/version-check/:alias", get(version_check_alias))
+        .route("/diagnostics/{alias}", get(diagnose_alias))
+        .route("/version-check/{alias}", get(version_check_alias))
         .route("/config/export", get(config_export))
         .route("/config/import", post(config_import))
         .route("/config/import/preview", post(config_import_preview))
