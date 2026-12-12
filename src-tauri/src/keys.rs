@@ -3,7 +3,7 @@ use base64::Engine as _;
 use rand_core::{TryCryptoRng, TryRng};
 use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding as PemLineEnding};
 use rsa::traits::PublicKeyParts;
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey as RsaPrivateKey;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use zeroize::Zeroizing;
@@ -795,7 +795,7 @@ mod tests {
             // key the `rsa` crate produced: both sides decode independently, so
             // an error in either the exponent or the modulus shows up here
             // rather than at authentication time.
-            let private = rsa::RsaPrivateKey::from_pkcs1_pem(&private_raw)
+            let private = rsa::PrivateKey::from_pkcs1_pem(&private_raw)
                 .expect("the PEM we wrote must decode as PKCS#1");
             let parsed = crate::openssh_key::parse_public_key_line(public_raw.trim()).unwrap();
             assert_eq!(parsed.algorithm, "ssh-rsa");

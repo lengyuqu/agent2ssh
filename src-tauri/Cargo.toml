@@ -79,16 +79,9 @@ reqwest = { version = "0.13", features = ["json", "blocking", "query"] }
 # format, so the old WinCNG constraint that forced this shape is gone but the
 # shape is harmless.
 #
-# The pin matches what `russh` already requires (`rsa = "=0.10.0-rc.18"`,
-# `pkcs1 = "=0.8.0-rc.4"`, both exact, opened by its `rsa` feature). Declaring
-# 0.9 here instead — the last stable — would put a second `rsa` in the graph,
-# and with it a second big-integer implementation (`num-bigint-dig` beside
-# `crypto-bigint`). Moving to 0.10.0 *stable* is not available yet: it asks for
-# `pkcs1 = ^0.8` → 0.8.0, while russh's exact `=0.8.0-rc.4` must unify with it
-# (same 0.8.0, so cargo cannot keep both) and fails to resolve. That was
-# measured, not assumed. When russh drops the release candidate, this line
-# becomes `rsa = "0.10"` and the rc-era API may need one more pass.
-rsa = "=0.10.0-rc.18"
+# russh 0.65.4 allows the stable rsa and pkcs1 releases. Keep key generation
+# on the same versions as the transport.
+rsa = "0.10"
 # Ed25519 key generation. Replaces `ssh-key`, whose exact pins on RustCrypto
 # pre-releases could not coexist with the transport. Only the public-key
 # derivation is needed
@@ -117,16 +110,9 @@ md-5 = "0.11"
 # `russh` already depends on this exact major, so naming it adds nothing to the
 # build; it only makes `Signer` nameable, which `ssh-key` does not re-export.
 signature = "3"
-russh = { version = "0.65.1", default-features = false, features = ["rsa", "ring"] }
+russh = { version = "0.65.4", default-features = false, features = ["rsa", "ring"] }
 russh-sftp = { version = "4", default-features = false }
-# `pkcs1` mirrors the exact release candidate `russh` requires. It is not a
-# choice we have: 0.8.0-rc.4 and the finished 0.8.0 are the same semver version,
-# so cargo must unify them and the exact pin wins — declaring `0.8.0` here makes
-# the graph unresolvable ("failed to select a version for pkcs1"), not newer.
-# The finished 0.8.0 and `rsa 0.10.0` arrive together, when russh stops asking
-# for release candidates. `pkcs5` is only pinned to the 0.8 line; russh accepts
-# the finished 0.8.1, which is why the old `=0.8.0-rc.13` pin is gone.
-pkcs1 = { version = "=0.8.0-rc.4", default-features = false }
+pkcs1 = { version = "0.8", default-features = false }
 pkcs5 = { version = "0.8", default-features = false }
 # Traits only, and the trait generation has to match `rsa`: the adapter in
 # `keys.rs` implements `TryRng` + `TryCryptoRng` with `Error = Infallible`, which

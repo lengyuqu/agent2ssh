@@ -9,10 +9,14 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 ## [Unreleased]
 
 ### Changed
-- **Dependency updates within the existing ranges.** Frontend packages move to the newest version their declared range already allows (Tauri JS 2.13, Tailwind 4.3.5, Recharts 3.11). The Rust lockfile follows, including Tauri 2.13 and wry 0.58. That pull updates Linux `gtk` 0.18 / `webkit2gtk` 2 to `gtk` 0.19 / `webkit2gtk` 3 on `glib` 0.22, so the unused `glib` 0.20 pin is gone and K17 (GHSA-wrw7-89jp-8q8g on `glib` 0.18) no longer applies. `monaco-editor` stays at 0.53.0.
+- **File preview and icons.** Monaco 0.58 loads the editor and syntax definitions locally for read-only previews. Lucide React moves to 1.91.
+- **Dependency updates within the existing ranges.** Frontend packages move to the newest version their declared range already allows (Tauri JS 2.13, Tailwind 4.3.5, Recharts 3.11). The Rust lockfile follows, including Tauri 2.13 and wry 0.58. That pull updates Linux `gtk` 0.18 / `webkit2gtk` 2 to `gtk` 0.19 / `webkit2gtk` 3 on `glib` 0.22, so the unused `glib` 0.20 pin is gone and K17 (GHSA-wrw7-89jp-8q8g on `glib` 0.18) no longer applies.
 - **React 19, TypeScript 7, Vite 8, and Vitest 5.** The desktop UI, its typecheck, and the test runner move together: Vite 8's React plugin requires Vite 8, and the Vitest config lives in the same file as the Rolldown build. TypeScript 7 drops `moduleResolution: "node"`, so the frontend config uses `bundler`. Production minification uses Oxc. Vitest 5 requires Node.js 22.12 or newer, so `engines` and the CI Node version move from 20 to 22.
-- **Rust dependencies move to the newest majors the graph can take.** Direct requirements are now `axum` 0.8, `tower` 0.5, `tower-http` 0.7, `toml` 1, `dirs` 7, `base64` 0.23, `reqwest` 0.13 (with the `query` feature, which 0.13 no longer enables by default), `russh-sftp` 4, and `windows-sys` 0.101. WebSocket text and binary frames use axum 0.8's `Utf8Bytes` and `Bytes`. `rsa`, `pkcs1`, and `russh` stay on the release-candidate pins `russh` still requires. `monaco-editor` stays at 0.53.0.
+- **Rust dependencies move to the newest majors the graph can take.** Direct requirements are now `axum` 0.8, `tower` 0.5, `tower-http` 0.7, `toml` 1, `dirs` 7, `base64` 0.23, `reqwest` 0.13 (with the `query` feature, which 0.13 no longer enables by default), `russh-sftp` 4, and `windows-sys` 0.101. WebSocket text and binary frames use axum 0.8's `Utf8Bytes` and `Bytes`. With `russh` 0.65.4, key generation now uses the stable `rsa` 0.10 and `pkcs1` 0.8 releases.
 - **Node.js floor is 22.22.2, and jsdom moves to 31.2.0.** `engines` and `.nvmrc` move to 22.22.2. `.nvmrc` had stayed at 20 after the Vitest 5 move to 22.12. CI still asks for the `22` line, which currently installs 22.24.0. That floor is what jsdom 31 accepts (`^22.22.2`), so the test DOM moves from 29.1.1 to 31.2.0.
+
+### Fixed
+- CLI completion reads playbook names and remote daemon aliases again after the TOML 1 upgrade.
 
 ## [0.6.0] - 2026-11-24
 

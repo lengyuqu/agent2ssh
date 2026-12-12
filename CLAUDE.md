@@ -37,7 +37,7 @@ The React/TS UI in `src/` uses **Tailwind v4** (`@tailwindcss/vite`) with a **sh
 - Every panel in `src/components/` is composed from those primitives + Tailwind utilities that consume the tokens.
 - `src/eventsBus.tsx` — one shared `EventsProvider` SSE subscription to the daemon; panels that need live events (LiveActivityPanel, Dashboard, NotificationCenter) consume it instead of opening their own SSE connections.
 - `src/i18n.tsx` — `useI18n()` translation hook (zh/en); user-visible strings in panels go through it.
-- Heavy deps are lazy-loaded per feature via Vite `manualChunks`: `recharts` (AuditCharts), `@tanstack/react-table` (HostList/AuditPanel), `monaco-editor` (**pinned at 0.53.0** — newer releases pull a dompurify with disclosed XSS advisories), `d3-force` (ConnectionTopology), `diff` (HostDiffView), `js-yaml`.
+- `FilePreview` lazy-loads `monaco-editor` through `src/lib/monacoSetup.ts`. Keep the editor, syntax definitions, and worker local for the desktop CSP. Importing Monaco's full entry also bundles language services that read-only previews do not use. Vite handles code splitting without manual vendor chunks (see `vite.config.ts`).
 
 Conventions when adding/editing UI:
 - Use tokens, never hardcoded hex colors, so dark mode keeps working (`bg-card` / `text-foreground` / `border-border` / `text-muted-foreground`, …).
