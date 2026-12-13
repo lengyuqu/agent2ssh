@@ -906,10 +906,10 @@ fn verify_derived_key(key: &[u8; 32], raw: &str) -> Result<()> {
 #[cfg(target_os = "windows")]
 mod autounlock {
     use super::*;
+    use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB,
     };
-    use windows_sys::Win32::System::Memory::LocalFree;
 
     pub fn store(key: &[u8; 32]) -> Result<()> {
         let input = CRYPT_INTEGER_BLOB {
@@ -939,7 +939,7 @@ mod autounlock {
         let slice = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) };
         let blob = slice.to_vec();
         unsafe {
-            LocalFree(out.pbData as isize);
+            LocalFree(out.pbData.cast());
         }
         std::fs::write(autounlock_path()?, blob)?;
         Ok(())
@@ -977,7 +977,7 @@ mod autounlock {
             key.copy_from_slice(slice);
         }
         unsafe {
-            LocalFree(out.pbData as isize);
+            LocalFree(out.pbData.cast());
         }
         valid.then_some(key)
     }

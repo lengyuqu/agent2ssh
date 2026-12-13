@@ -182,11 +182,9 @@ windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
     # `netcatty_import`: Electron's `safeStorage` on Windows is DPAPI, so the
-    # Windows path needs `CryptUnprotectData` rather than another cipher.
+    # Windows path needs `CryptUnprotectData` rather than another cipher
+    # (`LocalFree` lives under `Win32_Foundation` above).
     "Win32_Security_Cryptography",
-    # ...and `LocalFree`, which windows-sys keeps under System::Memory even
-    # though it is Foundation's `HLOCAL` that it takes and returns.
-    "Win32_System_Memory",
     # `daemon_stop_e2e::stop_exits_when_exec_websocket_peer_stops_reading`
     # shrinks the test socket's receive buffer to create real backpressure;
     # WinSock is where `setsockopt`/`SOL_SOCKET`/`SO_RCVBUF` live.

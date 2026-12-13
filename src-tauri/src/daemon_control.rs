@@ -632,7 +632,7 @@ fn pid_definitely_missing(pid: u32) -> bool {
             0,
             pid,
         );
-        if handle == 0 {
+        if handle.is_null() {
             // An invalid parameter is "no such process". Access denied and
             // every other error are not: the process may be running under
             // another account, and this function must not call that absent.
@@ -907,7 +907,7 @@ fn pid_access_error(pid: u32) -> Option<String> {
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle != 0 {
+        if !handle.is_null() {
             CloseHandle(handle);
             return None;
         }
@@ -1594,7 +1594,7 @@ fn process_handle_is_signaled(pid: u32) -> bool {
     };
     unsafe {
         let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-        if handle == 0 {
+        if handle.is_null() {
             return false;
         }
         let signaled = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
@@ -1617,7 +1617,7 @@ const FILETIME_TO_UNIX_SECS: u64 = 11_644_473_600;
 /// This is the resolution the instance record stores (#24 phase 2); truncating
 /// to seconds here is exactly what lets a same-second PID reuse slip through.
 #[cfg(windows)]
-fn creation_time_ticks(handle: isize) -> Option<u64> {
+fn creation_time_ticks(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::GetProcessTimes;
     unsafe {
@@ -1639,7 +1639,7 @@ fn creation_time_ticks(handle: isize) -> Option<u64> {
 /// tick count by 10^7. So a value read from a handle is directly comparable to
 /// [`OwnerMarker::start_time`] without a conversion table.
 #[cfg(windows)]
-fn creation_time_secs(handle: isize) -> Option<u64> {
+fn creation_time_secs(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
     creation_time_ticks(handle).map(|ticks| ticks / 10_000_000 - FILETIME_TO_UNIX_SECS)
 }
 
@@ -1665,7 +1665,7 @@ enum ExpectedCreation {
 impl ExpectedCreation {
     /// The value the handle's creation time must equal, read at this
     /// expectation's own resolution.
-    fn observed(self, handle: isize) -> Option<u64> {
+    fn observed(self, handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
         match self {
             Self::Seconds(_) => creation_time_secs(handle),
             Self::Ticks(_) => creation_time_ticks(handle),
@@ -1707,7 +1707,7 @@ fn bound_identity_matches(
 /// a daemon image" and "could not read the image name" — for a binding, both
 /// mean refuse.
 #[cfg(windows)]
-fn handle_image_is_daemon(handle: isize) -> bool {
+fn handle_image_is_daemon(handle: windows_sys::Win32::Foundation::HANDLE) -> bool {
     use windows_sys::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
@@ -1743,7 +1743,7 @@ fn handle_image_is_daemon(handle: isize) -> bool {
 /// the instant of `open` and removes it for the 8 s that follow.
 #[cfg(windows)]
 struct BoundProcess {
-    handle: isize,
+    handle: windows_sys::Win32::Foundation::HANDLE,
     pid: u32,
     /// The creation time this binding was accepted for, at its original
     /// resolution. Kept so termination can refuse a handle opened for a
@@ -1782,7 +1782,7 @@ impl BoundProcess {
                 pid,
             )
         };
-        if handle == 0 {
+        if handle.is_null() {
             return None;
         }
         let creation_time = expected.observed(handle);
@@ -1831,7 +1831,7 @@ impl BoundProcess {
                 self.pid,
             )
         };
-        if handle == 0 {
+        if handle.is_null() {
             return Err(anyhow!(
                 "could not open daemon PID {} for termination ({}); no signal was sent",
                 self.pid,
@@ -2960,7 +2960,7 @@ mod tests {
             OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         };
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if handle == 0 {
+        if handle.is_null() {
             return None;
         }
         let secs = creation_time_secs(handle);
@@ -2977,7 +2977,7 @@ mod tests {
             OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         };
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if handle == 0 {
+        if handle.is_null() {
             return None;
         }
         let ticks = creation_time_ticks(handle);

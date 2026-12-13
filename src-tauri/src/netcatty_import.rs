@@ -651,10 +651,8 @@ fn libsecret_password(service: &str) -> Result<String> {
 
 #[cfg(target_os = "windows")]
 fn dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>> {
-    // `LocalFree` lives under System::Memory in windows-sys, not under
-    // Foundation where the allocation-shaped name suggests it should be.
+    use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
-    use windows_sys::Win32::System::Memory::LocalFree;
 
     // Not `mut`: the API takes this blob by `*const`, so only the cast to the
     // struct's `*mut u8` field type is needed, not a mutable binding.
@@ -689,7 +687,7 @@ fn dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>> {
     let plain = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) };
     let owned = plain.to_vec();
     unsafe {
-        LocalFree(output.pbData as isize);
+        LocalFree(output.pbData.cast());
     }
     Ok(owned)
 }

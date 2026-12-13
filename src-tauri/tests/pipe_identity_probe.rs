@@ -24,8 +24,8 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED,
-    ERROR_PIPE_BUSY, FALSE, HANDLE, INVALID_HANDLE_VALUE, TRUE,
+    CloseHandle, DuplicateHandle, GetLastError, LocalFree, DUPLICATE_SAME_ACCESS,
+    ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, FALSE, HANDLE, INVALID_HANDLE_VALUE, TRUE,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -37,7 +37,6 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
-use windows_sys::Win32::System::Memory::LocalFree;
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
@@ -115,7 +114,7 @@ fn connect_with(name: &str, access: u32) -> HANDLE {
             std::ptr::null_mut(),
             OPEN_EXISTING,
             0,
-            0,
+            std::ptr::null_mut(),
         )
     }
 }
@@ -136,7 +135,7 @@ fn server_pid(client: HANDLE) -> Result<u32, u32> {
 fn creation_ticks(pid: u32) -> Option<u64> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle == 0 {
+        if handle.is_null() {
             return None;
         }
         let mut creation = std::mem::zeroed();
@@ -154,7 +153,7 @@ fn creation_ticks(pid: u32) -> Option<u64> {
 
 fn current_user_sid() -> String {
     unsafe {
-        let mut token: HANDLE = 0;
+        let mut token: HANDLE = std::ptr::null_mut();
         let ok = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token);
         assert_ne!(ok, 0, "OpenProcessToken failed: {}", last_error());
         let mut len = 0u32;
@@ -337,15 +336,8 @@ fn probe_role_entry() {
             let handle = raw as HANDLE;
             let mut buf = [0u8; 1];
             let mut read = 0u32;
-            let ok = unsafe {
-                ReadFile(
-                    handle,
-                    buf.as_mut_ptr() as *mut c_void,
-                    1,
-                    &mut read,
-                    std::ptr::null_mut(),
-                )
-            };
+            let ok =
+                unsafe { ReadFile(handle, buf.as_mut_ptr(), 1, &mut read, std::ptr::null_mut()) };
             if ok == 0 || read == 0 {
                 std::process::exit(3);
             }
@@ -416,7 +408,7 @@ fn roundtrip(client: HANDLE) -> Option<u32> {
     let ok = unsafe {
         ReadFile(
             client,
-            answer.as_mut_ptr() as *mut c_void,
+            answer.as_mut_ptr(),
             4,
             &mut read,
             std::ptr::null_mut(),
@@ -705,15 +697,7 @@ fn m4_server_pid_sampling_and_broken_handle() {
     println!("[m4] after server exit, GetNamedPipeServerProcessId on broken client: {after:?}");
     let mut buf = [0u8; 1];
     let mut read = 0u32;
-    let ok = unsafe {
-        ReadFile(
-            client,
-            buf.as_mut_ptr() as *mut c_void,
-            1,
-            &mut read,
-            std::ptr::null_mut(),
-        )
-    };
+    let ok = unsafe { ReadFile(client, buf.as_mut_ptr(), 1, &mut read, std::ptr::null_mut()) };
     println!(
         "[m4] ReadFile on broken client: ok={ok} read={read} err={}",
         last_error()
@@ -748,7 +732,7 @@ fn m5_delegation_is_invisible_to_server_pid() {
         false,
         &[("A2S_PIPE_PROBE_HANDLE_FILE", hfile.display().to_string())],
     );
-    let mut duplicated: HANDLE = 0;
+    let mut duplicated: HANDLE = std::ptr::null_mut();
     let ok = unsafe {
         DuplicateHandle(
             GetCurrentProcess(),
@@ -876,11 +860,11 @@ fn m6_inheritance_and_same_user_dup_handle() {
     let opened = unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, creator_pid) };
     println!(
         "[m6c] OpenProcess(self, PROCESS_DUP_HANDLE) same user: ok={} err={}",
-        opened != 0,
+        !opened.is_null(),
         last_error()
     );
-    assert_ne!(
-        opened, 0,
+    assert!(
+        !opened.is_null(),
         "same user should hold PROCESS_DUP_HANDLE on its own process"
     );
     let tmp = tempfile::tempdir().unwrap();
@@ -891,7 +875,7 @@ fn m6_inheritance_and_same_user_dup_handle() {
         false,
         &[("A2S_PIPE_PROBE_HANDLE_FILE", hfile.display().to_string())],
     );
-    let mut dup: HANDLE = 0;
+    let mut dup: HANDLE = std::ptr::null_mut();
     let ok = unsafe {
         DuplicateHandle(
             opened,
