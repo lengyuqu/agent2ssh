@@ -269,7 +269,8 @@ describe("ForwardPanel stats polling", () => {
     mockApi.forwardList.mockResolvedValue([rule({ id: "rule-1", host: "web-01" })]);
     mockApi.forwardStats.mockResolvedValue({ "rule-1": live(1) });
     const withRules = renderPanel();
-    await waitFor(() => expect(mockApi.forwardStats).toHaveBeenCalledTimes(2));
+    await screen.findByText(/1 connection/);
+    expect(mockApi.forwardStats).toHaveBeenCalledTimes(2);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2999);
@@ -303,7 +304,8 @@ describe("ForwardPanel stats polling", () => {
       .mockRejectedValueOnce(new Error("stats down"))
       .mockResolvedValue({ "rule-1": live(1) });
     renderPanel();
-    await waitFor(() => expect(mockApi.forwardStats).toHaveBeenCalledTimes(1));
+    await screen.findByText(/1 connection/);
+    expect(mockApi.forwardStats).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000);

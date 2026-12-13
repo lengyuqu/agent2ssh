@@ -24,7 +24,7 @@ pub(crate) fn playbook_candidates() -> Vec<CompletionCandidate> {
     let Some(raw) = read_config_file("playbooks.toml") else {
         return Vec::new();
     };
-    let Ok(value) = raw.parse::<toml::Value>() else {
+    let Ok(value) = toml::from_str::<toml::Value>(&raw) else {
         return Vec::new();
     };
     let names = value
@@ -39,7 +39,7 @@ pub(crate) fn playbook_candidates() -> Vec<CompletionCandidate> {
 pub(crate) fn daemon_candidates() -> Vec<CompletionCandidate> {
     let mut names = vec!["localhost".to_string()];
     if let Some(raw) = read_config_file("remotes.toml") {
-        if let Ok(value) = raw.parse::<toml::Value>() {
+        if let Ok(value) = toml::from_str::<toml::Value>(&raw) {
             names.extend(
                 value
                     .get("remotes")
