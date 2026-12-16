@@ -13,10 +13,10 @@ use agent2ssh::core::*;
 use agent2ssh::diagnostics::append_diagnostic_log;
 use agent2ssh::events::{publish_event, subscribe_events, Agent2SSHEvent, EventType};
 use agent2ssh::execution_control::{
-    append_rejected_exec_audit, authorize_command_with_approval, command_authorization_target,
-    effective_command_risk, expand_exec_targets, host_policy_summary, ApprovalOutcome,
-    ApprovalPrompt, CommandAuthorization, CommandAuthorizationError, CommandAuthorizationInput,
-    HostPolicySummary,
+    append_rejected_exec_audit, authorize_command_with_approval, authorize_terminal_command,
+    command_authorization_target, effective_command_risk, expand_exec_targets, host_policy_summary,
+    ApprovalOutcome, ApprovalPrompt, CommandAuthorization, CommandAuthorizationError,
+    CommandAuthorizationInput, HostPolicySummary,
 };
 use agent2ssh::forward::*;
 use agent2ssh::gate::{
@@ -84,6 +84,8 @@ mod identity_macos;
 mod agent2ssh_daemon_auth;
 #[path = "agent2ssh_daemon/trace.rs"]
 mod agent2ssh_daemon_trace;
+#[path = "agent2ssh_daemon/terminal_input.rs"]
+mod terminal_input;
 
 use agent2ssh_daemon_auth::{auth_middleware, AuthContext};
 #[cfg(test)]
@@ -757,7 +759,7 @@ async fn preflight_guarded_request_inner(
         force,
         reason,
         change_id,
-        rewritable,
+        AuthorizationUse::Exec { rewritable },
     )
     .await?;
     Ok(PreflightResult {
@@ -866,9 +868,8 @@ async fn request_and_wait_for_approval(
 
 /// Gate a daemon request, returning `(risk, approved)`.
 ///
-/// `approved` is true only when a human actually approved this command — never
-/// for the "no approval was needed" path (`authorize_command_with_approval`
-/// returns `approved: false` together with `Ok`). Callers that hand the command
+/// `approved` allows downstream forced execution after a human approval or a
+/// posture that permits execution without a card. Callers that hand the command
 /// to `core::exec*`, which refuses `risk == High` without `force`, must consume
 /// it and flip `force`: `exec`, `local_exec`, `proxy_exec`, `run_playbook`, and
 /// both `authorize_targets` call sites (/exec-multi, /exec/compare).
@@ -904,10 +905,15 @@ async fn authorize_command(
         force,
         reason,
         change_id,
-        false,
+        AuthorizationUse::Exec { rewritable: false },
     )
     .await
     .map(|authorization| (authorization.risk, authorization.approved))
+}
+
+enum AuthorizationUse {
+    Exec { rewritable: bool },
+    TerminalFrame,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -921,7 +927,7 @@ async fn authorize_command_inner(
     force: bool,
     reason: Option<String>,
     change_id: Option<String>,
-    rewritable: bool,
+    use_case: AuthorizationUse,
 ) -> Result<CommandAuthorization, (StatusCode, Json<ErrorBody>)> {
     let input = CommandAuthorizationInput {
         auth_scope,
@@ -940,11 +946,13 @@ async fn authorize_command_inner(
         human_approved: false,
     };
 
-    match authorize_command_with_approval(input, move |prompt| {
-        request_and_wait_for_approval(prompt, rewritable)
-    })
-    .await
-    {
+    let rewritable = matches!(use_case, AuthorizationUse::Exec { rewritable: true });
+    let approval = move |prompt| request_and_wait_for_approval(prompt, rewritable);
+    let result = match use_case {
+        AuthorizationUse::Exec { .. } => authorize_command_with_approval(input, approval).await,
+        AuthorizationUse::TerminalFrame => authorize_terminal_command(input, approval).await,
+    };
+    match result {
         Ok(result) => Ok(result),
         Err(CommandAuthorizationError::ScopeDenied(message)) => {
             Err(err(StatusCode::FORBIDDEN, message))
@@ -5073,7 +5081,8 @@ async fn handle_terminal(
     );
 
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let mut pending_input = String::new();
+    let mut pending_input = terminal_input::TerminalInput::default();
+    let mut terminal_queries = terminal_input::TerminalQueries::default();
 
     let drained = run_ws_with_shutdown_deadline(&shutdown_token, async {
     loop {
@@ -5156,6 +5165,7 @@ async fn handle_terminal(
                                 recorder = None;
                             }
                         }
+                        terminal_queries.observe_output(&data, Instant::now());
                         drain_handle.begin_send().await;
                         if ws_tx.send(Message::Binary(data.into())).await.is_err() {
                             drain_handle.end_send().await;
@@ -5179,12 +5189,11 @@ async fn handle_terminal(
             incoming = ws_rx.next() => {
                 match incoming {
                     Some(Ok(Message::Binary(data))) => {
-                        let input = String::from_utf8_lossy(&data);
-                        let (completed_commands, next_pending) =
-                            split_completed_session_commands(&pending_input, &input);
+                        let frame =
+                            pending_input.project(&data, &mut terminal_queries, Instant::now());
                         let mut authorized_commands = Vec::new();
                         let mut denied = false;
-                        for command in &completed_commands {
+                        for command in &frame.commands {
                             let targets = vec![(host_name.clone(), tags.clone())];
                             if let Err((_, Json(error))) =
                                 reject_if_rate_limited(&state, &source, &targets, command).await
@@ -5195,7 +5204,7 @@ async fn handle_terminal(
                                 )).await;
                                 continue;
                             }
-                            match authorize_command(
+                            match authorize_command_inner(
                                 &auth.scope,
                                 &source,
                                 &host_name,
@@ -5205,11 +5214,12 @@ async fn handle_terminal(
                                 false,
                                 None,
                                 None,
+                                AuthorizationUse::TerminalFrame,
                             )
                             .await
                             {
-                                Ok((risk, _)) => {
-                                    authorized_commands.push((command.clone(), risk));
+                                Ok(authorization) => {
+                                    authorized_commands.push((command, authorization));
                                 }
                                 Err((_, Json(error))) => {
                                     denied = true;
@@ -5219,22 +5229,32 @@ async fn handle_terminal(
                                 }
                             }
                         }
-                        pending_input = next_pending;
                         if denied {
                             continue;
                         }
-                        if terminal_tx.send(TerminalCommand::Input(data.to_vec())).is_err() {
+                        let (written, result) = tokio::sync::oneshot::channel();
+                        if terminal_tx.send(TerminalCommand::InputWithAck(data.to_vec(), written)).is_err() {
                             break;
                         }
-                        for (command, risk) in authorized_commands {
-                            append_operation_audit(
+                        match result.await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => {
+                                let _ = ws_tx.send(Message::Text(
+                                    serde_json::json!({"type":"error","error":error}).to_string().into()
+                                )).await;
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                        pending_input = frame.next;
+                        terminal_queries.commit(&frame.matched_queries);
+                        for (command, authorization) in authorized_commands {
+                            append_terminal_input_audit(
                                 &source,
                                 &host_name,
-                                &format!("terminal command {command}"),
-                                risk,
-                                Some(0),
-                                0,
-                                None,
+                                command,
+                                authorization.risk,
+                                authorization.approved_by_human,
                             );
                         }
                     }

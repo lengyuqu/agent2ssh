@@ -101,6 +101,7 @@ pub struct EmbeddedSshConnectionInfo {
 #[derive(Debug)]
 pub enum TerminalCommand {
     Input(Vec<u8>),
+    InputWithAck(Vec<u8>, tokio::sync::oneshot::Sender<Result<(), String>>),
     Resize { cols: u32, rows: u32 },
     Close,
 }
@@ -2531,6 +2532,16 @@ fn run_terminal(
                         }
                     }
                     let _ = channel.flush();
+                }
+                TerminalCommand::InputWithAck(data, written) => {
+                    let result = channel.write_all(&data).and_then(|()| channel.flush());
+                    let failed = result.is_err();
+                    let _ = written.send(result.map_err(|error| {
+                        format!("terminal input delivery could not be confirmed: {error}")
+                    }));
+                    if failed {
+                        return Ok(());
+                    }
                 }
                 TerminalCommand::Resize { cols, rows } => {
                     channel.request_pty_size(cols.max(1), rows.max(1), None, None)?;

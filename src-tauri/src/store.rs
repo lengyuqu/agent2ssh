@@ -1153,6 +1153,20 @@ pub fn append_audit_with_decision(
     source: Option<&str>,
     decision: Option<(AuditDecision, &str)>,
 ) -> Result<()> {
+    append_audit_record(
+        result, risk_level, reason, change_id, source, decision, None,
+    )
+}
+
+fn append_audit_record(
+    result: &ExecResult,
+    risk_level: RiskLevel,
+    reason: Option<&str>,
+    change_id: Option<&str>,
+    source: Option<&str>,
+    decision: Option<(AuditDecision, &str)>,
+    delivery: Option<(&str, &str)>,
+) -> Result<()> {
     use chrono::Utc;
     use uuid::Uuid;
 
@@ -1160,8 +1174,13 @@ pub fn append_audit_with_decision(
     let _guard = audit_write_lock()?;
     rotate_audit_if_needed_unlocked(10 * 1024 * 1024)?; // 10 MB default
                                                         // Finding 16: Derive action and outcome from the ExecResult.
-    let action = derive_audit_action(&result.command);
-    let outcome = derive_audit_outcome(result.exit_code, risk_level);
+    let (action, outcome) = match delivery {
+        Some((action, outcome)) => (Some(action.to_owned()), Some(outcome.to_owned())),
+        None => (
+            derive_audit_action(&result.command),
+            derive_audit_outcome(result.exit_code, risk_level),
+        ),
+    };
     let mut original_command = None;
     let (decision, decided_by) = match decision {
         Some((decision, by)) => (Some(decision), Some(by.to_string())),
@@ -1246,6 +1265,44 @@ pub fn append_operation_audit(
         risk_unclassified: false,
     };
     let _ = append_audit(&result, risk, reason, None, Some(source));
+}
+
+/// Record the successful submission of bytes to a PTY's SSH channel. The
+/// channel has no shell exit status and this record carries its own decision.
+pub fn append_terminal_input_audit(
+    source: &str,
+    host: &str,
+    command: &str,
+    risk: RiskLevel,
+    approved_by_human: bool,
+) {
+    let result = ExecResult {
+        host: host.to_string(),
+        command: format!("terminal command {command}"),
+        exit_code: None,
+        stdout: String::new(),
+        stderr: String::new(),
+        duration_ms: 0,
+        risk_level: risk,
+        truncated: false,
+        dropped_bytes: 0,
+        side_effect: None,
+        risk_unclassified: false,
+    };
+    let decision = if approved_by_human {
+        (AuditDecision::Approved, "human")
+    } else {
+        (AuditDecision::AutoAllowed, "rule")
+    };
+    let _ = append_audit_record(
+        &result,
+        risk,
+        None,
+        None,
+        Some(source),
+        Some(decision),
+        Some(("terminal_send", "submitted")),
+    );
 }
 
 /// Finding 16: Derive the action category from the command string.

@@ -542,7 +542,7 @@ wscat -c "ws://127.0.0.1:7722/terminal?host=web1&token=$TOKEN"
 
 `recording_id` 在终端录制关闭时为 `null`；`terminal_id` 是 `/terminal/broadcast` 系列路由接受的临时 ID。**这一帧不含服务器 banner**：banner 会暴露 SSH 实现与版本，传输层只把它留着给 SFTP 决定写入分块，不对外发。
 
-随后终端输入输出使用 binary frame 传输原始字节。调整窗口大小时发送文本控制帧：
+随后终端输入输出使用 binary frame 传输原始字节。审批按完成行解析跨帧 UTF-8，并排除同一 PTY 最近发起的受支持查询应答、已启用的焦点报告与括号粘贴边界。粘贴中的换行仍逐行审批。若帧内有任一行被拒绝，整帧丢弃，之前已通过的输入片段可能留在远端。调整窗口大小时发送文本控制帧：
 
 ```json
 {"type": "resize", "cols": 120, "rows": 36}
@@ -554,7 +554,7 @@ wscat -c "ws://127.0.0.1:7722/terminal?host=web1&token=$TOKEN"
 
 ## Audit
 
-查询执行审计日志：
+查询执行审计日志。终端输入成功送入 SSH 通道时，审计返回 `terminal_send`、`submitted` 和 `exit_code: null`。实际的人工批准记为 `approved / human`，规则放行记为 `auto_allowed / rule`。远端 shell 退出码由普通执行接口提供。
 
 ```bash
 curl -H "$AUTH" "http://127.0.0.1:7722/audit?limit=50"

@@ -2285,7 +2285,7 @@ const HANDLER_STATUS: [(&str, &str); 10] = [
 /// helper nor `reject_if_rate_limited`. Both routes document 403 and 429 today,
 /// so listing the wrapper costs nothing and makes those two codes as hard to
 /// delete as any other route's.
-const HELPER_STATUS: [(&str, &str); 31] = [
+const HELPER_STATUS: [(&str, &str); 33] = [
     // 400 — validation that lives below the handler.
     ("ensure_command_length(", "400"),
     ("validate_terminal_broadcast_request(", "400"),
@@ -2296,6 +2296,7 @@ const HELPER_STATUS: [(&str, &str); 31] = [
     ("preflight_sftp_rm_rf(", "400"),
     // 403 — scope, admin and rejected approval.
     ("authorize_command(", "403"),
+    ("authorize_command_inner(", "403"),
     ("authorize_targets(", "403"),
     ("check_daemon_scope(", "403"),
     ("terminal_broadcast_preview_results(", "403"),
@@ -2306,6 +2307,7 @@ const HELPER_STATUS: [(&str, &str); 31] = [
     ("require_recording_admin(", "403"),
     // 408 — the approval wait.
     ("authorize_command(", "408"),
+    ("authorize_command_inner(", "408"),
     ("authorize_targets(", "408"),
     ("preflight_guarded_request(", "408"),
     ("preflight_rewritable_request(", "408"),
@@ -3481,7 +3483,11 @@ fn chain(cleaned: &str) -> Vec<&'static str> {
         ),
         (
             "authorize",
-            ["authorize_command(", "authorize_targets(", ""],
+            [
+                "authorize_command(",
+                "authorize_targets(",
+                "authorize_command_inner(",
+            ],
         ),
     ];
     let mut at: Vec<(usize, &'static str)> = Vec::new();
@@ -3993,8 +3999,8 @@ fn api_yaml_documents_the_codes_each_handler_can_return() {
 /// that — a status helper only the rate limiter itself calls, so no route body
 /// ever contained it — and nothing noticed, because the table's only consumer is
 /// a filter that fails open when a needle misses. A typo in a needle is the same
-/// failure: renaming `authorize_command(` to `authorize_command_inner(` unbinds
-/// nine routes' 408s at once.
+/// failure: renaming an authorization call without updating its match can
+/// unbind many routes' 408s at once.
 ///
 /// Delegates are part of the search because an exemption may legitimately point
 /// at a callee that folds the refusal; `handler_body_of` panics on a name the

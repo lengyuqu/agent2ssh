@@ -391,8 +391,8 @@ components:
           nullable: true
           description: "The command as requested, when the approver ran a rewritten one (then `command` is what ran)"
         side_effect: { type: string, nullable: true, description: "Caller-declared impact for this entry" }
-        action:      { type: string, nullable: true, description: "Operation category, e.g. exec, sftp_upload, forward_add, config_update" }
-        outcome:     { type: string, nullable: true, description: "success, blocked, error or timeout, derived from exit_code and risk_level" }
+        action:      { type: string, nullable: true, description: "Operation category, e.g. exec, terminal_send, sftp_upload, forward_add, config_update" }
+        outcome:     { type: string, nullable: true, description: "success, blocked, error or timeout for execution; submitted for bytes written to a terminal SSH channel" }
         risk_unclassified: { type: boolean, description: "Present only when true: the recorded risk level is not a trustworthy verdict (see ExecResult)" }
 
     AgentEvent:
@@ -2046,9 +2046,17 @@ paths:
         measured from the cancellation rather than an idle timeout.
         Terminal connections use the embedded SSH transport, including
         jump-host proxy channels, and do not require system `ssh` or `sshpass`.
-        Completed input lines are
-        authorized before bytes are forwarded to the remote PTY; denied input is
-        reported as an error frame and dropped. A rejected approval, an approval
+        The daemon assembles complete input lines across binary frames before
+        decoding UTF-8 for authorization. Matching replies to recent terminal
+        queries on this PTY, enabled focus reports and bracketed-paste delimiters
+        are omitted from command text. The SSH channel still receives the
+        original bytes, and pasted lines are checked individually.
+        If any line is denied, the entire incoming frame is dropped. Earlier
+        accepted frames may already have reached the terminal. Successful
+        writes are audited with action `terminal_send`, outcome `submitted`,
+        `exit_code: null` and an explicit human or rule authorization decision.
+        This records acceptance by the SSH channel. Shell exit status is
+        unavailable. A rejected approval, an approval
         that times out — the `408` a REST route answers — and a rate-limit
         refusal all arrive as the same error frame, which carries the message
         and no status, so a client reading this route learns which refusal it

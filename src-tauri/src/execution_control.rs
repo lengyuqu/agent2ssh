@@ -39,6 +39,7 @@ pub struct CommandAuthorizationInput<'a> {
 pub struct CommandAuthorization {
     pub risk: RiskLevel,
     pub approved: bool,
+    pub approved_by_human: bool,
     /// The command to run instead of the requested one, when an approver
     /// rewrote it. `None` means run the command as requested.
     pub command: Option<String>,
@@ -453,6 +454,31 @@ where
     F: FnOnce(ApprovalPrompt) -> Fut,
     Fut: Future<Output = Result<ApprovalOutcome, String>>,
 {
+    authorize_with_approval(input, approval, true).await
+}
+
+/// A PTY frame can contain several commands and may be withheld as a unit.
+/// Keep each decision with that frame, outside the legacy exec audit queue.
+pub async fn authorize_terminal_command<F, Fut>(
+    input: CommandAuthorizationInput<'_>,
+    approval: F,
+) -> Result<CommandAuthorization, CommandAuthorizationError>
+where
+    F: FnOnce(ApprovalPrompt) -> Fut,
+    Fut: Future<Output = Result<ApprovalOutcome, String>>,
+{
+    authorize_with_approval(input, approval, false).await
+}
+
+async fn authorize_with_approval<F, Fut>(
+    input: CommandAuthorizationInput<'_>,
+    approval: F,
+    remember_for_exec_audit: bool,
+) -> Result<CommandAuthorization, CommandAuthorizationError>
+where
+    F: FnOnce(ApprovalPrompt) -> Fut,
+    Fut: Future<Output = Result<ApprovalOutcome, String>>,
+{
     check_daemon_scope(input.auth_scope, input.host, input.tags, input.command)
         .map_err(CommandAuthorizationError::ScopeDenied)?;
 
@@ -515,6 +541,7 @@ where
             // multi-host exec flips `force` for high-risk hosts exactly as if
             // a card had been waved through.
             approved: input.human_approved || mode != crate::approval::ApprovalPosture::Ask,
+            approved_by_human: input.human_approved,
             command: None,
         });
     }
@@ -541,10 +568,13 @@ where
         .map_err(CommandAuthorizationError::Internal)?
     {
         ApprovalOutcome::Approved => {
-            note_human_approval(input.host, input.command);
+            if remember_for_exec_audit {
+                note_human_approval(input.host, input.command);
+            }
             Ok(CommandAuthorization {
                 risk,
                 approved: true,
+                approved_by_human: true,
                 command: None,
             })
         }
@@ -571,10 +601,13 @@ where
                     message: format!("{message}: '{rewritten}'"),
                 });
             }
-            note_human_rewrite(input.host, &rewritten, input.command);
+            if remember_for_exec_audit {
+                note_human_rewrite(input.host, &rewritten, input.command);
+            }
             Ok(CommandAuthorization {
                 risk,
                 approved: true,
+                approved_by_human: true,
                 command: Some(rewritten),
             })
         }

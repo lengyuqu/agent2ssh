@@ -1123,7 +1123,7 @@ per_minute = 10
 max_sessions = 2
 ```
 
-`per_minute = 0` 或 `max_sessions = 0` 表示该维度不限额。速率限额的完整覆盖面见本节开头的清单，不是只有 WebSocket：在 WebSocket terminal 上它按 **completed-line input** 计（每写完一行算一次），而不是按连接或按帧。session 并发限额覆盖 session open 与 WebSocket terminal open。超限请求返回 HTTP 429，写入 `blocked` audit，并发布 `limit_rejected` 事件。
+`per_minute = 0` 或 `max_sessions = 0` 表示该维度不限额。速率限额的完整覆盖面见本节开头的清单，不是只有 WebSocket：在 WebSocket terminal 上它按 **completed-line input** 计（每写完一行算一次），而不是按连接或按帧。session 并发限额覆盖 session open 与 WebSocket terminal open。超限请求返回 HTTP 429，写入 `blocked` audit，并发布 `limit_rejected` 事件。 交互式终端会在收到完整行后检查限额。已识别的协议应答与粘贴边界不计入命令文本，也不会额外产生执行审计。
 
 ---
 
