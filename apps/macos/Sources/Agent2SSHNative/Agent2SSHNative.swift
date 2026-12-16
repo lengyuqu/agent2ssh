@@ -1,0 +1,298 @@
+import AppKit
+import SwiftUI
+
+@main
+struct Agent2SSHNativeApp: App {
+    @NSApplicationDelegateAdaptor(AppLifecycle.self) private var app
+
+    var body: some Scene {
+        Window("Agent2SSH Native", id: "main") {
+            MainWindow(workspace: app.workspace)
+                .frame(minWidth: 950, minHeight: 500)
+                .background(WindowCloseHook(workspace: app.workspace))
+                .task { app.workspace.start() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    app.workspace.refresh()
+                }
+        }
+        .defaultSize(width: 1_190, height: 680)
+        .commands {
+            CommandMenu("主机") {
+                Button("搜索主机") { app.workspace.searchFocus = UUID() }
+                    .keyboardShortcut("f")
+            }
+        }
+        Settings { SettingsView(workspace: app.workspace) }
+    }
+}
+
+@MainActor
+final class AppLifecycle: NSObject, NSApplicationDelegate {
+    let workspace = Workspace()
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) { workspace.stop() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let terminal = workspace.terminal, !terminal.isClosed else { return .terminateNow }
+        guard TerminalClosePrompt.confirm(terminal, quitting: true) else { return .terminateCancel }
+        terminal.close()
+        return .terminateNow
+    }
+}
+
+private enum ConsolePage: String, CaseIterable, Identifiable {
+    case terminal, activity, audit, credentials
+    var id: String { rawValue }
+    var title: LocalizedStringKey {
+        switch self {
+        case .terminal: "终端"
+        case .activity: "活动"
+        case .audit: "审计"
+        case .credentials: "凭据"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .terminal: "terminal"
+        case .activity: "list.bullet"
+        case .audit: "doc.text.magnifyingglass"
+        case .credentials: "lock"
+        }
+    }
+}
+
+private struct MainWindow: View {
+    let workspace: Workspace
+    @State private var page = ConsolePage.terminal
+    @State private var replacement: TerminalReplacement?
+    @State private var gateMenu = false
+    @State private var gateReason = ""
+
+    private var promptPollingRevision: UUID? {
+        guard workspace.credentials.supported, page == .credentials || workspace.authenticating else { return nil }
+        return workspace.credentials.revision
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HSplitView {
+                HostSidebar(workspace: workspace, open: open)
+                    .frame(minWidth: 185, idealWidth: 220, maxWidth: 280)
+                VStack(spacing: 0) {
+                    navigation
+                    if let replacement, let current = workspace.terminal, current === replacement.from, !current.isClosed {
+                        replacementBar(replacement)
+                    }
+                    Divider()
+                    ZStack {
+                        TerminalPage(workspace: workspace, open: open)
+                            .opacity(page == .terminal ? 1 : 0)
+                            .allowsHitTesting(page == .terminal)
+                            .accessibilityHidden(page != .terminal)
+                        switch page {
+                        case .terminal: EmptyView()
+                        case .activity: ActivityView(review: workspace.review, online: workspace.eventStreamOnline)
+                        case .audit: AuditView(workspace: workspace)
+                        case .credentials: CredentialsView(store: workspace.credentials, available: workspace.available)
+                        }
+                    }
+                }
+                .frame(minWidth: 445, maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
+                ApprovalPanel(workspace: workspace)
+                    .frame(minWidth: 260, idealWidth: 305, maxWidth: 380)
+            }
+            Divider()
+            footer
+        }
+        .toolbar {
+            ToolbarItemGroup {
+                Button("刷新", systemImage: "arrow.clockwise") { workspace.retry() }
+                    .disabled(workspace.discovering)
+                    .help("刷新服务状态、主机与待审批请求")
+                    .accessibilityIdentifier("refresh")
+                gateControl
+            }
+        }
+        .task(id: promptPollingRevision) {
+            if promptPollingRevision != nil { await workspace.credentials.pollPrompts() }
+        }
+        .onChange(of: page) { _, current in
+            workspace.terminal?.visible = current == .terminal
+            if current == .terminal {
+                Task { @MainActor in workspace.terminal?.focus() }
+            }
+        }
+    }
+
+    private var navigation: some View {
+        HStack(spacing: 4) {
+            ForEach(ConsolePage.allCases) { destination in
+                Button {
+                    page = destination
+                } label: {
+                    HStack(spacing: 4) {
+                        Label(destination.title, systemImage: destination.icon)
+                        if destination == .credentials {
+                            let count = workspace.credentials.pending.filter {
+                                workspace.credentials.answerStates[$0.nonce] == nil
+                            }.count
+                            if count > 0 { Text(count, format: .number).monospacedDigit() }
+                        }
+                    }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(page == destination ? Color.accentColor.opacity(0.15) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(page == destination ? [.isSelected] : [])
+                .accessibilityIdentifier("page-\(destination.id)")
+            }
+            Spacer()
+            if let session = workspace.terminal, page != .terminal {
+                Label(session.host, systemImage: session.isClosed ? "circle" : "terminal")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .help(session.status)
+            }
+        }
+        .padding(9)
+    }
+
+    private struct TerminalReplacement {
+        let from: TerminalSession
+        let to: String
+    }
+
+    private func open(_ host: String) {
+        if let current = workspace.terminal, !current.isClosed, current.host != host {
+            replacement = TerminalReplacement(from: current, to: host)
+            return
+        }
+        replacement = nil
+        page = .terminal
+        workspace.terminal?.visible = true
+        workspace.openTerminal(for: host)
+    }
+
+    private func replacementBar(_ replacement: TerminalReplacement) -> some View {
+        HStack {
+            Text("切换到 \(replacement.to) 会关闭 \(replacement.from.host) 的终端。").font(.callout)
+            Spacer(minLength: 8)
+            Button("取消") { self.replacement = nil }
+                .accessibilityIdentifier("cancel-terminal-switch")
+            Button("关闭并切换") {
+                workspace.openTerminal(for: replacement.to, replacing: replacement.from)
+                page = .terminal
+                self.replacement = nil
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!workspace.available)
+            .accessibilityIdentifier("confirm-terminal-switch")
+        }
+        .padding(10)
+        .background(.orange.opacity(0.13))
+    }
+
+    private var gateControl: some View {
+        Button {
+            gateReason = ""
+            gateMenu.toggle()
+        } label: {
+            Label(workspace.gate?.paused == true ? "已暂停" : "执行控制",
+                  systemImage: workspace.gate?.paused == true ? "pause.circle.fill" : "play.circle")
+        }
+        .disabled(!workspace.available || workspace.gate == nil || workspace.gateChanging)
+        .accessibilityIdentifier("gate-control")
+        .popover(isPresented: $gateMenu, arrowEdge: .bottom) {
+            if let gate = workspace.gate {
+                VStack(alignment: .leading, spacing: 11) {
+                    Label(gate.paused ? "执行已暂停" : "允许执行",
+                          systemImage: gate.paused ? "pause.circle" : "play.circle")
+                        .font(.headline)
+                    Text(gate.paused ? "恢复后，新的请求将继续遵循当前执行策略。"
+                         : "暂停将阻止受执行开关管控的新请求。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    if let reason = gate.reason { Text(reason).textSelection(.enabled) }
+                    TextField("原因（可选）", text: $gateReason)
+                        .accessibilityIdentifier("gate-reason")
+                    HStack {
+                        Spacer()
+                        Button(gate.paused ? "恢复执行" : "暂停执行") {
+                            let reason = gateReason.trimmingCharacters(in: .whitespacesAndNewlines)
+                            workspace.setGate(paused: !gate.paused, reason: reason.isEmpty ? nil : reason)
+                            gateMenu = false
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier(gate.paused ? "gate-resume" : "gate-pause")
+                    }
+                }
+                .padding(15)
+                .frame(width: 295)
+            }
+        }
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let failure = workspace.actionError ?? workspace.refreshError {
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+                    .help(failure)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("action-error")
+            } else if let notice = workspace.actionNotice {
+                Text(notice).accessibilityIdentifier("action-notice")
+            }
+            HStack(spacing: 12) {
+                Text(workspace.status)
+                    .lineLimit(1)
+                    .help(workspace.status)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("daemon-status")
+                Divider().frame(height: 10)
+                Label(workspace.eventStreamOnline ? "事件在线" : "事件离线",
+                      systemImage: workspace.eventStreamOnline ? "dot.radiowaves.left.and.right" : "wifi.slash")
+                    .help(workspace.eventError ?? "daemon 事件订阅")
+                    .accessibilityIdentifier("events-status")
+                if let sync = workspace.syncedAt {
+                    Divider().frame(height: 10)
+                    Text("同步于 \(sync.formatted(date: .omitted, time: .standard))")
+                        .accessibilityIdentifier("last-sync")
+                }
+                Spacer(minLength: 5)
+                if let gate = workspace.gate {
+                    Label(gate.paused ? "执行已暂停" : "执行开启", systemImage: gate.paused ? "pause.fill" : "play.fill")
+                        .foregroundStyle(gate.paused ? .orange : .secondary)
+                        .help([gate.updatedBy, gate.reason].compactMap { $0 }.joined(separator: " · "))
+                        .accessibilityIdentifier("gate-status")
+                }
+            }
+            .foregroundStyle(.secondary)
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 7)
+        .padding(.horizontal, 12)
+    }
+}
+
+private struct SettingsView: View {
+    let workspace: Workspace
+
+    var body: some View {
+        Form {
+            LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
+            LabeledContent("本地 daemon", value: workspace.status)
+            if let settings = try? DaemonSettings() {
+                LabeledContent("服务地址", value: settings.address)
+                LabeledContent("配置目录", value: settings.directory.path)
+            }
+        }
+        .textSelection(.enabled)
+        .padding(20)
+        .frame(minWidth: 520)
+    }
+}

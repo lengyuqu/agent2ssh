@@ -1,0 +1,211 @@
+import AppKit
+import SwiftUI
+
+struct CredentialsView: View {
+    let store: CredentialStore
+    let available: Bool
+    @State private var editor: Editor?
+
+    private enum Editor: Identifiable, Equatable {
+        case unlock(UnlockIntent)
+        case answer(AuthenticationPrompt)
+
+        var id: String {
+            switch self {
+            case let .unlock(intent): intent.id
+            case let .answer(prompt): prompt.id
+            }
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if !available {
+                    Label("等待本地 daemon", systemImage: "circle.dotted")
+                } else if !store.supported {
+                    Label("当前 daemon 版本未声明凭据解锁能力。", systemImage: "info.circle")
+                    Text("可通过现有桌面版或 CLI 管理凭据。")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    credentials
+                    Divider()
+                    prompts
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+        }
+        .sheet(item: activeEditor) { item in
+            switch item {
+            case let .unlock(intent):
+                SecretEntrySheet(
+                    title: intent.title, detail: nil, fieldLabel: "主密码",
+                    confirmation: intent == .initialize, submitLabel: intent.title
+                ) { store.unlock(intent, password: $0) }
+            case let .answer(prompt):
+                SecretEntrySheet(
+                    title: "回答 SSH 提示", detail: prompt.promptText, fieldLabel: "一次性应答",
+                    confirmation: false, submitLabel: "发送应答"
+                ) { store.answer(prompt.nonce, value: $0) }
+            }
+        }
+        .onChange(of: store.revision) { _, _ in editor = nil }
+        .onChange(of: store.pending) { _, current in
+            if case let .answer(prompt) = editor, !current.contains(prompt) {
+                editor = nil
+            }
+        }
+    }
+
+    private var activeEditor: Binding<Editor?> {
+        Binding(get: {
+            guard available, store.supported else { return nil }
+            switch editor {
+            case let .unlock(intent): return store.status?.intent == intent ? editor : nil
+            case let .answer(prompt):
+                return !store.promptReadFailed && store.pending.contains(prompt)
+                    && store.answerStates[prompt.nonce] == nil ? editor : nil
+            case nil: return nil
+            }
+        }, set: { editor = $0 })
+    }
+
+    private var credentials: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label(store.status?.label ?? "凭据状态未确认",
+                      systemImage: store.status?.unlocked == true ? "lock.open" : "lock")
+                    .font(.headline)
+                    .accessibilityIdentifier("credential-status")
+                Spacer()
+                Button("刷新凭据", systemImage: "arrow.clockwise") { store.refresh() }
+                    .disabled(store.checkingStatus || store.unlocking)
+                    .accessibilityIdentifier("credential-refresh")
+            }
+            if store.unlocking {
+                ProgressView("正在处理主密码…").controlSize(.small)
+            } else if let intent = store.status?.intent {
+                Button(intent.title) { editor = .unlock(intent) }
+                    .accessibilityIdentifier("credential-open")
+            }
+            if let message = store.unlockMessage {
+                Text(message).font(.callout).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("credential-message")
+            }
+        }
+    }
+
+    private var prompts: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("SSH 认证提示").font(.headline)
+            if store.promptReadFailed {
+                Text("暂时无法读取提示，正在重新查询。")
+                    .foregroundStyle(.secondary)
+            } else if store.pending.isEmpty {
+                Text("没有等待应答的 SSH 提示。")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("prompts-empty")
+            } else {
+                Text("请核对提示内容并手动选择。提示未关联主机，无法辨认来源时请等待该次认证结束。")
+                    .font(.callout).foregroundStyle(.secondary)
+                ForEach(store.pending) { prompt in
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(prompt.promptText).fixedSize(horizontal: false, vertical: true)
+                            Text(prompt.shortID).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 5)
+                        Button(store.answerStates[prompt.nonce]?.label ?? "回答") { editor = .answer(prompt) }
+                            .disabled(store.answerStates[prompt.nonce] != nil)
+                            .accessibilityIdentifier("prompt-answer-\(prompt.shortID)")
+                    }
+                }
+            }
+            if let message = store.promptMessage {
+                Text(message).font(.callout).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("prompt-message")
+            }
+        }
+    }
+}
+
+@MainActor
+private struct SecretEntrySheet: View {
+    let title: String
+    let detail: String?
+    let fieldLabel: String
+    let confirmation: Bool
+    let submitLabel: String
+    let submit: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var primary = NSSecureTextField()
+    @State private var repeated = NSSecureTextField()
+    @State private var validation: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.headline)
+            if let detail { Text(detail).fixedSize(horizontal: false, vertical: true) }
+            SecureEntry(field: primary, label: fieldLabel, identifier: "secret-primary")
+            if confirmation {
+                SecureEntry(field: repeated, label: "再次输入主密码", identifier: "secret-confirmation")
+            }
+            if let validation { Text(validation).foregroundStyle(.orange).font(.callout) }
+            HStack {
+                Spacer()
+                Button("取消") {
+                    clearFields()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("secret-cancel")
+                Button(submitLabel) { submitEntry() }
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("secret-submit")
+            }
+        }
+        .padding(18)
+        .frame(width: 360)
+        .onDisappear { clearFields() }
+    }
+
+    private func submitEntry() {
+        let answer = primary.currentEditor()?.string ?? primary.stringValue
+        let check = confirmation ? (repeated.currentEditor()?.string ?? repeated.stringValue) : answer
+        clearFields()
+        guard !answer.isEmpty else {
+            validation = "请输入\(fieldLabel)。"
+            return
+        }
+        guard answer == check else {
+            validation = "两次输入的主密码不一致。"
+            return
+        }
+        dismiss()
+        submit(answer)
+    }
+
+    private func clearFields() {
+        for field in [primary, repeated] {
+            field.abortEditing()
+            field.stringValue = ""
+        }
+    }
+}
+
+@MainActor
+private struct SecureEntry: NSViewRepresentable {
+    let field: NSSecureTextField
+    let label: String
+    let identifier: String
+
+    func makeNSView(context: Context) -> NSSecureTextField {
+        field.placeholderString = label
+        field.setAccessibilityLabel(label)
+        field.setAccessibilityIdentifier(identifier)
+        return field
+    }
+    func updateNSView(_ nsView: NSSecureTextField, context: Context) {}
+}

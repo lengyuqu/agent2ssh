@@ -1,0 +1,84 @@
+# Agent2SSH Native for macOS
+
+原生控制台支持 daemon 0.6.0 的已有主机配置，通过本地 HTTP、SSE 和 WebSocket 连接同一个服务。SSH 由 daemon 执行，终端由 AppKit 和 SwiftTerm 渲染。
+
+## 使用
+
+- 用 ⌘F 搜索别名、地址、用户名或标签。单击只选择主机，双击或点击「打开终端」才打开 PTY。重新打开当前别名时聚焦原终端。切换到另一台主机会先询问是否关闭原终端。
+- 「保持连接」独立于终端，为 daemon 的后续受控操作保留 SSH 连接。关闭终端窗口会结束该 PTY，保留的连接可以在主机栏手动断开。
+- 切到活动、审计时，终端和当前 SSH 会话保留。右侧持续显示待审批请求、来源、完整命令、风险、有效期和可用的原因及变更编号。批准表示提交决定。审计分别显示授权决定与执行结果，PTY 写入显示为「已送入终端」。
+- 审计每次最多查询 50 条，服务端可按主机、来源、授权决定、时间和文字筛选。结果筛选作用于本次返回的记录。用时间范围缩小查询窗口。
+- 工具栏提供刷新和暂停、恢复执行。暂停会阻止新的受控请求。终端错误可能出现在握手或发送输入期间。输入被拒绝时，请核对远端当前行，需要时按 Control-C 清除。
+- 事件流离线时可以手动刷新。重新订阅会补查主机、保持连接、审批和执行状态。活动中标出离线空档，审计提供可追查的记录。若写入回复丢失，控制台显示「结果待确认」并刷新状态。审批可按原请求核对，提交须再次由用户决定。
+- ⌘, 打开诊断设置，⌘W 或窗口关闭按钮结束当前窗口，⌘Q 退出应用。活跃终端会先请求确认。
+
+- 「凭据」页显示 daemon 内的凭据库状态。首次设置需输入两遍主密码。已有凭据库可以直接解锁，现有终端继续运行。若解锁回复丢失，窗口会重新检查状态。
+- SSH 交互认证期间，或打开「凭据」页时，可查看 daemon 正在等待的提示。确认是自己发起的认证后，手动选择对应提示并输入一次应答。取消仅清除本地输入，提示仍由 SSH 操作处理或等待到期。凭据库的主密码用于本地解锁，SSH 应答用于选中的远端挑战。
+- 仅当兼容的 daemon 在 `/health` 声明 `secrets.unlock` 时显示管理控件。兼容的旧构建仍支持原有终端、主机列表、审批和审计。
+
+主机配置、密钥、主密码变更和信任记录继续通过 CLI 或 Tauri 管理。
+
+## 构建和验证
+
+需要 macOS、Swift 6.2 或更高版本、仓库锁定的 Rust 工具链和 Python 3。以下命令从仓库根目录运行。
+
+```sh
+swift test --package-path apps/macos --disable-automatic-resolution
+apps/macos/scripts/build-app.sh release
+app="$PWD/apps/macos/.build/Agent2SSH Native.app"
+codesign --verify --deep --strict "$app"
+apps/macos/scripts/smoke.py --app "$app"
+apps/macos/scripts/smoke.py --app "$app" --faults
+apps/macos/scripts/smoke.py --app "$app" --ui
+```
+
+Release 包提供匹配的 `agent2ssh` 和 `agent2ssh-daemon`，以及本地 ad hoc 签名。SwiftTerm 版本由 `Package.resolved` 锁定。普通 Swift 测试会跳过真实进程套件。冒烟脚本使用系统 OpenSSH、高位回环端口、一次性密钥与配置目录。故障套件仅在回环中断 SSE 或丢弃一次真实 daemon 响应，覆盖审批补拉、gate 回复丢失、实际请求次数、只允许人工操作的策略和热更新限流。
+
+`--ui` 启动独立测试 bundle。选中 `poc` 后打开终端。可执行 `echo A2S_POC_ALLOW` 后批准，再执行 `echo A2S_POC_DENY` 后拒绝。第二台测试主机 `poc-b` 可用于取消或确认替换终端。审批夹具有效期为 8 秒。关闭应用后，脚本会验证测试 daemon 仍然在线，然后清理测试进程与临时目录。每次都用此脚本启动测试实例，退出后按 PID 停止访问辅助功能，避免应用以普通用户配置重开。
+
+使用实际的多轮 SSH 认证夹具复验凭据功能。安装依赖到一次性 Python 虚拟环境后运行下列命令。脚本同时启动高位回环 OpenSSH，在真实 PTY 上确认解锁前后仍是同一个远端 shell。
+
+```sh
+python3 -m venv /tmp/agent2ssh-credential-venv
+/tmp/agent2ssh-credential-venv/bin/pip install paramiko websocket-client
+/tmp/agent2ssh-credential-venv/bin/python apps/macos/scripts/credential-smoke.py --app "$app"
+```
+
+普通冒烟脚本的临时 `security` 替身拒绝所有 Keychain 操作。凭据夹具的替身只在测试目录内保存和读取合成的自动解锁数据。系统 Keychain 验收需在隔离 macOS 用户下单独进行。
+
+## 本地服务
+
+`AGENT2SSH_CONFIG_DIR` 默认是 `~/.agent2ssh`，`AGENT2SSH_DAEMON_ADDR` 默认是 `127.0.0.1:7722`。连接前校验健康响应、配置目录、PID 记录、CLI 状态和 daemon 版本。出现冲突时可在窗口底部查看诊断。关闭应用不停止共享 daemon。服务重启后可按「刷新」恢复发现，重新打开终端会新建 PTY。
+
+## 实测终端输入法
+
+通过 `smoke.py --ui` 打开 `poc`，先在 ABC 输入源下运行以下命令。脚本从远端 PTY 读取原始字节并输出十六进制。
+
+```sh
+python3 - <<'PY'
+import os
+import termios
+import tty
+
+with open("/dev/tty", "rb", buffering=0) as terminal:
+    fd = terminal.fileno()
+    previous = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        print("READY. Press Control-] to stop.", end="\r\n", flush=True)
+        while chunk := os.read(fd, 256):
+            before, stop, _ = chunk.partition(b"\x1d")
+            if before:
+                print(before.hex(" "), end="\r\n", flush=True)
+            if stop:
+                break
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, previous)
+PY
+```
+
+1. 聚焦终端后切到微信拼音中文模式，输入 `zhongwen`。候选应显示在光标附近，预编辑与 Esc 取消均应产生零字节。
+2. 再输入 `zhongwen` 后按 1，核对只收到一次 `e4 b8 ad e6 96 87`。单独按 Return 应收到一次 `0d`。
+3. 候选打开时试用方向键和退格，应产生零字节。恢复 `zhongwen` 后按空格，核对中文只提交一次。连续输入四行复查。
+4. 候选关闭后按 Control-C，核对 `03`。切回 ABC，`abc`、退格、左方向键应分别产生 `61 62 63`、`7f` 和 `1b 5b 44`。
+5. 保持选中微信拼音，重新打开终端并用相同探针复查首次输入。测试候选、取消、提交和独立回车。

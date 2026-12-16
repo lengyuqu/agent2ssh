@@ -1,0 +1,81 @@
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class ReviewStore {
+    enum Activity: Identifiable {
+        case event(DaemonEvent)
+        case gap(UUID, Date)
+
+        var id: String {
+            switch self {
+            case .event(let event): event.id
+            case .gap(let id, _): id.uuidString
+            }
+        }
+    }
+
+    private(set) var approvals = [Approval]()
+    private(set) var approvalTime: Date?
+    private(set) var activity = [Activity]()
+    var audit = [AuditEntry]()
+    var auditTime: Date?
+    var auditError: String?
+    var auditLoading = false
+    var auditQuery = AuditQuery()
+
+    @ObservationIgnored private var recentEvents = RecentEvents(capacity: 512)
+    @ObservationIgnored private var decided = [String: String]()
+
+    func record(_ event: DaemonEvent) -> Bool {
+        guard recentEvents.insert(event.id) else { return false }
+        // These are metadata for the terminal stream, frequently emitted
+        // per chunk. The user-facing feed tracks lifecycle and decisions.
+        if !["stream_connected", "session_input", "session_output", "exec_output"].contains(event.eventType) {
+            prepend(.event(event))
+        }
+        return true
+    }
+
+    func markGap() { prepend(.gap(UUID(), .now)) }
+
+    private func prepend(_ item: Activity) {
+        activity.insert(item, at: 0)
+        if activity.count > 200 { activity.removeLast() }
+    }
+
+    func replaceApprovals(_ snapshot: [Approval]) {
+        let sorted = snapshot.sorted { $0.requestedAt > $1.requestedAt }
+        var known = Set<String>()
+        approvals = sorted.filter { known.insert($0.id).inserted }
+        // A decision that was already acknowledged cannot become pending
+        // again if an older snapshot finishes after the POST.
+        decided = decided.filter { id, _ in approvals.contains { $0.id == id && $0.status == "pending" } }
+        approvalTime = .now
+    }
+
+    func markDecided(_ id: String, status: String) { decided[id] = status }
+
+    func status(of approval: Approval) -> String {
+        approval.status == "pending" ? decided[approval.id] ?? approval.status : approval.status
+    }
+
+    var pending: [Approval] {
+        approvals.filter { status(of: $0) == "pending" }.reversed()
+    }
+
+    var resolved: [Approval] {
+        approvals.filter { status(of: $0) != "pending" }
+    }
+
+    func reset() {
+        approvals.removeAll()
+        approvalTime = nil
+        decided.removeAll()
+        recentEvents = RecentEvents(capacity: 512)
+        activity.removeAll()
+        audit.removeAll()
+        auditTime = nil
+        auditError = nil
+    }
+}

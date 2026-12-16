@@ -1,0 +1,180 @@
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class CredentialStore {
+    private(set) var supported = false
+    private(set) var status: CredentialStatus?
+    private(set) var pending: [AuthenticationPrompt] = []
+    enum AnswerState {
+        case sending, delivered, expired, unknown
+
+        var label: String {
+            switch self {
+            case .sending: "正在发送"
+            case .delivered: "已提交"
+            case .expired: "已过期"
+            case .unknown: "待确认"
+            }
+        }
+    }
+
+    private(set) var answerStates: [String: AnswerState] = [:]
+    private(set) var checkingStatus = false
+    private(set) var unlocking = false
+    private(set) var unlockMessage: String?
+    private(set) var promptMessage: String?
+    private(set) var promptReadFailed = false
+    private(set) var revision: UUID?
+
+    @ObservationIgnored private var daemon: Daemon?
+    @ObservationIgnored private var unlockTask: Task<Void, Never>?
+    @ObservationIgnored private var statusTask: Task<Void, Never>?
+    @ObservationIgnored private var answerTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var refreshPromptAfterSubmission: Task<Void, Never>?
+
+    func bind(_ daemon: Daemon, health: Health) {
+        let supported = health.supportsCredentials
+        if self.revision != health.revision || self.supported != supported {
+            reset()
+        }
+        self.daemon = daemon
+        self.revision = health.revision
+        self.supported = supported
+        refresh()
+    }
+
+    func reset() {
+        if unlocking { unlockMessage = "解锁结果待确认，连接恢复后将重新读取状态。" }
+        if !answerTasks.isEmpty { promptMessage = "应答结果待确认，请查看原 SSH 操作。" }
+        revision = nil
+        daemon = nil
+        supported = false
+        status = nil
+        pending = []
+        answerStates = [:]
+        promptReadFailed = false
+        checkingStatus = false
+        unlocking = false
+        statusTask?.cancel()
+        statusTask = nil
+        unlockTask?.cancel()
+        unlockTask = nil
+        answerTasks.values.forEach { $0.cancel() }
+        answerTasks = [:]
+        refreshPromptAfterSubmission?.cancel()
+    }
+
+    func refresh() {
+        guard supported, let daemon, let revision, !unlocking, statusTask == nil else { return }
+        checkingStatus = true
+        statusTask = Task { [weak self] in
+            guard let self else { return }
+            await self.readStatus(from: daemon, revision: revision)
+            guard self.revision == revision, !Task.isCancelled else { return }
+            self.statusTask = nil
+            self.checkingStatus = false
+        }
+    }
+
+    private func readStatus(from daemon: Daemon, revision: UUID) async {
+        do {
+            let current = try await daemon.get(CredentialStatus.self, "/secrets/status", revision: revision)
+            guard self.revision == revision, !Task.isCancelled else { return }
+            status = current
+        } catch {
+            guard self.revision == revision, !Task.isCancelled else { return }
+            status = nil
+            if unlockMessage == nil { unlockMessage = "凭据状态暂时无法确认，请刷新。" }
+        }
+    }
+
+    func unlock(_ intent: UnlockIntent, password: String) {
+        guard supported, let daemon, let revision, status?.intent == intent, !unlocking else { return }
+        statusTask?.cancel()
+        statusTask = nil
+        checkingStatus = false
+        unlocking = true
+        unlockMessage = nil
+        unlockTask = Task { [weak self] in
+            guard let self else { return }
+            let message: String?
+            do {
+                let result = try await daemon.post(CredentialStatus.self, "/secrets/unlock",
+                                                   body: UnlockCredentials(intent: intent, password: password),
+                                                   revision: revision, timeout: 30)
+                message = result.migrationWarning == nil ? nil : "凭据库已解锁，迁移现有明文凭据时出现问题。"
+            } catch let error as DaemonError where error.status == 400 && error.kind == .response {
+                message = "无法使用该主密码打开凭据库，请检查后重试。"
+            } catch let error as DaemonError where error.status == 409 && error.kind == .response {
+                message = "凭据库状态已变化，正在重新确认。"
+            } catch {
+                message = "解锁结果待确认，正在重新读取凭据状态。"
+            }
+            guard self.revision == revision, !Task.isCancelled else { return }
+            self.unlockMessage = message
+            await self.readStatus(from: daemon, revision: revision)
+            guard self.revision == revision, !Task.isCancelled else { return }
+            self.unlocking = false
+            self.unlockTask = nil
+        }
+    }
+
+    func pollPrompts() async {
+        guard supported, let daemon, let revision else { return }
+        while !Task.isCancelled, self.revision == revision {
+            await readPrompts(from: daemon, revision: revision)
+            try? await Task.sleep(for: .milliseconds(750))
+        }
+    }
+
+    private func readPrompts(from daemon: Daemon, revision: UUID) async {
+        do {
+            let current = try await daemon.get(AuthenticationPrompt.List.self, "/prompts/pending", revision: revision)
+            guard self.revision == revision, !Task.isCancelled else { return }
+            pending = current.pending.sorted { $0.nonce < $1.nonce }
+            promptReadFailed = false
+        } catch {
+            guard self.revision == revision, !Task.isCancelled else { return }
+            promptReadFailed = true
+        }
+    }
+
+    func answer(_ nonce: String, value: String) {
+        guard supported, let daemon, let revision, !promptReadFailed,
+              pending.contains(where: { $0.nonce == nonce }), answerStates[nonce] == nil else { return }
+        answerStates[nonce] = .sending
+        promptMessage = nil
+        answerTasks[nonce] = Task { [weak self] in
+            guard let self else { return }
+            let state: AnswerState
+            let message: String
+            do {
+                let reply = try await daemon.post(AuthenticationPrompt.Receipt.self, "/prompts/respond",
+                                                  body: AuthenticationPrompt.Answer(nonce: nonce, answer: value),
+                                                  revision: revision)
+                if reply.nonce == nonce && reply.status == "responded" {
+                    state = .delivered
+                    message = "已提交应答。请查看原 SSH 操作的结果。"
+                } else {
+                    state = .unknown
+                    message = "应答结果待确认，请查看原 SSH 操作。"
+                }
+            } catch let error as DaemonError where error.status == 404 && error.kind == .response {
+                state = .expired
+                message = "该提示已过期或已被处理。"
+            } catch {
+                state = .unknown
+                message = "应答结果待确认，请查看原 SSH 操作。"
+            }
+            guard self.revision == revision, !Task.isCancelled else { return }
+            self.answerStates[nonce] = state
+            self.promptMessage = message
+            self.answerTasks.removeValue(forKey: nonce)
+            self.refreshPromptAfterSubmission?.cancel()
+            self.refreshPromptAfterSubmission = Task {
+                await self.readPrompts(from: daemon, revision: revision)
+            }
+        }
+    }
+}

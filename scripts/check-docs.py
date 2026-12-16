@@ -33,7 +33,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Directories that never hold product documentation. `.tmp-sync` is a
 # gitignored scratch directory from an older sync tool; it is not part of the
 # tree a release ships, so its links are none of this gate's business.
-SKIP_DIRS = {".git", "node_modules", "target", "dist", "binaries", ".workbuddy", ".tmp-sync"}
+SKIP_DIRS = {".build", ".git", "node_modules", "target", "dist", "binaries", ".workbuddy", ".tmp-sync"}
 
 # Completed plans and evidence reports belong to git history, not the tree.
 FORBIDDEN_DIRS = ("docs/plans", "docs/reports")

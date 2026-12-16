@@ -1,0 +1,437 @@
+import Darwin
+import Foundation
+
+struct Host: Decodable, Identifiable {
+    let name: String
+    let host: String
+    let user: String?
+    let port: Int?
+    let tags: [String]?
+    let aiAllowed: Bool?
+
+    var id: String { name }
+
+    func matches(_ search: String) -> Bool {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty || ([name, address] + (tags ?? [])).contains {
+            $0.localizedCaseInsensitiveContains(query)
+        }
+    }
+    var address: String {
+        let address = host.contains(":") ? "[\(host)]" : host
+        return (user.map { "\($0)@" } ?? "") + "\(address):\(port ?? 22)"
+    }
+}
+
+struct Connection: Decodable {
+    let host: String
+    let connected: Bool
+    let healthy: Bool
+    let reconnecting: Bool
+    let lastError: String?
+}
+
+struct DaemonError: LocalizedError {
+    enum Kind { case diagnostic, response, resultUnknown }
+
+    let message: String
+    var status: Int? = nil
+    var traceId: String? = nil
+    var kind: Kind = .diagnostic
+
+    var errorDescription: String? {
+        let detail = [status.map { "HTTP \($0)" }, message, traceId.map { "追踪 ID \($0)" }]
+            .compactMap { $0 }.joined(separator: " · ")
+        return kind == .resultUnknown ? "结果待确认。请刷新核对。\(detail)" : detail
+    }
+}
+
+struct DaemonSettings: Sendable {
+    let directory: URL
+    let address: String
+    let baseURL: URL
+    let cli: URL
+
+    init(environment: [String: String] = ProcessInfo.processInfo.environment) throws {
+        let fileManager = FileManager.default
+        let override = environment["AGENT2SSH_CONFIG_DIR"]
+        let path = override.flatMap {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+        } ?? fileManager.homeDirectoryForCurrentUser.appending(path: ".agent2ssh").path
+        directory = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        let raw = environment["AGENT2SSH_DAEMON_ADDR"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        address = raw.flatMap { $0.isEmpty ? nil : $0 } ?? "127.0.0.1:7722"
+        guard let parts = URLComponents(string: "http://\(address)"),
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              parts.path.isEmpty, let port = parts.port, (1...65535).contains(port),
+              let hostname = parts.host?.trimmingCharacters(in: CharacterSet(charactersIn: "[]")),
+              let localHost = Self.loopback(hostname),
+              let url = URL(string: "http://\(localHost):\(port)")
+        else { throw DaemonError(message: "AGENT2SSH_DAEMON_ADDR must name a local daemon and port.") }
+        baseURL = url
+        if let helper = environment["AGENT2SSH_NATIVE_CLI"], !helper.isEmpty {
+            cli = URL(fileURLWithPath: helper).standardizedFileURL
+        } else {
+            cli = Bundle.main.bundleURL.appending(path: "Contents/Helpers/agent2ssh")
+        }
+    }
+
+    private static func loopback(_ hostname: String) -> String? {
+        if hostname.lowercased() == "localhost" { return "localhost" }
+        var ipv4 = in_addr()
+        if inet_pton(AF_INET, hostname, &ipv4) == 1 {
+            if ipv4.s_addr == 0 { return "127.0.0.1" }
+            return UInt32(bigEndian: ipv4.s_addr) >> 24 == 127 ? hostname : nil
+        }
+        var ipv6 = in6_addr()
+        if inet_pton(AF_INET6, hostname, &ipv6) == 1 {
+            let bytes = withUnsafeBytes(of: ipv6) { Array($0) }
+            if bytes.prefix(15).allSatisfy({ $0 == 0 }), bytes[15] <= 1 { return "[::1]" }
+        }
+        return nil
+    }
+
+    static func pathSegment(_ alias: String) -> String {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return alias.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+    }
+}
+
+struct Health: Decodable {
+    let ok: Bool
+    let version: String
+    let pid: Int
+    let configDir: String
+    let capabilities: [String]?
+    var revision: UUID?
+
+    var supportsCredentials: Bool { capabilities?.contains("secrets.unlock") == true }
+}
+
+private struct StatusReport: Decodable {
+    struct Record: Decodable {
+        let state: String
+        let pid: Int?
+    }
+    struct Observation: Decodable { let state: String }
+    struct Endpoint: Decodable {
+        let state: String
+        let pid: Int?
+        let samePid: Bool?
+        let configDirMatches: Bool?
+    }
+    let configDir: String
+    let pidLock: String
+    let record: Record
+    let observation: Observation?
+    let health: Endpoint
+    let nextStep: String
+
+    var canStart: Bool {
+        record.state == "missing" && health.state == "inactive" && pidLock == "free"
+    }
+
+    func matches(_ endpoint: Health) -> Bool {
+        record.state == "pid" && record.pid == endpoint.pid && observation?.state == "live"
+            && health.samePid == true && health.pid == endpoint.pid && health.configDirMatches == true
+    }
+}
+
+final class LocalSessionDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+actor Daemon {
+    private static let compatibleVersion = "0.6.0"
+    private let settings: DaemonSettings
+    private let http = Daemon.session(requestTimeout: 8)
+    private let events = Daemon.session(requestTimeout: 60)
+    private var discovery: Task<Health, any Error>?
+    private var lastCredentials: (health: Health, token: String)?
+    private var credentials: (health: Health, token: String)?
+
+    init(settings: DaemonSettings) { self.settings = settings }
+
+    static func session(requestTimeout: TimeInterval, resourceTimeout: TimeInterval = 7 * 24 * 3600) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = requestTimeout
+        config.timeoutIntervalForResource = resourceTimeout
+        return URLSession(configuration: config, delegate: LocalSessionDelegate(), delegateQueue: nil)
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(type, from: data)
+    }
+
+    func prepare(allowStart: Bool = false) async throws -> Health {
+        if let discovery { return try await discovery.value }
+        let task = Task {
+            defer { discovery = nil }
+            do {
+                var (health, token) = try await find(allowStart: allowStart)
+                try Task.checkCancellation()
+                if let old = lastCredentials, old.health.pid == health.pid,
+                   old.health.configDir == health.configDir, old.token == token {
+                    health.revision = old.health.revision
+                } else {
+                    health.revision = UUID()
+                }
+                let binding = (health, token)
+                credentials = binding
+                lastCredentials = binding
+                return health
+            } catch {
+                credentials = nil
+                throw error
+            }
+        }
+        discovery = task
+        return try await task.value
+    }
+
+    private func find(allowStart: Bool) async throws -> (Health, String) {
+        do {
+            return try await validatedCredentials()
+        } catch let error as URLError where error.code == .cannotConnectToHost {
+            // The listener may have appeared since the request was made.
+        }
+        let report = try await status()
+        if report.health.state == "reporting" { return try await validatedCredentials() }
+        guard allowStart, report.canStart || report.pidLock == "held" else {
+            throw DaemonError(message: report.nextStep)
+        }
+        // The CLI decides whether stale identity artifacts or a competing
+        // writer prevent starting. Its stdout is only used as a diagnostic.
+        var startFailure: (any Error)?
+        if report.canStart {
+            do {
+                try await runCLI(["daemon", "start"])
+            } catch {
+                startFailure = error
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(10)
+        var delay = 100
+        var lastError: (any Error)?
+        repeat {
+            do {
+                return try await validatedCredentials()
+            } catch {
+                lastError = error
+                try await Task.sleep(for: .milliseconds(delay))
+                delay = min(delay * 2, 1_000)
+            }
+        } while ContinuousClock.now < deadline
+        throw startFailure ?? lastError ?? DaemonError(message: "Daemon startup timed out.")
+    }
+
+    private func validatedCredentials() async throws -> (Health, String) {
+        var request = request("/health")
+        request.timeoutInterval = 1
+        let (data, response) = try await http.data(for: request)
+        try Self.check(response, data: data)
+        let health = try Self.decode(Health.self, from: data)
+        let report = try await status()
+        let profile = Self.canonicalPath(settings.directory.path)
+        guard health.ok, Self.canonicalPath(health.configDir) == profile,
+              Self.canonicalPath(report.configDir) == profile, report.matches(health)
+        else { throw DaemonError(message: "Daemon endpoint, PID record or profile disagree. \(report.nextStep)") }
+        guard health.version == Self.compatibleVersion else {
+            throw DaemonError(message: "Daemon \(health.version) is running. This build supports \(Self.compatibleVersion).")
+        }
+        let tokenURL = settings.directory.appending(path: "daemon.token")
+        guard let token = try? String(contentsOf: tokenURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !token.isEmpty, !token.contains(where: { $0.isNewline })
+        else { throw DaemonError(message: "The daemon profile has no usable daemon.token.") }
+        return (health, token)
+    }
+
+    private static func canonicalPath(_ path: String) -> String {
+        URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private func status() async throws -> StatusReport {
+        let output = try await runCLI(["daemon", "status", "--json"])
+        return try Self.decode(StatusReport.self, from: output)
+    }
+
+    @discardableResult
+    private func runCLI(_ arguments: [String]) async throws -> Data {
+        let settings = settings
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try Self.runCLI(arguments, settings: settings) })
+            }
+        }
+    }
+
+    private static func runCLI(_ arguments: [String], settings: DaemonSettings) throws -> Data {
+        guard FileManager.default.isExecutableFile(atPath: settings.cli.path) else {
+            throw DaemonError(message: "The Agent2SSH CLI helper is missing. Build the app bundle or set AGENT2SSH_NATIVE_CLI.")
+        }
+        let process = Process()
+        process.executableURL = settings.cli
+        process.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment["AGENT2SSH_CONFIG_DIR"] = settings.directory.path
+        environment["AGENT2SSH_DAEMON_ADDR"] = settings.address
+        process.environment = environment
+        let output = Pipe()
+        // Keep stderr out of the JSON stream. A temporary file does not
+        // block the child if a diagnostic exceeds the capacity of a pipe.
+        var template = Array((NSTemporaryDirectory() + "agent2ssh-cli.XXXXXX").utf8CString)
+        let fd = mkstemp(&template)
+        guard fd != -1 else { throw DaemonError(message: "Could not capture CLI diagnostics.") }
+        let errors = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        unlink(&template)
+        process.standardOutput = output
+        process.standardError = errors
+        process.standardInput = FileHandle.nullDevice
+        // Foundation's synchronous wait needs to stay on the launch thread.
+        try process.run()
+        let bytes = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            try errors.seek(toOffset: 0)
+            let errorBytes = try errors.read(upToCount: 2_000) ?? Data()
+            let diagnostic = String(decoding: errorBytes, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            throw DaemonError(message: diagnostic.isEmpty ? "The daemon CLI failed." : diagnostic)
+        }
+        return bytes
+    }
+
+    private func request(_ path: String, token: String? = nil) -> URLRequest {
+        // Each non-literal segment is encoded before assembly.
+        let url = URL(string: settings.baseURL.absoluteString + path)!
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue(UUID().uuidString, forHTTPHeaderField: "X-Agent2SSH-Trace-Id")
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return request
+    }
+
+    private func authenticated(_ path: String) throws -> URLRequest {
+        guard let credentials else { throw DaemonError(message: "Waiting for the daemon.") }
+        return request(path, token: credentials.token)
+    }
+
+    static func check(_ response: URLResponse, data: Data = Data(), traceId: String? = nil) throws {
+        guard let http = response as? HTTPURLResponse else {
+            throw DaemonError(message: "The daemon did not return an HTTP response.")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            struct ErrorResponse: Decodable { let error: String; let traceId: String? }
+            let json = try? decode(ErrorResponse.self, from: data)
+            let plain = String(data: data.prefix(1_000), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let reason = json?.error ?? plain.flatMap { $0.isEmpty ? nil : $0 }
+                ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            throw DaemonError(message: reason, status: http.statusCode,
+                              traceId: http.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id") ?? json?.traceId ?? traceId,
+                              kind: .response)
+        }
+    }
+
+    func get<T: Decodable & Sendable>(
+        _ type: T.Type, _ path: String, query: [URLQueryItem] = [], revision: UUID? = nil
+    ) async throws -> T {
+        let expected = revision ?? credentials?.health.revision
+        do {
+            return try await read(type, path, query: query, revision: expected)
+        } catch let error as DaemonError where error.status == 401 {
+            let health = try await prepare()
+            if expected != health.revision { throw Self.bindingChanged }
+            return try await read(type, path, query: query, revision: expected)
+        }
+    }
+
+    private static var bindingChanged: DaemonError { DaemonError(message: "daemon 实例已变化，请刷新。") }
+
+    private func requireRevision(_ revision: UUID?) throws {
+        guard let revision, revision == credentials?.health.revision else { throw Self.bindingChanged }
+    }
+
+    private func read<T: Decodable>(
+        _ type: T.Type, _ path: String, query: [URLQueryItem], revision: UUID?
+    ) async throws -> T {
+        try requireRevision(revision)
+        var request = try authenticated(path)
+        if !query.isEmpty {
+            var url = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+            url.queryItems = query
+            // axum's form decoder interprets raw + in a query as a space.
+            url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            request.url = url.url
+        }
+        let (data, response) = try await http.data(for: request)
+        try requireRevision(revision)
+        try Self.check(response, data: data, traceId: request.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id"))
+        return try Self.decode(type, from: data)
+    }
+
+    func post<T: Decodable & Sendable>(
+        _ type: T.Type, _ path: String, body: (any Encodable & Sendable)? = nil,
+        revision: UUID? = nil, timeout: TimeInterval = 8
+    ) async throws -> T {
+        let expected = revision ?? credentials?.health.revision
+        try requireRevision(expected)
+        var request = try authenticated(path)
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeout
+        request.setValue("close", forHTTPHeaderField: "Connection")
+        if let body {
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            request.httpBody = try encoder.encode(body)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let trace = request.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id")
+        try Task.checkCancellation()
+        do {
+            let (data, response) = try await http.data(for: request)
+            try requireRevision(expected)
+            try Self.check(response, data: data, traceId: trace)
+            if type == EmptyResponse.self, data.isEmpty, let empty = EmptyResponse() as? T { return empty }
+            return try Self.decode(type, from: data)
+        } catch let error as DaemonError where error.kind == .response && (400..<500).contains(error.status ?? 0) {
+            throw error
+        } catch {
+            // The write may have reached the daemon. A read can reconcile it.
+            let server = error as? DaemonError
+            throw DaemonError(message: server?.message ?? error.localizedDescription, status: server?.status,
+                              traceId: server?.traceId ?? trace, kind: .resultUnknown)
+        }
+    }
+
+    func eventBytes() async throws -> URLSession.AsyncBytes {
+        var request = try authenticated("/events/stream")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let (bytes, response) = try await events.bytes(for: request)
+        try Self.check(response)
+        return bytes
+    }
+
+    func terminalRequest(host: String, revision: UUID? = nil) throws -> URLRequest {
+        try requireRevision(revision ?? credentials?.health.revision)
+        let encodedHost = DaemonSettings.pathSegment(host)
+        var request = try authenticated("/terminal?host=\(encodedHost)")
+        var url = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+        url.scheme = "ws"
+        request.url = url.url
+        return request
+    }
+
+    func cancel() {
+        discovery?.cancel()
+        http.invalidateAndCancel()
+        events.invalidateAndCancel()
+    }
+}
