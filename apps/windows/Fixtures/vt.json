@@ -1,0 +1,79 @@
+[
+  {
+    "name": "unicode-default", "cols": 10, "x": 8, "y": 0,
+    "input": "A中e\u0301👩‍💻",
+    "rows": [["A","中","~","e\u0301","👩‍","~","💻","~"],[]]
+  },
+  {
+    "name": "unicode-mode-2027", "cols": 10, "x": 6, "y": 0,
+    "input": "\u001b[?2027hA中e\u0301👩‍💻",
+    "rows": [["A","中","~","e\u0301","👩‍💻","~"],[]]
+  },
+  {
+    "name": "long-cluster", "cols": 6, "x": 2, "y": 0,
+    "input": "e\u0301\u0302\u0303\u0304\u0305\u0306\u0307\u0308\u0000!",
+    "rows": [["e\u0301\u0302\u0303\u0304\u0305\u0306\u0307\u0308","!"],[]]
+  },
+  {
+    "name": "erase-wide", "cols": 8, "x": 1, "y": 0,
+    "input": "A中B\u001b[2G\u001b[2X",
+    "rows": [["A","","","B"],[]]
+  },
+  {
+    "name": "sgr", "cols": 8, "x": 3, "y": 0,
+    "input": "\u001b[1;3;4;38;5;196;48;2;1;2;3mX\u001b[0;38;2;18;52;86;48;5;22mY\u001b[0mZ",
+    "rows": [["X","Y","Z"],[]],
+    "styles": [
+      {"x":0,"y":0,"style":{"foreground":"index:196","background":"#010203","flags":259}},
+      {"x":1,"y":0,"style":{"foreground":"#123456","background":"index:22"}}
+    ]
+  },
+  {
+    "name": "osc-st", "cols": 8, "x": 2, "y": 0,
+    "input": "a\u001b]2;终端 🐈\u001b\\b", "title": "终端 🐈",
+    "rows": [["a","b"],[]]
+  },
+  {
+    "name": "osc-bel-cpr", "cols": 10, "x": 5, "y": 1, "visible": false,
+    "input": "\u001b]0;测试\u0007\u001b[6n\u001b[2;4H中\u001b[?25l\u001b[6n\u001b[5n",
+    "title": "测试", "reply": "\u001b[1;1R\u001b[2;6R\u001b[0n",
+    "rows": [[],["","","","中","~"]]
+  },
+  {
+    "name": "mode-reports", "cols": 6, "x": 0, "y": 0,
+    "input": "\u001b[?2004$p\u001b[?2004h\u001b[?2004$p\u001b[?2004l\u001b[?2004$p",
+    "reply": "\u001b[?2004;2$y\u001b[?2004;1$y\u001b[?2004;2$y",
+    "rows": [[],[]]
+  },
+  {
+    "name": "scroll-region", "cols": 6, "x": 1, "y": 2,
+    "input": "A\r\nB\r\nC\r\nD\u001b[2;3r\u001b[3;1H\r\nX",
+    "rows": [["A"],["C"],["X"],["D"]]
+  },
+  {
+    "name": "history", "cols": 6, "x": 1, "y": 1, "history": 2,
+    "input": "A\r\nB\r\nC\r\nD",
+    "rows": [["A"],["B"],["C"],["D"]]
+  },
+  {
+    "name": "pending-wrap", "cols": 4, "x": 3, "y": 0, "pendingWrap": true,
+    "input": "abcd",
+    "rows": [["a","b","c","d"],[]]
+  },
+  {
+    "name": "soft-wrap", "cols": 4, "x": 1, "y": 1, "wrap": [0],
+    "input": "abcde",
+    "rows": [["a","b","c","d"],["e"]]
+  },
+  {
+    "name": "alternate", "cols": 8, "x": 3, "y": 0, "alternate": true,
+    "input": "base\u001b[?1049h\u001b[Halt\u001b[6n", "reply": "\u001b[1;4R",
+    "rows": [["a","l","t"],[]]
+  },
+  {
+    "name": "restore", "cols": 8, "x": 5, "y": 0,
+    "input": "base\u001b[?1049h\u001b[Halt\u001b[6n\u001b[?1049l!\u001b[6n",
+    "reply": "\u001b[1;4R\u001b[1;6R",
+    "rows": [["b","a","s","e","!"],[]]
+  }
+]

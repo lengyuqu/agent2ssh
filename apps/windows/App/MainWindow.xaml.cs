@@ -1,0 +1,184 @@
+using System;
+using System.Text;
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.Graphics;
+
+namespace Agent2SSHNative;
+
+public sealed partial class MainWindow : Window
+{
+    private VtSession? terminal;
+    private VtFrame? frame;
+    private int generation;
+    private string version = "";
+    private bool closed;
+    private bool active;
+    private bool mouse;
+    private bool updatingHistory;
+    private const string Prompt = "\u001b[1;38;2;111;226;190mlocal\u001b[0;94m  ~/demo\u001b[0;96m  ❯ \u001b[0m";
+    private const string Demo =
+        "\u001b[?2004h" + Prompt + "agent2ssh demo\r\n\r\n" +
+        "\u001b[1;97mAgent2SSH  \u001b[0;96m/  Terminal Lab\u001b[0m\r\n" +
+        "\u001b[90m──────────────────────────────────────────────────────────\u001b[0m\r\n" +
+        "\u001b[96m01  \u001b[0m中文宽格    你好，原生终端！\r\n" +
+        "\u001b[96m02  \u001b[0m组合字符    cafe\u0301   A\u030a   🚀   \u001b[?2027h👩‍💻\u001b[?2027l\r\n" +
+        "\u001b[96m03  \u001b[0m文字样式    \u001b[1mBold\u001b[0m   \u001b[3mItalic\u001b[0m   \u001b[4mUnderline\u001b[0m   \u001b[7m Inverse \u001b[0m\r\n" +
+        "\u001b[96m04  \u001b[0m终端色板    \u001b[101m    \u001b[103m    \u001b[102m    \u001b[106m    \u001b[104m    \u001b[105m    \u001b[48;5;141m    \u001b[0m\r\n" +
+        "\u001b[90m──────────────────────────────────────────────────────────\u001b[0m\r\n\r\n" +
+        "在下方输入，查看编码后的字节。所有内容仅在本地回显。\r\n" +
+        "\u001b[90m向上滚动查看历史记录  ·  F6 切换焦点  ·  F11 全屏\u001b[0m\r\n\r\n" + Prompt;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(TitleRegion);
+        AppWindow.TitleBar.ButtonForegroundColor = Colors.White;
+        AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.PreferredMinimumWidth = 720;
+            presenter.PreferredMinimumHeight = 400;
+        }
+        BindInput();
+        BindPointer();
+        BindRemote();
+        Root.Loaded += (_, _) =>
+        {
+            double scale = Root.XamlRoot.RasterizationScale;
+            AppWindow.ResizeClient(new SizeInt32((int)(970 * scale), (int)(690 * scale)));
+            Root.XamlRoot.Changed += RootChanged;
+            Surface.SizeChanged += (_, _) => LayoutTerminal();
+            Root.DispatcherQueue.TryEnqueue(Reset);
+        };
+        Activated += (_, e) =>
+        {
+            active = e.WindowActivationState != WindowActivationState.Deactivated;
+            if (!active) CancelComposition();
+            UpdateFocus();
+        };
+        Closed += (_, _) =>
+        {
+            closed = true;
+            finding?.Cancel();
+            redraw.Stop();
+            client?.Dispose();
+            Root.XamlRoot.Changed -= RootChanged;
+            CancelComposition();
+            terminal?.Dispose();
+            terminal = null;
+            renderer.Dispose();
+            Preview.RemoveFromVisualTree();
+        };
+    }
+
+    private void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => LayoutTerminal();
+
+    private void OnReload(object sender, RoutedEventArgs e) => Reset();
+
+    private void Reset()
+    {
+        if (closed || remote != null) return;
+        try
+        {
+            CancelComposition();
+            terminal?.Dispose();
+            terminal = null;
+            frame = null;
+            selection = null;
+            anchor = null;
+            reporting = false;
+            mouse = false;
+            MouseMode.IsChecked = Alternate.IsChecked = false;
+            records.Clear();
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(Bytes, "");
+            sequence = 0;
+            Bytes.Text = "等待输入";
+            Log.Text = "";
+            (version, string path) = Ghostty.Inspect();
+            ToolTipService.SetToolTip(Status, path);
+            Ghostty.ReadSample();
+            LayoutTerminal();
+            terminal = new VtSession(columns, rows);
+            terminal.Resize(columns, rows, cellWidthPx, cellHeightPx);
+            var data = new StringBuilder();
+            for (int i = 1; i <= 80; i++)
+                data.Append($"\u001b[90m  {i:000}\u001b[0m    历史记录   /   scrollback   \u001b[96m✓\u001b[0m\r\n");
+            data.Append("\u001b[2J\u001b[H").Append(Demo);
+            terminal.Feed(Encoding.UTF8.GetBytes(data.ToString()));
+            generation++;
+            Refresh(true);
+            FocusTerminal();
+        }
+        catch (Exception error) { ShowFailure(error); }
+    }
+
+    private void Refresh(bool force = false)
+    {
+        if (terminal == null || closed) return;
+        frame = terminal.Frame(force);
+        anchor = null;
+        updatingHistory = true;
+        History.Maximum = frame.History;
+        History.ViewportSize = rows;
+        History.LargeChange = rows;
+        History.Value = frame.Offset;
+        updatingHistory = false;
+        CanvasInfo.Text = $"{(frame.Alternate ? "副屏" : "主屏")}   ·   {columns} × {rows}   ·   " +
+            $"{scale:P0}   ·   UTF-8   ·   {(frame.Offset == frame.History ? $"行 {frame.Y + 1}  列 {frame.X + 1}" : $"历史 ↑{frame.History - frame.Offset}")}";
+        PositionInput();
+        Preview.Invalidate();
+    }
+
+    private void SwitchScreen(object sender, RoutedEventArgs e)
+    {
+        if (terminal == null) return;
+        selection = null;
+        terminal.ScrollTo(frame!.History);
+        terminal.Feed(Alternate.IsChecked == true
+            ? "\u001b[?1049h\u001b[?1h\u001b[H\u001b[1;96m副屏  /  Application Cursor\u001b[0m\r\n\r\n按方向键查看应用光标编码。再次点击「副屏」恢复主屏。\r\n\r\n❯ "u8
+            : "\u001b[?1l\u001b[?1049l"u8);
+        Refresh(true);
+        FocusTerminal();
+    }
+
+    private void SwitchMouse(object sender, RoutedEventArgs e)
+    {
+        if (terminal == null) return;
+        if (remote != null)
+        {
+            FocusTerminal();
+            return;
+        }
+        mouse = MouseMode.IsChecked == true;
+        terminal.Feed(mouse ? "\u001b[?1000h\u001b[?1006h"u8 : "\u001b[?1000l\u001b[?1006l"u8);
+        selection = null;
+        Preview.Invalidate();
+        FocusTerminal();
+    }
+
+    private void Fullscreen(object sender, RoutedEventArgs e)
+    {
+        bool enter = AppWindow.Presenter.Kind != AppWindowPresenterKind.FullScreen;
+        AppWindow.SetPresenter(enter ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
+        FullIcon.Glyph = enter ? "\uE73F" : "\uE740";
+        FocusTerminal();
+    }
+
+    private void ShowFailure(Exception ex)
+    {
+        terminal?.Dispose();
+        terminal = null;
+        frame = null;
+        Preview.Visibility = Visibility.Collapsed;
+        Error.Text = ex.Message;
+        Error.Visibility = Visibility.Visible;
+        Status.Text = "预览失败";
+        Lamp.Fill = new SolidColorBrush(Colors.Salmon);
+        Reload.IsEnabled = false;
+    }
+}

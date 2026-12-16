@@ -1,0 +1,188 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Agent2SSHNative;
+
+internal sealed record HostEntry(string Name, string Host, string? User, int? Port, string[] Tags)
+{
+    public string Address => $"{User}@{Host}:{Port ?? 22}";
+    internal bool Matches(string query) => new[] { Name, Host, User }.Concat(Tags)
+        .Any(field => field?.Contains(query, StringComparison.OrdinalIgnoreCase) == true);
+}
+
+internal sealed record Retained(string Host, bool Connected, bool Healthy);
+internal sealed record Inventory(HostEntry[] Hosts, bool Paused, Retained[] Connections);
+
+internal sealed class DaemonClient : IDisposable
+{
+    private readonly HttpClient http;
+    internal int Pid { get; }
+    internal Uri Endpoint => http.BaseAddress!;
+    private readonly string config;
+    private readonly string version;
+
+    private DaemonClient(Uri endpoint, JsonElement status, string version)
+    {
+        Pid = status.GetProperty("record").GetProperty("pid").GetInt32();
+        config = status.GetProperty("config_dir").GetString()!;
+        this.version = version;
+        http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
+        {
+            BaseAddress = endpoint,
+            Timeout = TimeSpan.FromSeconds(10)
+        };
+    }
+
+    public void Dispose() => http.Dispose();
+
+    private static async Task<string> Cli(string path, CancellationToken ct, params string[] args)
+    {
+        // The Windows daemon child can inherit pipe handles past CLI exit.
+        // Start only needs the exit status. Read JSON from a separate status call.
+        bool redirect = args is not ["daemon", "start"];
+        var start = new ProcessStartInfo(path)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = redirect,
+            StandardOutputEncoding = redirect ? Encoding.UTF8 : null,
+            RedirectStandardError = redirect,
+            StandardErrorEncoding = redirect ? Encoding.UTF8 : null
+        };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        using var process = Process.Start(start) ?? throw new IOException("无法启动包内 CLI");
+        var output = redirect ? process.StandardOutput.ReadToEndAsync(ct) : Task.FromResult("");
+        var error = redirect ? process.StandardError.ReadToEndAsync(ct) : Task.FromResult("daemon 启动失败");
+        try { await process.WaitForExitAsync(ct); }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited) process.Kill(); // Never kill the shared daemon child.
+            throw;
+        }
+        if (process.ExitCode != 0) throw new IOException((await error).Trim());
+        return (await output).Trim();
+    }
+
+    private static Uri LocalEndpoint()
+    {
+        string? address = Environment.GetEnvironmentVariable("AGENT2SSH_DAEMON_ADDR")?.Trim();
+        if (string.IsNullOrEmpty(address)) address = "127.0.0.1:7722";
+        if (address.StartsWith("localhost:", StringComparison.OrdinalIgnoreCase))
+            address = "127.0.0.1" + address[9..];
+        if (!IPEndPoint.TryParse(address, out var ep) || ep.Port == 0)
+            throw new InvalidDataException("daemon 地址格式错误");
+        if (ep.Address.Equals(IPAddress.Any)) ep.Address = IPAddress.Loopback;
+        if (ep.Address.Equals(IPAddress.IPv6Any)) ep.Address = IPAddress.IPv6Loopback;
+        if (!IPAddress.IsLoopback(ep.Address)) throw new InvalidDataException("仅支持本机 daemon");
+        return new Uri($"http://{ep}/");
+    }
+
+    private static async Task<bool> Listening(Uri endpoint, CancellationToken ct)
+    {
+        using var socket = new TcpClient();
+        try { await socket.ConnectAsync(endpoint.IdnHost, endpoint.Port, ct); return true; }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused) { return false; }
+    }
+
+    internal static async Task<DaemonClient> Discover(string tools, CancellationToken cancel, bool allowStart = true)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        var ct = deadline.Token;
+        string cli = Path.Combine(tools, "agent2ssh.exe");
+        string version = (await Cli(cli, ct, "--version")).Split(' ')[1];
+        var endpoint = LocalEndpoint();
+        // Serialize the status -> start decision across local windows. The daemon
+        // still arbitrates its own PID record with other clients (CLI, Tauri).
+        using var gate = new Semaphore(1, 1, $@"Local\Agent2SSHNative-{endpoint.Port}");
+        while (!gate.WaitOne(0)) await Task.Delay(150, ct);
+        try
+        {
+            string? startError = null;
+            bool attempted = false;
+            for (int poll = 0; ; poll++)
+            {
+                var status = JsonSerializer.Deserialize<JsonElement>(await Cli(cli, ct, "daemon", "status", "--json"));
+                string? verdict = status.GetProperty("verdict").GetString();
+                if (verdict == "healthy")
+                {
+                    var client = new DaemonClient(endpoint, status, version);
+                    try
+                    {
+                        await client.Verify(ct);
+                        string token = (await File.ReadAllTextAsync(status.GetProperty("token_path").GetString()!, ct)).Trim();
+                        client.http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                        return client;
+                    }
+                    catch { client.Dispose(); throw; }
+                }
+
+                bool busy = status.GetProperty("pid_lock").GetString() != "free";
+                if (!attempted && !busy && verdict == "not-running" && allowStart &&
+                    status.GetProperty("health").GetProperty("state").GetString() == "inactive" &&
+                    !await Listening(endpoint, ct))
+                {
+                    attempted = true;
+                    try { await Cli(cli, ct, "daemon", "start"); }
+                    catch (IOException ex) { startError = ex.Message; }
+                }
+                else if (!busy && (poll >= 6 || verdict is "damaged" or "stale"))
+                {
+                    throw new IOException(startError ?? $"daemon 状态 {verdict}，请检查端口、PID 和配置目录");
+                }
+                await Task.Delay(250, ct);
+            }
+        }
+        finally { gate.Release(); }
+    }
+
+    private static string Normalize(string path)
+    {
+        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) path = @"\\" + path[8..];
+        else if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path[4..];
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    }
+
+    internal async Task Verify(CancellationToken ct)
+    {
+        var health = await Get<JsonElement>("health", ct);
+        if (!health.GetProperty("ok").GetBoolean() || health.GetProperty("pid").GetInt32() != Pid ||
+            health.GetProperty("version").GetString() != version ||
+            !StringComparer.OrdinalIgnoreCase.Equals(Normalize(config), Normalize(health.GetProperty("config_dir").GetString()!)))
+            throw new IOException("daemon 实例、配置目录或版本不一致，请重新发现");
+    }
+
+    internal async Task<T> Get<T>(string path, CancellationToken ct) =>
+        await http.GetFromJsonAsync<T>(path, ct) ?? throw new InvalidDataException($"空响应 {path}");
+
+    internal async Task<Inventory> Inventory(CancellationToken ct)
+    {
+        await Verify(ct);
+        var hosts = await Get<HostEntry[]>("hosts", ct);
+        var gate = await Get<JsonElement>("gate", ct);
+        var connections = await Get<Retained[]>("connections", ct);
+        return new(hosts, gate.GetProperty("mode").GetString() == "paused", connections);
+    }
+
+    internal async Task Connect(ClientWebSocket socket, string alias, CancellationToken ct)
+    {
+        await Verify(ct);
+        socket.Options.CollectHttpResponseDetails = true;
+        socket.Options.Proxy = null;
+        socket.Options.SetRequestHeader("Authorization", http.DefaultRequestHeaders.Authorization!.ToString());
+        var uri = new UriBuilder(Endpoint) { Scheme = "ws", Path = "terminal", Query = "host=" + Uri.EscapeDataString(alias) };
+        await socket.ConnectAsync(uri.Uri, ct);
+    }
+}

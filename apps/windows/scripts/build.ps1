@@ -1,0 +1,68 @@
+#requires -Version 7.3
+[CmdletBinding()]
+param([string]$OutputDirectory)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$root = Split-Path $PSScriptRoot
+if (!$OutputDirectory) {
+    $OutputDirectory = Join-Path $root "artifacts/Agent2SSH W3 终端 $(Get-Date -Format yyyyMMdd-HHmmss)"
+}
+$out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+if (Test-Path -LiteralPath $out) { throw "Choose a new output directory: $out" }
+
+Push-Location $root
+try {
+    & "$PSScriptRoot/prepare-ghostty.ps1"
+    $project = 'App/Agent2SSHNative.csproj'
+    dotnet restore $project --locked-mode
+    $rust = @('build', '--locked', '--release', '--manifest-path', '../../src-tauri/Cargo.toml',
+              '--target-dir', "$root/.build/rust", '--no-default-features')
+    cargo @rust --bin agent2ssh
+    cargo @rust --features daemon --bin agent2ssh-daemon
+    dotnet publish $project -c Release --no-restore -o $out
+
+    $tools = New-Item -ItemType Directory -Path "$out/tools"
+    $licenses = New-Item -ItemType Directory -Path "$out/licenses"
+    foreach ($tool in 'agent2ssh','agent2ssh-daemon') {
+        Copy-Item -LiteralPath ".build/rust/release/$tool.exe" -Destination $tools.FullName
+    }
+    $vt = '.build/ghostty-vt-1.1.0-x86_64-windows-gnu'
+    Copy-Item -LiteralPath "$vt/LICENSE" -Destination "$licenses/Ghostty.txt"
+    Copy-Item -LiteralPath '../../LICENSE' -Destination "$licenses/Agent2SSH.txt"
+    $assets = Get-Content App/obj/project.assets.json -Raw | ConvertFrom-Json
+    $packages = $assets.packageFolders.PSObject.Properties.Name | Select-Object -First 1
+    $runtime = (Get-Content -LiteralPath "$out/Agent2SSHNative.runtimeconfig.json" -Raw |
+        ConvertFrom-Json).runtimeOptions.includedFrameworks[0].version
+    $deps = (Get-Content App/packages.lock.json -Raw | ConvertFrom-Json).dependencies.'net10.0-windows10.0.26100'
+    $sdk = $deps.'Microsoft.WindowsAppSDK'.resolved
+    Copy-Item "$packages/microsoft.windowsappsdk/$sdk/license.txt" "$licenses/WindowsAppSDK.txt"
+    Copy-Item "$packages/microsoft.windowsappsdk/$sdk/NOTICE.txt" "$licenses/WindowsAppSDK-NOTICE.txt"
+    Copy-Item "$packages/microsoft.netcore.app.runtime.win-x64/$runtime/LICENSE.TXT" "$licenses/DotNet.txt"
+    Copy-Item "$packages/microsoft.netcore.app.runtime.win-x64/$runtime/THIRD-PARTY-NOTICES.TXT" "$licenses/DotNet-NOTICES.txt"
+    $win2d = $deps.'Microsoft.Graphics.Win2D'.resolved
+    $win2dSpec = [xml](Get-Content "$packages/microsoft.graphics.win2d/$win2d/microsoft.graphics.win2d.nuspec" -Raw)
+    $win2dSpec.package.metadata.licenseUrl | Set-Content -LiteralPath "$licenses/Win2D-license-url.txt"
+
+    $dllHash = (Get-FileHash -LiteralPath "$out/ghostty-vt.dll").Hash
+    if ($dllHash -ne (Get-FileHash "$vt/bin/ghostty-vt.dll").Hash) { throw 'Published Ghostty DLL mismatch' }
+    [ordered]@{
+        phase = 'W3'
+        baseCommit = (git rev-parse HEAD)
+        workingTreeModified = [bool](git status --porcelain)
+        architecture = 'win-x64'
+        dotnetSdk = (dotnet --version)
+        dotnetRuntime = $runtime
+        windowsAppSdk = $sdk
+        win2d = $win2d
+        ghostty = '1.1.0'
+        ghosttyDllSha256 = $dllHash
+        rustc = (rustc --version)
+        cli = (& "$out/tools/agent2ssh.exe" --version)
+        daemon = (& "$out/tools/agent2ssh-daemon.exe" --version)
+    } | ConvertTo-Json | Set-Content -LiteralPath "$out/versions.json" -Encoding utf8
+    Write-Host "W3 release: $out"
+}
+finally {
+    Pop-Location
+}

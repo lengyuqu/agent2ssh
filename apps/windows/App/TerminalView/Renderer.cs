@@ -1,0 +1,201 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Text;
+using Microsoft.Graphics.Canvas.UI;
+using Microsoft.Graphics.Canvas.UI.Xaml;
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.UI;
+using Windows.UI.Text;
+
+namespace Agent2SSHNative;
+
+internal sealed class Renderer : IDisposable
+{
+    private static Color Rgb(int value) => Color.FromArgb(255, (byte)(value >> 16), (byte)(value >> 8), (byte)value);
+    private static readonly Color Background = Rgb(0x0E131C);
+    private static readonly Color Foreground = Rgb(0xDFE7F3);
+    private static readonly Color Accent = Rgb(0x73E4C3);
+    private static readonly int[] Palette =
+    [
+        0x1E2633, 0xE67383, 0x79D7A3, 0xEDBB68, 0x739CE8, 0xC396E4, 0x5BC6C9, 0xBCCADA,
+        0x8393AA, 0xFF8594, 0x82E3A7, 0xF6C968, 0x87ACFF, 0xDBA4F3, 0x73E4C3, 0xF4F7FF
+    ];
+
+    private static Color Resolve(string? value, Color fallback)
+    {
+        if (value == null) return fallback;
+        if (value[0] == '#') return Rgb(int.Parse(value.AsSpan(1), NumberStyles.HexNumber));
+        int index = int.Parse(value.AsSpan(6), CultureInfo.InvariantCulture);
+        if (index < 16) return Rgb(Palette[index]);
+        if (index >= 232) return Rgb((8 + (index - 232) * 10) * 0x010101);
+        static byte Channel(int i) => (byte)(i == 0 ? 0 : 55 + i * 40);
+        int n = index - 16;
+        return Color.FromArgb(255, Channel(n / 36), Channel(n / 6 % 6), Channel(n % 6));
+    }
+
+    private CanvasRenderTarget? image;
+    private VtCell[][]? presented;
+    private readonly Dictionary<int, CanvasTextFormat> fonts = new();
+
+    public void Dispose()
+    {
+        image?.Dispose();
+        image = null;
+        presented = null;
+        foreach (var font in fonts.Values) font.Dispose();
+        fonts.Clear();
+    }
+
+    private CanvasTextFormat Font(int size, int style)
+    {
+        if (!fonts.TryGetValue(style, out var font))
+        {
+            fonts[style] = font = new CanvasTextFormat
+            {
+                FontFamily = "Cascadia Mono",
+                FontSize = size,
+                FontWeight = (style & 1) != 0 ? FontWeights.Bold : FontWeights.Normal,
+                FontStyle = (style & 2) != 0 ? FontStyle.Italic : FontStyle.Normal,
+                VerticalAlignment = CanvasVerticalAlignment.Center,
+                WordWrapping = CanvasWordWrapping.NoWrap,
+                Options = CanvasDrawTextOptions.EnableColorFont | CanvasDrawTextOptions.Clip
+            };
+        }
+        return font;
+    }
+
+    internal void Draw(CanvasControl canvas, CanvasDrawingSession dc, VtFrame frame, int size, float w, float h,
+        (int Start, int End)? selection, bool focused, string preedit)
+    {
+        image ??= new CanvasRenderTarget(canvas, frame.Columns * w, frame.Rows.Length * h, canvas.Dpi);
+        using (var layer = image.CreateDrawingSession())
+        {
+            for (int y = 0; y < frame.Rows.Length; y++)
+            {
+                var row = frame.Rows[y];
+                if (presented != null && ReferenceEquals(presented[y], row)) continue;
+                layer.FillRectangle(0, y * h, w * row.Length, h, Background);
+                for (int x = 0; x < row.Length; x++)
+                {
+                    var cell = row[x];
+                    if (cell.Width is CellWidth.Head or CellWidth.Tail) continue;
+                    var style = cell.Style;
+                    int flags = style.Flags;
+                    float width = cell.Width == CellWidth.Wide ? w * 2 : w;
+                    var fg = Resolve(style.Foreground, Foreground);
+                    var bg = Resolve(style.Background, Background);
+                    if ((flags & 16) != 0) (fg, bg) = (bg, fg);
+                    if (bg != Background) layer.FillRectangle(x * w, y * h, width, h, bg);
+                    if ((flags & 32) != 0) continue;
+                    if ((flags & 4) != 0) fg.A = 145;
+                    if (cell.Text.Length != 0)
+                        layer.DrawText(cell.Text, x * w, y * h, width, h, fg, Font(size, flags & 3));
+                    if ((flags & 0x700) != 0)
+                        layer.FillRectangle(x * w, (y + 1) * h - 2, width, 1, Resolve(style.Underline, fg));
+                    if ((flags & 64) != 0) layer.FillRectangle(x * w, (y + .55f) * h, width, 1, fg);
+                    if ((flags & 128) != 0) layer.FillRectangle(x * w, y * h, width, 1, fg);
+                }
+            }
+        }
+        dc.DrawImage(image);
+        presented = frame.Rows;
+        if (selection is { } range)
+        {
+            for (int y = 0; y < frame.Rows.Length; y++)
+            {
+                int first = (frame.Offset + y) * frame.Columns;
+                int left = Math.Max(0, range.Start - first);
+                int right = Math.Min(frame.Columns, range.End - first + 1);
+                if (left < right)
+                    dc.FillRectangle(left * w, y * h, (right - left) * w, h, Color.FromArgb(100, 88, 145, 228));
+            }
+        }
+        if (!frame.Visible) return;
+        float cx = frame.X * w, cy = frame.Y * h;
+        if (!focused) dc.DrawRectangle(cx + 1, cy + 1, w - 2, h - 2, Accent);
+        else if (preedit.Length == 0) dc.FillRectangle(cx, cy + 2, 2, h - 4, Accent);
+        else
+        {
+            float extent = Math.Min(frame.Columns * w - cx, w * (preedit.Length * 2 + 1));
+            dc.FillRectangle(cx, cy, extent, h, Background);
+            dc.DrawText(preedit, cx, cy, extent, h, Accent, Font(size, 0));
+            dc.FillRectangle(cx, cy + h - 2, Math.Min(extent, preedit.Length * w), 1, Accent);
+        }
+    }
+}
+
+public sealed partial class MainWindow
+{
+    private readonly Renderer renderer = new();
+    private int fontSize = 16;
+    private double scale = 1;
+    private float cellWidth, cellHeight;
+    private uint cellWidthPx, cellHeightPx;
+    private ushort columns = 80, rows = 24;
+
+    private void Zoom(object sender, RoutedEventArgs e)
+    {
+        ChangeFont(ReferenceEquals(sender, SizeLabel) ? 16 : fontSize + (ReferenceEquals(sender, Larger) ? 1 : -1));
+        FocusTerminal();
+    }
+
+    private void ChangeFont(int size)
+    {
+        fontSize = Math.Clamp(size, 11, 32);
+        SizeLabel.Content = fontSize.ToString();
+        LayoutTerminal(true);
+    }
+
+    private void LayoutTerminal(bool force = false)
+    {
+        if (closed || Surface.ActualWidth < 1 || Surface.ActualHeight < 1 || Root.XamlRoot == null) return;
+        double dpiScale = Root.XamlRoot.RasterizationScale;
+        uint px = (uint)Math.Ceiling(fontSize * .6 * dpiScale);
+        uint py = (uint)Math.Ceiling(fontSize * 1.5 * dpiScale);
+        ushort cols = (ushort)Math.Max(1, Math.Floor(Surface.ActualWidth * dpiScale / px));
+        ushort lines = (ushort)Math.Max(1, Math.Floor(Surface.ActualHeight * dpiScale / py));
+        if (!force && (scale, columns, rows, cellWidthPx, cellHeightPx) == (dpiScale, cols, lines, px, py)) return;
+        (scale, columns, rows, cellWidthPx, cellHeightPx) = (dpiScale, cols, lines, px, py);
+        cellWidth = (float)(px / scale);
+        cellHeight = (float)(py / scale);
+        selection = null;
+        anchor = null;
+        renderer.Dispose();
+        if (terminal == null) return;
+        if (remote != null && !remote.Resize(columns, rows)) Warn("尺寸队列已满，请再次调整窗口大小。");
+        Capture("协议", terminal.Resize(columns, rows, px, py));
+        Refresh(true);
+    }
+
+    private void PositionInput()
+    {
+        if (frame == null) return;
+        Input.FontSize = fontSize;
+        Input.Height = cellHeight;
+        Input.Width = Math.Max(cellWidth, Math.Min(240, (columns - frame.X) * cellWidth));
+        Canvas.SetLeft(Input, frame.X * cellWidth);
+        Canvas.SetTop(Input, Math.Clamp(frame.Y, 0, rows - 1) * cellHeight);
+    }
+
+    private void Recreate(CanvasControl sender, CanvasCreateResourcesEventArgs e)
+    {
+        renderer.Dispose();
+        if (!closed && terminal != null) Refresh(true);
+    }
+
+    private void Draw(CanvasControl sender, CanvasDrawEventArgs args)
+    {
+        if (closed || frame == null) return;
+        try
+        {
+            renderer.Draw(sender, args.DrawingSession, frame, fontSize, cellWidth, cellHeight, selection, focused, preedit);
+            Status.Text = remote == null ? $"Ghostty VT {version}   ·   回读成功   #{generation}" : $"Ghostty VT {version}";
+        }
+        catch (Exception e) when (!sender.Device.IsDeviceLost(e.HResult)) { ShowFailure(e); }
+    }
+}

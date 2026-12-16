@@ -1,0 +1,17 @@
+using Agent2SSHNative;
+
+try
+{
+    var info = Ghostty.Inspect();
+    Console.WriteLine($"Ghostty VT {info.Version} {info.Path}");
+    if (args is ["--pty" or "--pty-view", var tools])
+        return await PtyTests.Run(tools, args[0] == "--pty-view");
+    Replay.Verify();
+    Interactions.Verify();
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error);
+    return 1;
+}
