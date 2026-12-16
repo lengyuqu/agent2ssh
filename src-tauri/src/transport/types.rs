@@ -224,15 +224,14 @@ pub struct Prompt<'a> {
 
 /// The callback keyboard-interactive authentication drives.
 ///
-/// Mirrors `ssh2::KeyboardInteractivePrompt`. The signature is `&[Prompt]` and a
-/// `Vec<String>` answer — one string per prompt, in order.
+/// Return one answer per prompt, in server order, or stop authentication with an error.
 pub trait KeyboardInteractivePrompt {
     fn prompt<'a>(
         &mut self,
         username: &str,
         instructions: &str,
         prompts: &[Prompt<'a>],
-    ) -> Vec<String>;
+    ) -> Result<Vec<String>, Error>;
 }
 
 #[cfg(test)]

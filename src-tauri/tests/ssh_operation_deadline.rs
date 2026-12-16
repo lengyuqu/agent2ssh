@@ -300,8 +300,8 @@ fn assert_timeout(result: Result<(), Error>, started: Instant, operation: &str) 
 
 struct Answer;
 impl KeyboardInteractivePrompt for Answer {
-    fn prompt(&mut self, _: &str, _: &str, prompts: &[Prompt<'_>]) -> Vec<String> {
-        vec!["test answer".to_string(); prompts.len()]
+    fn prompt(&mut self, _: &str, _: &str, prompts: &[Prompt<'_>]) -> Result<Vec<String>, Error> {
+        Ok(vec!["test answer".to_string(); prompts.len()])
     }
 }
 

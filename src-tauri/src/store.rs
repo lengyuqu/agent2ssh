@@ -559,6 +559,11 @@ pub fn load_config() -> Result<AppConfig> {
     })
 }
 
+/// A cached profile may contain unresolved references from before an in-process unlock.
+pub fn refresh_resolved_credentials() {
+    HOSTS_CACHE.invalidate();
+}
+
 fn load_config_from_disk(path: &Path) -> Result<AppConfig> {
     let mut config = load_config_without_resolving(path)?;
     internalize_secrets(&mut config, false);

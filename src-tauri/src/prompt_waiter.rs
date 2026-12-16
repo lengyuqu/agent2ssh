@@ -291,6 +291,17 @@ impl PromptWaiter {
             .map(|e| e.prompt_text.clone())
     }
 
+    /// Read each nonce with its text in the same snapshot. The mutex is
+    /// synchronous and is never held while waiting for an answer.
+    pub fn pending_snapshot(&self) -> Vec<(String, String)> {
+        self.registry
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(nonce, prompt)| (nonce.clone(), prompt.prompt_text.clone()))
+            .collect()
+    }
+
     /// T2-16: Synchronous variant of `pending_count` for non-async callers.
     pub fn pending_count_blocking(&self) -> usize {
         self.registry.lock().unwrap().len()

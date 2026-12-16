@@ -34,7 +34,8 @@ Measured: OpenSSH 8.3 / 8.8 / 9.3 / 9.9 / 10.3 and Dropbear, on Docker, partly o
 
 | Range | Why it is not a claim of support |
 |-------|-----------------------------------|
-| Multi-round keyboard-interactive | The code handles more than one round. No real server has exercised it. |
+| Keyboard-interactive across SSH implementations | macOS arm64 was tested against a loopback Paramiko SSH server with a password round and two separate challenges in a second round. Other server implementations, public-key-plus-challenge chains, and network appliances remain unverified. |
+| macOS native auto-unlock | Daemon restart and the opt-out were tested with an isolated substitute for the Keychain command. A real Keychain in a separate macOS account remains unverified. |
 | FIDO / security keys (`*_sk`) | Present in the default key list. Not tested. |
 | Jump host / ProxyJump across server versions and auth methods | Only an earlier standalone test, not the matrix. |
 | Port forwards and PTY sessions per server version | The matrix covers connect, exec, and SFTP. |

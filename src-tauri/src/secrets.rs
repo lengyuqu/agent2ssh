@@ -1428,126 +1428,124 @@ fn decrypt_v1_map(
 
 // ── Unlock / init / lock ──────────────────────────────────────────────────────
 
-/// Unlock an existing store, or initialize a new one, with `password`.
-///
-/// - If `secrets.enc` exists: derive the key from the stored salt and verify it
-///   by decrypting; a wrong password returns an error. Handles both v1 (single
-///   blob) and v2 (per-entry with AAD) formats.
-/// - If it does not exist: choose a fresh salt, derive the key, and write an
-///   empty encrypted store (this *sets* the master password).
-///
-/// On success the derived key is cached for the process lifetime.
-pub fn unlock_or_init(password: &str) -> Result<()> {
-    if backend_is_memory() {
-        return Ok(());
+/// A snapshot of the credential store in this process. Reading it does not
+/// attempt OS auto-unlock or initialize a store.
+#[derive(serde::Serialize)]
+pub struct StoreStatus {
+    pub initialized: bool,
+    pub unlocked: bool,
+}
+
+pub fn store_status() -> StoreStatus {
+    let initialized = is_initialized();
+    StoreStatus {
+        initialized,
+        unlocked: initialized && (backend_is_memory() || cached_key().is_some()),
     }
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnlockIntent {
+    Initialize,
+    Unlock,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct UnlockConflict(&'static str);
+
+/// Explicit credential operation for a client that already chose its intent.
+/// Verify that intent while holding the store lock, before deriving a key.
+/// Unlike the legacy entry point, this does not retain the master password.
+pub fn unlock_with_intent(password: &str, intent: UnlockIntent) -> Result<()> {
+    unlock_store(password, Some(intent))
+}
+
+/// Legacy unlock and setup path used by the desktop and CLI.
+pub fn unlock_or_init(password: &str) -> Result<()> {
+    unlock_store(password, None)?;
+    if !backend_is_memory() {
+        // The desktop may hand off the password when it starts the daemon.
+        set_retained_master_password(password);
+    }
+    Ok(())
+}
+
+fn unlock_store(password: &str, intent: Option<UnlockIntent>) -> Result<()> {
     if password.is_empty() {
         return Err(anyhow!("master password must not be empty"));
     }
+    if backend_is_memory() {
+        return Ok(());
+    }
     ensure_config_dir()?;
+    let _guard = secrets_write_lock()?;
     let path = secrets_path()?;
 
-    if path.exists() {
-        let salt = read_salt()?.ok_or_else(|| anyhow!("secrets store salt missing"))?;
-        let key = derive_key(password, &salt)?;
-        // Verify by decrypting the existing ciphertext. Supports both v1 and v2.
-        let raw = std::fs::read_to_string(&path)?;
-        let probe: serde_json::Value = serde_json::from_str(&raw)?;
-        let version = probe.get("version").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-
-        if version >= 2 {
-            // v2: verify by decrypting the key-check entry first (works even
-            // for empty stores); fall back to any user entry for legacy
-            // stores written before the key-check entry existed.
-            let store: EncryptedStoreV2 = serde_json::from_str(&raw)?;
-            if !verify_key_check(&key, &store.entries)? {
-                if let Some((account, entry)) = store.entries.iter().next() {
-                    let nonce = b64().decode(entry.nonce.as_bytes())?;
-                    let ciphertext = b64().decode(entry.ciphertext.as_bytes())?;
-                    decrypt_entry(&key, account, &nonce, &ciphertext)?;
-                }
+    let key = match std::fs::read_to_string(&path) {
+        Ok(raw) => {
+            if matches!(intent, Some(UnlockIntent::Initialize)) {
+                return Err(UnlockConflict("the credential store is already initialized").into());
             }
-        } else {
-            // v1: verify by decrypting the single blob.
-            let store: EncryptedStoreV1 = serde_json::from_str(&raw)?;
-            let nonce = b64().decode(store.nonce.as_bytes())?;
-            let ciphertext = b64().decode(store.ciphertext.as_bytes())?;
-            decrypt_v1_map(&key, &nonce, &ciphertext)?;
+            derive_and_verify_store_key(password, &raw)?
         }
-        set_cached_key(Some(key));
-        let _ = autounlock::store(&key);
-    } else {
-        let salt = random_bytes::<16>()?;
-        let key = derive_key(password, &salt)?;
-        // Write an empty v2 store under the new salt, then cache the key.
-        // Includes the key-check entry so unlock verifies the password even
-        // though there are no user secrets yet.
-        let mut entries = HashMap::new();
-        let (check_account, check_entry) = key_check_entry(&key)?;
-        entries.insert(check_account, check_entry);
-        let store = EncryptedStoreV2 {
-            version: 2,
-            kdf: "argon2id".into(),
-            salt: b64().encode(salt),
-            generation: 0,
-            entries,
-        };
-        let json = serde_json::to_string_pretty(&store)?;
-
-        // S8: Cross-process race prevention. Use `create_new(true)` so that if
-        // another process (e.g. daemon + CLI starting simultaneously) already
-        // created the file, we get `AlreadyExists` instead of overwriting it.
-        // On collision, re-read the winner's file and verify our password
-        // against it — if it matches, adopt their key; if not, error out.
-        use std::io::ErrorKind;
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut f) => {
-                use std::io::Write;
-                f.write_all(json.as_bytes())?;
-                restrict_file_to_owner(&path)?;
-                set_cached_key(Some(key));
-                let _ = autounlock::store(&key);
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if matches!(intent, Some(UnlockIntent::Unlock)) {
+                return Err(UnlockConflict("the credential store has not been initialized").into());
             }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                // Another process won the race. Re-read and verify our
-                // password against the file they wrote.
-                let salt =
-                    read_salt()?.ok_or_else(|| anyhow!("secrets store salt missing after race"))?;
-                let key = derive_key(password, &salt)?;
-                let raw = std::fs::read_to_string(&path)?;
-                let probe: serde_json::Value = serde_json::from_str(&raw)?;
-                let version = probe.get("version").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-                if version >= 2 {
-                    let store: EncryptedStoreV2 = serde_json::from_str(&raw)?;
-                    if !verify_key_check(&key, &store.entries)? {
-                        if let Some((account, entry)) = store.entries.iter().next() {
-                            let nonce = b64().decode(entry.nonce.as_bytes())?;
-                            let ciphertext = b64().decode(entry.ciphertext.as_bytes())?;
-                            decrypt_entry(&key, account, &nonce, &ciphertext)?;
-                        }
+            let salt = random_bytes::<16>()?;
+            let key = derive_key(password, &salt)?;
+            let (check_account, check_entry) = key_check_entry(&key)?;
+            let store = EncryptedStoreV2 {
+                version: 2,
+                kdf: "argon2id".into(),
+                salt: b64().encode(salt),
+                generation: 0,
+                entries: HashMap::from([(check_account, check_entry)]),
+            };
+            let json = serde_json::to_string_pretty(&store)?;
+
+            // Older binaries do not hold this lock for initial setup. Keep
+            // create_new so an older process that wins cannot be overwritten.
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    file.write_all(json.as_bytes())?;
+                    restrict_file_to_owner(&path)?;
+                    key
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if matches!(intent, Some(UnlockIntent::Initialize)) {
+                        return Err(
+                            UnlockConflict("the credential store is already initialized").into(),
+                        );
                     }
-                } else {
-                    let store: EncryptedStoreV1 = serde_json::from_str(&raw)?;
-                    let nonce = b64().decode(store.nonce.as_bytes())?;
-                    let ciphertext = b64().decode(store.ciphertext.as_bytes())?;
-                    decrypt_v1_map(&key, &nonce, &ciphertext)?;
+                    derive_and_verify_store_key(password, &std::fs::read_to_string(&path)?)?
                 }
-                set_cached_key(Some(key));
-                let _ = autounlock::store(&key);
-            }
-            Err(e) => {
-                return Err(anyhow!("failed to create secrets store: {e}"));
+                Err(error) => return Err(error.into()),
             }
         }
-    }
-    // Reached only after one of the success paths cached the key. Keep the
-    // password around for the daemon hand-off (see `master_password`).
-    set_retained_master_password(password);
+        Err(error) => return Err(error.into()),
+    };
+    set_cached_key(Some(key));
+    let _ = autounlock::store(&key);
     Ok(())
+}
+
+fn derive_and_verify_store_key(password: &str, raw: &str) -> Result<[u8; 32]> {
+    let probe: serde_json::Value = serde_json::from_str(raw)?;
+    let salt = probe
+        .get("salt")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| anyhow!("secrets store missing salt field"))?;
+    let key = derive_key(password, &b64().decode(salt.as_bytes())?)?;
+    verify_derived_key(&key, raw)?;
+    Ok(key)
 }
 
 /// Change the master password: re-encrypt the current secrets under a key derived
@@ -1620,8 +1618,11 @@ pub fn try_unlock_from_env() -> bool {
         return false;
     }
     match std::env::var("AGENT2SSH_MASTER_PASSWORD") {
-        Ok(pw) if !pw.is_empty() => match unlock_or_init(&pw) {
-            Ok(()) => true,
+        Ok(pw) if !pw.is_empty() => match unlock_with_intent(&pw, UnlockIntent::Unlock) {
+            Ok(()) => {
+                set_retained_master_password(&pw);
+                true
+            }
             Err(e) => {
                 eprintln!("warning: master password from AGENT2SSH_MASTER_PASSWORD rejected: {e}");
                 false

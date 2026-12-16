@@ -59,7 +59,7 @@ allowed hosts/tags 过滤。修改 gate、主机、策略、脱敏/高亮、算�
 
 ## 端点总览
 
-下表覆盖 daemon 的全部 **105 个 operation**。三个数不要混用：API operation **105** 个；加上 `GET /`（重定向到 `/console`）与 `GET /console` 这两条非 API operation，一共注册 **107 个 operation**，落在 **92 条路径**上（也就是 92 次 `.route(...)` 调用）。`GET /` 用的是内联闭包而不是命名 handler，凡是按 handler 名扫描路由表的脚本都会漏掉它、数出 106 个 entry（本流程的扫描脚本就漏过一次）。新增路由时必须同步这张表：`api_yaml_documents_every_daemon_route` 只核对 `docs/api.yaml`，`the_console_route_mounts_one_named_handler` 只钉 `/console` 那一条挂载——这张表本身仍然没有断言。
+下表覆盖 daemon 的全部 **107 个 operation**。三个数不要混用：API operation **107** 个；加上 `GET /`（重定向到 `/console`）与 `GET /console` 这两条非 API operation，一共注册 **109 个 operation**，落在 **94 条路径**上（也就是 94 次 `.route(...)` 调用）。`GET /` 用的是内联闭包而不是命名 handler，凡是按 handler 名扫描路由表的脚本都会漏掉它、数出 108 个 entry（本流程的扫描脚本就漏过一次）。新增路由时必须同步这张表：`api_yaml_documents_every_daemon_route` 只核对 `docs/api.yaml`，`the_console_route_mounts_one_named_handler` 只钉 `/console` 那一条挂载——这张表本身仍然没有断言。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -159,6 +159,8 @@ allowed hosts/tags 过滤。修改 gate、主机、策略、脱敏/高亮、算�
 | POST | `/config/import/preview` | 预览团队配置导入 |
 | GET | `/health-snapshot` | 主机健康快照 |
 | POST | `/health-snapshot` | 收集主机健康快照 |
+| GET | `/secrets/status` | 查看 daemon 中的凭据库状态，要求管理令牌 |
+| POST | `/secrets/unlock` | 显式初始化或解锁凭据库，要求管理令牌 |
 | GET | `/prompts/pending` | 列出等待回答的 prompt |
 | POST | `/prompts/respond` | 回答一个待处理 prompt |
 | GET | `/webhook/config` | 获取 Webhook 配置 |

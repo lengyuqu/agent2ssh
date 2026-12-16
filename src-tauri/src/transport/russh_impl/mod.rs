@@ -909,7 +909,7 @@ impl Session {
                             echo: prompt.echo,
                         })
                         .collect();
-                    let answers = prompter.prompt(&name, &instructions, &converted);
+                    let answers = prompter.prompt(&name, &instructions, &converted)?;
                     response = self.run("keyboard-interactive authentication response", async {
                         let mut guard = self.inner.handle.lock().await;
                         let handle = guard

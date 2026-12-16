@@ -1421,6 +1421,7 @@ async fn health() -> Json<serde_json::Value> {
         "embedded_ssh_available": true,
         "embedded_keygen_available": true,
         "ssh_available": true,
+        "capabilities": ["secrets.unlock"],
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
         // a PID read from *a* config dir, and the listener that answers may
@@ -4340,6 +4341,75 @@ async fn ssh_sync_export_handler(
     ))
 }
 
+type CredentialError = (StatusCode, Json<ErrorBody>);
+
+async fn get_secrets_status(
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<agent2ssh::secrets::StoreStatus>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    Ok(Json(agent2ssh::secrets::store_status()))
+}
+
+#[derive(serde::Deserialize)]
+struct UnlockSecretsRequest {
+    intent: agent2ssh::secrets::UnlockIntent,
+    password: String,
+}
+
+#[derive(Serialize)]
+struct UnlockSecretsResponse {
+    #[serde(flatten)]
+    status: agent2ssh::secrets::StoreStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    migration_warning: Option<&'static str>,
+}
+
+async fn post_secrets_unlock(
+    Extension(auth): Extension<AuthContext>,
+    Json(req): Json<UnlockSecretsRequest>,
+) -> Result<Json<UnlockSecretsResponse>, CredentialError> {
+    use agent2ssh::secrets::{self, UnlockConflict};
+
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let password = zeroize::Zeroizing::new(req.password);
+    if password.is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "master password must not be empty",
+        ));
+    }
+    let intent = req.intent;
+    tokio::task::spawn_blocking(move || {
+        secrets::unlock_with_intent(&password, intent).map_err(|error| {
+            if let Some(conflict) = error.downcast_ref::<UnlockConflict>() {
+                return err(StatusCode::CONFLICT, conflict.to_string());
+            }
+            err(
+                StatusCode::BAD_REQUEST,
+                "credential store could not be opened with the supplied master password",
+            )
+        })?;
+        drop(password);
+        agent2ssh::store::refresh_resolved_credentials();
+        let migration_warning = agent2ssh::migrate_plaintext_secrets().err().map(|_| {
+            "credential store unlocked, but migration of existing plaintext credentials failed"
+        });
+        Ok(Json(UnlockSecretsResponse {
+            status: secrets::store_status(),
+            migration_warning,
+        }))
+    })
+    .await
+    .map_err(|_| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "credential worker did not finish",
+        )
+    })?
+}
+
 // ── T2-16: Prompt waiter endpoints ───────────────────────────────────────────
 
 /// T2-16: List all pending 2FA/OTP prompts that are waiting for external responses.
@@ -4349,19 +4419,9 @@ async fn get_pending_prompts(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    let nonces = s.prompt_waiter.pending_nonces_blocking();
-    let prompts: Vec<serde_json::Value> = nonces
-        .iter()
-        .map(|nonce| {
-            let text = s
-                .prompt_waiter
-                .prompt_text_blocking(nonce)
-                .unwrap_or_default();
-            serde_json::json!({
-                "nonce": nonce,
-                "prompt_text": text,
-            })
-        })
+    let prompts: Vec<serde_json::Value> = s.prompt_waiter.pending_snapshot()
+        .into_iter()
+        .map(|(nonce, prompt_text)| serde_json::json!({ "nonce": nonce, "prompt_text": prompt_text }))
         .collect();
     Ok(Json(serde_json::json!({
         "pending": prompts,
@@ -6185,6 +6245,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/ssh-sync/diff", get(ssh_sync_diff))
         .route("/ssh-sync/export", post(ssh_sync_export_handler))
         .route("/webdav/status", get(webdav_sync_status_handler))
+        .route("/secrets/status", get(get_secrets_status))
+        .route("/secrets/unlock", post(post_secrets_unlock))
         // T2-16: Prompt waiter endpoints for 2FA/OTP responses
         .route("/prompts/pending", get(get_pending_prompts))
         .route("/prompts/respond", post(post_respond_prompt))

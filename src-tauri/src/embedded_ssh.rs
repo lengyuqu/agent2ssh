@@ -989,24 +989,6 @@ fn resolve_proxy(id: &str) -> Result<ProxyProfile> {
         .ok_or_else(|| anyhow!("unknown proxy profile: {id}"))
 }
 
-fn auth_method_for_host(host: &HostProfile) -> &'static str {
-    if host
-        .password
-        .as_deref()
-        .is_some_and(|value| !value.trim().is_empty())
-    {
-        "password"
-    } else if host
-        .key_path
-        .as_deref()
-        .is_some_and(|value| !value.trim().is_empty())
-    {
-        "publickey_file"
-    } else {
-        "agent"
-    }
-}
-
 fn proxy_for_host(host: &HostProfile) -> Result<Option<ProxyProfile>> {
     host.proxy_id
         .as_deref()
@@ -1030,7 +1012,7 @@ fn connect_via_jump_to(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| anyhow!("missing jump host profile for '{}'", host.name))?;
     let jump = resolve_jump_host(jump_name)?;
-    let jump_session = connect_embedded_ssh_inner(&jump, timeout_secs, depth + 1)
+    let (jump_session, _) = connect_embedded_ssh_inner(&jump, timeout_secs, depth + 1)
         .with_context(|| format!("failed to connect jump host '{jump_name}'"))?;
     jump_session.set_blocking(true);
     let channel = jump_session
@@ -1862,7 +1844,7 @@ fn connect_embedded_ssh_inner(
     host: &HostProfile,
     timeout_secs: u64,
     depth: usize,
-) -> Result<Session> {
+) -> Result<(Session, String)> {
     if depth > 4 {
         return Err(anyhow!(
             "too many nested jump hosts while connecting '{}'",
@@ -1941,41 +1923,51 @@ fn connect_embedded_ssh_inner(
         })),
     );
 
-    Ok(session)
+    Ok((session, auth_method))
 }
 
 pub fn connect_embedded_ssh(host: &HostProfile, timeout_secs: u64) -> Result<Session> {
-    connect_embedded_ssh_inner(host, timeout_secs, 0)
+    connect_embedded_ssh_inner(host, timeout_secs, 0).map(|(session, _)| session)
 }
 
-/// T2-10: Multi-round keyboard-interactive prompter for 2FA chain challenges.
-///
-/// The server may send multiple rounds of challenges — e.g. first a password
-/// prompt, then a TOTP/OTP prompt. The `KeyboardInteractivePrompter` handles
-/// this by distinguishing password-like prompts from token/OTP prompts and
-/// cycling through a list of candidate responses.
-/// T2-16: Optional prompt waiter for external 2FA/OTP responses.
-///
-/// When set, the prompter will register non-password prompts with the waiter
-/// and block until an external responder supplies the answer via the daemon
-/// HTTP API. This allows interactive 2FA challenges to be surfaced to the user.
+// The daemon publishes challenges from its blocking SSH workers. The transport
+// drives each SSH round on its own runtime and invokes this callback after the
+// async response has returned, so an operator can answer over HTTP meanwhile.
 static PROMPT_WAITER: std::sync::OnceLock<crate::prompt_waiter::PromptWaiter> =
     std::sync::OnceLock::new();
 
-/// T2-16: Set the global prompt waiter (called during daemon initialization).
 pub fn set_prompt_waiter(waiter: crate::prompt_waiter::PromptWaiter) {
     let _ = PROMPT_WAITER.set(waiter);
 }
 
 struct KeyboardInteractivePrompter<'a> {
-    password: &'a str,
-    /// Additional credentials for 2FA rounds (e.g. TOTP token, OTP backup code).
-    /// These are tried in order for non-password prompts.
-    extra_credentials: &'a [String],
-    /// Round counter — incremented each time `prompt` is called.
-    round: u32,
-    /// Keep external prompt waits within the caller's SSH timeout budget.
-    prompt_timeout: Duration,
+    username: &'a str,
+    password: Option<&'a str>,
+    deadline: Instant,
+}
+
+fn is_ssh_password_prompt(prompt: &Prompt<'_>, username: &str) -> bool {
+    if prompt.echo {
+        return false;
+    }
+    let text = prompt
+        .text
+        .trim()
+        .trim_end_matches(':')
+        .trim_end()
+        .to_ascii_lowercase();
+    let username = username.to_ascii_lowercase();
+    let recognizes_account = |account: &str| {
+        account.split('@').next() == Some(username.as_str())
+            && !account.chars().any(char::is_whitespace)
+    };
+    text == "password"
+        || text
+            .strip_prefix("password for ")
+            .is_some_and(recognizes_account)
+        || text
+            .strip_suffix("'s password")
+            .is_some_and(recognizes_account)
 }
 
 impl KeyboardInteractivePrompt for KeyboardInteractivePrompter<'_> {
@@ -1984,71 +1976,54 @@ impl KeyboardInteractivePrompt for KeyboardInteractivePrompter<'_> {
         _username: &str,
         _instructions: &str,
         prompts: &[Prompt<'a>],
-    ) -> Vec<String> {
-        self.round += 1;
-        prompts
-            .iter()
-            .map(|p| {
-                let prompt_text = p.text.to_lowercase();
-                // Detect password-like prompts (password, passphrase, etc.)
-                if prompt_text.contains("password") || prompt_text.contains("passphrase") {
-                    return self.password.to_string();
-                }
+    ) -> std::result::Result<Vec<String>, Error> {
+        let timeout = || {
+            Error::new(
+                crate::transport::ErrorKind::Other,
+                "SSH keyboard-interactive challenge timed out",
+            )
+        };
+        if Instant::now() >= self.deadline {
+            return Err(timeout());
+        }
 
-                // T2-16: If a global PromptWaiter is registered, try to
-                // surface non-password prompts (OTP, TOTP, token, etc.)
-                // to an external responder via the blocking channel.
-                if let Some(waiter) = PROMPT_WAITER.get() {
-                    if let Ok((guard, rx)) = waiter.register_blocking(p.text.as_ref()) {
-                        let _ = crate::diagnostics::append_diagnostic_log(
-                            "info",
-                            "embedded_ssh",
-                            "keyboard-interactive prompt registered",
-                            Some(serde_json::json!({
-                                "nonce": guard.nonce(),
-                                "prompt_text": p.text,
-                                "round": self.round,
-                            })),
-                        );
-                        match rx.recv_timeout(self.prompt_timeout) {
-                            Ok(answer) => {
-                                let _ = crate::diagnostics::append_diagnostic_log(
-                                    "info",
-                                    "embedded_ssh",
-                                    "keyboard-interactive prompt answered",
-                                    Some(serde_json::json!({
-                                        "nonce": guard.nonce(),
-                                        "answer_length": answer.len(),
-                                    })),
-                                );
-                                return answer;
-                            }
-                            Err(_) => {
-                                let _ = crate::diagnostics::append_diagnostic_log(
-                                    "warn",
-                                    "embedded_ssh",
-                                    "keyboard-interactive prompt timed out",
-                                    Some(serde_json::json!({
-                                        "nonce": guard.nonce(),
-                                        "timeout_ms": self.prompt_timeout.as_millis(),
-                                    })),
-                                );
-                                // Fall through to extra_credentials fallback
-                            }
-                        }
-                    }
+        let mut answers = vec![String::new(); prompts.len()];
+        let mut pending = Vec::new();
+        for (index, prompt) in prompts.iter().enumerate() {
+            // An OTP can be labeled "One-time password". Recognize only a
+            // conventional password prompt for the account we are connecting as.
+            if is_ssh_password_prompt(prompt, self.username) {
+                if let Some(password) = self.password.take() {
+                    answers[index] = password.to_owned();
+                    continue;
                 }
+            }
+            let waiter = PROMPT_WAITER.get().ok_or_else(|| {
+                Error::new(
+                    crate::transport::ErrorKind::Other,
+                    "SSH keyboard-interactive challenge requires an answer from the daemon",
+                )
+            })?;
+            let (guard, receiver) =
+                waiter
+                    .register_blocking(prompt.text.as_ref())
+                    .map_err(|_| {
+                        Error::new(
+                            crate::transport::ErrorKind::Other,
+                            "SSH challenge could not be registered",
+                        )
+                    })?;
+            pending.push((index, guard, receiver));
+        }
 
-                // For non-password prompts (OTP, token, code, etc.), try extra credentials
-                // Round 1 non-password -> first extra credential, round 2 -> second, etc.
-                let extra_idx = (self.round as usize).saturating_sub(1);
-                if extra_idx < self.extra_credentials.len() {
-                    return self.extra_credentials[extra_idx].clone();
-                }
-                // If no extra credential available for this round, return empty
-                String::new()
-            })
-            .collect()
+        // Publish every challenge before waiting. The operator may answer the
+        // fields in any order, while SSH must receive them in server order.
+        for (index, _guard, receiver) in pending {
+            answers[index] = receiver
+                .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| timeout())?;
+        }
+        Ok(answers)
     }
 }
 
@@ -2159,42 +2134,14 @@ fn authenticate(
             }
         }
 
-        if !session.authenticated() {
-            // T2-10: Use multi-round keyboard-interactive prompter for 2FA support
-            let extra_creds: Vec<String> = Vec::new(); // Future: could be populated from host config
-            let mut prompter = KeyboardInteractivePrompter {
-                password,
-                extra_credentials: &extra_creds,
-                round: 0,
-                prompt_timeout: Duration::from_secs(timeout_secs),
-            };
-            // T2-10: Loop to handle multi-round keyboard-interactive (2FA chains)
-            loop {
-                match session.userauth_keyboard_interactive(username, &mut prompter) {
-                    Ok(()) if session.authenticated() => return Ok("keyboard-interactive".into()),
-                    Ok(()) => {
-                        // Not yet authenticated — might need more rounds
-                        if prompter.round >= 5 {
-                            failures.push(
-                                "keyboard-interactive: exceeded 5 rounds without authentication"
-                                    .to_string(),
-                            );
-                            break;
-                        }
-                        // Try again if the server hasn't finished the challenge chain
-                        continue;
-                    }
-                    Err(error) => {
-                        let label = if methods.contains("keyboard-interactive") {
-                            "keyboard-interactive"
-                        } else {
-                            "keyboard-interactive fallback"
-                        };
-                        failures.push(format!("{label}: {error}"));
-                        break;
-                    }
-                }
-            }
+        let mut prompter = KeyboardInteractivePrompter {
+            username,
+            password: Some(password),
+            deadline: Instant::now() + Duration::from_secs(timeout_secs),
+        };
+        match session.userauth_keyboard_interactive(username, &mut prompter) {
+            Ok(()) => return Ok("keyboard-interactive".into()),
+            Err(error) => failures.push(format!("keyboard-interactive: {error}")),
         }
 
         if !failures.is_empty() {
@@ -2359,6 +2306,16 @@ fn authenticate(
         }
     }
 
+    if PROMPT_WAITER.get().is_some() {
+        let mut prompter = KeyboardInteractivePrompter {
+            username,
+            password: None,
+            deadline: Instant::now() + Duration::from_secs(timeout_secs),
+        };
+        session.userauth_keyboard_interactive(username, &mut prompter)?;
+        return Ok("keyboard-interactive".into());
+    }
+
     Err(anyhow!(
         "SSH authentication failed for '{}': no key_path, password, ssh-agent identity, or default key (~/.ssh/id_rsa, id_ed25519, id_ecdsa) succeeded",
         host.name
@@ -2514,10 +2471,9 @@ fn run_terminal(
     cmd_rx: &mpsc::Receiver<TerminalCommand>,
     event_tx: &mpsc::Sender<TerminalEvent>,
 ) -> Result<()> {
-    let session = connect_embedded_ssh(&host, 60)?;
+    let (session, auth_method) = connect_embedded_ssh_inner(&host, 60, 0)?;
     let username = resolved_username(&host);
-    let auth_method = auth_method_for_host(&host);
-    let info = connection_info(&host, &session, auth_method);
+    let info = connection_info(&host, &session, &auth_method);
     let _ = event_tx.send(TerminalEvent::Connected(info.clone()));
     let _ = crate::diagnostics::append_diagnostic_log(
         "info",
@@ -3026,4 +2982,36 @@ mod tests {
         std::env::remove_var(CONFIG_DIR_ENV);
         let _ = std::fs::remove_dir_all(&config_dir);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn keyboard_interactive_uses_a_saved_password_only_for_password_questions() {
+    let recognized = |text, echo| {
+        is_ssh_password_prompt(
+            &Prompt {
+                text: std::borrow::Cow::Borrowed(text),
+                echo,
+            },
+            "TestUser",
+        )
+    };
+    for prompt in [
+        "Password:",
+        "Password for testuser@lab: ",
+        "TestUser's password:",
+        "testuser@lab's password:",
+    ] {
+        assert!(recognized(prompt, false), "{prompt}");
+    }
+    for prompt in [
+        "One-time password:",
+        "One-time password for TestUser:",
+        "Password for other:",
+        "Passphrase:",
+        "Enter your OTP:",
+    ] {
+        assert!(!recognized(prompt, false), "{prompt}");
+    }
+    assert!(!recognized("Password:", true));
 }

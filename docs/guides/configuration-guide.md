@@ -152,8 +152,18 @@ JSON 格式，包含 `hosts` 数组，也可以包含由桌面端代理管理页
 避免密码出现在进程参数中。旧配置若已有明文凭据，锁库时保留原文件但拒绝
 需要保存该配置的操作；解锁后会尝试迁移，旧备份中的明文不会自动清除。
 `host import-config` 跳过已有的同名主机，保留其所有字段及凭据；新别名才会导入。
-首次交互式设置主密码时，CLI 和桌面设置界面要求再次输入并核对；CLI 通过
+首次交互式设置主密码时，CLI、Tauri 桌面设置和 macOS 原生版都会要求再次输入并核对。CLI 通过
 `--password`、环境变量或管道提供主密码时保持单次输入，方便既有脚本使用。
+
+macOS 原生版的「凭据」页显示当前 daemon 的凭据库状态。使用管理令牌可通过 `GET /secrets/status`
+读取状态，或通过 `POST /secrets/unlock` 显式设置主密码（`intent: initialize`）或解锁已有库
+（`intent: unlock`）。daemon 会在库的状态与意图不符时拒绝操作。成功后同一进程立即使用已解锁的
+凭据，已打开的 PTY 继续运行。旧构建缺少 `/health` 的 `secrets.unlock` 能力时，原生版仍可使用
+已有功能，凭据管理仍用现有 CLI 或 Tauri 桌面入口。
+
+SSH 多轮认证提示使用 `/prompts/pending` 和 `/prompts/respond`。每个待应答问题只提供一个
+nonce 和服务器的问题文字。请在能确认来源时手动选择，因为服务端列表未提供主机或连接标识。
+应答回复丢失时，原生客户端刷新状态并提示查看原 SSH 操作的结果。
 旧版本在主机密码已是凭据引用时，可能将同一主机的新私钥口令写入
 `hosts.json` 明文；如曾遇到该场景，应在本机私下检查配置及其备份，避免
 向日志或他人展示口令。修复不会自动清除已有备份中的明文。
@@ -1587,8 +1597,8 @@ shasum -a 256 -c <checksum> team-config.json
 | `AGENT2SSH_LOG` | daemon | `info` | daemon `tracing` 的 `EnvFilter` 级别（如 `debug`、`agent2ssh=debug,info`）。 |
 | `AGENT2SSH_LOG_FORMAT` | daemon | `text` | daemon 控制台日志格式：`text` 或 `json`。 |
 | `AGENT2SSH_BRIDGE_DEPS` | daemon | 关闭（仅转 `agent2ssh*`） | 是否把依赖层（hyper/reqwest/russh/…）的 `WARN`/`ERROR` 也桥接进 `app.log`：`1`/`true`/`all` 用内置传输层前缀集，逗号分隔则自定义前缀，未设/`0`/`false` 关闭。依赖层事件不触发 error 告警（防回环），仅落盘排查传输问题用。 |
-| `AGENT2SSH_MASTER_PASSWORD` | CLI / MCP / daemon | 无 | 解锁 App 自建加密凭据库（`secrets.enc`，Argon2id + AES-256-GCM）的主密码（K1）。设置后这些无界面 surface 才能解密密码型主机的 SSH 密码；未设置时密码型主机不可用（密钥型/agent 认证不受影响）。桌面端改用启动解锁对话框，不读此变量。首次写入凭据时若已设此变量会用它初始化库。 |
-| `AGENT2SSH_AUTO_UNLOCK` | 全部 | 启用 | 是否用 OS 凭据库（macOS Keychain / Windows DPAPI）自动解封凭据库主密钥（K1 便利层）。设为 `0`/`false`/`no` 时关闭：锁定状态会一直保持到通过 `AGENT2SSH_MASTER_PASSWORD` 或桌面解锁对话框提供主密码，`secrets.enc` 的密码型主机在解锁前不可用。默认开启是为了让 daemon / MCP / CLI 在无人输入密码时也能解出凭据；关闭它意味着每次启动都要重新给密码，`host_secret_stdin` 等「锁定必须拒绝明文」的测试也用它构造真实的锁定态。 |
+| `AGENT2SSH_MASTER_PASSWORD` | CLI / MCP / daemon | 无 | 用于解锁 `secrets.enc` 的主密码（Argon2id + AES-256-GCM）。也可由 OS 自动解封，或在 macOS 原生版中交互地解锁 daemon。Tauri 使用启动解锁对话框。首次写入凭据时若已设此变量会用它初始化库。 |
+| `AGENT2SSH_AUTO_UNLOCK` | 全部 | 启用 | 设为 `0`、`false` 或 `no` 可跳过从 OS 凭据库读取已封装的主密钥。显式初始化、解锁和改密成功后仍会尝试保存新的封装。测试涉及这些操作时，macOS 需使用独立测试用户、独立 Keychain 或受控替身。 |
 | `AGENT2SSH_SECRETS_BACKEND` | 全部 | 生产 `encrypted`，测试 `memory` | 凭据库后端：`encrypted` 用真实加密库，`memory` 用进程内内存库（仅测试/无界面隔离用，重启即丢）。一般无需设置。 |
 | `AGENT2SSH_WEBDAV_URL` | CLI | 无 | WebDAV 同步 collection URL。也可写入 `webdav.toml` 或用 `agent2ssh webdav * --url` 传入。 |
 | `AGENT2SSH_WEBDAV_USERNAME` | CLI | 无 | WebDAV Basic Auth 用户名。 |

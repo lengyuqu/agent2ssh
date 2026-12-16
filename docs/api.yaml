@@ -81,7 +81,7 @@ info:
     broken file.
 
     A request body is read one of three ways, and the three fail differently.
-    `Json<T>` — 47 handlers — rejects a body with no `application/json` content
+    `Json<T>` — 48 handlers — rejects a body with no `application/json` content
     type as 415, a body that parses but does not fit the schema as 422, and a
     body that is not JSON at all as 400, all before the handler runs.
     `axum::body::Bytes` hands the raw bytes to the handler, which parses them
@@ -134,6 +134,13 @@ components:
       description: Bearer token from `~/.agent2ssh/daemon.token` or a scoped token configured in `~/.agent2ssh/daemon_tokens.toml`.
 
   schemas:
+    CredentialStatus:
+      type: object
+      required: [initialized, unlocked]
+      properties:
+        initialized: { type: boolean, description: "An encrypted credential store exists." }
+        unlocked: { type: boolean, description: "The serving daemon has unlocked that store." }
+
     ContainerServiceStart:
       type: object
       required: [runtime, display_name, started]
@@ -1155,6 +1162,14 @@ paths:
                   ok: { type: boolean }
                   version: { type: string }
                   uptime_secs: { type: integer }
+                  capabilities:
+                    type: array
+                    items: { type: string }
+                    description: >
+                      Optional capability negotiation. `secrets.unlock` enables the credential
+                      status, explicit unlock and interactive SSH prompt flow. Clients also
+                      check the daemon version. An absent array advertises no capabilities.
+                    example: [secrets.unlock]
                   config_dir_available: { type: boolean }
                   embedded_ssh_available: { type: boolean }
                   embedded_keygen_available: { type: boolean }
@@ -6045,6 +6060,108 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /secrets/status:
+    get:
+      summary: Read the daemon's credential store state
+      description: This snapshot does not initialize a store or attempt OS auto-unlock.
+      responses:
+        "200":
+          description: Credential state in the serving daemon.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CredentialStatus" }
+              example: { initialized: true, unlocked: false }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /secrets/unlock:
+    post:
+      summary: Initialize or unlock the daemon's credential store
+      description: >
+        Choose initialize for an empty profile or unlock for an existing store.
+        The operation checks this intent while holding the store lock. On
+        success the same daemon refreshes its resolved credentials and
+        attempts the existing plaintext credential migration. Active terminals
+        continue using their open SSH connections. If the reply is lost, read
+        /secrets/status and let the user decide what to do next.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [intent, password]
+              properties:
+                intent: { type: string, enum: [initialize, unlock] }
+                password: { type: string, minLength: 1, writeOnly: true, format: password }
+      responses:
+        "200":
+          description: Credential state after unlocking, with an optional migration warning.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/CredentialStatus" }
+                  - type: object
+                    properties:
+                      migration_warning: { type: string }
+              examples:
+                unlocked:
+                  value: { initialized: true, unlocked: true }
+                warning:
+                  value:
+                    initialized: true
+                    unlocked: true
+                    migration_warning: credential store unlocked, but migration of existing plaintext credentials failed
+        "400":
+          description: Empty password, wrong password, or the store could not be opened.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "credential store could not be opened with the supplied master password" }
+            text/plain:
+              schema: { type: string }
+              example: Failed to parse the request body as JSON
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The requested intent no longer matches the store on disk.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "the credential store is already initialized" }
+        "415":
+          description: The body did not declare application/json.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match the request schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The worker did not finish. Refresh credential status before any further action.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   # ── Interactive prompts (2FA / OTP) ────────────────────────────────────────
   #
   # When a connection or command needs an answer the SSH library cannot get on
@@ -6055,6 +6172,10 @@ paths:
   /prompts/pending:
     get:
       summary: List prompts waiting for an answer
+      description: >
+        Lists all unanswered keyboard-interactive challenges. A nonce identifies
+        a single field, with no host or connection identifier. A client should
+        let the user choose the specific prompt when the origin is clear.
       responses:
         "200":
           content:
@@ -6084,6 +6205,10 @@ paths:
   /prompts/respond:
     post:
       summary: Answer a pending prompt
+      description: >
+        A successful response delivers this answer once. Read the original
+        SSH operation to determine the authentication outcome. If the reply
+        is lost, refresh the prompt list without replaying the answer.
       requestBody:
         required: true
         content:
