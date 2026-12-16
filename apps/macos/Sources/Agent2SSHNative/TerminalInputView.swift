@@ -1,49 +1,491 @@
 import AppKit
-import SwiftTerm
+import GhosttyVt
 
-final class TerminalInputView: TerminalView {
+final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
+    let terminal = GhosttyTerminalModel(cols: 80, rows: 24)
+    var sendUserInput: (Data) -> Void = { _ in }
+    var sendTerminalReply: (Data) -> Void = { _ in }
+    var resizePTY: (Int, Int) -> Void = { _, _ in }
+    var pasteRefused: () -> Void = {}
+    private(set) var terminalDimensions = (cols: 80, rows: 24)
+    private var frameData: TerminalFrame?
+    private var preedit = NSAttributedString(string: "")
+    private var preeditSelection = NSRange(location: 0, length: 0)
     private var activatedSource: NSTextInputSourceIdentifier?
+    private var keyEvent: NSEvent?
+    private var pressedKeys: Set<UInt16> = []
+    private var interpretingComposition = false
+    private var reportedFocus = false
+    private var selectionDrag = false
+    private var remoteDrag = false
+    private var scrollRemainder: CGFloat = 0
+    private var lastScale: CGFloat = 0
 
-    override var hasFocus: Bool {
-        didSet {
-            if hasFocus { refreshInputContext() }
+    private let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    private let boldFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .bold)
+    private let cellWidth: CGFloat = 8
+    private let cellHeight: CGFloat = 18
+    private let inset: CGFloat = 8
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.textArea)
+        setAccessibilityLabel("SSH 终端")
+        setAccessibilityIdentifier("terminal")
+        NotificationCenter.default.addObserver(self, selector: #selector(focusOrSourceChanged),
+            name: NSTextInputContext.keyboardSelectionDidChangeNotification, object: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func feed(_ data: Data) {
+        terminal.feed(data)
+        flushReplies()
+        refresh()
+    }
+
+    private func flushReplies() {
+        for bytes in terminal.takeWrites() { sendTerminalReply(bytes) }
+    }
+
+    func visibleText() -> String {
+        snapshot().grid.map { row in
+            row.map { cell in
+                if cell.width == GHOSTTY_CELL_WIDE_SPACER_TAIL { return "" }
+                return cell.text.isEmpty ? " " : cell.text
+            }.joined().trimmingCharacters(in: .whitespaces)
+        }.joined(separator: "\n")
+    }
+
+    override func accessibilityValue() -> Any? { visibleText() }
+
+    override func layout() {
+        super.layout()
+        updateSize()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateSize()
+    }
+
+    private func updateSize() {
+        guard bounds.width >= inset * 2 + cellWidth, bounds.height >= inset * 2 + cellHeight else { return }
+        let cols = UInt16(clamping: Int((bounds.width - 2 * inset) / cellWidth))
+        let rows = UInt16(clamping: Int((bounds.height - 2 * inset) / cellHeight))
+        let scale = window?.backingScaleFactor ?? 1
+        let dimensions = (Int(cols), Int(rows))
+        guard terminalDimensions != dimensions || lastScale != scale else { return }
+        lastScale = scale
+        terminal.resize(cols: cols, rows: rows, cellWidth: UInt32(cellWidth * scale),
+                        cellHeight: UInt32(cellHeight * scale))
+        if terminalDimensions != dimensions {
+            terminalDimensions = dimensions
+            resizePTY(dimensions.0, dimensions.1)
+        }
+        flushReplies()
+        refresh()
+    }
+
+    private func refresh() {
+        frameData = nil
+        needsDisplay = true
+        inputContext?.invalidateCharacterCoordinates()
+    }
+
+    private func snapshot() -> TerminalFrame {
+        if let frameData { return frameData }
+        let next = terminal.frame()
+        frameData = next
+        return next
+    }
+
+    private func box(x: Int, y: Int) -> NSRect {
+        NSRect(x: inset + CGFloat(x) * cellWidth, y: inset + CGFloat(y) * cellHeight,
+               width: cellWidth, height: cellHeight)
+    }
+
+    private func cursorBox(_ frame: TerminalFrame) -> NSRect {
+        box(x: frame.cursorX, y: frame.cursorY)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let damage = dirtyRect.intersection(bounds)
+        guard !damage.isEmpty else { return }
+        // NSViewRepresentable can dirty coordinates outside the terminal
+        // while SwiftUI lays out the header and navigation around it.
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        bounds.clip()
+        let frame = snapshot()
+        let defaultBackground = NSColor(terminalRGB: frame.background)
+        let defaultForeground = NSColor(terminalRGB: frame.foreground)
+        defaultBackground.setFill()
+        damage.fill()
+
+        for (y, row) in frame.grid.enumerated() {
+            let rowRect = box(x: 0, y: y)
+            guard rowRect.minY < damage.maxY, rowRect.maxY > damage.minY else { continue }
+            // Paint backgrounds first so a wide glyph can occupy its trailing cell.
+            for (x, cell) in row.enumerated() {
+                let inverse = cell.style & (1 << 4) != 0
+                if cell.selected || inverse || cell.background != nil {
+                    let background = cell.selected ? NSColor.selectedTextBackgroundColor
+                        : inverse ? cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
+                        : cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
+                    background.setFill()
+                    box(x: x, y: y).fill()
+                }
+            }
+            for (x, cell) in row.enumerated() where !cell.text.isEmpty && cell.style & (1 << 5) == 0 {
+                let inverse = cell.style & (1 << 4) != 0
+                var foreground = cell.selected ? NSColor.selectedTextColor
+                    : inverse ? cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
+                    : cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
+                if cell.style & (1 << 2) != 0 { foreground = foreground.withAlphaComponent(0.6) }
+                var face = cell.style & 1 != 0 ? boldFont : font
+                if cell.style & (1 << 1) != 0 {
+                    face = NSFontManager.shared.convert(face, toHaveTrait: .italicFontMask)
+                }
+                var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: foreground]
+                let underline = (cell.style >> 8) & 7
+                if underline != 0 {
+                    attributes[.underlineStyle] = underline == 2
+                        ? NSUnderlineStyle.double.rawValue : NSUnderlineStyle.single.rawValue
+                }
+                if cell.style & (1 << 6) != 0 {
+                    attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                }
+                var rect = box(x: x, y: y)
+                if cell.width == GHOSTTY_CELL_WIDE_WIDE { rect.size.width *= 2 }
+                if cell.style & (1 << 7) != 0 {
+                    foreground.setFill()
+                    NSRect(x: rect.minX, y: rect.minY + 1, width: rect.width, height: 1).fill()
+                }
+                NSGraphicsContext.saveGraphicsState()
+                rect.clip()
+                (cell.text as NSString).draw(at: NSPoint(x: rect.minX, y: rect.minY + 1),
+                                             withAttributes: attributes)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
+
+        let cursor = cursorBox(frame)
+        if frame.cursorInViewport && frame.cursorVisible {
+            let color = frame.cursorColor.map(NSColor.init(terminalRGB:)) ?? defaultForeground
+            color.setFill()
+            if window?.isKeyWindow == true && window?.firstResponder === self {
+                switch frame.cursorStyle {
+                case GHOSTTY_CURSOR_STYLE_BAR:
+                    NSRect(x: cursor.minX, y: cursor.minY, width: 2, height: cursor.height).fill()
+                case GHOSTTY_CURSOR_STYLE_UNDERLINE:
+                    NSRect(x: cursor.minX, y: cursor.maxY - 2, width: cursor.width, height: 2).fill()
+                case GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW:
+                    color.setStroke()
+                    NSBezierPath(rect: cursor.insetBy(dx: 0.5, dy: 0.5)).stroke()
+                default:
+                    color.withAlphaComponent(0.46).setFill()
+                    cursor.fill()
+                }
+            } else {
+                color.setStroke()
+                NSBezierPath(rect: cursor.insetBy(dx: 0.5, dy: 0.5)).stroke()
+            }
+        }
+
+        if hasMarkedText() && frame.cursorInViewport {
+            let overlay = NSMutableAttributedString(string: preedit.string, attributes: [
+                .font: font, .foregroundColor: defaultForeground,
+                .backgroundColor: defaultBackground,
+                .underlineStyle: NSUnderlineStyle.single.rawValue
+            ])
+            if preeditSelection.location < overlay.length {
+                let range = NSIntersectionRange(preeditSelection, NSRange(location: 0, length: overlay.length))
+                overlay.addAttribute(.backgroundColor, value: NSColor.selectedTextBackgroundColor, range: range)
+            }
+            overlay.draw(at: cursor.origin)
         }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-
         let center = NotificationCenter.default
-        let sourceChanged = NSTextInputContext.keyboardSelectionDidChangeNotification
-        let windowBecameKey = NSWindow.didBecomeKeyNotification
-        center.removeObserver(self, name: sourceChanged, object: nil)
-        center.removeObserver(self, name: windowBecameKey, object: nil)
+        center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window {
+            center.addObserver(self, selector: #selector(focusOrSourceChanged),
+                               name: NSWindow.didBecomeKeyNotification, object: window)
+            center.addObserver(self, selector: #selector(focusOrSourceChanged),
+                               name: NSWindow.didResignKeyNotification, object: window)
+        }
+        focusOrSourceChanged()
+        needsLayout = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        focusOrSourceChanged()
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        if hasMarkedText() { inputContext?.discardMarkedText() }
+        unmarkText()
         activatedSource = nil
-
-        guard let window else { return }
-        center.addObserver(self, selector: #selector(inputContextDidChange(_:)), name: sourceChanged, object: nil)
-        center.addObserver(self, selector: #selector(inputContextDidChange(_:)), name: windowBecameKey, object: window)
-        refreshInputContext()
+        pressedKeys.removeAll()
+        focusOrSourceChanged()
+        return true
     }
 
-    @objc private func inputContextDidChange(_ notification: Notification) {
-        refreshInputContext()
-    }
-
-    private func refreshInputContext() {
-        // AppKit can report the newly selected source while the terminal context
-        // still inserts raw keys. Re-activate it after AppKit finishes updating
-        // focus or the keyboard source, before the next composition starts.
+    @objc private func focusOrSourceChanged() {
         DispatchQueue.main.async { [weak self] in
-            guard let self, let window = self.window,
-                  window.isKeyWindow, window.firstResponder === self,
-                  let context = self.inputContext, !self.hasMarkedText(),
-                  let source = context.selectedKeyboardInputSource,
-                  source != self.activatedSource else { return }
-
-            self.activatedSource = source
+            guard let self else { return }
+            let focused = window?.isKeyWindow == true && window?.firstResponder === self
+            if focused != reportedFocus {
+                reportedFocus = focused
+                let report = terminal.focusReport(focused: focused)
+                if !report.isEmpty { sendTerminalReply(report) }
+                needsDisplay = true
+            }
+            // Some IMEs retain their prior keyboard context after a SwiftUI
+            // focus or OS input-source change until AppKit activates it again.
+            guard focused, !hasMarkedText(), let context = inputContext,
+                  let source = context.selectedKeyboardInputSource, source != activatedSource else { return }
+            activatedSource = source
             context.deactivate()
             context.activate()
         }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        remoteDrag = terminal.mouseTracking && !event.modifierFlags.contains(.shift)
+        if remoteDrag {
+            sendMouse(event, action: GHOSTTY_MOUSE_ACTION_PRESS, button: GHOSTTY_MOUSE_BUTTON_LEFT)
+            return
+        }
+        selectionDrag = true
+        select(with: event, type: GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if remoteDrag {
+            sendMouse(event, action: GHOSTTY_MOUSE_ACTION_MOTION, button: GHOSTTY_MOUSE_BUTTON_LEFT)
+            return
+        }
+        guard selectionDrag else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if point.y < inset { terminal.scroll(lines: -1) }
+        if point.y > bounds.maxY - inset { terminal.scroll(lines: 1) }
+        select(with: event, type: GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if remoteDrag {
+            remoteDrag = false
+            sendMouse(event, action: GHOSTTY_MOUSE_ACTION_RELEASE, button: GHOSTTY_MOUSE_BUTTON_LEFT)
+            return
+        }
+        guard selectionDrag else { return }
+        selectionDrag = false
+        select(with: event, type: GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE)
+    }
+
+    private func sendMouse(_ event: NSEvent, action: GhosttyMouseAction, button: GhosttyMouseButton) {
+        let point = convert(event.locationInWindow, from: nil)
+        let scale = window?.backingScaleFactor ?? 1
+        var size = GhosttyMouseEncoderSize()
+        ghostty_sized_init(&size, MemoryLayout<GhosttyMouseEncoderSize>.size)
+        size.screen_width = UInt32(bounds.width * scale)
+        size.screen_height = UInt32(bounds.height * scale)
+        size.cell_width = UInt32(cellWidth * scale)
+        size.cell_height = UInt32(cellHeight * scale)
+        size.padding_left = UInt32(inset * scale)
+        size.padding_top = UInt32(inset * scale)
+        size.padding_right = size.screen_width - min(size.screen_width,
+            size.padding_left + UInt32(terminalDimensions.cols) * size.cell_width)
+        size.padding_bottom = size.screen_height - min(size.screen_height,
+            size.padding_top + UInt32(terminalDimensions.rows) * size.cell_height)
+        var modifiers: GhosttyMods = 0
+        if event.modifierFlags.contains(.shift) { modifiers |= 1 }
+        if event.modifierFlags.contains(.control) { modifiers |= 2 }
+        if event.modifierFlags.contains(.option) { modifiers |= 4 }
+        let report = terminal.mouse(action: action, button: button,
+            position: .init(x: Float(point.x * scale), y: Float(point.y * scale)),
+            geometry: size, modifiers: modifiers, buttonPressed: remoteDrag)
+        if !report.isEmpty { sendUserInput(report) }
+    }
+
+    private func select(with event: NSEvent, type: GhosttySelectionGestureEventType) {
+        let location = convert(event.locationInWindow, from: nil)
+        let col = max(0, min(terminalDimensions.cols - 1, Int((location.x - inset) / cellWidth)))
+        let row = max(0, min(terminalDimensions.rows - 1, Int((location.y - inset) / cellHeight)))
+        terminal.selectionEvent(type, at: .init(x: UInt16(col), y: UInt32(row)),
+            x: Double(location.x), y: Double(location.y), geometry: .init(columns: UInt32(terminalDimensions.cols),
+                cell_width: UInt32(cellWidth), padding_left: UInt32(inset),
+                screen_height: UInt32(max(1, bounds.height))),
+            timestamp: UInt64(event.timestamp * 1_000_000_000),
+            repeatInterval: UInt64(NSEvent.doubleClickInterval * 1_000_000_000))
+        refresh()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let ticks = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / cellHeight : event.scrollingDeltaY
+        scrollRemainder += ticks
+        let lines = Int(scrollRemainder)
+        guard lines != 0 else { return }
+        scrollRemainder -= CGFloat(lines)
+        if terminal.mouseTracking && !event.modifierFlags.contains(.shift) {
+            let button = lines > 0 ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE
+            for _ in 0..<abs(lines) { sendMouse(event, action: GHOSTTY_MOUSE_ACTION_PRESS, button: button) }
+        } else {
+            terminal.scroll(lines: -lines)
+            refresh()
+        }
+    }
+
+    override func selectAll(_ sender: Any?) {
+        terminal.selectAll()
+        refresh()
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard let text = terminal.copySelection() else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    @objc func paste(_ sender: Any?) {
+        guard let text = NSPasteboard.general.string(forType: .string) else { return }
+        let (result, pasted) = terminal.paste(Data(text.utf8))
+        guard result == GHOSTTY_SUCCESS && pasted else {
+            pasteRefused()
+            return
+        }
+        for bytes in terminal.takeWrites() { emit(bytes) }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self,
+              event.modifierFlags.intersection([.command, .shift, .control, .option]) == .command else {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "a": selectAll(nil)
+        case "c": copy(nil)
+        case "v": paste(nil)
+        default: return super.performKeyEquivalent(with: event)
+        }
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        keyEvent = event
+        interpretingComposition = hasMarkedText()
+        defer {
+            keyEvent = nil
+            interpretingComposition = false
+        }
+        if inputContext?.handleEvent(event) != true && !interpretingComposition && !hasMarkedText() {
+            sendKey(event)
+        }
+    }
+
+    override func keyUp(with event: NSEvent) {
+        guard pressedKeys.remove(event.keyCode) != nil, !hasMarkedText() else { return }
+        sendKey(event, action: GHOSTTY_KEY_ACTION_RELEASE)
+    }
+
+    private func sendKey(_ event: NSEvent, text: String? = nil, action: GhosttyKeyAction? = nil) {
+        let data = encodedKey(event, text: text, action: action)
+        guard !data.isEmpty else { return }
+        if action != GHOSTTY_KEY_ACTION_RELEASE { pressedKeys.insert(event.keyCode) }
+        emit(data)
+    }
+
+    private func emit(_ data: Data) {
+        guard !data.isEmpty else { return }
+        terminal.clearSelection()
+        terminal.scroll(GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM)
+        sendUserInput(data)
+        refresh()
+    }
+
+    private func attributed(_ value: Any) -> NSAttributedString {
+        value as? NSAttributedString ?? NSAttributedString(string: value as? String ?? "")
+    }
+
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        let text = attributed(string).string
+        let wasComposing = interpretingComposition || hasMarkedText()
+        unmarkText()
+        if !wasComposing, let keyEvent, text == keyEvent.characters {
+            sendKey(keyEvent, text: text)
+        } else {
+            emit(Data(text.utf8))
+        }
+    }
+
+    override func doCommand(by selector: Selector) {
+        if interpretingComposition || hasMarkedText() {
+            if selector == #selector(NSResponder.cancelOperation(_:)) { unmarkText() }
+            return
+        }
+        if let keyEvent {
+            sendKey(keyEvent)
+        } else if selector == #selector(NSResponder.insertNewline(_:)) {
+            emit(terminal.key(GHOSTTY_KEY_ENTER))
+        }
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if keyEvent != nil { interpretingComposition = true }
+        preedit = attributed(string)
+        preeditSelection = selectedRange
+        refresh()
+    }
+
+    func unmarkText() {
+        preedit = NSAttributedString(string: "")
+        preeditSelection = NSRange(location: 0, length: 0)
+        refresh()
+    }
+
+    func selectedRange() -> NSRange { preeditSelection }
+    func markedRange() -> NSRange {
+        hasMarkedText() ? NSRange(location: 0, length: preedit.length) : NSRange(location: NSNotFound, length: 0)
+    }
+    func hasMarkedText() -> Bool { preedit.length > 0 }
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [.underlineStyle, .foregroundColor] }
+
+    func attributedSubstring(forProposedRange range: NSRange,
+                             actualRange: NSRangePointer?) -> NSAttributedString? {
+        guard range.location != NSNotFound else { return nil }
+        let overlap = NSIntersectionRange(range, NSRange(location: 0, length: preedit.length))
+        guard overlap.length > 0 else { return nil }
+        actualRange?.pointee = overlap
+        return preedit.attributedSubstring(from: overlap)
+    }
+
+    func characterIndex(for point: NSPoint) -> Int { preeditSelection.location }
+
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        actualRange?.pointee = range
+        guard let window else { return .zero }
+        return window.convertToScreen(convert(cursorBox(snapshot()), to: nil))
+    }
+}
+
+private extension NSColor {
+    convenience init(terminalRGB: GhosttyColorRgb) {
+        self.init(srgbRed: CGFloat(terminalRGB.r) / 255, green: CGFloat(terminalRGB.g) / 255,
+                  blue: CGFloat(terminalRGB.b) / 255, alpha: 1)
     }
 }

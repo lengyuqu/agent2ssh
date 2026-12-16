@@ -1,7 +1,6 @@
 import AppKit
 import Darwin
 import Foundation
-import SwiftTerm
 import Testing
 @testable import Agent2SSHNative
 
@@ -66,7 +65,7 @@ struct NativeSmoke {
         try await wait("SSH shell prompt", workspace: workspace) { screen(terminal).contains("poc>") }
         let selection = NSRange(location: 0, length: 0)
         let noReplacement = NSRange(location: NSNotFound, length: 0)
-        terminal.view.keyboardRouter(sendText: "printf '\\n%s native\\n' '")
+        type(into: terminal, "printf '\\n%s native\\n' '")
         terminal.view.setMarkedText("cancelled", selectedRange: selection, replacementRange: noReplacement)
         #expect(terminal.view.hasMarkedText())
         terminal.view.unmarkText()
@@ -74,7 +73,7 @@ struct NativeSmoke {
         terminal.view.setMarkedText("composing", selectedRange: selection, replacementRange: noReplacement)
         terminal.view.insertText("中文", replacementRange: noReplacement)
         #expect(!terminal.view.hasMarkedText())
-        terminal.view.keyboardRouter(sendText: "'")
+        type(into: terminal, "'")
         terminal.view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try await wait("only committed text reaches the SSH shell", workspace: workspace) {
             screen(terminal).split(separator: "\n").contains {
@@ -84,11 +83,11 @@ struct NativeSmoke {
 
         let originalSize = terminal.view.terminalDimensions
         window.setContentSize(NSSize(width: 890, height: 540))
-        try await wait("SwiftTerm resize", workspace: workspace) {
+        try await wait("Ghostty resize", workspace: workspace) {
             terminal.view.terminalDimensions != originalSize
         }
         let newSize = terminal.view.terminalDimensions
-        terminal.view.keyboardRouter(sendText: "stty size\r")
+        type(into: terminal, "stty size\r")
         try await wait("remote PTY resize", workspace: workspace) {
             screen(terminal).split(separator: "\n").contains {
                 $0.trimmingCharacters(in: .whitespaces) == "\(newSize.rows) \(newSize.cols)"
@@ -127,7 +126,7 @@ struct NativeSmoke {
                 && !workspace.approvals.contains { $0.id == raced.id }
         }
 
-        terminal.view.keyboardRouter(sendText: "echo A2S_POC_WS_DENY\r")
+        type(into: terminal, "echo A2S_POC_WS_DENY\r")
         let terminalApproval = try await pending("echo A2S_POC_WS_DENY", workspace)
         workspace.respond(to: terminalApproval.id, approve: false)
         try await wait("WS rejection control frame", workspace: workspace) {
@@ -136,7 +135,7 @@ struct NativeSmoke {
         #expect(!terminal.isClosed)
         #expect(!screen(terminal).contains("A2S_POC_WS_DENY"))
 
-        terminal.view.keyboardRouter(sendText: "echo A2S_POC_WS_ALLOW\r")
+        type(into: terminal, "echo A2S_POC_WS_ALLOW\r")
         let allowedTerminal = try await pending("echo A2S_POC_WS_ALLOW", workspace)
         workspace.respond(to: allowedTerminal.id, approve: true)
         try await wait("approved terminal command output", workspace: workspace) {
@@ -148,18 +147,19 @@ struct NativeSmoke {
         workspace.queryAudit(AuditQuery(host: "poc", search: "A2S_POC_WS_ALLOW"))
         try await wait("audited terminal input without a shell exit status", workspace: workspace) {
             workspace.review.audit.contains {
-                $0.command.hasPrefix("terminal command ") && $0.result == "terminal_input" && $0.executionExitCode == nil
+                $0.command == "terminal command echo A2S_POC_WS_ALLOW" && $0.result == "terminal_input"
+                    && $0.exitCode == nil && $0.decision == "approved" && $0.decidedBy == "human"
             }
         }
         workspace.queryAudit(AuditQuery(host: "poc", search: "A2S_POC_DENY", decision: "rejected"))
         try await wait("audited rejection shows no execution", workspace: workspace) {
-            workspace.review.audit.contains { $0.result == "not_executed" && $0.executionExitCode == nil }
+            workspace.review.audit.contains { $0.result == "not_executed" && $0.executionExitCode == nil && $0.decidedBy == "human" }
         }
         let audit = try await api.audit()
         #expect(audit.filter { $0.command == "echo A2S_POC_ALLOW" && $0.exitCode == 0 }.count == 1)
         #expect(!audit.contains { $0.command == "echo A2S_POC_DENY" && $0.exitCode == 0 })
 
-        terminal.view.keyboardRouter(sendText: "exit\r")
+        type(into: terminal, "exit\r")
         try await wait("PTY closes on shell exit", workspace: workspace) { terminal.isClosed }
         workspace.retain("poc", connect: false)
         try await wait("retained SSH released", workspace: workspace) {
@@ -191,7 +191,12 @@ struct NativeSmoke {
 
     @MainActor
     private func screen(_ terminal: TerminalSession) -> String {
-        terminal.view.terminalStateSnapshot().visibleRows.map(\.text).joined(separator: "\n")
+        terminal.view.visibleText()
+    }
+
+    @MainActor
+    private func type(into terminal: TerminalSession, _ text: String) {
+        terminal.view.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
     @MainActor

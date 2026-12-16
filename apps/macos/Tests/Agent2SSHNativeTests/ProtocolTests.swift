@@ -75,9 +75,11 @@ import Testing
 @Test func auditDistinguishesRefusalTerminalDeliveryAndRemoteExit() throws {
     struct Sample {
         let command: String
-        let exitCode: Int
+        let exitCode: Int?
         let decision: String?
         var duration: Int = 1
+        var action: String? = nil
+        var outcome: String? = nil
         let expectedResult: String
         let expectedExit: Int?
     }
@@ -86,13 +88,17 @@ import Testing
         Sample(command: "echo example", exitCode: 1, decision: "timed_out", expectedResult: "not_executed", expectedExit: nil),
         Sample(command: "echo example", exitCode: 1, decision: "blocked", expectedResult: "not_executed", expectedExit: nil),
         Sample(command: "terminal command false", exitCode: 0, decision: "auto_allowed", duration: 0, expectedResult: "terminal_input", expectedExit: nil),
+        Sample(command: "terminal command false", exitCode: nil, decision: "approved", duration: 0,
+               action: "terminal_send", outcome: "submitted", expectedResult: "terminal_input", expectedExit: nil),
         Sample(command: "exit 7", exitCode: 7, decision: "auto_allowed", expectedResult: "error", expectedExit: 7),
     ] {
         var wire: [String: Any] = [
             "id": "example", "ts": "2026-12-16T12:00:00Z", "host": "lab", "command": sample.command,
-            "exit_code": sample.exitCode, "duration_ms": sample.duration, "risk_level": "low",
-            "outcome": sample.exitCode == 0 ? "success" : "error",
+            "duration_ms": sample.duration, "risk_level": "low",
+            "outcome": sample.outcome ?? (sample.exitCode == 0 ? "success" : "error"),
         ]
+        wire["exit_code"] = sample.exitCode
+        wire["action"] = sample.action
         wire["decision"] = sample.decision
         let entry = try Daemon.decode(AuditEntry.self, from: JSONSerialization.data(withJSONObject: wire))
         #expect(entry.result == sample.expectedResult)

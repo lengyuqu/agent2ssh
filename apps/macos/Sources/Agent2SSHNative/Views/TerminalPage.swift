@@ -50,7 +50,9 @@ struct TerminalPage: View {
                     .padding(8)
                     .background(.orange.opacity(0.12))
                 }
-                TerminalPane(terminal: session).id(ObjectIdentifier(session))
+                TerminalPane(terminal: session)
+                    .id(ObjectIdentifier(session))
+                    .clipped()
             } else {
                 ContentUnavailableView("终端", systemImage: "terminal",
                                        description: Text("选中主机后，点击「打开终端」。"))

@@ -53,7 +53,7 @@ def make_fixture(root, ssh_port, extended=False):
     shell.write_text(
         "#!/bin/sh\n"
         f"cd {shlex.quote(str(root))} || exit 1\n"
-        "export LC_ALL=en_US.UTF-8 PS1='poc> '\n"
+        f"export HOME={shlex.quote(str(root / 'home'))} LC_ALL=en_US.UTF-8 PS1='poc> '\n"
         "if [ -n \"${SSH_ORIGINAL_COMMAND:-}\" ]; then\n"
         '    exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"\n'
         "fi\n"
@@ -224,11 +224,13 @@ def main():
             "PATH": f"{stub_bin}:{os.environ.get('PATH', os.defpath)}",
             "AGENT2SSH_NATIVE_SMOKE_ROOT": str(root),
         }
+        for key in ("SSH_AUTH_SOCK", "SSH_AGENT_PID"):
+            env.pop(key, None)
         log = root / "sshd.log"
         with log.open("w") as output:
             sshd = subprocess.Popen(
                 ["/usr/sbin/sshd", "-D", "-e", "-f", config],
-                stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+                env=env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
             )
         daemon = None
         relay = None

@@ -98,7 +98,7 @@ struct AuditEntry: Decodable, Identifiable {
     let originalCommand: String?
     let riskUnclassified: Bool?
 
-    // 0.6.0 records successful PTY writes as exit_code=0 without reading shell status.
+    // Older daemons use a prefixed command and exit_code=0 for a PTY write.
     var terminalInput: Bool {
         action == "terminal_send" || (durationMs == 0 && command.hasPrefix("terminal command "))
     }
@@ -110,7 +110,9 @@ struct AuditEntry: Decodable, Identifiable {
     }
     var result: String {
         if prevented { return "not_executed" }
-        if terminalInput, exitCode == 0, outcome != "blocked" { return "terminal_input" }
+        if terminalInput, outcome == "submitted" || (exitCode == 0 && outcome != "blocked") {
+            return "terminal_input"
+        }
         if let outcome { return outcome }
         if let exitCode { return exitCode == 0 ? "success" : "error" }
         return "unknown"

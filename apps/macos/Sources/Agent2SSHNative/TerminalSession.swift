@@ -1,15 +1,14 @@
 import AppKit
 import Observation
-import SwiftTerm
 import SwiftUI
 
 @MainActor @Observable
-final class TerminalSession: NSObject, TerminalViewDelegate {
+final class TerminalSession {
     private enum Phase { case opening, attached, draining, closed }
 
     let host: String
     let address: String?
-    let view: TerminalView
+    let view: TerminalInputView
     private(set) var terminalId: String?
     private(set) var recordingId: String?
     private(set) var fingerprintSha256: String?
@@ -39,12 +38,15 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         self.host = host
         self.address = address
         view = TerminalInputView(frame: CGRect(x: 0, y: 0, width: 650, height: 420))
-        super.init()
-        view.terminalDelegate = self
-        view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        view.nativeBackgroundColor = NSColor(srgbRed: 0.055, green: 0.066, blue: 0.082, alpha: 1)
-        view.nativeForegroundColor = NSColor(srgbRed: 0.88, green: 0.90, blue: 0.94, alpha: 1)
-        view.setAccessibilityIdentifier("terminal")
+        view.sendUserInput = { [weak self] data in
+            guard let self, visible else { return }
+            enqueue(data)
+        }
+        view.sendTerminalReply = { [weak self] data in self?.enqueue(data) }
+        view.resizePTY = { [weak self] cols, rows in self?.sizeChanged(cols: cols, rows: rows) }
+        view.pasteRefused = { [weak self] in
+            self?.error = "无法粘贴此文本。多行粘贴需要远端启用括号粘贴模式。"
+        }
     }
 
     func start(on daemon: Daemon, revision: UUID? = nil) {
@@ -63,8 +65,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
                     guard !Task.isCancelled, self.phase != .closed else { return }
                     switch message {
                     case let .data(data):
-                        // SwiftTerm owns the UTF-8 and escape sequence state.
-                        self.view.feed(byteArray: Array(data)[...])
+                        self.view.feed(data)
                     case let .string(json):
                         self.handleControl(json)
                     @unknown default:
@@ -108,7 +109,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
             recordingId = control.recordingId
             fingerprintSha256 = control.fingerprintSha256
             let terminal = view.terminalDimensions
-            sizeChanged(source: view, newCols: terminal.cols, newRows: terminal.rows)
+            sizeChanged(cols: terminal.cols, rows: terminal.rows)
             focus()
         case "error":
             error = control.error ?? "终端错误"
@@ -145,18 +146,18 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         nextSize = nil
     }
 
-    func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        guard visible, phase == .attached, !data.isEmpty else { return }
+    private func enqueue(_ data: Data) {
+        guard phase == .attached, !data.isEmpty else { return }
         guard pendingBytes + data.count <= 1_048_576 else {
             error = "终端输入队列已满。请先核对远端输入行。"
             return
         }
-        pending.append(.data(Data(data)))
+        pending.append(.data(data))
         pendingBytes += data.count
         flush()
     }
 
-    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+    private func sizeChanged(cols newCols: Int, rows newRows: Int) {
         guard let cols = UInt16(exactly: newCols), let rows = UInt16(exactly: newRows),
               cols > 0, rows > 0 else { return }
         nextSize = "{\"type\":\"resize\",\"cols\":\(cols),\"rows\":\(rows)}"
@@ -193,18 +194,14 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         }
     }
 
-    func setTerminalTitle(source: TerminalView, title: String) {}
-    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
-    func scrolled(source: TerminalView, position: Double) {}
-    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }
 
 struct TerminalPane: NSViewRepresentable {
     let terminal: TerminalSession
 
-    func makeNSView(context: Context) -> TerminalView {
+    func makeNSView(context: Context) -> TerminalInputView {
         terminal.view
     }
 
-    func updateNSView(_ nsView: TerminalView, context: Context) {}
+    func updateNSView(_ nsView: TerminalInputView, context: Context) {}
 }

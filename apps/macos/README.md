@@ -1,6 +1,6 @@
 # Agent2SSH Native for macOS
 
-原生控制台支持 daemon 0.6.0 的已有主机配置，通过本地 HTTP、SSE 和 WebSocket 连接同一个服务。SSH 由 daemon 执行，终端由 AppKit 和 SwiftTerm 渲染。
+原生控制台支持 daemon 0.6.0 的已有主机配置，通过本地 HTTP、SSE 和 WebSocket 连接同一个服务。SSH 由 daemon 执行，终端由 AppKit 和官方 Ghostty VT 1.1.0 渲染。
 
 ## 使用
 
@@ -9,6 +9,7 @@
 - 切到活动、审计时，终端和当前 SSH 会话保留。右侧持续显示待审批请求、来源、完整命令、风险、有效期和可用的原因及变更编号。批准表示提交决定。审计分别显示授权决定与执行结果，PTY 写入显示为「已送入终端」。
 - 审计每次最多查询 50 条，服务端可按主机、来源、授权决定、时间和文字筛选。结果筛选作用于本次返回的记录。用时间范围缩小查询窗口。
 - 工具栏提供刷新和暂停、恢复执行。暂停会阻止新的受控请求。终端错误可能出现在握手或发送输入期间。输入被拒绝时，请核对远端当前行，需要时按 Control-C 清除。
+- 终端可滚动历史并选区复制。⌘V 按远端终端模式粘贴。未启用括号粘贴时，遇到多行文本会提示。
 - 事件流离线时可以手动刷新。重新订阅会补查主机、保持连接、审批和执行状态。活动中标出离线空档，审计提供可追查的记录。若写入回复丢失，控制台显示「结果待确认」并刷新状态。审批可按原请求核对，提交须再次由用户决定。
 - ⌘, 打开诊断设置，⌘W 或窗口关闭按钮结束当前窗口，⌘Q 退出应用。活跃终端会先请求确认。
 
@@ -32,7 +33,7 @@ apps/macos/scripts/smoke.py --app "$app" --faults
 apps/macos/scripts/smoke.py --app "$app" --ui
 ```
 
-Release 包提供匹配的 `agent2ssh` 和 `agent2ssh-daemon`，以及本地 ad hoc 签名。SwiftTerm 版本由 `Package.resolved` 锁定。普通 Swift 测试会跳过真实进程套件。冒烟脚本使用系统 OpenSSH、高位回环端口、一次性密钥与配置目录。故障套件仅在回环中断 SSE 或丢弃一次真实 daemon 响应，覆盖审批补拉、gate 回复丢失、实际请求次数、只允许人工操作的策略和热更新限流。
+Release 包提供匹配的 `agent2ssh` 和 `agent2ssh-daemon`，以及本地 ad hoc 签名。SwiftPM 使用 `Package.swift` 中固定下载地址与 SHA-256 验证官方 XCFramework。应用附带 [Ghostty MIT 许可](LICENSE-Ghostty.txt)。普通 Swift 测试会跳过真实进程套件。冒烟脚本使用系统 OpenSSH、高位回环端口、一次性密钥与配置目录。故障套件仅在回环中断 SSE 或丢弃一次真实 daemon 响应，覆盖审批补拉、gate 回复丢失、实际请求次数、只允许人工操作的策略和热更新限流。
 
 `--ui` 启动独立测试 bundle。选中 `poc` 后打开终端。可执行 `echo A2S_POC_ALLOW` 后批准，再执行 `echo A2S_POC_DENY` 后拒绝。第二台测试主机 `poc-b` 可用于取消或确认替换终端。审批夹具有效期为 8 秒。关闭应用后，脚本会验证测试 daemon 仍然在线，然后清理测试进程与临时目录。每次都用此脚本启动测试实例，退出后按 PID 停止访问辅助功能，避免应用以普通用户配置重开。
 
@@ -42,7 +43,10 @@ Release 包提供匹配的 `agent2ssh` 和 `agent2ssh-daemon`，以及本地 ad 
 python3 -m venv /tmp/agent2ssh-credential-venv
 /tmp/agent2ssh-credential-venv/bin/pip install paramiko websocket-client
 /tmp/agent2ssh-credential-venv/bin/python apps/macos/scripts/credential-smoke.py --app "$app"
+/tmp/agent2ssh-credential-venv/bin/python apps/macos/scripts/terminal-smoke.py --app "$app"
 ```
+
+终端协议夹具核对原始 PTY 字节、实际执行次数、授权文本与审计。它覆盖控制查询、普通及括号粘贴、跨帧中文、批准、拒绝、超时，以及同帧中的批准和拒绝。当前 daemon 以 `terminal_send` 和 `submitted` 记录写入，并保留人工与规则的决定。控制台也兼容旧版的终端审计字段。
 
 普通冒烟脚本的临时 `security` 替身拒绝所有 Keychain 操作。凭据夹具的替身只在测试目录内保存和读取合成的自动解锁数据。系统 Keychain 验收需在隔离 macOS 用户下单独进行。
 
