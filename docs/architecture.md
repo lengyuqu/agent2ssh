@@ -2,20 +2,7 @@
 
 ## Direction
 
-Agent2SSH gives agents the ability to operate SSH without embedding SSH logic into each agent host.
-
-```text
-Agent / IDE / Automation
-        |
-        | Desktop / CLI / MCP / Skill / HTTP API
-        v
-Agent2SSH local capability layer
-        |
-        | Embedded SSH for exec, SFTP, terminal, sessions,
-        | jump-host proxying, connection retention, and forwarding
-        v
-Remote hosts
-```
+Agent2SSH is a local SSH workspace for operators, agents, and scripts. The native macOS and Windows clients use a shared local Rust daemon for SSH sessions and management. The CLI and MCP server give scripts and agents access to the same host configuration and execution capabilities.
 
 ## Components
 
@@ -56,32 +43,46 @@ Remote hosts
 | `src-tauri/src/tauri_commands.rs` | Tauri IPC commands wrapping the core |
 | `src-tauri/src/bin/agent2ssh.rs` | CLI binary |
 | `src-tauri/src/bin/agent2ssh-mcp.rs` | MCP stdio server (JSON-RPC 2.0, 76 tools; `tools/list` offers the 26 `core` ones by default — `agent2ssh_mcp/catalog.rs` holds each tool's group and annotations, `AGENT2SSH_MCP_TOOLS` widens the listing) |
-| `src-tauri/src/bin/agent2ssh-daemon.rs` | Local HTTP/WebSocket daemon and browser console server |
-| `src/App.tsx` | Desktop console |
+| `src-tauri/src/bin/agent2ssh-daemon.rs` | Local HTTP, WebSocket, and SSE service for native clients and automation, and the browser console server |
+| `apps/macos/` | Native SwiftUI/AppKit client with Ghostty VT, daemon management, terminals, SFTP, approvals, and audit |
+| `apps/windows/` | Native WinUI 3 client with Ghostty VT and Win2D, daemon management, terminals, SFTP, approvals, and audit |
+| `src/App.tsx` | Cross-platform Tauri desktop console |
 | `src-tauri/web/console.html` | Daemon-served browser console |
 | `skills/agent2ssh/SKILL.md`, `skills/agent2ssh/references/*.md` | Operational guidance for agents using the CLI or MCP: `SKILL.md` is the small entry file (what always applies, a "what to read" table, risk levels, a quick reference); each area's detail is a reference file the agent reads on demand |
 
 ## Surfaces
 
-```text
-                 ┌────────────────────────────────────────────────────┐
-                 │                Agent2SSH Core (Rust)               │
-                 │ host CRUD · exec · authz · risk · SFTP · sessions  │
-                 │ forwards · approval · audit · keys · playbooks     │
-                 └──────┬──────────────┬──────────────┬──────────────┘
-                        │              │              │
-                  Tauri IPC       CLI binary       MCP stdio
-                  (desktop)     (agent2ssh)    (agent2ssh-mcp)
-                        │              │              │
-                    React UI      shell/users       agents
-                        │
-                        └──────── HTTP/WebSocket daemon
-                                 (agent2ssh-daemon)
-                                         │
-                                  browser console
+```mermaid
+flowchart TB
+    Mac["macOS native client"]
+    Windows["Windows 11 native client"]
+    Browser["Browser console"]
+    Tauri["Tauri desktop"]
+    CLI["CLI · agent2ssh"]
+    MCP["MCP · agent2ssh-mcp"]
+    Daemon["Local Rust daemon · agent2ssh-daemon"]
+    Core["Shared Rust library"]
+    Remote["SSH hosts"]
+
+    Agent["Agent"] -->|stdio| MCP
+    Shell["Shell or script"] --> CLI
+    Mac -->|HTTP · WebSocket · SSE| Daemon
+    Windows -->|HTTP · WebSocket · SSE| Daemon
+    Browser --> Daemon
+    Tauri -->|Daemon-backed features| Daemon
+    CLI -->|Daemon-backed commands| Daemon
+    MCP -->|Daemon-first operations| Daemon
+
+    Daemon --> Core
+    Tauri -->|Tauri IPC| Core
+    CLI -->|In-process commands| Core
+    MCP -->|In-process tools and fallbacks| Core
+    Core -->|Embedded SSH via russh| Remote
 ```
 
-The desktop app, CLI, MCP server, and daemon share the same Rust core library. The MCP server exposes 76 tools and speaks JSON-RPC 2.0 over stdio, making it compatible with any MCP-capable agent host.
+The native clients use HTTP for host and credential management, SFTP, and approval decisions. They use the `/terminal` WebSocket for PTY bytes and resize messages, and `/events/stream` (SSE) for approvals and activity. Ghostty VT handles terminal state in each native client. The daemon owns the corresponding SSH connections. [Daemon API](api.yaml)
+
+The Rust library is linked into the daemon, Tauri app, CLI, and MCP server. The daemon owns its live state, including approval requests, PTYs, and resident shells. Ordinary `agent2ssh exec` runs in the CLI process by default. MCP `ssh_exec` prefers the local daemon and falls back to its own process when the daemon token is unavailable or the connection attempt fails. Interactive approvals are available through the daemon. [CLI quickstart](guides/cli-quickstart.md) · [MCP tool reference](skills.md)
 
 ## Local Activity Visibility
 
@@ -219,12 +220,6 @@ Read-heavy config files (`anomaly.toml`, `execution_limits.toml`, `daemon_tokens
 
 Master-password rotation holds the configuration lock and the credential lock in that order. It derives a new key and salt, while preserving the content generation and the existing tags. Updated clients compare their cached key's salt with the live store and stop using cached plaintext profiles when the salt changes. Empty rotated stores include a second internal encrypted check so older clients that skip the original check cannot write with a stale key. A previously recorded paired snapshot remains restorable using the password that opened that snapshot.
 
-## Current Direction
+## Desktop builds
 
-The original daemon, approval, risk configuration, web console, Live Activity, session takeover, control plane, release closure, and the current desktop console are implemented. Open limits and unverified ranges are `docs/KNOWN-ISSUES.md`. Completed plans are not kept beside this file.
-
-```text
-Desktop App (Windows / Linux / macOS)  →  local HTTP/WebSocket daemon
-Web Console                            →  local or configured remote daemon
-MCP / CLI                              →  local or configured remote daemon
-```
+The native clients have separate build systems. The macOS build produces an Apple Silicon app bundle, and the Windows 11 build produces a test directory package. Each native build includes a matching CLI and daemon. Tauri remains the cross-platform desktop build. [macOS build and verification](../apps/macos/README.md) · [Windows build and verification](../apps/windows/README.md) · [Release procedure](RELEASE.md) · [Known issues](KNOWN-ISSUES.md)

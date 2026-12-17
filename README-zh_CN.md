@@ -1,0 +1,82 @@
+# Agent2SSH
+
+[English](README.md) · **简体中文**
+
+Agent2SSH 是给自己和 Agent 共用的本地 SSH 工作台。在 macOS 或 Windows 原生客户端打开终端、传文件、管理主机，也能查看 Agent 的活动和处理审批。原生客户端打开的 SSH 会话由本地 Rust daemon 持有，审批流程也在 daemon 中运行。Agent 通过 MCP 接入，脚本使用 CLI。
+
+## 日常用法
+
+1. 打开原生客户端，添加或导入一台 SSH 主机。按主机别名打开终端，用标签和分屏管理多个会话。SFTP 面板跟随当前窗格，复用该窗格的 SSH 连接。
+2. 让 Agent 用 MCP 的 `ssh_exec` 工具在同一主机别名上运行 `hostname`。该工具优先走本地 daemon，可以使用同一份主机配置。
+3. 策略要求审批时，在原生客户端查看命令和目标，选择批准或拒绝，再到审计视图查看结果。
+
+### CLI
+
+把命令行工具加入 PATH，将 `my-host` 换成已有的主机别名。
+
+```sh
+agent2ssh daemon status
+agent2ssh host list --json
+agent2ssh exec my-host "hostname" --json
+```
+
+普通的 `agent2ssh exec` 默认在 CLI 进程内运行。Agent 需要交互式审批时，通过 MCP 接入本地 daemon。 [CLI 快速入门](docs/guides/cli-quickstart.md)
+
+### MCP
+
+在 Agent 客户端将 `agent2ssh-mcp` 注册为 stdio 服务。daemon 尚未运行时，用 `agent2ssh daemon start` 启动。使用 JSON 配置的客户端可以按下面的方式填写。
+
+```json
+{
+  "mcpServers": {
+    "agent2ssh": {
+      "command": "agent2ssh-mcp",
+      "args": [],
+      "env": {
+        "AGENT2SSH_SOURCE": "workbuddy"
+      }
+    }
+  }
+}
+```
+
+如果 Agent 的 PATH 里找不到该程序，填写可执行文件的绝对路径。把 `AGENT2SSH_SOURCE` 设为实际客户端名称，活动和审计记录会显示来源。Codex 使用 TOML 配置。 [客户端配置模板](docs/guides/mcp-client-templates.md) · [MCP 快速入门](docs/guides/mcp-quickstart.md) · [工具参考](docs/skills.md)
+
+## 架构
+
+- **原生桌面客户端。** macOS 使用 SwiftUI 和 AppKit，Windows 11 使用 WinUI 3 和 Win2D。两个客户端都用 Ghostty VT 管理终端状态，通过同一套 daemon API 使用 SSH 和管理功能。
+- **本地 Rust daemon。** `agent2ssh-daemon` 默认监听 `127.0.0.1:7722`。管理操作走 HTTP，交互终端走 WebSocket，审批和活动走 SSE。浏览器控制台位于 `/console`。
+- **共享 Rust 核心。** daemon、CLI、MCP 服务和 Tauri 应用共用 `src-tauri/` 下的 Rust 库。它通过 russh 提供嵌入式 SSH，并负责主机配置、凭据存储和执行策略。CLI 和 MCP 的路由取决于具体操作。
+- **本地配置。** 主机配置、凭据、策略和审计记录默认保存在 `~/.agent2ssh/`。多个客户端一起使用时，配置目录和 daemon 地址应一致。 [配置指南](docs/guides/configuration-guide.md)
+
+[架构图和请求路径](docs/architecture.md#surfaces) · [Daemon API](docs/api.yaml)
+
+## 构建和运行
+
+| 运行入口 | 获取方式 |
+| --- | --- |
+| **macOS 原生版** · Apple Silicon | 在源码目录运行 `apps/macos/scripts/build-app.sh release` 生成应用包。macOS CI 任务也会构建和验证 arm64 产物。 [macOS 构建与启动指南](apps/macos/README.md) |
+| **Windows 原生版** · Windows 11 x64 | 在 PowerShell 中从源码目录运行 `./apps/windows/scripts/build.ps1` 生成测试包。 [Windows 构建与启动指南](apps/windows/README.md) |
+| **Tauri 桌面版和命令行工具** | 从 [GitHub Releases](https://github.com/lengyuqu/agent2ssh/releases) 下载对应平台的包。Linux 上也可使用 CLI、MCP、daemon 和浏览器控制台。 [Web 控制台指南](docs/guides/web-console-guide.md) |
+
+两个原生构建包都附带匹配的 CLI 和 daemon，MCP 服务是单独的二进制。要用同一次检出的源码构建三个命令行程序，在仓库根目录运行以下命令。
+
+```sh
+cargo build --locked --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin agent2ssh --bin agent2ssh-mcp
+cargo build --locked --manifest-path src-tauri/Cargo.toml --release --no-default-features --features daemon --bin agent2ssh-daemon
+```
+
+产物默认在 `src-tauri/target/release/`。测试主分支上的改动时，使用与原生客户端所用 daemon 同一构建基线的 MCP 二进制。
+
+## 文档
+
+- [文档索引](docs/README.md)
+- [Daemon API 快速入门](docs/guides/daemon-api-quickstart.md)
+- [Agent Skill](skills/agent2ssh/SKILL.md)
+- [已知问题](docs/KNOWN-ISSUES.md)
+
+## 许可证与致谢
+
+Agent2SSH 使用 [MIT 许可证](LICENSE)。
+
+russh 提供 SSH 传输。项目的终端模型以及部分执行和配置组件参考了 RSSH。原生终端使用 Ghostty VT，跨平台桌面版使用 Tauri、React 和 xterm.js。 [russh](https://github.com/warp-tech/russh) · [Ghostty 许可证](apps/macos/LICENSE-Ghostty.txt)

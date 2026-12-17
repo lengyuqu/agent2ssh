@@ -1,6 +1,6 @@
 # Agent2SSH documentation
 
-English is the language of the product README, this index, the architecture note, the MCP tool reference, and the daemon API contract. The operator guides under `guides/` are written in Chinese.
+The product README is available in two languages. This index, the architecture note, the MCP tool reference, and the daemon API contract are in English. The operator guides under `guides/` are in Chinese. [English README](../README.md) · [简体中文 README](../README-zh_CN.md)
 
 This tree keeps documents that describe the current product. Completed plans, design proposals, regression logs, and investigation evidence are not kept here; git history still has them. Open limits live in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
