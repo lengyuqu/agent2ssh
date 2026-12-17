@@ -174,6 +174,36 @@ components:
         passphrase: { type: string, nullable: true, writeOnly: true, description: "Passphrase for an encrypted private key; accepted on write, persisted as a secret reference in hosts.json, and always null in a response for the same reason as password." }
         ai_allowed: { type: boolean, default: true, description: "false = human-only host; AI/automation sources are refused" }
 
+    HostGroup:
+      type: object
+      required: [id, name, color, sort_order]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        color: { type: string }
+        sort_order: { type: integer }
+    HostProxy:
+      type: object
+      required: [id, name, protocol, host, port]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        protocol: { type: string, enum: [http, socks5] }
+        host: { type: string }
+        port: { type: integer }
+        username: { type: string, nullable: true }
+    HostFingerprintStatus:
+      type: object
+      required: [host, address, hostKeyAlgorithm, fingerprintSha256, trusted]
+      properties:
+        host: { type: string }
+        address: { type: string }
+        hostKeyAlgorithm: { type: string }
+        fingerprintSha256: { type: string }
+        trusted: { type: boolean }
+        expectedHostKeyAlgorithm: { type: string, nullable: true }
+        expectedFingerprintSha256: { type: string, nullable: true }
+
     ExecRequest:
       type: object
       required: [host, command]
@@ -1167,9 +1197,12 @@ paths:
                     items: { type: string }
                     description: >
                       Optional capability negotiation. `secrets.unlock` enables the credential
-                      status, explicit unlock and interactive SSH prompt flow. Clients also
-                      check the daemon version. An absent array advertises no capabilities.
-                    example: [secrets.unlock]
+                      status, explicit unlock and interactive SSH prompt flow. `hosts.write`
+                      enables explicit host writes and read-only group and proxy choices.
+                      `hosts.import_path` advertises the optional import request body.
+                      `hosts.fingerprint` enables probing and confirming SSH host keys.
+                      An absent array advertises no capabilities.
+                    example: [secrets.unlock, hosts.write, hosts.import_path, hosts.fingerprint]
                   config_dir_available: { type: boolean }
                   embedded_ssh_available: { type: boolean }
                   embedded_keygen_available: { type: boolean }
@@ -1420,16 +1453,92 @@ paths:
           content:
             text/plain:
               schema: { type: string }
-  /hosts/import:
-    post:
-      summary: Import hosts from ~/.ssh/config
+    put:
+      summary: Create or update one host with explicit intent
+      description: >-
+        With create, provide host and omit original_name and expected. An existing
+        alias returns 409. With update, provide the exact original alias and the
+        complete host profile. Send the optional expected public snapshot from
+        GET /hosts to detect concurrent edits under the store write lock.
+        For each credential independently, omit or send null to preserve, send
+        a nonempty value to replace, or send an empty string to clear.
+        Credential changes require an unlocked store.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [intent, host]
+              additionalProperties: false
+              properties:
+                intent: { type: string, enum: [create, update] }
+                original_name: { type: string, nullable: true }
+                expected: { $ref: "#/components/schemas/HostProfile" }
+                host: { $ref: "#/components/schemas/HostProfile" }
+            examples:
+              create:
+                value: { intent: create, host: { name: build, host: build.example, group: default } }
+              update:
+                value: { intent: update, original_name: build, host: { name: builder, host: build.example, group: default, passphrase: "" } }
       responses:
         "200":
+          description: Saved host profile, with both credentials redacted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostProfile" }
+        "400":
+          description: Invalid host, invalid intent arguments, or a configuration write failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: The original alias no longer exists.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Alias collision, changed snapshot, jump-host references or locked credentials.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON body cannot be decoded as a host write.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The host write task did not complete normally.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /host-groups:
+    get:
+      summary: List host groups in display order
+      responses:
+        "200":
+          description: Sorted by sort_order and then by name.
           content:
             application/json:
               schema:
                 type: array
-                items: { $ref: "#/components/schemas/HostProfile" }
+                items: { $ref: "#/components/schemas/HostGroup" }
         "401":
           description: Missing or invalid bearer token.
           content:
@@ -1441,7 +1550,84 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "500":
-          description: Reading `~/.ssh/config`, or saving the imported hosts, failed.
+          description: The host configuration could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /proxies:
+    get:
+      summary: List proxy profiles without credentials
+      responses:
+        "200":
+          description: Proxy metadata. The password is omitted.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/HostProxy" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The host configuration could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /hosts/import:
+    post:
+      summary: Import new aliases from an OpenSSH configuration
+      description: >-
+        An empty body imports ~/.ssh/config, as in older versions. A JSON object
+        may provide an absolute path to a file on the daemon's machine. Only
+        aliases not already present are added. Clients must check hosts.import_path
+        before sending a body.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                path: { type: string, example: /Users/test/.ssh/custom-config }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/HostProfile" }
+        "400":
+          description: The request body is invalid or the selected config file is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The Bytes extractor rejected a request exceeding the daemon’s body size limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: Reading the SSH config, or saving the imported hosts, failed.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1449,6 +1635,9 @@ paths:
   /hosts/{name}:
     delete:
       summary: Remove a host profile
+      description: >-
+        The alias import collides with the fixed import path. Manage that alias
+        through the desktop app or CLI.
       parameters:
         - name: name
           in: path
@@ -1475,11 +1664,131 @@ paths:
         "404":
           description: >-
             No host profile named this — or the config could not be written.
-            `remove_host_core` lets the write lock, `load_config` and
+            The remove operation lets the write lock, `load_config` and
             `save_config_unlocked` fail through the same `?` chain the "not found"
             error takes, and `remove_host` maps the whole chain onto 404. So a
             read-only config directory answers 404 while the host is still there.
             Retrying is safe; treating 404 as "it is gone" is not.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The host is referenced as a jump host, or its saved credentials require an unlocked store.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /hosts/{name}/fingerprint:
+    post:
+      summary: Probe the presented SSH host key
+      description: Returns the current and previously trusted key for this algorithm without writing a trust record.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Current SSH key and saved fingerprint for its algorithm.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostFingerprintStatus" }
+        "400":
+          description: The SSH key exchange or operation failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: The host alias no longer exists.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The background probe failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /hosts/{name}/trust:
+    post:
+      summary: Confirm and save the SSH host key
+      description: Re-probes the target and compares its key, address and saved value with the requested values before saving.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address, expected_fingerprint_sha256, host_key_algorithm, fingerprint_sha256]
+              additionalProperties: false
+              properties:
+                address: { type: string }
+                expected_fingerprint_sha256: { type: string, nullable: true, description: "Send null if no key for this algorithm was saved at probe time." }
+                host_key_algorithm: { type: string }
+                fingerprint_sha256: { type: string }
+            example:
+              address: "build.example:22"
+              expected_fingerprint_sha256: null
+              host_key_algorithm: ssh-ed25519
+              fingerprint_sha256: "SHA256:example"
+      responses:
+        "200":
+          description: Current SSH key and saved fingerprint for its algorithm.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostFingerprintStatus" }
+        "400":
+          description: The SSH key exchange or operation failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: The host alias no longer exists.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The host, presented key or saved fingerprint changed since the probe.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The confirmation body is invalid or missing a required field.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The background confirmation failed.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

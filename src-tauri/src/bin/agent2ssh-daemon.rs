@@ -11,6 +11,10 @@ use agent2ssh::approval::{
 use agent2ssh::connection::{connect_host, disconnect_host, list_active_connections};
 use agent2ssh::core::*;
 use agent2ssh::diagnostics::append_diagnostic_log;
+use agent2ssh::embedded_ssh::{
+    confirm_host_fingerprint_core, get_host_fingerprint_status_core, FingerprintConflict,
+    HostFingerprintStatus,
+};
 use agent2ssh::events::{publish_event, subscribe_events, Agent2SSHEvent, EventType};
 use agent2ssh::execution_control::{
     append_rejected_exec_audit, authorize_command_with_approval, authorize_terminal_command,
@@ -55,6 +59,7 @@ use agent2ssh::store::*;
 use agent2ssh::types::*;
 
 use axum::{
+    body::Bytes,
     extract::{Extension, FromRequest, Path, Query, State, WebSocketUpgrade},
     http::StatusCode,
     response::{
@@ -1429,7 +1434,7 @@ async fn health() -> Json<serde_json::Value> {
         "embedded_ssh_available": true,
         "embedded_keygen_available": true,
         "ssh_available": true,
-        "capabilities": ["secrets.unlock"],
+        "capabilities": ["secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint"],
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
         // a PID read from *a* config dir, and the listener that answers may
@@ -1550,6 +1555,113 @@ async fn add_host(
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum HostWriteIntent {
+    Create,
+    Update,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostWriteBody {
+    intent: HostWriteIntent,
+    original_name: Option<String>,
+    expected: Option<HostProfile>,
+    host: HostProfile,
+}
+
+async fn put_host(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<HostWriteBody>,
+) -> Result<Json<HostProfile>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    match body.intent {
+        HostWriteIntent::Create if body.original_name.is_some() || body.expected.is_some() => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "create requires no original_name or expected snapshot",
+            ));
+        }
+        HostWriteIntent::Update
+            if body
+                .original_name
+                .as_deref()
+                .is_none_or(|name| name.trim().is_empty()) =>
+        {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "update requires original_name",
+            ));
+        }
+        _ => {}
+    }
+    tokio::task::spawn_blocking(move || {
+        write_host_core(
+            body.original_name.as_deref(),
+            body.expected.as_ref(),
+            body.host,
+        )
+        .map(|host| Json(host.redacted_for_transport()))
+        .map_err(|error| {
+            let status = match error.downcast_ref::<HostWriteError>() {
+                Some(HostWriteError::Conflict(_)) => StatusCode::CONFLICT,
+                Some(HostWriteError::Missing(_)) => StatusCode::NOT_FOUND,
+                None => StatusCode::BAD_REQUEST,
+            };
+            err(status, error)
+        })
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+}
+
+async fn list_host_groups(
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<Vec<HostGroup>>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    list_host_groups_core()
+        .map(Json)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+#[derive(Serialize)]
+struct ProxyView {
+    id: String,
+    name: String,
+    protocol: ProxyProtocol,
+    host: String,
+    port: u16,
+    username: Option<String>,
+}
+
+async fn list_proxies(
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<Vec<ProxyView>>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    list_proxies_core()
+        .map(|proxies| {
+            Json(
+                proxies
+                    .into_iter()
+                    .map(|proxy| ProxyView {
+                        id: proxy.id,
+                        name: proxy.name,
+                        protocol: proxy.protocol,
+                        host: proxy.host,
+                        port: proxy.port,
+                        username: proxy.username,
+                    })
+                    .collect(),
+            )
+        })
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
 async fn remove_host(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -1557,9 +1669,14 @@ async fn remove_host(
 ) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    remove_host_core(&name)
+    remove_unreferenced_host_core(&name)
         .map(|_| Json(OkBody { ok: true }))
-        .map_err(|e| err(StatusCode::NOT_FOUND, e))
+        .map_err(|e| {
+            if e.is::<HostWriteError>() {
+                return err(StatusCode::CONFLICT, e);
+            }
+            err(StatusCode::NOT_FOUND, e)
+        })
 }
 
 async fn host_policy(
@@ -1580,15 +1697,131 @@ async fn host_policy(
         .map_err(|e| err(StatusCode::NOT_FOUND, e))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostImportBody {
+    path: Option<String>,
+}
+
 async fn import_config(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    bytes: Bytes,
 ) -> Result<Json<Vec<HostProfile>>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    import_ssh_config_core(None)
+    let path = if bytes.is_empty() {
+        None
+    } else {
+        serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .filter(serde_json::Value::is_object)
+            .and_then(|body| serde_json::from_value::<HostImportBody>(body).ok())
+            .ok_or_else(|| {
+                err(
+                    StatusCode::BAD_REQUEST,
+                    "expected a JSON object with optional path",
+                )
+            })?
+            .path
+    };
+    if let Some(path) = path.as_deref() {
+        if path.trim().is_empty() || !std::path::Path::new(path).is_absolute() {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "import path must be an absolute file path",
+            ));
+        }
+        if !std::path::Path::new(path).is_file() {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "selected SSH config file is unavailable",
+            ));
+        }
+    }
+    tokio::task::spawn_blocking(move || {
+        import_ssh_config_core(path.as_deref())
+            .map(|hosts| {
+                Json(
+                    hosts
+                        .into_iter()
+                        .map(HostProfile::redacted_for_transport)
+                        .collect(),
+                )
+            })
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+}
+
+fn ensure_fingerprint_target(name: &str) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    agent2ssh::session::resolve_host(name)
+        .map(|_| ())
+        .map_err(|e| err(StatusCode::NOT_FOUND, e))
+}
+
+async fn probe_host(
+    Extension(auth): Extension<AuthContext>,
+    Path(name): Path<String>,
+) -> Result<Json<HostFingerprintStatus>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    tokio::task::spawn_blocking(move || {
+        ensure_fingerprint_target(&name)?;
+        get_host_fingerprint_status_core(&name, 10)
+            .map(Json)
+            .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+}
+
+// A present (possibly null) field distinguishes first sight from a client
+// that forgot to provide the saved value it confirmed.
+fn required_nullable_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(deserializer)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostTrustBody {
+    address: String,
+    #[serde(deserialize_with = "required_nullable_string")]
+    expected_fingerprint_sha256: Option<String>,
+    host_key_algorithm: String,
+    fingerprint_sha256: String,
+}
+
+async fn trust_host(
+    Extension(auth): Extension<AuthContext>,
+    Path(name): Path<String>,
+    Json(body): Json<HostTrustBody>,
+) -> Result<Json<HostFingerprintStatus>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    tokio::task::spawn_blocking(move || {
+        ensure_fingerprint_target(&name)?;
+        confirm_host_fingerprint_core(
+            &name,
+            &body.address,
+            body.expected_fingerprint_sha256.as_deref(),
+            &body.host_key_algorithm,
+            &body.fingerprint_sha256,
+            10,
+        )
         .map(Json)
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
+        .map_err(|e| {
+            if e.is::<FingerprintConflict>() {
+                return err(StatusCode::CONFLICT, e);
+            }
+            err(StatusCode::BAD_REQUEST, e)
+        })
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
 }
 
 // ── Command snippets ────────────────────────────────────────────────────────
@@ -6152,7 +6385,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/gate", get(gate_status))
         .route("/gate/pause", post(gate_pause))
         .route("/gate/resume", post(gate_resume))
-        .route("/hosts", get(list_hosts).post(add_host))
+        .route("/hosts", get(list_hosts).post(add_host).put(put_host))
+        .route("/host-groups", get(list_host_groups))
+        .route("/proxies", get(list_proxies))
+        .route("/hosts/{name}/fingerprint", post(probe_host))
+        .route("/hosts/{name}/trust", post(trust_host))
         .route("/hosts/import", post(import_config))
         .route("/hosts/{name}", delete(remove_host))
         .route("/hosts/{name}/policy", get(host_policy))

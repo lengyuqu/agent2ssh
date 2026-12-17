@@ -172,6 +172,14 @@ class FaultConnection(StreamRequestHandler):
                     if reply.startswith(b"HTTP/1.1 200 "):
                         (self.server.root / "dropped-gate-reply").touch()
                     return
+            if method == b"PUT" and path == b"/hosts":
+                with (self.server.root / "host-writes").open("ab") as log:
+                    log.write(b"put\n")
+                if (self.server.root / "drop-host-reply").exists():
+                    reply = upstream.recv(8192)
+                    if reply.startswith(b"HTTP/1.1 200 "):
+                        (self.server.root / "dropped-host-reply").touch()
+                    return
             while True:
                 if path == b"/events/stream" and (self.server.root / "hold-events").exists():
                     return

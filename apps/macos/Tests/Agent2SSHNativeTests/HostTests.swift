@@ -1,0 +1,57 @@
+import Foundation
+import Testing
+@testable import Agent2SSHNative
+
+@Test func hostDraftPreservesTheReadModelAndOmitsSecretsIndependently() throws {
+    let stored = Data("""
+      {"name":"a/b +#","host":"::1","user":"u","port":2222,"key_path":"/keys/u",
+       "password":"redacted-on-daemon","passphrase":"redacted-on-daemon","jump_host":"gateway",
+       "proxy_id":"p","risk_override":"medium","tags":["one, two","three"],"group":"g",
+       "env":"dev","role":"db","owner":"ops","init_command":"cd /tmp && pwd","ai_allowed":false}
+      """.utf8)
+    let host = try Daemon.decode(Host.self, from: stored)
+    var draft = HostDraft(host)
+    draft.profile.name = "renamed"
+    draft.passwordChange = .clear
+    let encoder = JSONEncoder()
+    encoder.keyEncodingStrategy = .convertToSnakeCase
+    let output = try #require(JSONSerialization.jsonObject(with: encoder.encode(draft.write)) as? [String: Any])
+    #expect(output["intent"] as? String == "update")
+    #expect(output["original_name"] as? String == host.name)
+    var actual = try #require(output["host"] as? [String: Any])
+    #expect(actual.removeValue(forKey: "password") as? String == "")
+    #expect(actual["passphrase"] == nil)
+    let expected = try #require(output["expected"] as? [String: Any])
+    #expect(expected["password"] == nil && expected["passphrase"] == nil)
+    actual["name"] = host.name
+    let roundTrip = try Daemon.decode(Host.self, from: JSONSerialization.data(withJSONObject: actual))
+    #expect(roundTrip == host)
+    #expect(roundTrip.aiAllowed == false)
+    #expect(roundTrip.tags == ["one, two", "three"])
+    #expect(DaemonSettings.pathSegment(host.name) == "a%2Fb%20%2B%23")
+    #expect(host.canDeleteOverHTTP)
+    #expect(!Host(name: "import", host: "test").canDeleteOverHTTP)
+    #expect(!Host(name: "..", host: "test").canUsePath)
+
+    draft.passwordChange = .replace
+    draft.password = " "
+    draft.passphraseChange = .clear
+    let credentials = try #require(JSONSerialization.jsonObject(with: encoder.encode(draft.write.host)) as? [String: Any])
+    #expect(credentials["password"] as? String == " ")
+    #expect(credentials["passphrase"] as? String == "")
+}
+
+@Test func hostTrustEncodesTheProbedKeyAndExplicitMissingSavedValue() throws {
+    let payload = Data("""
+      {"host":"test","address":"127.0.0.1:22","hostKeyAlgorithm":"ssh-ed25519",
+       "fingerprintSha256":"SHA256:synthetic","trusted":false,"expectedFingerprintSha256":null}
+      """.utf8)
+    let probe = try Daemon.decode(HostFingerprint.self, from: payload)
+    let encoder = JSONEncoder()
+    encoder.keyEncodingStrategy = .convertToSnakeCase
+    let request = try #require(JSONSerialization.jsonObject(with: encoder.encode(HostTrust(fingerprint: probe))) as? [String: Any])
+    #expect(request["address"] as? String == "127.0.0.1:22")
+    #expect(request["host_key_algorithm"] as? String == "ssh-ed25519")
+    #expect(request["fingerprint_sha256"] as? String == "SHA256:synthetic")
+    #expect(request["expected_fingerprint_sha256"] is NSNull)
+}

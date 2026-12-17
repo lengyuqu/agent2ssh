@@ -398,6 +398,24 @@ struct ReviewSmoke {
                 return false
             }
         }
+        let hostAlias = "a/b + lost-response"
+        var draft = HostDraft(nil)
+        draft.profile.name = hostAlias
+        draft.profile.host = "127.0.0.1"
+        try Data().write(to: root.appending(path: "drop-host-reply"))
+        do {
+            try await workspace.writeHost(draft.write, revision: workspace.hostRevision)
+            Issue.record("The dropped host reply was reported as a successful write.")
+        } catch let error as DaemonError {
+            #expect(error.kind == .resultUnknown)
+            #expect(error.message.contains(hostAlias))
+        }
+        try await wait("lost PUT response reconciled by alias") {
+            workspace.hosts.filter { $0.name == hostAlias }.count == 1
+        }
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: "dropped-host-reply").path))
+        #expect(try String(contentsOf: root.appending(path: "host-writes"), encoding: .utf8) == "put\n")
+        print("Host smoke: dropped successful PUT /hosts reconciled by alias, exactly one write")
         print("Review smoke: lost SSE approval recovered once, lost successful write reply reconciled with one POST, gate pause/resume, manual-only policy, live rate limit, approval timeout and filtered audit")
     }
 

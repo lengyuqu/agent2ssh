@@ -167,7 +167,14 @@ pub fn add_host_core_without_plaintext_password(host: HostProfile) -> Result<Hos
 fn add_host_core_impl(host: HostProfile) -> Result<HostProfile> {
     validate_host(&host)?;
     let _guard = store_write_lock()?;
-    let mut config = load_config()?;
+    let config = load_config()?;
+    save_added_host_locked(config, host)
+}
+
+fn save_added_host_locked(
+    mut config: crate::types::AppConfig,
+    host: HostProfile,
+) -> Result<HostProfile> {
     ensure_host_group_exists(&mut config, &host.group);
     if let Some(existing) = config.hosts.iter_mut().find(|item| item.name == host.name) {
         *existing = host.clone();
@@ -179,14 +186,21 @@ fn add_host_core_impl(host: HostProfile) -> Result<HostProfile> {
     Ok(host)
 }
 
-pub fn update_host_core(original_name: &str, mut host: HostProfile) -> Result<HostProfile> {
+pub fn update_host_core(original_name: &str, host: HostProfile) -> Result<HostProfile> {
     validate_host(&host)?;
     let original_name = original_name.trim();
     if original_name.is_empty() {
         return Err(anyhow!("original host name is required"));
     }
     let _guard = store_write_lock()?;
-    let mut config = load_config()?;
+    update_host_locked(load_config()?, original_name, host)
+}
+
+fn update_host_locked(
+    mut config: crate::types::AppConfig,
+    original_name: &str,
+    mut host: HostProfile,
+) -> Result<HostProfile> {
     ensure_host_group_exists(&mut config, &host.group);
     let original_idx = config
         .hosts
@@ -200,7 +214,8 @@ pub fn update_host_core(original_name: &str, mut host: HostProfile) -> Result<Ho
     if host.password.is_none() && !clear_password {
         host.password = config.hosts[original_idx].password.clone();
     }
-    let passphrase_changed = host.passphrase.is_some();
+    let passphrase_changed =
+        host.passphrase.is_some() || host.key_path != config.hosts[original_idx].key_path;
     let clear_passphrase = host.passphrase.as_deref() == Some("");
     if clear_passphrase {
         host.passphrase = None;
@@ -271,9 +286,128 @@ pub fn update_host_core(original_name: &str, mut host: HostProfile) -> Result<Ho
     Ok(host)
 }
 
+/// Conflict and missing-target errors for the explicit host management API.
+#[derive(Debug, thiserror::Error)]
+pub enum HostWriteError {
+    #[error("{0}")]
+    Conflict(String),
+    #[error("host not found: {0}")]
+    Missing(String),
+}
+
+fn check_jump_references(config: &crate::types::AppConfig, name: &str) -> Result<()> {
+    let dependents: Vec<_> = config
+        .hosts
+        .iter()
+        .filter(|host| host.name != name && host.jump_host.as_deref() == Some(name))
+        .map(|host| host.name.as_str())
+        .collect();
+    if !dependents.is_empty() {
+        return Err(HostWriteError::Conflict(format!(
+            "host '{name}' is used as a jump host by {}; change those references first",
+            dependents.join(", ")
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// Create only, or update the exact original alias. The optional public snapshot
+/// lets a client reject any intervening public-field edit atomically.
+pub fn write_host_core(
+    original_name: Option<&str>,
+    expected: Option<&HostProfile>,
+    host: HostProfile,
+) -> Result<HostProfile> {
+    if host.name.trim() != host.name || host.name == "." || host.name == ".." {
+        anyhow::bail!("host alias must not have surrounding whitespace or be '.' or '..'");
+    }
+    if host.port == Some(0) {
+        anyhow::bail!("port must be between 1 and 65535");
+    }
+    if host.jump_host.as_deref() == Some(&host.name) {
+        anyhow::bail!("a host cannot use itself as a jump host");
+    }
+    if [&host.password, &host.passphrase]
+        .into_iter()
+        .any(|value| value.as_deref().is_some_and(crate::secrets::is_secret_ref))
+    {
+        anyhow::bail!("a credential replacement must be a value, not a stored secret reference");
+    }
+    let _guard = store_write_lock()?;
+    validate_host(&host)?;
+    let config = load_config()?;
+    if !config.groups.iter().any(|group| group.id == host.group) {
+        anyhow::bail!("unknown host group: {}", host.group);
+    }
+    if Some(host.name.as_str()) != original_name
+        && config.hosts.iter().any(|item| item.name == host.name)
+    {
+        return Err(HostWriteError::Conflict(format!("host already exists: {}", host.name)).into());
+    }
+    if let Some(name) = original_name {
+        let old = config
+            .hosts
+            .iter()
+            .find(|item| item.name == name)
+            .ok_or_else(|| HostWriteError::Missing(name.into()))?;
+        if expected.is_some_and(|snapshot| snapshot != &old.clone().redacted_for_transport()) {
+            return Err(HostWriteError::Conflict(format!(
+                "host '{name}' changed since the editor was opened"
+            ))
+            .into());
+        }
+        if name != host.name {
+            check_jump_references(&config, name)?;
+        }
+        require_host_credentials_unlocked(&host, (name != host.name).then_some(old))?;
+        update_host_locked(config, name, host)
+    } else {
+        require_host_credentials_unlocked(&host, None)?;
+        save_added_host_locked(config, host)
+    }
+}
+
+fn require_host_credentials_unlocked(
+    host: &HostProfile,
+    renamed: Option<&HostProfile>,
+) -> Result<()> {
+    let has_credential_change = host.password.is_some()
+        || host.passphrase.is_some()
+        || renamed.is_some_and(|old| old.password.is_some() || old.passphrase.is_some());
+    if has_credential_change && !crate::secrets::is_unlocked() {
+        return Err(HostWriteError::Conflict(
+            "unlock the credential store before changing saved host credentials".into(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+pub fn remove_unreferenced_host_core(name: &str) -> Result<()> {
+    let _guard = store_write_lock()?;
+    let config = load_config()?;
+    check_jump_references(&config, name)?;
+    if config
+        .hosts
+        .iter()
+        .any(|host| host.name == name && (host.password.is_some() || host.passphrase.is_some()))
+        && !crate::secrets::is_unlocked()
+    {
+        return Err(HostWriteError::Conflict(
+            "unlock the credential store before deleting a host with saved credentials".into(),
+        )
+        .into());
+    }
+    remove_host_locked(config, name)
+}
+
 pub fn remove_host_core(name: &str) -> Result<()> {
     let _guard = store_write_lock()?;
-    let mut config = load_config()?;
+    remove_host_locked(load_config()?, name)
+}
+
+fn remove_host_locked(mut config: crate::types::AppConfig, name: &str) -> Result<()> {
     let before = config.hosts.len();
     config.hosts.retain(|h| h.name != name);
     if config.hosts.len() == before {

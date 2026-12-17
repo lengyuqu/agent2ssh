@@ -1,5 +1,6 @@
 use crate::transport::Session;
 use anyhow::{anyhow, Result};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::{
@@ -64,23 +65,32 @@ pub struct RetainedConnection {
     lifecycle_id: Uuid,
     /// What the connection was made to, so a later edit of the host profile
     /// (another address, user, key or jump host) stops it being lent out.
-    profile_key: String,
+    profile_key: [u8; 32],
 }
 
 /// The parts of a host profile that decide where a connection goes and who it
 /// authenticates as. A retained connection is only lent to an exec whose profile
 /// still produces the same key.
-fn profile_key(host: &HostProfile) -> String {
-    format!(
-        "{}|{}|{}|{}|{}|{}|{}",
-        host.name,
-        host.host,
-        host.port.unwrap_or(22),
-        host.user.as_deref().unwrap_or(""),
-        host.key_path.as_deref().unwrap_or(""),
-        host.jump_host.as_deref().unwrap_or(""),
-        host.proxy_id.as_deref().unwrap_or(""),
-    )
+fn profile_key(host: &HostProfile) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(host.port.unwrap_or(22).to_be_bytes());
+    for field in [
+        Some(host.name.as_str()),
+        Some(host.host.as_str()),
+        host.user.as_deref(),
+        host.key_path.as_deref(),
+        host.jump_host.as_deref(),
+        host.proxy_id.as_deref(),
+        host.password.as_deref(),
+        host.passphrase.as_deref(),
+    ] {
+        digest.update([u8::from(field.is_some())]);
+        if let Some(value) = field {
+            digest.update(value.len().to_be_bytes());
+            digest.update(value.as_bytes());
+        }
+    }
+    digest.finalize().into()
 }
 
 type ConnectionHandleSnapshot = (
@@ -88,6 +98,7 @@ type ConnectionHandleSnapshot = (
     Arc<StdMutex<Option<Session>>>,
     Arc<StdMutex<ConnectionHealth>>,
     DropSignal,
+    [u8; 32],
 );
 
 /// T2-11: Get a drop receiver for a specific host.
@@ -132,11 +143,19 @@ pub async fn list_active_connections() -> Vec<ConnectionStatus> {
         Err(_) => return Vec::new(),
     };
     let store = connections().lock().await;
+    let mut orphaned: Vec<_> = store
+        .keys()
+        .filter(|name| !config.hosts.iter().any(|host| host.name == **name))
+        .map(String::as_str)
+        .collect();
+    orphaned.sort_unstable();
     config
         .hosts
         .iter()
-        .map(|host| {
-            let (connected, healthy, reconnecting, last_error) = match store.get(&host.name) {
+        .map(|host| host.name.as_str())
+        .chain(orphaned)
+        .map(|name| {
+            let (connected, healthy, reconnecting, last_error) = match store.get(name) {
                 Some(conn) => {
                     let session_present = conn.session.lock().map(|s| s.is_some()).unwrap_or(false);
                     let health = conn.health.lock().ok();
@@ -148,7 +167,7 @@ pub async fn list_active_connections() -> Vec<ConnectionStatus> {
                 None => (false, false, false, None),
             };
             ConnectionStatus {
-                host: host.name.clone(),
+                host: name.to_owned(),
                 connected,
                 socket_path: None,
                 healthy,
@@ -178,11 +197,7 @@ pub(crate) async fn lease_session(host: &HostProfile, timeout_secs: u64) -> Opti
     let (session, health, key) = {
         let store = connections().lock().await;
         let conn = store.get(&host.name)?;
-        (
-            conn.session.clone(),
-            conn.health.clone(),
-            conn.profile_key.clone(),
-        )
+        (conn.session.clone(), conn.health.clone(), conn.profile_key)
     };
     if key != profile_key(host) {
         return None;
@@ -258,7 +273,6 @@ pub async fn connect_host(host_name: &str) -> Result<()> {
 
 /// Close a retained embedded SSH connection.
 pub async fn disconnect_host(host_name: &str) -> Result<()> {
-    resolve_host(host_name)?;
     // Remove the connection and retrieve its lifecycle ID so we can
     // close the lifecycle entry by the correct UUID.
     let lifecycle_id = connections()
@@ -272,6 +286,10 @@ pub async fn disconnect_host(host_name: &str) -> Result<()> {
             .lock()
             .unwrap()
             .close(&id.to_string(), None);
+    } else {
+        // Preserve the unknown-host error when there is neither a profile nor
+        // a retained connection to release. A removed alias can still be released.
+        resolve_host(host_name)?;
     }
     Ok(())
 }
@@ -303,13 +321,14 @@ async fn supervise_all() {
                     conn.session.clone(),
                     conn.health.clone(),
                     conn.drop_tx.clone(),
+                    conn.profile_key,
                 )
             })
             .collect()
     };
 
-    for (name, session, health, drop_tx) in handles {
-        supervise_one(&name, session, health, drop_tx).await;
+    for (name, session, health, drop_tx, key) in handles {
+        supervise_one(&name, session, health, drop_tx, key).await;
     }
 }
 
@@ -318,6 +337,7 @@ async fn supervise_one(
     session: Arc<StdMutex<Option<Session>>>,
     health: Arc<StdMutex<ConnectionHealth>>,
     drop_tx: DropSignal,
+    key: [u8; 32],
 ) {
     // Probe liveness with a keepalive in a blocking task.
     let probe_session = session.clone();
@@ -380,6 +400,13 @@ async fn supervise_one(
             return;
         }
     };
+    if key != profile_key(&host) {
+        finish_reconnect(
+            &health,
+            Err("host profile changed; disconnect before retaining it again".into()),
+        );
+        return;
+    }
     let new_session =
         tokio::task::spawn_blocking(move || connect_embedded_ssh(&host, RECONNECT_TIMEOUT_SECS))
             .await;
@@ -465,13 +492,15 @@ mod tests {
         assert_eq!(base, profile_key(&relabelled));
 
         // Anything that decides where it goes or who it is does.
-        let edits: [fn(&mut HostProfile); 6] = [
+        let edits: [fn(&mut HostProfile); 8] = [
             |h| h.host = "10.0.0.6".into(),
             |h| h.port = Some(2222),
             |h| h.user = Some("root".into()),
             |h| h.key_path = Some("/keys/other".into()),
             |h| h.jump_host = Some("bastion".into()),
             |h| h.proxy_id = Some("corp".into()),
+            |h| h.password = Some("synthetic-password".into()),
+            |h| h.passphrase = Some("synthetic-passphrase".into()),
         ];
         for edit in edits {
             let mut changed = host("web1");

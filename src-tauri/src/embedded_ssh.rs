@@ -370,32 +370,97 @@ pub fn trust_host_fingerprint_core(
     fingerprint_sha256: &str,
     timeout_secs: u64,
 ) -> Result<()> {
+    trust_host_fingerprint_impl(
+        host_name,
+        None,
+        expected_fingerprint_sha256,
+        host_key_algorithm,
+        fingerprint_sha256,
+        timeout_secs,
+    )
+    .map(|_| ())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct FingerprintConflict(String);
+
+/// Verify both the target and the exact saved record shown by the confirmation UI.
+pub fn confirm_host_fingerprint_core(
+    host_name: &str,
+    address: &str,
+    expected_fingerprint_sha256: Option<&str>,
+    host_key_algorithm: &str,
+    fingerprint_sha256: &str,
+    timeout_secs: u64,
+) -> Result<HostFingerprintStatus> {
+    trust_host_fingerprint_impl(
+        host_name,
+        Some(address),
+        expected_fingerprint_sha256,
+        host_key_algorithm,
+        fingerprint_sha256,
+        timeout_secs,
+    )
+}
+
+fn trust_host_fingerprint_impl(
+    host_name: &str,
+    expected_address: Option<&str>,
+    expected_fingerprint_sha256: Option<&str>,
+    host_key_algorithm: &str,
+    fingerprint_sha256: &str,
+    timeout_secs: u64,
+) -> Result<HostFingerprintStatus> {
     let host = resolve_host(host_name)?;
     let address = format_host_port(&host.host, host.port.unwrap_or(22));
+    if expected_address.is_some_and(|expected| expected != address) {
+        return Err(FingerprintConflict("host address changed before confirmation".into()).into());
+    }
     let (current_algorithm, current_fingerprint) = probe_host_fingerprint(&host, timeout_secs)?;
     if current_algorithm != host_key_algorithm || current_fingerprint != fingerprint_sha256 {
-        return Err(anyhow!(
+        return Err(FingerprintConflict(format!(
             "SSH host fingerprint changed while confirming {}: expected {} {}, got {} {}",
             host.name,
             host_key_algorithm,
             fingerprint_sha256,
             current_algorithm,
             current_fingerprint
-        ));
+        ))
+        .into());
     }
+
+    let _config_guard = if expected_address.is_some() {
+        let guard = crate::store::store_write_lock()?;
+        if resolve_host(host_name)?.redacted_for_transport()
+            != host.clone().redacted_for_transport()
+        {
+            return Err(FingerprintConflict(
+                "host profile changed while confirming its fingerprint".into(),
+            )
+            .into());
+        }
+        Some(guard)
+    } else {
+        None
+    };
 
     ensure_config_dir()?;
     let _guard = crate::store::lock_config_file(".known_hosts.lock")?;
     let mut trusted = load_known_host_fingerprints_unlocked()?;
     let identity = known_host_identity(&host);
     let key = known_host_key(&identity, host_key_algorithm);
-    if let (Some(expected), Some(existing)) = (expected_fingerprint_sha256, trusted.get(&key)) {
-        if existing.fingerprint_sha256 != expected {
-            return Err(anyhow!(
-                "saved SSH host fingerprint for {} changed before confirmation",
-                host.name
-            ));
-        }
+    let existing = trusted
+        .get(&key)
+        .map(|entry| entry.fingerprint_sha256.as_str());
+    let compare_saved =
+        expected_address.is_some() || (expected_fingerprint_sha256.is_some() && existing.is_some());
+    if compare_saved && existing != expected_fingerprint_sha256 {
+        return Err(FingerprintConflict(format!(
+            "saved SSH host fingerprint for {} changed before confirmation",
+            host.name
+        ))
+        .into());
     }
 
     let now = now_unix_secs();
@@ -406,15 +471,24 @@ pub fn trust_host_fingerprint_core(
     trusted.insert(
         key,
         TrustedHostFingerprint {
-            host: host.name,
-            address,
-            host_key_algorithm: current_algorithm,
-            fingerprint_sha256: current_fingerprint,
+            host: host.name.clone(),
+            address: address.clone(),
+            host_key_algorithm: current_algorithm.clone(),
+            fingerprint_sha256: current_fingerprint.clone(),
             first_seen_unix,
             last_seen_unix: now,
         },
     );
-    save_known_host_fingerprints_unlocked(&trusted)
+    save_known_host_fingerprints_unlocked(&trusted)?;
+    Ok(HostFingerprintStatus {
+        host: host.name,
+        address,
+        trusted: true,
+        expected_host_key_algorithm: Some(current_algorithm.clone()),
+        expected_fingerprint_sha256: Some(current_fingerprint.clone()),
+        host_key_algorithm: current_algorithm,
+        fingerprint_sha256: current_fingerprint,
+    })
 }
 
 /// T2-13: Remove a known_hosts entry by host profile name or address.

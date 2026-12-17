@@ -4,6 +4,11 @@ import Observation
 @MainActor @Observable
 final class Workspace {
     var hosts: [Host] = []
+    private(set) var hostCapabilities: Set<String> = []
+    private(set) var hostRevision: UUID?
+    var canWriteHosts: Bool { available && hostCapabilities.contains("hosts.write") }
+    var canImportHosts: Bool { available && hostCapabilities.contains("hosts.import_path") }
+    var canCheckFingerprint: Bool { available && hostCapabilities.contains("hosts.fingerprint") }
     var selected: String?
     var searchFocus = UUID()
     var connections: [Connection] = []
@@ -160,6 +165,8 @@ final class Workspace {
     }
 
     private func updateDaemon(_ health: Health) {
+        hostCapabilities = Set(health.capabilities ?? [])
+        hostRevision = health.revision
         if revision != health.revision {
             if revision != nil {
                 invalidateInFlight()
@@ -366,6 +373,115 @@ final class Workspace {
 
     private static func acknowledge(_ response: Acknowledgment) throws {
         guard response.ok else { throw DaemonError(message: "daemon 未确认操作。", kind: .resultUnknown) }
+    }
+
+    func hostReferences(_ alias: String) -> [String] {
+        hosts.filter { $0.name != alias && $0.jumpHost == alias }.map(\.name)
+    }
+
+    private func hostService(_ supported: Bool, revision: UUID?) throws -> (Daemon, UUID) {
+        guard supported, let daemon, let revision, revision == self.revision else {
+            throw DaemonError(message: "主机管理暂不可用。请刷新本地服务。")
+        }
+        return (daemon, revision)
+    }
+
+    func hostChoices(revision: UUID?) async throws -> ([HostGroup], [HostProxy]) {
+        let (daemon, revision) = try hostService(canWriteHosts, revision: revision)
+        async let groups = daemon.get([HostGroup].self, "/host-groups", revision: revision)
+        async let proxies = daemon.get([HostProxy].self, "/proxies", revision: revision)
+        return try await (groups, proxies)
+    }
+
+    private func readHosts(from daemon: Daemon, revision: UUID) async throws -> [Host] {
+        let result = try await daemon.get([Host].self, "/hosts", revision: revision)
+        guard revision == self.revision else { throw DaemonError(message: "服务已变化，请刷新。") }
+        hosts = result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        if let selected, !hosts.contains(where: { $0.name == selected }) { self.selected = nil }
+        return hosts
+    }
+
+    func reloadEditedHost(_ name: String, revision: UUID?) async throws -> Host? {
+        let (daemon, revision) = try hostService(canWriteHosts, revision: revision)
+        return try await readHosts(from: daemon, revision: revision).first { $0.name == name }
+    }
+
+    func writeHost(_ write: HostWrite, revision: UUID?) async throws {
+        let (daemon, revision) = try hostService(canWriteHosts, revision: revision)
+        defer { refresh([.hosts, .connections]) }
+        do {
+            let saved = try await daemon.mutate(Host.self, "/hosts", method: "PUT", body: write, revision: revision)
+            if self.revision == revision {
+                hosts.removeAll { $0.name == saved.name || $0.name == write.originalName }
+                hosts.append(saved)
+                hosts.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                selected = saved.name
+                actionNotice = "已保存主机 \(saved.name)。"
+            }
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            let refreshed = try? await readHosts(from: daemon, revision: revision)
+            let names = Set([write.originalName, write.host.profile.name].compactMap { $0 })
+            let found = refreshed?.filter { names.contains($0.name) }.map(\.name)
+            let summary = found.map { $0.isEmpty ? "未找到相关别名。" : "已查到 \($0.joined(separator: "、"))。" }
+            throw DaemonError(message: (summary ?? "暂时无法重查主机列表。") + " " + error.message,
+                              status: error.status, traceId: error.traceId, kind: .resultUnknown)
+        }
+    }
+
+    func deleteHost(_ host: Host, revision: UUID?) async throws {
+        guard host.canDeleteOverHTTP else { throw DaemonError(message: "该别名不能通过此窗口删除，请使用 CLI 或现有桌面版。") }
+        let (daemon, revision) = try hostService(canWriteHosts, revision: revision)
+        defer { refresh([.hosts, .connections]) }
+        do {
+            _ = try await daemon.mutate(EmptyResponse.self, "/hosts/\(DaemonSettings.pathSegment(host.name))",
+                                        method: "DELETE", revision: revision)
+            if self.revision == revision {
+                hosts.removeAll { $0.name == host.name }
+                if selected == host.name { selected = nil }
+                actionNotice = "已删除主机 \(host.name)。"
+            }
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            _ = try? await readHosts(from: daemon, revision: revision)
+            throw error
+        }
+    }
+
+    func importHosts(_ url: URL?, revision: UUID?) async throws -> [Host] {
+        let (daemon, revision) = try hostService(canImportHosts, revision: revision)
+        defer { refresh([.hosts]) }
+        let scoped = url?.startAccessingSecurityScopedResource() == true
+        defer { if scoped { url?.stopAccessingSecurityScopedResource() } }
+        do {
+            let added = try await daemon.post([Host].self, "/hosts/import",
+                                              body: url.map { HostImport(path: $0.path) }, revision: revision)
+            _ = try? await readHosts(from: daemon, revision: revision)
+            return added
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            _ = try? await readHosts(from: daemon, revision: revision)
+            throw error
+        }
+    }
+
+    func probeFingerprint(_ host: Host, revision: UUID?) async throws -> HostFingerprint {
+        guard host.canUsePath else { throw DaemonError(message: "此别名无法通过主机路径访问，请使用现有桌面版。") }
+        let (daemon, revision) = try hostService(canCheckFingerprint, revision: revision)
+        return try await daemon.post(HostFingerprint.self, fingerprintPath(host, "fingerprint"),
+                                     revision: revision, timeout: 22)
+    }
+
+    func trustFingerprint(_ host: Host, _ fingerprint: HostFingerprint, revision: UUID?) async throws -> HostFingerprint {
+        let (daemon, revision) = try hostService(canCheckFingerprint, revision: revision)
+        do {
+            return try await daemon.post(HostFingerprint.self, fingerprintPath(host, "trust"),
+                                         body: HostTrust(fingerprint: fingerprint), revision: revision, timeout: 22)
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            _ = try? await probeFingerprint(host, revision: revision)
+            throw error
+        }
+    }
+
+    private func fingerprintPath(_ host: Host, _ operation: String) -> String {
+        "/hosts/\(DaemonSettings.pathSegment(host.name))/\(operation)"
     }
 
     private func perform(

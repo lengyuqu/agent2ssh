@@ -131,7 +131,7 @@ struct CredentialsView: View {
 }
 
 @MainActor
-private struct SecretEntrySheet: View {
+struct SecretEntrySheet: View {
     let title: String
     let detail: String?
     let fieldLabel: String

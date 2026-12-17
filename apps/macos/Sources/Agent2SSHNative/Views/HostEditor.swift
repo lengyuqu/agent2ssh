@@ -1,0 +1,454 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum HostAction: Identifiable {
+    case create, edit(Host), delete(Host), importConfig, fingerprint(Host)
+
+    var id: String {
+        switch self {
+        case .create: "create"
+        case let .edit(host): "edit-\(host.name)"
+        case let .delete(host): "delete-\(host.name)"
+        case .importConfig: "import"
+        case let .fingerprint(host): "fingerprint-\(host.name)"
+        }
+    }
+}
+
+struct HostEditor: View {
+    let workspace: Workspace
+    let revision: UUID?
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: HostDraft
+    @State private var groups: [HostGroup] = []
+    @State private var proxies: [HostProxy] = []
+    @State private var busy = false
+    @State private var notice: String?
+    @State private var noticeUnknown = false
+    @State private var current: Host?
+    @State private var showConflict = false
+    @State private var advanced = false
+    @State private var choosingKey = false
+    @State private var unlock: UnlockIntent?
+    @State private var confirmed = false
+
+    init(workspace: Workspace, original: Host?) {
+        self.workspace = workspace
+        revision = workspace.hostRevision
+        _draft = State(initialValue: HostDraft(original))
+    }
+
+    private var switchingTarget: Bool {
+        draft.original.map { draft.write.host.profile.changesConnection(from: $0) } ?? false
+    }
+
+    private var references: [String] {
+        draft.original.map { workspace.hostReferences($0.name) } ?? []
+    }
+
+    private var retained: Bool {
+        guard let original = draft.original else { return false }
+        return workspace.connections.contains { $0.host == original.name && ($0.connected || $0.reconnecting) }
+            || workspace.connectionRequests.contains(original.name)
+    }
+
+    private var terminal: TerminalSession? {
+        guard let session = workspace.terminal, !session.isClosed, session.host == draft.original?.name else { return nil }
+        return session
+    }
+
+    private var namingBlocked: Bool {
+        draft.original.map { $0.name != draft.profile.name } == true && !references.isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(draft.original == nil ? "新增主机" : "编辑主机").font(.title2.bold())
+                .padding([.top, .horizontal], 18)
+            Form {
+                Section("连接") {
+                    TextField("别名", text: $draft.profile.name).accessibilityIdentifier("editor-name")
+                    TextField("地址", text: $draft.profile.host).accessibilityIdentifier("editor-address")
+                    TextField("用户名", text: optional(\.user)).accessibilityIdentifier("editor-user")
+                    TextField("端口（默认 22）", text: $draft.port).accessibilityIdentifier("editor-port")
+                    HStack {
+                        TextField("私钥路径", text: optional(\.keyPath)).accessibilityIdentifier("editor-key")
+                        Button("选择私钥…") { choosingKey = true }.accessibilityIdentifier("editor-pick-key")
+                    }
+                    Picker("分组", selection: $draft.profile.group) {
+                        if groups.isEmpty { Text("默认分组").tag(Optional("default")) }
+                        forExisting(draft.profile.group, in: groups.map(\.id))
+                        ForEach(groups) { group in
+                            Text(group.id == "default" ? "默认分组" : group.name).tag(Optional(group.id))
+                        }
+                    }.accessibilityIdentifier("editor-group")
+                }
+                Section("认证") {
+                    credential("密码", key: "password", change: $draft.passwordChange, value: $draft.password)
+                    credential("私钥口令", key: "passphrase", change: $draft.passphraseChange, value: $draft.passphrase)
+                    if workspace.credentials.status?.unlocked != true {
+                        if let intent = workspace.credentials.status?.intent {
+                            Button(intent.title) { unlock = intent }.accessibilityIdentifier("editor-unlock")
+                        }
+                        if let message = workspace.credentials.unlockMessage {
+                            Text(message).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                DisclosureGroup("高级设置", isExpanded: $advanced) {
+                    Picker("跳板主机", selection: $draft.profile.jumpHost) {
+                        Text("无").tag(String?.none)
+                        forExisting(draft.profile.jumpHost, in: workspace.hosts.map(\.name))
+                        ForEach(workspace.hosts.filter { $0.name != draft.profile.name }) { host in
+                            Text(host.name).tag(Optional(host.name))
+                        }
+                    }.accessibilityIdentifier("editor-jump")
+                    Picker("代理", selection: $draft.profile.proxyId) {
+                        Text("直连").tag(String?.none)
+                        forExisting(draft.profile.proxyId, in: proxies.map(\.id))
+                        ForEach(proxies) { proxy in
+                            Text("\(proxy.name) · \(proxy.protocolName) · \(proxy.host):\(proxy.port)").tag(Optional(proxy.id))
+                        }
+                    }.accessibilityIdentifier("editor-proxy")
+                    TextField("环境", text: optional(\.env))
+                    TextField("角色", text: optional(\.role))
+                    TextField("负责人", text: optional(\.owner))
+                    TextField("标签（每行一个）", text: tags, axis: .vertical)
+                    TextField("初始化命令", text: optional(\.initCommand), axis: .vertical)
+                    Picker("风险覆盖", selection: $draft.profile.riskOverride) {
+                        Text("按规则评估").tag(String?.none)
+                        ForEach(["low", "medium", "high", "blocked"], id: \.self) { risk in
+                            Text(risk).tag(Optional(risk))
+                        }
+                    }
+                    Toggle("允许自动化访问", isOn: Binding(
+                        get: { draft.profile.aiAllowed != false },
+                        set: { draft.profile.aiAllowed = $0 }
+                    )).accessibilityIdentifier("editor-ai")
+                }.accessibilityIdentifier("editor-advanced")
+                if let original = draft.original {
+                    if !references.isEmpty {
+                        Label("作为跳板被 \(references.joined(separator: "、")) 引用。改名前须先修改这些主机的跳板设置。", systemImage: "arrow.triangle.branch")
+                    }
+                    if let terminal {
+                        Text("当前终端继续连接 \(terminal.address ?? original.address)。").foregroundStyle(.secondary)
+                    }
+                    if retained {
+                        Text("正在保持 \(original.name) 的连接。改名、改连接参数或改凭据前，请先取消编辑并断开保持连接。")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if switchingTarget && !namingBlocked && !retained {
+                    Toggle("确认从 \(draft.original?.address ?? "") 改为 \(draft.write.host.profile.address)", isOn: $confirmed)
+                        .accessibilityIdentifier("editor-confirm-target")
+                }
+                if showConflict, let original = draft.original {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("此主机在编辑期间已变化。").font(.headline)
+                        LabeledContent("打开时", value: comparison(original))
+                        LabeledContent("当前", value: current.map(comparison) ?? "别名已删除或改名")
+                        LabeledContent("草稿", value: comparison(draft.write.host.profile))
+                        if let current {
+                            Button("放弃草稿并载入当前配置") {
+                                draft = HostDraft(current)
+                                showConflict = false
+                                notice = nil
+                            }.accessibilityIdentifier("editor-reload")
+                        }
+                    }.accessibilityIdentifier("editor-conflict")
+                }
+            }.formStyle(.grouped)
+            if let notice { HostOperationMessage(text: notice).padding(.horizontal, 18) }
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button(noticeUnknown ? "完成" : "取消", role: .cancel) { dismiss() }.accessibilityIdentifier("editor-cancel")
+                Button("保存") { save() }.keyboardShortcut(.defaultAction)
+                    .disabled(!draft.valid || busy || !workspace.canWriteHosts || workspace.hostRevision != revision
+                        || showConflict || noticeUnknown || namingBlocked || (retained && (switchingTarget || draft.credentialsChanged))
+                        || (switchingTarget && !confirmed))
+                    .accessibilityIdentifier("editor-save")
+            }.padding(18)
+        }
+        .frame(width: 615, height: 660)
+        .interactiveDismissDisabled(busy)
+        .task {
+            do { (groups, proxies) = try await workspace.hostChoices(revision: revision) }
+            catch { notice = error.localizedDescription }
+        }
+        .onChange(of: draft.profile) { _, _ in confirmed = false }
+        .onChange(of: draft.port) { _, _ in confirmed = false }
+        .fileImporter(isPresented: $choosingKey, allowedContentTypes: [.data]) { result in
+            if case let .success(url) = result { draft.profile.keyPath = url.path }
+        }
+        .sheet(item: $unlock) { intent in
+            SecretEntrySheet(title: intent.title, detail: nil, fieldLabel: "主密码",
+                             confirmation: intent == .initialize, submitLabel: intent.title) {
+                workspace.credentials.unlock(intent, password: $0)
+            }
+        }
+    }
+
+    private func comparison(_ host: Host) -> String {
+        let values = [
+            host.name, host.address, host.keyPath, host.group, host.jumpHost, host.proxyId,
+            host.riskOverride, host.tags?.joined(separator: "、"), host.env, host.role, host.owner,
+            host.initCommand, host.aiAllowed == false ? "仅人工操作" : nil
+        ]
+        return values.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var tags: Binding<String> {
+        Binding(get: { (draft.profile.tags ?? []).joined(separator: "\n") },
+                set: { draft.profile.tags = $0.components(separatedBy: .newlines).filter { !$0.isEmpty } })
+    }
+
+    private func optional(_ path: WritableKeyPath<Host, String?>) -> Binding<String> {
+        Binding(get: { draft.profile[keyPath: path] ?? "" },
+                set: { draft.profile[keyPath: path] = $0.isEmpty ? nil : $0 })
+    }
+
+    @ViewBuilder private func forExisting(_ selection: String?, in options: [String]) -> some View {
+        if let selection, !options.contains(selection), selection != "default" {
+            Text(selection).tag(Optional(selection))
+        }
+    }
+
+    @ViewBuilder private func credential(
+        _ title: String, key: String, change: Binding<HostDraft.CredentialChange>, value: Binding<String>
+    ) -> some View {
+        Picker(title, selection: change) {
+            ForEach(HostDraft.CredentialChange.allCases) { choice in
+                if draft.original != nil || choice != .clear {
+                    Text(draft.original == nil && choice == .keep ? "不设置" : choice.label).tag(choice)
+                }
+            }
+        }.accessibilityIdentifier("editor-\(key)-mode")
+        if change.wrappedValue == .replace {
+            SecureField("输入\(title)", text: value).accessibilityIdentifier("editor-\(key)")
+        }
+    }
+
+    private func save() {
+        busy = true
+        notice = nil
+        let write = draft.write
+        Task {
+            defer { busy = false }
+            do {
+                try await workspace.writeHost(write, revision: revision)
+                dismiss()
+            } catch {
+                notice = error.localizedDescription
+                noticeUnknown = (error as? DaemonError)?.kind == .resultUnknown
+                if noticeUnknown {
+                    draft.password = ""
+                    draft.passphrase = ""
+                }
+                if let original = draft.original, let failure = error as? DaemonError,
+                   failure.status == 409 || failure.status == 404 {
+                    do {
+                        current = try await workspace.reloadEditedHost(original.name, revision: revision)
+                        showConflict = original != current
+                    } catch {
+                        notice = "无法读取原别名的当前配置。\(error.localizedDescription)"
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct HostOperationMessage: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.callout).foregroundStyle(.secondary)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("host-operation-message")
+    }
+}
+
+struct HostDeleteSheet: View {
+    let workspace: Workspace
+    let host: Host
+    let revision: UUID?
+    @Environment(\.dismiss) private var dismiss
+    @State private var message: String?
+    @State private var busy = false
+    @State private var unknown = false
+
+    var body: some View {
+        let refs = workspace.hostReferences(host.name)
+        let retained = workspace.connections.contains { $0.host == host.name && ($0.connected || $0.reconnecting) } || workspace.connectionRequests.contains(host.name)
+        let terminal = workspace.terminal
+        VStack(alignment: .leading, spacing: 12) {
+            Text("删除主机 \(host.name)").font(.title2.bold())
+            Text(host.address).font(.callout).foregroundStyle(.secondary)
+            if !host.canDeleteOverHTTP {
+                Text("该别名与服务路径冲突，请通过 CLI 或现有桌面版删除。")
+            }
+            if !refs.isEmpty { Text("请先解除 \(refs.joined(separator: "、")) 的跳板引用。") }
+            if retained { Text("请先断开此主机的保持连接。") }
+            if let terminal, !terminal.isClosed, terminal.host == host.name {
+                Text("当前终端继续连接 \(terminal.address ?? host.address)。")
+            }
+            if let message { HostOperationMessage(text: message) }
+            HStack {
+                Spacer()
+                Button(unknown ? "完成" : "取消", role: .cancel) { dismiss() }.accessibilityIdentifier("delete-cancel")
+                Button("删除", role: .destructive) {
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do {
+                            try await workspace.deleteHost(host, revision: revision)
+                            dismiss()
+                        } catch {
+                            unknown = (error as? DaemonError)?.kind == .resultUnknown
+                            message = error.localizedDescription
+                        }
+                    }
+                }
+                .accessibilityIdentifier("delete-confirm")
+                .disabled(busy || unknown || !host.canDeleteOverHTTP || retained || !refs.isEmpty || !workspace.canWriteHosts)
+            }
+        }.padding(20).frame(width: 490).interactiveDismissDisabled(busy)
+    }
+}
+
+struct HostImportSheet: View {
+    let workspace: Workspace
+    let revision: UUID?
+    @Environment(\.dismiss) private var dismiss
+    @State private var source: URL?
+    @State private var choosing = false
+    @State private var busy = false
+    @State private var message: String?
+    @State private var done = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("导入 SSH 配置").font(.title2.bold())
+            Text("仅添加新别名。")
+            LabeledContent("来源", value: source?.path ?? "~/.ssh/config（默认配置）")
+                .accessibilityIdentifier("import-source")
+            HStack {
+                Button("选择配置文件…") { choosing = true }.accessibilityIdentifier("import-pick")
+                if source != nil { Button("使用默认配置") { source = nil } }
+            }.disabled(busy || done)
+            if let message { HostOperationMessage(text: message) }
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button(done ? "完成" : "取消", role: .cancel) { dismiss() }.accessibilityIdentifier("import-cancel")
+                if !done {
+                    Button("导入") { submit() }.keyboardShortcut(.defaultAction)
+                        .accessibilityIdentifier("import-confirm")
+                        .disabled(busy || !workspace.canImportHosts)
+                }
+            }
+        }
+        .padding(20).frame(width: 530).interactiveDismissDisabled(busy)
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
+            if case let .success(url) = result { source = url }
+        }
+        .fileDialogDefaultDirectory(sshDirectory)
+    }
+
+    private var sshDirectory: URL {
+        let home = ProcessInfo.processInfo.environment["HOME"].map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        } ?? FileManager.default.homeDirectoryForCurrentUser
+        return home.appending(path: ".ssh", directoryHint: .isDirectory)
+    }
+
+    private func submit() {
+        busy = true
+        let selected = source
+        Task {
+            defer { busy = false }
+            do {
+                let added = try await workspace.importHosts(selected, revision: revision)
+                message = added.isEmpty ? "没有新别名。" : "新增 \(added.count) 台主机 · \(added.map(\.name).joined(separator: "、"))"
+                done = true
+            } catch {
+                message = error.localizedDescription
+                done = (error as? DaemonError)?.kind == .resultUnknown
+            }
+        }
+    }
+}
+
+struct HostFingerprintSheet: View {
+    let workspace: Workspace
+    let host: Host
+    let revision: UUID?
+    @Environment(\.dismiss) private var dismiss
+    @State private var fingerprint: HostFingerprint?
+    @State private var busy = false
+    @State private var message: String?
+    @State private var requiresFreshProbe = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("主机指纹 · \(host.name)").font(.title2.bold())
+            LabeledContent("地址", value: fingerprint?.address ?? host.address)
+            if let fingerprint {
+                LabeledContent("算法", value: fingerprint.hostKeyAlgorithm)
+                LabeledContent("已保存", value: fingerprint.expectedFingerprintSha256 ?? "此算法没有已保存指纹")
+                LabeledContent("当前", value: fingerprint.fingerprintSha256)
+                if fingerprint.trusted { Label("指纹与已保存记录一致", systemImage: "checkmark.circle") }
+            }
+            if let message { HostOperationMessage(text: message) }
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                Button("重新探测") { Task { await probe() } }.disabled(busy).accessibilityIdentifier("fingerprint-probe")
+                Spacer()
+                Button("关闭", role: .cancel) { dismiss() }.accessibilityIdentifier("fingerprint-cancel")
+                if let fingerprint, !fingerprint.trusted {
+                    Button("信任当前指纹") { trust(fingerprint) }
+                        .disabled(busy || requiresFreshProbe || !workspace.canCheckFingerprint)
+                        .accessibilityIdentifier("fingerprint-trust")
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .padding(20).frame(width: 575).interactiveDismissDisabled(busy)
+        .task { await probe() }
+    }
+
+    private func probe() async {
+        busy = true
+        defer { busy = false }
+        do {
+            fingerprint = try await workspace.probeFingerprint(host, revision: revision)
+            requiresFreshProbe = false
+            message = nil
+        } catch {
+            requiresFreshProbe = true
+            message = error.localizedDescription
+        }
+    }
+
+    private func trust(_ shown: HostFingerprint) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                fingerprint = try await workspace.trustFingerprint(host, shown, revision: revision)
+                message = "已保存指纹。重新打开终端以使用新的信任记录。"
+            } catch {
+                requiresFreshProbe = true
+                if (error as? DaemonError)?.status == 409 {
+                    message = "指纹或主机状态已变化。请重新探测。\n\(error.localizedDescription)"
+                } else {
+                    message = "请重新探测。\n\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+}

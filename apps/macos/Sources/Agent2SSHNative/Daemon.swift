@@ -1,28 +1,6 @@
 import Darwin
 import Foundation
 
-struct Host: Decodable, Identifiable {
-    let name: String
-    let host: String
-    let user: String?
-    let port: Int?
-    let tags: [String]?
-    let aiAllowed: Bool?
-
-    var id: String { name }
-
-    func matches(_ search: String) -> Bool {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty || ([name, address] + (tags ?? [])).contains {
-            $0.localizedCaseInsensitiveContains(query)
-        }
-    }
-    var address: String {
-        let address = host.contains(":") ? "[\(host)]" : host
-        return (user.map { "\($0)@" } ?? "") + "\(address):\(port ?? 22)"
-    }
-}
-
 struct Connection: Decodable {
     let host: String
     let connected: Bool
@@ -105,7 +83,8 @@ struct Health: Decodable {
     let capabilities: [String]?
     var revision: UUID?
 
-    var supportsCredentials: Bool { capabilities?.contains("secrets.unlock") == true }
+    func supports(_ capability: String) -> Bool { capabilities?.contains(capability) == true }
+    var supportsCredentials: Bool { supports("secrets.unlock") }
 }
 
 private struct StatusReport: Decodable {
@@ -381,10 +360,17 @@ actor Daemon {
         _ type: T.Type, _ path: String, body: (any Encodable & Sendable)? = nil,
         revision: UUID? = nil, timeout: TimeInterval = 8
     ) async throws -> T {
+        try await mutate(type, path, method: "POST", body: body, revision: revision, timeout: timeout)
+    }
+
+    func mutate<T: Decodable & Sendable>(
+        _ type: T.Type, _ path: String, method: String, body: (any Encodable & Sendable)? = nil,
+        revision: UUID? = nil, timeout: TimeInterval = 8
+    ) async throws -> T {
         let expected = revision ?? credentials?.health.revision
         try requireRevision(expected)
         var request = try authenticated(path)
-        request.httpMethod = "POST"
+        request.httpMethod = method
         request.timeoutInterval = timeout
         request.setValue("close", forHTTPHeaderField: "Connection")
         if let body {

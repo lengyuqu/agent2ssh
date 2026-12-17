@@ -181,7 +181,6 @@ class Terminal:
         self.ws = websocket.create_connection(f"ws://{addr}/terminal?host=poc&token={quote(token)}",
                                               timeout=2, suppress_origin=True)
         stack.callback(self.ws.close, timeout=0.2)
-        self.ws.settimeout(0.08)
         self.received = bytearray()
         self.errors = []
         opcode, first = self.ws.recv_data()
@@ -189,6 +188,8 @@ class Terminal:
         connected = json.loads(first)
         assert connected["type"] == "connected" and connected["terminal_id"]
         assert "recording_id" in connected and connected["host"] == "poc"
+        # Short polling begins after the daemon has completed the SSH handshake.
+        self.ws.settimeout(0.08)
         self.ws.send('{"type":"resize","cols":80,"rows":24}')
         self.wait_output(b"POC_READY> ")
 
