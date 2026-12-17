@@ -1,0 +1,102 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+    echo "Usage: $0 <output-directory> <source-revision>" >&2
+    exit 2
+fi
+mkdir -p "$1"
+output="$(cd "$1" && pwd -P)"
+revision="$2"
+project="$(cd "$(dirname "$0")/.." && pwd -P)"
+repo="$(cd "$project/../.." && pwd -P)"
+cd "$repo"
+
+scratch="$(mktemp -d /private/tmp/a2r.XXXXXX)"
+trap 'rm -rf "$scratch"' EXIT
+mkdir -m 700 "$scratch"/{home,profile,bin,tmp}
+printf '#!/bin/sh\nexit 1\n' > "$scratch/bin/security"
+chmod 700 "$scratch/bin/security"
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+while IFS= read -r name; do
+    [[ "$name" != AGENT2SSH_* ]] || unset "$name"
+done < <(compgen -e)
+unset SSH_AUTH_SOCK SSH_AGENT_PID SSH_ASKPASS SSH_ASKPASS_REQUIRE
+export HOME="$scratch/home" TMPDIR="$scratch/tmp"
+export PATH="$scratch/bin:$PATH" AGENT2SSH_CONFIG_DIR="$scratch/profile" AGENT2SSH_AUTO_UNLOCK=0
+
+swift_version="$(swift --version 2>&1)"
+swift_floor="$(sed -nE 's|^// swift-tools-version: ([0-9]+\.[0-9]+).*|\1|p' "$project/Package.swift")"
+swift_actual="$(sed -nE 's/.*Swift version ([0-9]+\.[0-9]+).*/\1/p' <<< "$swift_version")"
+if [[ ! "$swift_actual" || ! "$swift_floor" ]] || ! awk -v actual="$swift_actual" -v floor="$swift_floor" 'BEGIN {
+    split(actual, a, "."); split(floor, f, ".")
+    exit !(a[1] > f[1] || (a[1] == f[1] && a[2] >= f[2]))
+}'; then
+    echo "Swift $swift_floor or later is required, found $swift_actual" >&2
+    exit 1
+fi
+[[ "$(uname -m)" == arm64 ]]
+url="$(sed -nE 's/^[[:space:]]+url: "([^"]+)",?$/\1/p' "$project/Package.swift")"
+checksum="$(sed -nE 's/^[[:space:]]+checksum: "([0-9a-f]{64})"$/\1/p' "$project/Package.swift")"
+[[ "$url" == https://release.files.ghostty.org/libghostty-vt/* && -n "$checksum" ]]
+
+{
+    printf 'Source revision: %s\nTarget: arm64-apple-darwin\n' "$revision"
+    sw_vers
+    xcodebuild -version
+    printf '%s\n' "$swift_version"
+    rustc -Vv
+    cargo -V
+    printf 'Ghostty XCFramework: %s\nGhostty SHA-256: %s\n' "$url" "$checksum"
+    shasum -a 256 apps/macos/Package.swift src-tauri/Cargo.lock
+} | tee "$output/build-info.txt"
+
+# SwiftPM checks the manifest's SHA-256 when downloading the binary target.
+swift test --package-path "$project" --cache-path "$scratch/swift-cache" --disable-automatic-resolution
+app="$scratch/Agent2SSH Native.app"
+AGENT2SSH_NATIVE_APP_PATH="$app" "$project/scripts/build-app.sh" release
+
+plist="$app/Contents/Info.plist"
+cli_version="$("$app/Contents/Helpers/agent2ssh" --version)"
+daemon_version="$("$app/Contents/Helpers/agent2ssh-daemon" --version)"
+version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+[[ "$cli_version" == "agent2ssh $version" && "$daemon_version" == "agent2ssh-daemon $version" ]]
+{
+    printf 'App version: %s\nApp build: %s\n' "$version" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
+    /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist"
+    printf '%s\n' "$cli_version" "$daemon_version"
+    for entry in Contents/MacOS/Agent2SSHNative Contents/Helpers/agent2ssh Contents/Helpers/agent2ssh-daemon; do
+        arch="$(lipo -archs "$app/$entry")"
+        [[ "$arch" == arm64 ]]
+        printf '%s %s\n' "$arch" "$entry"
+    done
+    # Ad hoc signing changes the file hash. The linker's UUID survives signing.
+    for binary in agent2ssh agent2ssh-daemon; do
+        built_uuid="$(xcrun dwarfdump --uuid "$project/.build/rust/release/$binary" | awk '{print $2}')"
+        signed_uuid="$(xcrun dwarfdump --uuid "$app/Contents/Helpers/$binary" | awk '{print $2}')"
+        [[ -n "$built_uuid" && "$built_uuid" == "$signed_uuid" ]]
+        printf '%s linker UUID: %s\n' "$binary" "$signed_uuid"
+    done
+    codesign --verify --deep --strict --verbose=2 "$app"
+    codesign --display --verbose=4 "$app"
+} 2>&1 | tee "$output/signature.txt"
+
+/usr/bin/python3 -B "$project/scripts/smoke.py" --app "$app"
+/usr/bin/python3 -B "$project/scripts/smoke.py" --app "$app" --faults
+
+archive=Agent2SSH-Native-arm64.zip
+ditto -c -k --sequesterRsrc --keepParent "$app" "$scratch/$archive"
+ditto -x -k "$scratch/$archive" "$scratch/unpacked"
+unpacked="$scratch/unpacked/Agent2SSH Native.app"
+codesign --verify --deep --strict --verbose=2 "$unpacked" 2>&1 | tee -a "$output/signature.txt"
+diff -qr "$app" "$unpacked"
+(
+    cd "$unpacked"
+    shasum -a 256 Contents/MacOS/Agent2SSHNative Contents/Helpers/agent2ssh Contents/Helpers/agent2ssh-daemon
+) | tee "$output/app-sha256.txt"
+mv "$scratch/$archive" "$output/$archive"
+(cd "$output" && shasum -a 256 "$archive") | tee "$output/archive-sha256.txt"
+cat <<'EOF' | tee "$output/coverage.txt"
+Covered: Swift tests, loopback SSH and fault smoke, helper provenance, architecture, ad hoc signatures and archive round-trip.
+Pending manual verification in this job: Finder install, native windows, input sources and system Keychain.
+EOF

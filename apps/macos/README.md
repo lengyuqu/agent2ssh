@@ -49,6 +49,15 @@ apps/macos/scripts/smoke.py --app "$app" --ui
 
 Release 包提供匹配的 `agent2ssh` 和 `agent2ssh-daemon`，以及本地 ad hoc 签名。SwiftPM 使用 `Package.swift` 中固定下载地址与 SHA-256 验证官方 XCFramework。应用附带 [Ghostty MIT 许可](LICENSE-Ghostty.txt)。普通 Swift 测试会跳过真实进程套件。冒烟脚本使用系统 OpenSSH、高位回环端口、一次性密钥与配置目录。故障套件仅在回环中断 SSE 或丢弃真实 daemon 的回复，核对审批补拉、gate 和主机写入回查、实际请求次数、只允许人工操作的策略和热更新限流。主机专项脚本另外覆盖全字段、导入、加密私钥口令与 SSH 指纹轮换。密钥专项脚本用真实 SSH 验证生成、复制、引用、错误口令更正、逐台驱逐、全清与 daemon 重启。
 
+在干净检出上复演 GitHub Actions 的 macOS 原生任务。
+
+```sh
+output="$(mktemp -d)"
+apps/macos/scripts/verify-release.sh "$output" "$(git rev-parse HEAD)"
+```
+
+输出包含 arm64 ZIP、构建版本、验签记录、应用主程序与侧车 SHA-256、ZIP SHA-256 和覆盖说明。将 ZIP 解压到隔离测试账号的 `~/Applications/`，使用 Finder 打开 `Agent2SSH Native.app`。升级和回退时先关闭原生窗口，再替换应用包。窗口会提示活动 SSH 终端受影响。CLI 和 Tauri 继续使用同一个 daemon。卸载时移除原生应用包，保留共享配置目录和凭据。签名属于本地 ad hoc 签名，Finder、输入法和真实 Keychain 需要真机验收。
+
 `--ui` 启动独立测试 bundle。选中 `poc` 后打开终端。可执行 `echo A2S_POC_ALLOW` 后批准，再执行 `echo A2S_POC_DENY` 后拒绝。第二台测试主机 `poc-b` 可用于取消或确认替换终端。审批夹具有效期为 8 秒。关闭应用后，脚本会验证测试 daemon 仍然在线，然后清理测试进程与临时目录。每次都用此脚本启动测试实例，退出后按 PID 停止访问辅助功能，避免应用以普通用户配置重开。
 
 使用实际的多轮 SSH 认证夹具复验凭据功能。安装依赖到一次性 Python 虚拟环境后运行下列命令。脚本同时启动高位回环 OpenSSH，在真实 PTY 上确认解锁前后仍是同一个远端 shell。

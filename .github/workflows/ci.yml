@@ -68,6 +68,35 @@ permissions:
   contents: write
 
 jobs:
+  macos-native:
+    name: macOS native (arm64)
+    runs-on: macos-26
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Test, build, and verify the native package
+        run: apps/macos/scripts/verify-release.sh "$RUNNER_TEMP/macos-native" "$GITHUB_SHA"
+
+      - name: Archive the signed package and verification records
+        uses: actions/upload-artifact@v7
+        with:
+          name: Agent2SSH-Native-arm64
+          path: ${{ runner.temp }}/macos-native/
+          if-no-files-found: error
+          compression-level: 0
+
   # Every job carries an explicit `timeout-minutes`. GitHub's default is 360
   # minutes, and the Windows legs have twice stalled with no output at all (the
   # unit tests once, `cli_contract` once) — hours burned, and cancelling lost the

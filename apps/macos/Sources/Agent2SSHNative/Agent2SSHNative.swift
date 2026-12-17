@@ -287,11 +287,27 @@ private struct MainWindow: View {
 private struct SettingsView: View {
     let workspace: Workspace
 
+    private var needsManagementUpdate: Bool {
+        workspace.available && ![
+            workspace.canWriteHosts, workspace.canImportHosts, workspace.canCheckFingerprint,
+            workspace.canManageKeys, workspace.canCachePassphrase, workspace.canWriteGroups,
+            workspace.canWriteProxies, workspace.canDeleteKeys, workspace.canImportTrust,
+            workspace.canForgetSystemTrust, workspace.credentials.supported,
+            workspace.credentials.canChangePassword,
+        ].allSatisfy { $0 }
+    }
+
     var body: some View {
         TabView {
             Form {
                 LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
                 LabeledContent("本地 daemon", value: workspace.status)
+                if needsManagementUpdate {
+                    Label("使用缺少的管理功能前，请手动更新 daemon。重启 daemon 会中断活动终端、保持连接和转发，待审批请求也需先处理。",
+                          systemImage: "info.circle")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("daemon-upgrade-guidance")
+                }
                 if let settings = try? DaemonSettings() {
                     LabeledContent("服务地址", value: settings.address)
                     LabeledContent("配置目录", value: settings.directory.path)
@@ -321,6 +337,6 @@ private struct SettingsView: View {
             }
         }
         .frame(width: 590, height: workspace.canManageKeys || workspace.canWriteGroups || workspace.canWriteProxies
-               || workspace.canImportTrust || workspace.canForgetSystemTrust ? 475 : 180)
+               || workspace.canImportTrust || workspace.canForgetSystemTrust ? 475 : 240)
     }
 }
