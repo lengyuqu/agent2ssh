@@ -1,8 +1,16 @@
-# Agent2SSH Native for Windows · W9
+# Agent2SSH Native for Windows · W10
 
 Win11 x64 原生控制台。WinUI 3 提供窗口和输入法宿主，Ghostty VT 1.1.0 维护屏幕和输入模式，Win2D 绘制网格。启动进入离线样例，打开「主机」「审批」或「活动」时才发现本地 daemon，必要时使用包内版本启动。打开远端终端后，**输入会真实发送给 SSH 主机**。
 
-**W9 为隔离测试版。** 主机和凭据管理、终端文件管理均依据 daemon 在 `/health` 声明的能力启用。终端文件管理需要 `sftp.terminal`。旧进程也可能报告版本 0.6.0，复用时请核对其构建来源。
+**W10 为隔离测试版。** 主机和凭据管理、终端文件管理均依据 daemon 在 `/health` 声明的能力启用。终端文件管理需要 `sftp.terminal`。旧进程也可能报告版本 0.6.0，复用时请核对其构建来源。
+
+## 主机侧栏和终端工作区
+
+- 窗口左上角的「主机」或 Ctrl+Shift+H 展开和收起侧栏。展开后按分组浏览，也可以搜索别名、地址、用户、标签和分组。侧栏收起时终端占用整块工作区。窗口较窄时侧栏临时覆盖在内容上，打开主机后自动收起。
+- 选中主机可「打开终端」「新标签」或「分屏」，也可右击任意主机行直接打开该主机。分屏以当前窗格为基准，可向右或向下。从侧栏切换主机后，左上角显示当前窗格实际连接的主机。
+- SSH 标签位于工具栏上方。文件面板继续跟随活动窗格。审批按钮显示待办数量，处理后可用「终端」返回同一个窗格。侧栏右上角的「···」提供主机编辑、指纹、保持连接、导入和删除。
+
+2026-12-18 在 Windows 11 x64 Build 26300 上，用两个隔离 OpenSSH 服务端验证了侧栏筛选、新标签、主机行右键分屏、折叠以及窄窗覆盖。在同一窗口切换两个主机的窗格并传输文件。后台下载期间批准另一窗格的 PTY 命令，命令获批后才执行，两端的 SSH 会话继续可用，上传和下载的 SHA-256 均与源文件一致。
 
 ## 多标签 SSH 终端
 
@@ -14,7 +22,7 @@ Win11 x64 原生控制台。WinUI 3 提供窗口和输入法宿主，Ghostty VT 
 
 ## 终端分屏
 
-- 终端工具栏「分屏」可向右或向下拆分当前窗格，快捷键为 Ctrl+Shift+D 和 Ctrl+Shift+E。默认打开当前主机的新 SSH 会话。要在同一个标签中连接另一台主机，先去「主机」选中它，再用「在分屏中打开」。分屏可以嵌套，拖动分隔线可调整大小。
+- 终端工具栏「分屏」可向右或向下拆分当前窗格，快捷键为 Ctrl+Shift+D 和 Ctrl+Shift+E。默认打开当前主机的新 SSH 会话。要在同一个标签中连接另一台主机，从主机侧栏选中它并点「分屏」，或右键直接选择方向。分屏可以嵌套，拖动分隔线可调整大小。
 - 点击终端正文、窗格标题，或按 Ctrl+Alt+← / Ctrl+Alt+→ 切换活动窗格。终端输入、粘贴、诊断和 SFTP 面板跟随活动窗格。每个窗格保留自己的 PTY、Shell、滚动历史和文件目录；已发起的传输继续在原连接上进行。
 - 窗格的「×」和 Ctrl+Shift+W 关闭一个窗格，其余会话继续运行。工具栏「断开」保留该窗格的最后画面。
 
@@ -30,7 +38,7 @@ Win11 x64 原生控制台。WinUI 3 提供窗口和输入法宿主，Ghostty VT 
 
 ## 主机与凭据管理
 
-- 「主机」可新增、编辑、删除、导入 OpenSSH 配置和核对指纹。使用表单填写登录参数、引用现有私钥或选择受管密钥，也可以配置分组、代理和跳板。密码和持久私钥口令各自支持保留、替换和清除。
+- 主机侧栏可新增和管理 SSH 主机。使用表单填写登录参数、引用现有私钥或选择受管密钥，也可以配置分组、代理和跳板。密码和持久私钥口令各自支持保留、替换和清除。
 - 「保持连接」单独供 daemon 复用。修改已有保持连接的主机参数前，请先解除保持。改名或删除正在被用作跳板的主机前，先处理引用它的主机。
 - 「管理 → 凭据」可设置、解锁和更改主密码。SSH 正在等待交互认证时，「管理」显示提示数。选择对应的提示后输入一次应答。临时私钥口令支持按主机记忆、清除及全部清空，供之后新建的连接使用。
 - 「管理 → SSH 密钥」可查看路径和公钥，生成 Ed25519 或 RSA，或从文件导入受管副本。删除前先解除引用。分组和 HTTP CONNECT、SOCKS5 代理也可在管理页维护。
@@ -82,11 +90,13 @@ Win11 x64 原生控制台。WinUI 3 提供窗口和输入法宿主，Ghostty VT 
 ./apps/windows/scripts/test-pty.ps1 -Package $package -SftpTabs -Container
 # W9 同标签双向分屏及 SSH、SFTP、关闭隔离
 ./apps/windows/scripts/test-pty.ps1 -Package $package -Splits -Container
+# W10 在同一窗口完成侧栏分屏、SFTP 和 PTY 审批
+./apps/windows/scripts/test-pty.ps1 -Package $package -Workspace -Container
 ```
 
 `-Lifecycle` 需要交互式桌面、同基线的 Tauri Release 和空闲的回环端口 7722。W7 起，脚本检查重选同一主机、取消关页、独立关闭、旧 PTY 注销和其他 PTY 的远端命令结果。窗口退出后核对共享 daemon 的 PID。最后 Tauri 用同一份主机配置打开终端，执行一条合成命令并正常退出。
 
-`-SftpTabs` 和 `-Splits` 需要交互式桌面和 Docker。测试以两个独立的回环 OpenSSH 夹具提供真实 SSH，只对 SFTP 子系统限速，以便在传输进行中切换标签或窗格，并检查目标路径、文件摘要和 SSH 登录次数。
+`-SftpTabs`、`-Splits` 和 `-Workspace` 需要交互式桌面和 Docker。测试以两个独立的回环 OpenSSH 夹具提供真实 SSH，只对 SFTP 子系统限速，以便在传输进行中切换标签或窗格。工作区专项还会在后台下载期间批准另一窗格的真实 PTY 命令，并检查文件摘要和两边的 SSH 登录次数。
 
 W6 使用同一发布包、Docker OpenSSH 和独立的 SSH 交互认证服务。Python 依赖放在隔离虚拟环境，复验使用一次性密钥与合成凭据。
 
@@ -167,7 +177,7 @@ Windows 11 x64、Ghostty 1.1.0、CLI / daemon 0.6.0、WSL2 Ubuntu 26.04 OpenSSH 
 使用 PowerShell 7.3 或更高版本，从仓库根目录运行。需要 .NET SDK 11.0.101 或同一功能带更新补丁（见 global.json），.NET 10 目标包、Windows 11 SDK 26100、Rust stable MSVC、Visual Studio C++ 构建工具和 Git。首次还原需要访问 NuGet、GitHub、Ghostty 和 Cargo 依赖源。构建脚本在 Windows 工程目录内选择 SDK，目标为 net10.0-windows10.0.26100.0 / win-x64。
 
 ```powershell
-$package = Join-Path $PWD "apps/windows/artifacts/Agent2SSH W9 分屏 $(Get-Date -Format yyyyMMdd-HHmmss)"
+$package = Join-Path $PWD "apps/windows/artifacts/Agent2SSH W10 工作区 $(Get-Date -Format yyyyMMdd-HHmmss)"
 ./apps/windows/scripts/build.ps1 -OutputDirectory $package
 ./apps/windows/scripts/smoke.ps1 -Package $package
 ```

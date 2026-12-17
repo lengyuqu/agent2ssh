@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture,
       [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
-      [switch]$SftpFixture, [switch]$SplitFixture)
+      [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture)
 
 $ErrorActionPreference = 'Stop'
 $path = (Resolve-Path -LiteralPath "$Package/Agent2SSHNative.exe").Path
@@ -65,8 +65,14 @@ function Invoke-Toggle([string]$id) {
 }
 function Get-Events { (Get-Control Bytes).Current.HelpText }
 
+function Show-FixtureHosts {
+    Activate-TestWindow
+    if ((Get-Control HostsTab).Current.HelpText -ne '主机侧栏已展开') { Invoke-Button HostsTab }
+    Wait-Review { (Get-Control HostsTab).Current.HelpText -eq '主机侧栏已展开' -and (Get-Control Search) } 'Host sidebar did not open'
+}
+
 function Select-FixtureHost([int]$Index) {
-    Invoke-Button HostsTab
+    Show-FixtureHosts
     for ($i=0; $i -lt 150 -and (Get-Label Service) -notlike '*2 台主机*'; $i++) { Wait-Ui 200 }
     $items = (Get-Control HostList).FindAll([System.Windows.Automation.TreeScope]::Children,
         [System.Windows.Automation.Condition]::TrueCondition)
@@ -590,9 +596,10 @@ function Test-ChineseInput {
 
 if ($TauriExecutable) { Test-TauriHandoff; return }
 if ($ManagementFixture) { . "$PSScriptRoot/management-view.ps1" }
-if ($TabsFixture -or $LifecycleRound -or $SftpFixture -or $SplitFixture) { . "$PSScriptRoot/tabs-view.ps1" }
-if ($SftpFixture -or $SplitFixture) { . "$PSScriptRoot/sftp-view.ps1" }
-if ($SplitFixture) { . "$PSScriptRoot/split-view.ps1" }
+if ($TabsFixture -or $LifecycleRound -or $SftpFixture -or $SplitFixture -or $WorkspaceFixture) { . "$PSScriptRoot/tabs-view.ps1" }
+if ($SftpFixture -or $SplitFixture -or $WorkspaceFixture) { . "$PSScriptRoot/sftp-view.ps1" }
+if ($SplitFixture -or $WorkspaceFixture) { . "$PSScriptRoot/split-view.ps1" }
+if ($WorkspaceFixture) { . "$PSScriptRoot/workspace-view.ps1" }
 $app=[Diagnostics.Process]::Start($path)
 $viewFailed = $false
 try {
@@ -622,6 +629,7 @@ try {
     if ($SftpFixture) { Test-SftpView; return }
     if ($TabsFixture) { Test-TerminalTabs; return }
     if ($SplitFixture) { Test-SplitView; return }
+    if ($WorkspaceFixture) { Test-WorkspaceView; return }
     if ($ManagementFixture) { Test-ManagementView; return }
     if ($LifecycleRound) { Test-Lifecycle; return }
     if ($ReviewFixture) { Test-Review; return }

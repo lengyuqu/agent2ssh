@@ -164,6 +164,13 @@ public sealed partial class MainWindow
     private async void OnKey(object sender, KeyRoutedEventArgs e)
     {
         bool ctrl = Held(VirtualKey.Control), shift = Held(VirtualKey.Shift), alt = Held(VirtualKey.Menu);
+        if (e.Key == VirtualKey.Escape && sidebarOpen && SidebarOverlays &&
+            ReferenceEquals(FocusManager.GetFocusedElement(Root.XamlRoot), HostsTab))
+        {
+            e.Handled = true;
+            SetHostSidebar(false, focusSearch: true);
+            return;
+        }
         if (ctrl && alt && !shift && !remotePage && currentPane?.Group.Layout is PaneBranch &&
             e.Key is VirtualKey.Left or VirtualKey.Right)
         {
@@ -173,6 +180,12 @@ public sealed partial class MainWindow
         }
         if (ctrl && !alt)
         {
+            if (shift && e.Key == VirtualKey.H)
+            {
+                e.Handled = true;
+                SetHostSidebar(!sidebarOpen, focusSearch: true);
+                return;
+            }
             if (shift && !remotePage && currentPane != null && e.Key is VirtualKey.D or VirtualKey.E)
             {
                 e.Handled = true;
@@ -191,7 +204,7 @@ public sealed partial class MainWindow
                 CycleTerminalTabs(shift ? -1 : 1);
                 return;
             }
-            if (shift && e.Key == VirtualKey.T && (TerminalPage.Visibility == Visibility.Visible || HostsPage.Visibility == Visibility.Visible))
+            if (shift && e.Key == VirtualKey.T && (!remotePage || sidebarOpen))
             {
                 e.Handled = true;
                 NewTerminalTab();

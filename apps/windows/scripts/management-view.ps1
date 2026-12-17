@@ -15,6 +15,19 @@ function Field([string]$id, [string]$value) {
     (Get-Control $id).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($value)
 }
 
+function Invoke-HostAction([string]$id) {
+    Invoke-Button HostActions
+    Invoke-Button $id
+}
+
+function RetainedHostVisible([string]$alias) {
+    $list = Get-Control HostList
+    if (!$list) { return $false }
+    $rows = $list.FindAll([System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    @($rows | Where-Object { $_.Current.Name -like "$alias *已保留连接*" }).Count -eq 1
+}
+
 function Password([string]$id, [string]$value) {
     Wait-Control $id
     $input = Get-Control $id
@@ -83,7 +96,7 @@ function Management-Submit([string]$case) {
 }
 
 function Open-ManagementHost([string]$alias) {
-    Invoke-Button HostsTab
+    Show-FixtureHosts
     Select-Row HostList "$alias *"
     Invoke-Button OpenHost
 }
@@ -99,7 +112,7 @@ function Native-ExecProof([string]$alias, [string]$marker) {
 }
 
 function Add-ManagementHost([string]$alias, [int]$port, [string]$user, [string]$key) {
-    Invoke-Button HostsTab
+    Show-FixtureHosts
     Wait-Review { (Get-Control HostCreate).Current.IsEnabled } 'Host creation unavailable'
     Invoke-Button HostCreate
     Field HostAliasInput $alias
@@ -139,9 +152,9 @@ function Test-ManagementView {
     $managed = $keys | Where-Object name -EQ 'w6-encrypted'
     if (!$managed -or !$keys.Where({$_.name -eq 'w6-generated'}).Count) { throw 'Managed keys not read back' }
 
-    Invoke-Button HostsTab
+    Show-FixtureHosts
     Select-Row HostList 'w6-direct *'
-    Invoke-Button HostEdit
+    Invoke-HostAction HostEdit
     Field HostAliasInput 'w6-locked-key'
     $keyIndex = [Array]::IndexOf([string[]]$keys.name,'w6-encrypted') + 1
     Select-Index HostManagedKey $keyIndex
@@ -161,9 +174,9 @@ function Test-ManagementView {
     Invoke-Button PassphraseClear
     Management-Submit 'Clear temporary passphrases'
 
-    Invoke-Button HostsTab
+    Show-FixtureHosts
     Select-Row HostList 'w6-locked-key *'
-    Invoke-Button HostEdit
+    Invoke-HostAction HostEdit
     Select-Index HostPassphraseAction 1
     Password HostPassphrase 'fixture-key-pass'
     Management-Submit 'Save persistent passphrase'
@@ -201,12 +214,12 @@ Host w6-via
   Port $($fixture.sshPort)
   IdentityFile $($plain.Replace('\','/'))
 "@ | Set-Content -LiteralPath $sshConfig -Encoding utf8NoBOM
-    Invoke-Button HostsTab
-    Invoke-Button HostImport
+    Show-FixtureHosts
+    Invoke-HostAction HostImport
     Field HostImportPath $sshConfig
     Management-Submit 'Import an OpenSSH profile'
     Select-Row HostList 'w6-via *'
-    Invoke-Button HostEdit
+    Invoke-HostAction HostEdit
     Select-Index HostGroupInput 1
     Select-Index HostProxyInput 1
     Management-Submit 'Bind proxy and group'
@@ -223,9 +236,9 @@ Host w6-via
     Invoke-Button ProxyDelete
     Management-Submit 'Delete proxy and clear host reference'
 
-    Invoke-Button HostsTab
+    Show-FixtureHosts
     Select-Row HostList 'w6-via *'
-    Invoke-Button HostEdit
+    Invoke-HostAction HostEdit
     Select-Index HostJumpInput 1
     Management-Submit 'Select a jump host'
     Native-ExecProof 'w6-via' 'w6-jump'
@@ -258,19 +271,17 @@ Host w6-via
     Wait-Review { (Get-Label Bytes) -like '已关闭*' } 'Prompt session closed'
     Write-Host 'PASS multi-round SSH keyboard-interactive prompts and real authenticated PTY'
 
-    Invoke-Button HostsTab
+    Show-FixtureHosts
     Select-Row HostList 'w6-via *'
-    Invoke-Button HostDelete
+    Invoke-HostAction HostDelete
     Management-Submit 'Delete imported host'
-    Invoke-Button HostsTab
+    Show-FixtureHosts
     Select-Row HostList 'w6-locked-key *'
-    Invoke-Button HostRetain
-    Wait-Review {
-        Select-Row HostList 'w6-locked-key *'
-        (Get-Label HostRetain) -eq '解除保持'
-    } 'Retained connection visible'
-    Invoke-Button HostRetain
-    Wait-Review { (Get-Label HostRetain) -eq '保持连接' } 'Retained connection released'
+    Invoke-HostAction HostRetain
+    Wait-Review { RetainedHostVisible 'w6-locked-key' } 'Retained connection visible'
+    Select-Row HostList 'w6-locked-key *'
+    Invoke-HostAction HostRetain
+    Wait-Review { !(RetainedHostVisible 'w6-locked-key') } 'Retained connection released'
 
     $originalFingerprint = Fixture-Request 'hosts/w6-locked-key/fingerprint' @{}
     if (!$originalFingerprint.trusted) { throw 'The original fixture SSH fingerprint was not trusted' }
@@ -284,9 +295,9 @@ Host w6-via
     }
     Open-ManagementHost 'w6-locked-key'
     Wait-Review { (Get-Label Bytes) -like '已关闭*' } 'An unconfirmed changed fingerprint was accepted'
-    Invoke-Button HostsTab
+    Show-FixtureHosts
     Select-Row HostList 'w6-locked-key *'
-    Invoke-Button HostFingerprint
+    Invoke-HostAction HostFingerprint
     Management-Submit 'Confirm the changed fingerprint'
     Native-ExecProof 'w6-locked-key' 'w6-rekey'
     Write-Host 'PASS changed fingerprint blocks connection until explicit confirmation'
@@ -303,9 +314,9 @@ Host w6-via
     if ((Get-Content -Raw -LiteralPath "$dir/known_hosts.json") -notlike '*trust-fixture.invalid*') {
         throw 'Imported trust was not recorded'
     }
-    Invoke-Button HostsTab
+    Show-FixtureHosts
     Select-Row HostList 'w6-locked-key *'
-    Invoke-Button HostDelete
+    Invoke-HostAction HostDelete
     Management-Submit 'Delete the unreferenced host'
     Management-Pane 'SSH 密钥'
     Select-Row KeyList 'w6-encrypted*'

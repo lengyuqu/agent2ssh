@@ -3,14 +3,14 @@
 param([Parameter(Mandatory)][string]$Package, [switch]$Window, [switch]$ViewOnly,
       [switch]$Review, [switch]$Container, [switch]$Lifecycle, [string]$TauriExecutable,
       [ValidateRange(1,20)][int]$LifecycleRounds=20, [switch]$Management, [string]$ManagementPython='python.exe',
-      [switch]$Tabs, [switch]$SftpTabs, [switch]$Splits)
+      [switch]$Tabs, [switch]$SftpTabs, [switch]$Splits, [switch]$Workspace)
 
 $ErrorActionPreference = 'Stop'
 $pkg = (Resolve-Path -LiteralPath $Package).Path
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 if ($Management -and !$Container) { throw '-Management uses the isolated rotatable OpenSSH container' }
-$twoServers = $SftpTabs -or $Splits
-if ($twoServers -and !$Container) { throw '-SftpTabs and -Splits use two isolated OpenSSH containers' }
+$twoServers = $SftpTabs -or $Splits -or $Workspace
+if ($twoServers -and !$Container) { throw '-SftpTabs, -Splits and -Workspace use two isolated OpenSSH containers' }
 if ($Lifecycle) {
     if (!$TauriExecutable) { throw '-Lifecycle requires a Tauri Release executable for the handoff check' }
     $TauriExecutable = (Resolve-Path -LiteralPath $TauriExecutable).Path
@@ -121,7 +121,7 @@ command_pattern = "*W3CHECK*"
 requires_approval = true
 ttl_secs = 5
 '@ | Set-Content "$test/approval_policies.toml"
-    if ($Review) {
+    if ($Review -or $Workspace) {
         @'
 
 [[policies]]
@@ -163,7 +163,7 @@ default_source_per_minute = 120
 default_host_per_minute = 120
 default_tag_per_minute = 120
 '@ | Set-Content "$test/execution_limits.toml"
-        $mode = if ($Splits) { '-SplitFixture' } elseif ($SftpTabs) { '-SftpFixture' } else { '-TabsFixture' }
+        $mode = if ($Workspace) { '-WorkspaceFixture' } elseif ($Splits) { '-SplitFixture' } elseif ($SftpTabs) { '-SftpFixture' } else { '-TabsFixture' }
         $result = Invoke-FixtureProcess 'pwsh' @('-NoProfile','-File',"$PSScriptRoot/test-view.ps1",'-Package',$pkg,$mode)
         if ($result -eq 0 -and !(Invoke-RestMethod "http://$addr/health" -NoProxy -TimeoutSec 3).ok) {
             throw 'Shared daemon stopped when the tabs window closed'

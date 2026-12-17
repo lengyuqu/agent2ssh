@@ -91,13 +91,12 @@ public sealed partial class MainWindow
                 return;
             }
         }
-        else if (HostsPage.Visibility == Visibility.Visible && HostList.SelectedItem is Item item)
+        else if (sidebarOpen && HostList.SelectedItem is Item item)
         {
             OpenTerminal(item.Host, alwaysNew: true);
             return;
         }
-        ShowHosts(this, new RoutedEventArgs());
-        Search.Focus(FocusState.Programmatic);
+        SetHostSidebar(true, focusSearch: true);
     }
 
     private void OpenTerminal(HostEntry profile, bool alwaysNew)
@@ -166,7 +165,7 @@ public sealed partial class MainWindow
         catch (Exception ex)
         {
             vt?.Dispose();
-            if (HostsPage.Visibility == Visibility.Visible) HostManagementNotice.Text = ex.Message;
+            if (sidebarOpen) HostManagementNotice.Text = ex.Message;
             else Bytes.Text = ex.Message;
         }
     }

@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
 if (!$OutputDirectory) {
-    $OutputDirectory = Join-Path $root "artifacts/Agent2SSH W9 分屏 $(Get-Date -Format yyyyMMdd-HHmmss)"
+    $OutputDirectory = Join-Path $root "artifacts/Agent2SSH W10 工作区 $(Get-Date -Format yyyyMMdd-HHmmss)"
 }
 $out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 if (Test-Path -LiteralPath $out) { throw "Choose a new output directory: $out" }
@@ -47,7 +47,7 @@ try {
     $dllHash = (Get-FileHash -LiteralPath "$out/ghostty-vt.dll").Hash
     if ($dllHash -ne (Get-FileHash "$vt/bin/ghostty-vt.dll").Hash) { throw 'Published Ghostty DLL mismatch' }
     [ordered]@{
-        phase = 'W9'
+        phase = 'W10'
         baseCommit = (git rev-parse HEAD)
         workingTreeModified = [bool](git status --porcelain)
         architecture = 'win-x64'
@@ -61,7 +61,7 @@ try {
         cli = (& "$out/tools/agent2ssh.exe" --version)
         daemon = (& "$out/tools/agent2ssh-daemon.exe" --version)
     } | ConvertTo-Json | Set-Content -LiteralPath "$out/versions.json" -Encoding utf8
-    Write-Host "W9 release: $out"
+    Write-Host "W10 release: $out"
 }
 finally {
     Pop-Location

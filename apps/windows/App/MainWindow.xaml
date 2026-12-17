@@ -20,30 +20,60 @@
                     <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="#A4B4CD" VerticalAlignment="Center"/>
                 </Grid>
             </DataTemplate>
+            <DataTemplate x:Key="SidebarHostTemplate">
+                <StackPanel Spacing="3">
+                    <TextBlock Text="{Binding GroupHeading}" Visibility="{Binding GroupVisibility}" FontSize="11"
+                               FontWeight="SemiBold" Foreground="#91A2BC" Margin="0,5,0,3" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="#A4B4CD" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+            </DataTemplate>
         </Grid.Resources>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="SidebarColumn" Width="0"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
+            <RowDefinition Height="42"/>
             <RowDefinition Height="42"/>
             <RowDefinition Height="48"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="50"/>
             <RowDefinition Height="32"/>
         </Grid.RowDefinitions>
-        <Grid x:Name="TitleRegion" Background="Transparent" Padding="18,0,0,0" Margin="0,0,520,0">
-            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                <TextBlock Text="&gt;_" FontFamily="Consolas" Foreground="#72E3C0" FontSize="19" FontWeight="Bold"/>
-                <TextBlock Text="Agent2SSH" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                <TextBlock Text="/" Foreground="#6A7892" VerticalAlignment="Center"/>
-                <TextBlock x:Name="TitleLabel" Text="离线终端" Foreground="#B5C0D2" VerticalAlignment="Center"/>
+        <Button x:Name="HostsTab" Grid.ColumnSpan="2" Click="ToggleHostSidebar" HorizontalAlignment="Left" Margin="10,0,0,0"
+                AutomationProperties.Name="主机侧栏" ToolTipService.ToolTip="显示主机侧栏 · Ctrl+Shift+H">
+            <StackPanel Orientation="Horizontal" Spacing="7">
+                <FontIcon Glyph="&#xE700;" FontSize="14"/>
+                <TextBlock Text="主机"/>
             </StackPanel>
+        </Button>
+        <Grid x:Name="TitleRegion" Grid.ColumnSpan="2" Background="Transparent" ColumnSpacing="10" Margin="92,0,414,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="&gt;_" FontFamily="Consolas" Foreground="#72E3C0" FontSize="19" FontWeight="Bold"
+                       VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="1" Text="Agent2SSH" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="2" Text="/" Foreground="#6A7892" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="3" x:Name="TitleLabel" Text="离线终端" Foreground="#B5C0D2"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         </Grid>
-        <StackPanel HorizontalAlignment="Right" Margin="0,0,154,0" Orientation="Horizontal" Spacing="6">
-            <Button x:Name="HostsTab" Click="ShowHosts" Content="主机"/>
+        <StackPanel Grid.ColumnSpan="2" HorizontalAlignment="Right" Margin="0,0,154,0" Orientation="Horizontal" Spacing="6">
             <Button x:Name="TerminalTab" Click="ShowTerminal" Content="终端" />
             <Button x:Name="ApprovalsTab" Click="ShowApprovals" Content="审批" />
             <Button x:Name="ActivityTab" Click="ShowActivity" Content="活动" />
             <Button x:Name="ManagementTab" Click="ShowManagement" Content="管理" />
         </StackPanel>
-        <Grid Grid.Row="1" x:Name="TerminalTools" Background="#1D2330" Padding="12,0" ColumnSpacing="8">
+        <TabView Grid.Row="1" Grid.Column="1" x:Name="SshTabs" Height="42" TabWidthMode="SizeToContent"
+                 CanDragTabs="False" CloseButtonOverlayMode="Always" AddTabButtonClick="AddTerminalTab"
+                 TabCloseRequested="CloseTerminalTab" SelectionChanged="TerminalTabChanged" AutomationProperties.Name="终端标签">
+            <TabViewItem x:Name="DemoTab" Header="离线样例" IsClosable="False"/>
+        </TabView>
+        <Grid Grid.Row="2" Grid.Column="1" x:Name="TerminalTools" Background="#1D2330" Padding="12,0" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
@@ -95,19 +125,13 @@
                 </Button>
             </StackPanel>
         </Grid>
-        <Grid Grid.Row="2" Background="#0E131C" x:Name="TerminalPage">
+        <Grid Grid.Row="3" Grid.Column="1" Background="#0E131C" x:Name="TerminalPage">
             <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <TabView x:Name="SshTabs" Height="42" TabWidthMode="SizeToContent" CanDragTabs="False" CloseButtonOverlayMode="Always"
-                     AddTabButtonClick="AddTerminalTab" TabCloseRequested="CloseTerminalTab"
-                     SelectionChanged="TerminalTabChanged" AutomationProperties.Name="终端标签">
-                <TabViewItem x:Name="DemoTab" Header="离线样例" IsClosable="False"/>
-            </TabView>
-            <Canvas Grid.Row="1" x:Name="TerminalLayoutHost" Background="Transparent"/>
-            <Grid x:Name="FilesPanel" Grid.Row="2" Height="280" Visibility="Collapsed" Background="#151922"
+            <Canvas x:Name="TerminalLayoutHost" Background="Transparent"/>
+            <Grid x:Name="FilesPanel" Grid.Row="1" Height="280" Visibility="Collapsed" Background="#151922"
                   BorderThickness="0,1,0,0" BorderBrush="#2B3545" Padding="12,4,12,4" RowSpacing="4" ColumnSpacing="12">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -191,43 +215,65 @@
                 </Grid>
             </Grid>
         </Grid>
-        <Grid Grid.Row="1" Grid.RowSpan="2" Background="#101620" x:Name="HostsPage" Visibility="Collapsed" Padding="24" RowSpacing="14">
+        <Border Grid.Row="1" Grid.RowSpan="3" Grid.ColumnSpan="2" Canvas.ZIndex="2" x:Name="SidebarBackdrop"
+                Background="#66090C12" Visibility="Collapsed" Tapped="DismissHostSidebar"/>
+        <Grid Grid.Row="1" Grid.RowSpan="3" Grid.ColumnSpan="2" Canvas.ZIndex="3" x:Name="HostSidebar"
+              Width="260" HorizontalAlignment="Left" Background="#141A24" BorderBrush="#2B3545" BorderThickness="0,0,1,0"
+              Visibility="Collapsed" Padding="12,10" RowSpacing="8">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <Grid ColumnSpacing="12">
+            <Grid ColumnSpacing="4">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="Search" PlaceholderText="搜索别名、地址、用户、标签或分组" TextChanged="FilterHosts"/>
+                <TextBlock Text="SSH 主机" FontWeight="SemiBold" VerticalAlignment="Center"/>
                 <Button Grid.Column="1" x:Name="Discover" Content="刷新" Click="DiscoverClick"/>
+                <Button Grid.Column="2" x:Name="HostCreate" Content="+" Click="CreateHost" IsEnabled="False"
+                        AutomationProperties.Name="新增主机" ToolTipService.ToolTip="新增主机"/>
+                <Button Grid.Column="3" x:Name="HostActions" Content="···" AutomationProperties.Name="主机管理操作">
+                    <Button.Flyout>
+                        <MenuFlyout>
+                            <MenuFlyoutItem x:Name="HostEdit" Text="编辑主机" Click="EditHost" IsEnabled="False"
+                                            AutomationProperties.AutomationId="HostEdit"/>
+                            <MenuFlyoutItem x:Name="HostFingerprint" Text="核对指纹" Click="ShowFingerprint" IsEnabled="False"
+                                            AutomationProperties.AutomationId="HostFingerprint"/>
+                            <MenuFlyoutItem x:Name="HostRetain" Text="保持连接" Click="ToggleRetained" IsEnabled="False"
+                                            AutomationProperties.AutomationId="HostRetain"/>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutItem x:Name="HostImport" Text="导入 OpenSSH 配置" Click="ImportHosts" IsEnabled="False"
+                                            AutomationProperties.AutomationId="HostImport"/>
+                            <MenuFlyoutItem x:Name="HostDelete" Text="删除主机" Click="DeleteHost" IsEnabled="False"
+                                            AutomationProperties.AutomationId="HostDelete"/>
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
             </Grid>
-            <StackPanel Grid.Row="1" Spacing="4">
-                <TextBlock x:Name="Service" Foreground="#B9C7D9" TextWrapping="Wrap"/>
-                <TextBlock x:Name="HostManagementNotice" Foreground="#D8E1EF" TextWrapping="Wrap"
-                           AutomationProperties.LiveSetting="Polite"/>
-            </StackPanel>
+            <TextBox Grid.Row="1" x:Name="Search" PlaceholderText="搜索主机、分组或标签" TextChanged="FilterHosts"
+                     KeyDown="HostSearchKey" AutomationProperties.Name="搜索主机"/>
             <ListView Grid.Row="2" x:Name="HostList" SelectionMode="Single" DoubleTapped="DoubleOpen"
-                      SelectionChanged="ChooseHost" AutomationProperties.Name="SSH 主机"/>
-            <Grid Grid.Row="3" ColumnSpacing="14">
+                      SelectionChanged="ChooseHost" ItemTemplate="{StaticResource SidebarHostTemplate}"
+                      ContainerContentChanging="HostRowChanged" AutomationProperties.Name="SSH 主机列表"/>
+            <TextBlock Grid.Row="2" x:Name="HostEmpty" Visibility="Collapsed" Margin="4,8"
+                       Foreground="#A4B4CD" TextWrapping="Wrap" IsHitTestVisible="False"/>
+            <Grid Grid.Row="3" ColumnSpacing="4">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" Spacing="4">
-                    <Button x:Name="HostCreate" Content="新增" Click="CreateHost" IsEnabled="False"/>
-                    <Button x:Name="HostEdit" Content="编辑" Click="EditHost" IsEnabled="False"/>
-                    <Button x:Name="HostDelete" Content="删除" Click="DeleteHost" IsEnabled="False"/>
-                    <Button x:Name="HostImport" Content="导入" Click="ImportHosts" IsEnabled="False"/>
-                    <Button x:Name="HostFingerprint" Content="指纹" Click="ShowFingerprint" IsEnabled="False"/>
-                    <Button x:Name="HostRetain" Content="保持连接" Click="ToggleRetained" IsEnabled="False"/>
-                </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
-                    <Button x:Name="OpenHostSplit" Content="在分屏中打开" IsEnabled="False">
+                <Button x:Name="OpenHost" Click="OpenSelected" Style="{StaticResource AccentButtonStyle}"
+                        HorizontalAlignment="Stretch" Content="打开终端" IsEnabled="False"/>
+                <Button Grid.Column="1" x:Name="OpenHostNewTab" Click="OpenSelectedInNewTab" Content="新标签" IsEnabled="False"/>
+                <Button Grid.Column="2" x:Name="OpenHostSplit" Content="分屏 ▾" IsEnabled="False"
+                        AutomationProperties.Name="在当前标签分屏">
                         <Button.Flyout>
                             <MenuFlyout>
                                 <MenuFlyoutItem Text="向右分屏" Tag="right" Click="SplitSelectedHost"
@@ -236,14 +282,15 @@
                                                 AutomationProperties.AutomationId="SplitSelectedBelow"/>
                             </MenuFlyout>
                         </Button.Flyout>
-                    </Button>
-                    <Button x:Name="OpenHostNewTab" Click="OpenSelectedInNewTab" Content="新建标签" IsEnabled="False"/>
-                    <Button x:Name="OpenHost" Click="OpenSelected" Style="{StaticResource AccentButtonStyle}"
-                            Content="打开终端" IsEnabled="False"/>
-                </StackPanel>
+                </Button>
             </Grid>
+            <StackPanel Grid.Row="4" Spacing="3">
+                <TextBlock x:Name="HostManagementNotice" Foreground="#D8E1EF" FontSize="12" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock x:Name="Service" Foreground="#A4B4CD" FontSize="11" TextWrapping="Wrap"/>
+            </StackPanel>
         </Grid>
-        <Grid Grid.Row="1" Grid.RowSpan="2" Background="#101620" x:Name="ActivityPage" Visibility="Collapsed">
+        <Grid Grid.Row="1" Grid.Column="1" Grid.RowSpan="3" Background="#101620" x:Name="ActivityPage" Visibility="Collapsed">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
@@ -322,7 +369,7 @@
                 </PivotItem>
             </Pivot>
         </Grid>
-        <Grid Grid.Row="1" Grid.RowSpan="2" Background="#101620" x:Name="ManagementPage" Visibility="Collapsed">
+        <Grid Grid.Row="1" Grid.Column="1" Grid.RowSpan="3" Background="#101620" x:Name="ManagementPage" Visibility="Collapsed">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
@@ -417,7 +464,7 @@
                 </PivotItem>
             </Pivot>
         </Grid>
-        <Grid Grid.Row="3" Padding="20,0" ColumnSpacing="16" BorderThickness="0,1,0,1" BorderBrush="#2B3545">
+        <Grid Grid.Row="4" Grid.ColumnSpan="2" Padding="20,0" ColumnSpacing="16" BorderThickness="0,1,0,1" BorderBrush="#2B3545">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -442,7 +489,7 @@
                 </Button.Flyout>
             </Button>
         </Grid>
-        <Grid Grid.Row="4" Padding="20,0" Background="#1D2330" ColumnSpacing="16">
+        <Grid Grid.Row="5" Grid.ColumnSpan="2" Padding="20,0" Background="#1D2330" ColumnSpacing="16">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>

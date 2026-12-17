@@ -19,25 +19,19 @@ public sealed partial class MainWindow
     private bool remotePage;
     private bool AcceptInput => !remotePage && (remote == null || remote.Writable);
 
-    private sealed record Item(HostEntry Host, string Label)
-    {
-        public override string ToString() => Label;
-    }
-
     private void Page(FrameworkElement page)
     {
         remotePage = page != TerminalPage;
-        TerminalTools.Visibility = remotePage ? Visibility.Collapsed : Visibility.Visible;
-        HostsPage.Visibility = page == HostsPage ? Visibility.Visible : Visibility.Collapsed;
+        SshTabs.Visibility = TerminalTools.Visibility = remotePage ? Visibility.Collapsed : Visibility.Visible;
         ActivityPage.Visibility = page == ActivityPage ? Visibility.Visible : Visibility.Collapsed;
         ManagementPage.Visibility = page == ManagementPage ? Visibility.Visible : Visibility.Collapsed;
         TerminalPage.Visibility = remotePage ? Visibility.Collapsed : Visibility.Visible;
+        if (SidebarOverlays) SetHostSidebar(false);
         SyncFiles();
         if (remotePage)
         {
             CancelComposition();
-            if (page == HostsPage) Search.Focus(FocusState.Programmatic);
-            else if (page == ManagementPage) ManagementTab.Focus(FocusState.Programmatic);
+            if (page == ManagementPage) ManagementTab.Focus(FocusState.Programmatic);
             else if (ReviewTabs.SelectedIndex == 0) ApprovalsTab.Focus(FocusState.Programmatic);
             else ActivityTab.Focus(FocusState.Programmatic);
         }
@@ -51,7 +45,6 @@ public sealed partial class MainWindow
             FocusTerminal();
             MarkTabRead();
         }
-        if (page == HostsPage) UpdateOpenHost();
         UpdateFocus();
     }
 
@@ -73,12 +66,6 @@ public sealed partial class MainWindow
     }
 
     private void ShowTerminal(object sender, RoutedEventArgs e) => Page(TerminalPage);
-
-    private void ShowHosts(object sender, RoutedEventArgs e)
-    {
-        Page(HostsPage);
-        if (finding == null && inventory == null) _ = DiscoverHosts();
-    }
 
     private void DiscoverClick(object sender, RoutedEventArgs e)
     {
@@ -149,6 +136,7 @@ public sealed partial class MainWindow
             {
                 Discover.Content = "刷新";
                 ReviewDiscover.Content = "重新发现";
+                UpdateHostEmpty();
             }
         }
     }
@@ -162,35 +150,8 @@ public sealed partial class MainWindow
         UpdateOpenHost();
     }
 
-    private void FilterHosts(object sender, TextChangedEventArgs e) => RebuildList();
-
-    private void RebuildList()
-    {
-        var selection = (HostList.SelectedItem as Item)?.Host.Name;
-        HostList.Items.Clear();
-        UpdateOpenHost();
-        if (inventory == null)
-        {
-            SyncPassphraseHosts();
-            return;
-        }
-        foreach (var host in inventory.Hosts.OrderBy(h => GroupOrder(h.Group)).ThenBy(h => GroupName(h.Group))
-                     .ThenBy(h => h.Name).Where(h => h.Matches(Search.Text, GroupName(h.Group))))
-        {
-            var retained = inventory.Connections.FirstOrDefault(c => c.Host == host.Name && c.Connected);
-            string status = retained == null ? "" : retained.Healthy ? "   ·   已保留连接" : "   ·   保留连接异常";
-            string group = host.Group == "default" ? "" : $"   ·   {GroupName(host.Group)}";
-            var item = new Item(host, $"{host.Name}      {host.Address}     {string.Join("  ", host.Tags ?? [])}{group}{status}");
-            HostList.Items.Add(item);
-            if (selection == host.Name) HostList.SelectedItem = item;
-        }
-        SyncPassphraseHosts();
-    }
-
     private bool CanOpenNewTerminal() =>
         inventory is { } snapshot && !(review?.Snapshot?.Gate.Paused ?? snapshot.Paused);
-
-    private void ChooseHost(object sender, SelectionChangedEventArgs e) => UpdateOpenHost();
 
     private void UpdateOpenHost()
     {

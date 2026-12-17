@@ -160,7 +160,7 @@ public sealed partial class MainWindow
         HostFingerprint.IsEnabled = ready && Supports("hosts.fingerprint") &&
             selected != null && selected.Name is not ("." or "..");
         bool retained = selected != null && IsRetained(selected.Name);
-        HostRetain.Content = retained ? "解除保持" : "保持连接";
+        HostRetain.Text = retained ? "解除保持" : "保持连接";
         HostRetain.IsEnabled = ready && selected != null && (retained || CanOpenNewTerminal());
 
         VaultStatus.Text = credentials?.Label ?? "凭据库状态未知";

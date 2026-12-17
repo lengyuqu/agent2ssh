@@ -59,6 +59,7 @@ public sealed partial class MainWindow : Window
         RenderPaneLayout();
         BindInput();
         BindRemote();
+        Root.SizeChanged += (_, _) => LayoutHostSidebar();
         reviewClock.Tick += (_, _) => TickReview();
         Root.Loaded += (_, _) =>
         {
