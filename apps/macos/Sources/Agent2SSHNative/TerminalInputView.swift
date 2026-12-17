@@ -364,6 +364,10 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
     @objc func paste(_ sender: Any?) {
         guard let text = NSPasteboard.general.string(forType: .string) else { return }
+        pasteText(text)
+    }
+
+    func pasteText(_ text: String) {
         let (result, pasted) = terminal.paste(Data(text.utf8))
         guard result == GHOSTTY_SUCCESS && pasted else {
             pasteRefused()

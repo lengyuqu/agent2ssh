@@ -2740,11 +2740,29 @@ pub fn spawn_terminal(
     initial_cols: u32,
     initial_rows: u32,
 ) -> (mpsc::Sender<TerminalCommand>, mpsc::Receiver<TerminalEvent>) {
+    spawn_terminal_with_attachment(host, initial_cols, initial_rows, None)
+}
+
+/// Lend the daemon a handle to the same authenticated connection after the
+/// remote shell has opened. Other terminal callers only need the PTY channels.
+pub fn spawn_terminal_with_attachment(
+    host: HostProfile,
+    initial_cols: u32,
+    initial_rows: u32,
+    attachment: Option<tokio::sync::oneshot::Sender<Session>>,
+) -> (mpsc::Sender<TerminalCommand>, mpsc::Receiver<TerminalEvent>) {
     let (cmd_tx, cmd_rx) = mpsc::channel::<TerminalCommand>();
     let (event_tx, event_rx) = mpsc::channel::<TerminalEvent>();
 
     thread::spawn(move || {
-        if let Err(error) = run_terminal(host, initial_cols, initial_rows, &cmd_rx, &event_tx) {
+        if let Err(error) = run_terminal(
+            host,
+            initial_cols,
+            initial_rows,
+            &cmd_rx,
+            &event_tx,
+            attachment,
+        ) {
             let _ = event_tx.send(TerminalEvent::Error(error.to_string()));
         }
         let _ = event_tx.send(TerminalEvent::Closed);
@@ -2759,11 +2777,14 @@ fn run_terminal(
     initial_rows: u32,
     cmd_rx: &mpsc::Receiver<TerminalCommand>,
     event_tx: &mpsc::Sender<TerminalEvent>,
+    attachment: Option<tokio::sync::oneshot::Sender<Session>>,
 ) -> Result<()> {
     let (session, auth_method) = connect_embedded_ssh_inner(&host, 60, 0)?;
     let username = resolved_username(&host);
     let info = connection_info(&host, &session, &auth_method);
-    let _ = event_tx.send(TerminalEvent::Connected(info.clone()));
+    if attachment.is_none() {
+        let _ = event_tx.send(TerminalEvent::Connected(info.clone()));
+    }
     let _ = crate::diagnostics::append_diagnostic_log(
         "info",
         "embedded_ssh_terminal",
@@ -2785,6 +2806,10 @@ fn run_terminal(
         Some((initial_cols.max(1), initial_rows.max(1), 0, 0)),
     )?;
     channel.shell()?;
+    if let Some(sender) = attachment {
+        let _ = sender.send(session.clone());
+        let _ = event_tx.send(TerminalEvent::Connected(info));
+    }
 
     // T1-1: execute init_command on the remote shell right after connect.
     if let Some(init_cmd) = host

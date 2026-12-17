@@ -3065,49 +3065,62 @@ pub async fn sftp_remove_dir_all_core_with_source(
             let session = connect_embedded_ssh(&host, timeout)?;
             let sftp = session.sftp()?;
 
-            // BFS: collect all entries, then delete files first, directories last.
-            let mut dirs_to_delete: Vec<String> = vec![path.clone()];
-            let mut files_to_delete: Vec<String> = Vec::new();
-            let mut queue: Vec<String> = vec![path.clone()];
-
-            while let Some(dir) = queue.pop() {
-                let entries = sftp
-                    .readdir(Path::new(&dir))
-                    .with_context(|| format!("failed to read remote directory {dir}"))?;
-                for (entry_path, stat) in entries {
-                    let entry_name = entry_path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    if entry_name == "." || entry_name == ".." {
-                        continue;
-                    }
-                    let full_path = format!("{}/{}", dir.trim_end_matches('/'), entry_name);
-                    if sftp_is_directory(&stat) {
-                        dirs_to_delete.push(full_path.clone());
-                        queue.push(full_path);
-                    } else {
-                        files_to_delete.push(full_path);
-                    }
-                }
-            }
-
-            // Delete all files first.
-            for file_path in &files_to_delete {
-                sftp.unlink(Path::new(file_path))
-                    .with_context(|| format!("failed to delete remote file {file_path}"))?;
-            }
-            // Delete directories deepest-first (reverse BFS order).
-            for dir_path in dirs_to_delete.iter().rev() {
-                sftp.rmdir(Path::new(dir_path))
-                    .with_context(|| format!("failed to remove remote directory {dir_path}"))?;
-            }
-
-            let total = files_to_delete.len() + dirs_to_delete.len();
+            let total = remove_sftp_tree(&sftp, &path, || Ok(()))?;
             Ok(format!("recursively deleted {path} ({total} entries)\n"))
         },
     )
     .await
+}
+
+/// Remove a tree through an already open subsystem. The check runs between
+/// requests so a terminal attachment can stop when its owning tab closes.
+pub fn remove_sftp_tree(
+    sftp: &crate::transport::Sftp,
+    path: &str,
+    check: impl Fn() -> Result<()>,
+) -> Result<usize> {
+    // BFS: collect all entries, then delete files first, directories last.
+    let mut dirs_to_delete: Vec<String> = vec![path.to_owned()];
+    let mut files_to_delete: Vec<String> = Vec::new();
+    let mut queue: Vec<String> = vec![path.to_owned()];
+
+    while let Some(dir) = queue.pop() {
+        check()?;
+        let entries = sftp
+            .readdir(Path::new(&dir))
+            .with_context(|| format!("failed to read remote directory {dir}"))?;
+        for (entry_path, stat) in entries {
+            let entry_name = entry_path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if entry_name == "." || entry_name == ".." {
+                continue;
+            }
+            let full_path = format!("{}/{}", dir.trim_end_matches('/'), entry_name);
+            if sftp_is_directory(&stat) {
+                dirs_to_delete.push(full_path.clone());
+                queue.push(full_path);
+            } else {
+                files_to_delete.push(full_path);
+            }
+        }
+    }
+
+    // Delete all files first.
+    for file_path in &files_to_delete {
+        check()?;
+        sftp.unlink(Path::new(file_path))
+            .with_context(|| format!("failed to delete remote file {file_path}"))?;
+    }
+    // Delete directories deepest-first (reverse BFS order).
+    for dir_path in dirs_to_delete.iter().rev() {
+        check()?;
+        sftp.rmdir(Path::new(dir_path))
+            .with_context(|| format!("failed to remove remote directory {dir_path}"))?;
+    }
+
+    Ok(files_to_delete.len() + dirs_to_delete.len())
 }
 
 // V3-1: SFTP text preview. Bounded at one byte over the desktop's 1MB preview

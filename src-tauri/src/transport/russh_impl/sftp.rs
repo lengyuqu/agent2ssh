@@ -21,7 +21,7 @@ use std::sync::Arc;
 use russh_sftp::client::error::Error as RhError;
 use russh_sftp::client::fs::File as RhFile;
 use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::{FileAttributes, OpenFlags as RhOpenFlags};
+use russh_sftp::protocol::{FileAttributes, OpenFlags as RhOpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use super::block_on;
@@ -146,6 +146,42 @@ impl Sftp {
         })
     }
 
+    pub fn canonicalize(&self, path: &Path) -> Result<String, Error> {
+        let path = path_string(path);
+        Ok(block_on(self.session.canonicalize(path))?)
+    }
+
+    /// Distinguish an absent path from a server or permission failure. This
+    /// checks the entry itself, so a dangling symlink counts as a conflict.
+    pub fn lstat_optional(&self, path: &Path) -> Result<Option<FileStat>, Error> {
+        let path = path_string(path);
+        match block_on(self.session.symlink_metadata(path)) {
+            Ok(value) => Ok(Some(file_stat(value))),
+            Err(RhError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn replace_file(&self, src: &Path, dst: &Path) -> Result<(), Error> {
+        let replaced = block_on(
+            self.session
+                .posix_rename(path_string(src), path_string(dst)),
+        )?;
+        if !replaced {
+            return Err(Error::new(
+                ErrorKind::Other,
+                "the SFTP server does not support atomic replacement",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn close(self) -> Result<(), Error> {
+        Ok(block_on(self.session.close())?)
+    }
+
     pub fn stat(&self, path: &Path) -> Result<FileStat, Error> {
         let session = Arc::clone(&self.session);
         let path = path_string(path);
@@ -206,6 +242,16 @@ pub struct File {
 }
 
 impl File {
+    pub fn close(self) -> std::io::Result<()> {
+        block_on(self.inner.close())
+    }
+
+    pub fn set_mode(&self, mode: u32) -> Result<(), Error> {
+        Ok(block_on(
+            self.inner.set_metadata(attributes_with_mode(mode as i32)),
+        )?)
+    }
+
     pub fn stat(&mut self) -> Result<FileStat, Error> {
         let attributes = block_on(async { self.inner.metadata().await })?;
         Ok(file_stat(attributes))

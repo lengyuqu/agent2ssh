@@ -16,6 +16,7 @@ struct DaemonError: LocalizedError {
     var status: Int? = nil
     var traceId: String? = nil
     var kind: Kind = .diagnostic
+    var sftpRetryAfterSecs: Int? = nil
 
     var errorDescription: String? {
         let detail = [status.map { "HTTP \($0)" }, message, traceId.map { "追踪 ID \($0)" }]
@@ -314,7 +315,11 @@ actor Daemon {
             throw DaemonError(message: "The daemon did not return an HTTP response.")
         }
         guard (200..<300).contains(http.statusCode) else {
-            struct ErrorResponse: Decodable { let error: String; let traceId: String? }
+            struct ErrorResponse: Decodable {
+                let error: String
+                let traceId: String?
+                let sftpRetryAfterSecs: Int?
+            }
             let json = try? decode(ErrorResponse.self, from: data)
             let plain = String(data: data.prefix(1_000), encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -322,7 +327,7 @@ actor Daemon {
                 ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
             throw DaemonError(message: reason, status: http.statusCode,
                               traceId: http.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id") ?? json?.traceId ?? traceId,
-                              kind: .response)
+                              kind: .response, sftpRetryAfterSecs: http.statusCode == 429 ? json?.sftpRetryAfterSecs : nil)
         }
     }
 

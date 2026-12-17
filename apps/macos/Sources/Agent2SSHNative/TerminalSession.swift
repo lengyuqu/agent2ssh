@@ -16,6 +16,10 @@ final class TerminalSession: Identifiable {
     var address: String { profile.address }
     func matches(_ host: Host) -> Bool { !host.changesConnection(from: profile) }
     let view: TerminalInputView
+    let files = TerminalFiles()
+    private(set) var cwd: String?
+    var canUseFiles: Bool { phase == .attached && files.connected }
+    @ObservationIgnored private var directoryParser = TerminalDirectoryParser()
     private(set) var terminalId: String?
     private(set) var recordingId: String?
     private(set) var fingerprintSha256: String?
@@ -74,10 +78,11 @@ final class TerminalSession: Identifiable {
                     guard !Task.isCancelled, self.phase != .closed else { return }
                     switch message {
                     case let .data(data):
+                        if let path = directoryParser.consume(data) { cwd = path }
                         self.view.feed(data)
                         if !visible && !hasNewOutput && !data.isEmpty { hasNewOutput = true }
                     case let .string(json):
-                        self.handleControl(json)
+                        self.handleControl(json, daemon: daemon, revision: revision)
                     @unknown default:
                         break
                     }
@@ -101,7 +106,7 @@ final class TerminalSession: Identifiable {
         }
     }
 
-    private func handleControl(_ json: String) {
+    private func handleControl(_ json: String, daemon: Daemon, revision: UUID?) {
         struct Control: Decodable {
             let type: String
             let error: String?
@@ -116,6 +121,9 @@ final class TerminalSession: Identifiable {
             phase = .attached
             status = "SSH 已连接"
             terminalId = control.terminalId
+            if let revision, let id = control.terminalId.flatMap(UUID.init(uuidString:)) {
+                files.bind(TerminalFileAPI(daemon: daemon, revision: revision, terminal: id))
+            }
             recordingId = control.recordingId
             fingerprintSha256 = control.fingerprintSha256
             let terminal = view.terminalDimensions
@@ -124,6 +132,7 @@ final class TerminalSession: Identifiable {
             error = control.error ?? "终端错误"
         case "shutdown":
             phase = .draining
+            files.disconnect()
             status = control.message ?? "daemon 正在关闭…"
             pending.removeAll()
             pendingBytes = 0
@@ -138,10 +147,17 @@ final class TerminalSession: Identifiable {
         view.window?.makeFirstResponder(view)
     }
 
+    func insertRemotePath(_ path: String) {
+        guard visible, canUseFiles, let quoted = FilePath.shellQuoted(path) else { return }
+        focus()
+        view.pasteText(quoted)
+    }
+
     func close() {
         guard phase != .closed else { return }
         visible = false
         phase = .closed
+        files.disconnect()
         status = "终端已关闭"
         receiveTask?.cancel()
         receiveTask = nil

@@ -13,6 +13,10 @@ enum TerminalClosePrompt {
         alert.informativeText = sessions.count == 1
             ? "\(first.address)\n正在运行的命令可能中断。"
             : "\(sample)\(sessions.count > 4 ? " 等" : "")\n这些终端中运行的命令可能中断。"
+        let transfers = sessions.filter { $0.files.transferring }.count
+        if transfers > 0 {
+            alert.informativeText += "\n关闭会停止仍在进行的 \(transfers) 个文件传输。已完成的文件会保留。"
+        }
         let cancel = alert.addButton(withTitle: "取消")
         cancel.keyEquivalent = "\r"
         let close = alert.addButton(withTitle: singleTab ? "关闭标签页" : (quitting ? "关闭并退出" : "关闭窗口"))

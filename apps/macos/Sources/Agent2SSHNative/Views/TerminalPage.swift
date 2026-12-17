@@ -6,11 +6,23 @@ struct TerminalPage: View {
     let open: (String, Bool) -> Void
     let search: () -> Void
     let newTab: () -> Void
+    @State private var showingFiles = false
+    @State private var fileHeight = 286.0
+    @GestureState private var drawerDrag = 0.0
 
     var body: some View {
+        GeometryReader { geometry in
+            content(fileLimit: max(210, geometry.size.height - 190))
+        }
+    }
+
+    private func content(fileLimit: CGFloat) -> some View {
         VStack(spacing: 0) {
             if let session = workspace.terminal {
-                TerminalTabBar(workspace: workspace, newTab: newTab)
+                TerminalTabBar(workspace: workspace, newTab: newTab, showingFiles: showingFiles) {
+                    showingFiles.toggle()
+                    if !showingFiles { session.focus() }
+                }
                 if session.isClosed || session.error != nil {
                     sessionNotice(session)
                 }
@@ -22,10 +34,31 @@ struct TerminalPage: View {
                         await Task.yield()
                         if !Task.isCancelled { session.focus() }
                     }
+                    .frame(minHeight: 138, maxHeight: .infinity)
+                if showingFiles {
+                    divider(fileLimit: fileLimit)
+                    TerminalFilesView(session: session, enabled: workspace.supportsTerminalFiles) {
+                        showingFiles = false
+                        session.focus()
+                    }
+                    .id(session.id)
+                    .frame(height: min(fileLimit, max(210, fileHeight - drawerDrag)))
+                }
             } else {
                 welcome
             }
         }
+    }
+
+    private func divider(fileLimit: CGFloat) -> some View {
+        Rectangle().fill(.quaternary)
+            .frame(height: 5)
+            .contentShape(Rectangle())
+            .overlay { Capsule().fill(.secondary).frame(width: 24, height: 2) }
+            .gesture(DragGesture(coordinateSpace: .global)
+                .updating($drawerDrag) { value, drag, _ in drag = value.translation.height }
+                .onEnded { value in fileHeight = min(fileLimit, max(210, fileHeight - value.translation.height)) })
+            .help("拖动调整文件面板高度")
     }
 
     private func sessionNotice(_ session: TerminalSession) -> some View {
@@ -124,6 +157,8 @@ struct TerminalPage: View {
 private struct TerminalTabBar: View {
     let workspace: Workspace
     let newTab: () -> Void
+    let showingFiles: Bool
+    let toggleFiles: () -> Void
     @State private var renaming: TerminalSession?
 
     var body: some View {
@@ -145,6 +180,14 @@ private struct TerminalTabBar: View {
                 .disabled(!workspace.available)
                 .help("为 \(workspace.terminal?.host ?? "当前主机") 新建终端标签页  ⌘T")
                 .accessibilityIdentifier("new-terminal-tab")
+            Button(showingFiles ? "收起文件" : "打开文件", systemImage: showingFiles ? "folder.fill" : "folder",
+                   action: toggleFiles)
+                .labelStyle(.titleAndIcon)
+                .disabled(!showingFiles && !(workspace.supportsTerminalFiles && workspace.terminal?.canUseFiles == true))
+                .help(workspace.supportsTerminalFiles ? "当前标签页的文件  ⌘⇧F" : "当前 daemon 不提供终端文件管理")
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .accessibilityIdentifier("toggle-terminal-files")
+                .padding(.leading, 13)
             Menu {
                 Button("命名当前标签页…") { renaming = workspace.terminal }
                     .accessibilityIdentifier("rename-current-tab")

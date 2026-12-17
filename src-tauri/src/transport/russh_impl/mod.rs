@@ -999,6 +999,12 @@ impl Session {
         })
     }
 
+    /// Open a subsystem channel while leaving the terminal's operation
+    /// settings alone. A failed SFTP open does not abort the SSH connection.
+    pub fn open_sftp_attachment(&self) -> Result<Sftp, Error> {
+        self.lease(15_000).sftp()
+    }
+
     pub fn sftp(&self) -> Result<Sftp, Error> {
         self.ensure_connected()?;
         let session = self.run("SFTP session open", async {

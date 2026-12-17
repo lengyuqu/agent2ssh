@@ -7,6 +7,7 @@ final class Workspace {
     private(set) var hostGroups: [HostGroup] = []
     private(set) var hostCapabilities: Set<String> = []
     private(set) var hostRevision: UUID?
+    var supportsTerminalFiles: Bool { available && hostCapabilities.contains("sftp.terminal") }
     var canWriteHosts: Bool { available && hostCapabilities.contains("hosts.write") }
     var canImportHosts: Bool { available && hostCapabilities.contains("hosts.import_path") }
     var canCheckFingerprint: Bool { available && hostCapabilities.contains("hosts.fingerprint") }

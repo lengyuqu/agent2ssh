@@ -1271,7 +1271,8 @@ paths:
                       generation and import. `passphrase-cache.write` enables daemon-local
                       SSH private-key passphrase operations. `host-groups.write` and `proxies.write`
                       enable group and proxy management. `keys.delete` enables reference-checked
-                      deletion. `known-hosts.import` and `known-hosts.system-forget` independently
+                      deletion. `sftp.terminal` exposes SFTP on the SSH connection owned by a live terminal.
+                      `known-hosts.import` and `known-hosts.system-forget` independently
                       advertise app import and per-user OpenSSH removal. `secrets.change-password`
                       enables in-place master password change. An absent array advertises no capabilities.
                     example: [secrets.unlock, hosts.write, hosts.import_path, hosts.fingerprint, keys.manage, passphrase-cache.write]
@@ -3632,6 +3633,212 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "500":
           description: The audit log could not be read, or the CSV could not be written.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /sftp/terminal/{id}:
+    post:
+      summary: Browse or modify files using a live terminal connection
+      description: |
+        Requires the unrestricted admin token that opened the terminal. The ID is the
+        `terminal_id` from the connected WebSocket frame. The operation opens an SFTP
+        subsystem on that exact SSH connection and does not resolve the ID into a new
+        connection. Changed or removed host connection settings require a new terminal.
+        Every operation uses the existing SFTP gate, limits, risk, approval, and audit.
+        List accepts an absolute path or "." (the SFTP startup directory) and returns
+        the canonical directory and typed entries. Other operations use absolute entry
+        paths with no "." or ".." components. Rename refuses an existing destination.
+        Remove selects file removal, empty directory removal, or recursive removal
+        according to the flags. The client confirms deletions before requesting them.
+        Upload and download stage a uniquely named file beside the destination and
+        publish it only after copying completes. A destination must be absent unless
+        replace is true and it is still a regular file. Replacement preserves the
+        destination's ordinary POSIX permission bits on Unix and excludes special
+        mode bits. Remote replacement requires the OpenSSH POSIX rename extension.
+        Download is capped at 100 MiB per file.
+        Closing the terminal requests cancellation of unpublished transfers. A lost
+        response is indeterminate; clients reconcile through a new listing.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation, path]
+              properties:
+                operation: { type: string, enum: [list, mkdir, rename, remove, upload, download] }
+                path: { type: string, description: Remote path }
+                to: { type: string, description: Required destination for rename }
+                directory: { type: boolean, default: false, description: Remove a directory }
+                recursive: { type: boolean, default: false, description: Remove the directory and its contents }
+                local_path: { type: string, description: Required absolute daemon-machine path for upload or download }
+                transfer_id: { type: string, format: uuid, description: Required client-generated UUID for upload or download }
+                replace: { type: boolean, default: false, description: Replace an existing regular file after user confirmation }
+      responses:
+        "200":
+          description: Structured listing, or confirmation of a completed operation
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [path, entries]
+                    properties:
+                      path: { type: string }
+                      entries:
+                        type: array
+                        items:
+                          type: object
+                          required: [name, kind]
+                          properties:
+                            name: { type: string }
+                            kind: { type: string, enum: [directory, regular, symlink, other] }
+                            size: { type: integer, format: int64, nullable: true }
+                            modified_unix: { type: integer, format: int64, nullable: true }
+                  - type: object
+                    required: [ok]
+                    properties:
+                      ok: { type: boolean }
+                      bytes: { type: integer, format: int64 }
+        "400":
+          description: Invalid operation or SFTP failure
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Token scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval timed out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: Request body does not use application/json
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON body does not match the operation schema
+          content:
+            text/plain:
+              schema: { type: string }
+        "404":
+          description: Terminal not active or owned by this bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Destination conflict or transfer already active on this terminal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: Attachment settings changed or the transfer was cancelled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "423":
+          description: Execution gate is paused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Rate-limited before approval, SSH work, or file mutation
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - type: object
+                    properties:
+                      sftp_retry_after_secs:
+                        type: integer
+                        minimum: 1
+                        description: Current daemon rate window in seconds. This marker confirms the step never ran and may be sent again after the delay.
+        "500":
+          description: Internal error; the caller must verify the actual destination state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /sftp/terminal/{id}/transfers/{transfer_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: transfer_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      summary: Read progress of an active terminal file copy
+      description: Requires the same unrestricted token and terminal as the original transfer. Progress counts bytes staged, before final publication.
+      responses:
+        "200":
+          description: Bytes copied so far, with a total once the source opens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bytes, total]
+                properties:
+                  bytes: { type: integer, format: int64 }
+                  total: { type: integer, format: int64, nullable: true }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Unrestricted token required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: The transfer is pending registration, completed, or unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    post:
+      summary: Request cancellation of an active terminal file copy
+      description: Requires the same unrestricted token and terminal as the original transfer. Success acknowledges cancellation was requested. The original operation reports whether the copy had already been published.
+      responses:
+        "200":
+          description: Cancellation requested
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Unrestricted token required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: The transfer is pending registration, completed, or unavailable
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

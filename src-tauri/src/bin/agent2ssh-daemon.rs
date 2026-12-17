@@ -97,6 +97,8 @@ mod agent2ssh_daemon_auth;
 mod agent2ssh_daemon_trace;
 #[path = "agent2ssh_daemon/terminal_input.rs"]
 mod terminal_input;
+#[path = "agent2ssh_daemon/terminal_sftp.rs"]
+mod terminal_sftp;
 
 use agent2ssh_daemon_auth::{auth_middleware, AuthContext};
 #[cfg(test)]
@@ -415,6 +417,7 @@ struct TerminalEndpoint {
     tags: Vec<String>,
     principal: [u8; 32],
     input: mpsc::Sender<Vec<u8>>,
+    files: Option<Arc<terminal_sftp::Attachment>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -471,6 +474,9 @@ struct ErrorBody {
     /// process. True for a local target, whose process tree was reaped.
     #[serde(skip_serializing_if = "Option::is_none")]
     process_stopped: Option<bool>,
+    /// Terminal SFTP rate refusal before approval and before subsystem I/O.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sftp_retry_after_secs: Option<u64>,
 }
 
 fn err(status: StatusCode, msg: impl ToString) -> (StatusCode, Json<ErrorBody>) {
@@ -497,6 +503,7 @@ fn exec_err(status: StatusCode, error: anyhow::Error) -> (StatusCode, Json<Error
             partial_stdout: Some(timed_out.stdout.clone()),
             partial_stderr: Some(timed_out.stderr.clone()),
             process_stopped: Some(timed_out.process_stopped),
+            ..ErrorBody::default()
         }),
     )
 }
@@ -1440,7 +1447,7 @@ async fn health() -> Json<serde_json::Value> {
         "embedded_ssh_available": true,
         "embedded_keygen_available": true,
         "ssh_available": true,
-        "capabilities": ["secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
+        "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
                          "secrets.change-password"],
         "pid": std::process::id(),
@@ -2819,6 +2826,89 @@ async fn audit_export(
 }
 
 // ── SFTP ─────────────────────────────────────────────────────────────────────
+
+async fn terminal_sftp_progress(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path((id, transfer_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    require_admin(&auth)?;
+    let transfer = terminal_sftp::find_transfer(&s, &auth, id, transfer_id).await?;
+    let total = *transfer.total.lock().unwrap();
+    Ok(Json(serde_json::json!({
+        "bytes": transfer.bytes.load(Ordering::Relaxed),
+        "total": total,
+    })))
+}
+
+async fn terminal_sftp_cancel(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path((id, transfer_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    require_admin(&auth)?;
+    terminal_sftp::find_transfer(&s, &auth, id, transfer_id)
+        .await?
+        .cancelled
+        .store(true, Ordering::SeqCst);
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+async fn terminal_sftp_operation(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<terminal_sftp::Operation>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let attachment = terminal_sftp::attachment(&s, &auth, id).await?;
+    let command = body
+        .command()
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let host = attachment.profile.name.clone();
+    attachment.check().map_err(|e| err(StatusCode::GONE, e))?;
+    let reservation = attachment.reserve(body.transfer_id())?;
+    let preflight = preflight_guarded_request(
+        &s,
+        &auth,
+        &host,
+        host_tags(&host),
+        source_from_transport(),
+        &command,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await
+    .map_err(|(status, mut body)| {
+        // This preflight can return 429 only at the rate check, before
+        // approval or the spawn_blocking call below. Do not mark any later
+        // SFTP result as safe to send again.
+        if status == too_many_requests_status() {
+            body.sftp_retry_after_secs = load_execution_limits()
+                .ok()
+                .map(|limits| limits.window_secs.max(1));
+        }
+        (status, body)
+    })?;
+    let started = Instant::now();
+    let outcome = tokio::task::spawn_blocking(move || attachment.run(body, reservation))
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let failure = outcome.as_ref().err().map(|e| format!("{e:#}"));
+    append_operation_audit(
+        &preflight.source,
+        &host,
+        &command,
+        preflight.risk,
+        outcome.is_ok().then_some(0),
+        started.elapsed().as_millis(),
+        failure.as_deref(),
+    );
+    outcome.map(Json).map_err(terminal_sftp::operation_failure)
+}
 
 async fn sftp_upload(
     State(s): State<AppState>,
@@ -5684,11 +5774,13 @@ async fn handle_terminal(
     state: AppState,
     terminal_id: Uuid,
 ) {
-    use agent2ssh::embedded_ssh::{spawn_terminal, TerminalCommand, TerminalEvent};
+    use agent2ssh::embedded_ssh::{spawn_terminal_with_attachment, TerminalCommand, TerminalEvent};
     use axum::extract::ws::Message;
     use futures_util::{SinkExt, StreamExt};
     let host_name = host.name.clone();
-    let (terminal_tx, terminal_rx) = spawn_terminal(host.clone(), 80, 24);
+    let (attachment_tx, mut attachment_rx) = tokio::sync::oneshot::channel();
+    let (terminal_tx, terminal_rx) =
+        spawn_terminal_with_attachment(host.clone(), 80, 24, Some(attachment_tx));
     let mut recorder = if agent2ssh::load_recording_config().enabled {
         match agent2ssh::Recorder::new(&host_name, 80, 24) {
             Ok(recorder) => Some(recorder),
@@ -5744,6 +5836,7 @@ async fn handle_terminal(
             tags: tags.clone(),
             principal: auth.principal,
             input: broadcast_tx,
+            files: None,
         },
     );
 
@@ -5798,6 +5891,13 @@ async fn handle_terminal(
             event = event_rx.recv() => {
                 match event {
                     Some(TerminalEvent::Connected(info)) => {
+                        if let Ok(session) = attachment_rx.try_recv() {
+                            if let Some(endpoint) = state.terminal_inputs.lock().await.get_mut(&terminal_id) {
+                                endpoint.files = Some(Arc::new(terminal_sftp::Attachment::new(
+                                    host.clone().redacted_for_transport(), session,
+                                )));
+                            }
+                        }
                         // `recording_id` is `null` when nothing is being
                         // recorded: the key is present and null, never absent,
                         // so a client must not read "no key" as "no recording".
@@ -5975,6 +6075,11 @@ async fn handle_terminal(
         );
     }
 
+    if let Some(endpoint) = state.terminal_inputs.lock().await.remove(&terminal_id) {
+        if let Some(files) = endpoint.files {
+            files.close();
+        }
+    }
     let _ = terminal_tx.send(TerminalCommand::Close);
     drop(event_rx);
     let _ = event_task.await;
@@ -5991,7 +6096,6 @@ async fn handle_terminal(
             );
         }
     }
-    state.terminal_inputs.lock().await.remove(&terminal_id);
     state.limiter.lock().await.unregister_session(&terminal_id);
 
     // A1: Broadcast connection drop to any subscribers, then clean up
@@ -6886,6 +6990,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/audit", get(audit))
         .route("/audit/export", get(audit_export))
+        .route("/sftp/terminal/{id}", post(terminal_sftp_operation))
+        .route(
+            "/sftp/terminal/{id}/transfers/{transfer_id}",
+            get(terminal_sftp_progress).post(terminal_sftp_cancel),
+        )
         .route("/sftp/upload", post(sftp_upload))
         .route("/sftp/download", post(sftp_download))
         .route("/sftp/ls", post(sftp_ls))
