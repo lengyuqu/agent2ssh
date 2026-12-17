@@ -4,6 +4,7 @@ import Observation
 @MainActor @Observable
 final class Workspace {
     var hosts: [Host] = []
+    private(set) var hostGroups: [HostGroup] = []
     private(set) var hostCapabilities: Set<String> = []
     private(set) var hostRevision: UUID?
     var canWriteHosts: Bool { available && hostCapabilities.contains("hosts.write") }
@@ -21,7 +22,7 @@ final class Workspace {
     var connections: [Connection] = []
     let review = ReviewStore()
     let credentials = CredentialStore()
-    var authenticating: Bool { terminal?.isOpening == true || !openingConnections.isEmpty }
+    var authenticating: Bool { tabs.sessions.contains { $0.isOpening } || !openingConnections.isEmpty }
     private var openingConnections = Set<String>()
     var approvals: [Approval] { review.pending }
     private(set) var decisions = Set<String>()
@@ -30,7 +31,8 @@ final class Workspace {
     private(set) var connectionRequests = Set<String>()
     private(set) var gateChanging = false
     private(set) var gate: Gate?
-    private(set) var terminal: TerminalSession?
+    let tabs = TerminalTabs()
+    var terminal: TerminalSession? { tabs.current }
     private(set) var available = false
     private(set) var eventStreamOnline = false
     private(set) var status = "正在查找本地 daemon…"
@@ -54,7 +56,7 @@ final class Workspace {
     @ObservationIgnored private var auditRequested = false
     @ObservationIgnored private var gateAwaitingSnapshot = false
 
-    private enum Section: CaseIterable { case approvals, gate, hosts, connections }
+    private enum Section: CaseIterable { case approvals, gate, hosts, connections, groups }
 
     init(daemon: Daemon? = nil) { self.daemon = daemon }
 
@@ -85,7 +87,7 @@ final class Workspace {
         lifecycle?.cancel()
         periodicTask?.cancel()
         invalidateInFlight()
-        terminal?.close()
+        tabs.endAll()
         if let daemon { Task { await daemon.cancel() } }
     }
 
@@ -141,7 +143,7 @@ final class Workspace {
                 if available {
                     available = false
                     invalidateInFlight()
-                    terminal?.close()
+                    tabs.endAll()
                 }
                 status = error.localizedDescription
             }
@@ -177,10 +179,12 @@ final class Workspace {
         if revision != health.revision {
             if revision != nil {
                 invalidateInFlight()
-                terminal?.close()
+                tabs.endAll()
                 review.reset()
                 uncertainApprovals.removeAll()
                 hosts.removeAll()
+                hostGroups.removeAll()
+                selected = nil
                 connections.removeAll()
                 gate = nil
                 syncedAt = nil
@@ -239,6 +243,14 @@ final class Workspace {
                         if !pendingRefresh.contains(section) {
                             hosts = result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                             if let selected, !hosts.contains(where: { $0.name == selected }) { self.selected = nil }
+                        }
+                    case .groups:
+                        if canWriteHosts {
+                            let groups = try await daemon.get([HostGroup].self, "/host-groups", revision: revision)
+                            guard generation == self.generation else { return }
+                            if !pendingRefresh.contains(section) { hostGroups = groups }
+                        } else {
+                            hostGroups = []
                         }
                     case .connections:
                         let result = try await daemon.get([Connection].self, "/connections", revision: revision)
@@ -365,17 +377,32 @@ final class Workspace {
         }
     }
 
-    func openTerminal(for host: String, replacing: TerminalSession? = nil) {
-        if let terminal, !terminal.isClosed, terminal.host == host {
-            terminal.focus()
+    func openTerminal(for host: String, newTab: Bool = false, reopening: TerminalSession? = nil) {
+        guard let profile = hosts.first(where: { $0.name == host }) else { return }
+        if !newTab, reopening == nil, let existing = tabs.existing(for: profile) {
+            selectTerminal(existing)
             return
         }
         guard available, let daemon, let revision else { return }
-        if let terminal, !terminal.isClosed, terminal !== replacing { return }
-        terminal?.close()
-        let session = TerminalSession(host: host, address: hosts.first(where: { $0.name == host })?.address)
-        terminal = session
+        if let reopening {
+            guard reopening.isClosed, reopening.matches(profile),
+                  tabs.sessions.contains(where: { $0 === reopening }) else { return }
+        }
+        selected = host
+        let session = tabs.insert(profile, reopening: reopening)
         session.start(on: daemon, revision: revision)
+    }
+
+    func selectTerminal(_ session: TerminalSession) {
+        guard tabs.sessions.contains(where: { $0 === session }) else { return }
+        tabs.activate(session)
+        selected = hosts.first(where: session.matches)?.name
+    }
+
+    func removeTerminal(_ session: TerminalSession) {
+        let active = session === terminal
+        tabs.remove(session)
+        if active, let terminal { selected = hosts.first(where: terminal.matches)?.name }
     }
 
     private static func acknowledge(_ response: Acknowledgment) throws {
@@ -401,7 +428,7 @@ final class Workspace {
 
     func saveGroup(_ group: HostGroup, revision: UUID?) async throws -> HostGroup {
         let (daemon, revision) = try managementService(canWriteGroups, revision: revision)
-        defer { refresh([.hosts]) }
+        defer { refresh([.hosts, .groups]) }
         return try await daemon.post(HostGroup.self, "/host-groups", body: group, revision: revision)
     }
 
@@ -413,7 +440,7 @@ final class Workspace {
 
     func removeChoice(_ id: String, proxy: Bool, revision: UUID?) async throws -> Bool {
         let (daemon, revision) = try managementService(proxy ? canWriteProxies : canWriteGroups, revision: revision)
-        defer { refresh([.hosts, .connections]) }
+        defer { refresh([.hosts, .connections, .groups]) }
         let resource = proxy ? "proxies" : "host-groups"
         return try await daemon.mutate(RemovedResponse.self, "/\(resource)/\(DaemonSettings.pathSegment(id))",
                                        method: "DELETE", revision: revision).removed

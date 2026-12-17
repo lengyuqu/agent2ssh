@@ -3,13 +3,19 @@ import SwiftUI
 
 @MainActor
 enum TerminalClosePrompt {
-    static func confirm(_ terminal: TerminalSession, quitting: Bool) -> Bool {
+    static func confirm(_ sessions: [TerminalSession], quitting: Bool, singleTab: Bool = false) -> Bool {
+        guard let first = sessions.first else { return true }
         let alert = NSAlert()
-        alert.messageText = "结束 \(terminal.host) 的终端会话？"
-        alert.informativeText = "继续会关闭当前 SSH 终端。"
+        alert.messageText = sessions.count == 1
+            ? "结束「\(first.title)」的终端会话？"
+            : "结束全部 \(sessions.count) 个终端会话？"
+        let sample = sessions.prefix(4).map(\.title).joined(separator: "、")
+        alert.informativeText = sessions.count == 1
+            ? "\(first.address)\n正在运行的命令可能中断。"
+            : "\(sample)\(sessions.count > 4 ? " 等" : "")\n这些终端中运行的命令可能中断。"
         let cancel = alert.addButton(withTitle: "取消")
         cancel.keyEquivalent = "\r"
-        let close = alert.addButton(withTitle: quitting ? "关闭并退出" : "关闭窗口")
+        let close = alert.addButton(withTitle: singleTab ? "关闭标签页" : (quitting ? "关闭并退出" : "关闭窗口"))
         close.keyEquivalent = ""
         return alert.runModal() == .alertSecondButtonReturn
     }
@@ -51,13 +57,17 @@ struct WindowCloseHook: NSViewRepresentable {
         init(workspace: Workspace) { self.workspace = workspace }
 
         func windowShouldClose(_ window: NSWindow) -> Bool {
-            if let terminal = workspace.terminal, !terminal.isClosed {
-                guard TerminalClosePrompt.confirm(terminal, quitting: false) else { return false }
-                guard original?.windowShouldClose?(window) ?? true else { return false }
-                terminal.close()
-                return true
+            if let event = NSApp.currentEvent, event.type == .keyDown,
+               event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
+               event.charactersIgnoringModifiers == "w", workspace.tabs.displayed,
+               let active = workspace.terminal {
+                workspace.requestClose(active)
+                return false
             }
-            return original?.windowShouldClose?(window) ?? true
+            guard TerminalClosePrompt.confirm(workspace.tabs.live, quitting: false),
+                  original?.windowShouldClose?(window) ?? true else { return false }
+            workspace.tabs.endAll()
+            return true
         }
 
         override func responds(to selector: Selector!) -> Bool {
@@ -68,5 +78,16 @@ struct WindowCloseHook: NSViewRepresentable {
             if original?.responds(to: selector) == true { return original }
             return super.forwardingTarget(for: selector)
         }
+    }
+}
+
+extension Workspace {
+    func requestClose(_ session: TerminalSession) {
+        guard session.isClosed || TerminalClosePrompt.confirm([session], quitting: false, singleTab: true) else {
+            terminal?.focus()
+            return
+        }
+        removeTerminal(session)
+        terminal?.focus()
     }
 }

@@ -3,18 +3,27 @@ import Observation
 import SwiftUI
 
 @MainActor @Observable
-final class TerminalSession {
+final class TerminalSession: Identifiable {
     private enum Phase { case opening, attached, draining, closed }
 
-    let host: String
-    let address: String?
+    let id = UUID()
+    private let profile: Host
+    let number: Int
+    var host: String { profile.name }
+    var nickname = ""
+    var defaultTitle: String { number == 1 ? host : "\(host) · \(number)" }
+    var title: String { nickname.isEmpty ? defaultTitle : "\(defaultTitle) · \(nickname)" }
+    var address: String { profile.address }
+    func matches(_ host: Host) -> Bool { !host.changesConnection(from: profile) }
     let view: TerminalInputView
     private(set) var terminalId: String?
     private(set) var recordingId: String?
     private(set) var fingerprintSha256: String?
     private(set) var status = "正在打开终端…"
+    private(set) var hasNewOutput = false
     @ObservationIgnored var visible = true {
         didSet {
+            if visible { hasNewOutput = false }
             if !visible, let window = view.window, window.firstResponder === view {
                 window.makeFirstResponder(nil)
             }
@@ -34,9 +43,9 @@ final class TerminalSession {
     @ObservationIgnored private var nextSize: String?
     @ObservationIgnored private var lastSize: String?
 
-    init(host: String, address: String? = nil) {
-        self.host = host
-        self.address = address
+    init(profile: Host, number: Int) {
+        self.profile = profile
+        self.number = number
         view = TerminalInputView(frame: CGRect(x: 0, y: 0, width: 650, height: 420))
         view.sendUserInput = { [weak self] data in
             guard let self, visible else { return }
@@ -66,6 +75,7 @@ final class TerminalSession {
                     switch message {
                     case let .data(data):
                         self.view.feed(data)
+                        if !visible && !hasNewOutput && !data.isEmpty { hasNewOutput = true }
                     case let .string(json):
                         self.handleControl(json)
                     @unknown default:
@@ -110,7 +120,6 @@ final class TerminalSession {
             fingerprintSha256 = control.fingerprintSha256
             let terminal = view.terminalDimensions
             sizeChanged(cols: terminal.cols, rows: terminal.rows)
-            focus()
         case "error":
             error = control.error ?? "终端错误"
         case "shutdown":
@@ -131,6 +140,7 @@ final class TerminalSession {
 
     func close() {
         guard phase != .closed else { return }
+        visible = false
         phase = .closed
         status = "终端已关闭"
         receiveTask?.cancel()

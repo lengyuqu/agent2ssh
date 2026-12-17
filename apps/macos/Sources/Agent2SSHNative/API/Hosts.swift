@@ -22,7 +22,7 @@ struct Host: Codable, Identifiable, Equatable, Sendable {
 
     func matches(_ search: String) -> Bool {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty || ([name, address] + (tags ?? [])).contains {
+        return query.isEmpty || ([name, address, env, role, owner, group].compactMap { $0 } + (tags ?? [])).contains {
             $0.localizedCaseInsensitiveContains(query)
         }
     }

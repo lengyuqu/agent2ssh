@@ -16,12 +16,7 @@ struct Agent2SSHNativeApp: App {
                 }
         }
         .defaultSize(width: 1_190, height: 680)
-        .commands {
-            CommandMenu("主机") {
-                Button("搜索主机") { app.workspace.searchFocus = UUID() }
-                    .keyboardShortcut("f")
-            }
-        }
+        .commands { ConsoleCommands() }
         Settings { SettingsView(workspace: app.workspace) }
     }
 }
@@ -33,9 +28,8 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) { workspace.stop() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let terminal = workspace.terminal, !terminal.isClosed else { return .terminateNow }
-        guard TerminalClosePrompt.confirm(terminal, quitting: true) else { return .terminateCancel }
-        terminal.close()
+        guard TerminalClosePrompt.confirm(workspace.tabs.live, quitting: true) else { return .terminateCancel }
+        workspace.tabs.endAll()
         return .terminateNow
     }
 }
@@ -64,7 +58,10 @@ private enum ConsolePage: String, CaseIterable, Identifiable {
 private struct MainWindow: View {
     let workspace: Workspace
     @State private var page = ConsolePage.terminal
-    @State private var replacement: TerminalReplacement?
+    @State private var hostAction: HostAction?
+    @State private var sidebarVisible = true
+    @State private var approvalsVisible = false
+    @State private var autoOpened = false
     @State private var gateMenu = false
     @State private var gateReason = ""
 
@@ -76,37 +73,51 @@ private struct MainWindow: View {
     var body: some View {
         VStack(spacing: 0) {
             HSplitView {
-                HostSidebar(workspace: workspace, open: open)
-                    .frame(minWidth: 185, idealWidth: 220, maxWidth: 280)
-                VStack(spacing: 0) {
-                    navigation
-                    if let replacement, let current = workspace.terminal, current === replacement.from, !current.isClosed {
-                        replacementBar(replacement)
-                    }
-                    Divider()
-                    ZStack {
-                        TerminalPage(workspace: workspace, open: open)
-                            .opacity(page == .terminal ? 1 : 0)
-                            .allowsHitTesting(page == .terminal)
-                            .accessibilityHidden(page != .terminal)
-                        switch page {
-                        case .terminal: EmptyView()
-                        case .activity: ActivityView(review: workspace.review, online: workspace.eventStreamOnline)
-                        case .audit: AuditView(workspace: workspace)
-                        case .credentials: CredentialsView(workspace: workspace)
-                        }
+                if sidebarVisible {
+                    HostSidebar(workspace: workspace, action: $hostAction, open: open)
+                        .frame(minWidth: 210, idealWidth: 246, maxWidth: 330)
+                }
+                ZStack {
+                    TerminalPage(workspace: workspace, action: $hostAction, open: open,
+                                 search: searchHosts, newTab: newTab)
+                        .opacity(page == .terminal ? 1 : 0)
+                        .allowsHitTesting(page == .terminal)
+                        .accessibilityHidden(page != .terminal)
+                    switch page {
+                    case .terminal: EmptyView()
+                    case .activity: ActivityView(review: workspace.review, online: workspace.eventStreamOnline)
+                    case .audit: AuditView(workspace: workspace)
+                    case .credentials: CredentialsView(workspace: workspace)
                     }
                 }
                 .frame(minWidth: 445, maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(1)
-                ApprovalPanel(workspace: workspace)
-                    .frame(minWidth: 260, idealWidth: 305, maxWidth: 380)
+                if approvalsVisible {
+                    ApprovalPanel(workspace: workspace)
+                        .frame(minWidth: 260, idealWidth: 305, maxWidth: 380)
+                }
             }
             Divider()
             footer
         }
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button("主机侧栏", systemImage: "sidebar.left") { sidebarVisible.toggle() }
+                    .help("显示或隐藏主机侧栏").accessibilityIdentifier("toggle-hosts")
+            }
+            ToolbarItem(placement: .principal) { navigation }
             ToolbarItemGroup {
+                Button { toggleApprovals() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: approvalsVisible ? "sidebar.right" : "checkmark.shield")
+                        Text("审批")
+                        if !workspace.approvals.isEmpty {
+                            Text(workspace.approvals.count.formatted()).font(.caption.bold()).foregroundStyle(.white)
+                                .padding(.horizontal, 6).padding(.vertical, 2).background(.orange, in: Capsule())
+                        }
+                    }
+                }
+                .help("审批请求与最近处理记录").accessibilityIdentifier("toggle-approvals")
                 Button("刷新", systemImage: "arrow.clockwise") { workspace.retry() }
                     .disabled(workspace.discovering)
                     .help("刷新服务状态、主机与待审批请求")
@@ -119,25 +130,49 @@ private struct MainWindow: View {
                 .accessibilityIdentifier("open-settings")
             }
         }
+        .focusedSceneValue(\.consoleActions, ConsoleActions(
+            search: searchHosts, newTab: newTab, cycle: cycle, jump: jump,
+            toggleSidebar: { sidebarVisible.toggle() }, toggleApprovals: toggleApprovals,
+            count: workspace.tabs.sessions.count
+        ))
+        .sheet(item: $hostAction) { item in
+            switch item {
+            case .create: HostEditor(workspace: workspace, original: nil)
+            case let .edit(host): HostEditor(workspace: workspace, original: host)
+            case let .delete(host): HostDeleteSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
+            case .importConfig: HostImportSheet(workspace: workspace, revision: workspace.hostRevision)
+            case let .fingerprint(host): HostFingerprintSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
+            }
+        }
+        .onChange(of: workspace.hostRevision) { _, _ in hostAction = nil }
+        .onChange(of: workspace.approvals.map(\.id), initial: true) { previous, pending in
+            if pending.isEmpty && autoOpened {
+                approvalsVisible = false
+                autoOpened = false
+            } else if !approvalsVisible && !Set(pending).isSubset(of: previous) {
+                approvalsVisible = true
+                autoOpened = true
+            }
+        }
         .task(id: promptPollingRevision) {
             if promptPollingRevision != nil { await workspace.credentials.pollPrompts() }
         }
         .onChange(of: page) { _, current in
-            workspace.terminal?.visible = current == .terminal
-            if current == .terminal {
-                Task { @MainActor in workspace.terminal?.focus() }
-            }
+            workspace.tabs.displayed = current == .terminal
+            if current == .terminal { workspace.terminal?.focus() }
         }
     }
 
     private var navigation: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(ConsolePage.allCases) { destination in
                 Button {
                     page = destination
+                    if destination == .terminal { workspace.terminal?.focus() }
                 } label: {
                     HStack(spacing: 4) {
                         Label(destination.title, systemImage: destination.icon)
+                            .labelStyle(.titleAndIcon)
                         if destination == .credentials {
                             let count = workspace.credentials.pending.filter {
                                 workspace.credentials.answerStates[$0.nonce] == nil
@@ -145,58 +180,62 @@ private struct MainWindow: View {
                             if count > 0 { Text(count, format: .number).monospacedDigit() }
                         }
                     }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(page == destination ? Color.accentColor.opacity(0.15) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 6))
+                    .font(.body.weight(page == destination ? .semibold : .regular))
+                    .foregroundStyle(page == destination ? Color.primary : .secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(page == destination ? Color.primary.opacity(0.09) : .clear,
+                                in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(page == destination ? [.isSelected] : [])
                 .accessibilityIdentifier("page-\(destination.id)")
             }
-            Spacer()
-            if let session = workspace.terminal, page != .terminal {
-                Label(session.host, systemImage: session.isClosed ? "circle" : "terminal")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    .help(session.status)
-            }
-        }
-        .padding(9)
+        }.fixedSize()
     }
 
-    private struct TerminalReplacement {
-        let from: TerminalSession
-        let to: String
+    private func toggleApprovals() {
+        approvalsVisible.toggle()
+        autoOpened = false
     }
 
-    private func open(_ host: String) {
-        if let current = workspace.terminal, !current.isClosed, current.host != host {
-            replacement = TerminalReplacement(from: current, to: host)
-            return
+    private func searchHosts() {
+        sidebarVisible = true
+        Task { @MainActor in
+            await Task.yield()
+            workspace.searchFocus = UUID()
         }
-        replacement = nil
+    }
+
+    private func open(_ host: String, _ newTab: Bool) {
         page = .terminal
-        workspace.terminal?.visible = true
-        workspace.openTerminal(for: host)
+        workspace.tabs.displayed = true
+        workspace.openTerminal(for: host, newTab: newTab)
     }
 
-    private func replacementBar(_ replacement: TerminalReplacement) -> some View {
-        HStack {
-            Text("切换到 \(replacement.to) 会关闭 \(replacement.from.host) 的终端。").font(.callout)
-            Spacer(minLength: 8)
-            Button("取消") { self.replacement = nil }
-                .accessibilityIdentifier("cancel-terminal-switch")
-            Button("关闭并切换") {
-                workspace.openTerminal(for: replacement.to, replacing: replacement.from)
-                page = .terminal
-                self.replacement = nil
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(!workspace.available)
-            .accessibilityIdentifier("confirm-terminal-switch")
+    private func newTab() {
+        if let current = workspace.terminal {
+            guard workspace.hosts.contains(where: current.matches) else { searchHosts(); return }
+            open(current.host, true)
+        } else if let name = workspace.selected {
+            open(name, true)
+        } else {
+            searchHosts()
         }
-        .padding(10)
-        .background(.orange.opacity(0.13))
+    }
+
+    private func cycle(_ offset: Int) {
+        if let session = workspace.tabs.neighbor(offset) {
+            page = .terminal
+            workspace.selectTerminal(session)
+        }
+    }
+
+    private func jump(_ index: Int) {
+        let sessions = workspace.tabs.sessions
+        guard sessions.indices.contains(index) else { return }
+        page = .terminal
+        workspace.selectTerminal(sessions[index])
     }
 
     private var gateControl: some View {
@@ -252,36 +291,55 @@ private struct MainWindow: View {
                 Text(notice).accessibilityIdentifier("action-notice")
             }
             HStack(spacing: 12) {
-                Text(workspace.status)
-                    .lineLimit(1)
-                    .help(workspace.status)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("daemon-status")
-                Divider().frame(height: 10)
-                Label(workspace.eventStreamOnline ? "事件在线" : "事件离线",
-                      systemImage: workspace.eventStreamOnline ? "dot.radiowaves.left.and.right" : "wifi.slash")
-                    .help(workspace.eventError ?? "daemon 事件订阅")
-                    .accessibilityIdentifier("events-status")
-                if let sync = workspace.syncedAt {
-                    Divider().frame(height: 10)
-                    Text("同步于 \(sync.formatted(date: .omitted, time: .standard))")
-                        .accessibilityIdentifier("last-sync")
+                if let session = workspace.terminal {
+                    Button {
+                        page = .terminal
+                        workspace.selectTerminal(session)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "terminal")
+                            Text(session.title).fontWeight(.semibold).accessibilityIdentifier("terminal-host")
+                            Text(session.address).monospaced().truncationMode(.middle)
+                            Text(session.status).foregroundStyle(.secondary).accessibilityIdentifier("terminal-status")
+                        }
+                        .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .help(([session.address, session.terminalId, session.fingerprintSha256].compactMap { $0 }).joined(separator: " · "))
+                    .accessibilityIdentifier("return-terminal")
+                    if session.recordingId != nil && !session.isClosed {
+                        Label("录制中", systemImage: "record.circle").foregroundStyle(.red)
+                    }
                 }
                 Spacer(minLength: 5)
+                HStack(spacing: 6) {
+                    Circle().fill(workspace.available && workspace.eventStreamOnline ? Color.green : .orange)
+                        .frame(width: 7, height: 7)
+                    Text(workspace.available ? "本地服务已连接" : workspace.status)
+                        .lineLimit(1).help(workspace.status)
+                        .accessibilityIdentifier("daemon-status")
+                    if !workspace.eventStreamOnline {
+                        Label("事件离线", systemImage: "wifi.slash")
+                            .foregroundStyle(.orange)
+                            .help(workspace.eventError ?? "事件订阅正在重连")
+                            .accessibilityIdentifier("events-status")
+                    }
+                }
+                .help(workspace.status + (workspace.syncedAt.map { " · 同步于 \($0.formatted(date: .omitted, time: .standard))" } ?? ""))
                 if let gate = workspace.gate {
-                    Label(gate.paused ? "执行已暂停" : "执行开启", systemImage: gate.paused ? "pause.fill" : "play.fill")
+                    Label(gate.paused ? "执行已暂停" : "允许执行", systemImage: gate.paused ? "pause.fill" : "play.fill")
                         .foregroundStyle(gate.paused ? .orange : .secondary)
                         .help([gate.updatedBy, gate.reason].compactMap { $0 }.joined(separator: " · "))
                         .accessibilityIdentifier("gate-status")
                 }
             }
-            .foregroundStyle(.secondary)
         }
         .font(.caption)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 7)
         .padding(.horizontal, 12)
     }
+
 }
 
 private struct SettingsView: View {

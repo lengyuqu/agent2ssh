@@ -55,11 +55,6 @@ struct HostEditor: View {
             || workspace.connectionRequests.contains(original.name)
     }
 
-    private var terminal: TerminalSession? {
-        guard let session = workspace.terminal, !session.isClosed, session.host == draft.original?.name else { return nil }
-        return session
-    }
-
     private var namingBlocked: Bool {
         draft.original.map { $0.name != draft.profile.name } == true && !references.isEmpty
     }
@@ -144,9 +139,7 @@ struct HostEditor: View {
                     if !references.isEmpty {
                         Label("作为跳板被 \(references.joined(separator: "、")) 引用。改名前须先修改这些主机的跳板设置。", systemImage: "arrow.triangle.branch")
                     }
-                    if let terminal {
-                        Text("当前终端继续连接 \(terminal.address ?? original.address)。").foregroundStyle(.secondary)
-                    }
+                    ActiveSessionsNote(workspace: workspace, host: original)
                     if retained {
                         Text("正在保持 \(original.name) 的连接。改名、改连接参数或改凭据前，请先取消编辑并断开保持连接。")
                             .foregroundStyle(.secondary)
@@ -311,7 +304,6 @@ struct HostDeleteSheet: View {
     var body: some View {
         let refs = workspace.hostReferences(host.name)
         let retained = workspace.connections.contains { $0.host == host.name && ($0.connected || $0.reconnecting) } || workspace.connectionRequests.contains(host.name)
-        let terminal = workspace.terminal
         VStack(alignment: .leading, spacing: 12) {
             Text("删除主机 \(host.name)").font(.title2.bold())
             Text(host.address).font(.callout).foregroundStyle(.secondary)
@@ -320,9 +312,7 @@ struct HostDeleteSheet: View {
             }
             if !refs.isEmpty { Text("请先解除 \(refs.joined(separator: "、")) 的跳板引用。") }
             if retained { Text("请先断开此主机的保持连接。") }
-            if let terminal, !terminal.isClosed, terminal.host == host.name {
-                Text("当前终端继续连接 \(terminal.address ?? host.address)。")
-            }
+            ActiveSessionsNote(workspace: workspace, host: host)
             if let message { HostOperationMessage(text: message) }
             HStack {
                 Spacer()
@@ -469,6 +459,19 @@ struct HostFingerprintSheet: View {
                     message = "请重新探测。\n\(error.localizedDescription)"
                 }
             }
+        }
+    }
+}
+
+private struct ActiveSessionsNote: View {
+    let workspace: Workspace
+    let host: Host
+    var body: some View {
+        let sessions = workspace.tabs.live.filter { $0.host == host.name }
+        if !sessions.isEmpty {
+            let addresses = Set(sessions.map(\.address)).sorted().joined(separator: "、")
+            Text("\(sessions.count) 个已打开的终端将继续连接原地址 \(addresses)。")
+                .foregroundStyle(.secondary)
         }
     }
 }

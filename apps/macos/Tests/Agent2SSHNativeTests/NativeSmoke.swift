@@ -169,12 +169,45 @@ struct NativeSmoke {
         workspace.openTerminal(for: "poc")
         let reopened = try #require(workspace.terminal)
         try await wait("direct terminal without retained SSH", workspace: workspace) { screen(reopened).contains("poc>") }
+        // Two shells on one host must retain their own environment and output.
+        type(into: reopened, "export TAB_MARK=first; sleep 0.5; echo DONE_$TAB_MARK\r")
+        workspace.openTerminal(for: "poc", newTab: true)
+        let second = try #require(workspace.terminal)
+        try #require(second !== reopened)
+        try await wait("parallel PTY on the same alias", workspace: workspace) {
+            screen(second).contains("poc>") && screen(reopened).contains("DONE_first")
+        }
+        #expect(second.terminalId != reopened.terminalId)
+        #expect(reopened.hasNewOutput)
+        type(into: reopened, "export TAB_MARK=WRONG\r")
+        type(into: second, "export TAB_MARK=second; echo DONE_$TAB_MARK\r")
+        try await wait("second tab owns its input", workspace: workspace) { screen(second).contains("DONE_second") }
+        #expect(!screen(second).contains("DONE_first"))
+        workspace.selectTerminal(reopened)
+        #expect(!reopened.hasNewOutput)
+        type(into: reopened, "echo STILL_$TAB_MARK\r")
+        try await wait("original shell survived the switch", workspace: workspace) { screen(reopened).contains("STILL_first") }
+        #expect(!screen(reopened).contains("WRONG") && !screen(reopened).contains("DONE_second"))
+        workspace.removeTerminal(second)
+        #expect(workspace.terminal === reopened && !reopened.isClosed && second.isClosed)
+
+        var other = try #require(workspace.hosts.first)
+        other.name = "poc-tabs"
+        try await workspace.writeHost(HostWrite(original: nil, profile: other, password: nil, passphrase: nil),
+                                      revision: workspace.hostRevision)
+        workspace.openTerminal(for: other.name)
+        let alternate = try #require(workspace.terminal)
+        try await wait("second alias shell", workspace: workspace) { screen(alternate).contains("poc>") }
+        workspace.openTerminal(for: "poc")
+        #expect(workspace.terminal === reopened && !alternate.isClosed && !alternate.visible)
+        #expect(workspace.tabs.live.count == 2)
+        print("Tab smoke: distinct same-host PTYs, background output, isolated input, tab close, second alias and original shell reuse")
         try #require(URL(fileURLWithPath: original.configDir).resolvingSymlinksInPath().path
             == fixtureProfile.resolvingSymlinksInPath().path)
         let pid = try #require(Int32(exactly: original.pid))
         try #require(kill(pid, SIGTERM) == 0)
         try await wait("daemon outage invalidates terminal and actions", workspace: workspace) {
-            !workspace.available && reopened.isClosed
+            !workspace.available && reopened.isClosed && alternate.isClosed
                 && !FileManager.default.fileExists(atPath: settings.directory.appending(path: "daemon.pid").path)
         }
         workspace.retry()
