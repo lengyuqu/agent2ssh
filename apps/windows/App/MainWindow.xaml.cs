@@ -1,5 +1,6 @@
 using System;
 using System.Text;
+using System.Linq;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -11,7 +12,14 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow : Window
 {
-    private VtSession? terminal;
+    private VtSession? demoTerminal;
+    private readonly TerminalSurface demoSurface = new();
+    private TerminalSurface activeSurface => currentPane?.View ?? demoSurface;
+    private Grid Surface => activeSurface.Surface;
+    private Microsoft.Graphics.Canvas.UI.Xaml.CanvasControl Preview => activeSurface.Preview;
+    private Canvas InputLayer => activeSurface.InputLayer;
+    private Microsoft.UI.Xaml.Controls.Primitives.ScrollBar History => activeSurface.History;
+    private VtSession? terminal => currentPane?.Session.Vt ?? demoTerminal;
     private VtFrame? frame;
     private int generation;
     private string version = "";
@@ -44,15 +52,20 @@ public sealed partial class MainWindow : Window
             presenter.PreferredMinimumWidth = 720;
             presenter.PreferredMinimumHeight = 400;
         }
+        BindSurface(demoSurface, null);
+        TerminalLayoutHost.Children.Add(demoSurface);
+        BindDividerDrag();
+        TerminalLayoutHost.SizeChanged += (_, _) => LayoutPaneSurfaces();
+        RenderPaneLayout();
         BindInput();
-        BindPointer();
         BindRemote();
+        reviewClock.Tick += (_, _) => TickReview();
         Root.Loaded += (_, _) =>
         {
             double scale = Root.XamlRoot.RasterizationScale;
             AppWindow.ResizeClient(new SizeInt32((int)(970 * scale), (int)(690 * scale)));
             Root.XamlRoot.Changed += RootChanged;
-            Surface.SizeChanged += (_, _) => LayoutTerminal();
+            TerminalPage.SizeChanged += (_, _) => SizeFilePanel();
             Root.DispatcherQueue.TryEnqueue(Reset);
         };
         Activated += (_, e) =>
@@ -66,17 +79,24 @@ public sealed partial class MainWindow : Window
             closed = true;
             finding?.Cancel();
             redraw.Stop();
+            StopReview();
+            foreach (var tab in Panes.ToArray()) _ = ReleasePane(tab);
+            tabs.Clear();
+            currentPane = null;
             client?.Dispose();
             Root.XamlRoot.Changed -= RootChanged;
             CancelComposition();
-            terminal?.Dispose();
-            terminal = null;
-            renderer.Dispose();
-            Preview.RemoveFromVisualTree();
+            demoTerminal?.Dispose();
+            demoTerminal = null;
+            demoSurface.Dispose();
         };
     }
 
-    private void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => LayoutTerminal();
+    private void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        LayoutTerminal();
+        RefreshVisiblePanes();
+    }
 
     private void OnReload(object sender, RoutedEventArgs e) => Reset();
 
@@ -86,8 +106,8 @@ public sealed partial class MainWindow : Window
         try
         {
             CancelComposition();
-            terminal?.Dispose();
-            terminal = null;
+            demoTerminal?.Dispose();
+            demoTerminal = null;
             frame = null;
             selection = null;
             anchor = null;
@@ -103,13 +123,16 @@ public sealed partial class MainWindow : Window
             ToolTipService.SetToolTip(Status, path);
             Ghostty.ReadSample();
             LayoutTerminal();
-            terminal = new VtSession(columns, rows);
-            terminal.Resize(columns, rows, cellWidthPx, cellHeightPx);
+            demoTerminal = new VtSession(columns, rows);
+            demoTerminal.Resize(columns, rows, cellWidthPx, cellHeightPx);
+            demoSize = (columns, rows, cellWidthPx, cellHeightPx);
             var data = new StringBuilder();
             for (int i = 1; i <= 80; i++)
                 data.Append($"\u001b[90m  {i:000}\u001b[0m    历史记录   /   scrollback   \u001b[96m✓\u001b[0m\r\n");
             data.Append("\u001b[2J\u001b[H").Append(Demo);
-            terminal.Feed(Encoding.UTF8.GetBytes(data.ToString()));
+            demoTerminal.Feed(Encoding.UTF8.GetBytes(data.ToString()));
+            demoError = null;
+            ShowTerminalError(null);
             generation++;
             Refresh(true);
             FocusTerminal();
@@ -120,7 +143,7 @@ public sealed partial class MainWindow : Window
     private void Refresh(bool force = false)
     {
         if (terminal == null || closed) return;
-        frame = terminal.Frame(force);
+        activeSurface.Frame = frame = terminal.Frame(force);
         anchor = null;
         updatingHistory = true;
         History.Maximum = frame.History;
@@ -151,6 +174,7 @@ public sealed partial class MainWindow : Window
         if (terminal == null) return;
         if (remote != null)
         {
+            currentPane!.LocalSelection = MouseMode.IsChecked == true;
             FocusTerminal();
             return;
         }
@@ -171,14 +195,18 @@ public sealed partial class MainWindow : Window
 
     private void ShowFailure(Exception ex)
     {
-        terminal?.Dispose();
-        terminal = null;
+        if (currentPane is { } tab)
+        {
+            tab.RenderError = ex.Message;
+            ShowTerminalError(tab.RenderError);
+            return;
+        }
+        demoTerminal?.Dispose();
+        demoTerminal = null;
+        demoError = ex.Message;
         frame = null;
-        Preview.Visibility = Visibility.Collapsed;
-        Error.Text = ex.Message;
-        Error.Visibility = Visibility.Visible;
+        ShowTerminalError(demoError);
         Status.Text = "预览失败";
         Lamp.Fill = new SolidColorBrush(Colors.Salmon);
-        Reload.IsEnabled = false;
     }
 }

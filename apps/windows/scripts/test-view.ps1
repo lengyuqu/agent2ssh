@@ -1,7 +1,9 @@
 #requires -Version 7.3
 # Interactive Win11 desktop. Keep the test window in front while keys are sent.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture)
+param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture,
+      [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
+      [switch]$SftpFixture, [switch]$SplitFixture)
 
 $ErrorActionPreference = 'Stop'
 $path = (Resolve-Path -LiteralPath "$Package/Agent2SSHNative.exe").Path
@@ -17,6 +19,8 @@ public static class WindowProbe {
 [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int width,int height,bool redraw);
 [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint message,IntPtr w,IntPtr l);
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
 }
 '@
 [void][WindowProbe]::SetProcessDpiAwarenessContext(-4)
@@ -30,9 +34,29 @@ function Wait-Ui([int]$ms=250){ Start-Sleep -Milliseconds $ms }
 function Check-Foreground {
     if ([WindowProbe]::GetForegroundWindow() -ne $hw) { throw 'Test window lost foreground. No keys sent.' }
 }
-function Send-Keys([string]$value){ Check-Foreground; [System.Windows.Forms.SendKeys]::SendWait($value); Wait-Ui }
+function Activate-TestWindow {
+    if ([WindowProbe]::GetForegroundWindow() -eq $hw) { return }
+    [void][WindowProbe]::SetForegroundWindow($hw)
+    Wait-Ui 120
+    if ([WindowProbe]::GetForegroundWindow() -ne $hw) {
+        [void][WindowProbe]::ShowWindow($hw,6)
+        Wait-Ui 100
+        [void][WindowProbe]::ShowWindow($hw,9)
+        [void][WindowProbe]::SetForegroundWindow($hw)
+        Wait-Ui 150
+    }
+    Check-Foreground
+}
+function Send-Keys([string]$value){ Activate-TestWindow; [System.Windows.Forms.SendKeys]::SendWait($value); Wait-Ui }
 function Invoke-Button([string]$id) {
-    (Get-Control $id).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $button = Get-Control $id
+    for ($i=0; (!$button -or !$button.Current.IsEnabled) -and $i -lt 36; $i++) {
+        Wait-Ui 80
+        $button = Get-Control $id
+    }
+    if (!$button -or !$button.Current.IsEnabled) { throw "Unavailable button: $id" }
+    try { $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    catch { throw "Could not invoke $id : $($_.Exception.Message)" }
     Wait-Ui
 }
 function Invoke-Toggle([string]$id) {
@@ -41,7 +65,7 @@ function Invoke-Toggle([string]$id) {
 }
 function Get-Events { (Get-Control Bytes).Current.HelpText }
 
-function Open-FixtureHost([int]$Index) {
+function Select-FixtureHost([int]$Index) {
     Invoke-Button HostsTab
     for ($i=0; $i -lt 150 -and (Get-Label Service) -notlike '*2 台主机*'; $i++) { Wait-Ui 200 }
     $items = (Get-Control HostList).FindAll([System.Windows.Automation.TreeScope]::Children,
@@ -49,6 +73,9 @@ function Open-FixtureHost([int]$Index) {
     Assert-View ($items.Count -eq 2 -and $items[0].Current.Name -like 'w3-one*127.0.0.1*') 'Fixture discovery'
     $items[$Index].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Ui
+}
+function Open-FixtureHost([int]$Index) {
+    Select-FixtureHost $Index
     Invoke-Button OpenHost
 }
 
@@ -63,12 +90,10 @@ function Test-RemoteView {
     Assert-View ((Get-Label Bytes) -eq '已收到远端输出') 'No PTY output'
     [void][WindowProbe]::PostMessage($hw,0x50,0,0x4090409)
     Wait-Ui 400
-    Send-Keys 'stty size{ENTER}'
+    Send-PtyLine 'stty size'
     Wait-Ui
     Assert-Anchor
-    Send-Keys 'seq 1 310000'
-    Check-Foreground
-    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Send-PtyLine 'seq 1 310000'
     Invoke-Button ActivityTab
     Assert-View ((Get-Label SessionInfo) -match 'PTY  ([a-f0-9-]+)') 'Missing terminal ID'
     $id = $Matches[1]
@@ -78,10 +103,10 @@ function Test-RemoteView {
         if ($info -match '接收  ([\d,]+) B' -and [long]($Matches[1].Replace(',','')) -gt 2368900) { break }
         Wait-Ui 200
     }
-    Assert-View ($i -lt 180 -and $info.Contains($id)) 'Output stopped or terminal changed'
+    Assert-View ($i -lt 180 -and $info.Contains($id)) "Output stopped or terminal changed: $info"
     Invoke-Button TerminalTab
     Assert-Anchor
-    Send-Keys 'exit{ENTER}'
+    Send-PtyLine 'exit'
     for ($i=0; $i -lt 40 -and (Get-Label Bytes) -ne '已关闭'; $i++) { Wait-Ui 150 }
     Assert-View ((Get-Label Bytes) -eq '已关闭' -and !(Get-Events)) 'No clean close or remote input retained'
     Write-Host "PASS WinUI host selection, terminal $id, background output, resume and exit"
@@ -90,21 +115,432 @@ function Test-RemoteView {
     Invoke-Button ActivityTab
     $prior = Get-Label SessionInfo
     Assert-View ($prior -like 'w3-one*已收到远端输出*' -and !$prior.Contains($id)) 'Reopen'
+    $beforeSwitch = if ($prior -match 'PTY  ([a-f0-9-]{36})') { $Matches[1] } else { throw 'Missing reopened terminal ID' }
     Open-FixtureHost 1
-    Invoke-Button CloseButton
-    Invoke-Button ActivityTab
-    Assert-View ((Get-Label SessionInfo) -eq $prior) 'Cancelled switch'
-    Open-FixtureHost 1
-    Invoke-Button PrimaryButton
     for ($i=0; $i -lt 80 -and (Get-Label TitleLabel) -ne 'w3-two'; $i++) { Wait-Ui 150 }
     for ($i=0; $i -lt 80 -and (Get-Label Bytes) -ne '已收到远端输出'; $i++) { Wait-Ui 150 }
     Invoke-Button ActivityTab
-    Assert-View ((Get-Label SessionInfo) -like 'w3-two*已收到远端输出*') 'Replacement terminal'
+    Assert-View ((Get-Label SessionInfo) -like 'w3-two*已收到远端输出*') 'Other host terminal'
+    Assert-View ((Preview-Pty $beforeSwitch 'w3-one').authorized) 'Opening another host closed the original PTY'
     [void]$app.CloseMainWindow()
     Wait-Ui 500
     Invoke-Button PrimaryButton
     Assert-View ($app.WaitForExit(5000)) 'Close active terminal'
-    Write-Host 'PASS reopen, cancel switch, replace PTY and confirm active window close'
+    Write-Host 'PASS reopen, independent host tabs and confirmed window close'
+}
+
+function Wait-Review([scriptblock]$Condition, [string]$Case, [int]$Seconds=15) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        try { if (& $Condition) { return } } catch [System.Windows.Automation.ElementNotAvailableException] {}
+        Wait-Ui 70
+    } while ($watch.Elapsed.TotalSeconds -lt $Seconds)
+    throw "$Case / $(Get-Label ReviewConnectionStatus) / $(Get-Label GateLabel)"
+}
+
+function Set-PtyText([string]$text) {
+    $inputBox = Get-Control Input
+    Activate-TestWindow
+    $inputBox.SetFocus()
+    Wait-Review { (Get-Label FocusLabel) -eq '终端已聚焦' } 'PTY focused'
+    Check-Foreground
+    $inputBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text)
+    Wait-Ui
+}
+function Send-PtyLine([string]$text) {
+    Set-PtyText $text
+    Activate-TestWindow
+    (Get-Control Input).SetFocus()
+    Send-Keys '{ENTER}'
+}
+
+function Assert-Fixture {
+    $dir = $env:AGENT2SSH_CONFIG_DIR
+    if (!$dir -or (Split-Path $dir -Leaf) -notlike 'Agent2SSH-W3-*' -or
+        !(Test-Path -LiteralPath "$dir/client") -or $env:AGENT2SSH_DAEMON_ADDR -notmatch '^127\.0\.0\.1:\d+$') {
+        throw 'Only use this check with test-pty.ps1 on an isolated fixture'
+    }
+}
+function Fixture-Request([string]$route, [hashtable]$body) {
+    $dir = $env:AGENT2SSH_CONFIG_DIR
+    $token = (Get-Content -Raw -LiteralPath "$dir/daemon.token").Trim()
+    $request = @{
+        Uri="http://$env:AGENT2SSH_DAEMON_ADDR/$route"; NoProxy=$true; TimeoutSec=5; Method='Post'
+        Headers=@{Authorization="Bearer $token"}; ContentType='application/json'
+        Body=($body | ConvertTo-Json -Depth 4 -Compress)
+    }
+    Invoke-RestMethod @request
+}
+function Read-PtyId([string]$alias) {
+    Invoke-Button ActivityTab
+    Wait-Review { (Get-Label SessionInfo) -like "$alias*已收到远端输出*PTY  *" } "$alias connected"
+    $info = Get-Label SessionInfo
+    if ($info -notmatch 'PTY  ([a-f0-9-]{36})') { throw "$alias did not report a terminal ID" }
+    $Matches[1]
+}
+function Preview-Pty([string]$id, [string]$alias) {
+    $preview = Fixture-Request 'terminal/broadcast/preview' @{
+        command='echo w5-preview'
+        targets=@(@{terminal_id=$id;host=$alias},@{terminal_id=[Guid]::Empty.ToString();host=$alias})
+    }
+    $preview.targets[0]
+}
+function Assert-RemoteMarker([string]$file, [string]$value, [string]$alias='w3-two') {
+    Wait-Review {
+        $read = Fixture-Request 'exec' @{host=$alias;command="cat $file"}
+        $read.exit_code -eq 0 -and $read.stdout.Trim() -ceq $value
+    } "Remote marker mismatch for $file" 8
+}
+function Test-Lifecycle {
+    Assert-Fixture
+    Open-FixtureHost 0
+    $original = Read-PtyId 'w3-one'
+    if (!(Preview-Pty $original 'w3-one').authorized) { throw 'Initial terminal is not registered' }
+
+    if ($LifecycleRound -eq 1) {
+        [void](Fixture-Request 'gate/pause' @{source='native';reason='W5 fixture'})
+        Select-FixtureHost 1
+        Wait-Review { !(Get-Control OpenHost).Current.IsEnabled -and (Get-Label Service) -like '*执行已暂停*' } 'Paused gate blocks new terminal'
+        Open-FixtureHost 0
+        if ((Read-PtyId 'w3-one') -ne $original) { throw 'Paused gate changed the existing terminal' }
+        Select-FixtureHost 1
+        [void](Fixture-Request 'gate/resume' @{source='native'})
+        Wait-Review { (Get-Control OpenHost).Current.IsEnabled -and (Get-Label Service) -like '*运行中*' } 'Resume enables host without rediscovery'
+    }
+    Open-FixtureHost 0
+    if ((Read-PtyId 'w3-one') -ne $original) { throw 'Selecting current host replaced its terminal' }
+    Invoke-Button TerminalTab
+    $position = Get-Label CanvasInfo
+    Set-PtyText "w5-unsent-$LifecycleRound"
+    Wait-Review { (Get-Label CanvasInfo) -ne $position } 'Original shell received the partial line'
+
+    Open-FixtureHost 1
+    $replacement = Read-PtyId 'w3-two'
+    if ($replacement -eq $original -or !(Preview-Pty $replacement 'w3-two').authorized) {
+        throw 'The second host did not register a fresh terminal'
+    }
+    Invoke-Button TerminalTab
+    Request-TabClose 'TerminalSessionTab1'
+    Invoke-Button CloseButton
+    if ((Read-PtyId 'w3-two') -ne $replacement -or !(Preview-Pty $original 'w3-one').authorized) {
+        throw 'Cancelling tab closure affected a live terminal'
+    }
+    Invoke-Button TerminalTab
+    Request-TabClose 'TerminalSessionTab1'
+    Invoke-Button PrimaryButton
+    if ((Read-PtyId 'w3-two') -ne $replacement -or !(Preview-Pty $replacement 'w3-two').authorized) {
+        throw 'Closing an unselected tab affected the selected PTY'
+    }
+    Wait-Review { (Preview-Pty $original 'w3-one').error -eq 'terminal is not connected' } 'Old terminal still registered'
+    Invoke-Button TerminalTab
+    $marker = "w5-round-$LifecycleRound"
+    Send-PtyLine "echo $marker > $marker"
+    Assert-RemoteMarker $marker $marker
+
+    [void]$app.CloseMainWindow()
+    Wait-Ui 350
+    Invoke-Button PrimaryButton
+    if (!$app.WaitForExit(6000) -or $app.ExitCode) { throw 'WinUI did not close cleanly' }
+    Wait-Review { (Preview-Pty $replacement 'w3-two').error -eq 'terminal is not connected' } 'Closed terminal still registered'
+    Write-Host "PASS lifecycle $LifecycleRound / return, cancel close, independent close, isolated input, window close"
+}
+
+function Test-TauriHandoff {
+    Assert-Fixture
+    $dir = $env:AGENT2SSH_CONFIG_DIR
+    $hostsHash = (Get-FileHash -LiteralPath "$dir/hosts.json").Hash
+    # Inserting a saved command uses the same Tauri PTY input path and lets
+    # this check run through UI Automation even if Windows moves foreground.
+    $snippet = @{name='W5 handoff';command=('echo w5-tauri-handoff > w5-tauri-handoff' + [char]13)}
+    ConvertTo-Json -InputObject @($snippet) | Set-Content -LiteralPath "$dir/snippets.json" -Encoding utf8NoBOM
+    $info = [Diagnostics.ProcessStartInfo]::new($TauriExecutable)
+    $info.UseShellExecute = $false
+    $info.Environment['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $dir 'handoff-webview2'
+    $desktop = [Diagnostics.Process]::Start($info)
+    try {
+        for ($i=0; $i -lt 120 -and !$desktop.HasExited; $i++) {
+            $desktop.Refresh()
+            if ($desktop.MainWindowHandle -ne [IntPtr]::Zero) { break }
+            Wait-Ui 100
+        }
+        $hw = $desktop.MainWindowHandle
+        if ($hw -eq [IntPtr]::Zero) { throw 'Tauri window did not open' }
+        $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+        [void][WindowProbe]::SetForegroundWindow($hw)
+        function Find-TauriButton([string]$pattern) {
+            $type = [System.Windows.Automation.PropertyCondition]::new(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button)
+            foreach ($node in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$type)) {
+                $point = $node.Current.BoundingRectangle
+                if ($node.Current.Name -match $pattern -and !$point.IsEmpty -and $point.Width -gt 0) { return $node }
+            }
+        }
+        function Invoke-TauriButton([string]$pattern) {
+            Wait-Review { $null -ne (Find-TauriButton $pattern) } "Tauri control unavailable: $pattern"
+            $button = Find-TauriButton $pattern
+            $action = $null
+            if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$action)) {
+                $action.Invoke()
+            } elseif ($button.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$action)) {
+                $action.Toggle()
+            } else {
+                throw "Tauri control has no invokable action: $($button.Current.Name)"
+            }
+        }
+        Invoke-TauriButton '^(Terminal|终端)$'
+        Invoke-TauriButton '^w3-one(?:\s|$)'
+        Wait-Review { $null -ne (Find-TauriButton '^Close session to w3-one|^关闭.*w3-one') } 'Tauri terminal opened'
+        Wait-Ui 1200
+        Invoke-TauriButton '^(Command snippets|命令片段)$'
+        Invoke-TauriButton '^(Insert|插入)(?:$| into focused terminal|到当前聚焦的终端)'
+        Assert-RemoteMarker 'w5-tauri-handoff' 'w5-tauri-handoff'
+        Invoke-TauriButton '^Close session to w3-one|^关闭.*w3-one'
+        Wait-Review { $null -eq (Find-TauriButton '^Close session to w3-one|^关闭.*w3-one') } 'Tauri terminal closed'
+        [void]$desktop.CloseMainWindow()
+        if (!$desktop.WaitForExit(8000) -or $desktop.ExitCode) { throw 'Tauri did not exit normally' }
+        if ((Get-FileHash -LiteralPath "$dir/hosts.json").Hash -ne $hostsHash) { throw 'The shared host configuration changed' }
+        Write-Host 'PASS Tauri used the same host configuration and executed verified PTY input'
+    } finally {
+        if (!$desktop.HasExited) { $desktop.Kill($true); $desktop.WaitForExit() }
+        $desktop.Dispose()
+    }
+}
+
+function Test-Review {
+    $dir = $env:AGENT2SSH_CONFIG_DIR
+    if (!$dir -or (Split-Path $dir -Leaf) -notlike 'Agent2SSH-W3-*' -or
+        !(Test-Path -LiteralPath "$dir/client") -or $env:AGENT2SSH_DAEMON_ADDR -notmatch '^127\.0\.0\.1:\d+$') {
+        throw 'Only use with test-pty.ps1 -Review'
+    }
+    Invoke-Button ApprovalsTab
+    Wait-Review { (Get-Label ReviewConnectionStatus) -like '*事件流在线*' -and (Get-Label GateLabel) -like '允许执行*' } 'Console discovery'
+    $addr = $env:AGENT2SSH_DAEMON_ADDR
+    $transport = [Net.Http.HttpClientHandler]::new()
+    $transport.UseProxy = $false
+    $admin = [Net.Http.HttpClient]::new($transport)
+    $admin.BaseAddress = "http://$addr/"
+    $admin.Timeout = [TimeSpan]::FromSeconds(25)
+    $token = (Get-Content -Raw -LiteralPath "$dir/daemon.token").Trim()
+    $admin.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $token)
+
+    function Review-Get([string]$route) {
+        ConvertFrom-Json -InputObject ($admin.GetStringAsync($route).GetAwaiter().GetResult())
+    }
+    function Start-Exec([string]$command) {
+        $json = @{ host='w3-two'; command=$command; source='mcp'; reason='隔离验收'; change_id='W4-TEST' } | ConvertTo-Json -Compress
+        $body = [Net.Http.StringContent]::new($json, [Text.Encoding]::UTF8, 'application/json')
+        $admin.PostAsync('exec', $body)
+    }
+    function Wait-Card([string]$command) {
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $card = @(Review-Get 'approvals' | Where-Object command -CEQ $command | Where-Object status -EQ 'pending')
+            if ($card.Count -eq 1) {
+                $id = $card[0].id
+                Wait-Review { (Get-Label "Command-$id") -ceq $command } "Missing command card $command"
+                return $id
+            }
+            Wait-Ui 70
+        } while ($watch.Elapsed.TotalSeconds -lt 10)
+        $observed = @(Review-Get 'approvals' | Select-Object -Last 8 command,status | ConvertTo-Json -Compress)
+        $terminalAudit = @(Review-Get 'audit?limit=5&host=w3-one' | Select-Object command,decision,outcome | ConvertTo-Json -Compress)
+        throw "No pending request for $command / approvals $observed / latest PTY audit $terminalAudit"
+    }
+    function Wait-Decision([string]$id, [string]$status) {
+        Wait-Review { (Get-Label "Decision-$id") -eq $status } "Expected $status for $id"
+    }
+    function Check-Exec($task, [string]$output) {
+        $response = $task.GetAwaiter().GetResult()
+        try {
+            $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+            if ($output) {
+                if (!$response.IsSuccessStatusCode -or (ConvertFrom-Json $body).stdout -cne $output) {
+                    throw "Unexpected execution output: $body"
+                }
+            } elseif ($response.IsSuccessStatusCode) { throw "Unexpected execution: $body" }
+        } finally { $response.Dispose() }
+    }
+    function Test-ReviewFaults {
+        $file = Join-Path $dir 'relay.port'
+        $info = [Diagnostics.ProcessStartInfo]::new('python.exe')
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        foreach ($arg in "$PSScriptRoot/review-fault-proxy.py", ($addr.Split(':')[-1]), $file) { $info.ArgumentList.Add($arg) }
+        $relay = [Diagnostics.Process]::Start($info)
+        $probe = $null
+        $faultRunFailed = $false
+        try {
+            for ($i=0; $i -lt 60 -and !(Test-Path -LiteralPath $file) -and !$relay.HasExited; $i++) { Wait-Ui 80 }
+            $port = [int](Get-Content -Raw -LiteralPath $file)
+            $relayAddr = "127.0.0.1:$port"
+            function Control-Relay([string]$route) {
+                Invoke-RestMethod "http://$relayAddr/__fixture/$route" -NoProxy -TimeoutSec 3
+            }
+            $info = [Diagnostics.ProcessStartInfo]::new($path)
+            $info.UseShellExecute = $false
+            $info.Environment['AGENT2SSH_DAEMON_ADDR'] = $relayAddr
+            $probe = [Diagnostics.Process]::Start($info)
+            for ($i=0; $i -lt 100 -and $probe.MainWindowHandle -eq [IntPtr]::Zero -and !$probe.HasExited; $i++) {
+                Wait-Ui 100
+                $probe.Refresh()
+            }
+            $relayWindow = $probe.MainWindowHandle
+            if ($relayWindow -eq [IntPtr]::Zero) { throw 'Fault-run window did not open' }
+            $window = [System.Windows.Automation.AutomationElement]::FromHandle($relayWindow)
+            [void][WindowProbe]::SetForegroundWindow($relayWindow)
+            Wait-Review { (Get-Label PreviewStatus) -like '*回读成功*' } 'Fault-run window ready'
+            Invoke-Button ApprovalsTab
+            Wait-Review { (Get-Label ReviewConnectionStatus) -like '*事件流在线*' } 'Relay console discovery'
+
+            [void](Control-Relay 'cut')
+            Wait-Review { (Get-Label ReviewConnectionStatus) -like '*事件流中断*' } 'SSE disconnect visible'
+            $command = 'echo W4CHECK_gap'
+            $job = Start-Exec $command
+            $id = Wait-Card $command
+            [void](Control-Relay 'restore')
+            Wait-Review { (Get-Label ReviewConnectionStatus) -like '*事件流在线*' } 'SSE reconnect'
+            $match = [System.Windows.Automation.PropertyCondition]::new(
+                [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "Command-$id")
+            if ($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $match).Count -ne 1) {
+                throw 'Reconnected console did not retain exactly one card'
+            }
+            $approve = "/approvals/$id/approve"
+            [void](Control-Relay "drop?$approve")
+            Invoke-Button "Approve-$id"
+            Check-Exec $job ('W4CHECK_gap' + [char]10)
+            Wait-Decision $id '已批准'
+            if ((Control-Relay 'counts').$approve -ne 1) { throw 'Approve was replayed after EOF' }
+
+            [void](Control-Relay 'drop?/gate/pause')
+            Invoke-Button GateAction
+            Wait-Review { (Get-Label GateLabel) -like '执行已暂停*' } 'Pause read back after EOF'
+            if ((Control-Relay 'counts').'/gate/pause' -ne 1 -or
+                (Get-Label GateNotice) -notlike '*已重新读取*') { throw 'Pause replay or missing read-back status' }
+            Invoke-Button GateAction
+            Wait-Review { (Get-Label GateLabel) -like '允许执行*' } 'Gate active after fault test'
+            Invoke-Button ActivityTab
+            Wait-Review { (Get-Label DaemonActivity) -like '*事件流已恢复*事件流中断*' } 'Visible gap and recovery markers'
+            Write-Host 'PASS real SSE cut and recovery, lost approve/pause replies, one POST each and read-back'
+
+            $oldPid = (Review-Get 'health').pid
+            $cli = Join-Path (Split-Path $path) 'tools/agent2ssh.exe'
+            & $cli daemon stop | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture daemon stop failed' }
+            & $cli daemon start
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture daemon restart failed' }
+            $newPid = (Review-Get 'health').pid
+            if ($oldPid -eq $newPid) { throw 'Fixture daemon PID did not change' }
+            Invoke-Button ReviewDiscover
+            Wait-Review { (Get-Label ReviewConnectionStatus) -like "daemon $newPid*事件流在线*" } 'Rediscovered restarted daemon' 25
+            if ((Get-Label DaemonActivity) -like '*事件流已恢复*事件流中断*') { throw 'Old instance activity leaked into new instance' }
+            Write-Host 'PASS daemon restart and clean rediscovery'
+        } catch {
+            $faultRunFailed = $true
+            throw
+        } finally {
+            $closeFailed = $false
+            if ($probe) {
+                if (!$probe.HasExited) {
+                    [void]$probe.CloseMainWindow()
+                    if (!$probe.WaitForExit(5000)) { $probe.Kill(); $probe.WaitForExit(); $closeFailed = $true }
+                }
+                if ($probe.ExitCode) { $closeFailed = $true }
+                $probe.Dispose()
+            }
+            if (!$relay.HasExited) { $relay.Kill(); $relay.WaitForExit() }
+            $relay.Dispose()
+            if ($closeFailed -and !$faultRunFailed) { throw 'Fault-run window did not close normally' }
+            if ($closeFailed) { Write-Warning 'Fault-run window did not close normally' }
+        }
+    }
+    try {
+        $command = 'echo W4CHECK_approved'
+        $job = Start-Exec $command
+        $id = Wait-Card $command
+        $button = (Get-Control "Approve-$id").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        $button.Invoke()
+        try { $button.Invoke() } catch [System.Windows.Automation.ElementNotEnabledException] {} catch [System.Windows.Automation.ElementNotAvailableException] {}
+        Check-Exec $job ('W4CHECK_approved' + [char]10)
+        Wait-Decision $id '已批准'
+        $command = 'echo W4CHECK_rejected'
+        $job = Start-Exec $command
+        $id = Wait-Card $command
+        Invoke-Button "Reject-$id"
+        Check-Exec $job ''
+        Wait-Decision $id '已拒绝'
+        $command = 'echo W4EXPIRE'
+        $job = Start-Exec $command
+        $id = Wait-Card $command
+        Check-Exec $job ''
+        Wait-Decision $id '已过期'
+        $command = 'echo W4CHECK_external'
+        $job = Start-Exec $command
+        $id = Wait-Card $command
+        $response = $admin.PostAsync("approvals/$id/reject", $null).GetAwaiter().GetResult()
+        try { [void]$response.EnsureSuccessStatusCode() } finally { $response.Dispose() }
+        Check-Exec $job ''
+        Wait-Decision $id '已拒绝'
+        Write-Host 'PASS external exec approval, repeated click, rejection, expiry and external decision'
+
+        Invoke-Button GateAction
+        Wait-Review { (Get-Label GateLabel) -like '执行已暂停*' } 'Gate pause'
+        $response = (Start-Exec 'echo W4CHECK_paused').GetAwaiter().GetResult()
+        try { if ([int]$response.StatusCode -ne 423) { throw "Expected HTTP 423 while paused, got $($response.StatusCode)" } }
+        finally { $response.Dispose() }
+        Invoke-Button GateAction
+        Wait-Review { (Get-Label GateLabel) -like '允许执行*' -and (Get-Control GateAction).Current.IsEnabled } 'Gate resume'
+        Write-Host 'PASS pause blocks a new request, resume reads back active'
+
+        Open-FixtureHost 0
+        Wait-Review { (Get-Label Bytes) -eq '已收到远端输出' } 'PTY ready'
+        [void][WindowProbe]::PostMessage($hw,0x50,0,0x4090409)
+        Wait-Ui 400
+        $command = 'echo W4CHECKPTY'
+        Send-PtyLine $command
+        Invoke-Button ApprovalsTab
+        $id = Wait-Card $command
+        Invoke-Button "Approve-$id"
+        Wait-Decision $id '已批准'
+        Wait-Review {
+            @(Review-Get 'audit?limit=50&host=w3-one' | Where-Object {
+                $_.command -eq "terminal command $command" -and $_.decision -eq 'approved'
+            }).Count -eq 1
+        } 'Exact approved PTY audit and write count'
+
+        Invoke-Button TerminalTab
+        Send-PtyLine 'for i in {1..18}; do seq 1 1200; sleep 0.2; done'
+        Invoke-Button ActivityTab
+        $before = Get-Label SessionInfo
+        $command = 'echo W4CHECK_parallel'
+        $job = Start-Exec $command
+        Invoke-Button ApprovalsTab
+        $id = Wait-Card $command
+        Invoke-Button "Approve-$id"
+        Check-Exec $job ('W4CHECK_parallel' + [char]10)
+        Wait-Decision $id '已批准'
+        Invoke-Button ActivityTab
+        if ($before -eq (Get-Label SessionInfo)) { throw 'No additional terminal output while reviewing' }
+        $tab = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, '审计'))
+        $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Wait-Review { $null -ne (Get-Control AuditHost) } 'Audit filter ready'
+        $filter = (Get-Control AuditHost).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $filter.SetValue('w3-one')
+        Invoke-Button AuditRefresh
+        Wait-Review { (Get-Label AuditStatus) -like 'w3-one*条*' } 'Host-filtered audit view'
+        $auditRow = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::NameProperty, '授权 · 已批准   ·   human   ·   结果 · 已送入终端')
+        Wait-Review { $null -ne $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $auditRow) } 'PTY row shows delivery'
+        Write-Host 'PASS same-window PTY decision, concurrent output, host-filtered audit and terminal delivery wording'
+
+        [void]$app.CloseMainWindow()
+        Wait-Ui 350
+        Invoke-Button PrimaryButton
+        if (!$app.WaitForExit(5000)) { throw 'Console with a terminal did not close' }
+        if (!(Review-Get 'health').ok) { throw 'Closing the console closed the shared daemon' }
+        Test-ReviewFaults
+    } finally { $admin.Dispose() }
 }
 
 function Assert-View($Condition, [string]$Case) {
@@ -152,7 +588,13 @@ function Test-ChineseInput {
     Write-Host 'PASS Chinese composition, navigation, cancel, focus loss and four lines'
 }
 
+if ($TauriExecutable) { Test-TauriHandoff; return }
+if ($ManagementFixture) { . "$PSScriptRoot/management-view.ps1" }
+if ($TabsFixture -or $LifecycleRound -or $SftpFixture -or $SplitFixture) { . "$PSScriptRoot/tabs-view.ps1" }
+if ($SftpFixture -or $SplitFixture) { . "$PSScriptRoot/sftp-view.ps1" }
+if ($SplitFixture) { . "$PSScriptRoot/split-view.ps1" }
 $app=[Diagnostics.Process]::Start($path)
+$viewFailed = $false
 try {
     for($i=0; $i -lt 100; $i++){
         Wait-Ui 100
@@ -174,9 +616,15 @@ try {
         Wait-Ui 300
     }
 
-    Check-Foreground
+    Activate-TestWindow
     Assert-View ((Get-Label PreviewStatus) -like '*回读成功*') 'Startup'
     Assert-Anchor
+    if ($SftpFixture) { Test-SftpView; return }
+    if ($TabsFixture) { Test-TerminalTabs; return }
+    if ($SplitFixture) { Test-SplitView; return }
+    if ($ManagementFixture) { Test-ManagementView; return }
+    if ($LifecycleRound) { Test-Lifecycle; return }
+    if ($ReviewFixture) { Test-Review; return }
     if ($RemoteFixture) { Test-RemoteView; return }
     if ($ChineseIme) { Test-ChineseInput }
     Send-Keys '{F6}'
@@ -225,11 +673,27 @@ try {
     Send-Keys '^c'
     Assert-View ((Get-Label Bytes) -eq '03') 'Interrupt'
     Write-Host "PASS focus, keys, screen switch, history, font, resize, restore and fullscreen / $(Get-Label CanvasInfo)"
+} catch {
+    $viewFailed = $true
+    throw
 } finally {
+    $closeFailure = $null
     if(!$app.HasExited) {
         [void]$app.CloseMainWindow()
-        if(!$app.WaitForExit(4000)){ $app.Kill(); throw "Window hung" }
+        if (!$app.WaitForExit(800) -and $window) {
+            try {
+                $confirm = Get-Control PrimaryButton
+                if ($confirm) {
+                    $confirm.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                }
+            } catch [System.Windows.Automation.ElementNotAvailableException] {}
+        }
+        if(!$app.WaitForExit(4000)){ $app.Kill(); $closeFailure = 'Window was terminated after close timed out' }
     }
-    if ($app.ExitCode) { throw "App exited with $($app.ExitCode)" }
+    if (!$closeFailure -and $app.HasExited -and $app.ExitCode) { $closeFailure = "App exited with $($app.ExitCode)" }
     $app.Dispose()
+    if ($closeFailure) {
+        if (!$viewFailed) { throw $closeFailure }
+        Write-Warning $closeFailure
+    }
 }

@@ -334,10 +334,7 @@ fn listing(sftp: &Sftp, path: &Path) -> Result<Value> {
         .readdir(path)?
         .into_iter()
         .filter_map(|(path, stat)| {
-            let name = path.file_name()?.to_str()?;
-            if matches!(name, "." | "..") {
-                return None;
-            }
+            let name = agent2ssh::core::sftp_child_name(&resolved, &path)?;
             Some(Entry {
                 name: name.to_owned(),
                 kind: kind(&stat),

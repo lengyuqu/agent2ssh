@@ -1,0 +1,186 @@
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Agent2SSHNative;
+
+internal sealed record HostGroup(string Id, string Name, string Color, int SortOrder)
+{
+    public override string ToString() => Name;
+}
+
+internal sealed record HostProxy(string Id, string Name, string Protocol, string Host, int Port, string? Username)
+{
+    public override string ToString() => $"{Name} · {Protocol} · {Host}:{Port}";
+}
+
+internal sealed record ManagedKey(string Name, string PrivatePath, string PublicPath, string? PublicKey,
+    string KeyType, DateTimeOffset? CreatedAt)
+{
+    public override string ToString() => $"{Name} · {KeyType}";
+}
+
+internal sealed record CredentialStatus(bool Initialized, bool Unlocked, string? MigrationWarning)
+{
+    internal string Label => Unlocked ? "凭据库已解锁" : Initialized ? "凭据库已锁定" : "尚未设置主密码";
+}
+
+internal sealed record AuthPrompt(string Nonce, string PromptText)
+{
+    public override string ToString() => $"{Nonce[..Math.Min(8, Nonce.Length)]} · {PromptText}";
+}
+
+internal sealed record AuthPrompts(AuthPrompt[] Pending);
+internal sealed record PromptReceipt(string Nonce, string Status);
+internal sealed record KeyAlgorithm(string Algorithm);
+// This response predates the native API and uses camelCase. The trust write
+// uses the daemon's separate snake_case request contract.
+internal sealed record HostFingerprint(string Host, string Address,
+    [property: JsonPropertyName("hostKeyAlgorithm")] string HostKeyAlgorithm,
+    [property: JsonPropertyName("fingerprintSha256")] string FingerprintSha256, bool Trusted,
+    [property: JsonPropertyName("expectedHostKeyAlgorithm")] string? ExpectedHostKeyAlgorithm,
+    [property: JsonPropertyName("expectedFingerprintSha256")] string? ExpectedFingerprintSha256);
+internal sealed record TrustImport(int Imported, int Skipped, int Conflicts);
+internal sealed record SystemTrust(string HostName, int Port, string Path, string BackupPath, string Revision,
+    int Matching, int Removed);
+
+internal sealed class ManagementResultUnknownException(Exception inner)
+    : IOException("结果待确认。请刷新并核对 daemon 中的实际状态，再决定是否提交。", inner);
+
+internal sealed partial class DaemonClient
+{
+    internal Task<HostEntry[]> Hosts(CancellationToken ct) => ReadReview<HostEntry[]>("hosts", ct);
+    internal Task<HostGroup[]> Groups(CancellationToken ct) => ReadReview<HostGroup[]>("host-groups", ct);
+    internal Task<HostProxy[]> Proxies(CancellationToken ct) => ReadReview<HostProxy[]>("proxies", ct);
+    internal Task<ManagedKey[]> Keys(CancellationToken ct) => ReadReview<ManagedKey[]>("keys", ct);
+    internal Task<KeyAlgorithm> DefaultKey(CancellationToken ct) => ReadReview<KeyAlgorithm>("keys/default-algorithm", ct);
+    internal Task<CredentialStatus> Credentials(CancellationToken ct) =>
+        ReadReview<CredentialStatus>("secrets/status", ct);
+    internal Task<AuthPrompts> Prompts(CancellationToken ct) => ReadReview<AuthPrompts>("prompts/pending", ct);
+
+    internal Task<HostEntry> SaveHost(HostEntry? original, HostEntry profile, string? password, string? passphrase,
+        CancellationToken ct) => Manage<HostEntry>(HttpMethod.Put, "hosts",
+        new { intent = original == null ? "create" : "update", originalName = original?.Name, expected = original,
+            host = WithSecrets(profile, password, passphrase) }, ct);
+
+    internal Task DeleteHost(string host, CancellationToken ct) =>
+        Manage<JsonElement>(HttpMethod.Delete, $"hosts/{Segment(host)}", null, ct);
+    internal Task<HostEntry[]> ImportHosts(string? path, CancellationToken ct) =>
+        Manage<HostEntry[]>(HttpMethod.Post, "hosts/import", new { path }, ct);
+    internal Task<HostFingerprint> Fingerprint(string host, CancellationToken ct) =>
+        Manage<HostFingerprint>(HttpMethod.Post, $"hosts/{Segment(host)}/fingerprint", null, ct, readOnly: true);
+    internal Task<HostFingerprint> TrustFingerprint(HostFingerprint shown, CancellationToken ct) =>
+        Manage<HostFingerprint>(HttpMethod.Post, $"hosts/{Segment(shown.Host)}/trust",
+            new JsonObject
+            {
+                ["address"] = shown.Address,
+                ["host_key_algorithm"] = shown.HostKeyAlgorithm,
+                ["fingerprint_sha256"] = shown.FingerprintSha256,
+                // The daemon requires this field even at first sight.
+                ["expected_fingerprint_sha256"] = shown.ExpectedFingerprintSha256
+            }, ct);
+
+    internal Task<HostGroup> SaveGroup(HostGroup group, CancellationToken ct) =>
+        Manage<HostGroup>(HttpMethod.Post, "host-groups", group, ct);
+    internal Task DeleteGroup(string id, CancellationToken ct) =>
+        Manage<JsonElement>(HttpMethod.Delete, $"host-groups/{Segment(id)}", null, ct);
+    internal Task<HostProxy> SaveProxy(HostProxy proxy, string? password, CancellationToken ct) =>
+        Manage<HostProxy>(HttpMethod.Post, "proxies", WithSecrets(proxy, password, null), ct);
+    internal Task DeleteProxy(string id, CancellationToken ct) =>
+        Manage<JsonElement>(HttpMethod.Delete, $"proxies/{Segment(id)}", null, ct);
+    internal Task Retain(string host, bool retain, CancellationToken ct) =>
+        Manage<JsonElement>(HttpMethod.Post, $"connections/{Segment(host)}/{(retain ? "connect" : "disconnect")}", null, ct);
+
+    internal Task<ManagedKey> GenerateKey(string name, string algorithm, string? comment, CancellationToken ct) =>
+        Manage<ManagedKey>(HttpMethod.Post, "keys/generate", new { name, algorithm, comment }, ct);
+    internal Task<ManagedKey> ImportKey(string path, string? name, CancellationToken ct) =>
+        Manage<ManagedKey>(HttpMethod.Post, "keys/import", new { sourcePath = path, name }, ct);
+    internal Task DeleteKey(string name, CancellationToken ct) =>
+        Manage<JsonElement>(HttpMethod.Delete, $"keys/by-name/{Segment(name)}", null, ct);
+    internal Task RememberPassphrase(string host, string passphrase, CancellationToken ct) =>
+        Manage<JsonElement>(HttpMethod.Put, $"passphrase-cache/{Segment(host)}", new { passphrase }, ct);
+    internal Task ForgetPassphrase(string? host, CancellationToken ct) =>
+        Manage<JsonElement>(HttpMethod.Delete, host == null ? "passphrase-cache" : $"passphrase-cache/{Segment(host)}", null, ct);
+
+    internal Task<CredentialStatus> Unlock(bool initialize, string password, CancellationToken ct) =>
+        Manage<CredentialStatus>(HttpMethod.Post, "secrets/unlock", new { intent = initialize ? "initialize" : "unlock", password }, ct);
+    internal Task<CredentialStatus> ChangePassword(string newPassword, CancellationToken ct) =>
+        Manage<CredentialStatus>(HttpMethod.Post, "secrets/change-password", new { newPassword }, ct);
+    internal Task<PromptReceipt> AnswerPrompt(string nonce, string answer, CancellationToken ct) =>
+        Manage<PromptReceipt>(HttpMethod.Post, "prompts/respond", new { nonce, answer }, ct);
+
+    internal Task<TrustImport> ImportTrust(string? path, bool preview, CancellationToken ct) =>
+        Manage<TrustImport>(HttpMethod.Post, "known-hosts/import", new { path, preview }, ct, readOnly: preview);
+    internal Task<SystemTrust> ForgetSystemTrust(string hostName, int port, string expectedPath, string? confirmRevision,
+        CancellationToken ct) => Manage<SystemTrust>(HttpMethod.Post, "known-hosts/system/forget",
+            new { hostName, port, expectedPath, confirmRevision }, ct, readOnly: confirmRevision == null);
+
+    private static string Segment(string name)
+    {
+        if (name is "." or "..") throw new ArgumentException("此名称不支持作为接口路径");
+        return Uri.EscapeDataString(name);
+    }
+
+    private static JsonObject WithSecrets<T>(T profile, string? password, string? passphrase)
+    {
+        var body = JsonSerializer.SerializeToNode(profile, ReviewJson)!.AsObject();
+        if (password != null) body["password"] = password;
+        if (passphrase != null) body["passphrase"] = passphrase;
+        return body;
+    }
+
+    private async Task<T> Manage<T>(HttpMethod method, string path, object? body, CancellationToken ct,
+        bool readOnly = false, HttpClient? transport = null)
+    {
+        await Verify(ct).ConfigureAwait(false);
+        // A body object and disabled Expect: 100-continue keep an empty write
+        // from being replayed by the HTTP/1.1 handler on a lost response.
+        using var request = new HttpRequestMessage(method, path)
+        {
+            Content = body == null ? new ByteArrayContent([]) : JsonContent.Create(body, options: ReviewJson)
+        };
+        request.Headers.ExpectContinue = false;
+        try
+        {
+            using var response = await (transport ?? managementHttp).SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                if (!readOnly && (int)response.StatusCode >= 500)
+                    throw new ManagementResultUnknownException(new HttpRequestException(null, null, response.StatusCode));
+                string message = $"daemon 返回 {(int)response.StatusCode}";
+                var diagnostic = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    using var document = JsonDocument.Parse(diagnostic);
+                    var error = document.RootElement;
+                    if (error.ValueKind == JsonValueKind.Object && error.TryGetProperty("error", out var detail)
+                        && detail.ValueKind == JsonValueKind.String)
+                        message = detail.GetString() ?? message;
+                    if (transport == filesHttp && response.StatusCode == HttpStatusCode.TooManyRequests &&
+                        error.ValueKind == JsonValueKind.Object && error.TryGetProperty("sftp_retry_after_secs", out var retry)
+                        && retry.ValueKind == JsonValueKind.Number && retry.TryGetInt32(out int seconds) && seconds is >= 1 and <= 300)
+                        throw new TerminalFileRateLimitException(seconds, message);
+                }
+                catch (JsonException) { }
+                throw new HttpRequestException(message, null, response.StatusCode);
+            }
+            var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            if (bytes.Length == 0 && typeof(T) == typeof(JsonElement))
+                return (T)(object)default(JsonElement);
+            return JsonSerializer.Deserialize<T>(bytes, ReviewJson) ??
+                throw new InvalidDataException("daemon 返回空结果");
+        }
+        catch (Exception ex) when (!readOnly && !ct.IsCancellationRequested &&
+            (ex is HttpRequestException { StatusCode: null } or OperationCanceledException or JsonException or InvalidDataException))
+        {
+            throw new ManagementResultUnknownException(ex);
+        }
+    }
+}

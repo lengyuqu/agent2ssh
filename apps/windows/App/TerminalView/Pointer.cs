@@ -1,5 +1,6 @@
 using System;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Windows.ApplicationModel.DataTransfer;
@@ -13,43 +14,65 @@ public sealed partial class MainWindow
     private (int Start, int End)? selection;
     private int? anchor;
     private bool reporting;
+    private Point mousePosition;
 
-    private void BindPointer()
+    private void BindPointer(Grid surface, TerminalPane? pane)
     {
-        Surface.PointerWheelChanged += (_, e) =>
+        surface.PointerWheelChanged += (_, e) =>
         {
-            int delta = Math.Sign(e.GetCurrentPoint(Surface).Properties.MouseWheelDelta);
+            if (pane != currentPane) ActivatePane(pane);
+            if (pane != currentPane) return;
+            int delta = Math.Sign(e.GetCurrentPoint(surface).Properties.MouseWheelDelta);
             if (Held(VirtualKey.Control)) ChangeFont(fontSize + delta);
             else if (frame != null) ScrollTo(frame.Offset - delta * 3);
             e.Handled = true;
         };
-        Surface.PointerPressed += (_, e) =>
+        surface.PointerPressed += (_, e) =>
         {
-            var point = e.GetCurrentPoint(Surface);
-            if (terminal == null || frame == null || !point.Properties.IsLeftButtonPressed) return;
+            var point = e.GetCurrentPoint(surface);
+            if (!point.Properties.IsLeftButtonPressed) return;
+            if (pane != currentPane) ActivatePane(pane);
+            if (pane != currentPane) return;
+            if (terminal == null || frame == null) return;
             FocusTerminal();
             selection = null;
             reporting = (remote == null ? mouse : remote.Writable && terminal.MouseTracking && MouseMode.IsChecked != true)
                 && !Held(VirtualKey.Shift);
-            if (reporting) ReportButton(true, point.Position);
+            if (reporting) ReportButton(true, mousePosition = point.Position);
             else anchor = Hit(point.Position);
-            Surface.CapturePointer(e.Pointer);
+            surface.CapturePointer(e.Pointer);
             Preview.Invalidate();
             e.Handled = true;
         };
-        Surface.PointerMoved += (_, e) =>
+        surface.PointerMoved += (_, e) =>
         {
-            UpdateSelection(e.GetCurrentPoint(Surface).Position);
+            if (pane != currentPane) return;
+            mousePosition = e.GetCurrentPoint(surface).Position;
+            UpdateSelection(mousePosition);
         };
-        Surface.PointerReleased += (_, e) =>
+        surface.PointerReleased += (_, e) =>
         {
-            if (reporting) ReportButton(false, e.GetCurrentPoint(Surface).Position);
-            else UpdateSelection(e.GetCurrentPoint(Surface).Position);
+            if (pane != currentPane) return;
+            if (reporting) ReportButton(false, e.GetCurrentPoint(surface).Position);
+            else UpdateSelection(e.GetCurrentPoint(surface).Position);
             reporting = false;
             anchor = null;
-            Surface.ReleasePointerCapture(e.Pointer);
+            surface.ReleasePointerCapture(e.Pointer);
         };
-        Surface.PointerCaptureLost += (_, _) => { anchor = null; reporting = false; };
+        surface.PointerCaptureLost += (_, _) => { if (pane == currentPane) ResetPointerGesture(); };
+    }
+
+    private void EndPointerGesture()
+    {
+        ResetPointerGesture();
+        Surface.ReleasePointerCaptures();
+    }
+
+    private void ResetPointerGesture()
+    {
+        if (reporting && (remote == null || remote.Writable)) ReportButton(false, mousePosition);
+        reporting = false;
+        anchor = null;
     }
 
     private void UpdateSelection(Point position)

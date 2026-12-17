@@ -3,8 +3,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Microsoft.UI.Input;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.System;
 using Windows.UI.Core;
@@ -17,46 +20,70 @@ public sealed partial class MainWindow
     private int revision, sequence;
     private string preedit = "";
     private readonly Queue<string> records = new();
+    private TextBox Input = null!;
 
     private void BindInput()
     {
         Root.PreviewKeyDown += OnKey;
+        ReplaceTerminalInput();
+    }
+
+    private void ReplaceTerminalInput()
+    {
+        // Give each activation a fresh IME host. A late committed composition
+        // on the detached editor belongs to the pane that was left.
+        var editor = new TextBox
+        {
+            MinWidth = 0, MinHeight = 0, Width = 80, Padding = new Thickness(0),
+            BorderThickness = new Thickness(0), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            Opacity = .01, FontFamily = new FontFamily("Cascadia Mono"), IsSpellCheckEnabled = false,
+            IsTextPredictionEnabled = false, PreventKeyboardDisplayOnProgrammaticFocus = true
+        };
+        AutomationProperties.SetName(editor, "终端输入");
+        AutomationProperties.SetAutomationId(editor, "Input");
+        Input = editor;
+        InputLayer.Children.Clear();
+        InputLayer.Children.Add(editor);
+
         // Some IMEs finalize the raw phonetic spelling while focus is moving.
         // Invalidate that pending edit before the later LostFocus notification.
-        Input.LosingFocus += (_, _) =>
+        editor.LosingFocus += (sender, _) =>
         {
-            if (focused && terminal != null) Capture("焦点", terminal.Focus(false));
-            focused = false;
-            CancelComposition();
+            if (ReferenceEquals(Input, sender)) LeaveTerminalInput();
         };
-        Input.LostFocus += (_, _) =>
+        editor.LostFocus += (sender, _) =>
         {
+            if (!ReferenceEquals(Input, sender)) return;
             CancelComposition();
             UpdateFocus();
         };
-        Input.GotFocus += (_, _) => UpdateFocus();
-        Input.Paste += (_, e) => { e.Handled = true; Paste(Input, new RoutedEventArgs()); };
-        Input.TextCompositionStarted += (_, _) =>
+        editor.GotFocus += (sender, _) => { if (ReferenceEquals(Input, sender)) UpdateFocus(); };
+        editor.Paste += (sender, e) =>
         {
-            if (!focused) return;
+            e.Handled = true;
+            if (ReferenceEquals(Input, sender)) Paste(sender, new RoutedEventArgs());
+        };
+        editor.TextCompositionStarted += (sender, _) =>
+        {
+            if (!ReferenceEquals(Input, sender) || !focused) return;
             if (frame != null && frame.Offset != frame.History) ScrollTo(frame.History);
             composing = true;
             revision++;
             Record("组合开始");
         };
-        Input.TextCompositionChanged += (_, _) => PreviewText("组合更新");
-        Input.TextCompositionEnded += (_, _) =>
+        editor.TextCompositionChanged += (sender, _) => { if (ReferenceEquals(Input, sender)) PreviewText("组合更新"); };
+        editor.TextCompositionEnded += (sender, _) =>
         {
-            if (!focused || !composing) return;
+            if (!ReferenceEquals(Input, sender) || !focused || !composing) return;
             composing = false;
             preedit = "";
             Record("组合结束");
             Preview.Invalidate();
             QueueText();
         };
-        Input.TextChanged += (_, _) =>
+        editor.TextChanged += (sender, _) =>
         {
-            if (!focused) return;
+            if (!ReferenceEquals(Input, sender) || !focused) return;
             if (composing) PreviewText("文本更新");
             else if (Input.Text.Length > 0) QueueText();
         };
@@ -75,9 +102,10 @@ public sealed partial class MainWindow
     private void QueueText()
     {
         int token = ++revision;
-        Input.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        var editor = Input;
+        editor.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (token == revision && !closed && focused && !composing &&
+            if (Input == editor && token == revision && !closed && focused && !composing &&
                 ReferenceEquals(FocusManager.GetFocusedElement(Root.XamlRoot), Input)) CommitText();
         });
     }
@@ -100,6 +128,14 @@ public sealed partial class MainWindow
         composing = false;
         preedit = "";
         if (Input.Text.Length != 0) Input.Text = "";
+    }
+
+    private void LeaveTerminalInput()
+    {
+        if (focused && terminal != null && (remote == null || remote.Writable))
+            Capture("焦点", terminal.Focus(false));
+        focused = false;
+        CancelComposition();
     }
 
     private void FocusTerminal()
@@ -125,8 +161,49 @@ public sealed partial class MainWindow
     private static bool Held(VirtualKey key) =>
         (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
 
-    private void OnKey(object sender, KeyRoutedEventArgs e)
+    private async void OnKey(object sender, KeyRoutedEventArgs e)
     {
+        bool ctrl = Held(VirtualKey.Control), shift = Held(VirtualKey.Shift), alt = Held(VirtualKey.Menu);
+        if (ctrl && alt && !shift && !remotePage && currentPane?.Group.Layout is PaneBranch &&
+            e.Key is VirtualKey.Left or VirtualKey.Right)
+        {
+            e.Handled = true;
+            CyclePanes(e.Key == VirtualKey.Left ? -1 : 1);
+            return;
+        }
+        if (ctrl && !alt)
+        {
+            if (shift && !remotePage && currentPane != null && e.Key is VirtualKey.D or VirtualKey.E)
+            {
+                e.Handled = true;
+                SplitCurrentHost(e.Key == VirtualKey.D ? SplitRight : SplitBelow, new RoutedEventArgs());
+                return;
+            }
+            if (shift && e.Key == VirtualKey.F && !remotePage && currentPane != null)
+            {
+                e.Handled = true;
+                ToggleFiles(FilesToggle, new RoutedEventArgs());
+                return;
+            }
+            if (e.Key == VirtualKey.Tab && tabs.Count > 0)
+            {
+                e.Handled = true;
+                CycleTerminalTabs(shift ? -1 : 1);
+                return;
+            }
+            if (shift && e.Key == VirtualKey.T && (TerminalPage.Visibility == Visibility.Visible || HostsPage.Visibility == Visibility.Visible))
+            {
+                e.Handled = true;
+                NewTerminalTab();
+                return;
+            }
+            if (shift && e.Key == VirtualKey.W && !remotePage && currentPane is { } tab)
+            {
+                e.Handled = true;
+                await ClosePane(tab);
+                return;
+            }
+        }
         if (terminal == null || composing || !AcceptInput) return;
         if (e.Key == VirtualKey.F6)
         {
@@ -141,7 +218,6 @@ public sealed partial class MainWindow
             return;
         }
         if (!focused) return;
-        bool ctrl = Held(VirtualKey.Control), shift = Held(VirtualKey.Shift), alt = Held(VirtualKey.Menu);
         if (ctrl && shift && e.Key is VirtualKey.C or VirtualKey.V)
         {
             e.Handled = true;
@@ -231,6 +307,7 @@ public sealed partial class MainWindow
     private async void Paste(object sender, RoutedEventArgs e)
     {
         var target = terminal;
+        var editor = Input;
         if (target == null || composing || !AcceptInput) return;
         FocusTerminal();
         try
@@ -238,13 +315,13 @@ public sealed partial class MainWindow
             var data = Clipboard.GetContent();
             if (!data.Contains(StandardDataFormats.Text)) { Bytes.Text = "剪贴板中没有文本"; return; }
             string text = await data.GetTextAsync();
-            if (!focused || composing || closed || terminal != target) return;
+            if (Input != editor || !focused || composing || closed || terminal != target) return;
             CommitText();
             var encoded = target.Paste(Encoding.UTF8.GetBytes(text));
             if (encoded == null) { Bytes.Text = "终端拒绝了此次粘贴"; return; }
             Capture("粘贴", encoded);
             Echo(text);
         }
-        catch (Exception error) { if (!closed) Bytes.Text = error.Message; }
+        catch (Exception error) { if (!closed && Input == editor) Bytes.Text = error.Message; }
     }
 }

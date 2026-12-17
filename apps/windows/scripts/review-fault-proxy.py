@@ -1,0 +1,120 @@
+"""Loopback relay for the isolated W4 fixture. Every application route goes to the real daemon."""
+
+import collections
+import http.client
+import http.server
+import json
+import pathlib
+import socket
+import sys
+import threading
+
+
+class Relay(http.server.BaseHTTPRequestHandler):
+    lock = threading.Lock()
+    streams = set()
+    posts = collections.Counter()
+    interrupted = False
+    drop_next = None
+
+    def log_message(self, *_args):
+        pass
+
+    def reply(self, status, body=b"", mime="application/json"):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        cls = type(self)
+        if self.path == "/__fixture/counts":
+            with self.lock:
+                self.reply(200, json.dumps(self.posts).encode())
+        elif self.path in ("/__fixture/cut", "/__fixture/restore"):
+            with self.lock:
+                cls.interrupted = self.path.endswith("/cut")
+                if cls.interrupted:
+                    for upstream, downstream in self.streams:
+                        for peer in (upstream, downstream):
+                            try:
+                                peer.shutdown(socket.SHUT_RDWR)
+                            except OSError:
+                                pass
+            self.reply(200, b'{"ok":true}')
+        elif self.path.startswith("/__fixture/drop?"):
+            with self.lock:
+                cls.drop_next = self.path.removeprefix("/__fixture/drop?")
+            self.reply(200, b'{"ok":true}')
+        else:
+            self.forward()
+
+    def do_POST(self):
+        with self.lock:
+            self.posts[self.path] += 1
+        self.forward()
+
+    def request_body(self):
+        if self.headers.get("Transfer-Encoding", "").lower() != "chunked":
+            return self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        chunks = []
+        while True:
+            size = int(self.rfile.readline().split(b";", 1)[0], 16)
+            if size == 0:
+                while self.rfile.readline().strip():
+                    pass
+                return b"".join(chunks)
+            chunks.append(self.rfile.read(size))
+            if self.rfile.read(2) != b"\r\n":
+                raise ValueError("invalid chunk delimiter")
+
+    def forward(self):
+        cls = type(self)
+        headers = {key: self.headers[key] for key in ("Authorization", "Content-Type", "Accept") if key in self.headers}
+        body = self.request_body()
+        upstream = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=45)
+        is_stream = self.path == "/events/stream"
+        try:
+            if is_stream:
+                with self.lock:
+                    if self.interrupted:
+                        self.reply(503)
+                        return
+            upstream.request(self.command, self.path, body, headers)
+            response = upstream.getresponse()
+            mime = response.getheader("Content-Type", "application/json")
+            if is_stream and response.status == 200:
+                peers = (upstream.sock, self.connection)
+                with self.lock:
+                    if self.interrupted:
+                        self.reply(503)
+                        return
+                    self.streams.add(peers)
+                try:
+                    self.send_response(response.status)
+                    self.send_header("Content-Type", mime)
+                    self.end_headers()
+                    while data := response.read1(4096):
+                        self.wfile.write(data)
+                finally:
+                    with self.lock:
+                        self.streams.discard(peers)
+            else:
+                data = response.read()
+                with self.lock:
+                    if self.command == "POST" and self.path == self.drop_next and 200 <= response.status < 300:
+                        cls.drop_next = None
+                        # The daemon has handled the request, but the client sees EOF.
+                        return
+                self.reply(response.status, data, mime)
+        except (OSError, http.client.HTTPException):
+            self.close_connection = True
+        finally:
+            upstream.close()
+
+
+if __name__ == "__main__":
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
+        pathlib.Path(sys.argv[2]).write_text(str(relay.server_port), encoding="ascii")
+        relay.serve_forever()

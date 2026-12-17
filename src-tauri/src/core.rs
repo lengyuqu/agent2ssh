@@ -3090,13 +3090,9 @@ pub fn remove_sftp_tree(
             .readdir(Path::new(&dir))
             .with_context(|| format!("failed to read remote directory {dir}"))?;
         for (entry_path, stat) in entries {
-            let entry_name = entry_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if entry_name == "." || entry_name == ".." {
+            let Some(entry_name) = sftp_child_name(&dir, &entry_path) else {
                 continue;
-            }
+            };
             let full_path = format!("{}/{}", dir.trim_end_matches('/'), entry_name);
             if sftp_is_directory(&stat) {
                 dirs_to_delete.push(full_path.clone());
@@ -3121,6 +3117,13 @@ pub fn remove_sftp_tree(
     }
 
     Ok(files_to_delete.len() + dirs_to_delete.len())
+}
+
+/// Directory entries use POSIX separators on the wire, even on a Windows daemon.
+/// A literal backslash is part of the name and must never select a sibling.
+pub fn sftp_child_name<'a>(directory: &str, entry: &'a Path) -> Option<&'a str> {
+    let (parent, name) = entry.to_str()?.rsplit_once('/')?;
+    (parent == directory.trim_end_matches('/') && !matches!(name, "" | "." | "..")).then_some(name)
 }
 
 // V3-1: SFTP text preview. Bounded at one byte over the desktop's 1MB preview

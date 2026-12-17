@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Text;
 using Microsoft.Graphics.Canvas.UI;
@@ -8,7 +9,9 @@ using Microsoft.Graphics.Canvas.UI.Xaml;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Windows.UI;
 using Windows.UI.Text;
 
@@ -131,12 +134,13 @@ internal sealed class Renderer : IDisposable
 
 public sealed partial class MainWindow
 {
-    private readonly Renderer renderer = new();
+    private Renderer renderer => activeSurface.Renderer;
     private int fontSize = 16;
     private double scale = 1;
     private float cellWidth, cellHeight;
     private uint cellWidthPx, cellHeightPx;
     private ushort columns = 80, rows = 24;
+    private (ushort Columns, ushort Rows, uint CellWidth, uint CellHeight) demoSize;
 
     private void Zoom(object sender, RoutedEventArgs e)
     {
@@ -149,17 +153,27 @@ public sealed partial class MainWindow
         fontSize = Math.Clamp(size, 11, 32);
         SizeLabel.Content = fontSize.ToString();
         LayoutTerminal(true);
+        RefreshVisiblePanes();
+    }
+
+    private (double Scale, ushort Columns, ushort Rows, uint CellWidth, uint CellHeight)? MeasureTerminal(Grid surface)
+    {
+        if (closed || remotePage || surface.ActualWidth < 1 || surface.ActualHeight < 1 || Root.XamlRoot == null) return null;
+        double dpiScale = Root.XamlRoot.RasterizationScale;
+        uint px = (uint)Math.Ceiling(fontSize * .6 * dpiScale);
+        uint py = (uint)Math.Ceiling(fontSize * 1.5 * dpiScale);
+        ushort cols = (ushort)Math.Max(1, Math.Floor(surface.ActualWidth * dpiScale / px));
+        ushort lines = (ushort)Math.Max(1, Math.Floor(surface.ActualHeight * dpiScale / py));
+        return (dpiScale, cols, lines, px, py);
     }
 
     private void LayoutTerminal(bool force = false)
     {
-        if (closed || Surface.ActualWidth < 1 || Surface.ActualHeight < 1 || Root.XamlRoot == null) return;
-        double dpiScale = Root.XamlRoot.RasterizationScale;
-        uint px = (uint)Math.Ceiling(fontSize * .6 * dpiScale);
-        uint py = (uint)Math.Ceiling(fontSize * 1.5 * dpiScale);
-        ushort cols = (ushort)Math.Max(1, Math.Floor(Surface.ActualWidth * dpiScale / px));
-        ushort lines = (ushort)Math.Max(1, Math.Floor(Surface.ActualHeight * dpiScale / py));
-        if (!force && (scale, columns, rows, cellWidthPx, cellHeightPx) == (dpiScale, cols, lines, px, py)) return;
+        if (MeasureTerminal(Surface) is not { } measured) return;
+        var (dpiScale, cols, lines, px, py) = measured;
+        var size = (cols, lines, px, py);
+        if (!force && (scale, columns, rows, cellWidthPx, cellHeightPx) == (dpiScale, cols, lines, px, py) &&
+            (currentPane?.Size ?? demoSize) == size) return;
         (scale, columns, rows, cellWidthPx, cellHeightPx) = (dpiScale, cols, lines, px, py);
         cellWidth = (float)(px / scale);
         cellHeight = (float)(py / scale);
@@ -167,9 +181,78 @@ public sealed partial class MainWindow
         anchor = null;
         renderer.Dispose();
         if (terminal == null) return;
-        if (remote != null && !remote.Resize(columns, rows)) Warn("尺寸队列已满，请再次调整窗口大小。");
-        Capture("协议", terminal.Resize(columns, rows, px, py));
+        if (currentPane is { } tab) ResizePane(tab, size);
+        else if (demoSize != size)
+        {
+            demoSize = size;
+            Capture("协议", terminal.Resize(columns, rows, px, py));
+        }
         Refresh(true);
+    }
+
+    private void ResizePane(TerminalPane pane, (ushort Columns, ushort Rows, uint CellWidth, uint CellHeight) size)
+    {
+        if (pane.Size == size) return;
+        pane.Size = size;
+        var (cols, lines, px, py) = size;
+        if (!pane.Session.Resize(cols, lines)) WarnTab(pane, "尺寸队列已满，请再次调整窗口大小。");
+        var reply = pane.Session.Vt.Resize(cols, lines, px, py);
+        if (reply.Length > 0 && pane.Session.Writable && !pane.Session.Send(reply))
+            WarnTab(pane, "终端协议回复未发送，请核对连接状态。");
+    }
+
+    private void LayoutPassivePane(TerminalPane pane, bool force = false)
+    {
+        if (pane.Group != mountedGroup || MeasureTerminal(pane.View.Surface) is not { } measured) return;
+        var size = (measured.Columns, measured.Rows, measured.CellWidth, measured.CellHeight);
+        if (!force && pane.Size == size) return;
+        pane.View.Renderer.Dispose();
+        ResizePane(pane, size);
+        RefreshPassivePane(pane, true);
+    }
+
+    private static void RefreshPassivePane(TerminalPane pane, bool force = false)
+    {
+        var view = pane.View;
+        view.Frame = pane.Session.Vt.Frame(force);
+        // This scrollbar is read-only while another pane accepts input.
+        view.History.Maximum = view.Frame.History;
+        view.History.ViewportSize = pane.Size.Rows;
+        view.History.Value = view.Frame.Offset;
+        view.Preview.Invalidate();
+    }
+
+    private void BindSurface(TerminalSurface view, TerminalPane? pane)
+    {
+        AutomationProperties.SetAutomationId(view.Preview, pane == null ? "Preview" : $"TerminalPaneView{pane.ViewId}");
+        AutomationProperties.SetAutomationId(view.History, pane == null ? "History" : $"TerminalPaneHistory{pane.ViewId}");
+        AutomationProperties.SetAutomationId(view.Error, pane == null ? "Error" : $"TerminalPaneError{pane.ViewId}");
+        if (pane != null)
+        {
+            AutomationProperties.SetAutomationId(view.Select, $"TerminalPaneSelect{pane.ViewId}");
+            AutomationProperties.SetAutomationId(view.Close, $"TerminalPaneClose{pane.ViewId}");
+            view.Select.Click += (_, _) => ActivatePane(pane);
+            view.Close.Click += async (_, _) => await ClosePane(pane);
+        }
+        BindPointer(view.Surface, pane);
+        view.Surface.SizeChanged += (_, _) =>
+        {
+            if (view == activeSurface) LayoutTerminal();
+            else if (pane != null && pane.Group.Layout.Panes.Contains(pane)) LayoutPassivePane(pane);
+        };
+        view.History.ValueChanged += (sender, args) =>
+        {
+            if (view == activeSurface) OnScroll(sender, args);
+        };
+        view.Preview.CreateResources += (_, _) =>
+        {
+            view.Renderer.Dispose();
+            if (closed || remotePage) return;
+            if (view == activeSurface) Refresh(true);
+            else if (pane != null && pane.Group == mountedGroup && pane.Group.Layout.Panes.Contains(pane))
+                RefreshPassivePane(pane, true);
+        };
+        view.Preview.Draw += (sender, args) => DrawSurface(view, pane, sender, args);
     }
 
     private void PositionInput()
@@ -182,20 +265,28 @@ public sealed partial class MainWindow
         Canvas.SetTop(Input, Math.Clamp(frame.Y, 0, rows - 1) * cellHeight);
     }
 
-    private void Recreate(CanvasControl sender, CanvasCreateResourcesEventArgs e)
+    private void DrawSurface(TerminalSurface view, TerminalPane? pane, CanvasControl sender, CanvasDrawEventArgs args)
     {
-        renderer.Dispose();
-        if (!closed && terminal != null) Refresh(true);
-    }
-
-    private void Draw(CanvasControl sender, CanvasDrawEventArgs args)
-    {
-        if (closed || frame == null) return;
+        if (closed || remotePage || view.Frame is not { } image || Root.XamlRoot == null) return;
+        bool selected = view == activeSurface;
+        var dpiScale = Root.XamlRoot.RasterizationScale;
+        var size = pane?.Size ?? demoSize;
+        if (size.CellWidth == 0 || size.CellHeight == 0) return;
         try
         {
-            renderer.Draw(sender, args.DrawingSession, frame, fontSize, cellWidth, cellHeight, selection, focused, preedit);
-            Status.Text = remote == null ? $"Ghostty VT {version}   ·   回读成功   #{generation}" : $"Ghostty VT {version}";
+            view.Renderer.Draw(sender, args.DrawingSession, image, fontSize,
+                (float)(size.CellWidth / dpiScale), (float)(size.CellHeight / dpiScale),
+                selected ? selection : null, selected && focused, selected ? preedit : "");
+            if (selected) Status.Text = pane == null ? $"Ghostty VT {version}   ·   回读成功   #{generation}" : $"Ghostty VT {version}";
         }
-        catch (Exception e) when (!sender.Device.IsDeviceLost(e.HResult)) { ShowFailure(e); }
+        catch (Exception ex) when (!sender.Device.IsDeviceLost(ex.HResult))
+        {
+            if (pane == null) ShowFailure(ex);
+            else
+            {
+                pane.RenderError = ex.Message;
+                view.ShowError(ex.Message);
+            }
+        }
     }
 }

@@ -1,0 +1,294 @@
+using System;
+using System.Linq;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Agent2SSHNative;
+
+public sealed partial class MainWindow
+{
+    private sealed record Choice(string? Value, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    private static ComboBox SelectField(string id, string title, Choice[] choices, string? value)
+    {
+        var field = new ComboBox { Header = title, ItemsSource = choices, MinWidth = 250 };
+        field.SelectedItem = choices.FirstOrDefault(item => item.Value == value);
+        AutomationProperties.SetAutomationId(field, id);
+        return field;
+    }
+
+    private static string? Selected(ComboBox box) => (box.SelectedItem as Choice)?.Value;
+
+    private static Choice[] IncludeExisting(Choice[] choices, string? value) => value != null &&
+        !choices.Any(item => item.Value == value) ? [.. choices, new(value, value)] : choices;
+
+    private sealed class SecretChange
+    {
+        private readonly ComboBox mode;
+        private readonly PasswordBox input;
+        internal StackPanel View { get; }
+        internal bool Changed => Selected(mode) != "keep";
+
+        internal SecretChange(string id, string heading)
+        {
+            mode = SelectField(id + "Action", heading, [new("keep", "保留"), new("replace", "替换"), new("clear", "清除")], "keep");
+            input = SecretField(id, heading);
+            input.Visibility = Visibility.Collapsed;
+            mode.SelectionChanged += (_, _) =>
+            {
+                input.Visibility = Selected(mode) == "replace" ? Visibility.Visible : Visibility.Collapsed;
+                if (input.Visibility == Visibility.Collapsed) Clear();
+            };
+            View = Form(mode, input);
+        }
+
+        internal void Clear() => input.Password = "";
+
+        internal string? Read()
+        {
+            return Selected(mode) switch
+            {
+                "clear" => "",
+                "replace" when input.Password.Length > 0 => input.Password,
+                "replace" => throw new ArgumentException($"请输入{input.Header}"),
+                _ => null
+            };
+        }
+    }
+
+    private async void CreateHost(object sender, RoutedEventArgs e) =>
+        await RunManagement((source, ct) => HostForm(source, null, ct));
+
+    private async void EditHost(object sender, RoutedEventArgs e)
+    {
+        if (HostList.SelectedItem is Item item)
+            await RunManagement((source, ct) => HostForm(source, item.Host, ct));
+    }
+
+    private async Task HostForm(DaemonClient source, HostEntry? original, CancellationToken ct)
+    {
+        var groupsTask = source.Groups(ct);
+        var proxiesTask = source.Proxies(ct);
+        var keysTask = source.Supports("keys.manage") ? source.Keys(ct) : Task.FromResult(Array.Empty<ManagedKey>());
+        var vaultTask = OpenVaultStatus(source, ct);
+        await Task.WhenAll(groupsTask, proxiesTask, keysTask, vaultTask);
+        var initial = original ?? new HostEntry("", "");
+        var alias = Field("HostAliasInput", "别名", initial.Name);
+        var address = Field("HostAddressInput", "主机地址", initial.Host);
+        var user = Field("HostUserInput", "SSH 用户名", initial.User);
+        var port = Field("HostPortInput", "端口", initial.Port?.ToString());
+        port.PlaceholderText = "22";
+        var (keyField, keyPath) = PathField("HostKeyPathInput", "私钥文件", initial.KeyPath);
+        var managed = SelectField("HostManagedKey", "受管密钥",
+            [new(null, "选择密钥…"), .. keysTask.Result.Select(item => new Choice(item.PrivatePath, item.ToString()))],
+            null);
+        managed.SelectionChanged += (_, _) =>
+        {
+            if (Selected(managed) is { } path) keyPath.Text = path;
+        };
+        keyPath.TextChanged += (_, _) =>
+        {
+            if (Selected(managed) is { } path && path != keyPath.Text) managed.SelectedIndex = 0;
+        };
+        var group = SelectField("HostGroupInput", "分组", IncludeExisting(
+            groupsTask.Result.Select(value => new Choice(value.Id, value.Name)).ToArray(), initial.Group), initial.Group);
+        var proxy = SelectField("HostProxyInput", "代理", IncludeExisting(
+            [new(null, "直接连接"), .. proxiesTask.Result.Select(value => new Choice(value.Id, value.ToString()))],
+            initial.ProxyId), initial.ProxyId);
+        var jump = SelectField("HostJumpInput", "跳板主机", IncludeExisting(
+            [new(null, "无"), .. (inventory?.Hosts ?? []).Where(item => item.Name != original?.Name)
+                .Select(item => new Choice(item.Name, item.Name))], initial.JumpHost), initial.JumpHost);
+        var tags = Field("HostTagsInput", "标签（逗号分隔）", string.Join(", ", initial.Tags ?? []));
+        var env = Field("HostEnvironmentInput", "环境", initial.Env);
+        var role = Field("HostRoleInput", "角色", initial.Role);
+        var owner = Field("HostOwnerInput", "负责人", initial.Owner);
+        var init = Field("HostInitInput", "连接后执行", initial.InitCommand);
+        var risk = SelectField("HostRiskInput", "风险覆盖", IncludeExisting(
+            [new(null, "跟随规则"), new("low", "低"), new("medium", "中"), new("high", "高"), new("blocked", "禁止")],
+            initial.RiskOverride), initial.RiskOverride);
+        var ai = new CheckBox { Content = "允许 Agent 执行", IsChecked = initial.AiAllowed };
+        AutomationProperties.SetAutomationId(ai, "HostAiAllowed");
+        var password = new SecretChange("HostPassword", "SSH 密码");
+        var passphrase = new SecretChange("HostPassphrase", "持久私钥口令");
+        var (vault, clearUnlock) = InlineVault(source, vaultTask.Result, ct);
+        var fields = Form(alias, address, user, port, group, proxy, jump, keyField, managed,
+            vault, password.View, passphrase.View, tags, env, role, owner, init, risk, ai);
+        try
+        {
+            await EditDialog(original == null ? "新增 SSH 主机" : $"编辑 {original.Name}", "保存", fields, async () =>
+            {
+                var profile = initial with
+                {
+                    Name = Required(alias), Host = Required(address), User = Optional(user),
+                    Port = Optional(port) == null ? null : Port(port),
+                    KeyPath = Optional(keyPath), Group = Selected(group) ?? "default",
+                    JumpHost = Selected(jump), ProxyId = Selected(proxy), RiskOverride = Selected(risk),
+                    Tags = tags.Text.Split(new[] { ',', '，' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                        .Distinct(StringComparer.Ordinal).ToArray(),
+                    Env = Optional(env), Role = Optional(role), Owner = Optional(owner), InitCommand = Optional(init),
+                    AiAllowed = ai.IsChecked == true
+                };
+                if (original != null && IsRetained(original.Name) &&
+                    (profile.ChangesConnection(original) || password.Changed || passphrase.Changed))
+                    throw new InvalidOperationException("请先解除这台主机的保持连接");
+                string? newPassword = password.Read();
+                string? newPassphrase = passphrase.Read();
+                if (password.Changed || passphrase.Changed)
+                    await RequireUnlocked(source, ct);
+                var saved = await source.SaveHost(original, profile, newPassword, newPassphrase, ct);
+                password.Clear();
+                passphrase.Clear();
+                HostManagementNotice.Text = $"已保存 {saved.Name}";
+                if (inventory != null)
+                {
+                    inventory = inventory with
+                    {
+                        Hosts = inventory.Hosts.Where(item => item.Name != original?.Name && item.Name != saved.Name)
+                            .Append(saved).ToArray()
+                    };
+                    RebuildList();
+                    HostList.SelectedItem = HostList.Items.OfType<Item>().FirstOrDefault(item => item.Host.Name == saved.Name);
+                }
+            }, ct);
+        }
+        finally
+        {
+            password.Clear();
+            passphrase.Clear();
+            clearUnlock();
+        }
+    }
+
+    private async void DeleteHost(object sender, RoutedEventArgs e)
+    {
+        if (HostList.SelectedItem is not Item item) return;
+        await RunManagement(async (source, ct) =>
+        {
+            if (IsRetained(item.Host.Name)) throw new InvalidOperationException("请先解除这台主机的保持连接");
+            var dependents = inventory?.Hosts.Where(host => host.JumpHost == item.Host.Name).Select(host => host.Name).ToArray() ?? [];
+            if (dependents.Length > 0) throw new InvalidOperationException($"请先解除跳板引用 · {string.Join("、", dependents)}");
+            await ConfirmManagement($"删除 {item.Host.Name}？", "删除",
+                $"删除 {item.Host.Address} 的主机配置。已打开的 SSH 终端可继续使用。",
+                async () =>
+                {
+                    await source.DeleteHost(item.Host.Name, ct);
+                    HostManagementNotice.Text = $"已删除 {item.Host.Name}";
+                }, ct);
+        });
+    }
+
+    private async void ImportHosts(object sender, RoutedEventArgs e)
+    {
+        await RunManagement(async (source, ct) =>
+        {
+            var (path, input) = PathField("HostImportPath", "OpenSSH 配置文件");
+            await EditDialog("导入 SSH 主机", "导入",
+                Form(new TextBlock { Text = "留空使用默认 .ssh/config。导入只添加新的别名。", TextWrapping = TextWrapping.Wrap }, path),
+                async () =>
+                {
+                    var added = await source.ImportHosts(Optional(input), ct);
+                    HostManagementNotice.Text = $"已导入 {added.Length} 台主机";
+                }, ct);
+        });
+    }
+
+    private async void ShowFingerprint(object sender, RoutedEventArgs e)
+    {
+        if (HostList.SelectedItem is not Item item) return;
+        await RunManagement(async (source, ct) =>
+        {
+            var shown = await source.Fingerprint(item.Host.Name, ct);
+            if (string.IsNullOrEmpty(shown.HostKeyAlgorithm) || string.IsNullOrEmpty(shown.FingerprintSha256))
+                throw new InvalidOperationException("daemon 未返回可核对的 SSH 指纹");
+            var summary = $"目标 · {shown.Address}\n当前 · {shown.HostKeyAlgorithm} {shown.FingerprintSha256}\n" +
+                $"已保存 · {shown.ExpectedHostKeyAlgorithm} {shown.ExpectedFingerprintSha256 ?? "暂无"}";
+            if (shown.Trusted)
+            {
+                await ConfirmManagement("SSH 指纹已匹配", "完成", summary, () => Task.CompletedTask, ct);
+                return;
+            }
+            await ConfirmManagement("确认 SSH 指纹", "信任此指纹",
+                summary + "\n请先通过可信渠道核对当前指纹。",
+                async () =>
+                {
+                    await source.TrustFingerprint(shown, ct);
+                    HostManagementNotice.Text = $"已确认 {shown.Host} 的 SSH 指纹";
+                }, ct);
+        }, refresh: false);
+    }
+
+    private async void ToggleRetained(object sender, RoutedEventArgs e)
+    {
+        if (HostList.SelectedItem is not Item item) return;
+        await RunManagement(async (source, ct) =>
+        {
+            bool retain = !IsRetained(item.Host.Name);
+            await source.Retain(item.Host.Name, retain, ct);
+            HostManagementNotice.Text = retain ? $"已保持 {item.Host.Name} 的连接" : $"已解除 {item.Host.Name} 的保持连接";
+        });
+    }
+
+    private static async Task RequireUnlocked(DaemonClient source, CancellationToken ct)
+    {
+        if (!source.Supports("secrets.unlock") || !(await source.Credentials(ct)).Unlocked)
+            throw new InvalidOperationException("请先在「管理 → 凭据」设置或解锁凭据库");
+    }
+
+    private static async Task<CredentialStatus?> OpenVaultStatus(DaemonClient source, CancellationToken ct)
+    {
+        if (!source.Supports("secrets.unlock")) return null;
+        try { return await source.Credentials(ct); }
+        catch (HttpRequestException ex) when (!IdentityFailure(ex)) { return null; }
+    }
+
+    private (FrameworkElement View, Action Clear) InlineVault(DaemonClient source, CredentialStatus? status, CancellationToken ct)
+    {
+        var label = new TextBlock
+        {
+            Text = status?.Label ?? "凭据库状态不可用，填写凭据前请在管理页核对。",
+            TextWrapping = TextWrapping.Wrap
+        };
+        if (status == null || status.Unlocked) return (label, () => { });
+        bool initialize = !status.Initialized;
+        var unlock = new Button { Content = initialize ? "设置主密码" : "解锁", HorizontalAlignment = HorizontalAlignment.Left };
+        var password = SecretField("HostVaultPassword", "主密码");
+        var confirm = SecretField("HostVaultConfirm", "再次输入主密码");
+        var form = initialize ? Form(password, confirm, unlock) : Form(password, unlock);
+        var expander = new Expander { Header = initialize ? "设置凭据库" : "解锁凭据库", Content = form };
+        void Clear() => password.Password = confirm.Password = "";
+        unlock.Click += async (_, _) =>
+        {
+            unlock.IsEnabled = false;
+            try
+            {
+                var result = await source.Unlock(initialize, ReadPassword(password, initialize ? confirm : null), ct);
+                credentials = result;
+                label.Text = result.MigrationWarning ?? result.Label;
+                if (result.Unlocked) expander.Visibility = Visibility.Collapsed;
+                Clear();
+            }
+            catch (ManagementResultUnknownException ex)
+            {
+                Clear();
+                label.Text = ex.Message;
+                try
+                {
+                    if (!ct.IsCancellationRequested && await OpenVaultStatus(source, ct) is { Unlocked: true } current)
+                        label.Text = current.Label;
+                }
+                catch (Exception) { } // Preserve the unknown-result notice if read-back is also unavailable.
+                expander.Visibility = Visibility.Collapsed;
+            }
+            catch (Exception ex) { label.Text = ct.IsCancellationRequested ? "服务已变更" : ex.Message; }
+            finally { unlock.IsEnabled = !ct.IsCancellationRequested; }
+        };
+        return (Form(label, expander), Clear);
+    }
+}

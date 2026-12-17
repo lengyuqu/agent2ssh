@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -15,37 +16,67 @@ using System.Threading.Tasks;
 
 namespace Agent2SSHNative;
 
-internal sealed record HostEntry(string Name, string Host, string? User, int? Port, string[] Tags)
+internal sealed record HostEntry(string Name, string Host, string? User = null, int? Port = null,
+    string[]? Tags = null, string? KeyPath = null, string? JumpHost = null, string? ProxyId = null,
+    string? RiskOverride = null, string Group = "default", string? Env = null, string? Role = null,
+    string? Owner = null, string? InitCommand = null, bool AiAllowed = true)
 {
-    public string Address => $"{User}@{Host}:{Port ?? 22}";
-    internal bool Matches(string query) => new[] { Name, Host, User }.Concat(Tags)
-        .Any(field => field?.Contains(query, StringComparison.OrdinalIgnoreCase) == true);
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Address => $"{(User == null ? "" : User + "@")}{(Host.Contains(':') ? $"[{Host}]" : Host)}:{Port ?? 22}";
+
+    internal bool Matches(string query, string? groupName = null) =>
+        query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).All(term =>
+            new[] { Name, Address, Env, Role, Owner, Group, groupName }.Concat(Tags ?? [])
+                .Any(field => field?.Contains(term, StringComparison.OrdinalIgnoreCase) == true));
+
+    internal bool ChangesConnection(HostEntry other) => Name != other.Name || Host != other.Host ||
+        Port != other.Port || User != other.User || KeyPath != other.KeyPath ||
+        JumpHost != other.JumpHost || ProxyId != other.ProxyId;
 }
 
 internal sealed record Retained(string Host, bool Connected, bool Healthy);
 internal sealed record Inventory(HostEntry[] Hosts, bool Paused, Retained[] Connections);
 
-internal sealed class DaemonClient : IDisposable
+internal sealed partial class DaemonClient : IDisposable
 {
     private readonly HttpClient http;
+    private readonly HttpClient managementHttp;
+    private readonly HttpClient filesHttp;
     internal int Pid { get; }
     internal Uri Endpoint => http.BaseAddress!;
     private readonly string config;
     private readonly string version;
+    private IReadOnlySet<string> capabilities = new HashSet<string>();
 
     private DaemonClient(Uri endpoint, JsonElement status, string version)
     {
         Pid = status.GetProperty("record").GetProperty("pid").GetInt32();
         config = status.GetProperty("config_dir").GetString()!;
         this.version = version;
-        http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
-        {
-            BaseAddress = endpoint,
-            Timeout = TimeSpan.FromSeconds(10)
-        };
+        http = NewHttp(endpoint, 10);
+        managementHttp = NewHttp(endpoint, 45);
+        filesHttp = NewHttp(endpoint, 3600);
     }
 
-    public void Dispose() => http.Dispose();
+    private static HttpClient NewHttp(Uri endpoint, int seconds) =>
+        new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
+        {
+            BaseAddress = endpoint,
+            Timeout = TimeSpan.FromSeconds(seconds)
+        };
+
+    public void Dispose()
+    {
+        http.Dispose();
+        managementHttp.Dispose();
+        filesHttp.Dispose();
+    }
+
+    internal bool Supports(string capability) => capabilities.Contains(capability);
+
+    internal bool SameSession(DaemonClient other) => Pid == other.Pid && Endpoint == other.Endpoint &&
+        StringComparer.OrdinalIgnoreCase.Equals(Normalize(config), Normalize(other.config)) &&
+        Equals(http.DefaultRequestHeaders.Authorization, other.http.DefaultRequestHeaders.Authorization);
 
     private static async Task<string> Cli(string path, CancellationToken ct, params string[] args)
     {
@@ -123,7 +154,9 @@ internal sealed class DaemonClient : IDisposable
                     {
                         await client.Verify(ct);
                         string token = (await File.ReadAllTextAsync(status.GetProperty("token_path").GetString()!, ct)).Trim();
-                        client.http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                        client.http.DefaultRequestHeaders.Authorization =
+                            client.managementHttp.DefaultRequestHeaders.Authorization =
+                            client.filesHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
                         return client;
                     }
                     catch { client.Dispose(); throw; }
@@ -161,7 +194,11 @@ internal sealed class DaemonClient : IDisposable
         if (!health.GetProperty("ok").GetBoolean() || health.GetProperty("pid").GetInt32() != Pid ||
             health.GetProperty("version").GetString() != version ||
             !StringComparer.OrdinalIgnoreCase.Equals(Normalize(config), Normalize(health.GetProperty("config_dir").GetString()!)))
-            throw new IOException("daemon 实例、配置目录或版本不一致，请重新发现");
+            throw new DaemonInstanceChangedException();
+        capabilities = health.TryGetProperty("capabilities", out var supported) && supported.ValueKind == JsonValueKind.Array
+            ? supported.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
+                .Select(item => item.GetString()!).ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>();
     }
 
     internal async Task<T> Get<T>(string path, CancellationToken ct) =>
@@ -170,7 +207,7 @@ internal sealed class DaemonClient : IDisposable
     internal async Task<Inventory> Inventory(CancellationToken ct)
     {
         await Verify(ct);
-        var hosts = await Get<HostEntry[]>("hosts", ct);
+        var hosts = await Hosts(ct);
         var gate = await Get<JsonElement>("gate", ct);
         var connections = await Get<Retained[]>("connections", ct);
         return new(hosts, gate.GetProperty("mode").GetString() == "paused", connections);

@@ -54,7 +54,7 @@ internal sealed unsafe partial class VtSession
     private enum Data
     {
         Columns = 1, Rows, X, Y, PendingWrap, Screen, Visible,
-        Scrollbar = 9, MouseTracking = 11, Title = 12, History = 15, ProcessingError = 33, Mode = 37
+        Scrollbar = 9, MouseTracking = 11, Title = 12, WorkingDirectory = 13, History = 15, ProcessingError = 33, Mode = 37
     }
 
     private T Get<T>(Data key, T value = default) where T : unmanaged
@@ -64,6 +64,15 @@ internal sealed unsafe partial class VtSession
     }
 
     internal bool MouseTracking { get { lock (handle) return Get<byte>(Data.MouseTracking) != 0; } }
+
+    internal string? WorkingDirectory()
+    {
+        lock (handle)
+        {
+            var path = Get<Utf8>(Data.WorkingDirectory);
+            return path.Length is > 0 and <= 8192 ? Encoding.UTF8.GetString(path.Ptr, (int)path.Length) : null;
+        }
+    }
 
     private GridRef At(ushort x, uint y, bool includeHistory = false)
     {
