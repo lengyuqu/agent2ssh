@@ -194,7 +194,13 @@ pub fn proxy_account(proxy_id: &str) -> String {
 
 /// The derived 256-bit key, cached for the process lifetime once unlocked. `None`
 /// means locked. Argon2 runs only at unlock time, not per secret operation.
-fn key_cell() -> &'static RwLock<Option<[u8; 32]>> {
+#[derive(Clone)]
+pub(crate) struct StoreKey {
+    key: [u8; 32],
+    salt: Vec<u8>,
+}
+
+fn key_cell() -> &'static RwLock<Option<StoreKey>> {
     &app_state().secrets_key
 }
 
@@ -203,25 +209,54 @@ fn key_cell() -> &'static RwLock<Option<[u8; 32]>> {
 // key without interfering with each other.
 #[cfg(test)]
 thread_local! {
-    static THREAD_KEY: std::cell::RefCell<Option<Option<[u8; 32]>>> =
+    static THREAD_KEY: std::cell::RefCell<Option<Option<StoreKey>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-fn cached_key() -> Option<[u8; 32]> {
+fn cached_store_key() -> Option<StoreKey> {
     #[cfg(test)]
-    if let Some(key) = THREAD_KEY.with(|k| *k.borrow()) {
+    if let Some(key) = THREAD_KEY.with(|k| k.borrow().clone()) {
         return key;
     }
-    *key_cell().read().expect("secrets key lock poisoned")
+    key_cell()
+        .read()
+        .expect("secrets key lock poisoned")
+        .clone()
 }
 
-fn set_cached_key(key: Option<[u8; 32]>) {
+fn set_cached_key(key: Option<StoreKey>) {
     #[cfg(test)]
     if THREAD_KEY.with(|k| k.borrow().is_some()) {
         THREAD_KEY.with(|k| *k.borrow_mut() = Some(key));
         return;
     }
     *key_cell().write().expect("secrets key lock poisoned") = key;
+}
+
+static STORE_SALT: crate::config_cache::ConfigCache<Vec<u8>> =
+    crate::config_cache::ConfigCache::new();
+
+fn cached_key_matches_store(key: &StoreKey) -> bool {
+    let Ok(path) = secrets_path() else {
+        return false;
+    };
+    STORE_SALT
+        .load_with(&path, || {
+            decode_store_salt(&std::fs::read_to_string(&path)?)
+        })
+        .is_ok_and(|salt| salt == key.salt)
+}
+
+fn has_current_key() -> bool {
+    cached_store_key()
+        .as_ref()
+        .is_some_and(cached_key_matches_store)
+}
+
+pub(crate) fn has_stale_cached_key() -> bool {
+    cached_store_key()
+        .as_ref()
+        .is_some_and(|key| !cached_key_matches_store(key))
 }
 
 /// The master password, retained in memory only while the store is unlocked.
@@ -244,7 +279,9 @@ pub fn master_password() -> Option<String> {
     if backend_is_memory() {
         return None;
     }
-    cached_key()?;
+    if !has_current_key() {
+        return None;
+    }
     master_password_cell()
         .lock()
         .expect("master password lock poisoned")
@@ -260,7 +297,7 @@ fn set_retained_master_password(password: &str) {
 }
 
 /// Activate the thread-local key cache (test-only). After calling this,
-/// `cached_key` / `set_cached_key` / `lock` operate on a per-thread cell
+/// `cached_store_key` / `set_cached_key` / `lock` operate on a per-thread cell
 /// instead of the global `key_cell()`.
 #[cfg(test)]
 fn activate_thread_local_key() {
@@ -424,7 +461,7 @@ pub fn entry_tags() -> HashMap<String, String> {
     if let Some(entries) = probe.get("entries").and_then(|v| v.as_object()) {
         for (account, entry) in entries {
             if let Some(tag) = entry.get("tag").and_then(|v| v.as_str()) {
-                if is_valid_tag(tag) {
+                if !is_internal_account(account) && is_valid_tag(tag) {
                     tags.insert(account.clone(), tag.to_string());
                 }
             }
@@ -465,7 +502,7 @@ pub fn legacy_tag_accounts() -> Vec<String> {
     }
     if let Some(entries) = probe.get("entries").and_then(|v| v.as_object()) {
         for (account, entry) in entries {
-            if account == KEY_CHECK_ACCOUNT {
+            if is_internal_account(account) {
                 continue;
             }
             let tag = entry
@@ -548,11 +585,16 @@ pub fn retag_legacy_entries() -> Result<usize> {
             store.version
         );
     }
-    let key = cached_key().ok_or_else(|| anyhow!("credential store is locked"))?;
+    let StoreKey { key, salt } =
+        cached_store_key().ok_or(UnlockConflict("the credential store is locked"))?;
+    if b64().decode(&store.salt)? != salt {
+        return Err(UnlockConflict("the credential store changed; unlock it again").into());
+    }
+    verify_key_check(&key, &store.entries)?;
 
     let mut retagged = 0;
     for (account, entry) in store.entries.iter_mut() {
-        if account == KEY_CHECK_ACCOUNT || is_valid_tag(&entry.tag) {
+        if is_internal_account(account) || is_valid_tag(&entry.tag) {
             continue;
         }
         let nonce = b64()
@@ -788,7 +830,7 @@ pub fn is_unlocked() -> bool {
     if backend_is_memory() {
         return true;
     }
-    cached_key().is_some() || try_auto_unlock()
+    has_current_key() || try_auto_unlock()
 }
 
 // ── OS-backed auto-unlock (K1 convenience layer) ─────────────────────────────
@@ -849,8 +891,8 @@ pub fn try_auto_unlock() -> bool {
     if backend_is_memory() || auto_unlock_disabled() {
         return false;
     }
-    if cached_key().is_some() {
-        return true;
+    if cached_store_key().is_some() {
+        return has_current_key();
     }
     if AUTOUNLOCK_TRIED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return false;
@@ -864,13 +906,16 @@ pub fn try_auto_unlock() -> bool {
     else {
         return false;
     };
+    let Ok(salt) = decode_store_salt(&raw) else {
+        return false;
+    };
     if verify_derived_key(&key, &raw).is_err() {
         // The wrap does not open this store (rebuilt profile, restored older
         // store) — drop it so it cannot shadow a future re-wrap.
         let _ = autounlock::clear();
         return false;
     }
-    set_cached_key(Some(key));
+    set_cached_key(Some(StoreKey { key, salt }));
     true
 }
 
@@ -1151,6 +1196,32 @@ fn encrypt_entry(key: &[u8; 32], account: &str, plaintext: &[u8]) -> Result<(Vec
 /// was never checked because there was nothing to decrypt.
 const KEY_CHECK_ACCOUNT: &str = "__agent2ssh_key_check__";
 const KEY_CHECK_PLAINTEXT: &[u8] = b"agent2ssh-key-check";
+// Older clients skipped KEY_CHECK_ACCOUNT during saves. In an empty store
+// after rotation they must still encounter one record that fails to decrypt.
+const ROTATED_EMPTY_STORE_ACCOUNT: &str = "__agent2ssh_rotation_key_check__";
+
+fn is_internal_account(account: &str) -> bool {
+    matches!(account, KEY_CHECK_ACCOUNT | ROTATED_EMPTY_STORE_ACCOUNT)
+}
+
+fn add_empty_store_rotation_check(
+    entries: &mut HashMap<String, EncryptedEntry>,
+    key: &[u8; 32],
+) -> Result<()> {
+    if entries.len() == 1 {
+        let (nonce, ciphertext) =
+            encrypt_entry(key, ROTATED_EMPTY_STORE_ACCOUNT, KEY_CHECK_PLAINTEXT)?;
+        entries.insert(
+            ROTATED_EMPTY_STORE_ACCOUNT.into(),
+            EncryptedEntry {
+                nonce: b64().encode(nonce),
+                ciphertext: b64().encode(ciphertext),
+                tag: String::new(),
+            },
+        );
+    }
+    Ok(())
+}
 
 /// Build the key-check entry for a given key, so unlock can verify the master
 /// password even when the store contains no user secrets.
@@ -1218,10 +1289,11 @@ fn decrypt_entry(
 /// Handles both v1 (single-blob) and v2 (per-entry with AAD) formats. v1 files
 /// are transparently read — the next `save_map` will migrate them to v2.
 fn load_map() -> Result<HashMap<String, String>> {
-    let key = cached_key().ok_or_else(|| anyhow!("credential store is locked"))?;
+    let StoreKey { key, salt } =
+        cached_store_key().ok_or(UnlockConflict("the credential store is locked"))?;
     let path = secrets_path()?;
     if !path.exists() {
-        return Ok(HashMap::new());
+        return Err(UnlockConflict("the credential store changed; unlock it again").into());
     }
     let raw = std::fs::read_to_string(&path).context("failed to read secrets store")?;
 
@@ -1244,10 +1316,14 @@ fn load_map() -> Result<HashMap<String, String>> {
         // v2: per-entry encryption with AAD.
         let store: EncryptedStoreV2 =
             serde_json::from_str(&raw).context("failed to parse secrets store (v2)")?;
+        if b64().decode(&store.salt)? != salt {
+            return Err(UnlockConflict("the credential store changed; unlock it again").into());
+        }
+        verify_key_check(&key, &store.entries)?;
         let mut map = HashMap::with_capacity(store.entries.len());
         for (account, entry) in &store.entries {
             // Skip the internal key-check entry — it is not a user secret.
-            if account == KEY_CHECK_ACCOUNT {
+            if is_internal_account(account) {
                 continue;
             }
             let nonce = b64()
@@ -1267,6 +1343,9 @@ fn load_map() -> Result<HashMap<String, String>> {
         // happens automatically on the next save_map.
         let store: EncryptedStoreV1 =
             serde_json::from_str(&raw).context("failed to parse secrets store (v1)")?;
+        if b64().decode(&store.salt)? != salt {
+            return Err(UnlockConflict("the credential store changed; unlock it again").into());
+        }
         let nonce = b64()
             .decode(store.nonce.as_bytes())
             .context("bad nonce encoding")?;
@@ -1281,20 +1360,17 @@ fn load_map() -> Result<HashMap<String, String>> {
 /// Reuses the stored Argon2 salt so the cached key stays valid; each entry gets
 /// its own fresh nonce.
 fn save_map(map: &HashMap<String, String>) -> Result<()> {
-    let key = cached_key().ok_or_else(|| anyhow!("credential store is locked"))?;
+    let StoreKey { key, salt } =
+        cached_store_key().ok_or(UnlockConflict("the credential store is locked"))?;
     ensure_config_dir()?;
     let path = secrets_path()?;
-
-    // Preserve the existing salt (the cached key was derived from it). On first
-    // write the salt must already have been chosen by `unlock_or_init`.
-    let salt = read_salt()?.ok_or_else(|| anyhow!("secrets store salt missing"))?;
 
     // CNB #26: a tag identifies one content version, not one ciphertext.
     // `save_map` rewrites every entry on each save, so keep the tag for entries
     // whose plaintext did not change; only a real secret change gets a new tag.
     // Otherwise every unrelated save (or a master-password change) would
     // invalidate every reference in hosts.json.
-    let previous = load_map().unwrap_or_default();
+    let previous = load_map()?;
     let old_tags = entry_tags();
 
     let mut entries = HashMap::with_capacity(map.len() + 1);
@@ -1324,7 +1400,10 @@ fn save_map(map: &HashMap<String, String>) -> Result<()> {
         kdf: "argon2id".into(),
         salt: b64().encode(&salt),
         generation: store_generation().unwrap_or(0).saturating_add(1),
-        entries,
+        entries: {
+            add_empty_store_rotation_check(&mut entries, &key)?;
+            entries
+        },
     };
     let raw = serde_json::to_string_pretty(&store)?;
     // Finding 11 + atomicity: write to a temp file in the same directory,
@@ -1397,15 +1476,18 @@ fn read_salt() -> Result<Option<Vec<u8>>> {
     if !path.exists() {
         return Ok(None);
     }
-    let raw = std::fs::read_to_string(&path)?;
+    decode_store_salt(&std::fs::read_to_string(&path)?).map(Some)
+}
+
+fn decode_store_salt(raw: &str) -> Result<Vec<u8>> {
     // Parse as a generic JSON value to extract the salt without needing to
     // know the version.
-    let probe: serde_json::Value = serde_json::from_str(&raw)?;
+    let probe: serde_json::Value = serde_json::from_str(raw)?;
     let salt_str = probe
         .get("salt")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("secrets store missing salt field"))?;
-    Ok(Some(b64().decode(salt_str.as_bytes())?))
+    Ok(b64().decode(salt_str.as_bytes())?)
 }
 
 /// Decrypt a v1 single-blob encrypted map (legacy format). Used only for
@@ -1440,7 +1522,7 @@ pub fn store_status() -> StoreStatus {
     let initialized = is_initialized();
     StoreStatus {
         initialized,
-        unlocked: initialized && (backend_is_memory() || cached_key().is_some()),
+        unlocked: initialized && (backend_is_memory() || has_current_key()),
     }
 }
 
@@ -1532,18 +1614,14 @@ fn unlock_store(password: &str, intent: Option<UnlockIntent>) -> Result<()> {
         }
         Err(error) => return Err(error.into()),
     };
-    set_cached_key(Some(key));
+    let salt = read_salt()?.ok_or_else(|| anyhow!("secrets store salt missing"))?;
+    set_cached_key(Some(StoreKey { key, salt }));
     let _ = autounlock::store(&key);
     Ok(())
 }
 
 fn derive_and_verify_store_key(password: &str, raw: &str) -> Result<[u8; 32]> {
-    let probe: serde_json::Value = serde_json::from_str(raw)?;
-    let salt = probe
-        .get("salt")
-        .and_then(|value| value.as_str())
-        .ok_or_else(|| anyhow!("secrets store missing salt field"))?;
-    let key = derive_key(password, &b64().decode(salt.as_bytes())?)?;
+    let key = derive_key(password, &decode_store_salt(raw)?)?;
     verify_derived_key(&key, raw)?;
     Ok(key)
 }
@@ -1557,8 +1635,8 @@ pub fn change_master_password(new_password: &str) -> Result<()> {
     if new_password.is_empty() {
         return Err(anyhow!("master password must not be empty"));
     }
-    // Re-encrypting the whole store is a read-modify-write too; serialize it
-    // against `store_secret`/`delete_secret` in other processes.
+    // Serialize with paired snapshots and config/credential transactions.
+    let _config_guard = crate::store::store_write_lock()?;
     let _guard = secrets_write_lock()?;
     let map = load_map()?; // requires unlocked (loads v1 or v2 transparently)
     let salt = random_bytes::<16>()?;
@@ -1585,6 +1663,7 @@ pub fn change_master_password(new_password: &str) -> Result<()> {
             },
         );
     }
+    add_empty_store_rotation_check(&mut entries, &key)?;
     let store = EncryptedStoreV2 {
         version: 2,
         kdf: "argon2id".into(),
@@ -1598,9 +1677,15 @@ pub fn change_master_password(new_password: &str) -> Result<()> {
     let path = secrets_path()?;
     atomic_write_file(&path, serde_json::to_string_pretty(&store)?.as_bytes())?;
     restrict_file_to_owner(&path)?;
-    set_cached_key(Some(key));
+    STORE_SALT.invalidate();
+    set_cached_key(Some(StoreKey {
+        key,
+        salt: salt.to_vec(),
+    }));
     let _ = autounlock::store(&key);
     set_retained_master_password(new_password);
+    drop(_guard);
+    crate::store::refresh_resolved_credentials();
     Ok(())
 }
 
@@ -1652,7 +1737,7 @@ pub fn lock() {
 /// unlockable via env); returns an error otherwise so a caller never silently
 /// drops or leaks a password.
 pub fn store_secret(account: &str, secret: &str) -> Result<()> {
-    if account == KEY_CHECK_ACCOUNT {
+    if is_internal_account(account) {
         return Err(anyhow!(
             "'{KEY_CHECK_ACCOUNT}' is a reserved internal account and cannot be stored"
         ));
@@ -1710,6 +1795,9 @@ pub fn get_secret(account: &str) -> Option<String> {
 /// Returns `false` if the store doesn't exist, is locked, or the account
 /// is not found.
 pub fn secret_exists(account: &str) -> bool {
+    if is_internal_account(account) {
+        return false;
+    }
     if backend_is_memory() {
         return memory_store().lock().unwrap().contains_key(account);
     }

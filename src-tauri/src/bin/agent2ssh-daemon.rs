@@ -12,8 +12,10 @@ use agent2ssh::connection::{connect_host, disconnect_host, list_active_connectio
 use agent2ssh::core::*;
 use agent2ssh::diagnostics::append_diagnostic_log;
 use agent2ssh::embedded_ssh::{
-    confirm_host_fingerprint_core, get_host_fingerprint_status_core, passphrase_cache_clear,
-    passphrase_cache_evict, passphrase_cache_set, FingerprintConflict, HostFingerprintStatus,
+    change_system_known_host, confirm_host_fingerprint_core, get_host_fingerprint_status_core,
+    inspect_openssh_import, passphrase_cache_clear, passphrase_cache_evict, passphrase_cache_set,
+    FingerprintConflict, HostFingerprintStatus, KnownHostImportSummary, KnownHostScopeConflict,
+    SystemKnownHostChange,
 };
 use agent2ssh::events::{publish_event, subscribe_events, Agent2SSHEvent, EventType};
 use agent2ssh::execution_control::{
@@ -34,8 +36,8 @@ use agent2ssh::highlight::{
     update_rule as update_highlight_rule,
 };
 use agent2ssh::keys::{
-    generate_key_core_with, import_key_core, list_keys_core, KeyAlgorithm, KeyNameConflict,
-    SshKeyInfo,
+    delete_unreferenced_key_core, generate_key_core_with, import_key_core, list_keys_core,
+    KeyAlgorithm, KeyDeleteError, KeyNameConflict, SshKeyInfo,
 };
 use agent2ssh::limits::{load_execution_limits, ExecutionLimitRejection, ExecutionLimiter};
 use agent2ssh::notify::{
@@ -1438,7 +1440,9 @@ async fn health() -> Json<serde_json::Value> {
         "embedded_ssh_available": true,
         "embedded_keygen_available": true,
         "ssh_available": true,
-        "capabilities": ["secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write"],
+        "capabilities": ["secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
+                         "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
+                         "secrets.change-password"],
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
         // a PID read from *a* config dir, and the listener that answers may
@@ -1642,28 +1646,102 @@ struct ProxyView {
     username: Option<String>,
 }
 
+impl From<ProxyProfile> for ProxyView {
+    fn from(proxy: ProxyProfile) -> Self {
+        Self {
+            id: proxy.id,
+            name: proxy.name,
+            protocol: proxy.protocol,
+            host: proxy.host,
+            port: proxy.port,
+            username: proxy.username,
+        }
+    }
+}
+
 async fn list_proxies(
     Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<Vec<ProxyView>>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
     list_proxies_core()
-        .map(|proxies| {
-            Json(
-                proxies
-                    .into_iter()
-                    .map(|proxy| ProxyView {
-                        id: proxy.id,
-                        name: proxy.name,
-                        protocol: proxy.protocol,
-                        host: proxy.host,
-                        port: proxy.port,
-                        username: proxy.username,
-                    })
-                    .collect(),
-            )
-        })
+        .map(|proxies| Json(proxies.into_iter().map(ProxyView::from).collect()))
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+#[derive(Serialize)]
+struct RemovedBody {
+    removed: bool,
+}
+
+async fn save_host_group(
+    Extension(auth): Extension<AuthContext>,
+    Json(group): Json<HostGroup>,
+) -> Result<Json<HostGroup>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    run_management(move || {
+        let group = save_host_group_core(group).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+        record_credential_management("host group saved", Some(&group.id));
+        Ok(Json(group))
+    })
+    .await
+}
+
+async fn delete_host_group(
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+) -> Result<Json<RemovedBody>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    run_management(move || {
+        let removed =
+            delete_host_group_by_id_core(&id).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+        if removed {
+            record_credential_management("host group deleted", Some(&id));
+        }
+        Ok(Json(RemovedBody { removed }))
+    })
+    .await
+}
+
+fn proxy_write_error(error: anyhow::Error) -> CredentialError {
+    let status = if error.is::<HostWriteError>() {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    err(status, error)
+}
+
+async fn save_proxy(
+    Extension(auth): Extension<AuthContext>,
+    Json(proxy): Json<ProxyProfile>,
+) -> Result<Json<ProxyView>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    run_management(move || {
+        let proxy = write_proxy_core(proxy).map_err(proxy_write_error)?;
+        record_credential_management("proxy profile saved", Some(&proxy.id));
+        Ok(Json(proxy.into()))
+    })
+    .await
+}
+
+async fn delete_proxy(
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+) -> Result<Json<RemovedBody>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    run_management(move || {
+        let removed = delete_proxy_with_credentials_core(&id).map_err(proxy_write_error)?;
+        if removed {
+            record_credential_management("proxy profile deleted", Some(&id));
+        }
+        Ok(Json(RemovedBody { removed }))
+    })
+    .await
 }
 
 async fn remove_host(
@@ -1888,6 +1966,17 @@ fn record_credential_management(operation: &'static str, target: Option<&str>) {
     );
 }
 
+async fn run_management<T: Send + 'static>(
+    work: impl FnOnce() -> Result<Json<T>, CredentialError> + Send + 'static,
+) -> Result<Json<T>, CredentialError> {
+    tokio::task::spawn_blocking(work).await.map_err(|_| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "management worker did not finish",
+        )
+    })?
+}
+
 fn key_write_error(error: anyhow::Error) -> CredentialError {
     let status = if error.is::<KeyNameConflict>() {
         StatusCode::CONFLICT
@@ -1946,6 +2035,108 @@ async fn import_managed_key(
     .map_err(key_write_error)?;
     record_credential_management("managed SSH key copied", Some(&key.name));
     Ok(Json(key))
+}
+
+async fn delete_managed_key(
+    Extension(auth): Extension<AuthContext>,
+    Path(name): Path<String>,
+) -> Result<Json<RemovedBody>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    run_management(move || {
+        delete_unreferenced_key_core(&name).map_err(|error| {
+            let status = match error.downcast_ref::<KeyDeleteError>() {
+                Some(KeyDeleteError::Missing(_)) => StatusCode::NOT_FOUND,
+                Some(KeyDeleteError::Referenced { .. }) => StatusCode::CONFLICT,
+                None => StatusCode::BAD_REQUEST,
+            };
+            err(status, error)
+        })?;
+        record_credential_management("managed SSH key deleted", Some(&name));
+        Ok(Json(RemovedBody { removed: true }))
+    })
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownHostsImportBody {
+    path: Option<String>,
+    #[serde(default)]
+    preview: bool,
+}
+
+async fn import_known_hosts(
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<KnownHostsImportBody>,
+) -> Result<Json<KnownHostImportSummary>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    if body
+        .path
+        .as_deref()
+        .is_some_and(|path| !std::path::Path::new(path).is_absolute())
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "known_hosts source must be an absolute file path",
+        ));
+    }
+    run_management(move || {
+        let summary = inspect_openssh_import(body.path.as_deref(), body.preview)
+            .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+        if !body.preview {
+            record_credential_management("OpenSSH host trust imported", None);
+        }
+        Ok(Json(summary))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SystemKnownHostBody {
+    host_name: String,
+    port: Option<u16>,
+    expected_path: std::path::PathBuf,
+    confirm_revision: Option<String>,
+}
+
+async fn forget_system_known_host(
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<SystemKnownHostBody>,
+) -> Result<Json<SystemKnownHostChange>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    run_management(move || {
+        let result = change_system_known_host(
+            &body.host_name,
+            body.port.unwrap_or(22),
+            &body.expected_path,
+            body.confirm_revision.as_deref(),
+        )
+        .map_err(|error| {
+            let status = if error.is::<KnownHostScopeConflict>() {
+                StatusCode::CONFLICT
+            } else if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            err(status, error)
+        })?;
+        if body.confirm_revision.is_some() {
+            record_credential_management(
+                "OpenSSH host trust removal confirmed",
+                Some(&body.host_name),
+            );
+        }
+        Ok(Json(result))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -4790,6 +4981,43 @@ async fn ssh_sync_export_handler(
 
 type CredentialError = (StatusCode, Json<ErrorBody>);
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangePasswordBody {
+    new_password: String,
+}
+
+async fn post_change_password(
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<ChangePasswordBody>,
+) -> Result<Json<agent2ssh::secrets::StoreStatus>, CredentialError> {
+    use agent2ssh::secrets::{self, UnlockConflict};
+
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let password = zeroize::Zeroizing::new(body.new_password);
+    if password.is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "master password must not be empty",
+        ));
+    }
+    run_management(move || {
+        secrets::change_master_password(&password).map_err(|error| {
+            if let Some(conflict) = error.downcast_ref::<UnlockConflict>() {
+                return err(StatusCode::CONFLICT, conflict);
+            }
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "master password change could not be completed",
+            )
+        })?;
+        record_credential_management("credential store master password changed", None);
+        Ok(Json(secrets::store_status()))
+    })
+    .await
+}
+
 async fn get_secrets_status(
     Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<agent2ssh::secrets::StoreStatus>, CredentialError> {
@@ -6592,17 +6820,22 @@ async fn main() -> anyhow::Result<()> {
         .route("/gate/pause", post(gate_pause))
         .route("/gate/resume", post(gate_resume))
         .route("/hosts", get(list_hosts).post(add_host).put(put_host))
-        .route("/host-groups", get(list_host_groups))
+        .route("/host-groups", get(list_host_groups).post(save_host_group))
+        .route("/host-groups/{id}", delete(delete_host_group))
         .route("/keys", get(list_managed_keys))
         .route("/keys/default-algorithm", get(default_key_algorithm))
         .route("/keys/generate", post(generate_managed_key))
         .route("/keys/import", post(import_managed_key))
+        .route("/keys/by-name/{name}", delete(delete_managed_key))
+        .route("/known-hosts/import", post(import_known_hosts))
+        .route("/known-hosts/system/forget", post(forget_system_known_host))
         .route(
             "/passphrase-cache/{host}",
             delete(forget_host_passphrase).put(remember_host_passphrase),
         )
         .route("/passphrase-cache", delete(clear_passphrases))
-        .route("/proxies", get(list_proxies))
+        .route("/proxies", get(list_proxies).post(save_proxy))
+        .route("/proxies/{id}", delete(delete_proxy))
         .route("/hosts/{name}/fingerprint", post(probe_host))
         .route("/hosts/{name}/trust", post(trust_host))
         .route("/hosts/import", post(import_config))
@@ -6719,6 +6952,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/webdav/status", get(webdav_sync_status_handler))
         .route("/secrets/status", get(get_secrets_status))
         .route("/secrets/unlock", post(post_secrets_unlock))
+        .route("/secrets/change-password", post(post_change_password))
         // T2-16: Prompt waiter endpoints for 2FA/OTP responses
         .route("/prompts/pending", get(get_pending_prompts))
         .route("/prompts/respond", post(post_respond_prompt))

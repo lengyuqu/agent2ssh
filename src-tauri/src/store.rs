@@ -539,6 +539,11 @@ fn resolve_windows_user_principal() -> Result<String> {
 pub fn load_config() -> Result<AppConfig> {
     ensure_config_dir()?;
     let path = config_path()?;
+    if crate::secrets::has_stale_cached_key() {
+        // Another process rotated or restored the store. Do not reuse a
+        // cached profile containing plaintext from the previously open vault.
+        HOSTS_CACHE.invalidate();
+    }
     HOSTS_CACHE.load_with(&path, || {
         if !path.exists() {
             return Ok(normalize_config(AppConfig::default()));

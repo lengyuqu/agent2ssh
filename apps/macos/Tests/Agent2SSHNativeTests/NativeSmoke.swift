@@ -449,6 +449,34 @@ struct ReviewSmoke {
             #expect(try String(contentsOf: root.appending(path: "\(fault)-requests"), encoding: .utf8) == "write\n")
         }
         print("Key smoke: dropped generation, copy and all three cache replies remained unknown, with one write each")
+        try Data().write(to: root.appending(path: "drop-key-delete"))
+        do {
+            try await workspace.removeKey("lost-generated", revision: workspace.hostRevision)
+            Issue.record("The dropped key deletion reply was reported as a successful write.")
+        } catch let error as DaemonError {
+            #expect(error.kind == .resultUnknown)
+            #expect(error.message.contains("列表中没有「lost-generated」"))
+        }
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: "dropped-key-delete").path))
+        #expect(try String(contentsOf: root.appending(path: "key-delete-requests"), encoding: .utf8) == "write\n")
+        try await wait("initialized credential view") { workspace.credentials.status?.intent == .initialize }
+        workspace.credentials.unlock(.initialize, password: UUID().uuidString)
+        try await wait("unlocked credential view") {
+            workspace.credentials.status?.unlocked == true && !workspace.credentials.unlocking
+        }
+        let store = settings.directory.appending(path: "secrets.enc")
+        let before = try Data(contentsOf: store)
+        try Data().write(to: root.appending(path: "drop-master-change"))
+        workspace.credentials.changePassword(UUID().uuidString)
+        try await wait("password change outcome reconciled as unknown") {
+            workspace.credentials.unlockMessage?.contains("改密结果待确认") == true
+                && !workspace.credentials.unlocking
+        }
+        #expect(workspace.credentials.status?.unlocked == true)
+        #expect(try Data(contentsOf: store) != before)
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: "dropped-master-change").path))
+        #expect(try String(contentsOf: root.appending(path: "master-change-requests"), encoding: .utf8) == "write\n")
+        print("Management smoke: lost delete reply checked by key name, lost password change remained unknown; each write occurred once")
         print("Review smoke: lost SSE approval recovered once, lost successful write reply reconciled with one POST, gate pause/resume, manual-only policy, live rate limit, approval timeout and filtered audit")
     }
 

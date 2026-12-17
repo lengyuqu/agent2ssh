@@ -13,6 +13,7 @@ struct ManagedKeysView: View {
     @State private var loaded = false
     @State private var message: String?
     @State private var selectedKey: String?
+    @State private var deleting: ManagedKey?
 
     private struct Draft {
         var name = ""
@@ -87,6 +88,22 @@ struct ManagedKeysView: View {
         }
         .fileDialogDefaultDirectory(DaemonSettings.sshDirectory)
         .interactiveDismissDisabled(busy)
+        .sheet(item: $deleting) { key in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("删除受管密钥「\(key.name)」？").font(.headline)
+                Text(key.privatePath).font(.caption.monospaced()).textSelection(.enabled)
+                Text("这会删除受管私钥及同名公钥。通过复制导入的源文件保留。")
+                HStack {
+                    Spacer()
+                    Button("取消") { deleting = nil }.keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("key-cancel-delete")
+                    Button("删除", role: .destructive) { deleting = nil; delete(key) }
+                        .accessibilityIdentifier("key-confirm-delete")
+                }
+            }
+            .padding(18)
+            .frame(width: 430)
+        }
     }
 
     private func keyRow(_ key: ManagedKey) -> some View {
@@ -106,6 +123,11 @@ struct ManagedKeysView: View {
                     Button("使用此密钥") { choose(key); dismiss() }
                         .disabled(busy)
                         .accessibilityIdentifier("key-use-\(key.id)")
+                } else if workspace.canDeleteKeys {
+                    Button("删除…") { prepareDeletion(key) }
+                        .disabled(busy || !loaded || !references.isEmpty)
+                        .help(references.isEmpty ? "删除受管副本" : "请先修改引用此密钥的主机")
+                        .accessibilityIdentifier("key-delete-\(key.id)")
                 }
             }
             Text(references.isEmpty ? "暂无主机引用" : "主机：\(references.joined(separator: "、"))")
@@ -119,6 +141,45 @@ struct ManagedKeysView: View {
                 }
             }
             Divider()
+        }
+    }
+
+    private func prepareDeletion(_ key: ManagedKey) {
+        let revision = workspace.hostRevision
+        busy = true
+        Task {
+            defer { if workspace.hostRevision == revision { busy = false } }
+            do {
+                try await workspace.managementHosts(revision: revision)
+                guard workspace.hostRevision == revision else { return }
+                let references = workspace.hosts.filter { key.matches(path: $0.keyPath) }.map(\.name)
+                if references.isEmpty { deleting = key }
+                else { message = "请先修改引用此密钥的主机：\(references.joined(separator: "、"))。" }
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    private func delete(_ key: ManagedKey) {
+        let revision = workspace.hostRevision
+        busy = true
+        message = nil
+        Task {
+            do {
+                try await workspace.removeKey(key.name, revision: revision)
+                await load(revision: revision)
+                guard workspace.hostRevision == revision else { return }
+                message = "已删除受管密钥「\(key.name)」。"
+            } catch let error as DaemonError where error.kind == .resultUnknown {
+                await load(revision: revision)
+                guard workspace.hostRevision == revision else { return }
+                message = "结果待确认。\(error.message)"
+            } catch {
+                await load(revision: revision)
+                guard workspace.hostRevision == revision else { return }
+                message = error.localizedDescription
+            }
         }
     }
 

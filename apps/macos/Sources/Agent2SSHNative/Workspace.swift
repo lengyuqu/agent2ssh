@@ -11,6 +11,11 @@ final class Workspace {
     var canCheckFingerprint: Bool { available && hostCapabilities.contains("hosts.fingerprint") }
     var canManageKeys: Bool { available && hostCapabilities.contains("keys.manage") }
     var canCachePassphrase: Bool { available && hostCapabilities.contains("passphrase-cache.write") }
+    var canWriteGroups: Bool { available && hostCapabilities.contains("host-groups.write") }
+    var canWriteProxies: Bool { available && hostCapabilities.contains("proxies.write") }
+    var canDeleteKeys: Bool { available && hostCapabilities.contains("keys.delete") }
+    var canImportTrust: Bool { available && hostCapabilities.contains("known-hosts.import") }
+    var canForgetSystemTrust: Bool { available && hostCapabilities.contains("known-hosts.system-forget") }
     var selected: String?
     var searchFocus = UUID()
     var connections: [Connection] = []
@@ -386,6 +391,65 @@ final class Workspace {
         async let groups = daemon.get([HostGroup].self, "/host-groups", revision: revision)
         async let proxies = daemon.get([HostProxy].self, "/proxies", revision: revision)
         return try await (groups, proxies)
+    }
+
+    func managementHosts(revision: UUID?) async throws {
+        let (daemon, revision) = try managementService(canWriteGroups || canWriteProxies || canDeleteKeys,
+                                                       revision: revision)
+        _ = try await readHosts(from: daemon, revision: revision)
+    }
+
+    func saveGroup(_ group: HostGroup, revision: UUID?) async throws -> HostGroup {
+        let (daemon, revision) = try managementService(canWriteGroups, revision: revision)
+        defer { refresh([.hosts]) }
+        return try await daemon.post(HostGroup.self, "/host-groups", body: group, revision: revision)
+    }
+
+    func saveProxy(_ proxy: ProxyWrite, revision: UUID?) async throws -> HostProxy {
+        let (daemon, revision) = try managementService(canWriteProxies, revision: revision)
+        defer { refresh([.hosts, .connections]) }
+        return try await daemon.post(HostProxy.self, "/proxies", body: proxy, revision: revision)
+    }
+
+    func removeChoice(_ id: String, proxy: Bool, revision: UUID?) async throws -> Bool {
+        let (daemon, revision) = try managementService(proxy ? canWriteProxies : canWriteGroups, revision: revision)
+        defer { refresh([.hosts, .connections]) }
+        let resource = proxy ? "proxies" : "host-groups"
+        return try await daemon.mutate(RemovedResponse.self, "/\(resource)/\(DaemonSettings.pathSegment(id))",
+                                       method: "DELETE", revision: revision).removed
+    }
+
+    func removeKey(_ name: String, revision: UUID?) async throws {
+        let (daemon, revision) = try managementService(canDeleteKeys, revision: revision)
+        do {
+            let result = try await daemon.mutate(RemovedResponse.self, "/keys/by-name/\(DaemonSettings.pathSegment(name))",
+                                                 method: "DELETE", revision: revision)
+            guard result.removed else { throw DaemonError(message: "密钥未删除。") }
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            let keys = try? await managedKeys(revision: revision)
+            let status = keys.map {
+                $0.contains { $0.name == name }
+                    ? "列表中仍有「\(name)」，请核对公钥。"
+                    : "已重查，列表中没有「\(name)」。"
+            }
+            throw DaemonError(message: status ?? "暂时无法重查密钥列表。",
+                              status: error.status, traceId: error.traceId, kind: .resultUnknown)
+        }
+    }
+
+    func importTrust(_ file: URL?, preview: Bool, revision: UUID?) async throws -> TrustImportSummary {
+        let (daemon, revision) = try managementService(canImportTrust, revision: revision)
+        let scoped = file?.startAccessingSecurityScopedResource() == true
+        defer { if scoped { file?.stopAccessingSecurityScopedResource() } }
+        let path = file?.path ?? DaemonSettings.sshDirectory.appending(path: "known_hosts").path
+        return try await daemon.post(TrustImportSummary.self, "/known-hosts/import",
+                                     body: TrustImport(path: path, preview: preview), revision: revision)
+    }
+
+    func systemTrust(_ request: SystemTrustRequest, revision: UUID?) async throws -> SystemTrustResult {
+        let (daemon, revision) = try managementService(canForgetSystemTrust, revision: revision)
+        return try await daemon.post(SystemTrustResult.self, "/known-hosts/system/forget",
+                                     body: request, revision: revision)
     }
 
     private func readHosts(from daemon: Daemon, revision: UUID) async throws -> [Host] {

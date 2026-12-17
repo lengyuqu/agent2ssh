@@ -9,11 +9,13 @@ struct CredentialsView: View {
 
     private enum Editor: Identifiable, Equatable {
         case unlock(UnlockIntent)
+        case changePassword
         case answer(AuthenticationPrompt)
 
         var id: String {
             switch self {
             case let .unlock(intent): intent.id
+            case .changePassword: "change-password"
             case let .answer(prompt): prompt.id
             }
         }
@@ -49,6 +51,12 @@ struct CredentialsView: View {
                     title: intent.title, detail: nil, fieldLabel: "主密码",
                     confirmation: intent == .initialize, submitLabel: intent.title
                 ) { store.unlock(intent, password: $0) }
+            case .changePassword:
+                SecretEntrySheet(
+                    title: "更改主密码",
+                    detail: "共享 daemon 和已打开的 SSH 会话会继续运行。请重新加载其他客户端，并保留恢复旧备份需要的原主密码。",
+                    fieldLabel: "新主密码", confirmation: true, submitLabel: "更改主密码"
+                ) { store.changePassword($0) }
             case let .answer(prompt):
                 SecretEntrySheet(
                     title: "回答 SSH 提示", detail: prompt.promptText, fieldLabel: "一次性应答",
@@ -69,6 +77,7 @@ struct CredentialsView: View {
             guard available, store.supported else { return nil }
             switch editor {
             case let .unlock(intent): return store.status?.intent == intent ? editor : nil
+            case .changePassword: return store.canChangePassword && store.status?.unlocked == true ? editor : nil
             case let .answer(prompt):
                 return !store.promptReadFailed && store.pending.contains(prompt)
                     && store.answerStates[prompt.nonce] == nil ? editor : nil
@@ -94,6 +103,9 @@ struct CredentialsView: View {
             } else if let intent = store.status?.intent {
                 Button(intent.title) { editor = .unlock(intent) }
                     .accessibilityIdentifier("credential-open")
+            } else if store.canChangePassword, store.status?.unlocked == true {
+                Button("更改主密码…") { editor = .changePassword }
+                    .accessibilityIdentifier("credential-change-password")
             }
             if let message = store.unlockMessage {
                 Text(message).font(.callout).foregroundStyle(.secondary)

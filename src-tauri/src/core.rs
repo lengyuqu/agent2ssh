@@ -98,6 +98,7 @@ pub fn list_host_groups_core() -> Result<Vec<HostGroup>> {
         a.sort_order
             .cmp(&b.sort_order)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
     });
     Ok(groups)
 }
@@ -425,7 +426,50 @@ fn remove_host_locked(mut config: crate::types::AppConfig, name: &str) -> Result
 pub fn save_proxy_core(proxy: ProxyProfile) -> Result<ProxyProfile> {
     let proxy = normalize_proxy(proxy)?;
     let _guard = store_write_lock()?;
-    let mut config = load_config()?;
+    save_proxy_locked(load_config()?, proxy)
+}
+
+/// The admin API uses null/omitted to preserve, empty to clear and nonempty to replace.
+pub fn write_proxy_core(mut proxy: ProxyProfile) -> Result<ProxyProfile> {
+    let password = proxy.password.take();
+    if password
+        .as_deref()
+        .is_some_and(crate::secrets::is_secret_ref)
+    {
+        anyhow::bail!(
+            "a proxy password replacement must be a value, not a stored secret reference"
+        );
+    }
+    let mut proxy = normalize_proxy(proxy)?;
+    let _guard = store_write_lock()?;
+    let config = load_config()?;
+    let previous = config.proxies.iter().find(|item| item.id == proxy.id);
+    let has_password = previous.is_some_and(|item| item.password.is_some());
+    let clear_password = password.as_deref() == Some("") && has_password;
+    if (clear_password || password.as_deref().is_some_and(|value| !value.is_empty()))
+        && !crate::secrets::is_unlocked()
+    {
+        return Err(HostWriteError::Conflict(
+            "unlock the credential store before changing the saved proxy password".into(),
+        )
+        .into());
+    }
+    proxy.password = match password {
+        None => previous.and_then(|item| item.password.clone()),
+        Some(value) if value.is_empty() => None,
+        Some(value) => Some(value),
+    };
+    let proxy = save_proxy_locked(config, proxy)?;
+    if clear_password {
+        crate::secrets::delete_secret(&crate::secrets::proxy_account(&proxy.id));
+    }
+    Ok(proxy)
+}
+
+fn save_proxy_locked(
+    mut config: crate::types::AppConfig,
+    proxy: ProxyProfile,
+) -> Result<ProxyProfile> {
     if let Some(existing) = config.proxies.iter_mut().find(|item| item.id == proxy.id) {
         *existing = proxy.clone();
     } else {
@@ -436,12 +480,32 @@ pub fn save_proxy_core(proxy: ProxyProfile) -> Result<ProxyProfile> {
 }
 
 pub fn delete_proxy_core(id: &str) -> Result<bool> {
+    delete_proxy(id, false)
+}
+
+pub fn delete_proxy_with_credentials_core(id: &str) -> Result<bool> {
+    delete_proxy(id, true)
+}
+
+fn delete_proxy(id: &str, require_unlocked: bool) -> Result<bool> {
     let id = id.trim();
     if id.is_empty() {
         return Err(anyhow!("proxy id is required"));
     }
     let _guard = store_write_lock()?;
     let mut config = load_config()?;
+    if require_unlocked
+        && config
+            .proxies
+            .iter()
+            .any(|proxy| proxy.id == id && proxy.password.is_some())
+        && !crate::secrets::is_unlocked()
+    {
+        return Err(HostWriteError::Conflict(
+            "unlock the credential store before deleting a proxy with a saved password".into(),
+        )
+        .into());
+    }
     let before = config.proxies.len();
     config.proxies.retain(|proxy| proxy.id != id);
     let removed = config.proxies.len() != before;
@@ -475,6 +539,14 @@ pub fn save_host_group_core(group: HostGroup) -> Result<HostGroup> {
 }
 
 pub fn delete_host_group_core(id: &str) -> Result<bool> {
+    delete_host_group(id, true)
+}
+
+pub fn delete_host_group_by_id_core(id: &str) -> Result<bool> {
+    delete_host_group(id, false)
+}
+
+fn delete_host_group(id: &str, match_name: bool) -> Result<bool> {
     let id = id.trim();
     if id.is_empty() {
         return Err(anyhow!("group id is required"));
@@ -487,7 +559,7 @@ pub fn delete_host_group_core(id: &str) -> Result<bool> {
     let target_id = config
         .groups
         .iter()
-        .find(|group| group.id == id || group.name == id)
+        .find(|group| group.id == id || (match_name && group.name == id))
         .map(|group| group.id.clone());
     let Some(target_id) = target_id else {
         return Ok(false);

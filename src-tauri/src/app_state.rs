@@ -106,7 +106,7 @@ pub struct AppState {
     pub risk_rules_cache: TokioMutex<crate::risk_config::CachedRules>,
 
     // secrets.rs — unlocked master key (None = locked)
-    pub secrets_key: RwLock<Option<[u8; 32]>>,
+    pub(crate) secrets_key: RwLock<Option<crate::secrets::StoreKey>>,
     // secrets.rs — in-memory store for tests / memory backend
     pub secrets_memory: Mutex<HashMap<String, String>>,
 

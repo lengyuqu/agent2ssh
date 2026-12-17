@@ -41,24 +41,37 @@ struct Host: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-struct HostGroup: Decodable, Identifiable, Sendable {
-    let id: String
-    let name: String
-    let color: String
-    let sortOrder: Int
+struct HostGroup: Codable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    var color: String
+    var sortOrder: Int
 }
 
-struct HostProxy: Decodable, Identifiable, Sendable {
-    let id: String
-    let name: String
-    let protocolName: String
-    let host: String
-    let port: Int
-    let username: String?
+struct HostProxy: Codable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    var protocolName: String
+    var host: String
+    var port: Int
+    var username: String?
 
     enum CodingKeys: String, CodingKey {
         case id, name, host, port, username
         case protocolName = "protocol"
+    }
+}
+
+struct ProxyWrite: Encodable, Sendable {
+    let profile: HostProxy
+    let password: String?
+
+    private enum CodingKeys: String, CodingKey { case password }
+
+    func encode(to encoder: any Encoder) throws {
+        try profile.encode(to: encoder)
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encodeIfPresent(password, forKey: .password)
     }
 }
 

@@ -207,11 +207,15 @@ The daemon event stream exposes `gate_rejected`, `limit_rejected`, and `anomaly_
 
 For remote daemon routing, client-side `remotes.toml` scope is checked before forwarding. Host allowlists and command patterns are local checks; tag-based scope fetches the target host metadata from the remote daemon so multi-node tag decisions use the remote daemon as the source of truth.
 
+The native macOS settings negotiate separate capabilities for group and proxy writes, managed-key deletion, OpenSSH trust import and removal, and password rotation. The daemon serves admin-only management routes over the same stores as the CLI and Tauri. Proxy updates merge password intent within the configuration write lock. Managed-key deletion holds that lock and the inventory lock until references are checked and the managed files are removed. OpenSSH removal confirms a preview tied to the endpoint, the verified per-user path and the current file bytes. Agent2SSH stores its own trust separately.
+
 ## Persistence And Locking
 
 Host configuration, audit, and diagnostic-log writes use cross-process lock files under `~/.agent2ssh/` plus atomic temp-file writes and rename. This keeps concurrent CLI, MCP, daemon, and desktop access from corrupting `hosts.json`, interleaving audit writes, or racing an `app.log` append/rotation. The internal lock files are `.hosts.lock`, `.audit.lock`, and `.app_log.lock`; each writer holds a process-local mutex plus the exclusive file lock (`store::lock_config_file`) for the duration of the write/rotation.
 
 Read-heavy config files (`anomaly.toml`, `execution_limits.toml`, `daemon_tokens.toml`, `webhook.toml`) are read on hot paths — per exec, per authenticated request, per fired event/error. Each is wrapped in a `config_cache::ConfigCache`, a single-slot cache keyed by the file's `(mtime, len)` that memoizes the parsed value and only re-reads when the file changes (or after an in-process `save_*` calls `invalidate`). This removes repeated TOML parsing from those paths while still picking up external edits promptly.
+
+Master-password rotation holds the configuration lock and the credential lock in that order. It derives a new key and salt, while preserving the content generation and the existing tags. Updated clients compare their cached key's salt with the live store and stop using cached plaintext profiles when the salt changes. Empty rotated stores include a second internal encrypted check so older clients that skip the original check cannot write with a stale key. A previously recorded paired snapshot remains restorable using the password that opened that snapshot.
 
 ## Current Direction
 

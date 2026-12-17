@@ -4,6 +4,7 @@ import Observation
 @MainActor @Observable
 final class CredentialStore {
     private(set) var supported = false
+    private(set) var canChangePassword = false
     private(set) var status: CredentialStatus?
     private(set) var pending: [AuthenticationPrompt] = []
     enum AnswerState {
@@ -41,6 +42,7 @@ final class CredentialStore {
         self.daemon = daemon
         self.revision = health.revision
         self.supported = supported
+        self.canChangePassword = supported && (health.capabilities ?? []).contains("secrets.change-password")
         refresh()
     }
 
@@ -50,6 +52,7 @@ final class CredentialStore {
         revision = nil
         daemon = nil
         supported = false
+        canChangePassword = false
         status = nil
         pending = []
         answerStates = [:]
@@ -110,6 +113,35 @@ final class CredentialStore {
                 message = "凭据库状态已变化，正在重新确认。"
             } catch {
                 message = "解锁结果待确认，正在重新读取凭据状态。"
+            }
+            guard self.revision == revision, !Task.isCancelled else { return }
+            self.unlockMessage = message
+            await self.readStatus(from: daemon, revision: revision)
+            guard self.revision == revision, !Task.isCancelled else { return }
+            self.unlocking = false
+            self.unlockTask = nil
+        }
+    }
+
+    func changePassword(_ password: String) {
+        guard canChangePassword, let daemon, let revision, status?.unlocked == true, !unlocking else { return }
+        statusTask?.cancel()
+        statusTask = nil
+        checkingStatus = false
+        unlocking = true
+        unlockMessage = nil
+        unlockTask = Task { [weak self] in
+            guard let self else { return }
+            let message: String
+            do {
+                _ = try await daemon.post(CredentialStatus.self, "/secrets/change-password",
+                                          body: ChangeMasterPassword(newPassword: password),
+                                          revision: revision, timeout: 30)
+                message = "主密码已更新。请重新加载仍使用旧凭据状态的客户端，必要时用新主密码解锁。"
+            } catch let error as DaemonError where error.kind == .resultUnknown {
+                message = "改密结果待确认。正在刷新凭据状态。请用另一个已锁定的客户端核对新主密码，再决定是否重试。"
+            } catch {
+                message = error.localizedDescription
             }
             guard self.revision == revision, !Task.isCancelled else { return }
             self.unlockMessage = message

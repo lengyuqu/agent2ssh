@@ -1,0 +1,298 @@
+import SwiftUI
+
+struct ConnectionSettingsView: View {
+    let workspace: Workspace
+    let isProxy: Bool
+    let revision: UUID?
+    @State private var groups: [HostGroup] = []
+    @State private var proxies: [HostProxy] = []
+    @State private var busy = false
+    @State private var loaded = false
+    @State private var groupEditor: GroupDraft?
+    @State private var proxyEditor: ProxyDraft?
+    @State private var deletion: ChoiceDeletion?
+    @State private var message: String?
+
+    private var kind: String { isProxy ? "代理" : "分组" }
+    private var identifier: String { isProxy ? "proxy" : "group" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(isProxy ? "SSH 代理" : "主机分组").font(.headline)
+                Spacer()
+                Button("刷新", systemImage: "arrow.clockwise") { Task { await reload() } }
+                    .accessibilityIdentifier("\(identifier)-refresh")
+                Button("新增\(kind)…") {
+                    message = nil
+                    if isProxy { proxyEditor = ProxyDraft() }
+                    else { groupEditor = GroupDraft() }
+                }
+                .disabled(!loaded)
+                .accessibilityIdentifier("\(identifier)-new")
+            }
+            if let message { Text(message).font(.callout).accessibilityIdentifier("\(identifier)-message") }
+            if busy { ProgressView().controlSize(.small) }
+            if !busy && loaded && (isProxy ? proxies.isEmpty : groups.isEmpty) {
+                Text("暂无\(kind)。").foregroundStyle(.secondary)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if isProxy {
+                        ForEach(proxies) { proxy in
+                            row(id: proxy.id, name: proxy.name,
+                                detail: "\(proxy.protocolName.uppercased()) · \(proxy.host):\(proxy.port)") {
+                                proxyEditor = ProxyDraft(profile: proxy, isNew: false)
+                            }
+                        }
+                    } else {
+                        ForEach(groups) { group in
+                            row(id: group.id, name: group.name,
+                                detail: "顺序 \(group.sortOrder) · \(group.color)") {
+                                groupEditor = GroupDraft(group: group, isNew: false)
+                            }
+                        }
+                    }
+                }.padding(.vertical, 4)
+            }
+        }
+        .padding(18)
+        .disabled(busy)
+        .task { await reload() }
+        .sheet(item: $groupEditor) { draft in
+            GroupSettingsSheet(draft: draft) { group in
+                run {
+                    let result = try await workspace.saveGroup(group, revision: revision)
+                    return "已保存分组「\(result.name)」。"
+                }
+            }
+        }
+        .sheet(item: $proxyEditor) { draft in
+            ProxySettingsSheet(draft: draft) { proxy in
+                run {
+                    let result = try await workspace.saveProxy(proxy, revision: revision)
+                    return "已保存代理「\(result.name)」。"
+                }
+            }
+        }
+        .sheet(item: $deletion) { confirmation in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("删除\(kind)「\(confirmation.name)」？").font(.headline)
+                Text(isProxy ? "以下主机将解除代理绑定。已有连接仍使用原路径。"
+                     : "分组内的主机将移入默认分组。")
+                Text(confirmation.hosts.isEmpty ? "没有引用主机。" :
+                        "\(confirmation.hosts.count) 台主机 · \(confirmation.hosts.joined(separator: "、"))")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("\(identifier)-deletion-hosts")
+                HStack {
+                    Spacer()
+                    Button("取消") { deletion = nil }.keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("\(identifier)-cancel-delete")
+                    Button("删除", role: .destructive) {
+                        deletion = nil
+                        run {
+                            let removed = try await workspace.removeChoice(confirmation.id, proxy: isProxy, revision: revision)
+                            return removed ? "已删除\(kind)「\(confirmation.name)」。" : "该\(kind)已不存在。"
+                        }
+                    }
+                    .accessibilityIdentifier("\(identifier)-confirm-delete")
+                }
+            }.padding(18).frame(width: 400)
+        }
+    }
+
+    private func row(id: String, name: String, detail: String, edit: @escaping () -> Void) -> some View {
+        let count = referencingHosts(id).count
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(name).fontWeight(.medium)
+                Text(id).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Spacer()
+                Button("编辑…", action: edit).accessibilityIdentifier("\(identifier)-edit-\(id)")
+                Button("删除…") { prepareDeletion(id: id, name: name) }
+                    .disabled(!isProxy && id == "default")
+                    .help(!isProxy && id == "default" ? "默认分组不能删除" : "查看删除影响")
+                    .accessibilityIdentifier("\(identifier)-delete-\(id)")
+            }
+            Text("\(detail) · \(count) 台主机").font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("\(identifier)-detail-\(id)")
+            Divider()
+        }
+    }
+
+    private func referencingHosts(_ id: String) -> [String] {
+        workspace.hosts.filter { isProxy ? $0.proxyId == id : ($0.group ?? "default") == id }.map(\.name)
+    }
+
+    private func prepareDeletion(id: String, name: String) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await workspace.managementHosts(revision: revision)
+                deletion = ChoiceDeletion(id: id, name: name, hosts: referencingHosts(id))
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    private func reload() async {
+        busy = true
+        defer { busy = false }
+        do {
+            (groups, proxies) = try await workspace.hostChoices(revision: revision)
+            loaded = true
+        } catch {
+            if !Task.isCancelled { message = error.localizedDescription }
+            loaded = false
+        }
+    }
+
+    private func run(_ operation: @escaping @MainActor () async throws -> String) {
+        busy = true
+        message = nil
+        Task {
+            do {
+                let result = try await operation()
+                await reload()
+                message = loaded ? result : result + " 列表暂时无法刷新。"
+            } catch let error as DaemonError where error.kind == .resultUnknown {
+                await reload()
+                message = loaded ? "结果待确认。已重查列表，请核对保存内容与实际连接。"
+                    : "结果待确认。请刷新后核对。"
+            } catch {
+                await reload()
+                message = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct ChoiceDeletion: Identifiable {
+    let id: String
+    let name: String
+    let hosts: [String]
+}
+
+private struct GroupDraft: Identifiable {
+    let id = UUID()
+    var group = HostGroup(id: "", name: "", color: "#64748B", sortOrder: 0)
+    var isNew = true
+}
+
+private struct GroupSettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: GroupDraft
+    let submit: (HostGroup) -> Void
+
+    var body: some View {
+        Form {
+            TextField("ID", text: $draft.group.id).disabled(!draft.isNew)
+                .accessibilityIdentifier("group-id")
+            TextField("名称", text: $draft.group.name).accessibilityIdentifier("group-name")
+            TextField("颜色（#RRGGBB）", text: $draft.group.color).accessibilityIdentifier("group-color")
+            TextField("排序（小值在前）", value: $draft.group.sortOrder, format: .number)
+                .accessibilityIdentifier("group-order")
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("group-cancel")
+                Button("保存") { dismiss(); submit(draft.group) }.keyboardShortcut(.defaultAction)
+                    .disabled(!validID(draft.group.id) || draft.group.name.trimmed.isEmpty)
+                    .accessibilityIdentifier("group-save")
+            }
+        }.padding(18).frame(width: 410)
+    }
+}
+
+private struct ProxyDraft: Identifiable {
+    let id = UUID()
+    var profile = HostProxy(id: "", name: "", protocolName: "http", host: "", port: 8080, username: nil)
+    var isNew = true
+}
+
+private struct ProxySettingsSheet: View {
+    enum PasswordIntent: String, CaseIterable {
+        case preserve = "保留原密码"
+        case replace = "设置密码"
+        case clear = "清除密码"
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: ProxyDraft
+    @State private var portText: String
+    @State private var passwordIntent: PasswordIntent = .preserve
+    @State private var password = ""
+    let submit: (ProxyWrite) -> Void
+
+    init(draft: ProxyDraft, submit: @escaping (ProxyWrite) -> Void) {
+        _draft = State(initialValue: draft)
+        _portText = State(initialValue: String(draft.profile.port))
+        self.submit = submit
+    }
+
+    private var port: Int? {
+        guard let value = Int(portText.trimmed), (1...65535).contains(value) else { return nil }
+        return value
+    }
+
+    var body: some View {
+        Form {
+            TextField("ID", text: $draft.profile.id).disabled(!draft.isNew).accessibilityIdentifier("proxy-id")
+            TextField("名称", text: $draft.profile.name).accessibilityIdentifier("proxy-name")
+            Picker("协议", selection: $draft.profile.protocolName) {
+                Text("HTTP CONNECT").tag("http")
+                Text("SOCKS5").tag("socks5")
+            }.accessibilityIdentifier("proxy-protocol")
+            TextField("地址", text: $draft.profile.host).accessibilityIdentifier("proxy-host")
+            TextField("端口", text: $portText)
+                .accessibilityIdentifier("proxy-port")
+            TextField("用户名（可选）", text: Binding(get: { draft.profile.username ?? "" },
+                                                      set: { draft.profile.username = $0 }))
+                .accessibilityIdentifier("proxy-user")
+            Picker("密码", selection: $passwordIntent) {
+                Text(draft.isNew ? "不设置密码" : PasswordIntent.preserve.rawValue).tag(PasswordIntent.preserve)
+                Text(PasswordIntent.replace.rawValue).tag(PasswordIntent.replace)
+                if !draft.isNew { Text(PasswordIntent.clear.rawValue).tag(PasswordIntent.clear) }
+            }.accessibilityIdentifier("proxy-password-intent")
+            if passwordIntent == .replace {
+                SecureField("代理密码", text: $password).accessibilityIdentifier("proxy-password")
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("proxy-cancel")
+                Button("保存") {
+                    guard let port else { return }
+                    draft.profile.port = port
+                    let value: String? = switch passwordIntent {
+                    case .preserve: nil
+                    case .replace: password
+                    case .clear: ""
+                    }
+                    password = ""
+                    dismiss()
+                    submit(ProxyWrite(profile: draft.profile, password: value))
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!validID(draft.profile.id) || draft.profile.name.trimmed.isEmpty
+                          || draft.profile.host.trimmed.isEmpty || port == nil
+                          || (passwordIntent == .replace && password.isEmpty))
+                .accessibilityIdentifier("proxy-save")
+            }
+        }
+        .padding(18)
+        .frame(width: 425)
+        .onChange(of: passwordIntent) { _, _ in password = "" }
+        .onDisappear { password = "" }
+    }
+}
+
+private func validID(_ value: String) -> Bool {
+    !value.trimmed.isEmpty && value.trimmed != "." && value.trimmed != ".."
+}
+
+private extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}

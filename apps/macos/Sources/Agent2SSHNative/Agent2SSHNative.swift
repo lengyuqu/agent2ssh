@@ -112,6 +112,11 @@ private struct MainWindow: View {
                     .help("刷新服务状态、主机与待审批请求")
                     .accessibilityIdentifier("refresh")
                 gateControl
+                SettingsLink {
+                    Label("设置", systemImage: "gearshape")
+                }
+                .help("打开设置")
+                .accessibilityIdentifier("open-settings")
             }
         }
         .task(id: promptPollingRevision) {
@@ -299,7 +304,23 @@ private struct SettingsView: View {
                 ManagedKeysView(workspace: workspace)
                     .tabItem { Label("SSH 密钥", systemImage: "key") }
             }
+            if workspace.canWriteGroups {
+                ConnectionSettingsView(workspace: workspace, isProxy: false, revision: workspace.hostRevision)
+                    .id("groups-\(workspace.hostRevision?.uuidString ?? "")")
+                    .tabItem { Label("主机分组", systemImage: "folder") }
+            }
+            if workspace.canWriteProxies {
+                ConnectionSettingsView(workspace: workspace, isProxy: true, revision: workspace.hostRevision)
+                    .id("proxies-\(workspace.hostRevision?.uuidString ?? "")")
+                    .tabItem { Label("代理", systemImage: "network") }
+            }
+            if workspace.canImportTrust || workspace.canForgetSystemTrust {
+                TrustSettingsView(workspace: workspace, revision: workspace.hostRevision)
+                    .id("trust-\(workspace.hostRevision?.uuidString ?? "")")
+                    .tabItem { Label("SSH 信任", systemImage: "checkmark.shield") }
+            }
         }
-        .frame(width: 560, height: workspace.canManageKeys ? 475 : 180)
+        .frame(width: 590, height: workspace.canManageKeys || workspace.canWriteGroups || workspace.canWriteProxies
+               || workspace.canImportTrust || workspace.canForgetSystemTrust ? 475 : 180)
     }
 }

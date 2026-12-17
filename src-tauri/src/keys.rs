@@ -137,10 +137,7 @@ fn public_key_type(public_key: &str) -> &'static str {
 pub struct KeyNameConflict(String);
 
 fn managed_destination(name: &str) -> Result<(PathBuf, PathBuf)> {
-    validate_key_name(name)?;
-    if name.starts_with('.') || is_public_key_filename(name) {
-        return Err(anyhow!("key name must be visible and cannot end with .pub"));
-    }
+    validate_managed_key_name(name)?;
     let dir = keys_dir()?;
     let private = dir.join(name);
     let public = dir.join(format!("{name}.pub"));
@@ -152,6 +149,14 @@ fn managed_destination(name: &str) -> Result<(PathBuf, PathBuf)> {
         }
     }
     Ok((private, public))
+}
+
+fn validate_managed_key_name(name: &str) -> Result<()> {
+    validate_key_name(name)?;
+    if name.starts_with('.') || is_public_key_filename(name) {
+        return Err(anyhow!("key name must be visible and cannot end with .pub"));
+    }
+    Ok(())
 }
 
 /// Stage both files in the managed directory. Publish the private file last
@@ -695,6 +700,57 @@ pub fn import_key_core(source_path: &str, name: Option<&str>) -> Result<SshKeyIn
 pub fn delete_key_core(name: &str) -> Result<()> {
     validate_key_name(name)?;
     let _lock = lock_config_file(".keys.lock")?;
+    delete_key_locked(name, false)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum KeyDeleteError {
+    #[error("key '{0}' not found")]
+    Missing(String),
+    #[error("key '{name}' is referenced by {hosts}; change those hosts before deleting")]
+    Referenced { name: String, hosts: String },
+}
+
+/// Pin the configuration and the managed inventory through the reference check
+/// and deletion. Canonical paths also catch a user's alias symlink to the key.
+pub fn delete_unreferenced_key_core(name: &str) -> Result<()> {
+    validate_managed_key_name(name)?;
+    let _config_lock = crate::store::store_write_lock()?;
+    let _keys_lock = lock_config_file(".keys.lock")?;
+    let private = keys_dir()?.join(name);
+    let target = match private.canonicalize() {
+        Ok(target) if private.is_file() => target,
+        Ok(_) => return Err(KeyDeleteError::Missing(name.into()).into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(KeyDeleteError::Missing(name.into()).into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let config = crate::store::load_config()?;
+    let mut references = config
+        .hosts
+        .iter()
+        .filter(|host| {
+            host.key_path.as_deref().is_some_and(|path| {
+                Path::new(&expand_tilde(path))
+                    .canonicalize()
+                    .is_ok_and(|path| path == target)
+            })
+        })
+        .map(|host| host.name.as_str())
+        .collect::<Vec<_>>();
+    references.sort_unstable();
+    if !references.is_empty() {
+        return Err(KeyDeleteError::Referenced {
+            name: name.into(),
+            hosts: references.join(", "),
+        }
+        .into());
+    }
+    delete_key_locked(name, true)
+}
+
+fn delete_key_locked(name: &str, require_writable_pair: bool) -> Result<()> {
     let dir = keys_dir()?;
     let private = dir.join(name);
     let public = dir.join(format!("{}.pub", name));
@@ -703,8 +759,15 @@ pub fn delete_key_core(name: &str) -> Result<()> {
         return Err(anyhow!("key '{}' not found", name));
     }
 
+    if require_writable_pair {
+        match std::fs::remove_file(&public) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
     std::fs::remove_file(&private)?;
-    if public.exists() {
+    if !require_writable_pair {
         let _ = std::fs::remove_file(&public);
     }
     Ok(())

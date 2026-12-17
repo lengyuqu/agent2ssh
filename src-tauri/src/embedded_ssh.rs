@@ -534,6 +534,7 @@ pub fn list_known_hosts_core() -> Result<Vec<TrustedHostFingerprint>> {
 pub struct KnownHostImportSummary {
     pub imported: usize,
     pub skipped: usize,
+    pub conflicts: usize,
 }
 
 /// G13: Import trust from the system OpenSSH `~/.ssh/known_hosts` into
@@ -546,6 +547,10 @@ pub struct KnownHostImportSummary {
 /// matches the fingerprint Agent2SSH records at connect time. Conflicting
 /// fingerprints for an already-trusted identity are skipped (never overwrite).
 pub fn import_known_hosts_from_ssh(path: Option<&str>) -> Result<KnownHostImportSummary> {
+    inspect_openssh_import(path, false)
+}
+
+pub fn inspect_openssh_import(path: Option<&str>, preview: bool) -> Result<KnownHostImportSummary> {
     let ssh_path = match path {
         Some(p) => std::path::PathBuf::from(expand_tilde(p)),
         None => dirs::home_dir()
@@ -565,15 +570,16 @@ pub fn import_known_hosts_from_ssh(path: Option<&str>) -> Result<KnownHostImport
 
     let mut imported = 0usize;
     let mut skipped = 0usize;
-    let mut changed = false;
+    let mut conflicts = 0usize;
 
     for line in raw.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if line.starts_with('|') {
-            // Hashed host entry — hostname is not recoverable.
+        if line.starts_with(['|', '@']) {
+            // Hashed identities and certificate/revocation markers cannot be
+            // converted into direct trust in a public key.
             skipped += 1;
             continue;
         }
@@ -601,50 +607,45 @@ pub fn import_known_hosts_from_ssh(path: Option<&str>) -> Result<KnownHostImport
         // signature algorithm — `rsa-sha2-256` does not appear there — so it is
         // the same name `host_key_algorithm` produces for the store.
         //
-        // Only OpenSSH's `[host]:port` form is parsed. A bare `host:port` comes
-        // back from `split_host_port` unchanged with the port defaulted to 22,
-        // so the format below appends a second one (`host:2222:22`): the entry
-        // is filed under an identity no `HostProfile` resolves to, and still
-        // counts as `imported`. OpenSSH brackets every non-22 port, so reaching
-        // this needs a hand-edited or foreign `known_hosts`; the fix changes
-        // what gets stored and is recorded as L2-95.
-        let first_host = host_field.split(',').next().unwrap_or(host_field);
-        let (hostname, port) = split_host_port(first_host);
-        let identity = format!("{hostname}:{port}");
-        let key = known_host_key(&identity, key_type);
-
-        if let Some(existing) = trusted.get_mut(&key) {
-            if existing.fingerprint_sha256 != fingerprint {
-                // Conflicting fingerprint — keep the existing trust, skip.
+        for name in host_field.split(',') {
+            let (hostname, port) = split_host_port(name);
+            if hostname.is_empty() || port == 0 || name.contains(['*', '?', '!', '|']) {
                 skipped += 1;
                 continue;
             }
-            existing.last_seen_unix = now;
-            existing.host = hostname.clone();
-            existing.address = hostname.clone();
-            changed = true;
-            continue;
+            let identity = format!("{hostname}:{port}");
+            let key = known_host_key(&identity, key_type);
+            if let Some(existing) = trusted.get(&key) {
+                skipped += 1;
+                if existing.fingerprint_sha256 != fingerprint {
+                    conflicts += 1;
+                }
+                continue;
+            }
+            let address = format_host_port(&hostname, port);
+            trusted.insert(
+                key,
+                TrustedHostFingerprint {
+                    host: hostname,
+                    address,
+                    host_key_algorithm: key_type.to_string(),
+                    fingerprint_sha256: fingerprint.clone(),
+                    first_seen_unix: now,
+                    last_seen_unix: now,
+                },
+            );
+            imported += 1;
         }
-
-        trusted.insert(
-            key,
-            TrustedHostFingerprint {
-                host: hostname.clone(),
-                address: hostname.clone(),
-                host_key_algorithm: key_type.to_string(),
-                fingerprint_sha256: fingerprint,
-                first_seen_unix: now,
-                last_seen_unix: now,
-            },
-        );
-        imported += 1;
-        changed = true;
     }
 
-    if changed {
+    if imported > 0 && !preview {
         save_known_host_fingerprints_unlocked(&trusted)?;
     }
-    Ok(KnownHostImportSummary { imported, skipped })
+    Ok(KnownHostImportSummary {
+        imported,
+        skipped,
+        conflicts,
+    })
 }
 
 // The withdraw to `import_known_hosts_from_ssh`'s grant. Reached from two
@@ -671,6 +672,188 @@ pub fn remove_system_known_host(host_name: &str, port: u16) -> Result<usize> {
         return Err(anyhow!("{} not found", ssh_path.display()));
     }
     remove_known_host_lines(&ssh_path, host_name, port)
+}
+
+#[derive(Serialize)]
+pub struct SystemKnownHostChange {
+    host_name: String,
+    port: u16,
+    path: std::path::PathBuf,
+    backup_path: std::path::PathBuf,
+    revision: String,
+    matching: usize,
+    removed: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct KnownHostScopeConflict(&'static str);
+
+/// Restrict the native management operation to the verified per-user file.
+/// A preview supplies the exact file and content revision for confirmation.
+pub fn change_system_known_host(
+    host_name: &str,
+    port: u16,
+    expected_path: &Path,
+    confirm_revision: Option<&str>,
+) -> Result<SystemKnownHostChange> {
+    let host_name = host_name.trim().trim_end_matches('.');
+    let host_name = host_name
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host_name);
+    if port == 0
+        || host_name.is_empty()
+        || host_name.contains(['*', '?', '!', '/', '\\', ',', '@', '|', '[', ']'])
+        || host_name
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+        || (host_name.contains(':') && host_name.parse::<std::net::Ipv6Addr>().is_err())
+    {
+        anyhow::bail!("supply an exact host name or IP address and a port between 1 and 65535");
+    }
+    let home = dirs::home_dir().ok_or(KnownHostScopeConflict(
+        "cannot determine the daemon user's home directory",
+    ))?;
+    let expected_home = expected_path.parent().and_then(Path::parent);
+    let path = home.canonicalize()?.join(".ssh/known_hosts");
+    if expected_path != home.join(".ssh/known_hosts")
+        && !(expected_home.is_some_and(|home| {
+            home.canonicalize()
+                .is_ok_and(|home| home.join(".ssh/known_hosts") == path)
+        }) && expected_path.ends_with(".ssh/known_hosts"))
+    {
+        return Err(KnownHostScopeConflict(
+            "the displayed file differs from the daemon user's known_hosts",
+        )
+        .into());
+    }
+    let _lock = crate::store::lock_config_file(".system_known_hosts.lock")?;
+    if path.canonicalize()? != path || !path.is_file() {
+        return Err(KnownHostScopeConflict(
+            "the daemon's known_hosts must be a regular file inside the user's .ssh directory",
+        )
+        .into());
+    }
+    let backup_path = path.with_extension("bak");
+    if let Ok(metadata) = backup_path.symlink_metadata() {
+        if !metadata.is_file() {
+            return Err(KnownHostScopeConflict(
+                "the known_hosts backup path is not a regular file",
+            )
+            .into());
+        }
+    }
+    let raw = std::fs::read_to_string(&path)?;
+    let mut digest = Sha256::new();
+    digest.update(path.as_os_str().as_encoded_bytes());
+    digest.update([0]);
+    digest.update(host_name.as_bytes());
+    digest.update([0]);
+    digest.update(port.to_be_bytes());
+    digest.update(raw.as_bytes());
+    let revision = STANDARD_NO_PAD.encode(digest.finalize());
+    let (kept, matching) = remove_exact_known_host_entries(&raw, host_name, port);
+    let mut removed = 0;
+    if let Some(confirm) = confirm_revision {
+        if confirm != revision {
+            return Err(KnownHostScopeConflict(
+                "known_hosts changed after preview; review it again before confirming",
+            )
+            .into());
+        }
+        if matching > 0 {
+            let parent = path.parent().expect("known_hosts has a parent");
+            let mut backup = tempfile::NamedTempFile::new_in(parent)?;
+            let mut updated = tempfile::NamedTempFile::new_in(parent)?;
+            use std::io::Write;
+            backup.write_all(raw.as_bytes())?;
+            backup.as_file().sync_all()?;
+            updated.write_all(kept.as_bytes())?;
+            updated
+                .as_file()
+                .set_permissions(path.metadata()?.permissions())?;
+            updated.as_file().sync_all()?;
+            if path.canonicalize()? != path || std::fs::read_to_string(&path)? != raw {
+                return Err(
+                    KnownHostScopeConflict("known_hosts changed during confirmation").into(),
+                );
+            }
+            backup.persist(&backup_path)?;
+            updated.persist(&path)?;
+            removed = matching;
+        }
+    }
+    Ok(SystemKnownHostChange {
+        host_name: host_name.into(),
+        port,
+        path,
+        backup_path,
+        revision,
+        matching,
+        removed,
+    })
+}
+
+fn remove_exact_known_host_entries(raw: &str, host_name: &str, port: u16) -> (String, usize) {
+    let openssh_name = if port == 22 {
+        host_name.to_string()
+    } else {
+        format!("[{host_name}]:{port}")
+    };
+    let mut kept = String::with_capacity(raw.len());
+    let mut matching = 0;
+    for line in raw.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let mut fields = trimmed.split_whitespace();
+        let Some(hosts) = fields.next().filter(|hosts| !hosts.starts_with(['#', '@'])) else {
+            kept.push_str(line);
+            continue;
+        };
+        if fields.next().is_none() || fields.next().is_none() {
+            kept.push_str(line);
+            continue;
+        }
+        let aliases: Vec<_> = hosts
+            .split(',')
+            .filter(|entry| {
+                if entry.starts_with('|') {
+                    return !hashed_known_host_matches(entry, &openssh_name);
+                }
+                let (name, entry_port) = split_host_port(entry);
+                entry_port != port || name.trim_end_matches('.') != host_name
+            })
+            .collect();
+        if aliases.join(",") == hosts {
+            kept.push_str(line);
+            continue;
+        }
+        matching += 1;
+        if !aliases.is_empty() {
+            kept.push_str(&line[..line.len() - trimmed.len()]);
+            kept.push_str(&aliases.join(","));
+            kept.push_str(&trimmed[hosts.len()..]);
+        }
+    }
+    (kept, matching)
+}
+
+fn hashed_known_host_matches(entry: &str, openssh_name: &str) -> bool {
+    use hmac::{Hmac, KeyInit, Mac};
+    let Some((salt, tag)) = entry
+        .strip_prefix("|1|")
+        .and_then(|entry| entry.split_once('|'))
+    else {
+        return false;
+    };
+    let (Ok(salt), Ok(tag)) = (STANDARD.decode(salt), STANDARD.decode(tag)) else {
+        return false;
+    };
+    let Ok(mut mac) = Hmac::<sha1::Sha1>::new_from_slice(&salt) else {
+        return false;
+    };
+    mac.update(openssh_name.as_bytes());
+    mac.verify_slice(&tag).is_ok()
 }
 
 /// The rewrite half of `remove_system_known_host`, split out so the matching

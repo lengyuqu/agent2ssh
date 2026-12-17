@@ -183,6 +183,8 @@ class FaultConnection(StreamRequestHandler):
             fault = {
                 (b"POST", b"/keys/generate"): "key-generate",
                 (b"POST", b"/keys/import"): "key-import",
+                (b"DELETE", b"/keys/by-name/lost-generated"): "key-delete",
+                (b"POST", b"/secrets/change-password"): "master-change",
                 (b"PUT", b"/passphrase-cache/poc"): "cache-put",
                 (b"DELETE", b"/passphrase-cache/poc"): "cache-evict",
                 (b"DELETE", b"/passphrase-cache"): "cache-clear",

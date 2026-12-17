@@ -203,6 +203,61 @@ components:
         host: { type: string }
         port: { type: integer }
         username: { type: string, nullable: true }
+    ProxyWrite:
+      allOf:
+        - { $ref: "#/components/schemas/HostProxy" }
+        - type: object
+          properties:
+            password:
+              type: string
+              nullable: true
+              writeOnly: true
+              format: password
+              description: Omit or null preserves, empty clears, nonempty replaces.
+    Removed:
+      type: object
+      required: [removed]
+      properties:
+        removed: { type: boolean }
+    KnownHostImport:
+      type: object
+      additionalProperties: false
+      properties:
+        path: { type: string, nullable: true }
+        preview: { type: boolean, default: false }
+    KnownHostImportSummary:
+      type: object
+      required: [imported, skipped, conflicts]
+      properties:
+        imported: { type: integer, minimum: 0 }
+        skipped: { type: integer, minimum: 0 }
+        conflicts: { type: integer, minimum: 0, description: Conflicting fingerprints included in skipped. }
+    SystemKnownHostRequest:
+      type: object
+      additionalProperties: false
+      required: [host_name, expected_path]
+      properties:
+        host_name: { type: string, description: Exact host name or IP. }
+        port: { type: integer, minimum: 1, maximum: 65535, default: 22 }
+        expected_path: { type: string, description: Absolute per-user OpenSSH known_hosts path shown to the user. }
+        confirm_revision: { type: string, nullable: true, description: Scope and content token from preview. }
+    SystemKnownHostChange:
+      type: object
+      required: [host_name, port, path, backup_path, revision, matching, removed]
+      properties:
+        host_name: { type: string }
+        port: { type: integer }
+        path: { type: string }
+        backup_path: { type: string }
+        revision: { type: string }
+        matching: { type: integer }
+        removed: { type: integer }
+    ChangeMasterPassword:
+      type: object
+      additionalProperties: false
+      required: [new_password]
+      properties:
+        new_password: { type: string, minLength: 1, writeOnly: true, format: password }
     HostFingerprintStatus:
       type: object
       required: [host, address, hostKeyAlgorithm, fingerprintSha256, trusted]
@@ -1214,7 +1269,11 @@ paths:
                       `hosts.fingerprint` enables probing and confirming SSH host keys.
                       `keys.manage` enables the managed-key inventory, algorithm query,
                       generation and import. `passphrase-cache.write` enables daemon-local
-                      SSH private-key passphrase operations. An absent array advertises no capabilities.
+                      SSH private-key passphrase operations. `host-groups.write` and `proxies.write`
+                      enable group and proxy management. `keys.delete` enables reference-checked
+                      deletion. `known-hosts.import` and `known-hosts.system-forget` independently
+                      advertise app import and per-user OpenSSH removal. `secrets.change-password`
+                      enables in-place master password change. An absent array advertises no capabilities.
                     example: [secrets.unlock, hosts.write, hosts.import_path, hosts.fingerprint, keys.manage, passphrase-cache.write]
                   config_dir_available: { type: boolean }
                   embedded_ssh_available: { type: boolean }
@@ -1571,6 +1630,58 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /keys/by-name/{name}:
+    delete:
+      summary: Delete an unreferenced managed key
+      description: >
+        Check host references under the configuration and key inventory locks,
+        including tilde and symlink paths. Remove only the named managed files.
+        The end segment may match a fixed operation name such as generate.
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Operation result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Removed" }
+              example: { removed: true }
+        "400":
+          description: Invalid input or the operation could not be applied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: The managed key disappeared or does not exist.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "The managed key disappeared or does not exist" }
+        "409":
+          description: A host profile still references this managed key.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "A host profile still references this managed key" }
+        "500":
+          description: The worker did not finish or the result could not be determined.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /keys/default-algorithm:
     get:
       summary: Read the default SSH key generation algorithm
@@ -1849,7 +1960,7 @@ paths:
       summary: List host groups in display order
       responses:
         "200":
-          description: Sorted by sort_order and then by name.
+          description: Sorted by sort_order, case-insensitive name and id.
           content:
             application/json:
               schema:
@@ -1867,6 +1978,97 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "500":
           description: The host configuration could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+    post:
+      summary: Save a host group by id
+      description: >
+        Update the name, color and display order for the exact id, or create
+        a group when that id is new. Existing members retain their group.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HostGroup" }
+            example: { id: lab, name: Lab, color: "#64748B", sort_order: 5 }
+      responses:
+        "200":
+          description: Operation result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostGroup" }
+              example: { id: lab, name: Lab, color: "#64748B", sort_order: 5 }
+        "400":
+          description: Invalid input or the operation could not be applied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+            text/plain:
+              schema: { type: string }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The request requires application/json.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON body does not match the schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The worker did not finish or the result could not be determined.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /host-groups/{id}:
+    delete:
+      summary: Delete a host group by exact id
+      description: >
+        The default group cannot be deleted. Hosts in a removed group move
+        to default in the same write. An absent id returns removed false.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Operation result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Removed" }
+              example: { removed: true }
+        "400":
+          description: The default group cannot be deleted or the group write failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "The default group cannot be deleted or the group write failed" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The worker did not finish or the result could not be determined.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1894,6 +2096,230 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "500":
           description: The host configuration could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+    post:
+      summary: Save a proxy and optionally change its password
+      description: >
+        Omit password or send null to keep the current password for this id. An
+        empty string clears it. A nonempty string replaces it. The administrator
+        must unlock the credential store for password changes. The result is redacted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProxyWrite" }
+            example: { id: lab, name: Lab, protocol: http, host: 127.0.0.1, port: 8080 }
+      responses:
+        "200":
+          description: Operation result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostProxy" }
+              example: { id: lab, name: Lab, protocol: http, host: 127.0.0.1, port: 8080 }
+        "400":
+          description: Invalid input or the operation could not be applied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+            text/plain:
+              schema: { type: string }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Unlock the credential store before changing the saved proxy password.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "Unlock the credential store before changing the saved proxy password" }
+        "415":
+          description: The request requires application/json.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON body does not match the schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The worker did not finish or the result could not be determined.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /proxies/{id}:
+    delete:
+      summary: Delete a proxy profile
+      description: >
+        Matching hosts lose the proxy binding in the same configuration write.
+        Existing SSH sessions keep their connections. An absent id returns removed false.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Operation result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Removed" }
+              example: { removed: true }
+        "400":
+          description: Invalid input or the operation could not be applied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Unlock the credential store before deleting a proxy with a saved password.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "Unlock the credential store before deleting a proxy with a saved password" }
+        "500":
+          description: The worker did not finish or the result could not be determined.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /known-hosts/import:
+    post:
+      summary: Import OpenSSH known_hosts into Agent2SSH trust
+      description: >
+        Use the daemon user's ~/.ssh/known_hosts, or supply an absolute source
+        path. Preview counts would-be additions without saving. Skipped includes
+        conflicts, duplicates and unreadable identities. Existing fingerprints are kept.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/KnownHostImport" }
+            example: { path: /example/known_hosts, preview: false }
+      responses:
+        "200":
+          description: Operation result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KnownHostImportSummary" }
+              example: { imported: 2, skipped: 3, conflicts: 1 }
+        "400":
+          description: Invalid input or the operation could not be applied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+            text/plain:
+              schema: { type: string }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The request requires application/json.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON body does not match the schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The worker did not finish or the result could not be determined.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /known-hosts/system/forget:
+    post:
+      summary: Preview or confirm removal of one OpenSSH trust endpoint
+      description: >
+        Targets the daemon user's regular ~/.ssh/known_hosts file only. Omit
+        confirm_revision to preview. Re-send the same address, port and expected path
+        with the preview revision to confirm. The revision binds the scope and the
+        file contents. Writes first replace known_hosts.bak with the original bytes.
+        Unrelated aliases and ports are preserved, including in multi-name entries.
+        Certificate authority and revocation markers are preserved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SystemKnownHostRequest" }
+            example: { host_name: example.test, port: 2222, expected_path: /example/.ssh/known_hosts }
+      responses:
+        "200":
+          description: Operation result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SystemKnownHostChange" }
+              example: { host_name: example.test, port: 2222, path: /example/.ssh/known_hosts, backup_path: /example/.ssh/known_hosts.bak, revision: digest, matching: 1, removed: 0 }
+        "400":
+          description: Invalid input or the operation could not be applied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+            text/plain:
+              schema: { type: string }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: The per-user OpenSSH trust file was not found.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "The per-user OpenSSH trust file was not found" }
+        "409":
+          description: The file scope or contents differs from the preview.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "The file scope or contents differs from the preview" }
+        "415":
+          description: The request requires application/json.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON body does not match the schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The worker did not finish or the result could not be determined.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -6791,6 +7217,66 @@ paths:
               schema: { type: string }
         "500":
           description: The worker did not finish. Refresh credential status before any further action.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /secrets/change-password:
+    post:
+      summary: Change the unlocked credential store master password
+      description: >
+        Re-encrypt under a fresh salt and preserve content generation and tags.
+        Existing SSH sessions remain open. Other processes must reload or unlock
+        with the new password. If the reply is lost, check /secrets/status and
+        verify the password from a separate locked client before repeating.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChangeMasterPassword" }
+            example: { new_password: example-only }
+      responses:
+        "200":
+          description: Operation result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CredentialStatus" }
+              example: { initialized: true, unlocked: true }
+        "400":
+          description: Invalid input or the operation could not be applied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+            text/plain:
+              schema: { type: string }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The credential store is locked or changed since this process unlocked it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "The credential store is locked or changed since this process unlocked it" }
+        "415":
+          description: The request requires application/json.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON body does not match the schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The worker did not finish or the result could not be determined.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
