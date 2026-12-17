@@ -180,6 +180,21 @@ class FaultConnection(StreamRequestHandler):
                     if reply.startswith(b"HTTP/1.1 200 "):
                         (self.server.root / "dropped-host-reply").touch()
                     return
+            fault = {
+                (b"POST", b"/keys/generate"): "key-generate",
+                (b"POST", b"/keys/import"): "key-import",
+                (b"PUT", b"/passphrase-cache/poc"): "cache-put",
+                (b"DELETE", b"/passphrase-cache/poc"): "cache-evict",
+                (b"DELETE", b"/passphrase-cache"): "cache-clear",
+            }.get((method, path))
+            if fault:
+                with (self.server.root / f"{fault}-requests").open("ab") as log:
+                    log.write(b"write\n")
+                if (self.server.root / f"drop-{fault}").exists():
+                    with upstream.makefile("rb") as response:
+                        if response.readline().startswith(b"HTTP/1.1 200 "):
+                            (self.server.root / f"dropped-{fault}").touch()
+                    return
             while True:
                 if path == b"/events/stream" and (self.server.root / "hold-events").exists():
                     return

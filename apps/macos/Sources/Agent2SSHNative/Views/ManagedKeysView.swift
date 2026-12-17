@@ -1,0 +1,211 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ManagedKeysView: View {
+    let workspace: Workspace
+    var choose: ((ManagedKey) -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @State private var keys: [ManagedKey] = []
+    @State private var defaultAlgorithm: KeyAlgorithm?
+    @State private var draft: Draft?
+    @State private var pickingFile = false
+    @State private var busy = false
+    @State private var loaded = false
+    @State private var message: String?
+    @State private var selectedKey: String?
+
+    private struct Draft {
+        var name = ""
+        var comment = ""
+        var algorithm: KeyAlgorithm?
+        var source: URL?
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("受管 SSH 密钥").font(.headline)
+                Spacer()
+                Button("刷新", systemImage: "arrow.clockwise") {
+                    Task { await load(revision: workspace.hostRevision) }
+                }
+                .disabled(busy || !workspace.canManageKeys)
+                .accessibilityIdentifier("keys-refresh")
+                if choose != nil {
+                    Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                        .disabled(busy).accessibilityIdentifier("keys-close")
+                }
+            }
+            if let message { Text(message).font(.callout).accessibilityIdentifier("keys-message") }
+            if workspace.canManageKeys {
+                HStack {
+                    Button("生成密钥") { draft = Draft(); message = nil }
+                        .accessibilityIdentifier("keys-generate")
+                    Button("复制私钥文件…") { pickingFile = true; message = nil }
+                        .accessibilityIdentifier("keys-import")
+                    Spacer()
+                    if let defaultAlgorithm {
+                        Text("生成默认值：\(defaultAlgorithm.label)").font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("keys-default")
+                    }
+                }
+                .disabled(busy || !loaded)
+                if draft != nil { editor }
+                if keys.isEmpty, loaded {
+                    Text("没有受管密钥。").foregroundStyle(.secondary)
+                        .accessibilityIdentifier("keys-empty")
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(keys) { key in keyRow(key) }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            if busy { ProgressView().controlSize(.small) }
+        }
+        .padding(18)
+        .frame(minWidth: 510, minHeight: 285, alignment: .topLeading)
+        .task(id: workspace.canManageKeys ? workspace.hostRevision : nil) {
+            let revision = workspace.hostRevision
+            guard workspace.canManageKeys else {
+                keys = []
+                defaultAlgorithm = nil
+                loaded = false
+                return
+            }
+            draft = nil
+            selectedKey = nil
+            message = nil
+            await load(revision: revision)
+        }
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.data]) { result in
+            if case let .success(url) = result {
+                draft = Draft(name: url.lastPathComponent, source: url)
+            }
+        }
+        .fileDialogDefaultDirectory(DaemonSettings.sshDirectory)
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func keyRow(_ key: ManagedKey) -> some View {
+        let references = workspace.hosts.filter { key.matches(path: $0.keyPath) }.map(\.name)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Button {
+                    selectedKey = selectedKey == key.id ? nil : key.id
+                } label: {
+                    Label(key.name, systemImage: selectedKey == key.id ? "chevron.down" : "chevron.right")
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("key-details-\(key.id)")
+                Text(key.algorithmLabel).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if let choose {
+                    Button("使用此密钥") { choose(key); dismiss() }
+                        .disabled(busy)
+                        .accessibilityIdentifier("key-use-\(key.id)")
+                }
+            }
+            Text(references.isEmpty ? "暂无主机引用" : "主机：\(references.joined(separator: "、"))")
+                .font(.caption).foregroundStyle(.secondary)
+            if selectedKey == key.id {
+                Text(key.privatePath).font(.caption.monospaced()).textSelection(.enabled)
+                if key.publicKey.isEmpty {
+                    Text("缺少可显示的公钥。").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Text(key.publicKey).font(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
+            Divider()
+        }
+    }
+
+    private var editor: some View {
+        let source = draft?.source
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(source == nil ? "生成受管密钥" : "复制到受管密钥目录").font(.headline)
+            if let source {
+                Text(source.path).font(.caption.monospaced()).textSelection(.enabled)
+                Text("保留原文件。").font(.caption).foregroundStyle(.secondary)
+            }
+            TextField("密钥名称", text: Binding(get: { draft?.name ?? "" }, set: { draft?.name = $0 }))
+                .accessibilityIdentifier("key-name")
+            if source == nil {
+                TextField("备注（可选）", text: Binding(get: { draft?.comment ?? "" }, set: { draft?.comment = $0 }))
+                    .accessibilityIdentifier("key-comment")
+                Picker("生成算法", selection: Binding(get: { draft?.algorithm }, set: { draft?.algorithm = $0 })) {
+                    Text(defaultAlgorithm.map { "默认（\($0.label)）" } ?? "daemon 默认").tag(KeyAlgorithm?.none)
+                    ForEach(KeyAlgorithm.allCases, id: \.self) { algorithm in Text(algorithm.label).tag(Optional(algorithm)) }
+                }
+                .accessibilityIdentifier("key-algorithm")
+            }
+            HStack {
+                Spacer()
+                Button("取消") { draft = nil }.accessibilityIdentifier("key-cancel")
+                Button(source == nil ? "生成" : "复制") { submit() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!loaded || draft?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
+                    .accessibilityIdentifier("key-submit")
+            }
+        }
+        .disabled(busy)
+        .padding(10)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 7))
+    }
+
+    private func load(revision: UUID?) async {
+        busy = true
+        defer { if workspace.hostRevision == revision { busy = false } }
+        do {
+            async let listing = workspace.managedKeys(revision: revision)
+            async let algorithm = workspace.defaultKeyAlgorithm(revision: revision)
+            let snapshot = try await (listing, algorithm)
+            guard workspace.hostRevision == revision, workspace.canManageKeys else { return }
+            (keys, defaultAlgorithm) = snapshot
+            loaded = true
+        } catch {
+            guard workspace.hostRevision == revision, !Task.isCancelled else { return }
+            loaded = false
+            message = error.localizedDescription
+        }
+    }
+
+    private func submit() {
+        guard let draft, !busy, loaded else { return }
+        let revision = workspace.hostRevision
+        let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let write: ManagedKey.Write
+        if let source = draft.source {
+            write = .copy(.init(sourcePath: source.path, name: name))
+        } else {
+            write = .generate(.init(name: name, comment: draft.comment.isEmpty ? nil : draft.comment,
+                                    algorithm: draft.algorithm))
+        }
+        busy = true
+        message = nil
+        Task {
+            let scoped = draft.source?.startAccessingSecurityScopedResource() == true
+            defer {
+                if scoped { draft.source?.stopAccessingSecurityScopedResource() }
+                if workspace.hostRevision == revision { busy = false }
+            }
+            do {
+                let key = try await workspace.writeKey(write, revision: revision)
+                guard workspace.hostRevision == revision else { return }
+                self.draft = nil
+                selectedKey = key.name
+                message = "已保存受管密钥「\(key.name)」。"
+                await load(revision: revision)
+            } catch {
+                guard workspace.hostRevision == revision else { return }
+                if let error = error as? DaemonError, error.kind == .resultUnknown {
+                    self.draft = nil
+                    await load(revision: revision)
+                }
+                message = error.localizedDescription
+            }
+        }
+    }
+}

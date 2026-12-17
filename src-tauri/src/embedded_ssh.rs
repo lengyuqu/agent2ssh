@@ -2141,18 +2141,62 @@ pub fn passphrase_cache_clear() {
     }
 }
 
-/// B43: Resolve the effective passphrase for a given cache key.
-/// Checks the in-memory cache first; falls back to the host config value
-/// if provided. Returns `None` if no passphrase is available.
-fn passphrase_for_host(cache_key: &str, config_passphrase: Option<&str>) -> Option<String> {
-    // 1. Check in-memory cache
-    if let Some(cached) = passphrase_cache_get(cache_key) {
-        return Some((*cached).clone());
+/// Only explicit writes populate the temporary cache. An SSH attempt uses a
+/// snapshot and can discard its own failed entry. A successful handshake
+/// cannot reinsert a value that was cleared while it was authenticating.
+struct PassphraseAttempt {
+    cached: Option<zeroize::Zeroizing<String>>,
+}
+
+impl PassphraseAttempt {
+    fn new(cache_key: &str) -> Self {
+        Self {
+            cached: passphrase_cache_get(cache_key),
+        }
     }
-    // 2. Fall back to host config passphrase (first use)
-    config_passphrase
-        .filter(|value| !crate::secrets::is_secret_ref(value))
-        .map(str::to_string)
+
+    fn value<'a>(&'a self, configured: Option<&'a str>) -> Option<&'a str> {
+        self.cached
+            .as_ref()
+            .map(|value| value.as_str())
+            .or_else(|| configured.filter(|value| !crate::secrets::is_secret_ref(value)))
+    }
+
+    fn failed(&self, cache_key: &str) {
+        if let Some(attempted) = &self.cached {
+            if let Ok(mut cache) = crate::app_state::app_state().passphrase_cache.lock() {
+                if cache
+                    .get(cache_key)
+                    .is_some_and(|value| value.as_str() == attempted.as_str())
+                {
+                    cache.remove(cache_key);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn old_handshake_does_not_evict_a_replaced_passphrase_or_another_alias() {
+    let key = format!("host:{}", uuid::Uuid::new_v4());
+    let other = format!("host:{}", uuid::Uuid::new_v4());
+    passphrase_cache_set(&key, "synthetic-first");
+    passphrase_cache_set(&other, "synthetic-other");
+    let first = PassphraseAttempt::new(&key);
+
+    passphrase_cache_set(&key, "synthetic-replacement");
+    first.failed(&key);
+    assert_eq!(
+        passphrase_cache_get(&key).as_deref().map(String::as_str),
+        Some("synthetic-replacement")
+    );
+
+    let replacement = PassphraseAttempt::new(&key);
+    replacement.failed(&key);
+    assert!(passphrase_cache_get(&key).is_none());
+    assert!(passphrase_cache_get(&other).is_some());
+    passphrase_cache_evict(&other);
 }
 
 fn authenticate(
@@ -2241,7 +2285,8 @@ fn authenticate(
         validate_key_path(key_path)?;
         let path = expand_tilde(key_path);
         let cache_key = format!("host:{}", host.name);
-        let passphrase = passphrase_for_host(&cache_key, host.passphrase.as_deref());
+        let attempt = PassphraseAttempt::new(&cache_key);
+        let passphrase = attempt.value(host.passphrase.as_deref());
         // No "key format inspected" diagnostic any more: it existed to explain
         // failures caused by the backend not understanding a key's encoding, and
         // the current transport reads every format this crate writes.
@@ -2261,16 +2306,8 @@ fn authenticate(
                 ),
             );
         }
-        match session.userauth_pubkey_file(
-            username,
-            pubkey,
-            Path::new(&path),
-            passphrase.as_deref(),
-        ) {
+        match session.userauth_pubkey_file(username, pubkey, Path::new(&path), passphrase) {
             Ok(()) => {
-                if let Some(pw) = passphrase {
-                    passphrase_cache_set(&cache_key, &pw);
-                }
                 // The transport retries SHA-1 internally and says so afterwards;
                 // this is the first of the two places the fact reaches a caller
                 // that knows the host name.
@@ -2301,19 +2338,16 @@ fn authenticate(
                         username,
                         pubkey,
                         Path::new(&path),
-                        passphrase.as_deref(),
+                        passphrase,
                     )
                 {
-                    if let Some(pw) = passphrase {
-                        passphrase_cache_set(&cache_key, &pw);
-                    }
                     // The second way a connection lands on SHA-1: this layer
                     // forced `ssh-rsa` with `method_pref` after the modern
                     // signature was refused.
                     note_legacy_sha1_signature(host, "legacy retry");
                     return Ok("publickey_file".into());
                 }
-                passphrase_cache_evict(&cache_key);
+                attempt.failed(&cache_key);
                 // If the key is encrypted and no passphrase was provided,
                 // try the host.passphrase directly (first-use cache miss).
                 if passphrase.is_none() {
@@ -2323,7 +2357,6 @@ fn authenticate(
                             .is_ok()
                             && session.authenticated()
                         {
-                            passphrase_cache_set(&cache_key, pw);
                             return Ok("publickey_file".into());
                         }
                     }
@@ -2365,18 +2398,16 @@ fn authenticate(
             let key_file = ssh_dir.join(filename);
             if key_file.exists() {
                 let cache_key = format!("host:{}", host.name);
-                let passphrase = passphrase_for_host(&cache_key, host.passphrase.as_deref());
+                let attempt = PassphraseAttempt::new(&cache_key);
+                let passphrase = attempt.value(host.passphrase.as_deref());
                 if session
-                    .userauth_pubkey_file(username, None, &key_file, passphrase.as_deref())
+                    .userauth_pubkey_file(username, None, &key_file, passphrase)
                     .is_ok()
                     && session.authenticated()
                 {
-                    if let Some(pw) = passphrase {
-                        passphrase_cache_set(&cache_key, &pw);
-                    }
                     return Ok((*label).into());
                 }
-                passphrase_cache_evict(&cache_key);
+                attempt.failed(&cache_key);
             }
         }
     }

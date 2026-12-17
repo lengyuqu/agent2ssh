@@ -30,6 +30,8 @@ struct HostEditor: View {
     @State private var showConflict = false
     @State private var advanced = false
     @State private var choosingKey = false
+    @State private var choosingManagedKey = false
+    @State private var managedKey: ManagedKey?
     @State private var unlock: UnlockIntent?
     @State private var confirmed = false
 
@@ -74,7 +76,18 @@ struct HostEditor: View {
                     TextField("端口（默认 22）", text: $draft.port).accessibilityIdentifier("editor-port")
                     HStack {
                         TextField("私钥路径", text: optional(\.keyPath)).accessibilityIdentifier("editor-key")
-                        Button("选择私钥…") { choosingKey = true }.accessibilityIdentifier("editor-pick-key")
+                        Button("引用文件…") { choosingKey = true }.accessibilityIdentifier("editor-pick-key")
+                    }
+                    if workspace.canManageKeys {
+                        HStack {
+                            if let managedKey, managedKey.matches(path: draft.profile.keyPath) {
+                                Label(managedKey.name, systemImage: "key").font(.caption)
+                                    .accessibilityIdentifier("editor-selected-key")
+                            }
+                            Spacer()
+                            Button("选用受管密钥…") { choosingManagedKey = true }
+                                .accessibilityIdentifier("editor-managed-keys")
+                        }
                     }
                     Picker("分组", selection: $draft.profile.group) {
                         if groups.isEmpty { Text("默认分组").tag(Optional("default")) }
@@ -86,7 +99,7 @@ struct HostEditor: View {
                 }
                 Section("认证") {
                     credential("密码", key: "password", change: $draft.passwordChange, value: $draft.password)
-                    credential("私钥口令", key: "passphrase", change: $draft.passphraseChange, value: $draft.passphrase)
+                    credential("持久私钥口令", key: "passphrase", change: $draft.passphraseChange, value: $draft.passphrase)
                     if workspace.credentials.status?.unlocked != true {
                         if let intent = workspace.credentials.status?.intent {
                             Button(intent.title) { unlock = intent }.accessibilityIdentifier("editor-unlock")
@@ -177,10 +190,24 @@ struct HostEditor: View {
             do { (groups, proxies) = try await workspace.hostChoices(revision: revision) }
             catch { notice = error.localizedDescription }
         }
+        .task(id: workspace.canManageKeys ? revision : nil) {
+            guard workspace.canManageKeys else { return }
+            managedKey = try? await workspace.managedKeys(revision: revision).first {
+                $0.matches(path: draft.profile.keyPath)
+            }
+        }
         .onChange(of: draft.profile) { _, _ in confirmed = false }
         .onChange(of: draft.port) { _, _ in confirmed = false }
         .fileImporter(isPresented: $choosingKey, allowedContentTypes: [.data]) { result in
             if case let .success(url) = result { draft.profile.keyPath = url.path }
+        }
+        .fileDialogDefaultDirectory(DaemonSettings.sshDirectory)
+        .sheet(isPresented: $choosingManagedKey) {
+            ManagedKeysView(workspace: workspace) { key in
+                managedKey = key
+                draft.profile.keyPath = key.privatePath
+            }
+            .frame(width: 555, height: 415)
         }
         .sheet(item: $unlock) { intent in
             SecretEntrySheet(title: intent.title, detail: nil, fieldLabel: "主密码",
@@ -356,14 +383,7 @@ struct HostImportSheet: View {
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
             if case let .success(url) = result { source = url }
         }
-        .fileDialogDefaultDirectory(sshDirectory)
-    }
-
-    private var sshDirectory: URL {
-        let home = ProcessInfo.processInfo.environment["HOME"].map {
-            URL(fileURLWithPath: $0, isDirectory: true)
-        } ?? FileManager.default.homeDirectoryForCurrentUser
-        return home.appending(path: ".ssh", directoryHint: .isDirectory)
+        .fileDialogDefaultDirectory(DaemonSettings.sshDirectory)
     }
 
     private func submit() {

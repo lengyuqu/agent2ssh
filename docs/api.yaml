@@ -134,6 +134,17 @@ components:
       description: Bearer token from `~/.agent2ssh/daemon.token` or a scoped token configured in `~/.agent2ssh/daemon_tokens.toml`.
 
   schemas:
+    ManagedSshKey:
+      type: object
+      required: [name, private_path, public_path, public_key, key_type]
+      properties:
+        name: { type: string }
+        private_path: { type: string, description: Path of the managed private file. }
+        public_path: { type: string, description: Companion path even when the file is absent. }
+        public_key: { type: string, description: OpenSSH public line or the empty string when unavailable. }
+        key_type: { type: string, description: Public key type or unknown. }
+        created_at: { type: string, nullable: true, format: date-time }
+
     CredentialStatus:
       type: object
       required: [initialized, unlocked]
@@ -1201,8 +1212,10 @@ paths:
                       enables explicit host writes and read-only group and proxy choices.
                       `hosts.import_path` advertises the optional import request body.
                       `hosts.fingerprint` enables probing and confirming SSH host keys.
-                      An absent array advertises no capabilities.
-                    example: [secrets.unlock, hosts.write, hosts.import_path, hosts.fingerprint]
+                      `keys.manage` enables the managed-key inventory, algorithm query,
+                      generation and import. `passphrase-cache.write` enables daemon-local
+                      SSH private-key passphrase operations. An absent array advertises no capabilities.
+                    example: [secrets.unlock, hosts.write, hosts.import_path, hosts.fingerprint, keys.manage, passphrase-cache.write]
                   config_dir_available: { type: boolean }
                   embedded_ssh_available: { type: boolean }
                   embedded_keygen_available: { type: boolean }
@@ -1524,6 +1537,309 @@ paths:
               schema: { type: string }
         "500":
           description: The host write task did not complete normally.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /keys:
+    get:
+      summary: List managed SSH keys
+      description: >
+        Returns metadata in filename order. Private key bytes are never returned.
+        A missing or invalid public companion yields an empty public_key.
+      responses:
+        "200":
+          description: The managed inventory (possibly empty).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ManagedSshKey" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: A scoped token cannot manage keys or temporary passphrases. Use the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The inventory could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /keys/default-algorithm:
+    get:
+      summary: Read the default SSH key generation algorithm
+      description: This generation default is independent of SSH negotiation preferences.
+      responses:
+        "200":
+          description: The build's default key generation algorithm.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [algorithm]
+                properties:
+                  algorithm: { type: string, enum: [ed25519, rsa] }
+              example: { algorithm: ed25519 }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: A scoped token cannot manage keys or temporary passphrases. Use the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /keys/generate:
+    post:
+      summary: Generate a managed SSH key pair
+      description: On an ambiguous reply, query the inventory by name before deciding whether to submit again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, description: A visible filename without separators or a .pub suffix. }
+                comment: { type: string, description: A single-line public comment. }
+                algorithm: { type: string, enum: [ed25519, rsa], description: Omit to use the daemon default. }
+            example: { name: lab, comment: Lab SSH key }
+      responses:
+        "200":
+          description: Metadata and public key, when available.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ManagedSshKey" }
+              example:
+                { name: lab, private_path: /example/keys/lab, public_path: /example/keys/lab.pub, public_key: "", key_type: unknown, created_at: null }
+        "400":
+          description: Invalid name or comment, malformed JSON, or the pair could not be generated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+            text/plain:
+              schema: { type: string }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: A scoped token cannot manage keys or temporary passphrases. Use the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The private or public destination already exists. Neither file was overwritten.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "key 'lab' already exists in keys directory" }
+        "415":
+          description: Expected an application/json request body.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON fields do not match the request schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The key worker did not finish.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /keys/import:
+    post:
+      summary: Copy a private key into the managed inventory
+      description: >
+        Retains the original and copies a readable OpenSSH public companion when available.
+        Use a new SSH connection to verify the imported private key. On an ambiguous
+        reply, query the inventory by name before deciding whether to submit again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [source_path]
+              properties:
+                source_path: { type: string, description: Absolute path to the existing file on the daemon's machine. }
+                name: { type: string, description: Managed filename. Defaults to the source basename. }
+            example: { source_path: /example/ssh/lab-key, name: lab-copy }
+      responses:
+        "200":
+          description: Metadata and public key, when available.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ManagedSshKey" }
+              example:
+                { name: lab, private_path: /example/keys/lab, public_path: /example/keys/lab.pub, public_key: "", key_type: unknown, created_at: null }
+        "400":
+          description: Invalid source or name, malformed JSON, or the file could not be copied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+            text/plain:
+              schema: { type: string }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: A scoped token cannot manage keys or temporary passphrases. Use the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The private or public destination already exists. Neither file was overwritten.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "key 'lab' already exists in keys directory" }
+        "415":
+          description: Expected an application/json request body.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON fields do not match the request schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The key worker did not finish.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /passphrase-cache/{host}:
+    parameters:
+      - name: host
+        in: path
+        required: true
+        schema: { type: string }
+        description: Exact configured host alias, URL-encoded as one segment.
+    put:
+      summary: Remember a private key passphrase temporarily for a host
+      description: >
+        Writes only to memory in this daemon. The passphrase is never returned.
+        Persistent host credentials and established SSH sessions are unchanged.
+        Only retry after explicit user action if the reply is lost. A fresh
+        SSH connection may be used to check whether authentication works.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [passphrase]
+              properties:
+                passphrase: { type: string, minLength: 1, format: password, writeOnly: true }
+      responses:
+        "200":
+          description: The in-memory request was applied. Authentication happens when a new SSH connection is made.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean }
+              example: { ok: true }
+        "400":
+          description: Empty passphrase or malformed JSON.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: A scoped token cannot manage keys or temporary passphrases. Use the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: The host alias is absent.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: "unknown host profile: lab" }
+        "413":
+          description: Request exceeded the axum Bytes body limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The host store or passphrase worker was unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      summary: Forget one host's temporary private-key passphrase
+      description: Idempotent for absent entries. Saved host credentials are still available for future authentication.
+      responses:
+        "200":
+          description: The in-memory request was applied. Authentication happens when a new SSH connection is made.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean }
+              example: { ok: true }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: A scoped token cannot manage keys or temporary passphrases. Use the unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /passphrase-cache:
+    delete:
+      summary: Clear this daemon's temporary SSH key passphrases
+      description: Applies to all hosts and clients of this daemon. Persistent credentials and live SSH sessions are unchanged.
+      responses:
+        "200":
+          description: The in-memory request was applied. Authentication happens when a new SSH connection is made.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean }
+              example: { ok: true }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: A scoped token cannot manage keys or temporary passphrases. Use the unrestricted admin token.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

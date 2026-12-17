@@ -9,6 +9,8 @@ final class Workspace {
     var canWriteHosts: Bool { available && hostCapabilities.contains("hosts.write") }
     var canImportHosts: Bool { available && hostCapabilities.contains("hosts.import_path") }
     var canCheckFingerprint: Bool { available && hostCapabilities.contains("hosts.fingerprint") }
+    var canManageKeys: Bool { available && hostCapabilities.contains("keys.manage") }
+    var canCachePassphrase: Bool { available && hostCapabilities.contains("passphrase-cache.write") }
     var selected: String?
     var searchFocus = UUID()
     var connections: [Connection] = []
@@ -379,15 +381,8 @@ final class Workspace {
         hosts.filter { $0.name != alias && $0.jumpHost == alias }.map(\.name)
     }
 
-    private func hostService(_ supported: Bool, revision: UUID?) throws -> (Daemon, UUID) {
-        guard supported, let daemon, let revision, revision == self.revision else {
-            throw DaemonError(message: "主机管理暂不可用。请刷新本地服务。")
-        }
-        return (daemon, revision)
-    }
-
     func hostChoices(revision: UUID?) async throws -> ([HostGroup], [HostProxy]) {
-        let (daemon, revision) = try hostService(canWriteHosts, revision: revision)
+        let (daemon, revision) = try managementService(canWriteHosts, revision: revision)
         async let groups = daemon.get([HostGroup].self, "/host-groups", revision: revision)
         async let proxies = daemon.get([HostProxy].self, "/proxies", revision: revision)
         return try await (groups, proxies)
@@ -402,12 +397,12 @@ final class Workspace {
     }
 
     func reloadEditedHost(_ name: String, revision: UUID?) async throws -> Host? {
-        let (daemon, revision) = try hostService(canWriteHosts, revision: revision)
+        let (daemon, revision) = try managementService(canWriteHosts, revision: revision)
         return try await readHosts(from: daemon, revision: revision).first { $0.name == name }
     }
 
     func writeHost(_ write: HostWrite, revision: UUID?) async throws {
-        let (daemon, revision) = try hostService(canWriteHosts, revision: revision)
+        let (daemon, revision) = try managementService(canWriteHosts, revision: revision)
         defer { refresh([.hosts, .connections]) }
         do {
             let saved = try await daemon.mutate(Host.self, "/hosts", method: "PUT", body: write, revision: revision)
@@ -430,7 +425,7 @@ final class Workspace {
 
     func deleteHost(_ host: Host, revision: UUID?) async throws {
         guard host.canDeleteOverHTTP else { throw DaemonError(message: "该别名不能通过此窗口删除，请使用 CLI 或现有桌面版。") }
-        let (daemon, revision) = try hostService(canWriteHosts, revision: revision)
+        let (daemon, revision) = try managementService(canWriteHosts, revision: revision)
         defer { refresh([.hosts, .connections]) }
         do {
             _ = try await daemon.mutate(EmptyResponse.self, "/hosts/\(DaemonSettings.pathSegment(host.name))",
@@ -447,7 +442,7 @@ final class Workspace {
     }
 
     func importHosts(_ url: URL?, revision: UUID?) async throws -> [Host] {
-        let (daemon, revision) = try hostService(canImportHosts, revision: revision)
+        let (daemon, revision) = try managementService(canImportHosts, revision: revision)
         defer { refresh([.hosts]) }
         let scoped = url?.startAccessingSecurityScopedResource() == true
         defer { if scoped { url?.stopAccessingSecurityScopedResource() } }
@@ -464,13 +459,13 @@ final class Workspace {
 
     func probeFingerprint(_ host: Host, revision: UUID?) async throws -> HostFingerprint {
         guard host.canUsePath else { throw DaemonError(message: "此别名无法通过主机路径访问，请使用现有桌面版。") }
-        let (daemon, revision) = try hostService(canCheckFingerprint, revision: revision)
+        let (daemon, revision) = try managementService(canCheckFingerprint, revision: revision)
         return try await daemon.post(HostFingerprint.self, fingerprintPath(host, "fingerprint"),
                                      revision: revision, timeout: 22)
     }
 
     func trustFingerprint(_ host: Host, _ fingerprint: HostFingerprint, revision: UUID?) async throws -> HostFingerprint {
-        let (daemon, revision) = try hostService(canCheckFingerprint, revision: revision)
+        let (daemon, revision) = try managementService(canCheckFingerprint, revision: revision)
         do {
             return try await daemon.post(HostFingerprint.self, fingerprintPath(host, "trust"),
                                          body: HostTrust(fingerprint: fingerprint), revision: revision, timeout: 22)
@@ -478,6 +473,69 @@ final class Workspace {
             _ = try? await probeFingerprint(host, revision: revision)
             throw error
         }
+    }
+
+    func managedKeys(revision: UUID?) async throws -> [ManagedKey] {
+        let (daemon, revision) = try managementService(canManageKeys, revision: revision)
+        return try await daemon.get([ManagedKey].self, "/keys", revision: revision)
+    }
+
+    func defaultKeyAlgorithm(revision: UUID?) async throws -> KeyAlgorithm {
+        let (daemon, revision) = try managementService(canManageKeys, revision: revision)
+        return try await daemon.get(KeyAlgorithm.Default.self, "/keys/default-algorithm", revision: revision).algorithm
+    }
+
+    func writeKey(_ write: ManagedKey.Write, revision: UUID?) async throws -> ManagedKey {
+        let (daemon, revision) = try managementService(canManageKeys, revision: revision)
+        do {
+            switch write {
+            case let .generate(body):
+                return try await daemon.post(ManagedKey.self, "/keys/generate", body: body, revision: revision, timeout: 45)
+            case let .copy(body):
+                return try await daemon.post(ManagedKey.self, "/keys/import", body: body, revision: revision)
+            }
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            let keys = try? await managedKeys(revision: revision)
+            let status = keys.map {
+                $0.contains { $0.name == write.name }
+                    ? "列表中已有「\(write.name)」。请核对其公钥。"
+                    : "当前列表未找到「\(write.name)」。"
+            }
+            throw DaemonError(message: status ?? "暂时无法查询密钥列表。",
+                              status: error.status, traceId: error.traceId, kind: .resultUnknown)
+        }
+    }
+
+    enum PassphraseChange {
+        case remember(host: String, value: String)
+        case forget(host: String)
+        case clear
+    }
+
+    func changePassphrase(_ change: PassphraseChange, revision: UUID?) async throws {
+        let (daemon, revision) = try managementService(canCachePassphrase, revision: revision)
+        let reply: Acknowledgment
+        switch change {
+        case let .remember(host, value):
+            reply = try await daemon.mutate(Acknowledgment.self, passphrasePath(host), method: "PUT",
+                                            body: RememberPassphrase(passphrase: value), revision: revision)
+        case let .forget(host):
+            reply = try await daemon.mutate(Acknowledgment.self, passphrasePath(host), method: "DELETE", revision: revision)
+        case .clear:
+            reply = try await daemon.mutate(Acknowledgment.self, "/passphrase-cache", method: "DELETE", revision: revision)
+        }
+        try Self.acknowledge(reply)
+    }
+
+    private func passphrasePath(_ host: String) -> String {
+        "/passphrase-cache/\(DaemonSettings.pathSegment(host))"
+    }
+
+    private func managementService(_ supported: Bool, revision: UUID?) throws -> (Daemon, UUID) {
+        guard supported, let daemon, let revision, revision == self.revision else {
+            throw DaemonError(message: "此操作暂不可用。请刷新本地服务。")
+        }
+        return (daemon, revision)
     }
 
     private func fingerprintPath(_ host: Host, _ operation: String) -> String {

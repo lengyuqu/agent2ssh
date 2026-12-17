@@ -416,6 +416,39 @@ struct ReviewSmoke {
         #expect(FileManager.default.fileExists(atPath: root.appending(path: "dropped-host-reply").path))
         #expect(try String(contentsOf: root.appending(path: "host-writes"), encoding: .utf8) == "put\n")
         print("Host smoke: dropped successful PUT /hosts reconciled by alias, exactly one write")
+        for (fault, write) in [
+            ("key-generate", ManagedKey.Write.generate(.init(name: "lost-generated", comment: nil, algorithm: nil))),
+            ("key-import", ManagedKey.Write.copy(.init(sourcePath: root.appending(path: "client").path, name: "lost-copied"))),
+        ] {
+            try Data().write(to: root.appending(path: "drop-\(fault)"))
+            do {
+                _ = try await workspace.writeKey(write, revision: workspace.hostRevision)
+                Issue.record("The dropped key reply was reported as a successful write.")
+            } catch let error as DaemonError {
+                #expect(error.kind == .resultUnknown)
+                #expect(error.message.contains(write.name))
+            }
+            let keys = try await workspace.managedKeys(revision: workspace.hostRevision)
+            #expect(keys.filter { $0.name == write.name }.count == 1)
+            #expect(FileManager.default.fileExists(atPath: root.appending(path: "dropped-\(fault)").path))
+            #expect(try String(contentsOf: root.appending(path: "\(fault)-requests"), encoding: .utf8) == "write\n")
+        }
+        for (fault, change) in [
+            ("cache-put", Workspace.PassphraseChange.remember(host: "poc", value: UUID().uuidString)),
+            ("cache-evict", Workspace.PassphraseChange.forget(host: "poc")),
+            ("cache-clear", Workspace.PassphraseChange.clear),
+        ] {
+            try Data().write(to: root.appending(path: "drop-\(fault)"))
+            do {
+                try await workspace.changePassphrase(change, revision: workspace.hostRevision)
+                Issue.record("The dropped cache reply was reported as a successful write.")
+            } catch let error as DaemonError {
+                #expect(error.kind == .resultUnknown)
+            }
+            #expect(FileManager.default.fileExists(atPath: root.appending(path: "dropped-\(fault)").path))
+            #expect(try String(contentsOf: root.appending(path: "\(fault)-requests"), encoding: .utf8) == "write\n")
+        }
+        print("Key smoke: dropped generation, copy and all three cache replies remained unknown, with one write each")
         print("Review smoke: lost SSE approval recovered once, lost successful write reply reconciled with one POST, gate pause/resume, manual-only policy, live rate limit, approval timeout and filtered audit")
     }
 

@@ -12,8 +12,8 @@ use agent2ssh::connection::{connect_host, disconnect_host, list_active_connectio
 use agent2ssh::core::*;
 use agent2ssh::diagnostics::append_diagnostic_log;
 use agent2ssh::embedded_ssh::{
-    confirm_host_fingerprint_core, get_host_fingerprint_status_core, FingerprintConflict,
-    HostFingerprintStatus,
+    confirm_host_fingerprint_core, get_host_fingerprint_status_core, passphrase_cache_clear,
+    passphrase_cache_evict, passphrase_cache_set, FingerprintConflict, HostFingerprintStatus,
 };
 use agent2ssh::events::{publish_event, subscribe_events, Agent2SSHEvent, EventType};
 use agent2ssh::execution_control::{
@@ -32,6 +32,10 @@ use agent2ssh::highlight::{
     delete_rule as delete_highlight_rule, insert_rule as insert_highlight_rule,
     list_rules as list_highlight_rules, reset_defaults as reset_highlight_rules,
     update_rule as update_highlight_rule,
+};
+use agent2ssh::keys::{
+    generate_key_core_with, import_key_core, list_keys_core, KeyAlgorithm, KeyNameConflict,
+    SshKeyInfo,
 };
 use agent2ssh::limits::{load_execution_limits, ExecutionLimitRejection, ExecutionLimiter};
 use agent2ssh::notify::{
@@ -1434,7 +1438,7 @@ async fn health() -> Json<serde_json::Value> {
         "embedded_ssh_available": true,
         "embedded_keygen_available": true,
         "ssh_available": true,
-        "capabilities": ["secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint"],
+        "capabilities": ["secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write"],
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
         // a PID read from *a* config dir, and the listener that answers may
@@ -1822,6 +1826,208 @@ async fn trust_host(
     })
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+}
+
+// ── Managed keys and daemon-local SSH passphrases ────────────────────────────
+
+async fn list_managed_keys(
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<Vec<SshKeyInfo>>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    tokio::task::spawn_blocking(|| {
+        list_keys_core()
+            .map(Json)
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))
+    })
+    .await
+    .map_err(|_| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "key worker did not finish",
+        )
+    })?
+}
+
+#[derive(Serialize)]
+struct DefaultKeyAlgorithm {
+    algorithm: KeyAlgorithm,
+}
+
+async fn default_key_algorithm(
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<DefaultKeyAlgorithm>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    Ok(Json(DefaultKeyAlgorithm {
+        algorithm: KeyAlgorithm::default_for_build(),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GenerateKeyBody {
+    name: String,
+    comment: Option<String>,
+    algorithm: Option<KeyAlgorithm>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportKeyBody {
+    source_path: String,
+    name: Option<String>,
+}
+
+fn record_credential_management(operation: &'static str, target: Option<&str>) {
+    let _ = append_diagnostic_log(
+        "info",
+        "daemon",
+        operation,
+        target.map(|name| serde_json::json!({ "target": name })),
+    );
+}
+
+fn key_write_error(error: anyhow::Error) -> CredentialError {
+    let status = if error.is::<KeyNameConflict>() {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    err(status, error)
+}
+
+async fn generate_managed_key(
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<GenerateKeyBody>,
+) -> Result<Json<SshKeyInfo>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let key = tokio::task::spawn_blocking(move || {
+        let algorithm = body
+            .algorithm
+            .unwrap_or_else(KeyAlgorithm::default_for_build);
+        generate_key_core_with(&body.name, body.comment.as_deref(), algorithm)
+    })
+    .await
+    .map_err(|_| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "key worker did not finish",
+        )
+    })?
+    .map_err(key_write_error)?;
+    record_credential_management("managed SSH key generated", Some(&key.name));
+    Ok(Json(key))
+}
+
+async fn import_managed_key(
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<ImportKeyBody>,
+) -> Result<Json<SshKeyInfo>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    if !std::path::Path::new(&body.source_path).is_absolute() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "key source must be an absolute file path",
+        ));
+    }
+    let key = tokio::task::spawn_blocking(move || {
+        import_key_core(&body.source_path, body.name.as_deref())
+    })
+    .await
+    .map_err(|_| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "key worker did not finish",
+        )
+    })?
+    .map_err(key_write_error)?;
+    record_credential_management("managed SSH key copied", Some(&key.name));
+    Ok(Json(key))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CachePassphraseBody {
+    passphrase: String,
+}
+
+async fn remember_host_passphrase(
+    Extension(auth): Extension<AuthContext>,
+    Path(host): Path<String>,
+    bytes: Bytes,
+) -> Result<Json<OkBody>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let body = serde_json::from_slice::<CachePassphraseBody>(&bytes).map_err(|_| {
+        err(
+            StatusCode::BAD_REQUEST,
+            "expected a JSON object with a passphrase string",
+        )
+    })?;
+    drop(bytes);
+    let passphrase = zeroize::Zeroizing::new(body.passphrase);
+    if passphrase.is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "SSH key passphrase must not be empty",
+        ));
+    }
+    let host = tokio::task::spawn_blocking(move || {
+        let unavailable = |_| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "host store is unavailable",
+            )
+        };
+        let _lock = store_write_lock().map_err(unavailable)?;
+        // Keep the existence check and cache write ordered with alias edits.
+        if !load_config()
+            .map_err(unavailable)?
+            .hosts
+            .iter()
+            .any(|entry| entry.name == host)
+        {
+            return Err(err(
+                StatusCode::NOT_FOUND,
+                format!("unknown host profile: {host}"),
+            ));
+        }
+        passphrase_cache_set(&format!("host:{host}"), &passphrase);
+        Ok(host)
+    })
+    .await
+    .map_err(|_| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "passphrase worker did not finish",
+        )
+    })??;
+    record_credential_management("SSH key passphrase remembered for daemon", Some(&host));
+    Ok(Json(OkBody { ok: true }))
+}
+
+async fn forget_host_passphrase(
+    Extension(auth): Extension<AuthContext>,
+    Path(host): Path<String>,
+) -> Result<Json<OkBody>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    passphrase_cache_evict(&format!("host:{host}"));
+    record_credential_management("SSH key passphrase removed from daemon cache", Some(&host));
+    Ok(Json(OkBody { ok: true }))
+}
+
+async fn clear_passphrases(
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<OkBody>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    passphrase_cache_clear();
+    record_credential_management("daemon SSH key passphrase cache cleared", None);
+    Ok(Json(OkBody { ok: true }))
 }
 
 // ── Command snippets ────────────────────────────────────────────────────────
@@ -6387,6 +6593,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/gate/resume", post(gate_resume))
         .route("/hosts", get(list_hosts).post(add_host).put(put_host))
         .route("/host-groups", get(list_host_groups))
+        .route("/keys", get(list_managed_keys))
+        .route("/keys/default-algorithm", get(default_key_algorithm))
+        .route("/keys/generate", post(generate_managed_key))
+        .route("/keys/import", post(import_managed_key))
+        .route(
+            "/passphrase-cache/{host}",
+            delete(forget_host_passphrase).put(remember_host_passphrase),
+        )
+        .route("/passphrase-cache", delete(clear_passphrases))
         .route("/proxies", get(list_proxies))
         .route("/hosts/{name}/fingerprint", post(probe_host))
         .route("/hosts/{name}/trust", post(trust_host))

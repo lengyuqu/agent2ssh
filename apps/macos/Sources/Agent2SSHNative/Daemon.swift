@@ -69,6 +69,13 @@ struct DaemonSettings: Sendable {
         return nil
     }
 
+    static var sshDirectory: URL {
+        let home = ProcessInfo.processInfo.environment["HOME"].map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        } ?? FileManager.default.homeDirectoryForCurrentUser
+        return home.appending(path: ".ssh", directoryHint: .isDirectory)
+    }
+
     static func pathSegment(_ alias: String) -> String {
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         return alias.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""

@@ -93,7 +93,7 @@ private struct MainWindow: View {
                         case .terminal: EmptyView()
                         case .activity: ActivityView(review: workspace.review, online: workspace.eventStreamOnline)
                         case .audit: AuditView(workspace: workspace)
-                        case .credentials: CredentialsView(store: workspace.credentials, available: workspace.available)
+                        case .credentials: CredentialsView(workspace: workspace)
                         }
                     }
                 }
@@ -283,16 +283,23 @@ private struct SettingsView: View {
     let workspace: Workspace
 
     var body: some View {
-        Form {
-            LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
-            LabeledContent("本地 daemon", value: workspace.status)
-            if let settings = try? DaemonSettings() {
-                LabeledContent("服务地址", value: settings.address)
-                LabeledContent("配置目录", value: settings.directory.path)
+        TabView {
+            Form {
+                LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
+                LabeledContent("本地 daemon", value: workspace.status)
+                if let settings = try? DaemonSettings() {
+                    LabeledContent("服务地址", value: settings.address)
+                    LabeledContent("配置目录", value: settings.directory.path)
+                }
+            }
+            .textSelection(.enabled)
+            .padding(20)
+            .tabItem { Label("诊断", systemImage: "info.circle") }
+            if workspace.canManageKeys {
+                ManagedKeysView(workspace: workspace)
+                    .tabItem { Label("SSH 密钥", systemImage: "key") }
             }
         }
-        .textSelection(.enabled)
-        .padding(20)
-        .frame(minWidth: 520)
+        .frame(width: 560, height: workspace.canManageKeys ? 475 : 180)
     }
 }

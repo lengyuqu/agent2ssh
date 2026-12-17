@@ -5,12 +5,13 @@ use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding as PemLineEnding};
 use rsa::traits::PublicKeyParts;
 use rsa::RsaPrivateKey;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 use crate::{
     path_resolver::expand_tilde,
-    store::{config_dir, restrict_file_to_owner},
+    store::{config_dir, lock_config_file, lock_config_file_shared, restrict_file_to_owner},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,59 +69,19 @@ fn validate_key_name(name: &str) -> Result<()> {
 
 /// List all key pairs in ~/.agent2ssh/keys/
 pub fn list_keys_core() -> Result<Vec<SshKeyInfo>> {
+    let _lock = lock_config_file_shared(".keys.lock")?;
     let dir = keys_dir()?;
     let mut keys = Vec::new();
-
-    if !dir.exists() {
-        return Ok(keys);
-    }
-
     for entry in std::fs::read_dir(&dir)? {
         let entry = entry?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-
-        // Skip .pub files and hidden files
-        if name.ends_with(".pub") || name.starts_with('.') {
+        if is_public_key_filename(&name) || name.starts_with('.') || !path.is_file() {
             continue;
         }
-
-        let pub_path = path.with_extension(format!(
-            "{}.pub",
-            path.extension()
-                .map(|e| e.to_string_lossy().to_string())
-                .unwrap_or_default()
-        ));
-        // Handle keys without extension
-        let pub_path = if !pub_path.exists() {
-            PathBuf::from(format!("{}.pub", path.display()))
-        } else {
-            pub_path
-        };
-
-        let public_key = if pub_path.exists() {
-            std::fs::read_to_string(&pub_path)
-                .unwrap_or_default()
-                .trim()
-                .to_string()
-        } else {
-            String::new()
-        };
-
-        let key_type = if name.contains("ed25519") {
-            "ed25519"
-        } else if name.contains("rsa") {
-            "rsa"
-        } else if name.contains("ecdsa") {
-            "ecdsa"
-        } else if public_key.starts_with("ssh-ed25519") {
-            "ed25519"
-        } else if public_key.starts_with("ssh-rsa") {
-            "rsa"
-        } else {
-            "unknown"
-        }
-        .to_string();
+        let pub_path = dir.join(format!("{name}.pub"));
+        let public_key = read_public_key(&pub_path).unwrap_or_default();
+        let key_type = public_key_type(&public_key).to_string();
 
         let created_at = std::fs::metadata(&path)
             .ok()
@@ -142,6 +103,97 @@ pub fn list_keys_core() -> Result<Vec<SshKeyInfo>> {
 
     keys.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(keys)
+}
+
+fn is_public_key_filename(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("pub"))
+}
+
+fn read_public_key(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.trim();
+    // A companion filename alone does not establish that it contains a public key.
+    if line.lines().count() != 1 || russh::keys::PublicKey::from_openssh(line).is_err() {
+        return None;
+    }
+    Some(line.to_string())
+}
+
+fn public_key_type(public_key: &str) -> &'static str {
+    if public_key.starts_with("ssh-ed25519 ") {
+        "ed25519"
+    } else if public_key.starts_with("ssh-rsa ") {
+        "rsa"
+    } else if public_key.starts_with("ecdsa-") {
+        "ecdsa"
+    } else {
+        "unknown"
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("key '{0}' already exists in keys directory")]
+pub struct KeyNameConflict(String);
+
+fn managed_destination(name: &str) -> Result<(PathBuf, PathBuf)> {
+    validate_key_name(name)?;
+    if name.starts_with('.') || is_public_key_filename(name) {
+        return Err(anyhow!("key name must be visible and cannot end with .pub"));
+    }
+    let dir = keys_dir()?;
+    let private = dir.join(name);
+    let public = dir.join(format!("{name}.pub"));
+    for path in [&private, &public] {
+        match path.symlink_metadata() {
+            Ok(_) => return Err(KeyNameConflict(name.to_string()).into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok((private, public))
+}
+
+/// Stage both files in the managed directory. Publish the private file last
+/// so a reader never sees a new private key paired with an older public file.
+fn publish_key_pair(
+    name: &str,
+    private_path: &Path,
+    public_path: &Path,
+    write_private: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    public_key: &str,
+) -> Result<()> {
+    let dir = private_path
+        .parent()
+        .expect("managed key is inside keys dir");
+    let mut private = tempfile::NamedTempFile::with_prefix_in(".key-", dir)?;
+    restrict_private_key_permissions(private.path())?;
+    write_private(private.as_file_mut())?;
+    private.as_file().sync_all()?;
+
+    let publish = |file: tempfile::NamedTempFile, path: &Path| {
+        file.persist_noclobber(path).map_err(|error| {
+            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                KeyNameConflict(name.to_string()).into()
+            } else {
+                anyhow::Error::from(error.error)
+            }
+        })
+    };
+    let has_public_key = !public_key.is_empty();
+    if has_public_key {
+        let mut public = tempfile::NamedTempFile::with_prefix_in(".key-", dir)?;
+        writeln!(public, "{public_key}")?;
+        public.as_file().sync_all()?;
+        publish(public, public_path)?;
+    }
+    if let Err(error) = publish(private, private_path) {
+        if has_public_key {
+            std::fs::remove_file(public_path)?;
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Bits used for generated RSA keys.
@@ -481,25 +533,23 @@ pub fn generate_key_core_with(
     comment: Option<&str>,
     algorithm: KeyAlgorithm,
 ) -> Result<SshKeyInfo> {
-    validate_key_name(name)?;
-
-    let dir = keys_dir()?;
-    let private_path = dir.join(name);
-    let public_path = dir.join(format!("{}.pub", name));
-
-    if private_path.exists() {
-        return Err(anyhow!("key '{}' already exists", name));
-    }
-
+    let _lock = lock_config_file(".keys.lock")?;
+    let (private_path, public_path) = managed_destination(name)?;
     let comment = comment.unwrap_or("agent2ssh");
+    if comment.contains(['\r', '\n']) {
+        return Err(anyhow!("key comment must be a single line"));
+    }
     let pair = match algorithm {
         KeyAlgorithm::Ed25519 => generate_ed25519_pair(comment)?,
         KeyAlgorithm::Rsa => generate_rsa_pair(RSA_BITS, comment)?,
     };
-
-    std::fs::write(&private_path, pair.private_pem.as_bytes())?;
-    restrict_private_key_permissions(&private_path)?;
-    std::fs::write(&public_path, format!("{}\n", pair.public_openssh))?;
+    publish_key_pair(
+        name,
+        &private_path,
+        &public_path,
+        |file| file.write_all(pair.private_pem.as_bytes()),
+        &pair.public_openssh,
+    )?;
 
     Ok(SshKeyInfo {
         name: name.to_string(),
@@ -606,7 +656,7 @@ fn log_entropy_error(source: &str, details: &str) {
 /// Import an existing private key file into the keys directory
 pub fn import_key_core(source_path: &str, name: Option<&str>) -> Result<SshKeyInfo> {
     let source = PathBuf::from(expand_tilde(source_path));
-    if !source.exists() {
+    if !source.is_file() {
         return Err(anyhow!("source key not found: {}", source.display()));
     }
 
@@ -617,47 +667,19 @@ pub fn import_key_core(source_path: &str, name: Option<&str>) -> Result<SshKeyIn
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "imported_key".to_string()),
     };
-    validate_key_name(&key_name)?;
-
-    let dir = keys_dir()?;
-    let dest = dir.join(&key_name);
-
-    if dest.exists() {
-        return Err(anyhow!(
-            "key '{}' already exists in keys directory",
-            key_name
-        ));
-    }
-
-    std::fs::copy(&source, &dest)?;
-    restrict_private_key_permissions(&dest)?;
-
-    // Try to copy .pub file too
+    let _lock = lock_config_file(".keys.lock")?;
+    let (dest, dest_pub) = managed_destination(&key_name)?;
     let source_pub = PathBuf::from(format!("{}.pub", source.display()));
-    let dest_pub = dir.join(format!("{}.pub", key_name));
-    if source_pub.exists() {
-        let _ = std::fs::copy(&source_pub, &dest_pub);
-    }
-
-    let public_key = if dest_pub.exists() {
-        std::fs::read_to_string(&dest_pub)
-            .unwrap_or_default()
-            .trim()
-            .to_string()
-    } else {
-        String::new()
-    };
-
-    let key_type = if public_key.starts_with("ssh-ed25519") {
-        "ed25519"
-    } else if public_key.starts_with("ssh-rsa") {
-        "rsa"
-    } else if public_key.starts_with("ecdsa") {
-        "ecdsa"
-    } else {
-        "unknown"
-    }
-    .to_string();
+    let public_key = read_public_key(&source_pub).unwrap_or_default();
+    let key_type = public_key_type(&public_key).to_string();
+    let mut source = std::fs::File::open(source)?;
+    publish_key_pair(
+        &key_name,
+        &dest,
+        &dest_pub,
+        |file| std::io::copy(&mut source, file).map(|_| ()),
+        &public_key,
+    )?;
 
     Ok(SshKeyInfo {
         name: key_name,
@@ -672,6 +694,7 @@ pub fn import_key_core(source_path: &str, name: Option<&str>) -> Result<SshKeyIn
 /// Delete a key pair from the keys directory
 pub fn delete_key_core(name: &str) -> Result<()> {
     validate_key_name(name)?;
+    let _lock = lock_config_file(".keys.lock")?;
     let dir = keys_dir()?;
     let private = dir.join(name);
     let public = dir.join(format!("{}.pub", name));

@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 
 struct CredentialsView: View {
-    let store: CredentialStore
-    let available: Bool
+    let workspace: Workspace
+    private var store: CredentialStore { workspace.credentials }
+    private var available: Bool { workspace.available }
     @State private var editor: Editor?
 
     private enum Editor: Identifiable, Equatable {
@@ -31,6 +32,11 @@ struct CredentialsView: View {
                     credentials
                     Divider()
                     prompts
+                }
+                if workspace.canCachePassphrase {
+                    Divider()
+                    PassphraseCacheView(workspace: workspace, revision: workspace.hostRevision)
+                        .id(workspace.hostRevision)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -125,6 +131,77 @@ struct CredentialsView: View {
             if let message = store.promptMessage {
                 Text(message).font(.callout).foregroundStyle(.secondary)
                     .accessibilityIdentifier("prompt-message")
+            }
+        }
+    }
+}
+
+private struct PassphraseCacheView: View {
+    let workspace: Workspace
+    let revision: UUID?
+    @State private var rememberHost: Host?
+    @State private var confirmingClear = false
+    @State private var busy = false
+    @State private var message: String?
+
+    private var host: Host? {
+        workspace.hosts.first { $0.name == workspace.selected && $0.canUsePath }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("临时私钥口令").font(.headline)
+            Text("供共享 daemon 的新 SSH 认证使用，重启即清空。主机表单中的持久口令单独保存。")
+                .font(.callout).foregroundStyle(.secondary)
+            Text(host.map { "主机：\($0.name)" } ?? "从左侧选中主机后可管理其临时口令。")
+                .accessibilityIdentifier("cache-selected-host")
+            HStack {
+                if let host {
+                    Button("记忆口令…") { rememberHost = host }
+                        .accessibilityIdentifier("cache-remember")
+                    Button("清除这台") { change(.forget(host: host.name), success: "已清除「\(host.name)」的临时口令。") }
+                        .accessibilityIdentifier("cache-forget")
+                }
+                Button("清空临时口令…") { confirmingClear = true }
+                    .accessibilityIdentifier("cache-clear")
+            }
+            .disabled(busy)
+            if let message { Text(message).font(.callout).accessibilityIdentifier("cache-message") }
+        }
+        .sheet(item: $rememberHost) { host in
+            SecretEntrySheet(
+                title: "为「\(host.name)」记忆口令", detail: "请填写其 SSH 私钥的口令。",
+                fieldLabel: "私钥口令", confirmation: false, submitLabel: "记忆口令"
+            ) { change(.remember(host: host.name, value: $0), success: "已记忆「\(host.name)」的临时口令，可尝试新建连接。") }
+        }
+        .alert("清空共享 daemon 的临时口令？", isPresented: $confirmingClear) {
+            Button("取消", role: .cancel) {}
+            Button("清空", role: .destructive) {
+                change(.clear, success: "已清空 daemon 的临时口令。")
+            }
+            .accessibilityIdentifier("cache-confirm-clear")
+        } message: {
+            Text("这会清除所有主机的临时私钥口令，影响使用同一 daemon 的客户端。已有连接继续使用，主机表单中保存的口令仍可用于新的认证。")
+        }
+    }
+
+    private func change(_ request: Workspace.PassphraseChange, success: String) {
+        guard revision == workspace.hostRevision else { return }
+        busy = true
+        message = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await workspace.changePassphrase(request, revision: revision)
+                guard workspace.hostRevision == revision else { return }
+                message = success
+            } catch {
+                guard workspace.hostRevision == revision else { return }
+                if let error = error as? DaemonError, error.kind == .resultUnknown {
+                    message = "结果待确认。缓存中的口令无法查询，可用新连接核对实际认证。"
+                } else {
+                    message = error.localizedDescription
+                }
             }
         }
     }

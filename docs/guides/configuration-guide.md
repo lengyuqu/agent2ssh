@@ -171,6 +171,11 @@ nonce 和服务器的问题文字。请在能确认来源时手动选择，因�
 也可以在编辑表单中勾选“清除已保存的私钥口令”进行显式删除。主机列表、
 新增/更新响应、CLI JSON、守护进程 HTTP 和 MCP 响应都不会回传密码或私钥口令。
 
+macOS 原生版在 daemon 声明 `passphrase-cache.write` 时提供临时私钥口令操作。按主机别名记忆
+的口令只存在于当前 daemon 内存，共用它的客户端在新 SSH 认证时均可使用。可以逐台驱逐或全部清除，
+daemon 重启也会清空。现有会话继续运行，`secrets.enc` 保存的持久凭据仍可用于新连接。新接口使用
+非受限管理令牌，回包只有确认状态。
+
 ### 字段说明
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -1201,6 +1206,10 @@ agent2ssh keys algorithm          # 推荐类型，恒为 ed25519（脚本的稳
 agent2ssh keys generate id-work   # 按推荐类型生成；只输出私钥路径
 agent2ssh keys generate id-work --type rsa --json
 ```
+
+macOS 原生版的「设置 → SSH 密钥」和主机表单使用 daemon 声明的 `keys.manage` 能力。
+生成和导入共用受管目录，任一同名私钥或伴随公钥存在时都拒绝写入。导入保留源文件，
+受管列表只返回路径、元数据和可用的公开密钥行。成功操作按动作和目标记入 `app.log`。
 
 生成过程由 Agent2SSH 后端实现，不调用系统 `ssh-keygen`。**默认类型现在是常量，不由构建能力也不由操作系统决定**：`default_for_build()` 直接返回 `ed25519`，理由是 `russh` 能读取本应用写出的所有私钥格式，没有任何构建会给出不同答案；`--type rsa` 仍然可用，写出的是 3072 位传统 PKCS#1 PEM（`-----BEGIN RSA PRIVATE KEY-----`），公钥仍是标准的单行 `ssh-rsa …`。因此本应用生成的密钥一定可用于本应用的认证——`keys algorithm` 保留下来，是给脚本一个不会漂移的接口，脚本仍应询问而不是假定。
 

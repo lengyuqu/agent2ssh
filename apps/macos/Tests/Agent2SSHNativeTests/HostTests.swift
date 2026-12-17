@@ -55,3 +55,23 @@ import Testing
     #expect(request["fingerprint_sha256"] as? String == "SHA256:synthetic")
     #expect(request["expected_fingerprint_sha256"] is NSNull)
 }
+
+
+@Test func managedKeyMetadataAndWriteBodiesUseDaemonWireFormat() throws {
+    let inventory = """
+        [{"name":"受管 密钥","private_path":"/tmp/受管 密钥","public_path":"/tmp/受管 密钥.pub",
+          "key_type":"unknown","public_key":"","created_at":null}]
+        """
+    let key = try #require(Daemon.decode([ManagedKey].self, from: Data(inventory.utf8)).first)
+    #expect(key.name == "受管 密钥" && key.publicKey.isEmpty)
+    #expect(key.matches(path: "/tmp/受管 密钥"))
+    #expect(!key.matches(path: "/tmp/other"))
+    let encoder = JSONEncoder()
+    encoder.keyEncodingStrategy = .convertToSnakeCase
+    let generation = try encoder.encode(ManagedKey.Generate(name: key.name, comment: nil, algorithm: nil))
+    let options = try #require(JSONSerialization.jsonObject(with: generation) as? [String: String])
+    #expect(options == ["name": key.name])
+    let imported = try encoder.encode(ManagedKey.Import(sourcePath: key.privatePath, name: key.name))
+    let source = try #require(JSONSerialization.jsonObject(with: imported) as? [String: String])
+    #expect(source["source_path"] == key.privatePath)
+}
