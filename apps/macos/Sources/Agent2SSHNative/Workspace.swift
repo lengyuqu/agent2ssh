@@ -386,23 +386,59 @@ final class Workspace {
         }
         guard available, let daemon, let revision else { return }
         if let reopening {
-            guard reopening.isClosed, reopening.matches(profile),
-                  tabs.sessions.contains(where: { $0 === reopening }) else { return }
+            guard reopening.isClosed, reopening.matches(profile), tabs.containing(reopening) != nil else { return }
         }
         selected = host
         let session = tabs.insert(profile, reopening: reopening)
+        startTerminal(session, on: daemon, revision: revision)
+    }
+
+    func canSplit(_ direction: TerminalSplitDirection, host: String? = nil) -> Bool {
+        guard available, tabs.displayed, tabs.canSplit(direction) else { return false }
+        if let host { return hosts.contains { $0.name == host } }
+        return terminal.map { session in hosts.contains(where: session.matches) } ?? false
+    }
+
+    func splitTerminal(_ direction: TerminalSplitDirection, host: String? = nil) {
+        guard canSplit(direction, host: host), let daemon, let revision,
+              let profile = hosts.first(where: { $0.name == (host ?? terminal?.host) }),
+              let session = tabs.split(profile, direction: direction) else { return }
+        selected = profile.name
+        startTerminal(session, on: daemon, revision: revision)
+    }
+
+    private func startTerminal(_ session: TerminalSession, on daemon: Daemon, revision: UUID) {
+        session.view.activatePane = { [weak self, weak session] in
+            guard let self, let session, tabs.focusFromView(session) else { return }
+            selected = hosts.first(where: session.matches)?.name
+        }
         session.start(on: daemon, revision: revision)
     }
 
     func selectTerminal(_ session: TerminalSession) {
-        guard tabs.sessions.contains(where: { $0 === session }) else { return }
+        guard tabs.containing(session) != nil else { return }
         tabs.activate(session)
         selected = hosts.first(where: session.matches)?.name
+    }
+
+    func selectTab(_ tab: TerminalTab) {
+        selectTerminal(tab.active)
+    }
+
+    func selectPane(_ offset: Int) {
+        guard tabs.displayed, let session = tabs.paneNeighbor(offset) else { return }
+        selectTerminal(session)
     }
 
     func removeTerminal(_ session: TerminalSession) {
         let active = session === terminal
         tabs.remove(session)
+        if active { selected = terminal.flatMap { pane in hosts.first(where: pane.matches)?.name } ?? selected }
+    }
+
+    func removeTab(_ tab: TerminalTab) {
+        let active = tab === tabs.currentTab
+        tabs.remove(tab)
         if active, let terminal { selected = hosts.first(where: terminal.matches)?.name }
     }
 

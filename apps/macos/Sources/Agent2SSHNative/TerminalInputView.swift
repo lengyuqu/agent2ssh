@@ -7,6 +7,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     var sendTerminalReply: (Data) -> Void = { _ in }
     var resizePTY: (Int, Int) -> Void = { _, _ in }
     var pasteRefused: () -> Void = {}
+    var activatePane: () -> Void = {}
     private(set) var terminalDimensions = (cols: 80, rows: 24)
     private var frameData: TerminalFrame?
     private var preedit = NSAttributedString(string: "")
@@ -230,6 +231,10 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
     override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, window?.firstResponder === self else { return }
+            activatePane()
+        }
         focusOrSourceChanged()
         return true
     }
@@ -265,6 +270,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func mouseDown(with event: NSEvent) {
+        activatePane()
         window?.makeFirstResponder(self)
         remoteDrag = terminal.mouseTracking && !event.modifierFlags.contains(.shift)
         if remoteDrag {

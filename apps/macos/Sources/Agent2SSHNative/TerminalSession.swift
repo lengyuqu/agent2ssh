@@ -10,9 +10,7 @@ final class TerminalSession: Identifiable {
     private let profile: Host
     let number: Int
     var host: String { profile.name }
-    var nickname = ""
-    var defaultTitle: String { number == 1 ? host : "\(host) · \(number)" }
-    var title: String { nickname.isEmpty ? defaultTitle : "\(defaultTitle) · \(nickname)" }
+    var title: String { number == 1 ? host : "\(host) · \(number)" }
     var address: String { profile.address }
     func matches(_ host: Host) -> Bool { !host.changesConnection(from: profile) }
     let view: TerminalInputView
@@ -51,6 +49,7 @@ final class TerminalSession: Identifiable {
         self.profile = profile
         self.number = number
         view = TerminalInputView(frame: CGRect(x: 0, y: 0, width: 650, height: 420))
+        view.setAccessibilityLabel("SSH 终端 \(title)")
         view.sendUserInput = { [weak self] data in
             guard let self, visible else { return }
             enqueue(data)
@@ -143,7 +142,7 @@ final class TerminalSession: Identifiable {
     }
 
     func focus() {
-        guard visible, !isClosed else { return }
+        guard visible else { return }
         view.window?.makeFirstResponder(view)
     }
 

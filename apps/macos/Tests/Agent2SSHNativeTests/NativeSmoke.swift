@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import SwiftUI
 import Testing
 @testable import Agent2SSHNative
 
@@ -202,12 +203,95 @@ struct NativeSmoke {
         #expect(workspace.terminal === reopened && !alternate.isClosed && !alternate.visible)
         #expect(workspace.tabs.live.count == 2)
         print("Tab smoke: distinct same-host PTYs, background output, isolated input, tab close, second alias and original shell reuse")
+        let splitTab = try #require(workspace.tabs.currentTab)
+        window.contentView = NSHostingView(rootView: TerminalSplitView(tab: splitTab, workspace: workspace))
+        window.setContentSize(NSSize(width: 890, height: 540))
+        try await wait("original terminal mounted in a split-capable view", workspace: workspace) {
+            reopened.view.window === window
+        }
+        workspace.selectTerminal(reopened)
+        type(into: reopened, "sleep 0.5; printf 'BACKGROUND_%s\\n' \"$TAB_MARK\"\r")
+        reopened.view.setMarkedText("cancelled-on-pane-switch", selectedRange: selection, replacementRange: noReplacement)
+        #expect(reopened.view.hasMarkedText())
+        workspace.splitTerminal(.right)
+        let right = try #require(workspace.terminal)
+        try #require(right !== reopened)
+        #expect(!reopened.view.hasMarkedText())
+        workspace.splitTerminal(.below, host: other.name)
+        let below = try #require(workspace.terminal)
+        try #require(below !== right)
+        try await wait("two splits attached and background pane still outputting", workspace: workspace) {
+            right.terminalId != nil && below.terminalId != nil && screen(reopened).contains("BACKGROUND_first")
+        }
+        #expect(Set([reopened.terminalId, right.terminalId, below.terminalId]).count == 3)
+        #expect(workspace.tabs.currentTab === splitTab && splitTab.sessions.count == 3)
+
+        try await wait("nested split sizes issued", workspace: workspace) {
+            right.view.window === window && below.view.window === window
+                && reopened.view.bounds.height > right.view.bounds.height
+                && abs(right.view.bounds.height - below.view.bounds.height) <= 1
+        }
+        type(into: right, "export TAB_MARK=WRONG\r")
+        workspace.tabs.displayed = false
+        type(into: below, "export TAB_MARK=HIDDEN\r")
+        workspace.tabs.displayed = true
+        type(into: below, "export TAB_MARK=lower; stty size; echo OK_$TAB_MARK\r")
+        let lowerSize = below.view.terminalDimensions
+        try await wait("nested pane receives its own input and PTY size", workspace: workspace) {
+            screen(below).contains("OK_lower") && screen(below).contains("\(lowerSize.rows) \(lowerSize.cols)")
+        }
+        #expect(!screen(below).contains("HIDDEN") && !screen(right).contains("WRONG"))
+
+        let point = right.view.convert(NSPoint(x: 30, y: 30), to: nil)
+        let mouseDown = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                                        timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: window.windowNumber, context: nil,
+                                                        eventNumber: 0, clickCount: 1, pressure: 1))
+        right.view.mouseDown(with: mouseDown)
+        #expect(workspace.terminal === right && right.visible && !below.visible)
+        #expect(window.firstResponder === right.view)
+        let mouseUp = try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [],
+                                                      timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: window.windowNumber, context: nil,
+                                                      eventNumber: 1, clickCount: 1, pressure: 0))
+        right.view.mouseUp(with: mouseUp)
+        type(into: right, "exit\r")
+        try await wait("shell exit closes one pane", workspace: workspace) { right.isClosed }
+        workspace.openTerminal(for: right.host, reopening: right)
+        let replacement = try #require(workspace.terminal)
+        try await wait("pane reconnect has a different PTY", workspace: workspace) { replacement.terminalId != nil }
+        #expect(replacement.terminalId != right.terminalId)
+        #expect(splitTab.sessions.map(\.id) == [reopened.id, replacement.id, below.id])
+        workspace.removeTerminal(replacement)
+        #expect(workspace.terminal === below && !below.isClosed)
+        workspace.selectTerminal(reopened)
+        type(into: reopened, "echo RECOVERED_$TAB_MARK\r")
+        try await wait("surviving PTY and shell state", workspace: workspace) { screen(reopened).contains("RECOVERED_first") }
+        var failedHost = other
+        failedHost.name = "poc-split-missing-key"
+        failedHost.keyPath = root + "/missing-fixture-key"
+        try await workspace.writeHost(HostWrite(original: nil, profile: failedHost, password: nil, passphrase: nil),
+                                      revision: workspace.hostRevision)
+        workspace.splitTerminal(.below, host: failedHost.name)
+        let failedPane = try #require(workspace.terminal)
+        try #require(failedPane !== reopened)
+        try await wait("failed target only closes its pane", workspace: workspace) { failedPane.isClosed }
+        #expect(failedPane.error != nil && !reopened.isClosed && !below.isClosed)
+        type(into: reopened, "echo SHOULD_NOT_REACH_A_SIBLING\r")
+        workspace.selectTerminal(reopened)
+        type(into: reopened, "echo AFTER_FAILED_SPLIT_$TAB_MARK\r")
+        try await wait("original shell ignores input while the failed pane is active", workspace: workspace) {
+            screen(reopened).contains("AFTER_FAILED_SPLIT_first")
+        }
+        #expect(!screen(reopened).contains("SHOULD_NOT_REACH_A_SIBLING"))
+        workspace.removeTerminal(failedPane)
+        print("Split smoke: isolated PTYs, focus and composition, background output, nested resize, single-pane reconnect, close and failed target")
         try #require(URL(fileURLWithPath: original.configDir).resolvingSymlinksInPath().path
             == fixtureProfile.resolvingSymlinksInPath().path)
         let pid = try #require(Int32(exactly: original.pid))
         try #require(kill(pid, SIGTERM) == 0)
         try await wait("daemon outage invalidates terminal and actions", workspace: workspace) {
-            !workspace.available && reopened.isClosed && alternate.isClosed
+            !workspace.available && reopened.isClosed && alternate.isClosed && below.isClosed
                 && !FileManager.default.fileExists(atPath: settings.directory.appending(path: "daemon.pid").path)
         }
         workspace.retry()

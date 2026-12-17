@@ -3,12 +3,12 @@ import SwiftUI
 
 @MainActor
 enum TerminalClosePrompt {
-    static func confirm(_ sessions: [TerminalSession], quitting: Bool, singleTab: Bool = false) -> Bool {
+    static func confirm(_ sessions: [TerminalSession], quitting: Bool, closeLabel: String? = nil) -> Bool {
         guard let first = sessions.first else { return true }
         let alert = NSAlert()
         alert.messageText = sessions.count == 1
             ? "结束「\(first.title)」的终端会话？"
-            : "结束全部 \(sessions.count) 个终端会话？"
+            : "结束 \(sessions.count) 个终端会话？"
         let sample = sessions.prefix(4).map(\.title).joined(separator: "、")
         alert.informativeText = sessions.count == 1
             ? "\(first.address)\n正在运行的命令可能中断。"
@@ -19,7 +19,7 @@ enum TerminalClosePrompt {
         }
         let cancel = alert.addButton(withTitle: "取消")
         cancel.keyEquivalent = "\r"
-        let close = alert.addButton(withTitle: singleTab ? "关闭标签页" : (quitting ? "关闭并退出" : "关闭窗口"))
+        let close = alert.addButton(withTitle: closeLabel ?? (quitting ? "关闭并退出" : "关闭窗口"))
         close.keyEquivalent = ""
         return alert.runModal() == .alertSecondButtonReturn
     }
@@ -65,7 +65,7 @@ struct WindowCloseHook: NSViewRepresentable {
                event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
                event.charactersIgnoringModifiers == "w", workspace.tabs.displayed,
                let active = workspace.terminal {
-                workspace.requestClose(active)
+                workspace.requestClosePane(active)
                 return false
             }
             guard TerminalClosePrompt.confirm(workspace.tabs.live, quitting: false),
@@ -86,12 +86,23 @@ struct WindowCloseHook: NSViewRepresentable {
 }
 
 extension Workspace {
-    func requestClose(_ session: TerminalSession) {
-        guard session.isClosed || TerminalClosePrompt.confirm([session], quitting: false, singleTab: true) else {
-            terminal?.focus()
+    func requestClosePane(_ session: TerminalSession) {
+        guard let tab = tabs.containing(session) else { return }
+        if tab.sessions.count == 1 {
+            requestCloseTab(tab)
             return
         }
-        removeTerminal(session)
+        if session.isClosed || TerminalClosePrompt.confirm([session], quitting: false, closeLabel: "关闭分屏") {
+            removeTerminal(session)
+        }
+        terminal?.focus()
+    }
+
+    func requestCloseTab(_ tab: TerminalTab) {
+        let live = tab.sessions.filter { !$0.isClosed }
+        if TerminalClosePrompt.confirm(live, quitting: false, closeLabel: "关闭标签页") {
+            removeTab(tab)
+        }
         terminal?.focus()
     }
 }

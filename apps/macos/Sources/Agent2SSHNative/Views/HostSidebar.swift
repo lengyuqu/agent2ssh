@@ -132,6 +132,14 @@ struct HostSidebar: View {
                     }
                     Button("在新标签页中连接") { open(host.name, true) }
                         .disabled(!workspace.available)
+                    if workspace.tabs.displayed && workspace.terminal != nil {
+                        ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
+                            Button(direction.title, systemImage: direction.icon) {
+                                workspace.splitTerminal(direction, host: host.name)
+                            }
+                            .disabled(!workspace.canSplit(direction, host: host.name))
+                        }
+                    }
                     Divider()
                     if workspace.canWriteHosts { Button("编辑主机…") { action = .edit(host) } }
                     if workspace.canCheckFingerprint { Button("检查指纹…") { action = .fingerprint(host) } }

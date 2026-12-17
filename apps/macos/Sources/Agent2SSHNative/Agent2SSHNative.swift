@@ -133,7 +133,10 @@ private struct MainWindow: View {
         .focusedSceneValue(\.consoleActions, ConsoleActions(
             search: searchHosts, newTab: newTab, cycle: cycle, jump: jump,
             toggleSidebar: { sidebarVisible.toggle() }, toggleApprovals: toggleApprovals,
-            count: workspace.tabs.sessions.count
+            split: { workspace.splitTerminal($0) }, canSplit: { workspace.canSplit($0) },
+            cyclePane: { workspace.selectPane($0) },
+            paneCount: page == .terminal ? workspace.tabs.currentTab?.sessions.count ?? 0 : 0,
+            count: workspace.tabs.tabs.count
         ))
         .sheet(item: $hostAction) { item in
             switch item {
@@ -225,17 +228,19 @@ private struct MainWindow: View {
     }
 
     private func cycle(_ offset: Int) {
-        if let session = workspace.tabs.neighbor(offset) {
+        if let tab = workspace.tabs.neighbor(offset) {
             page = .terminal
-            workspace.selectTerminal(session)
+            workspace.tabs.displayed = true
+            workspace.selectTab(tab)
         }
     }
 
     private func jump(_ index: Int) {
-        let sessions = workspace.tabs.sessions
-        guard sessions.indices.contains(index) else { return }
+        let tabs = workspace.tabs.tabs
+        guard tabs.indices.contains(index) else { return }
         page = .terminal
-        workspace.selectTerminal(sessions[index])
+        workspace.tabs.displayed = true
+        workspace.selectTab(tabs[index])
     }
 
     private var gateControl: some View {
