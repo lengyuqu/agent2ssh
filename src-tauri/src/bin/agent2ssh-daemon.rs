@@ -5108,6 +5108,19 @@ async fn events_stream(
                 drop(guard);
                 Some((Ok(Event::default().event("agent2ssh").data(data)), rx))
             }
+            // A lagged receiver missed `n` events, but the stream is still
+            // healthy. Ending it here would silently drop the SSE connection
+            // under bursty event volume; report the gap and keep streaming.
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                drop(guard);
+                let notice = serde_json::json!({
+                    "event_type": "event_bus_lagged",
+                    "skipped": n,
+                    "message": format!("{n} events were skipped (subscriber lagged)"),
+                });
+                let data = serde_json::to_string(&notice).unwrap_or_default();
+                Some((Ok(Event::default().event("agent2ssh").data(data)), rx))
+            }
             Err(_) => None,
         }
     });

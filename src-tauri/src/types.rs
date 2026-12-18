@@ -797,6 +797,12 @@ pub struct SftpExchangeRequest {
     pub source_path: String,
     pub destination_host: String,
     pub destination_path: String,
+    /// K6: opaque id so a caller can cancel this in-flight exchange via
+    /// `sftp_cancel`. The download and upload phases run sequentially, so both
+    /// register under this id (one at a time); cancelling aborts whichever
+    /// phase is currently copying.
+    #[serde(default)]
+    pub transfer_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

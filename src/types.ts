@@ -386,6 +386,7 @@ export type SftpExchangeRequest = {
   source_path: string;
   destination_host: string;
   destination_path: string;
+  transfer_id?: string;
 };
 
 export type SftpExchangeResult = {

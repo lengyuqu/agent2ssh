@@ -218,9 +218,12 @@ fn cached_store_key() -> Option<StoreKey> {
     if let Some(key) = THREAD_KEY.with(|k| k.borrow().clone()) {
         return key;
     }
+    // A poisoned lock means some thread panicked while holding it; the cached
+    // key itself is still intact, so recover the guard instead of panicking
+    // here too (a panic inside e.g. get_secret would just spread the damage).
     key_cell()
         .read()
-        .expect("secrets key lock poisoned")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
 }
 
@@ -230,7 +233,9 @@ fn set_cached_key(key: Option<StoreKey>) {
         THREAD_KEY.with(|k| *k.borrow_mut() = Some(key));
         return;
     }
-    *key_cell().write().expect("secrets key lock poisoned") = key;
+    *key_cell()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = key;
 }
 
 static STORE_SALT: crate::config_cache::ConfigCache<Vec<u8>> =
@@ -1831,26 +1836,30 @@ pub fn secret_exists(account: &str) -> bool {
     }
 }
 
-/// Delete any stored secret for `account`. Best-effort: a locked store or missing
-/// entry is not treated as an error.
-pub fn delete_secret(account: &str) {
+/// Delete any stored secret for `account`.
+///
+/// Returns an error when the store cannot be accessed or rewritten (e.g. it
+/// is locked and cannot be unlocked from the environment) so callers can
+/// surface that the credential may still exist on disk. A missing entry is
+/// not an error.
+pub fn delete_secret(account: &str) -> Result<()> {
     if backend_is_memory() {
         memory_store().lock().unwrap().remove(account);
-        return;
+        return Ok(());
     }
     if !is_unlocked() && !try_unlock_from_env() {
-        return;
+        return Err(anyhow!(
+            "credential store is locked; cannot delete '{account}' — it may still exist on disk"
+        ));
     }
-    // Best-effort by contract, but the RMW window is still serialized so a
-    // concurrent `store_secret` cannot be lost by this rewrite.
-    let Ok(_guard) = secrets_write_lock() else {
-        return;
-    };
-    if let Ok(mut map) = load_map() {
-        if map.remove(account).is_some() {
-            let _ = save_map(&map);
-        }
+    // The RMW window is still serialized so a concurrent `store_secret` cannot
+    // be lost by this rewrite.
+    let _guard = secrets_write_lock()?;
+    let mut map = load_map()?;
+    if map.remove(account).is_some() {
+        save_map(&map)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1864,8 +1873,10 @@ mod tests {
         let account = host_account("secrets-roundtrip");
         store_secret(&account, "hunter2").unwrap();
         assert_eq!(get_secret(&account).as_deref(), Some("hunter2"));
-        delete_secret(&account);
+        delete_secret(&account).unwrap();
         assert_eq!(get_secret(&account), None);
+        // Deleting a missing entry is not an error.
+        delete_secret(&account).unwrap();
         clear_test_backend();
     }
 

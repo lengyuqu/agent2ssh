@@ -811,15 +811,19 @@ pub async fn forward_status_core() -> Vec<ForwardRuleStatus> {
 }
 
 pub async fn forward_remove_core(id: Uuid) -> Result<()> {
-    let mut store = forwards().lock().await;
-    if store.remove(&id).is_none() {
-        return Err(anyhow!("unknown forward: {id}"));
-    }
-    // Mark the lifecycle entry as Closed.
-    let _ = crate::app_state::lifecycle()
-        .lock()
-        .unwrap()
-        .close(&id.to_string(), None);
+    let handle = {
+        let mut store = forwards().lock().await;
+        store
+            .remove(&id)
+            .ok_or_else(|| anyhow!("unknown forward: {id}"))?
+    };
+    // The handle's Drop stops the worker and joins it (up to
+    // DROP_GRACE_PERIOD); run it outside the lock so other forward operations
+    // don't stall behind the removal.
+    drop(handle);
+    // Mark the lifecycle entry as Closed (real failures are logged, not
+    // swallowed).
+    crate::lifecycle::close_and_log(&id.to_string(), None);
     Ok(())
 }
 
@@ -832,31 +836,43 @@ pub async fn forward_remove_core(id: Uuid) -> Result<()> {
 /// Stop a single forward rule by its ID. The rule remains in the store and
 /// can be restarted with `forward_start_core`.
 pub async fn forward_stop_core(id: Uuid) -> Result<()> {
-    let mut store = forwards().lock().await;
-    let handle = store
-        .get_mut(&id)
-        .ok_or_else(|| anyhow!("unknown forward: {id}"))?;
+    // Take the handle out of the store so `stop_worker` (which joins the
+    // worker for up to DROP_GRACE_PERIOD) runs without the global forwards
+    // lock held — otherwise every other forward operation stalls behind it.
+    // The rule is put back before returning, so it stays configured.
+    let mut handle = {
+        let mut store = forwards().lock().await;
+        store
+            .remove(&id)
+            .ok_or_else(|| anyhow!("unknown forward: {id}"))?
+    };
     // Don't stop if already stopped.
     let state = *handle.control.state.lock().unwrap();
-    if state == RuleState::Stopped || state == RuleState::StoppingError {
-        return Ok(());
+    if state != RuleState::Stopped && state != RuleState::StoppingError {
+        handle.stop_worker();
     }
-    handle.stop_worker();
+    forwards().lock().await.insert(id, handle);
     Ok(())
 }
 
 /// Restart a previously stopped forward rule by its ID.
 pub async fn forward_start_core(id: Uuid) -> Result<()> {
-    let mut store = forwards().lock().await;
-    let handle = store
-        .get(&id)
-        .ok_or_else(|| anyhow!("unknown forward: {id}"))?;
-    // Only restart if currently stopped.
-    let state = *handle.control.state.lock().unwrap();
-    if state == RuleState::Active || state == RuleState::Starting {
-        return Ok(());
-    }
-    let rule = handle.rule().clone();
+    // Read the rule under a short lock, then connect WITHOUT holding the
+    // forwards lock: `start_forward_worker` performs a full SSH connect that
+    // can block for the connect timeout on an unreachable host, and every
+    // other forward operation would stall behind it.
+    let rule = {
+        let store = forwards().lock().await;
+        let handle = store
+            .get(&id)
+            .ok_or_else(|| anyhow!("unknown forward: {id}"))?;
+        // Only restart if currently stopped.
+        let state = *handle.control.state.lock().unwrap();
+        if state == RuleState::Active || state == RuleState::Starting {
+            return Ok(());
+        }
+        handle.rule().clone()
+    };
     // Q2: Use resolve_host_with_jump so a stored jump-host override (from
     // `--via` at creation time) is reapplied on restart. Without this, a
     // stopped forward that was originally created with `--via bastion`
@@ -865,7 +881,19 @@ pub async fn forward_start_core(id: Uuid) -> Result<()> {
     // Start a new worker with the same rule.
     let new_handle = start_forward_worker(host, rule).await?;
     // Replace the old handle with the new one.
-    store.insert(id, new_handle);
+    let old_handle = {
+        let mut store = forwards().lock().await;
+        // The rule may have been removed while we were connecting; if so,
+        // don't resurrect it — dropping new_handle stops the freshly-started
+        // worker via its Drop impl.
+        if !store.contains_key(&id) {
+            return Err(anyhow!("unknown forward: {id}"));
+        }
+        store.insert(id, new_handle)
+    };
+    // The replaced handle's Drop stops/joins the old worker (up to
+    // DROP_GRACE_PERIOD); run it outside the lock.
+    drop(old_handle);
     Ok(())
 }
 

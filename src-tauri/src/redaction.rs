@@ -167,7 +167,8 @@ const BUILTIN_RULES: &[(&str, &str)] = &[
     (r"Bearer\s+[A-Za-z0-9_\-\.]{20,}", "<REDACTED:bearer>"),
     // API keys
     (r"sk-[A-Za-z0-9_\-]{20,}", "<REDACTED:api-key>"),
-    (r"AKIA[0-9A-Z]{16}", "<REDACTED:aws-key>"),
+    // AKIA = long-lived access keys, ASIA = temporary STS credentials.
+    (r"(?:AKIA|ASIA)[0-9A-Z]{16}", "<REDACTED:aws-key>"),
     // JWT tokens (three base64url segments joined by dots)
     (
         r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]+",
@@ -660,6 +661,14 @@ mod tests {
     fn redacts_aws_key() {
         let result = redact_default("creds: AKIAIOSFODNN7EXAMPLE");
         assert!(result.contains("<REDACTED:aws-key>"));
+    }
+
+    #[test]
+    fn redacts_aws_temporary_credentials() {
+        // ASIA-prefixed STS access key ids must be redacted too.
+        let result = redact_default("creds: ASIAIOSFODNN7EXAMPLE");
+        assert!(result.contains("<REDACTED:aws-key>"));
+        assert!(!result.contains("ASIAIOSFODNN7EXAMPLE"));
     }
 
     #[test]

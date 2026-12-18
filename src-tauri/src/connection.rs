@@ -280,12 +280,10 @@ pub async fn disconnect_host(host_name: &str) -> Result<()> {
         .await
         .remove(host_name)
         .map(|conn| conn.lifecycle_id);
-    // Mark the lifecycle entry as Closed.
+    // Mark the lifecycle entry as Closed (real failures are logged, not
+    // swallowed).
     if let Some(id) = lifecycle_id {
-        let _ = crate::app_state::lifecycle()
-            .lock()
-            .unwrap()
-            .close(&id.to_string(), None);
+        crate::lifecycle::close_and_log(&id.to_string(), None);
     } else {
         // Preserve the unknown-host error when there is neither a profile nor
         // a retained connection to release. A removed alias can still be released.
@@ -330,6 +328,17 @@ async fn supervise_all() {
     for (name, session, health, drop_tx, key) in handles {
         supervise_one(&name, session, health, drop_tx, key).await;
     }
+}
+
+/// Whether the map still holds the exact connection entry `session` belongs
+/// to. `disconnect_host` removes entries (and `connect_host` replaces them with
+/// fresh Arcs), so an in-flight reconnect must re-verify before publishing a
+/// restored session.
+async fn connection_still_retained(name: &str, session: &Arc<StdMutex<Option<Session>>>) -> bool {
+    let store = connections().lock().await;
+    store
+        .get(name)
+        .is_some_and(|entry| Arc::ptr_eq(&entry.session, session))
 }
 
 async fn supervise_one(
@@ -414,12 +423,30 @@ async fn supervise_one(
     match new_session {
         Ok(Ok(s)) => {
             configure_keepalive(&s);
-            if let Ok(mut guard) = session.lock() {
-                *guard = Some(s);
+            // The entry may have been removed by `disconnect_host` (or replaced
+            // by a fresh `connect_host`) while the reconnect was in flight.
+            // Writing into the orphaned slot would leak the fresh session and
+            // the `restored` signal would contradict the explicit disconnect.
+            if connection_still_retained(name, &session).await {
+                if let Ok(mut guard) = session.lock() {
+                    *guard = Some(s);
+                }
+                // T2-11: Broadcast connection restored
+                let _ = drop_tx.send(true);
+                finish_reconnect(&health, Ok(()));
+            } else {
+                // Disconnect the fresh session outside the map lock so it
+                // doesn't linger until the Arc chain is torn down.
+                let _ = tokio::task::spawn_blocking(move || {
+                    s.set_timeout(500);
+                    let _ = s.disconnect(None, "connection removed", None);
+                })
+                .await;
+                finish_reconnect(
+                    &health,
+                    Err("connection removed during reconnect".to_string()),
+                );
             }
-            // T2-11: Broadcast connection restored
-            let _ = drop_tx.send(true);
-            finish_reconnect(&health, Ok(()));
         }
         Ok(Err(e)) => finish_reconnect(&health, Err(e.to_string())),
         Err(e) => finish_reconnect(&health, Err(format!("reconnect task failed: {e}"))),
@@ -545,5 +572,56 @@ mod tests {
     async fn t2_11_subscribe_drop_returns_none_for_unknown_host() {
         let receiver = subscribe_drop("nonexistent-host-xyz").await;
         assert!(receiver.is_none(), "should return None for unknown host");
+    }
+
+    #[tokio::test]
+    async fn reconnect_result_discarded_when_connection_was_removed() {
+        // Regression for the disconnect/reconnect race: a supervisor that
+        // reconnects while `disconnect_host` removes the entry must NOT
+        // publish the new session or a `restored` drop signal.
+        let name = format!("race-probe-{}", Uuid::new_v4());
+        let session = Arc::new(StdMutex::new(None));
+        let (drop_tx, _drop_rx) = watch::channel(true);
+        connections().lock().await.insert(
+            name.clone(),
+            RetainedConnection {
+                session: session.clone(),
+                health: Arc::new(StdMutex::new(ConnectionHealth::default())),
+                drop_tx,
+                lifecycle_id: Uuid::new_v4(),
+                // Any stable value: this test exercises the map/session-Arc
+                // race, not the profile-change guard.
+                profile_key: [0u8; 32],
+            },
+        );
+        assert!(
+            connection_still_retained(&name, &session).await,
+            "live entry should be recognized"
+        );
+
+        // disconnect_host removes the entry while a reconnect is in flight.
+        connections().lock().await.remove(&name);
+        assert!(
+            !connection_still_retained(&name, &session).await,
+            "removed entry must not be recognized"
+        );
+        // A replaced entry (disconnect + reconnect) has a different session
+        // Arc, so the stale supervisor's result is discarded for it too.
+        let replacement = Arc::new(StdMutex::new(None));
+        connections().lock().await.insert(
+            name.clone(),
+            RetainedConnection {
+                session: replacement,
+                health: Arc::new(StdMutex::new(ConnectionHealth::default())),
+                drop_tx: watch::channel(true).0,
+                lifecycle_id: Uuid::new_v4(),
+                profile_key: [0u8; 32],
+            },
+        );
+        assert!(
+            !connection_still_retained(&name, &session).await,
+            "replaced entry must not be recognized by the stale session Arc"
+        );
+        connections().lock().await.remove(&name);
     }
 }

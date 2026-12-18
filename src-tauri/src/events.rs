@@ -217,4 +217,43 @@ mod tests {
         );
         // If we get here without panicking, the test passes
     }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn test_event_bus_subscriber_recovers_from_lag() {
+        // Regression: a burst larger than the channel capacity must surface
+        // Lagged to the subscriber, who can then keep reading newer events
+        // instead of treating the gap as a terminal stream error.
+        let mut rx = subscribe_events();
+        let run_id = uuid::Uuid::new_v4().to_string();
+        for i in 0..2000 {
+            publish_event(
+                EventType::ExecOutput,
+                serde_json::json!({"run_id": &run_id, "seq": i}),
+            );
+        }
+
+        let mut saw_lag = false;
+        let mut newest_seq: Option<i64> = None;
+        for _ in 0..2000 {
+            match rx.try_recv() {
+                Ok(event) => {
+                    if event.data["run_id"] == run_id {
+                        newest_seq = Some(event.data["seq"].as_i64().unwrap_or(-1));
+                    }
+                }
+                Err(broadcast::error::TryRecvError::Lagged(_)) => saw_lag = true,
+                Err(broadcast::error::TryRecvError::Empty)
+                | Err(broadcast::error::TryRecvError::Closed) => break,
+            }
+        }
+        assert!(
+            saw_lag,
+            "subscriber should have lagged past the missed prefix"
+        );
+        assert!(
+            newest_seq.is_some_and(|seq| seq >= 1999 - 1024),
+            "subscriber should still read recent events, got {newest_seq:?}"
+        );
+    }
 }

@@ -263,7 +263,18 @@ fn update_host_locked(
                 let _ = crate::secrets::store_secret(&new_acct, &secret);
             }
         }
-        crate::secrets::delete_secret(&old_acct);
+        if let Err(error) = crate::secrets::delete_secret(&old_acct) {
+            // The host is already saved under its new name; failing the whole
+            // update would mislead. Record the orphan so it is still visible.
+            let _ = crate::diagnostics::append_diagnostic_log(
+                "warn",
+                "secrets",
+                &format!(
+                    "failed to delete orphaned password of renamed host '{original_name}': {error}"
+                ),
+                None,
+            );
+        }
 
         let old_passphrase_acct = crate::secrets::host_passphrase_account(original_name);
         let new_passphrase_acct = crate::secrets::host_passphrase_account(&host.name);
@@ -272,14 +283,25 @@ fn update_host_locked(
                 let _ = crate::secrets::store_secret(&new_passphrase_acct, &secret);
             }
         }
-        crate::secrets::delete_secret(&old_passphrase_acct);
+        if let Err(error) = crate::secrets::delete_secret(&old_passphrase_acct) {
+            let _ = crate::diagnostics::append_diagnostic_log(
+                "warn",
+                "secrets",
+                &format!(
+                    "failed to delete orphaned passphrase of renamed host '{original_name}': {error}"
+                ),
+                None,
+            );
+        }
         crate::embedded_ssh::passphrase_cache_evict(&format!("host:{original_name}"));
     }
     if clear_password {
-        crate::secrets::delete_secret(&crate::secrets::host_account(&host.name));
+        crate::secrets::delete_secret(&crate::secrets::host_account(&host.name))
+            .context("failed to delete the stored password")?;
     }
     if clear_passphrase {
-        crate::secrets::delete_secret(&crate::secrets::host_passphrase_account(&host.name));
+        crate::secrets::delete_secret(&crate::secrets::host_passphrase_account(&host.name))
+            .context("failed to delete the stored passphrase")?;
     }
     if passphrase_changed || renamed {
         crate::embedded_ssh::passphrase_cache_evict(&format!("host:{}", host.name));
@@ -416,9 +438,14 @@ fn remove_host_locked(mut config: crate::types::AppConfig, name: &str) -> Result
     }
     save_config_unlocked(&config)?;
     // K1: drop the host's encrypted secret so removed hosts don't leave orphaned
-    // entries behind.
-    crate::secrets::delete_secret(&crate::secrets::host_account(name));
-    crate::secrets::delete_secret(&crate::secrets::host_passphrase_account(name));
+    // entries behind. The host is already gone from the config, so a failure
+    // here is reported honestly: the credential may still exist on disk.
+    crate::secrets::delete_secret(&crate::secrets::host_account(name)).with_context(|| {
+        format!("host '{name}' removed, but its stored password could not be deleted")
+    })?;
+    crate::secrets::delete_secret(&crate::secrets::host_passphrase_account(name)).with_context(
+        || format!("host '{name}' removed, but its stored passphrase could not be deleted"),
+    )?;
     crate::embedded_ssh::passphrase_cache_evict(&format!("host:{name}"));
     Ok(())
 }
@@ -461,7 +488,20 @@ pub fn write_proxy_core(mut proxy: ProxyProfile) -> Result<ProxyProfile> {
     };
     let proxy = save_proxy_locked(config, proxy)?;
     if clear_password {
-        crate::secrets::delete_secret(&crate::secrets::proxy_account(&proxy.id));
+        if let Err(error) = crate::secrets::delete_secret(&crate::secrets::proxy_account(&proxy.id))
+        {
+            // The proxy is already saved; failing the whole update would mislead.
+            // Record that the credential may still exist on disk.
+            let _ = crate::diagnostics::append_diagnostic_log(
+                "warn",
+                "secrets",
+                &format!(
+                    "failed to delete cleared password of proxy '{}': {error}",
+                    proxy.id
+                ),
+                None,
+            );
+        }
     }
     Ok(proxy)
 }
@@ -518,7 +558,9 @@ fn delete_proxy(id: &str, require_unlocked: bool) -> Result<bool> {
         save_config_unlocked(&config)?;
         // K1: drop the proxy's encrypted secret so removed proxies don't leave
         // orphaned entries behind.
-        crate::secrets::delete_secret(&crate::secrets::proxy_account(id));
+        crate::secrets::delete_secret(&crate::secrets::proxy_account(id)).with_context(|| {
+            format!("proxy '{id}' removed, but its stored secret could not be deleted")
+        })?;
     }
     Ok(removed)
 }
@@ -794,15 +836,18 @@ fn classify_risk_single(command: &str) -> RiskLevel {
     // The canonical head handles `sudo rm`, `sudo env VAR=x rm`, etc.
     // so we only need to check the canonical head == "rm".
     if head == "rm" {
+        // Mirror the HIGH check's recursive-flag detection below so bare
+        // `-r` / `--recursive` root wipes are also caught here (rm -r / is
+        // as destructive as rm -rf /).
         let is_recursive = lower.contains("-rf")
             || lower.contains("-fr")
-            || lower.contains("-r -f")
-            || lower.contains("-f -r");
-        if is_recursive {
-            let last = tokens.last().copied().unwrap_or("");
-            if last == "/" || last == "/*" || last == "/." {
-                return RiskLevel::Blocked;
-            }
+            || lower.contains(" -r ")
+            || lower.ends_with(" -r")
+            || lower.contains("--recursive");
+        // Check every argument, not just the last one: `rm / -rf` and
+        // `rm -rf /tmp /` wipe root just the same.
+        if is_recursive && tokens.iter().any(|t| matches!(*t, "/" | "/*" | "/.")) {
+            return RiskLevel::Blocked;
         }
     }
     // halt / shutdown / poweroff / reboot
@@ -3958,6 +4003,16 @@ mod tests {
     fn test_classify_risk_blocked() {
         assert_eq!(classify_risk("mkfs /dev/sda"), RiskLevel::Blocked);
         assert_eq!(classify_risk("rm -rf /"), RiskLevel::Blocked);
+        // Recursive root deletion must be Blocked in every spelling — bare
+        // `-r` and `--recursive` are as destructive as `-rf`, and root can
+        // appear anywhere in the argument list, not only last.
+        assert_eq!(classify_risk("rm -r /"), RiskLevel::Blocked);
+        assert_eq!(classify_risk("rm -R /"), RiskLevel::Blocked);
+        assert_eq!(classify_risk("rm --recursive /"), RiskLevel::Blocked);
+        assert_eq!(classify_risk("rm / -rf"), RiskLevel::Blocked);
+        assert_eq!(classify_risk("rm -rf /tmp /"), RiskLevel::Blocked);
+        assert_eq!(classify_risk("rm -r /*"), RiskLevel::Blocked);
+        assert_eq!(classify_risk("rm -r /."), RiskLevel::Blocked);
         assert_eq!(classify_risk("shutdown"), RiskLevel::Blocked);
         assert_eq!(classify_risk("halt"), RiskLevel::Blocked);
         assert_eq!(classify_risk("poweroff"), RiskLevel::Blocked);
@@ -4129,6 +4184,8 @@ mod tests {
     fn test_classify_risk_high() {
         assert_eq!(classify_risk("sudo whoami"), RiskLevel::High);
         assert_eq!(classify_risk("rm -rf /tmp/stuff"), RiskLevel::High);
+        // Bare `-r` outside root stays High (not Blocked).
+        assert_eq!(classify_risk("rm -r /tmp/stuff"), RiskLevel::High);
         assert_eq!(classify_risk("kill -9 -1"), RiskLevel::High);
         assert_eq!(classify_risk("chmod 777 /etc/passwd"), RiskLevel::High);
         assert_eq!(classify_risk("passwd root"), RiskLevel::High);

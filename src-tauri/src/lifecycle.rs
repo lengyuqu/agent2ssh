@@ -246,12 +246,100 @@ pub enum LifecycleError {
     NotPending { id: String, phase: ResourcePhase },
 }
 
+/// Close a lifecycle entry in the process-wide registry, surfacing real
+/// bookkeeping failures instead of swallowing them.
+///
+/// `NotFound` is benign — the entry was already closed (e.g. by a dropped
+/// `ResourceReservation`) — so it is not reported. Any other failure (nonce
+/// mismatch, invalid ID, poisoned registry lock) is written to the
+/// diagnostic log so an inconsistent registry is at least observable.
+pub fn close_and_log(id: &str, nonce: Option<Uuid>) {
+    let outcome = match crate::app_state::lifecycle().lock() {
+        Ok(mut registry) => match registry.close(id, nonce) {
+            Ok(()) => None,
+            Err(LifecycleError::NotFound(_)) => None,
+            Err(error) => Some(error.to_string()),
+        },
+        Err(_) => Some("lifecycle registry lock poisoned".to_string()),
+    };
+    if let Some(message) = outcome {
+        let _ = crate::diagnostics::append_diagnostic_log(
+            "warn",
+            "lifecycle",
+            &format!("failed to close lifecycle entry {id}: {message}"),
+            None,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn owner() -> ResourceOwner {
         ResourceOwner::Headless(Uuid::new_v4())
+    }
+
+    #[test]
+    fn close_and_log_treats_missing_entry_as_benign() {
+        // A dropped reservation closes its entry, so NotFound at close time
+        // is normal (e.g. session_close_core after the probe-failure path in
+        // session_open_core already closed it) — no diagnostic is written.
+        let dir = std::env::temp_dir().join(format!("agent2ssh-lc-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::set_test_config_dir(&dir);
+
+        close_and_log(&uuid_str(), None);
+
+        let log_path = dir.join("app.log");
+        let benign = match std::fs::read_to_string(&log_path) {
+            Ok(content) => !content.contains("failed to close lifecycle entry"),
+            Err(_) => true,
+        };
+        assert!(benign, "NotFound must not be reported as a failure");
+
+        crate::store::clear_test_config_dir();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn close_and_log_reports_nonce_mismatch_to_diagnostics() {
+        let dir = std::env::temp_dir().join(format!("agent2ssh-lc-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::store::set_test_config_dir(&dir);
+
+        // Reserve + activate in the global registry so the entry is live.
+        let id = uuid_str();
+        let registry = crate::app_state::lifecycle();
+        let reservation =
+            LifecycleRegistry::reserve(&registry, &id, ResourceKind::SshSession, owner()).unwrap();
+        reservation.activate().unwrap();
+
+        // Closing with the wrong nonce is a real bookkeeping failure
+        // (possible ABA) and must be surfaced, not swallowed.
+        close_and_log(&id, Some(Uuid::new_v4()));
+
+        // The entry must NOT have been marked Closed.
+        assert_eq!(
+            registry.lock().unwrap().get(&id).unwrap().phase,
+            ResourcePhase::Ready
+        );
+        // The failure must be in the diagnostic log.
+        let logged = std::fs::read_to_string(dir.join("app.log"))
+            .expect("diagnostic log should exist after a real close failure");
+        assert!(
+            logged.contains("nonce mismatch"),
+            "diagnostic log should record the nonce mismatch: {logged}"
+        );
+
+        // Clean up the registry entry so other tests don't see it.
+        registry
+            .lock()
+            .unwrap()
+            .close(&id, None)
+            .expect("cleanup close with correct nonce semantics");
+        crate::store::clear_test_config_dir();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn make_registry() -> Arc<Mutex<LifecycleRegistry>> {

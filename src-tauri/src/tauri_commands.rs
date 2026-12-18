@@ -696,6 +696,11 @@ pub async fn sftp_exchange(request: SftpExchangeRequest) -> Result<SftpExchangeR
     let upload_command = format!("sftp upload {} -> {}", local_temp, request.destination_path);
     authorize_desktop_operation(&request.destination_host, &upload_command, false, &source).await?;
 
+    // K6: thread the caller's transfer id through both phases so an
+    // in-flight exchange is cancellable via `sftp_cancel`. The phases run
+    // sequentially, so each registers/unregisters the id in turn.
+    let transfer_id = request.transfer_id.clone();
+
     let started = Instant::now();
     let downloaded = sftp_download_core_with_source(
         SftpDownloadRequest {
@@ -703,7 +708,7 @@ pub async fn sftp_exchange(request: SftpExchangeRequest) -> Result<SftpExchangeR
             remote_path: request.source_path.clone(),
             local_path: local_temp.clone(),
             resume: false,
-            transfer_id: None,
+            transfer_id: transfer_id.clone(),
             max_mb: None,
         },
         Some(source.clone()),
@@ -720,7 +725,7 @@ pub async fn sftp_exchange(request: SftpExchangeRequest) -> Result<SftpExchangeR
             local_path: local_temp.clone(),
             remote_path: request.destination_path,
             resume: false,
-            transfer_id: None,
+            transfer_id,
         },
         Some(source),
     )
@@ -4269,7 +4274,7 @@ mod tests {
             .err()
             .unwrap()
             .contains("wrong password"));
-        crate::secrets::delete_secret(DESKTOP_SYNC_PASSWORD_ACCOUNT);
+        let _ = crate::secrets::delete_secret(DESKTOP_SYNC_PASSWORD_ACCOUNT);
         assert!(fetch_desktop_backup(&config)
             .await
             .err()
@@ -4290,7 +4295,7 @@ mod tests {
         use std::sync::{Arc, Mutex as StdMutex};
 
         let _config = crate::store::TestConfigDir::new("desktop-webdav-encrypted");
-        crate::secrets::delete_secret(DESKTOP_SYNC_PASSWORD_ACCOUNT);
+        let _ = crate::secrets::delete_secret(DESKTOP_SYNC_PASSWORD_ACCOUNT);
         let dir = config_dir().unwrap();
         fs::create_dir_all(dir.join("keys")).unwrap();
         fs::write(
@@ -4401,7 +4406,7 @@ mod tests {
             requests_before,
             "oversized uploads must fail before contacting WebDAV"
         );
-        crate::secrets::delete_secret(DESKTOP_SYNC_PASSWORD_ACCOUNT);
+        let _ = crate::secrets::delete_secret(DESKTOP_SYNC_PASSWORD_ACCOUNT);
         server.abort();
     }
 

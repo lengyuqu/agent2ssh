@@ -113,13 +113,13 @@ pub fn save_copy_redact_rules(rules: &[CopyRedactRule]) -> Result<()> {
 ///
 /// Uses `NoExpand` for replacement, preventing `$1` capture group expansion
 /// from re-inserting sensitive data.
+///
+/// The rules are idempotent by construction: the `[REDACTED:...]` placeholders
+/// they emit do not match the secret patterns again. There is deliberately no
+/// "already redacted" short-circuit — text that mixes placeholders with live
+/// secrets must still have the live secrets redacted.
 pub fn redact_for_clipboard(text: &str) -> String {
     let rules = load_copy_redact_rules().unwrap_or_else(|_| default_copy_rules());
-
-    // Idempotency: skip if already redacted.
-    if is_already_redacted(text) {
-        return text.to_string();
-    }
 
     let mut out = text.to_string();
     for rule in &rules {
@@ -129,11 +129,6 @@ pub fn redact_for_clipboard(text: &str) -> String {
             .into_owned();
     }
     out
-}
-
-/// Check whether text already contains redaction markers.
-fn is_already_redacted(text: &str) -> bool {
-    text.contains("[REDACTED:")
 }
 
 /// Reset the rules file to the hardcoded defaults, discarding any user
@@ -190,6 +185,25 @@ mod tests {
         let once = redact_for_clipboard(input);
         let twice = redact_for_clipboard(&once);
         assert_eq!(once, twice, "double redaction must be idempotent");
+    }
+
+    #[test]
+    fn redacts_live_secrets_next_to_existing_placeholders() {
+        // Regression: text that mixes an already-redacted marker with a live
+        // secret must still have the live secret redacted. The old
+        // "already redacted" short-circuit copied the live secret through.
+        let _dir = crate::store::TestConfigDir::new("copyredact-mixed");
+        let input = "key: [REDACTED:api-key] and password=hunter2";
+        let result = redact_for_clipboard(input);
+        assert!(
+            !result.contains("hunter2"),
+            "live secret must be redacted even next to existing placeholders"
+        );
+        assert!(result.contains("[REDACTED:password]"));
+        assert_eq!(
+            result, "key: [REDACTED:api-key] and [REDACTED:password]",
+            "existing placeholder must pass through unchanged"
+        );
     }
 
     #[test]

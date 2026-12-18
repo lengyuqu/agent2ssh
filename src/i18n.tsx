@@ -308,6 +308,8 @@ export const zh: Record<string, string> = {
   "Reconnecting": "正在重连",
   "Stale": "连接已失效",
   "Cancelling…": "正在取消…",
+  "Failed to cancel {count} transfer(s); they may still be running":
+    "有 {count} 个传输取消失败，可能仍在运行",
   "Parallel transfers": "并行传输",
   "Unlock credentials": "解锁凭据",
   "Unlock": "解锁",

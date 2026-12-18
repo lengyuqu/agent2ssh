@@ -1862,8 +1862,20 @@ fn spawn_default_event_subscriber() {
     }
     tokio::spawn(async move {
         use agent2ssh::events::{subscribe_events, EventType};
+        use tokio::sync::broadcast::error::RecvError;
         let mut rx = subscribe_events();
-        while let Ok(event) = rx.recv().await {
+        loop {
+            let event = match rx.recv().await {
+                Ok(event) => event,
+                // Lagged is recoverable: the receiver missed events while the
+                // buffer rolled over. Exiting here would kill approval and
+                // anomaly notifications for the rest of the process lifetime.
+                Err(RecvError::Lagged(skipped)) => {
+                    eprintln!("[agent2ssh] event subscriber lagged: {skipped} events skipped");
+                    continue;
+                }
+                Err(RecvError::Closed) => break,
+            };
             match event.event_type {
                 EventType::ApprovalRequested => {
                     eprintln!(
@@ -5037,6 +5049,11 @@ async fn async_main() -> Result<()> {
                                 serde_json::to_string(&event.data)?,
                             );
                         }
+                    }
+                    // Lagged is recoverable: report the gap and keep streaming.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        eprintln!("Event stream lagged: {skipped} events skipped");
+                        continue;
                     }
                     Err(e) => {
                         eprintln!("Event stream error: {}", e);

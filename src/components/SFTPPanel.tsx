@@ -583,10 +583,13 @@ function SFTPPanel({ hosts, initialHost = "", embedded = false }: Props) {
     const ids = [...activeTransferIds.current];
     transferCancelRequested.current = true;
     setTransfer((prev) => (prev ? { ...prev, cancelling: true } : prev));
-    try {
-      await Promise.all(ids.map((id) => api.sftpCancel(id).catch(() => false)));
-    } catch (err) {
-      showToast("error", String(err));
+    // A rejected invoke means the cancel request itself failed and that
+    // transfer keeps running — surface it instead of swallowing it. (A `false`
+    // result merely means the transfer already finished.)
+    const results = await Promise.allSettled(ids.map((id) => api.sftpCancel(id)));
+    const failed = results.filter((r) => r.status === "rejected").length;
+    if (failed > 0) {
+      showToast("error", t("Failed to cancel {count} transfer(s); they may still be running", { count: failed }));
     }
   }
 
@@ -609,7 +612,7 @@ function SFTPPanel({ hosts, initialHost = "", embedded = false }: Props) {
         return (await api.sftpDownload(s.host, f.src, f.dest, { transferId })).bytes;
       }
       if (s.kind === "remote" && d.kind === "remote") {
-        const result = await api.sftpExchange(s.host, f.src, d.host, f.dest);
+        const result = await api.sftpExchange(s.host, f.src, d.host, f.dest, transferId);
         return result.uploaded.bytes || result.downloaded.bytes || f.size;
       }
       return 0;

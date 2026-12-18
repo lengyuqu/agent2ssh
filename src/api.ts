@@ -273,7 +273,8 @@ export const api = {
     sourceHost: string,
     sourcePath: string,
     destinationHost: string,
-    destinationPath: string
+    destinationPath: string,
+    transferId?: string
   ) =>
     invoke<SftpExchangeResult>("sftp_exchange", {
       request: {
@@ -281,6 +282,7 @@ export const api = {
         source_path: sourcePath,
         destination_host: destinationHost,
         destination_path: destinationPath,
+        transfer_id: transferId,
       } as SftpExchangeRequest,
     }),
   sftpDownload: (

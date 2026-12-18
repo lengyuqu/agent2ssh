@@ -276,11 +276,9 @@ pub fn register(transfer_id: &str) -> Arc<AtomicBool> {
 pub fn unregister(transfer_id: &str) {
     registry().lock().unwrap().remove(transfer_id);
 
-    // Mark the lifecycle entry as Closed.
-    let _ = crate::app_state::lifecycle()
-        .lock()
-        .unwrap()
-        .close(transfer_id, None);
+    // Mark the lifecycle entry as Closed (real failures are logged, not
+    // swallowed).
+    crate::lifecycle::close_and_log(transfer_id, None);
 }
 
 /// Request cancellation of an in-flight transfer. Returns true if a transfer

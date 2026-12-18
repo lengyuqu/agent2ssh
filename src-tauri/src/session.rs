@@ -323,11 +323,10 @@ pub async fn session_close_core(id: Uuid) -> Result<()> {
         .lock()
         .map_err(|_| anyhow!("session lock poisoned: {id}"))?;
     let _ = handle.tx.send(TerminalCommand::Close);
-    // Mark the lifecycle entry as Closed.
-    let _ = crate::app_state::lifecycle()
-        .lock()
-        .unwrap()
-        .close(&id.to_string(), None);
+    // Mark the lifecycle entry as Closed. `close_and_log` reports real
+    // bookkeeping failures (e.g. nonce mismatch) to diagnostics instead of
+    // silently leaving the registry inconsistent.
+    crate::lifecycle::close_and_log(&id.to_string(), None);
     Ok(())
 }
 
