@@ -204,7 +204,9 @@ struct NativeSmoke {
         #expect(workspace.tabs.live.count == 2)
         print("Tab smoke: distinct same-host PTYs, background output, isolated input, tab close, second alias and original shell reuse")
         let splitTab = try #require(workspace.tabs.currentTab)
-        window.contentView = NSHostingView(rootView: TerminalSplitView(tab: splitTab, workspace: workspace))
+        window.contentView = NSHostingView(rootView: TerminalSplitView(
+            tab: splitTab, workspace: workspace,
+            layout: testLayoutPreferences()))
         window.setContentSize(NSSize(width: 890, height: 540))
         try await wait("original terminal mounted in a split-capable view", workspace: workspace) {
             reopened.view.window === window

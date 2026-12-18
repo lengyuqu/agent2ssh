@@ -20,9 +20,15 @@ final class Workspace {
     var canForgetSystemTrust: Bool { available && hostCapabilities.contains("known-hosts.system-forget") }
     var selected: String?
     var searchFocus = UUID()
+    /// Set by any entry point that starts a tunnel for a host; `MainWindow`
+    /// presents it and clears it, so the host menu and the system menu share one
+    /// sheet instead of each owning their own.
+    var openTunnelEditor: TunnelEditorDraft?
     var connections: [Connection] = []
     let review = ReviewStore()
     let credentials = CredentialStore()
+    let snippets = SnippetStore()
+    let tunnels = TunnelStore()
     var authenticating: Bool { tabs.sessions.contains { $0.isOpening } || !openingConnections.isEmpty }
     private var openingConnections = Set<String>()
     var approvals: [Approval] { review.pending }
@@ -89,6 +95,8 @@ final class Workspace {
         periodicTask?.cancel()
         invalidateInFlight()
         tabs.endAll()
+        snippets.reset()
+        tunnels.reset()
         if let daemon { Task { await daemon.cancel() } }
     }
 
@@ -194,6 +202,32 @@ final class Workspace {
             revision = health.revision
         }
         if let daemon { credentials.bind(daemon, health: health) }
+        // Snippets are daemon-owned; binding here is what makes the settings
+        // page and the terminal menu reflect the instance actually in use.
+        // Without a revision the request could not be bound to this instance,
+        // so the store stays unbound and the UI reports the capability gap.
+        if let daemon, let revision {
+            snippets.bind(daemon, revision: revision)
+            if !snippets.loaded { snippets.reload() }
+        } else {
+            snippets.reset()
+        }
+        // Tunnels are daemon-owned too. The capability decides whether live
+        // statistics are trustworthy; the rules themselves are read either way,
+        // so an older daemon still lists and can still start/stop them.
+        if let daemon, let revision {
+            tunnels.bind(daemon, revision: revision, capabilities: hostCapabilities)
+            if !tunnels.loaded { tunnels.reload() }
+        } else if let daemon {
+            // A daemon whose `/health` carries no revision predates the instance
+            // binding every request is checked against. The tunnel routes still
+            // exist on it, so the store is bound without that guard and the
+            // capability check decides what can be shown.
+            tunnels.bind(daemon, revision: nil, capabilities: hostCapabilities)
+            if !tunnels.loaded { tunnels.reload() }
+        } else {
+            tunnels.reset()
+        }
         available = true
         status = "daemon \(health.version) · 本地 HTTP 身份未绑定"
         refresh()
@@ -359,6 +393,37 @@ final class Workspace {
     }
 
     func refreshApprovals() { refresh([.approvals]) }
+
+    /// A short, user-facing explanation for an action the window could not
+    /// complete. It never replaces an error, and it clears on the next action.
+    func noteAction(_ message: String) {
+        actionError = nil
+        actionNotice = message
+    }
+
+    /// Inserts a snippet into the active pane and nothing else.
+    ///
+    /// Every guard runs immediately before the text is delivered, not when the
+    /// menu was built: the active pane, the page and the connection can all
+    /// change while a menu is open. A refusal is reported as a notice so the
+    /// user knows the click did something and why it did not type.
+    @discardableResult
+    func insertSnippet(_ snippet: Snippet, pageDisplayed: Bool) -> Bool {
+        guard let insertion = SnippetInsertion.prepare(snippet.command) else {
+            noteAction("片段「\(snippet.name)」没有可插入的内容。")
+            return false
+        }
+        guard let session = tabs.current else {
+            noteAction(SnippetTarget.Rejection.noTerminal.message)
+            return false
+        }
+        if let rejection = session.insertSnippet(insertion, pageDisplayed: pageDisplayed) {
+            noteAction(rejection.message)
+            return false
+        }
+        noteAction("已插入片段「\(snippet.name)」，未回车执行。")
+        return true
+    }
 
     func recheckApproval(_ id: String) {
         guard available else { return }

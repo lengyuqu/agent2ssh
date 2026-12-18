@@ -2,6 +2,11 @@ import SwiftUI
 
 struct AuditView: View {
     let workspace: Workspace
+    @Bindable var layout: LayoutPreferences
+    /// A host/source pair an approval asked to look up. Applied once, then
+    /// cleared, so returning to the page later keeps the user's own filters.
+    var prefill: AuditPrefill?
+    var consumePrefill: () -> Void = {}
     @State private var draft = AuditQuery()
     @State private var result = ""
     @State private var startEnabled = false
@@ -10,12 +15,13 @@ struct AuditView: View {
     @State private var end = Date.now
     @State private var dateMenu = false
     @State private var selected: String?
+    @State private var appliedPrefill: UUID?
 
     var body: some View {
         let review = workspace.review
         let rows = review.audit.filter { result.isEmpty || $0.result == result }
         VStack(alignment: .leading, spacing: 0) {
-            filters
+            if layout.shown(.audit) { filters } else { filterSummary }
             Divider()
             HStack {
                 if review.auditLoading {
@@ -68,6 +74,7 @@ struct AuditView: View {
         }
         .background(.background)
         .onAppear {
+            applyPrefillIfNeeded()
             draft = review.auditQuery
             startEnabled = draft.since != nil
             endEnabled = draft.until != nil
@@ -109,12 +116,46 @@ struct AuditView: View {
                 Button("查询", action: query).buttonStyle(.borderedProminent)
                     .disabled(!workspace.available || !validDates)
                     .accessibilityIdentifier("audit-query")
+                RegionFoldButton(region: .audit, shown: true) { layout.set(.audit, shown: false) }
             }
             if !validDates { Text("起始时间须早于结束时间。").font(.caption).foregroundStyle(.orange) }
         }.padding(10)
     }
 
     private var validDates: Bool { !startEnabled || !endEnabled || start <= end }
+
+    private func applyPrefillIfNeeded() {
+        guard let prefill, appliedPrefill != prefill.id else { return }
+        appliedPrefill = prefill.id
+        draft.host = prefill.host
+        draft.agent = prefill.source ?? ""
+        consumePrefill()
+        query()
+    }
+
+    /// Folding the filter bar keeps the effective conditions visible and the
+    /// result set exactly as it was — it must never widen the query silently.
+    private var filterSummary: some View {
+        let applied = workspace.review.auditQuery
+        var parts: [String] = []
+        if !applied.host.isEmpty { parts.append("主机 \(applied.host)") }
+        if !applied.agent.isEmpty { parts.append("来源 \(applied.agent)") }
+        if !applied.search.isEmpty { parts.append("文字 \(applied.search)") }
+        if !applied.decision.isEmpty { parts.append(ReviewLabels.decision(applied.decision)) }
+        if !result.isEmpty { parts.append(ReviewLabels.outcome(result)) }
+        if applied.since != nil || applied.until != nil { parts.append("已限时间") }
+        return HStack(spacing: 6) {
+            Image(systemName: "line.3.horizontal.decrease.circle").font(.caption)
+            Text(parts.isEmpty ? "全部记录" : parts.joined(separator: " · "))
+                .font(.caption).lineLimit(1).truncationMode(.tail)
+                .foregroundStyle(parts.isEmpty ? .secondary : .primary)
+            Spacer(minLength: 0)
+            RegionFoldButton(region: .audit, shown: false) { layout.set(.audit, shown: true) }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .help(parts.isEmpty ? "当前筛选：全部记录" : "生效条件：" + parts.joined(separator: "、"))
+        .accessibilityIdentifier("audit-filter-summary")
+    }
 
     private func query() {
         draft.since = startEnabled ? start : nil

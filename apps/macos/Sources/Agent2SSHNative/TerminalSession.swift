@@ -16,6 +16,25 @@ final class TerminalSession: Identifiable {
     let view: TerminalInputView
     let files = TerminalFiles()
     private(set) var cwd: String?
+    /// The working directory as the pane header shows it. Only an OSC 7 report
+    /// supplies it — nothing is probed, and no path is invented.
+    ///
+    /// The `~` abbreviation the design asks for needs the remote home
+    /// directory, which the daemon's `connected` message does not carry
+    /// (`host`, `address`, `username`, fingerprints, `terminal_id`,
+    /// `recording_id` only). Rather than guess a home from the username, the
+    /// header shows the absolute path the shell reported; the gap is recorded
+    /// in the hand-off note.
+    var displayCwd: String? {
+        Self.displayCwd(path: cwd)
+    }
+
+    /// The header's rule, as a pure function so it can be pinned without a
+    /// socket: only an absolute path a shell actually reported is shown.
+    static func displayCwd(path: String?) -> String? {
+        guard let path, path.hasPrefix("/") else { return nil }
+        return path
+    }
     var canUseFiles: Bool { phase == .attached && files.connected }
     @ObservationIgnored private var directoryParser = TerminalDirectoryParser()
     private(set) var terminalId: String?
@@ -150,6 +169,33 @@ final class TerminalSession: Identifiable {
         guard visible, canUseFiles, let quoted = FilePath.shellQuoted(path) else { return }
         focus()
         view.pasteText(quoted)
+    }
+
+    /// Delivers snippet text to this pane without submitting it.
+    ///
+    /// The target is re-checked here rather than trusted from the menu that
+    /// invoked it: a pane can lose visibility, focus or its connection between
+    /// the menu opening and the click, and text must never land in a pane the
+    /// user is not looking at. Returns why nothing was sent, or `nil` on
+    /// success.
+    @discardableResult
+    func insertSnippet(_ insertion: SnippetInsertion, pageDisplayed: Bool) -> SnippetTarget.Rejection? {
+        if let rejection = SnippetTarget.checkDelivery(
+            hasTerminal: true, displayed: pageDisplayed,
+            connected: phase == .attached && visible,
+            holdsFirstResponder: view.holdsFirstResponder,
+            appActive: NSApp.isActive) {
+            return rejection
+        }
+        // The text carries no trailing newline (see `SnippetInsertion`), so the
+        // shell receives it unsubmitted. Delivery goes through Ghostty's paste
+        // path, which applies bracketed-paste mode instead of replaying raw
+        // keystrokes — and which *refuses* a multi-line paste when the remote
+        // has not enabled that mode. The refusal is reported rather than
+        // swallowed: claiming "已插入" for text that never left the client is
+        // exactly the failure this guard exists for.
+        guard view.deliver(insertion.text) else { return .refusedByTerminal }
+        return nil
     }
 
     func close() {

@@ -23,6 +23,25 @@ struct DaemonError: LocalizedError {
             .compactMap { $0 }.joined(separator: " · ")
         return kind == .resultUnknown ? "结果待确认。请刷新核对。\(detail)" : detail
     }
+
+    /// A policy refusal, not an I/O failure: the daemon rejected the source
+    /// before it touched the filesystem because the host is reserved for human
+    /// operators. Retrying cannot change it, so the UI must offer an
+    /// explanation instead of a retry button.
+    var isPolicyRefusal: Bool {
+        guard status == 400 || status == 403 else { return false }
+        let text = message.lowercased()
+        return text.contains("restricted to human operators")
+            || text.contains("仅人工")
+            || text.contains("human operators")
+    }
+
+    /// The one line a person can act on. Raw HTTP detail and trace ids are
+    /// diagnostics, not something to put in front of a user twice.
+    var policyExplanation: String? {
+        guard isPolicyRefusal else { return nil }
+        return "该主机仅允许人工操作，文件面板不会代为读写。请在终端中直接处理，或为主机调整允许来源。"
+    }
 }
 
 struct DaemonSettings: Sendable {
@@ -375,13 +394,32 @@ actor Daemon {
         try await mutate(type, path, method: "POST", body: body, revision: revision, timeout: timeout)
     }
 
+    /// A POST that also carries a query string. `/forwards` reads its jump host
+    /// from `?via=` only — the body's own `via` is ignored — so this route needs
+    /// both a JSON body and query parameters on the same request.
+    func post<T: Decodable & Sendable>(
+        _ type: T.Type, _ path: String, body: (any Encodable & Sendable)?,
+        query: [URLQueryItem], revision: UUID? = nil, timeout: TimeInterval = 8
+    ) async throws -> T {
+        try await mutate(type, path, method: "POST", body: body, query: query,
+                         revision: revision, timeout: timeout)
+    }
+
     func mutate<T: Decodable & Sendable>(
         _ type: T.Type, _ path: String, method: String, body: (any Encodable & Sendable)? = nil,
-        revision: UUID? = nil, timeout: TimeInterval = 8
+        query: [URLQueryItem] = [], revision: UUID? = nil, timeout: TimeInterval = 8
     ) async throws -> T {
         let expected = revision ?? credentials?.health.revision
         try requireRevision(expected)
         var request = try authenticated(path)
+        if !query.isEmpty {
+            var components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+            components.queryItems = query
+            // axum's form decoder reads a raw `+` in a query as a space.
+            components.percentEncodedQuery = components.percentEncodedQuery?
+                .replacingOccurrences(of: "+", with: "%2B")
+            request.url = components.url
+        }
         request.httpMethod = method
         request.timeoutInterval = timeout
         request.setValue("close", forHTTPHeaderField: "Connection")

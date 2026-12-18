@@ -5,8 +5,15 @@ struct HostSidebar: View {
     @Bindable var workspace: Workspace
     @Binding var action: HostAction?
     let open: (String, Bool) -> Void
+    @Bindable var layout: LayoutPreferences
+    var compact = false
     @State private var search = ""
     @FocusState private var searchFocused: Bool
+    /// A shortcut-triggered reveal of the host toolbar. It lasts until the user
+    /// leaves search, and never writes the `hosts` preference.
+    @State private var searchRevealed = false
+
+    private var hostsShown: Bool { layout.shown(.hosts) || searchRevealed }
 
     private var directory: HostDirectory {
         HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: search)
@@ -19,18 +26,21 @@ struct HostSidebar: View {
                 Text("主机").font(.headline)
                 Text(results.matches.count.formatted()).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if workspace.canImportHosts {
-                    Button("导入 SSH 配置", systemImage: "square.and.arrow.down") { action = .importConfig }
-                        .help("导入 SSH 配置").accessibilityIdentifier("host-import")
+                if hostsShown {
+                    if workspace.canImportHosts {
+                        Button("导入 SSH 配置", systemImage: "square.and.arrow.down") { action = .importConfig }
+                            .help("导入 SSH 配置").accessibilityIdentifier("host-import")
+                    }
+                    if workspace.canWriteHosts {
+                        Button("新增主机", systemImage: "plus") { action = .create }
+                            .help("新增主机").accessibilityIdentifier("host-create")
+                    }
                 }
-                if workspace.canWriteHosts {
-                    Button("新增主机", systemImage: "plus") { action = .create }
-                        .help("新增主机").accessibilityIdentifier("host-create")
-                }
+                RegionFoldButton(region: .hosts, shown: hostsShown) { layout.toggle(.hosts) }
             }
             .labelStyle(.iconOnly).buttonStyle(.borderless)
-            .padding(.horizontal, 14).padding(.vertical, 11)
-            searchField(results)
+            .padding(.horizontal, 12).padding(.vertical, compact ? 6 : 10)
+            if hostsShown { searchField(results) }
             if results.sections.isEmpty {
                 VStack(spacing: 8) {
                     Text(search.isEmpty ? (workspace.available ? "还没有主机" : "正在等待本地服务") : "没有匹配的主机")
@@ -61,7 +71,14 @@ struct HostSidebar: View {
             }
         }
         .background(.bar)
-        .onChange(of: workspace.searchFocus) { searchFocused = true }
+        .onChange(of: workspace.searchFocus) {
+            searchRevealed = true
+            searchFocused = true
+        }
+        .onChange(of: searchFocused) { _, focused in
+            // Leaving search restores the toolbar the user had folded.
+            if !focused { searchRevealed = false }
+        }
         .onChange(of: workspace.hostRevision) { search = "" }
     }
 
@@ -103,88 +120,179 @@ struct HostSidebar: View {
         .padding(.horizontal, 10).padding(.bottom, 8)
     }
 
+    /// A plain scroll view rather than `List`. The sidebar draws two different
+    /// selections — the browsed host and the pane receiving input — so it needs
+    /// full control of the row fill; the system's own selection tint would
+    /// paint over one of them and is unreadable in light mode.
     private func hostList(_ results: HostDirectory) -> some View {
         ScrollViewReader { reader in
-            List(selection: $workspace.selected) {
-                ForEach(results.sections) { section in
-                    Section {
-                        ForEach(section.hosts) { host in
-                            hostRow(host)
-                                .tag(host.name)
-                                .id(host.name)
-                                .accessibilityIdentifier("host-\(host.name)")
-                        }
-                    } header: {
-                        HStack {
-                            Text(section.title)
-                            Spacer()
-                            Text(section.hosts.count.formatted()).monospacedDigit()
-                        }
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .contextMenu(forSelectionType: String.self) { names in
-                if let host = results.matches.first(where: { names.contains($0.name) }) {
-                    if workspace.tabs.existing(for: host) != nil {
-                        Button("回到终端") { open(host.name, false) }
-                    }
-                    Button("在新标签页中连接") { open(host.name, true) }
-                        .disabled(!workspace.available)
-                    if workspace.tabs.displayed && workspace.terminal != nil {
-                        ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
-                            Button(direction.title, systemImage: direction.icon) {
-                                workspace.splitTerminal(direction, host: host.name)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(results.sections) { section in
+                        groupHeader(section)
+                            .padding(.horizontal, 8).padding(.top, 6)
+                        if !layout.profile.foldedGroups.contains(section.id) {
+                            ForEach(section.hosts) { host in
+                                hostRow(host)
+                                    .id(host.name)
+                                    .onTapGesture(count: 2) { open(host.name, false) }
+                                    .onTapGesture { workspace.selected = host.name }
+                                    .padding(.horizontal, 8)
                             }
-                            .disabled(!workspace.canSplit(direction, host: host.name))
                         }
                     }
-                    Divider()
-                    if workspace.canWriteHosts { Button("编辑主机…") { action = .edit(host) } }
-                    if workspace.canCheckFingerprint { Button("检查指纹…") { action = .fingerprint(host) } }
-                    if workspace.canWriteHosts {
-                        Button("删除主机…", role: .destructive) { action = .delete(host) }
-                    }
                 }
-            } primaryAction: { names in
-                if let host = names.first { open(host, false) }
+                .padding(.vertical, 2)
             }
+            .accessibilityIdentifier("host-list")
             .onChange(of: workspace.selected) { _, name in
-                if let name { reader.scrollTo(name) }
+                if let name { reader.scrollTo(name, anchor: .center) }
             }
         }
+    }
+
+    /// The group header folds the group and remembers it per mode. The key is
+    /// the daemon's stable group id, never the display name.
+    private func groupHeader(_ section: HostSection) -> some View {
+        let folded = layout.profile.foldedGroups.contains(section.id)
+        return Button {
+            layout.toggleGroup(section.id)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: folded ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                Text(section.title)
+                Spacer()
+                Text(section.hosts.count.formatted()).monospacedDigit()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(folded ? "展开\(section.title)" : "收起\(section.title)")
+        .accessibilityLabel("\(folded ? "展开" : "收起")\(section.title)，\(section.hosts.count) 台主机")
+        .accessibilityIdentifier("group-\(section.id)")
     }
 
     private func hostRow(_ host: Host) -> some View {
         let sessions = workspace.tabs.live.filter { $0.matches(host) }
         let current = sessions.contains { $0 === workspace.terminal }
         let retained = workspace.connections.first { $0.host == host.name }
-        return HStack(spacing: 9) {
+        let selected = workspace.selected == host.name
+        return HStack(spacing: 8) {
+            // The dot means "has a live terminal", never "this row is selected".
             Image(systemName: current ? "terminal.fill" : "server.rack")
-                .frame(width: 18)
+                .frame(width: 16)
                 .foregroundStyle(current ? Color.accentColor : .secondary)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(host.name).fontWeight(.medium)
-                Text(host.address).font(.caption).foregroundStyle(.secondary).truncationMode(.middle)
-                if host.aiAllowed == false { Text("仅人工操作").font(.caption).foregroundStyle(.orange) }
+            VStack(alignment: .leading, spacing: compact ? 0 : 2) {
+                Text(host.name).fontWeight(.medium).lineLimit(1)
+                if !compact {
+                    Text(host.address).font(.caption).foregroundStyle(.secondary).truncationMode(.middle)
+                }
+                if host.aiAllowed == false {
+                    Text("仅人工操作").font(.caption2).foregroundStyle(.orange)
+                }
             }.lineLimit(1)
             Spacer(minLength: 0)
             if !sessions.isEmpty {
                 Text("\(sessions.count)").font(.caption.weight(.medium)).monospacedDigit()
-                    .padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: Capsule())
+                    .padding(.horizontal, 5).padding(.vertical, 1).background(.quaternary, in: Capsule())
                     .help("已打开 \(sessions.count) 个终端")
             }
             if retained?.connected == true || retained?.reconnecting == true {
                 Image(systemName: "link").font(.caption).foregroundStyle(retained?.healthy == true ? .green : .orange)
                     .help("已为自动化保持 SSH 连接")
             }
+            // A discoverable "more" entry, so the row's actions are not
+            // right-click-only.
+            Menu {
+                rowActions(host)
+            } label: {
+                Image(systemName: "ellipsis").font(.caption)
+            }
+            .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+            .opacity(selected ? 1 : 0.55)
+            .help("\(host.name) 的主机操作")
+            .accessibilityLabel("\(host.name) 的主机操作")
+            .accessibilityIdentifier("host-more-\(host.name)")
         }
-        .padding(.vertical, 5).contentShape(Rectangle())
-        .help("\(host.name) · \(host.address)\n双击打开终端，右键查看更多操作")
+        .padding(.horizontal, 6).padding(.vertical, compact ? 3 : 4)
+        .contentShape(Rectangle())
+        // Selection is a fill plus the row's own text colour, so it stays
+        // readable in light mode and when the window is not key.
+        .background(selected ? Color.accentColor.opacity(0.16) : .clear,
+                    in: RoundedRectangle(cornerRadius: 6))
+        .overlay(alignment: .leading) {
+            if current {
+                Capsule().fill(Color.accentColor).frame(width: 2.5).padding(.vertical, 4)
+            }
+        }
         .accessibilityElement(children: .combine)
+        // The hint must be applied *after* the children are combined. Applied
+        // before, every child inherited it and VoiceOver read the same sentence
+        // once per child; a hint on the combined element is read once.
+        .accessibilityLabel(rowLabel(host, sessions: sessions.count, retained: retained))
+        .accessibilityHint("双击打开终端，右键查看更多操作")
+        .help("\(host.name) · \(host.address)\n双击打开终端，右键查看更多操作")
+        .contextMenu { rowActions(host) }
         .accessibilityAction(.default) { workspace.selected = host.name }
         .accessibilityAction(named: Text("打开终端")) { open(host.name, false) }
+    }
+
+    /// One complete sentence for the combined row: alias, address, live
+    /// terminals, and the two states that are drawn as colour or an icon.
+    private func rowLabel(_ host: Host, sessions: Int, retained: Connection?) -> String {
+        var parts = ["\(host.name)，\(host.address)"]
+        if host.aiAllowed == false { parts.append("仅人工操作") }
+        if sessions > 0 { parts.append("已打开 \(sessions) 个终端") }
+        if retained?.connected == true || retained?.reconnecting == true {
+            parts.append(retained?.healthy == true ? "已保持连接" : "保持连接异常")
+        }
+        if workspace.selected == host.name { parts.append("已选中") }
+        return parts.joined(separator: "，")
+    }
+
+    /// Every action here is bound to the row it was opened on, not to whatever
+    /// happens to be selected.
+    @ViewBuilder private func rowActions(_ host: Host) -> some View {
+        let existing = workspace.tabs.existing(for: host)
+        if existing != nil {
+            Button("回到终端") { open(host.name, false) }
+        } else {
+            Button("打开终端") { open(host.name, false) }
+                .disabled(!workspace.available)
+        }
+        Button("在新标签页中连接") { open(host.name, true) }
+            .disabled(!workspace.available)
+        if workspace.tabs.displayed && workspace.terminal != nil {
+            ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
+                Button("\(direction.title)：\(host.name)", systemImage: direction.icon) {
+                    workspace.splitTerminal(direction, host: host.name)
+                }
+                .disabled(!workspace.canSplit(direction, host: host.name))
+            }
+        }
+        Divider()
+        Button(workspace.connections.first { $0.host == host.name }?.connected == true
+               ? "断开保持连接" : "保持连接",
+               systemImage: "link") {
+            let connected = workspace.connections.first { $0.host == host.name }?.connected == true
+            workspace.retain(host.name, connect: !connected)
+        }
+        .disabled(!workspace.available || workspace.connectionRequests.contains(host.name))
+        Divider()
+        // Tunnels belong to a host, so the host's own menu is where one starts.
+        Button("新建隧道…", systemImage: "arrow.left.arrow.right") {
+            workspace.selected = host.name
+            workspace.openTunnelEditor = TunnelEditorDraft(host: host.name)
+        }
+        .disabled(!workspace.available)
+        .accessibilityIdentifier("host-new-tunnel-\(host.name)")
+        Divider()
+        if workspace.canWriteHosts { Button("编辑主机…") { action = .edit(host) } }
+        if workspace.canCheckFingerprint { Button("检查指纹…") { action = .fingerprint(host) } }
+        if workspace.canWriteHosts {
+            Button("删除主机…", role: .destructive) { action = .delete(host) }
+        }
     }
 
     private func hostActions(_ host: Host) -> some View {

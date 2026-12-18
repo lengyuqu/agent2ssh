@@ -1,0 +1,132 @@
+import Foundation
+import Testing
+@testable import Agent2SSHNative
+
+/// U13 / U14 / U17 / U18 as state assertions. Each one pins a rule that is easy
+/// to break while refactoring the chrome.
+@MainActor @Test func u13EachRegionFoldsAloneAndOnlyItsOwnPreferenceMoves() {
+    let prefs = testLayoutPreferences()
+    for region in LayoutRegion.allCases {
+        let before = LayoutRegion.allCases.map { prefs.shown($0) }
+        prefs.toggle(region)
+        let after = LayoutRegion.allCases.map { prefs.shown($0) }
+        for (index, other) in LayoutRegion.allCases.enumerated() where other != region {
+            #expect(before[index] == after[index], "收放 \(region.rawValue) 改动了 \(other.rawValue)")
+        }
+        prefs.toggle(region)
+    }
+}
+
+@MainActor @Test func u13TheTabRowIsReturnedOnlyWhenTabsAndToolsBothFold() {
+    let prefs = testLayoutPreferences()
+    func rowPresent() -> Bool { prefs.shown(.tabs) || prefs.shown(.tools) }
+    #expect(rowPresent())
+    prefs.set(.tabs, shown: false)
+    #expect(rowPresent(), "只收起标签栏时终端工具栏仍在，整行不应归还")
+    prefs.set(.tools, shown: false)
+    #expect(!rowPresent(), "两者都收起才归还整行")
+    prefs.set(.tabs, shown: true)
+    #expect(rowPresent())
+}
+
+@MainActor @Test func u13FoldingTheFilePanelKeepsBothSideToolbarsRemembered() {
+    let prefs = testLayoutPreferences()
+    prefs.set(.local, shown: false)
+    prefs.set(.remote, shown: true)
+    prefs.set(.files, shown: false)
+    #expect(!prefs.visible(.local) && !prefs.visible(.remote))
+    prefs.set(.files, shown: true)
+    #expect(prefs.shown(.local) == false, "重新打开文件面板不应恢复本机工具栏")
+    #expect(prefs.visible(.remote), "远端工具栏的偏好应保持")
+    // The two sides never affect each other.
+    prefs.set(.remote, shown: false)
+    #expect(prefs.shown(.local) == false)
+    prefs.set(.local, shown: true)
+    #expect(prefs.shown(.remote) == false)
+}
+
+@MainActor @Test func u14EnteringAndLeavingFocusKeepsThreeIndependentCustomisations() {
+    let prefs = testLayoutPreferences()
+    // standard hides the local toolbar, compact hides the tab bar, focus pins files.
+    prefs.set(.local, shown: false)
+    prefs.select(.compact)
+    prefs.set(.tabs, shown: false)
+    prefs.select(.focus)
+    prefs.set(.files, shown: true)
+    #expect(prefs.shown(.files))
+    prefs.leaveFocus()
+    #expect(prefs.mode == .compact)
+    #expect(prefs.shown(.tabs) == false)
+    prefs.select(.standard)
+    #expect(prefs.shown(.local) == false)
+    // Focus's own customisation survived the round trip.
+    prefs.select(.focus)
+    #expect(prefs.shown(.files))
+}
+
+@MainActor @Test func u17ANarrowWindowNeverOverwritesThePreference() {
+    let prefs = testLayoutPreferences()
+    prefs.set(.side, shown: true)
+    prefs.setWidth(288)
+    // A narrow window is a rendering decision; nothing here writes.
+    #expect(prefs.shown(.side))
+    #expect(prefs.profile.width == 288)
+    // An explicit toggle is what commits.
+    prefs.set(.side, shown: false)
+    #expect(prefs.profile.width == 288, "显式收放不应改动宽度")
+}
+
+@MainActor @Test func u18EveryRegionCanBeRestoredAfterAFullFold() {
+    let prefs = testLayoutPreferences()
+    for region in LayoutRegion.allCases { prefs.set(region, shown: false) }
+    #expect(LayoutRegion.allCases.allSatisfy { !prefs.shown($0) })
+    // The layout palette can always restore any region, including ones whose
+    // parent is folded, because the switch writes the region itself.
+    prefs.set(.side, shown: true)
+    #expect(prefs.visible(.side))
+    prefs.set(.hosts, shown: true)
+    #expect(prefs.visible(.hosts))
+    prefs.set(.files, shown: true)
+    prefs.set(.queue, shown: true)
+    #expect(prefs.visible(.queue))
+    // And a full restore brings the mode back to its documented default.
+    prefs.restoreDefaults()
+    #expect(prefs.shown(.nav) && prefs.shown(.files) && !prefs.shown(.review))
+}
+
+@MainActor @Test func theModeShortcutsMatchTheDocumentedKeys() {
+    #expect(LayoutMode.standard.shortcut == "⌥⌘1")
+    #expect(LayoutMode.compact.shortcut == "⌥⌘2")
+    #expect(LayoutMode.focus.shortcut == "⌥⌘3")
+}
+
+@MainActor @Test func regionTitlesCoverAllSeventeenWithDistinctNames() {
+    let titles = LayoutRegion.allCases.map(\.title)
+    #expect(titles.count == 17)
+    #expect(Set(titles).count == 17, "区域名称必须唯一，读屏标签不能重复")
+    // Every group in the palette is populated.
+    for group in LayoutRegion.groups {
+        #expect(LayoutRegion.allCases.contains { $0.group == group }, "分组 \(group) 为空")
+    }
+}
+
+/// MF02 at the width ladder the card names: 950 / 1100 / 1240 / 1250 / 1260.
+/// The terminal must keep a readable width at every one of them, and the
+/// approval panel must not sit in the grid beside a docked sidebar below 1250.
+@MainActor @Test func mf02TheWidthLadderKeepsTheTerminalReadable() {
+    // Widths from the card, plus the app's own 1440 reference.
+    for width in [950.0, 1_100.0, 1_240.0, 1_250.0, 1_260.0, 1_440.0] {
+        let policy = LayoutWindowPolicy(width: width)
+        let sidebar = policy.sidebarVisible(preference: true)
+        let docked = policy.approvalDocked(preference: true, sidebarDocked: sidebar)
+        let overlay = policy.approvalOverlay(preference: true, sidebarDocked: sidebar)
+        // A docked sidebar and a docked approval column are never both present
+        // below the documented threshold.
+        if sidebar && width < LayoutWindowPolicy.approvalDockWithSidebar {
+            #expect(!docked, "宽 \(width) 时侧栏与审批同时停靠")
+            #expect(overlay, "宽 \(width) 时审批应改为覆盖层")
+        }
+        // Only one of the two approval presentations is ever chosen.
+        #expect(!(docked && overlay))
+    }
+}

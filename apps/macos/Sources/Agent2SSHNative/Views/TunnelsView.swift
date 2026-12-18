@@ -1,0 +1,346 @@
+import SwiftUI
+
+/// The tunnels section of the activity page, plus the list every other entry
+/// point shows.
+///
+/// Nothing here invents state: a rule's port, connections and bytes come from
+/// `GET /forwards/stats` joined by id, and a daemon without that route is told
+/// apart from a daemon with no tunnels.
+struct TunnelsView: View {
+    let workspace: Workspace
+    @Bindable var layout: LayoutPreferences
+    @State private var editor: TunnelEditorDraft?
+    @State private var deletion: Tunnel?
+
+    private var store: TunnelStore { workspace.tunnels }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            // Folded with the activity page's own toolbar rather than a new
+            // region: the 17-region model is a fixed contract this card must
+            // not extend.
+            if layout.shown(.activity) { toolbar } else { foldedToolbar }
+            Divider()
+            content
+        }
+        .background(.background)
+        .task {
+            if !store.loaded { store.reload() }
+            store.startPolling()
+        }
+        .onDisappear { store.stopPolling() }
+        .sheet(item: $editor) { draft in
+            TunnelEditor(workspace: workspace, draft: draft) { editor = nil }
+        }
+        .confirmationDialog("删除隧道「\(deletion?.rule.label ?? "")」？",
+                            isPresented: Binding(get: { deletion != nil },
+                                                 set: { if !$0 { deletion = nil } }),
+                            presenting: deletion) { tunnel in
+            Button("删除", role: .destructive) {
+                let id = tunnel.id
+                deletion = nil
+                store.delete(id)
+            }
+            Button("取消", role: .cancel) { deletion = nil }
+        } message: { tunnel in
+            Text(describe(tunnel) + "\n\n删除后该端口立即释放，正在经它传输的连接会中断。")
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Label("隧道", systemImage: "arrow.left.arrow.right").font(.headline)
+            Text(store.rules.count.formatted()).font(.caption).foregroundStyle(.secondary)
+            if store.runningCount > 0 {
+                Label("\(store.runningCount) 个监听中", systemImage: "bolt.horizontal.fill")
+                    .font(.caption).foregroundStyle(.green)
+                    .accessibilityIdentifier("tunnel-running-count")
+            }
+            Spacer()
+            if store.capability == .withoutStats {
+                Image(systemName: "questionmark.circle")
+                    .foregroundStyle(.secondary)
+                    .help(store.capability.detail)
+                    .accessibilityIdentifier("tunnel-stats-missing")
+            }
+        }
+        .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            Button("新建隧道…") { editor = TunnelEditorDraft(host: workspace.selected ?? workspace.hosts.first?.name ?? "") }
+                .disabled(!canManage || workspace.hosts.isEmpty)
+                .accessibilityIdentifier("tunnel-new")
+            Button("刷新", systemImage: "arrow.clockwise") { store.reload() }
+                .labelStyle(.iconOnly)
+                .disabled(store.loading)
+                .help("重新读取规则与统计")
+                .accessibilityIdentifier("tunnel-refresh")
+            if store.capability == .live, let total = totalSummary {
+                Text(total).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("tunnel-totals")
+            }
+            Spacer()
+            RegionFoldButton(region: .activity, shown: true) { layout.set(.activity, shown: false) }
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 12).padding(.bottom, 4)
+    }
+
+    /// Folded, the section keeps its count and the way back — the same shape the
+    /// other toolbars use.
+    private var foldedToolbar: some View {
+        HStack(spacing: 6) {
+            Text(store.rules.isEmpty ? "无隧道" : "\(store.rules.count) 条隧道")
+                .font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            RegionFoldButton(region: .activity, shown: false) { layout.set(.activity, shown: true) }
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 12).padding(.bottom, 3)
+    }
+
+    private var canManage: Bool { store.capability != .unsupported && workspace.available }
+
+    private var totalSummary: String? {
+        guard store.hasRules else { return nil }
+        let bytes = ByteCountFormatter.string(fromByteCount: store.totalBytes, countStyle: .binary)
+        return "连接 \(store.totalConnections.formatted()) · 流量 \(bytes)"
+    }
+
+    @ViewBuilder private var content: some View {
+        if let error = store.error, store.rules.isEmpty {
+            unavailable(error)
+        } else if store.capability == .unsupported {
+            unavailable(store.capability.detail)
+        } else if !store.loaded && store.loading {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if store.rules.isEmpty {
+            emptyState
+        } else {
+            list
+        }
+    }
+
+    private func unavailable(_ message: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle").font(.title3).foregroundStyle(.orange)
+            Text(message).font(.callout).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).padding(.horizontal, 16)
+            Button("重试") { store.reload() }.buttonStyle(.link).font(.caption)
+                .accessibilityIdentifier("tunnel-retry")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("tunnel-unavailable")
+    }
+
+    private var emptyState: some View {
+        ContentUnavailableView {
+            Label("还没有隧道", systemImage: "arrow.left.arrow.right")
+        } description: {
+            Text("隧道把本机端口转发到远端，或把远端端口转发回本机。规则由本地服务保存，重启服务后不会自动重建。")
+        } actions: {
+            Button("新建隧道…") { editor = TunnelEditorDraft(host: workspace.selected ?? workspace.hosts.first?.name ?? "") }
+                .disabled(!canManage || workspace.hosts.isEmpty)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("tunnel-empty")
+    }
+
+    private var list: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                if store.uncertain { uncertainBanner }
+                ForEach(store.sorted) { tunnel in
+                    row(tunnel)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+        }
+        .accessibilityIdentifier("tunnel-list")
+    }
+
+    private var uncertainBanner: some View {
+        HStack(spacing: 8) {
+            Label("上一步的结果待确认，已重新读取真实状态。", systemImage: "questionmark.circle")
+                .font(.callout).foregroundStyle(.orange)
+            Spacer()
+            Button("刷新") { store.reload() }.buttonStyle(.link).font(.caption)
+                .accessibilityIdentifier("tunnel-recheck")
+        }
+        .accessibilityIdentifier("tunnel-uncertain")
+    }
+
+    private func row(_ tunnel: Tunnel) -> some View {
+        let rule = tunnel.rule
+        let busy = store.busy.contains(tunnel.id) || store.deleting.contains(tunnel.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                stateBadge(tunnel)
+                Text(rule.label).fontWeight(.medium)
+                Text(rule.host).font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 6)
+                if busy { ProgressView().controlSize(.mini) }
+                controls(tunnel, busy: busy)
+            }
+            Text(describe(tunnel))
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .foregroundStyle(.secondary)
+            if let note = store.failures[tunnel.id] {
+                Label(note, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+                    .accessibilityIdentifier("tunnel-failure-\(rule.id.uuidString)")
+            }
+            statsRow(tunnel)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8)
+            .strokeBorder(tunnel.stats?.state.isFailure == true
+                          ? AnyShapeStyle(Color.orange.opacity(0.5)) : AnyShapeStyle(.quaternary)))
+        .accessibilityIdentifier("tunnel-row-\(rule.id.uuidString)")
+    }
+
+    private func stateBadge(_ tunnel: Tunnel) -> some View {
+        let (text, color): (String, Color) = {
+            guard let stats = tunnel.stats else {
+                return (tunnel.statsAvailable ? "读取中" : "状态未知", .secondary)
+            }
+            return (stats.state.title, stats.state.isFailure ? .orange
+                    : (stats.state == .active ? .green : .secondary))
+        }()
+        return HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(text).font(.caption).foregroundStyle(color)
+        }
+        .accessibilityIdentifier("tunnel-state-\(tunnel.id.uuidString)")
+    }
+
+    /// Port, connections and traffic, or an explicit "unknown" — never a zero
+    /// standing in for "this daemon cannot tell".
+    private func statsRow(_ tunnel: Tunnel) -> some View {
+        HStack(spacing: 12) {
+            Label(tunnel.bindingSummary, systemImage: tunnel.listeningPort == nil ? "circle.dashed" : "dot.radiowaves.left.and.right")
+                .font(.caption)
+                .foregroundStyle(tunnel.listeningPort == nil ? .secondary : .primary)
+                .accessibilityIdentifier("tunnel-binding-\(tunnel.id.uuidString)")
+            if let connections = tunnel.connections {
+                Text("连接 \(connections.formatted())").font(.caption).foregroundStyle(.secondary)
+                    .help("累计接受的连接数，停止后保留")
+                    .accessibilityIdentifier("tunnel-connections-\(tunnel.id.uuidString)")
+            }
+            if let tx = tunnel.bytesTx, let rx = tunnel.bytesRx {
+                Text("↑ \(bytes(tx))  ↓ \(bytes(rx))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .help("↑ 客户端→目标  ↓ 目标→客户端，均为累计值")
+                    .accessibilityIdentifier("tunnel-bytes-\(tunnel.id.uuidString)")
+            }
+            if tunnel.stats == nil && tunnel.statsAvailable {
+                Text("统计尚未返回").font(.caption2).foregroundStyle(.tertiary)
+            } else if !tunnel.statsAvailable {
+                Text("统计不可用").font(.caption2).foregroundStyle(.tertiary)
+                    .accessibilityIdentifier("tunnel-stats-unknown-\(tunnel.id.uuidString)")
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder private func controls(_ tunnel: Tunnel, busy: Bool) -> some View {
+        HStack(spacing: 6) {
+            if tunnel.isRunning {
+                Button("停止") { store.setRunning(tunnel.id, false) }
+                    .accessibilityIdentifier("tunnel-stop-\(tunnel.id.uuidString)")
+            } else {
+                Button("启动") { store.setRunning(tunnel.id, true) }
+                    .accessibilityIdentifier("tunnel-start-\(tunnel.id.uuidString)")
+            }
+            Menu {
+                Button("编辑…") { editor = TunnelEditorDraft(tunnel: tunnel) }
+                    .accessibilityIdentifier("tunnel-edit-\(tunnel.id.uuidString)")
+                Button("复制为新隧道…") { editor = TunnelEditorDraft(copying: tunnel) }
+                    .accessibilityIdentifier("tunnel-copy-\(tunnel.id.uuidString)")
+                Divider()
+                Button("删除…", role: .destructive) { deletion = tunnel }
+                    .accessibilityIdentifier("tunnel-delete-\(tunnel.id.uuidString)")
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+            .accessibilityLabel("更多隧道操作")
+            .accessibilityIdentifier("tunnel-more-\(tunnel.id.uuidString)")
+        }
+        .buttonStyle(.borderless).font(.caption)
+        .disabled(busy || !canManage)
+    }
+
+    private func describe(_ tunnel: Tunnel) -> String {
+        let rule = tunnel.rule
+        let via = rule.via.map { " · 经 \($0)" } ?? ""
+        return "\(rule.direction.title) · \(rule.host)\(via)\n"
+            + "\(rule.direction == .local ? "本机" : "远端") :\(rule.bindPort == 0 ? "自动" : String(rule.bindPort))"
+            + " → \(rule.targetHost):\(rule.targetPort)"
+    }
+
+    private func bytes(_ value: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: value, countStyle: .binary)
+    }
+}
+
+/// What the editor is editing: a new rule, an existing rule, or a copy of one.
+struct TunnelEditorDraft: Identifiable {
+    let id = UUID()
+    /// The rule being replaced, when editing. `nil` for a new rule or a copy.
+    var replacing: UUID?
+    var host: String
+    var direction: ForwardRule.Direction
+    var bindPort: String
+    var targetHost: String
+    var targetPort: String
+    var via: String
+
+    var isEditing: Bool { replacing != nil }
+
+    init(host: String) {
+        replacing = nil
+        self.host = host
+        direction = .local
+        bindPort = "0"
+        targetHost = "127.0.0.1"
+        targetPort = ""
+        via = ""
+    }
+
+    init(tunnel: Tunnel) {
+        replacing = tunnel.id
+        host = tunnel.rule.host
+        direction = tunnel.rule.direction
+        bindPort = String(tunnel.rule.bindPort)
+        targetHost = tunnel.rule.targetHost
+        targetPort = String(tunnel.rule.targetPort)
+        via = tunnel.rule.via ?? ""
+    }
+
+    init(copying tunnel: Tunnel) {
+        replacing = nil
+        host = tunnel.rule.host
+        direction = tunnel.rule.direction
+        bindPort = String(tunnel.rule.bindPort)
+        targetHost = tunnel.rule.targetHost
+        targetPort = String(tunnel.rule.targetPort)
+        via = tunnel.rule.via ?? ""
+    }
+
+    var request: ForwardAddRequest? {
+        let bind = bindPort.trimmingCharacters(in: .whitespaces)
+        guard let target = Int(targetPort.trimmingCharacters(in: .whitespaces)) else { return nil }
+        let binding = bind.isEmpty ? 0 : Int(bind)
+        guard let binding else { return nil }
+        return ForwardAddRequest(host: host, direction: direction, bindPort: binding,
+                                 targetHost: targetHost.trimmingCharacters(in: .whitespaces),
+                                 targetPort: target)
+    }
+}

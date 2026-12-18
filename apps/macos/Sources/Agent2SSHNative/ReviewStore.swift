@@ -1,6 +1,14 @@
 import Foundation
 import Observation
 
+/// A one-shot audit lookup requested from somewhere else, such as an approved
+/// approval card. It carries only what the daemon can actually filter on.
+struct AuditPrefill: Identifiable, Equatable {
+    let id = UUID()
+    let host: String
+    let source: String?
+}
+
 @MainActor @Observable
 final class ReviewStore {
     enum Activity: Identifiable {

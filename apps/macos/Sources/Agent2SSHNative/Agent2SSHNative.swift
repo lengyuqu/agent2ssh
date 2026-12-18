@@ -16,6 +16,7 @@ struct Agent2SSHNativeApp: App {
                 }
         }
         .defaultSize(width: 1_190, height: 680)
+        .windowStyle(.hiddenTitleBar)
         .commands { ConsoleCommands() }
         Settings { SettingsView(workspace: app.workspace) }
     }
@@ -34,110 +35,80 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     }
 }
 
-private enum ConsolePage: String, CaseIterable, Identifiable {
-    case terminal, activity, audit, credentials
-    var id: String { rawValue }
-    var title: LocalizedStringKey {
-        switch self {
-        case .terminal: "终端"
-        case .activity: "活动"
-        case .audit: "审计"
-        case .credentials: "凭据"
-        }
-    }
-    var icon: String {
-        switch self {
-        case .terminal: "terminal"
-        case .activity: "list.bullet"
-        case .audit: "doc.text.magnifyingglass"
-        case .credentials: "lock"
-        }
-    }
-}
-
-private struct MainWindow: View {
+struct MainWindow: View {
     let workspace: Workspace
+    /// Injected by the render harness so a test never writes the real
+    /// preference domain. The app itself uses the shared instance.
+    var injectedLayout: LayoutPreferences?
+    @State private var layout = LayoutPreferences.shared
     @State private var page = ConsolePage.terminal
     @State private var hostAction: HostAction?
-    @State private var sidebarVisible = true
-    @State private var approvalsVisible = false
+    @State private var paletteOpen = false
     @State private var autoOpened = false
     @State private var gateMenu = false
     @State private var gateReason = ""
+    @State private var windowWidth: CGFloat = 1190
+    /// A width-driven fold, never written back to preferences.
+    @State private var narrowOverride = false
+    /// True once the user explicitly asks for the sidebar while the window is
+    /// too narrow to dock it. The sidebar then appears as an overlay, which is
+    /// what the spec calls for: a narrow window never docks it, but the user's
+    /// own request must still be honoured.
+    @State private var sidebarOverlayRequested = false
+    /// Closing an approval overlay is not the same act as switching the
+    /// approval preference off, so it is remembered separately and only for
+    /// this width.
+    @State private var overlayDismissed = false
+    @State private var peek = PeekController()
+    @State private var auditPrefill: AuditPrefill?
+    /// The live sidebar width during a drag. `nil` means "use the stored
+    /// width"; the value is only written to the store on drop.
+    @GestureState private var sidebarDrag: Double?
 
     private var promptPollingRevision: UUID? {
         guard workspace.credentials.supported, page == .credentials || workspace.authenticating else { return nil }
         return workspace.credentials.revision
     }
 
+    private var density: LayoutDensity { layout.mode.density }
+
+    private var windowPolicy: LayoutWindowPolicy { LayoutWindowPolicy(width: windowWidth) }
+
+    /// Every pane id that currently exists. Used to prune per-pane header
+    /// exceptions when a pane is destroyed.
+    private var paneIdentities: [UUID] { workspace.tabs.sessions.map(\.id) }
+
+    /// The sidebar is shown when the preference says so, unless the window is
+    /// too narrow for a docked sidebar. The override is a rendering decision.
+    private var sidebarVisible: Bool {
+        windowPolicy.sidebarVisible(preference: layout.visible(.side))
+    }
+
+    /// At a narrow width the sidebar can only be an overlay, and only because
+    /// the user asked for it — never because a new approval arrived.
+    private var sidebarOverlayShown: Bool {
+        windowPolicy.narrow && layout.visible(.side) && sidebarOverlayRequested
+    }
+
+    /// The approval panel takes a grid column only when there is room for both
+    /// it and a readable terminal.
+    private var approvalDocked: Bool {
+        windowPolicy.approvalDocked(preference: layout.visible(.review), sidebarDocked: sidebarVisible)
+    }
+
+    /// Too narrow to dock: the user's open approval preference becomes an
+    /// overlay over the main area instead of squeezing it. Only an explicit
+    /// open puts it on screen.
+    private var approvalOverlayShown: Bool {
+        windowPolicy.approvalOverlay(preference: layout.visible(.review), sidebarDocked: sidebarVisible)
+            && !overlayDismissed
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            HSplitView {
-                if sidebarVisible {
-                    HostSidebar(workspace: workspace, action: $hostAction, open: open)
-                        .frame(minWidth: 210, idealWidth: 246, maxWidth: 330)
-                }
-                ZStack {
-                    TerminalPage(workspace: workspace, action: $hostAction, open: open,
-                                 search: searchHosts, newTab: newTab)
-                        .opacity(page == .terminal ? 1 : 0)
-                        .allowsHitTesting(page == .terminal)
-                        .accessibilityHidden(page != .terminal)
-                    switch page {
-                    case .terminal: EmptyView()
-                    case .activity: ActivityView(review: workspace.review, online: workspace.eventStreamOnline)
-                    case .audit: AuditView(workspace: workspace)
-                    case .credentials: CredentialsView(workspace: workspace)
-                    }
-                }
-                .frame(minWidth: 445, maxWidth: .infinity, maxHeight: .infinity)
-                .layoutPriority(1)
-                if approvalsVisible {
-                    ApprovalPanel(workspace: workspace)
-                        .frame(minWidth: 260, idealWidth: 305, maxWidth: 380)
-                }
-            }
-            Divider()
-            footer
-        }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button("主机侧栏", systemImage: "sidebar.left") { sidebarVisible.toggle() }
-                    .help("显示或隐藏主机侧栏").accessibilityIdentifier("toggle-hosts")
-            }
-            ToolbarItem(placement: .principal) { navigation }
-            ToolbarItemGroup {
-                Button { toggleApprovals() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: approvalsVisible ? "sidebar.right" : "checkmark.shield")
-                        Text("审批")
-                        if !workspace.approvals.isEmpty {
-                            Text(workspace.approvals.count.formatted()).font(.caption.bold()).foregroundStyle(.white)
-                                .padding(.horizontal, 6).padding(.vertical, 2).background(.orange, in: Capsule())
-                        }
-                    }
-                }
-                .help("审批请求与最近处理记录").accessibilityIdentifier("toggle-approvals")
-                Button("刷新", systemImage: "arrow.clockwise") { workspace.retry() }
-                    .disabled(workspace.discovering)
-                    .help("刷新服务状态、主机与待审批请求")
-                    .accessibilityIdentifier("refresh")
-                gateControl
-                SettingsLink {
-                    Label("设置", systemImage: "gearshape")
-                }
-                .help("打开设置")
-                .accessibilityIdentifier("open-settings")
-            }
-        }
-        .focusedSceneValue(\.consoleActions, ConsoleActions(
-            search: searchHosts, newTab: newTab, cycle: cycle, jump: jump,
-            toggleSidebar: { sidebarVisible.toggle() }, toggleApprovals: toggleApprovals,
-            split: { workspace.splitTerminal($0) }, canSplit: { workspace.canSplit($0) },
-            cyclePane: { workspace.selectPane($0) },
-            paneCount: page == .terminal ? workspace.tabs.currentTab?.sessions.count ?? 0 : 0,
-            count: workspace.tabs.tabs.count
-        ))
+        chrome
+            .background(sizeReader)
+            .onAppear { if let injectedLayout { layout = injectedLayout } }
+            .focusedSceneValue(\.consoleActions, actions)
         .sheet(item: $hostAction) { item in
             switch item {
             case .create: HostEditor(workspace: workspace, original: nil)
@@ -147,15 +118,36 @@ private struct MainWindow: View {
             case let .fingerprint(host): HostFingerprintSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
             }
         }
-        .onChange(of: workspace.hostRevision) { _, _ in hostAction = nil }
-        .onChange(of: workspace.approvals.map(\.id), initial: true) { previous, pending in
-            if pending.isEmpty && autoOpened {
-                approvalsVisible = false
-                autoOpened = false
-            } else if !approvalsVisible && !Set(pending).isSubset(of: previous) {
-                approvalsVisible = true
-                autoOpened = true
+        // One sheet for every "新建隧道" entry point: the host row's menu, the
+        // activity page and the system menu all set `openTunnelEditor`.
+        .sheet(item: Binding(get: { workspace.openTunnelEditor },
+                             set: { workspace.openTunnelEditor = $0 })) { draft in
+            TunnelEditor(workspace: workspace, draft: draft) {
+                workspace.openTunnelEditor = nil
+                page = .activity
             }
+        }
+        .onChange(of: workspace.hostRevision) { _, _ in hostAction = nil }
+        // A per-pane header exception belongs to that pane's lifetime. Pruning
+        // from the live pane set covers every path that destroys a pane —
+        // closing one pane, closing a whole tab, or ending everything on quit —
+        // so a stale id can never survive into the next pane that happens to
+        // reuse the slot.
+        .onChange(of: paneIdentities, initial: true) { _, ids in
+            layout.prunePaneHeaders(keeping: Set(ids))
+        }
+        .onChange(of: workspace.approvals.map(\.id), initial: true) { previous, pending in
+            // A new request only updates the count. It never takes the first
+            // responder, and it never writes the user's review preference.
+            guard !pending.isEmpty, !Set(pending).isSubset(of: previous) else { return }
+            // A docked panel may open itself when there is room for it. An
+            // overlay never covers the terminal on its own: that would hide
+            // the very command the request is about.
+            autoOpened = !approvalDocked
+                && windowPolicy.width >= LayoutWindowPolicy.approvalDockAlone
+        }
+        .onChange(of: workspace.approvals.isEmpty) { _, empty in
+            if empty { autoOpened = false }
         }
         .task(id: promptPollingRevision) {
             if promptPollingRevision != nil { await workspace.credentials.pollPrompts() }
@@ -164,46 +156,350 @@ private struct MainWindow: View {
             workspace.tabs.displayed = current == .terminal
             if current == .terminal { workspace.terminal?.focus() }
         }
+        .onChange(of: layout.mode) { _, _ in
+            // A mode change must not recreate sessions or move the caret into
+            // another pane; it only re-lays out the chrome.
+            workspace.tabs.displayed = page == .terminal
+        }
     }
 
-    private var navigation: some View {
-        HStack(spacing: 3) {
-            ForEach(ConsolePage.allCases) { destination in
+    private var chrome: some View {
+        VStack(spacing: 0) {
+            TopChrome(workspace: workspace, layout: layout, page: $page, paletteOpen: $paletteOpen,
+                      toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
+                      leaveFocus: leaveFocus, resumeExecution: resumeExecution)
+            content
+            FootChrome(workspace: workspace, layout: layout, retry: retry,
+                       openTerminal: returnToTerminal, locate: locate)
+        }
+        .overlay(alignment: .topLeading) { peeks }
+    }
+
+    /// The four edge handles plus the floating panel. A peek is never written
+    /// to preferences, so a glance at the host list cannot change the layout.
+    @ViewBuilder private var peeks: some View {
+        ForEach(LayoutEdge.allCases, id: \.rawValue) { edge in
+            EdgePeekHandle(edge: edge, layout: layout, controller: peek, pin: pin,
+                           foldedForDisplay: foldedForDisplay)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: alignment(for: edge))
+        }
+        if let edge = peek.edge, peek.isShown {
+            EdgePeekPanel(edge: edge, layout: layout, controller: peek, close: {}, pin: pin,
+                          foldedForDisplay: foldedForDisplay)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: panelAlignment(for: edge))
+                .padding(12)
+        }
+    }
+
+    /// Regions whose preference says "shown" but the window is too narrow to
+    /// render. A peek treats these as hidden, so the width-driven fold is always
+    /// reachable from its own edge.
+    private var foldedForDisplay: Set<LayoutRegion> {
+        layout.shown(.side) && !sidebarVisible ? [.side] : []
+    }
+
+    private func pin(_ region: LayoutRegion) {
+        layout.set(region, shown: true)
+        peek.hide()
+        // Pinning is an explicit user decision, so it also clears the
+        // width-driven fold — otherwise the preference flips to shown while the
+        // window still hides it, and "固定" would appear to do nothing.
+        if region == .side {
+            narrowOverride = false
+            sidebarOverlayRequested = windowPolicy.narrow
+        }
+    }
+
+    private func alignment(for edge: LayoutEdge) -> Alignment {
+        switch edge {
+        case .leading: .leading
+        case .trailing: .trailing
+        case .top: .top
+        case .bottom: .bottom
+        }
+    }
+
+    private func panelAlignment(for edge: LayoutEdge) -> Alignment {
+        switch edge {
+        case .leading: .topLeading
+        case .trailing: .topTrailing
+        case .top: .top
+        case .bottom: .bottom
+        }
+    }
+
+    private var sizeReader: some View {
+        GeometryReader { proxy in
+            Color.clear
+                .onAppear {
+                    windowWidth = proxy.size.width
+                    updateNarrow()
+                }
+                .onChange(of: proxy.size.width) { _, width in
+                    windowWidth = width
+                    updateNarrow()
+                }
+        }
+    }
+
+    private var actions: ConsoleActions {
+        ConsoleActions(
+            search: searchHosts, newTab: newTab, cycle: cycle, jump: jump,
+            toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
+            split: { workspace.splitTerminal($0) }, canSplit: { workspace.canSplit($0) },
+            cyclePane: { workspace.selectPane($0) },
+            paneCount: page == .terminal ? workspace.tabs.currentTab?.sessions.count ?? 0 : 0,
+            count: workspace.tabs.tabs.count,
+            setMode: { layout.select($0) }, leaveFocus: leaveFocus,
+            togglePalette: { paletteOpen.toggle() }, mode: layout.mode
+            , showTunnels: { page = .activity },
+            newTunnel: {
+                workspace.openTunnelEditor = TunnelEditorDraft(
+                    host: workspace.selected ?? workspace.hosts.first?.name ?? "")
+            },
+            snippetNames: workspace.snippets.snippets.map(\.name),
+            insertSnippet: { name in
+                guard let snippet = workspace.snippets.snippets.first(where: { $0.name == name })
+                else { return }
+                // The system menu does not know the page; the window does, and
+                // `insertSnippet` re-checks the target either way.
+                workspace.insertSnippet(snippet, pageDisplayed: page == .terminal)
+            },
+            showSnippets: {
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            }
+        )
+    }
+
+    private func leaveFocus() {
+        layout.leaveFocus()
+        workspace.terminal?.focus()
+    }
+
+    private func retry() { workspace.retry() }
+
+    private func resumeExecution() { workspace.setGate(paused: false, reason: nil) }
+
+    private func returnToTerminal() {
+        page = .terminal
+        if let session = workspace.terminal { workspace.selectTerminal(session) }
+    }
+
+    /// Returns to the exact pane that started a transfer. The pane object is
+    /// the identity: a closed pane reports why instead of opening a new
+    /// session under the same alias.
+    private func locate(_ session: TerminalSession) {
+        page = .terminal
+        workspace.tabs.displayed = true
+        guard workspace.tabs.containing(session) != nil else {
+            workspace.noteAction("发起这次传输的窗格已关闭，任务结果保留在原连接上。")
+            return
+        }
+        workspace.selectTerminal(session)
+    }
+
+    @ViewBuilder private var content: some View {
+        HStack(spacing: 0) {
+            if sidebarVisible {
+                HostSidebar(workspace: workspace, action: $hostAction, open: open, layout: layout,
+                            compact: density == .compact)
+                    // A fixed width, not `idealWidth`: the drag writes this
+                    // value on drop, so the layout must not also be trying to
+                    // pull it back to a stored ideal on every frame.
+                    .frame(width: sidebarDrag ?? layout.profile.width)
+                    .frame(minWidth: LayoutLimits.sidebarWidth.lowerBound,
+                           maxWidth: LayoutLimits.sidebarWidth.upperBound)
+                sidebarDivider
+            }
+            main
+            if approvalDocked {
+                ApprovalPanel(workspace: workspace, layout: layout, openAudit: openAudit)
+                    .frame(minWidth: 260, idealWidth: 320, maxWidth: 380)
+            }
+        }
+        .overlay(alignment: .leading) {
+            if sidebarOverlayShown {
+                sidebarOverlay
+            }
+        }
+    }
+
+    /// The narrow-window sidebar. It floats over the main area instead of
+    /// squeezing the terminal, and closing it is an overlay decision: the
+    /// `side` preference keeps whatever the user last chose.
+    private var sidebarOverlay: some View {
+        HostSidebar(workspace: workspace, action: $hostAction, open: open, layout: layout,
+                    compact: density == .compact)
+            .frame(width: max(240, min(320, layout.profile.width)))
+            .frame(maxHeight: .infinity)
+            .background(.bar)
+            .overlay(alignment: .trailing) { Divider() }
+            .shadow(radius: 12, x: 4)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("sidebar-overlay")
+            .overlay(alignment: .topTrailing) {
                 Button {
-                    page = destination
-                    if destination == .terminal { workspace.terminal?.focus() }
+                    sidebarOverlayRequested = false
                 } label: {
-                    HStack(spacing: 4) {
-                        Label(destination.title, systemImage: destination.icon)
-                            .labelStyle(.titleAndIcon)
-                        if destination == .credentials {
-                            let count = workspace.credentials.pending.filter {
-                                workspace.credentials.answerStates[$0.nonce] == nil
-                            }.count
-                            if count > 0 { Text(count, format: .number).monospacedDigit() }
-                        }
-                    }
-                    .font(.body.weight(page == destination ? .semibold : .regular))
-                    .foregroundStyle(page == destination ? Color.primary : .secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(page == destination ? Color.primary.opacity(0.09) : .clear,
-                                in: RoundedRectangle(cornerRadius: 7))
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(page == destination ? [.isSelected] : [])
-                .accessibilityIdentifier("page-\(destination.id)")
+                .padding(6)
+                .help("收起主机浮层（不改变侧栏设置）")
+                .accessibilityLabel("收起主机浮层")
+                .accessibilityIdentifier("close-sidebar-overlay")
             }
-        }.fixedSize()
+    }
+
+    /// The sidebar's edge. The drag is previewed locally and only committed on
+    /// drop, matching the file drawer: a live resize must never reach the
+    /// preference store frame by frame.
+    private var sidebarDivider: some View {
+        Rectangle().fill(.quaternary)
+            .frame(width: 5)
+            .contentShape(Rectangle())
+            .overlay { Capsule().fill(.secondary).frame(width: 2, height: 24) }
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .updating($sidebarDrag) { value, drag, _ in
+                    drag = SidebarResize.width(base: layout.profile.width, translation: value.translation.width)
+                }
+                .onEnded { value in
+                    layout.setWidth(SidebarResize.width(base: layout.profile.width,
+                                                        translation: value.translation.width))
+                })
+            .help("拖动调整主机侧栏宽度")
+            .accessibilityElement()
+            .accessibilityLabel("主机侧栏宽度")
+            .accessibilityIdentifier("sidebar-divider")
+            .accessibilityValue("\(Int(layout.profile.width)) pt")
+            .accessibilityAdjustableAction { direction in
+                let step = direction == .increment ? 16.0 : -16.0
+                layout.setWidth(layout.profile.width + step)
+            }
+    }
+
+    /// The main area plus, when the window is too narrow to dock them, the
+    /// approval overlay on top of it.
+    private var main: some View {
+        ZStack(alignment: .topTrailing) {
+            ZStack {
+                TerminalPage(workspace: workspace, layout: layout, action: $hostAction, open: open,
+                             search: searchHosts, newTab: newTab)
+                    .opacity(page == .terminal ? 1 : 0)
+                    .allowsHitTesting(page == .terminal)
+                    .accessibilityHidden(page != .terminal)
+                switch page {
+                case .terminal: EmptyView()
+                case .activity: pagePanel(ActivityView(review: workspace.review,
+                                                       online: workspace.eventStreamOnline,
+                                                       layout: layout, workspace: workspace), .activity)
+                case .audit: pagePanel(AuditView(workspace: workspace, layout: layout,
+                                                 prefill: auditPrefill,
+                                                 consumePrefill: { auditPrefill = nil }), .audit)
+                case .credentials: pagePanel(CredentialsView(workspace: workspace, layout: layout), .creds)
+                }
+            }
+            .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
+            .layoutPriority(1)
+            if approvalOverlayShown || (autoOpened && !approvalDocked) {
+                approvalOverlay
+            }
+        }
+    }
+
+    /// The narrow-window approval surface. It floats over the main area instead
+    /// of taking a column, so the terminal keeps its readable width; closing it
+    /// is an overlay decision and does not rewrite the `review` preference.
+    private var approvalOverlay: some View {
+        ApprovalPanel(workspace: workspace, layout: layout, openAudit: openAudit)
+            .frame(width: min(340, max(260, windowWidth * 0.42)))
+            .frame(maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .overlay(alignment: .leading) { Divider() }
+            .shadow(radius: 12, x: -4)
+            // A container, so the panel's own id does not replace the ids of
+            // the approval cards and controls inside it.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("approval-overlay")
+            .overlay(alignment: .topLeading) {
+                Button {
+                    // Overlay only: the preference stays as the user left it.
+                    autoOpened = false
+                    overlayDismissed = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .padding(6)
+                .help("收起审批浮层（不改变审批栏设置）")
+                .accessibilityLabel("收起审批浮层")
+                .accessibilityIdentifier("close-approval-overlay")
+            }
+    }
+
+    private func openAudit(_ host: String, _ source: String?) {
+        auditPrefill = AuditPrefill(host: host, source: source)
+        page = .audit
+    }
+
+    /// A management page keeps the terminal alive underneath; the page toolbar
+    /// is the region that folds, so the page title and content stay reachable.
+    private func pagePanel<Content: View>(_ content: Content, _ region: LayoutRegion) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button { page = .terminal } label: {
+                    Label("返回终端", systemImage: "chevron.left").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.plain)
+                .help("返回终端")
+                .accessibilityIdentifier("page-back")
+                Text(page.title).font(.headline)
+                Spacer()
+                RegionFoldButton(region: region, shown: layout.shown(region)) {
+                    layout.set(region, shown: !layout.shown(region))
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.bar)
+            Divider()
+            content
+        }
+        .background(.background)
+    }
+
+    private func updateNarrow() {
+        // The window's own minimum is 950 pt, so a threshold at or below that
+        // could never fire and the sidebar would squeeze the terminal at every
+        // reachable size. Fold for display once the main area would drop below
+        // roughly 600 pt with the sidebar docked; the preference is untouched.
+        narrowOverride = windowWidth < 1_010
+    }
+
+    private func toggleSidebar() {
+        layout.toggle(.side)
+        // An explicit click is honoured even at a narrow width: the sidebar
+        // opens as an overlay rather than squeezing the terminal.
+        if layout.shown(.side) {
+            narrowOverride = false
+            sidebarOverlayRequested = windowPolicy.narrow
+        } else {
+            sidebarOverlayRequested = false
+        }
     }
 
     private func toggleApprovals() {
-        approvalsVisible.toggle()
         autoOpened = false
+        layout.toggle(.review)
     }
 
     private func searchHosts() {
-        sidebarVisible = true
+        if !layout.shown(.side) { layout.set(.side, shown: true) }
+        narrowOverride = false
         Task { @MainActor in
             await Task.yield()
             workspace.searchFocus = UUID()
@@ -242,112 +538,9 @@ private struct MainWindow: View {
         workspace.tabs.displayed = true
         workspace.selectTab(tabs[index])
     }
-
-    private var gateControl: some View {
-        Button {
-            gateReason = ""
-            gateMenu.toggle()
-        } label: {
-            Label(workspace.gate?.paused == true ? "已暂停" : "执行控制",
-                  systemImage: workspace.gate?.paused == true ? "pause.circle.fill" : "play.circle")
-        }
-        .disabled(!workspace.available || workspace.gate == nil || workspace.gateChanging)
-        .accessibilityIdentifier("gate-control")
-        .popover(isPresented: $gateMenu, arrowEdge: .bottom) {
-            if let gate = workspace.gate {
-                VStack(alignment: .leading, spacing: 11) {
-                    Label(gate.paused ? "执行已暂停" : "允许执行",
-                          systemImage: gate.paused ? "pause.circle" : "play.circle")
-                        .font(.headline)
-                    Text(gate.paused ? "恢复后，新的请求将继续遵循当前执行策略。"
-                         : "暂停将阻止受执行开关管控的新请求。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    if let reason = gate.reason { Text(reason).textSelection(.enabled) }
-                    TextField("原因（可选）", text: $gateReason)
-                        .accessibilityIdentifier("gate-reason")
-                    HStack {
-                        Spacer()
-                        Button(gate.paused ? "恢复执行" : "暂停执行") {
-                            let reason = gateReason.trimmingCharacters(in: .whitespacesAndNewlines)
-                            workspace.setGate(paused: !gate.paused, reason: reason.isEmpty ? nil : reason)
-                            gateMenu = false
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier(gate.paused ? "gate-resume" : "gate-pause")
-                    }
-                }
-                .padding(15)
-                .frame(width: 295)
-            }
-        }
-    }
-
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let failure = workspace.actionError ?? workspace.refreshError {
-                Label(failure, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-                    .lineLimit(2)
-                    .help(failure)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("action-error")
-            } else if let notice = workspace.actionNotice {
-                Text(notice).accessibilityIdentifier("action-notice")
-            }
-            HStack(spacing: 12) {
-                if let session = workspace.terminal {
-                    Button {
-                        page = .terminal
-                        workspace.selectTerminal(session)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "terminal")
-                            Text(session.title).fontWeight(.semibold).accessibilityIdentifier("terminal-host")
-                            Text(session.address).monospaced().truncationMode(.middle)
-                            Text(session.status).foregroundStyle(.secondary).accessibilityIdentifier("terminal-status")
-                        }
-                        .lineLimit(1)
-                    }
-                    .buttonStyle(.plain)
-                    .help(([session.address, session.terminalId, session.fingerprintSha256].compactMap { $0 }).joined(separator: " · "))
-                    .accessibilityIdentifier("return-terminal")
-                    if session.recordingId != nil && !session.isClosed {
-                        Label("录制中", systemImage: "record.circle").foregroundStyle(.red)
-                    }
-                }
-                Spacer(minLength: 5)
-                HStack(spacing: 6) {
-                    Circle().fill(workspace.available && workspace.eventStreamOnline ? Color.green : .orange)
-                        .frame(width: 7, height: 7)
-                    Text(workspace.available ? "本地服务已连接" : workspace.status)
-                        .lineLimit(1).help(workspace.status)
-                        .accessibilityIdentifier("daemon-status")
-                    if !workspace.eventStreamOnline {
-                        Label("事件离线", systemImage: "wifi.slash")
-                            .foregroundStyle(.orange)
-                            .help(workspace.eventError ?? "事件订阅正在重连")
-                            .accessibilityIdentifier("events-status")
-                    }
-                }
-                .help(workspace.status + (workspace.syncedAt.map { " · 同步于 \($0.formatted(date: .omitted, time: .standard))" } ?? ""))
-                if let gate = workspace.gate {
-                    Label(gate.paused ? "执行已暂停" : "允许执行", systemImage: gate.paused ? "pause.fill" : "play.fill")
-                        .foregroundStyle(gate.paused ? .orange : .secondary)
-                        .help([gate.updatedBy, gate.reason].compactMap { $0 }.joined(separator: " · "))
-                        .accessibilityIdentifier("gate-status")
-                }
-            }
-        }
-        .font(.caption)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 7)
-        .padding(.horizontal, 12)
-    }
-
 }
 
-private struct SettingsView: View {
+struct SettingsView: View {
     let workspace: Workspace
 
     private var needsManagementUpdate: Bool {
@@ -379,6 +572,8 @@ private struct SettingsView: View {
             .textSelection(.enabled)
             .padding(20)
             .tabItem { Label("诊断", systemImage: "info.circle") }
+            SnippetsSettingsView(workspace: workspace)
+                .tabItem { Label("命令片段", systemImage: "text.append") }
             if workspace.canManageKeys {
                 ManagedKeysView(workspace: workspace)
                     .tabItem { Label("SSH 密钥", systemImage: "key") }
@@ -402,4 +597,8 @@ private struct SettingsView: View {
         .frame(width: 590, height: workspace.canManageKeys || workspace.canWriteGroups || workspace.canWriteProxies
                || workspace.canImportTrust || workspace.canForgetSystemTrust ? 475 : 240)
     }
+}
+
+private extension Optional {
+    func map(_ transform: (Wrapped) -> Void) { if let self { transform(self) } }
 }

@@ -2,43 +2,44 @@ import SwiftUI
 
 struct TerminalPage: View {
     let workspace: Workspace
+    @Bindable var layout: LayoutPreferences
     @Binding var action: HostAction?
     let open: (String, Bool) -> Void
     let search: () -> Void
     let newTab: () -> Void
-    @State private var showingFiles = false
-    @State private var fileHeight = 286.0
     @GestureState private var drawerDrag = 0.0
+
+    private var density: LayoutDensity { layout.mode.density }
+    private var filesShown: Bool { layout.visible(.files) }
 
     var body: some View {
         GeometryReader { geometry in
             let paneHeight = workspace.tabs.currentTab?.layout.minimumSize().height ?? 0
-            content(fileLimit: max(150, geometry.size.height - max(190, paneHeight + 45)))
+            content(height: geometry.size.height,
+                    fileLimit: max(150, geometry.size.height - max(190, paneHeight + 45)))
         }
     }
 
-    private func content(fileLimit: CGFloat) -> some View {
+    private func content(height: CGFloat, fileLimit: CGFloat) -> some View {
         VStack(spacing: 0) {
             if let tab = workspace.tabs.currentTab {
                 let session = tab.active
-                TerminalTabBar(workspace: workspace, newTab: newTab, showingFiles: showingFiles) {
-                    showingFiles.toggle()
-                    if !showingFiles { session.focus() }
-                }
+                TerminalTabBar(workspace: workspace, layout: layout, newTab: newTab)
                 if tab.sessions.count == 1, session.isClosed || session.error != nil {
                     sessionNotice(session)
                 }
-                TerminalSplitView(tab: tab, workspace: workspace)
+                TerminalSplitView(tab: tab, workspace: workspace, layout: layout)
                     .id(tab.id)
                     .frame(minHeight: 138, maxHeight: .infinity)
-                if showingFiles {
-                    divider(fileLimit: fileLimit)
-                    TerminalFilesView(session: session, enabled: workspace.supportsTerminalFiles) {
-                        showingFiles = false
+                if filesShown && workspace.supportsTerminalFiles {
+                    divider(mainHeight: height, limit: fileLimit)
+                    TerminalFilesView(session: session, layout: layout,
+                                      enabled: workspace.supportsTerminalFiles) {
+                        layout.set(.files, shown: false)
                         session.focus()
                     }
                     .id(session.id)
-                    .frame(height: min(fileLimit, max(min(210, fileLimit), fileHeight - drawerDrag)))
+                    .frame(height: drawerHeight(height: height, limit: fileLimit))
                 }
             } else {
                 welcome
@@ -46,14 +47,26 @@ struct TerminalPage: View {
         }
     }
 
-    private func divider(fileLimit: CGFloat) -> some View {
-        Rectangle().fill(.quaternary)
+    /// The stored height is a share of the main area; the live drag is applied
+    /// only for the duration of the gesture and never written back per frame.
+    private func drawerHeight(height: CGFloat, limit: CGFloat) -> CGFloat {
+        let target = height * layout.profile.height - drawerDrag
+        return min(limit, max(min(210, limit), target))
+    }
+
+    private func divider(mainHeight: CGFloat, limit: CGFloat) -> some View {
+        let current = min(limit, max(min(210, limit), mainHeight * layout.profile.height))
+        return Rectangle().fill(.quaternary)
             .frame(height: 5)
             .contentShape(Rectangle())
             .overlay { Capsule().fill(.secondary).frame(width: 24, height: 2) }
             .gesture(DragGesture(coordinateSpace: .global)
                 .updating($drawerDrag) { value, drag, _ in drag = value.translation.height }
-                .onEnded { value in fileHeight = min(fileLimit, max(min(210, fileLimit), fileHeight - value.translation.height)) })
+                .onEnded { value in
+                    // Only the drop is committed; per-frame drags stay local so
+                    // a live resize never reaches the store.
+                    layout.setHeight((current - value.translation.height) / max(1, mainHeight))
+                })
             .help("拖动调整文件面板高度")
     }
 
@@ -85,23 +98,32 @@ struct TerminalPage: View {
         .background(session.error == nil ? Color.secondary.opacity(0.06) : Color.orange.opacity(0.12))
     }
 
+    /// First use is four different states, not one. "Still looking for the
+    /// service" must never read as "you have no hosts", and an empty list is
+    /// only offered as first use when a host read actually succeeded and was
+    /// empty.
     private var welcome: some View {
         let selected = workspace.hosts.first { $0.name == workspace.selected }
         return VStack(spacing: 16) {
-            Image(systemName: "terminal")
+            Image(systemName: welcomeIcon)
                 .font(.system(size: 42, weight: .medium))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(workspace.available ? Color.accentColor : Color.secondary)
                 .frame(width: 76, height: 76)
-                .background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 20))
+                .background((workspace.available ? Color.accentColor : Color.secondary).opacity(0.09),
+                            in: RoundedRectangle(cornerRadius: 20))
             VStack(spacing: 6) {
-                Text(workspace.available ? (selected?.name ?? (workspace.hosts.isEmpty ? "添加第一台主机" : "连接到主机")) : "本地服务")
-                    .font(.title2.weight(.semibold)).lineLimit(2)
+                Text(welcomeTitle(selected)).font(.title2.weight(.semibold)).lineLimit(2)
                 if !workspace.available {
-                    Text(workspace.status).textSelection(.enabled)
+                    Text(workspace.status).textSelection(.enabled).accessibilityIdentifier("welcome-status")
+                    Text(workspace.discovering ? "正在连接本地服务，尚未读取主机列表。"
+                         : "请确认本地 daemon 已启动，或先打开诊断。")
+                        .font(.callout).foregroundStyle(.secondary)
                 } else if let selected {
                     Text(selected.address).monospaced().textSelection(.enabled).foregroundStyle(.secondary)
                 } else if workspace.hosts.isEmpty {
-                    Text(workspace.canWriteHosts ? "填写 SSH 连接信息，或从已有配置导入。" : "请在现有桌面版中添加主机。")
+                    Text(workspace.canWriteHosts ? "填写 SSH 连接信息，或从已有配置导入。"
+                         : "当前 daemon 不支持写入主机，请在现有桌面版中添加。")
+                        .accessibilityIdentifier("welcome-empty-detail")
                 } else {
                     Text("双击左侧主机，或搜索后按回车连接。").foregroundStyle(.secondary)
                 }
@@ -109,7 +131,10 @@ struct TerminalPage: View {
             HStack(spacing: 10) {
                 if !workspace.available {
                     if workspace.discovering { ProgressView().controlSize(.small) }
-                    else { Button("重试") { workspace.retry() } }
+                    else {
+                        Button("重试") { workspace.retry() }
+                            .accessibilityIdentifier("welcome-retry")
+                    }
                 } else if let selected {
                     Button("打开终端", systemImage: "terminal") { open(selected.name, false) }
                         .buttonStyle(.borderedProminent)
@@ -141,6 +166,19 @@ struct TerminalPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var welcomeIcon: String {
+        if !workspace.available { return workspace.discovering ? "circle.dotted" : "bolt.horizontal.circle" }
+        return workspace.hosts.isEmpty ? "server.rack" : "terminal"
+    }
+
+    private func welcomeTitle(_ selected: Host?) -> String {
+        if !workspace.available {
+            return workspace.discovering ? "正在连接本地服务" : "本地服务不可用"
+        }
+        if let selected { return selected.name }
+        return workspace.hosts.isEmpty ? "添加第一台主机" : "连接到主机"
+    }
+
     private func hint(_ key: String, _ text: String) -> some View {
         HStack(spacing: 6) {
             Text(key).padding(.horizontal, 5).padding(.vertical, 3)
@@ -150,42 +188,67 @@ struct TerminalPage: View {
     }
 }
 
+/// The tab strip and the terminal tools share one row. Either can fold on its
+/// own; the row is only given back when both are folded.
 private struct TerminalTabBar: View {
     let workspace: Workspace
+    @Bindable var layout: LayoutPreferences
     let newTab: () -> Void
-    let showingFiles: Bool
-    let toggleFiles: () -> Void
     @State private var renaming: TerminalTab?
 
+    private var density: LayoutDensity { layout.mode.density }
+    private var tabsShown: Bool { layout.shown(.tabs) }
+    private var toolsShown: Bool { layout.shown(.tools) }
+    private var rowHeight: CGFloat {
+        if tabsShown || toolsShown { return density.tabHeight + 4 }
+        return 0
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
-            ScrollViewReader { reader in
-                ScrollView(.horizontal) {
-                    HStack(spacing: 3) {
-                        ForEach(workspace.tabs.tabs) { item in
-                            tab(item).id(item.id)
-                        }
+        HStack(spacing: 6) {
+            if tabsShown { tabScroll }
+            if tabsShown && toolsShown { Divider().frame(height: 16) }
+            if toolsShown { tools }
+            Spacer(minLength: 0)
+            RegionFoldButton(region: .tabs, shown: tabsShown) { layout.toggle(.tabs) }
+            if !tabsShown {
+                RegionFoldButton(region: .tools, shown: toolsShown) { layout.toggle(.tools) }
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: rowHeight, alignment: .bottom)
+        .background(Color(red: 0.12, green: 0.135, blue: 0.155))
+        .environment(\.colorScheme, .dark)
+        .sheet(item: $renaming, onDismiss: { workspace.terminal?.focus() }) { tab in
+            TabTitleEditor(tab: tab)
+        }
+    }
+
+    private var tabScroll: some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                HStack(spacing: 3) {
+                    ForEach(workspace.tabs.tabs) { item in
+                        tab(item).id(item.id)
                     }
                 }
-                .scrollIndicators(.hidden)
-                .onChange(of: workspace.tabs.currentTab?.id, initial: true) { _, id in
-                    if let id { reader.scrollTo(id, anchor: .center) }
-                }
             }
+            .scrollIndicators(.hidden)
+            .onChange(of: workspace.tabs.currentTab?.id, initial: true) { _, id in
+                if let id { reader.scrollTo(id, anchor: .center) }
+            }
+        }
+    }
+
+    private var tools: some View {
+        HStack(spacing: 4) {
             Button("新建标签页", systemImage: "plus", action: newTab)
                 .disabled(!workspace.available)
                 .help("为 \(workspace.terminal?.host ?? "当前主机") 新建终端标签页  ⌘T")
                 .accessibilityIdentifier("new-terminal-tab")
             splitMenu
-                .padding(.leading, 13)
-            Button(showingFiles ? "收起文件" : "打开文件", systemImage: showingFiles ? "folder.fill" : "folder",
-                   action: toggleFiles)
-                .labelStyle(.titleAndIcon)
-                .disabled(!showingFiles && !(workspace.supportsTerminalFiles && workspace.terminal?.canUseFiles == true))
-                .help(workspace.supportsTerminalFiles ? "当前终端的文件  ⌘⇧F" : "当前 daemon 不提供终端文件管理")
-                .keyboardShortcut("f", modifiers: [.command, .shift])
-                .accessibilityIdentifier("toggle-terminal-files")
-                .padding(.leading, 13)
+            SnippetMenu(workspace: workspace, pageDisplayed: workspace.tabs.displayed)
+            filesButton
             Menu {
                 Button("命名当前标签页…") { renaming = workspace.tabs.currentTab }
                     .accessibilityIdentifier("rename-current-tab")
@@ -204,24 +267,31 @@ private struct TerminalTabBar: View {
             .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
             .help("全部终端标签页")
             .accessibilityIdentifier("terminal-list")
-            .padding(.leading, 13).padding(.trailing, 7)
         }
         .buttonStyle(.plain).labelStyle(.iconOnly)
-        .padding(.horizontal, 7).padding(.top, 6)
-        .frame(height: 40, alignment: .bottom)
-        .background(Color(red: 0.12, green: 0.135, blue: 0.155))
-        .environment(\.colorScheme, .dark)
-        .sheet(item: $renaming, onDismiss: { workspace.terminal?.focus() }) { tab in
-            TabTitleEditor(tab: tab)
+        .font(.system(size: 12))
+    }
+
+    private var filesButton: some View {
+        let open = layout.visible(.files)
+        return Button(open ? "收起文件" : "打开文件", systemImage: open ? "folder.fill" : "folder") {
+            layout.set(.files, shown: !layout.shown(.files))
+            if !layout.shown(.files) { workspace.terminal?.focus() }
         }
+        .disabled(!layout.shown(.files) && !(workspace.supportsTerminalFiles && workspace.terminal?.canUseFiles == true))
+        .help(workspace.supportsTerminalFiles ? "当前终端的文件  ⌘⇧F" : "当前 daemon 不提供终端文件管理")
+        .keyboardShortcut("f", modifiers: [.command, .shift])
+        .accessibilityIdentifier("toggle-terminal-files")
     }
 
     private var splitMenu: some View {
         let selected = workspace.selected.flatMap { name in workspace.hosts.first { $0.name == name } }
         return Menu {
             ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
-                Button(direction.title, systemImage: direction.icon) { workspace.splitTerminal(direction) }
-                    .disabled(!workspace.canSplit(direction))
+                Button("\(direction.title)：当前格 \(workspace.terminal?.title ?? "")", systemImage: direction.icon) {
+                    workspace.splitTerminal(direction)
+                }
+                .disabled(!workspace.canSplit(direction))
             }
             if let selected, workspace.terminal?.matches(selected) != true {
                 Divider()
@@ -250,19 +320,19 @@ private struct TerminalTabBar: View {
             Button {
                 workspace.selectTab(tab)
             } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     if sessions.contains(where: \.isOpening) {
                         ProgressView().controlSize(.mini)
                     } else {
                         Circle()
                             .fill(sessions.allSatisfy(\.isClosed) ? Color.secondary : (sessions.contains { $0.error != nil } ? .orange : .mint))
-                            .frame(width: 7, height: 7)
+                            .frame(width: 6, height: 6)
                     }
                     Text(tab.title)
-                        .font(.system(size: 13, weight: active ? .semibold : .regular))
+                        .font(.system(size: density.fontSize, weight: active ? .semibold : .regular))
                         .lineLimit(1).truncationMode(.middle)
                     if sessions.count > 1 {
-                        Text(sessions.count.formatted()).font(.caption.monospacedDigit())
+                        Text(sessions.count.formatted()).font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .accessibilityLabel("\(sessions.count) 个终端")
                     }
@@ -271,10 +341,11 @@ private struct TerminalTabBar: View {
                             .accessibilityLabel("\(transferring) 个文件传输")
                     }
                     if sessions.contains(where: \.hasNewOutput) {
-                        Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(.blue)
+                        Image(systemName: "circle.fill").font(.system(size: 5)).foregroundStyle(.blue)
+                            .accessibilityLabel("后台有新输出")
                     }
                 }
-                .frame(minWidth: 74, maxWidth: 168, minHeight: 34, alignment: .leading)
+                .frame(minWidth: 66, maxWidth: 168, minHeight: density.tabHeight - 6, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .foregroundStyle(active ? Color.white : Color.white.opacity(0.78))
@@ -283,15 +354,15 @@ private struct TerminalTabBar: View {
             Button {
                 workspace.requestCloseTab(tab)
             } label: {
-                Image(systemName: "xmark").font(.system(size: 10, weight: .medium))
-                    .frame(width: 21, height: 24).contentShape(Rectangle())
+                Image(systemName: "xmark").font(.system(size: 9, weight: .medium))
+                    .frame(width: 19, height: 22).contentShape(Rectangle())
             }
             .foregroundStyle(.secondary)
             .accessibilityLabel("关闭 \(tab.title)")
             .accessibilityIdentifier(active ? "close-terminal" : "close-tab-\(tab.id)")
             .help("关闭 \(tab.title)")
         }
-        .padding(.leading, 12).padding(.trailing, 5)
+        .padding(.leading, 10).padding(.trailing, 4)
         .background(active ? Color(red: 0.055, green: 0.067, blue: 0.086) : Color.white.opacity(0.055),
                     in: UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8))
         .overlay(alignment: .top) {

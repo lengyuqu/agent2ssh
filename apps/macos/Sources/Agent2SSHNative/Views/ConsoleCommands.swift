@@ -12,6 +12,18 @@ struct ConsoleActions {
     let cyclePane: (Int) -> Void
     let paneCount: Int
     let count: Int
+    let setMode: (LayoutMode) -> Void
+    let leaveFocus: () -> Void
+    let togglePalette: () -> Void
+    let mode: LayoutMode
+    /// Tunnels and snippets are reachable from the system menu bar, which is
+    /// what keeps them usable in focus mode — every toolbar that would normally
+    /// carry them is folded there.
+    let showTunnels: () -> Void
+    let newTunnel: () -> Void
+    let snippetNames: [String]
+    let insertSnippet: (String) -> Void
+    let showSnippets: () -> Void
 }
 
 private struct ConsoleActionsKey: FocusedValueKey {
@@ -61,6 +73,39 @@ struct ConsoleCommands: Commands {
                 .keyboardShortcut("s", modifiers: [.command, .option])
             Button("显示或隐藏审批") { actions?.toggleApprovals() }
                 .keyboardShortcut("a", modifiers: [.command, .option])
+            Divider()
+            Button("管理命令片段…") { actions?.showSnippets() }
+        }
+        CommandMenu("隧道") {
+            Button("隧道列表") { actions?.showTunnels() }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+            Button("新建隧道…") { actions?.newTunnel() }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+            Divider()
+            // The menu bar keeps snippets insertable in focus mode, where the
+            // terminal toolbar is folded away.
+            Menu("插入命令片段") {
+                ForEach(actions?.snippetNames ?? [], id: \.self) { name in
+                    Button(name) { actions?.insertSnippet(name) }
+                }
+                if actions?.snippetNames.isEmpty != false {
+                    Text("还没有命令片段")
+                }
+            }
+            .disabled(actions?.snippetNames.isEmpty != false)
+        }
+        CommandMenu("布局") {
+            Button("布局与工具栏…") { actions?.togglePalette() }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+            Divider()
+            ForEach(LayoutMode.allCases) { mode in
+                Button("\(mode.title)") { actions?.setMode(mode) }
+                    .keyboardShortcut(KeyEquivalent(Character(String((LayoutMode.allCases.firstIndex(of: mode) ?? 0) + 1))),
+                                      modifiers: [.command, .option])
+            }
+            Divider()
+            Button("退出专注") { actions?.leaveFocus() }
+                .disabled(actions?.mode != .focus)
         }
     }
 }
