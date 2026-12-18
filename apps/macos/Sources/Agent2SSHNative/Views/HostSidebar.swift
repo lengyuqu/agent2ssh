@@ -287,6 +287,11 @@ struct HostSidebar: View {
         }
         .disabled(!workspace.available)
         .accessibilityIdentifier("host-new-tunnel-\(host.name)")
+        Button("执行命令…", systemImage: "play.rectangle") {
+            workspace.execution.launch(host: host.name)
+        }
+        .disabled(!workspace.available)
+        .accessibilityIdentifier("host-exec-\(host.name)")
         Divider()
         if workspace.canWriteHosts { Button("编辑主机…") { action = .edit(host) } }
         if workspace.canCheckFingerprint { Button("检查指纹…") { action = .fingerprint(host) } }

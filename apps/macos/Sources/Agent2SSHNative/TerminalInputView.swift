@@ -8,6 +8,9 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     var resizePTY: (Int, Int) -> Void = { _, _ in }
     var pasteRefused: () -> Void = {}
     var activatePane: () -> Void = {}
+    /// Carries selected terminal text into the execution window as a draft,
+    /// without executing it. Set by the workspace that owns the session.
+    var runSelection: ((String) -> Void)?
     private(set) var terminalDimensions = (cols: 80, rows: 24)
     private var frameData: TerminalFrame?
     private var preedit = NSAttributedString(string: "")
@@ -385,6 +388,34 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         guard let text = terminal.copySelection() else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu()
+        let selected = terminal.copySelection()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !selected.isEmpty {
+            let copyItem = NSMenuItem(title: "复制", action: #selector(copy(_:)), keyEquivalent: "")
+            copyItem.target = self
+            menu.addItem(copyItem)
+            let executeItem = NSMenuItem(title: "在「执行命令」中预填所选文本…",
+                                         action: #selector(prefillExecution(_:)), keyEquivalent: "")
+            executeItem.target = self
+            menu.addItem(executeItem)
+            menu.addItem(.separator())
+        }
+        let pasteItem = NSMenuItem(title: "粘贴", action: #selector(paste(_:)), keyEquivalent: "")
+        pasteItem.target = self
+        menu.addItem(pasteItem)
+        let selectAllItem = NSMenuItem(title: "全选", action: #selector(selectAll(_:)), keyEquivalent: "")
+        selectAllItem.target = self
+        menu.addItem(selectAllItem)
+        return menu
+    }
+
+    @objc private func prefillExecution(_ sender: Any?) {
+        guard let text = terminal.copySelection()?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+        runSelection?(text)
     }
 
     @objc func paste(_ sender: Any?) {

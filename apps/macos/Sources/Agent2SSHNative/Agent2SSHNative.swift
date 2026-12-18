@@ -285,7 +285,8 @@ struct MainWindow: View {
             },
             showSnippets: {
                 NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-            }
+            },
+            openExecution: { workspace.execution.launch() }
         )
     }
 

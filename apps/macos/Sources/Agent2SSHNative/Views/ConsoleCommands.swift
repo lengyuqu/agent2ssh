@@ -24,6 +24,7 @@ struct ConsoleActions {
     let snippetNames: [String]
     let insertSnippet: (String) -> Void
     let showSnippets: () -> Void
+    let openExecution: () -> Void
 }
 
 private struct ConsoleActionsKey: FocusedValueKey {
@@ -93,6 +94,10 @@ struct ConsoleCommands: Commands {
                 }
             }
             .disabled(actions?.snippetNames.isEmpty != false)
+        }
+        CommandMenu("工具") {
+            Button("执行命令…") { actions?.openExecution() }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
         }
         CommandMenu("布局") {
             Button("布局与工具栏…") { actions?.togglePalette() }
