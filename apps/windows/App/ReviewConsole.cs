@@ -36,6 +36,7 @@ public sealed partial class MainWindow
         internal readonly HashSet<Guid> EventIds = new();
         internal readonly LinkedList<string> Events = new();
         internal int AuditRequest;
+        internal AuditEntry[]? AuditEntries;
 
         public void Dispose() { cancel.Cancel(); cancel.Dispose(); }
     }
@@ -205,8 +206,64 @@ public sealed partial class MainWindow
             RenderEvents(connection);
     }
 
-    private void RenderEvents(ReviewConnection connection) => DaemonActivity.Text = connection.Events.Count == 0
-        ? "暂无事件" : string.Join("\n", connection.Events);
+    /// <summary>
+    /// Renders the event list through the PW09 filters. The filters are display-only: the rail's
+    /// attention count and the event buffer are never reduced by them.
+    /// </summary>
+    private void RenderEvents(ReviewConnection connection)
+    {
+        var all = connection.Events.ToArray();
+        var shown = all.Where(MatchesActivityFilter).ToArray();
+        DaemonActivity.Text = all.Length == 0 ? "暂无事件"
+            : shown.Length == 0 ? "没有匹配的事件"
+            : string.Join("\n", shown);
+        if (ActivityFilterSummary == null) return;
+        bool filtered = ActivityFilter.Text.Trim().Length > 0 ||
+            ActivitySourceFilter.SelectedItem != null || ActivityTypeFilter.SelectedItem != null ||
+            ActivityAttentionOnly.IsChecked == true;
+        ActivityFilterSummary.Text = !filtered ? "" : $"显示 {shown.Length} / {all.Length} 条事件";
+        AutomationProperties.SetHelpText(ActivityFilterSummary, ActivityFilterSummary.Text);
+    }
+
+    /// <summary>A line matches when the term appears in it and the source/type/attention filters allow it.</summary>
+    private bool MatchesActivityFilter(string line)
+    {
+        string term = ActivityFilter.Text.Trim();
+        if (term.Length > 0 && !line.Contains(term, StringComparison.OrdinalIgnoreCase)) return false;
+        if (ActivitySourceFilter.SelectedItem is string source && source.Length > 0 &&
+            !line.Contains(source, StringComparison.OrdinalIgnoreCase)) return false;
+        if (ActivityTypeFilter.SelectedItem is string type && type.Length > 0 &&
+            !line.Contains(type, StringComparison.OrdinalIgnoreCase)) return false;
+        if (ActivityAttentionOnly.IsChecked == true && !IsAttentionEvent(line)) return false;
+        return true;
+    }
+
+    /// <summary>Events a person has to act on or check: requests, pauses, rejections, gaps.</summary>
+    private static bool IsAttentionEvent(string line) =>
+        line.Contains("请求审批", StringComparison.Ordinal) ||
+        line.Contains("因暂停被拦截", StringComparison.Ordinal) ||
+        line.Contains("请求受限", StringComparison.Ordinal) ||
+        line.Contains("执行状态变更", StringComparison.Ordinal) ||
+        line.Contains("事件流中断", StringComparison.Ordinal) ||
+        line.Contains("检测到异常", StringComparison.Ordinal);
+
+    private void ActivityFilterChanged(object sender, RoutedEventArgs e)
+    {
+        if (review is { } connection) RenderEvents(connection);
+    }
+
+    /// <summary>Fills the source and type pickers from the labels the event stream actually emits.</summary>
+    private void PopulateActivityFilters()
+    {
+        if (ActivitySourceFilter.ItemsSource != null) return;
+        ActivitySourceFilter.ItemsSource = new[] { "cli", "mcp", "daemon", "native", "tui" };
+        ActivityTypeFilter.ItemsSource = new[]
+        {
+            "请求审批", "审批决定", "执行状态变更", "请求因暂停被拦截", "请求受限",
+            "开始执行", "执行结束", "主机已连接", "主机已断开", "会话已打开", "会话已关闭",
+            "配置已更新", "检测到异常"
+        };
+    }
 
     private void TickReview()
     {
@@ -340,18 +397,107 @@ public sealed partial class MainWindow
         }
         ApprovalHeading.Text = connection?.Snapshot == null ? "待审批" : pending == 0 ? "暂无待审批" : $"待审批 · {pending}";
         ApprovalHistoryHeading.Visibility = DecidedCards.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // PW09: raise the attention strip for a new request. It only offers to open the sidebar;
+        // nothing here decides, approves or rejects.
+        if (connection != null) NotifyApprovalArrived(connection, pending);
     }
 
     private void RenderCards(Approval[] approvals)
     {
         var distinct = approvals.DistinctBy(item => item.Id).ToArray();
-        var pending = distinct.Where(item => item.Status == "pending").OrderBy(item => item.ExpiresAt);
+        var allPending = distinct.Where(item => item.Status == "pending").OrderBy(item => item.ExpiresAt).ToArray();
+        // PW08: the filter narrows the rendered list only. The heading and the batch action keep
+        // working from the real pending set, so filtering can never hide an undecided request
+        // from the count or make the batch reject touch something the user cannot see.
+        var pending = allPending.Where(MatchesApprovalFilter).ToArray();
         var decided = distinct.Where(item => item.Status != "pending").OrderByDescending(item => item.RequestedAt).Take(20);
         var visible = pending.Concat(decided).ToArray();
         foreach (var id in cards.Keys.Except(visible.Select(item => item.Id)).ToArray()) RemoveCard(id);
         PlaceCards(PendingCards, pending);
         PlaceCards(DecidedCards, decided);
+        UpdateApprovalFilter(allPending.Length, pending.Length);
     }
+
+    /// <summary>A request matches when the term appears in its host, address, source or command.</summary>
+    private bool MatchesApprovalFilter(Approval approval)
+    {
+        string term = ApprovalFilter.Text.Trim();
+        if (term.Length == 0) return true;
+        return new[] { approval.Host, approval.Context?.HostAddress, approval.Context?.Source, approval.Command,
+                approval.RiskLevel, approval.Context?.Reason, approval.Context?.ChangeId }
+            .Any(field => field?.Contains(term, StringComparison.OrdinalIgnoreCase) == true);
+    }
+
+    private void UpdateApprovalFilter(int total, int shown)
+    {
+        if (ApprovalFilterSummary == null) return;
+        bool filtered = ApprovalFilter.Text.Trim().Length > 0;
+        ApprovalFilterSummary.Text = !filtered ? "" : shown == 0
+            ? $"筛选无匹配 · 仍有 {total} 项待审批"
+            : $"显示 {shown} / {total} 项待审批";
+        AutomationProperties.SetHelpText(ApprovalFilterSummary, ApprovalFilterSummary.Text);
+        // The batch action applies to what the filter shows, never to the hidden remainder.
+        RejectVisible.IsEnabled = shown > 0 && review?.SnapshotError == null;
+        RejectVisible.Content = shown == 0 ? "拒绝全部…" : $"拒绝全部（{shown}）…";
+    }
+
+    private void ApprovalFilterChanged(object sender, TextChangedEventArgs e)
+    {
+        if (review?.Snapshot is { } snapshot) RenderCards(snapshot.Approvals);
+        else UpdateApprovalFilter(0, 0);
+    }
+
+    /// <summary>
+    /// Rejects every pending request the filter currently shows. Each one is still a separate
+    /// POST by id — there is no bulk route — and the confirmation defaults to cancel.
+    /// </summary>
+    private async void RejectVisibleApprovals(object sender, RoutedEventArgs e)
+    {
+        if (review is not { SnapshotError: null, Snapshot: { } snapshot } connection || closeDialog) return;
+        var targets = snapshot.Approvals
+            .Where(item => item.Status == "pending" && item.ExpiresAt > DateTimeOffset.UtcNow)
+            .Where(MatchesApprovalFilter)
+            .OrderBy(item => item.ExpiresAt)
+            .ToArray();
+        if (targets.Length == 0) return;
+        var summary = new System.Text.StringBuilder();
+        summary.AppendLine($"将拒绝 {targets.Length} 项待审批：");
+        foreach (var item in targets)
+            summary.AppendLine($"· {item.Host} · {RiskLabel(item.RiskLevel)} · {Shorten(item.Command)}");
+        summary.Append("每项都按请求 ID 单独提交；不会自动批准任何请求。");
+        if (!await ConfirmManagement($"拒绝 {targets.Length} 项待审批？", "全部拒绝", summary.ToString(),
+                () => Task.CompletedTask, connection.Token)) return;
+        // Re-check each id right before its POST: another client may have decided it meanwhile,
+        // and a stale decision would be a wrong decision.
+        int rejected = 0, skipped = 0;
+        foreach (var target in targets)
+        {
+            var current = (await connection.Client.Review(connection.Token)).Approvals
+                .FirstOrDefault(item => item.Id == target.Id);
+            if (current is not { Status: "pending" })
+            {
+                skipped++;
+                continue;
+            }
+            if (!connection.Decisions.TryAdd(target.Id, WriteStage.Sending))
+            {
+                skipped++;
+                continue;
+            }
+            connection.Decisions[target.Id] = await Submit(connection,
+                () => connection.Client.Decide(target.Id, approve: false, connection.Token), connection.Token);
+            rejected++;
+        }
+        if (!IsCurrentReview(connection)) return;
+        GateNotice.Text = skipped == 0
+            ? $"已提交拒绝 {rejected} 项，正在回查"
+            : $"已提交拒绝 {rejected} 项，跳过 {skipped} 项（已被他端决定或不可用）";
+        RenderReview();
+        await ReadReview(connection);
+    }
+
+    private static string Shorten(string command) =>
+        command.Length <= 60 ? command : command[..60] + "…";
 
     private void RemoveCard(Guid id)
     {
@@ -460,6 +606,7 @@ public sealed partial class MainWindow
         if (ReviewTabs.SelectedIndex == AuditPaneIndex) _ = ReadAudit(connection);
         // Tunnels are read from their own route, so the shared refresh has to ask for them too.
         if (ReviewTabs.SelectedIndex == TunnelPaneIndex && client is { } source) _ = LoadTunnels(source);
+        if (ReviewTabs.SelectedIndex == SessionPaneIndex && client is { } sessionSource) _ = LoadSessions(sessionSource);
     }
 
     private void ReviewTabChanged(object sender, SelectionChangedEventArgs e)
@@ -486,8 +633,8 @@ public sealed partial class MainWindow
         {
             var entries = await connection.Client.Audit(host, ct);
             if (!IsCurrentReview(connection) || connection.AuditRequest != request) return;
-            AuditStatus.Text = Join(host.Length == 0 ? "全部主机" : host, $"{entries.Length} 条", $"更新于 {DateTime.Now:HH:mm:ss}");
-            foreach (var entry in entries) AuditRows.Children.Add(MakeAuditRow(entry));
+            connection.AuditEntries = entries;
+            RenderAudit(connection, entries, host);
         }
         catch (Exception) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (IdentityFailure(ex)) { RediscoverReview(connection); }
@@ -495,6 +642,78 @@ public sealed partial class MainWindow
         {
             if (IsCurrentReview(connection) && connection.AuditRequest == request) AuditStatus.Text = $"无法读取审计 · {ex.Message}";
         }
+    }
+
+    /// <summary>
+    /// PW10: renders the filtered rows and the charts from the same fetched window. The host box
+    /// is a server-side filter (the daemon narrows the query); the rest are applied here.
+    /// </summary>
+    private void RenderAudit(ReviewConnection connection, AuditEntry[] entries, string host)
+    {
+        var filter = new AuditModel.Filter(host, AuditSource.SelectedItem as string ?? "",
+            AuditDecision.SelectedItem as string ?? "", AuditSearch.Text.Trim(), SelectedAuditWindow());
+        var shown = AuditModel.Apply(entries, filter, DateTimeOffset.Now);
+        AuditRows.Children.Clear();
+        foreach (var entry in shown) AuditRows.Children.Add(MakeAuditRow(entry));
+        AuditStatus.Text = Join(
+            host.Length == 0 ? "全部主机" : host,
+            AuditModel.Coverage(entries.Length, AuditModel.QueryLimit),
+            shown.Length == entries.Length ? null : $"筛选后 {shown.Length} 条",
+            $"更新于 {DateTime.Now:HH:mm:ss}");
+        RenderAuditCharts(shown, SelectedAuditWindow());
+    }
+
+    private TimeSpan? SelectedAuditWindow() => (AuditWindow.SelectedItem as string) switch
+    {
+        "24 小时" => TimeSpan.FromHours(24),
+        "7 天" => TimeSpan.FromDays(7),
+        "30 天" => TimeSpan.FromDays(30),
+        _ => null
+    };
+
+    /// <summary>Fills the audit pickers once, from the values the audit records actually carry.</summary>
+    private void PopulateAuditFilters()
+    {
+        if (AuditSource.ItemsSource != null) return;
+        AuditSource.ItemsSource = new[] { "cli", "mcp", "daemon", "native" };
+        AuditDecision.ItemsSource = new[]
+        {
+            "approved", "approved_rewritten", "rejected", "timed_out", "auto_allowed", "blocked"
+        };
+        AuditWindow.ItemsSource = new[] { "24 小时", "7 天", "30 天" };
+        AuditChartRange.ItemsSource = new[] { "24 小时", "7 天", "30 天" };
+        AuditChartRange.SelectedIndex = 0;
+    }
+
+    /// <summary>Redraws the charts for the current filter; called on every filter change.</summary>
+    private void RenderAuditCharts(AuditEntry[] entries, TimeSpan? window)
+    {
+        if (AuditChartTrend == null) return;
+        var range = ((AuditChartRange.SelectedItem as string) switch
+        {
+            "7 天" => TimeSpan.FromDays(7),
+            "30 天" => TimeSpan.FromDays(30),
+            _ => TimeSpan.FromHours(24)
+        });
+        var now = DateTimeOffset.Now;
+        AuditChartTrend.Text = AuditModel.Render(AuditModel.ByHour(entries, range, now));
+        AuditChartRisk.Text = AuditModel.Render(AuditModel.ByRisk(entries), 12);
+        AuditChartSource.Text = AuditModel.Render(AuditModel.BySource(entries), 12);
+        AuditChartDecision.Text = AuditModel.Render(AuditModel.ByDecision(entries), 12);
+        var rows = AuditModel.HostByHour(entries, range, now);
+        AuditChartHostHour.Text = rows.Length == 0 ? "" :
+            "主机 × 小时\n" + string.Join("\n", rows.Select(row =>
+                $"{row.Host,-16} {string.Join(" ", row.Counts.Select(count => count == 0 ? "·" : count.ToString()))}"));
+    }
+
+    private void AuditFilterChanged(object sender, RoutedEventArgs e)
+    {
+        if (review is { AuditEntries: { } entries } connection) RenderAudit(connection, entries, AuditHost.Text.Trim());
+    }
+
+    private void AuditChartRangeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (review is { AuditEntries: { } entries } connection) RenderAudit(connection, entries, AuditHost.Text.Trim());
     }
 
     private Border MakeAuditRow(AuditEntry entry)
@@ -507,7 +726,67 @@ public sealed partial class MainWindow
         if (entry.OriginalCommand is { } original) content.Children.Add(Label($"原始命令 · {original}", command: true));
         string details = Join(entry.Reason, entry.ChangeId);
         if (details.Length > 0) content.Children.Add(Label(details));
+        // PW10: the three detail actions. None of them runs anything by itself: replay types the
+        // command into a pane without Enter, and the execution action opens the workbench.
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var copy = new Button { Content = "复制命令", Padding = new Thickness(8, 3, 8, 3) };
+        AutomationProperties.SetAutomationId(copy, $"AuditCopy-{entry.Ts.ToUnixTimeMilliseconds()}");
+        copy.Click += (_, _) => CopyAuditCommand(entry);
+        var replay = new Button { Content = "在终端重放", Padding = new Thickness(8, 3, 8, 3) };
+        AutomationProperties.SetAutomationId(replay, $"AuditReplay-{entry.Ts.ToUnixTimeMilliseconds()}");
+        replay.Click += (_, _) => ReplayAuditCommand(entry);
+        var execute = new Button { Content = "打开执行…", Padding = new Thickness(8, 3, 8, 3) };
+        AutomationProperties.SetAutomationId(execute, $"AuditExecute-{entry.Ts.ToUnixTimeMilliseconds()}");
+        execute.Click += (_, _) => OpenAuditInExecution(entry);
+        actions.Children.Add(copy);
+        actions.Children.Add(replay);
+        actions.Children.Add(execute);
+        content.Children.Add(actions);
         return Tile(content);
+    }
+
+    private void CopyAuditCommand(AuditEntry entry)
+    {
+        var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        data.SetText(entry.Command);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+        AuditStatus.Text = $"已复制 {entry.Host} 的命令";
+    }
+
+    /// <summary>
+    /// Types the audited command into the active pane without a carriage return, after a
+    /// confirmation. It never executes: the user still presses Enter, which is the whole point of
+    /// a replay that cannot run something by accident.
+    /// </summary>
+    private async void ReplayAuditCommand(AuditEntry entry)
+    {
+        if (currentPane is not { } tab || !tab.Session.Writable)
+        {
+            AuditStatus.Text = "没有可重放的终端窗格";
+            return;
+        }
+        if (review is not { } connection || closeDialog) return;
+        string preview = entry.Command.Length <= 200 ? entry.Command : entry.Command[..200] + "…";
+        if (!await ConfirmManagement($"在 {tab.Label} 重放命令？", "键入命令",
+                $"将把下面的命令键入当前窗格，不会自动回车：\n\n{preview}", () => Task.CompletedTask,
+                connection.Token)) return;
+        if (closed || currentPane != tab) return;
+        FocusTerminal();
+        if (!AcceptInput) { AuditStatus.Text = "终端当前不可输入"; return; }
+        CommitText();
+        var encoded = tab.Session.Vt.Paste(System.Text.Encoding.UTF8.GetBytes(entry.Command));
+        if (encoded == null) { AuditStatus.Text = "终端拒绝了这次重放"; return; }
+        Capture("重放", encoded);
+        AuditStatus.Text = $"已键入 {entry.Host} 的命令，未回车";
+    }
+
+    /// <summary>Opens the execution workbench prefilled with the audited host and command.</summary>
+    private void OpenAuditInExecution(AuditEntry entry)
+    {
+        var host = inventory?.Hosts.FirstOrDefault(item => item.Name == entry.Host);
+        ShowExecutionForHost(host);
+        if (ExecutionWindow.Open is { } window) window.Prefill(entry.Command);
+        AuditStatus.Text = $"已在执行窗口填入 {entry.Host} 的命令";
     }
 
     private Border Tile(UIElement content) => new()

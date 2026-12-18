@@ -670,6 +670,62 @@ function Test-P1FileCards {
     }
 }
 
+
+# ---- PW08/PW09/PW10/PW15: the P2 surfaces added on top of the P1 cards -------------
+
+function Test-P2Surfaces {
+    Assert-Fixture
+    # PW08: the approval sidebar gained a filter row and a batch reject.
+    Invoke-Button ApprovalsTab
+    Wait-Review { $null -ne (Get-Control ApprovalFilter) } 'PW08: approval filter row'
+    P1-SetText $window 'ApprovalFilter' 'no-such-host'
+    Wait-Ui 500
+    $summary = (P1-Control $window 'ApprovalFilterSummary').Current.HelpText
+    Write-Host "PW08 filter summary: [$summary]"
+    P1-SetText $window 'ApprovalFilter' ''
+    Wait-Ui 300
+    P1-Snapshot '07-approval-filter'
+
+    # PW09: the activity page gained filters and an attention strip.
+    Invoke-Button ActivityTab
+    Wait-Review { $null -ne (Get-Control ActivityFilter) } 'PW09: activity filter row'
+    P1-SetText $window 'ActivityFilter' '审批'
+    Wait-Ui 500
+    $activitySummary = (P1-Control $window 'ActivityFilterSummary').Current.HelpText
+    Write-Host "PW09 filter summary: [$activitySummary]"
+    P1-Snapshot '08-activity-filter'
+
+    # PW10: the audit pane gained filters, charts and row actions.
+    $items = (Get-Control ReviewTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    ($items | Where-Object { $_.Current.Name -like '*审计*' } | Select-Object -First 1).
+        GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Ui 600
+    Invoke-Button AuditRefresh
+    Wait-Ui 1200
+    Assert-View ($null -ne (P1-Control $window 'AuditSearch')) 'PW10: audit search box'
+    # The charts live inside a collapsed Expander, so their controls only exist once it opens.
+    $expander = P1-Control $window 'AuditChartsExpander'
+    Assert-View ($null -ne $expander) 'PW10: audit charts expander missing'
+    try { $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand() } catch { }
+    Wait-Ui 800
+    Assert-View ($null -ne (P1-Control $window 'AuditChartTrend')) 'PW10: audit chart strip'
+    P1-Snapshot '09-audit-charts'
+
+    # PW15: the session section exists and reports the daemon's own state.
+    $items = (Get-Control ReviewTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    $sessionTab = $items | Where-Object { $_.Current.Name -like '*会话*' } | Select-Object -First 1
+    Assert-View ($null -ne $sessionTab) 'PW15: session section missing'
+    $sessionTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Review { $null -ne (P1-Control $window 'SessionStatus') } 'PW15: session status'
+    $sessionStatus = (P1-Control $window 'SessionStatus').Current.HelpText +
+        (P1-Control $window 'SessionStatus').Current.Name
+    Write-Host "PW15 session status: [$sessionStatus]"
+    P1-Snapshot '10-sessions'
+    Write-Host 'PASS PW08 filter, PW09 filters, PW10 audit charts and PW15 session section'
+}
+
 function Test-P1View {
     Assert-Fixture
     Test-P1Snippets
@@ -680,6 +736,7 @@ function Test-P1View {
     Test-P1Differences
     # The contract cards run last and each re-establishes its own window state, because the
     # import path rebuilds the host list and can move focus.
+    Test-P2Surfaces
     Test-P1Contracts
     # Leave nothing live: the shared teardown then closes the window without a confirmation
     # it cannot reliably answer after the assertions have finished.

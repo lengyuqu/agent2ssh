@@ -4,7 +4,7 @@
 param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture,
       [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
       [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture, [switch]$SwitchFixture,
-      [switch]$P1Fixture, [string]$SwitchOutput)
+      [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$LargeFixture, [string]$SwitchOutput)
 
 $ErrorActionPreference = 'Stop'
 $path = (Resolve-Path -LiteralPath "$Package/Agent2SSHNative.exe").Path
@@ -644,6 +644,8 @@ if ($TabsFixture -or $LifecycleRound -or $SftpFixture -or $SplitFixture -or $Wor
 if ($SftpFixture -or $SplitFixture -or $WorkspaceFixture) { . "$PSScriptRoot/sftp-view.ps1" }
 if ($SplitFixture -or $WorkspaceFixture) { . "$PSScriptRoot/split-view.ps1" }
 if ($WorkspaceFixture) { . "$PSScriptRoot/workspace-view.ps1" }
+if ($ResumeFixture) { . "$PSScriptRoot/sftp-view.ps1"; . "$PSScriptRoot/review-resume-accept.ps1" }
+if ($LargeFixture) { . "$PSScriptRoot/review-large-download.ps1" }
 if ($P1Fixture) {
     # The file panel helpers live with the SFTP view; the P1 cards reuse them.
     . "$PSScriptRoot/sftp-view.ps1"
@@ -691,6 +693,8 @@ try {
     if ($TabsFixture) { Test-TerminalTabs; return }
     if ($SplitFixture) { Test-SplitView; return }
     if ($WorkspaceFixture) { Test-WorkspaceView; return }
+    if ($LargeFixture) { Test-LargeDownload; return }
+    if ($ResumeFixture) { Test-ResumeNonZero; return }
     if ($P1Fixture) { Test-P1View; return }
     if ($ManagementFixture) { Test-ManagementView; return }
     if ($LifecycleRound) { Test-Lifecycle; return }
