@@ -39,6 +39,7 @@ final class Workspace {
     private(set) var gateChanging = false
     private(set) var gate: Gate?
     let tabs = TerminalTabs()
+    @ObservationIgnored let execution = ExecutionCoordinator()
     var terminal: TerminalSession? { tabs.current }
     private(set) var available = false
     private(set) var eventStreamOnline = false
@@ -65,7 +66,10 @@ final class Workspace {
 
     private enum Section: CaseIterable { case approvals, gate, hosts, connections, groups }
 
-    init(daemon: Daemon? = nil) { self.daemon = daemon }
+    init(daemon: Daemon? = nil) {
+        self.daemon = daemon
+        execution.attach(self)
+    }
 
     func start() {
         guard lifecycle == nil else { return }
@@ -97,6 +101,7 @@ final class Workspace {
         tabs.endAll()
         snippets.reset()
         tunnels.reset()
+        execution.shutdown()
         if let daemon { Task { await daemon.cancel() } }
     }
 
@@ -477,6 +482,12 @@ final class Workspace {
             guard let self, let session, tabs.focusFromView(session) else { return }
             selected = hosts.first(where: session.matches)?.name
         }
+        // Selecting terminal output can carry that text into the execution
+        // window as an unsubmitted draft; it never executes by itself.
+        session.view.runSelection = { [weak self, weak session] text in
+            guard let self, let session, !session.isClosed else { return }
+            self.execution.launch(host: session.host, command: text)
+        }
         session.start(on: daemon, revision: revision)
     }
 
@@ -755,5 +766,55 @@ final class Workspace {
             if let failure { self.actionError = failure.localizedDescription }
             finished(failure)
         }
+    }
+
+}
+
+// MARK: - Shared execution service
+
+extension Workspace: ExecutionService {
+    private func executionService() throws -> (Daemon, UUID) {
+        guard available, let daemon, let revision, revision == self.revision else {
+            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+        }
+        return (daemon, revision)
+    }
+
+    func executeSingle(_ request: ExecutionRequest, timeout: TimeInterval) async throws -> ExecResult {
+        let (daemon, revision) = try executionService()
+        let local = request.host == "local" || request.host.hasPrefix("local:")
+        return try await daemon.post(ExecResult.self, local ? "/local-exec" : "/exec",
+                                     body: request, revision: revision, timeout: timeout)
+    }
+
+    func executeBatch(_ request: ExecMultiRequest, timeout: TimeInterval) async throws -> ExecMultiBatchResult {
+        let (daemon, revision) = try executionService()
+        return try await daemon.post(ExecMultiBatchResult.self, "/exec-multi",
+                                     body: request, revision: revision, timeout: timeout)
+    }
+
+    func pingHosts(_ request: PingRequest, timeout: TimeInterval) async throws -> [PingResult] {
+        let (daemon, revision) = try executionService()
+        return try await daemon.post([PingResult].self, "/ping", body: request,
+                                     revision: revision, timeout: timeout)
+    }
+
+    func previewExecution(_ request: ExecPreviewRequest) async throws -> ExecPreview {
+        let (daemon, revision) = try executionService()
+        return try await daemon.post(ExecPreview.self, "/exec/preview", body: request,
+                                     revision: revision, timeout: 15)
+    }
+
+    func checkRisk(_ request: RiskCheckRequest) async throws -> RiskCheckResult {
+        let (daemon, revision) = try executionService()
+        return try await daemon.post(RiskCheckResult.self, "/risk/check", body: request,
+                                     revision: revision, timeout: 10)
+    }
+
+    func hostPolicy(_ host: String) async throws -> HostPolicySummary {
+        let (daemon, revision) = try executionService()
+        return try await daemon.get(HostPolicySummary.self,
+                                    "/hosts/\(DaemonSettings.pathSegment(host))/policy",
+                                    revision: revision)
     }
 }
