@@ -122,6 +122,10 @@ public sealed partial class MainWindow
         mountedGroup = group;
         layoutDirty = false;
         demoSurface.Visibility = group == null ? Visibility.Visible : Visibility.Collapsed;
+        // The split-pane title strip is its own layout region. Collapsing it keeps the
+        // active outline and the real target, and returns the header height to the grid.
+        bool headers = ModePreferences.Shows(LayoutRegion.Headers);
+        PaneHeaderOverlay.Visibility = headers && group != null ? Visibility.Visible : Visibility.Collapsed;
         foreach (var pane in Panes)
         {
             var view = pane.View;
@@ -129,7 +133,7 @@ public sealed partial class MainWindow
             view.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             if (!visible) continue;
             bool split = pane.Group.Layout is PaneBranch;
-            view.Header.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
+            view.Header.Visibility = split && headers ? Visibility.Visible : Visibility.Collapsed;
             view.Surface.Margin = split ? new Thickness(8, 4, 15, 4) : TerminalSurface.SingleMargin;
             PaintPaneHeader(pane);
         }
@@ -259,6 +263,11 @@ public sealed partial class MainWindow
         if (!Equals(view.SelectLabel.Text, title)) view.SelectLabel.Text = title;
         ToolTipService.SetToolTip(view.Select, $"{pane.Host.Address} · {TabStatus(pane)}");
         view.History.IsHitTestVisible = selected;
+        if (selected && PaneHeaderOverlay.Visibility == Visibility.Visible)
+        {
+            PaneHeaderTarget.Text = $"{pane.Label}   ·   {pane.Host.Address}   ·   {TabStatus(pane)}";
+            ToolTipService.SetToolTip(PaneHeaderOverlay, PaneHeaderTarget.Text);
+        }
     }
 
     private void RefreshVisiblePanes()

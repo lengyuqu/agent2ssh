@@ -31,9 +31,22 @@ internal sealed record TerminalFileRequest(string Operation, string Path,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Recursive = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LocalPath = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? TransferId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Replace = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Replace = null,
+    // PA02: `read` returns the file's text; PA03: `resume` continues an interrupted transfer.
+    // Both fields are only sent when the daemon declares the matching capability, because an
+    // older daemon answers 422 for an operation or field it does not know.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxBytes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Resume = null);
 
-internal sealed record TerminalFileResult(bool Ok, ulong? Bytes);
+/// <summary>
+/// The read result. `Content` is present only when the daemon could return text; a binary file or
+/// one over the size limit answers with metadata instead, which is why the fields are optional.
+/// </summary>
+internal sealed record TerminalFileResult(bool Ok, ulong? Bytes,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Content = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ulong? Size = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Truncated = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Encoding = null);
 internal sealed record TerminalFileProgress(ulong Bytes, ulong? Total);
 
 internal sealed class TerminalFileRateLimitException(int seconds, string message)
@@ -50,6 +63,15 @@ internal sealed class TerminalFileApi(DaemonClient daemon, Guid terminal)
 
     internal Task<TerminalFileListing> List(string path, CancellationToken ct) =>
         daemon.TerminalFiles<TerminalFileListing>(Route, new TerminalFileRequest("list", path), ct, readOnly: true);
+
+    /// <summary>
+    /// PA02 read-only preview. `maxBytes` bounds the text; a larger file, a binary file or a
+    /// non-regular path comes back as metadata rather than content, so the caller never renders
+    /// a partial or garbled file as if it were the whole thing.
+    /// </summary>
+    internal Task<TerminalFilePreview> Read(string path, int maxBytes, CancellationToken ct) =>
+        daemon.TerminalFiles<TerminalFilePreview>(Route,
+            new TerminalFileRequest("read", path, MaxBytes: maxBytes), ct, readOnly: true);
 
     internal async Task Run(TerminalFileRequest request, CancellationToken ct)
     {

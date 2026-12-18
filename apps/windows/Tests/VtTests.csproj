@@ -11,6 +11,10 @@
   <Import Project="../Terminal/Terminal.props" />
   <ItemGroup>
     <Compile Include="../Daemon/*.cs" LinkBase="Daemon" />
+    <!-- The layout model is pure state: it must stay testable without a window. -->
+    <Compile Include="../App/LayoutPreferences.cs" LinkBase="App" />
+    <!-- The execution model is pure state too: the "a review never re-executes" rule is a test. -->
+    <Compile Include="../App/ExecutionModel.cs" LinkBase="App" />
     <Content Include="../Fixtures/*.json" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

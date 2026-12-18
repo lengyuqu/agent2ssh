@@ -9,19 +9,31 @@ function Set-FileField([string]$id, [string]$text) {
 function Find-FileEntry([string]$listId, [string]$entryName) {
     $list = Get-Control $listId
     if (!$list) { return }
-    $entries = $list.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-    foreach ($entry in $entries) {
-        if ($entry.Current.Name -notlike "*$entryName*") { continue }
-        $item = $entry
-        for ($i=0; $item -and $i -lt 4; $i++) {
-            $selection = $null
-            if ($item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)) {
-                return $item
-            }
-            $item = $walker.GetParent($item)
+    # The list virtualizes, so only rows inside the viewport exist in the automation tree.
+    # Scroll through the list until the wanted row is realized.
+    $scroll = $null
+    $scrollable = $list.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern,[ref]$scroll) -and
+        $scroll.Current.VerticallyScrollable
+    foreach ($percent in 0,25,50,75,100) {
+        if ($scrollable) {
+            try { $scroll.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, $percent) } catch {}
+            Wait-Ui 120
         }
+        $entries = $list.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition)
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        foreach ($entry in $entries) {
+            if ($entry.Current.Name -notlike "*$entryName*") { continue }
+            $item = $entry
+            for ($i=0; $item -and $i -lt 4; $i++) {
+                $selection = $null
+                if ($item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)) {
+                    return $item
+                }
+                $item = $walker.GetParent($item)
+            }
+        }
+        if (!$scrollable) { break }
     }
 }
 
@@ -33,7 +45,20 @@ function Select-FileEntry([string]$listId, [string]$entryName) {
 }
 
 function Wait-FilePane([string]$alias, [string]$seed) {
-    Wait-Review { (Get-Label FileTarget) -like "*$alias*" -and $null -ne (Find-FileEntry FileRemoteList $seed) } "Wrong files target for $alias"
+    try {
+        Wait-Review { (Get-Label FileTarget) -like "*$alias*" -and $null -ne (Find-FileEntry FileRemoteList $seed) } "Wrong files target for $alias"
+    } catch {
+        $target = if (Get-Control FileTarget) { Get-Label FileTarget } else { '<no FileTarget>' }
+        $toggle = if (Get-Control FilesToggle) { Get-Label FilesToggle } else { '<no toggle>' }
+        $list = Get-Control FileRemoteList
+        $rows = if ($list) { $list.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition).Count } else { -1 }
+        $rect = if ($list) { $list.Current.BoundingRectangle } else { 'none' }
+        $names = if ($list) { ($list.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -notlike 'TerminalFileEntry*' } | ForEach-Object { $_.Current.Name }) -join ',' } else { '' }
+        $remote = if (Get-Control FileRemotePath) { (Get-Control FileRemotePath).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } else { '?' }
+        $panel = Get-Control FileRemoteList
+        $localRect = if (Get-Control FileLocalList) { (Get-Control FileLocalList).Current.BoundingRectangle } else { 'none' }
+        throw "$($_.Exception.Message) / target=$target / rows=$rows / remoteRect=$rect / localRect=$localRect / path=$remote / names=$names"
+    }
 }
 
 function Set-LocalDirectory([string]$path) {

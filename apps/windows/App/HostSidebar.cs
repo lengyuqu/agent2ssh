@@ -18,8 +18,19 @@ public sealed partial class MainWindow
         public override string ToString() => Label;
     }
 
-    private bool sidebarOpen;
     private bool SidebarOverlays => Root.ActualWidth < 940;
+
+    /// <summary>The host panel is a layout region, so its open state is the stored preference.</summary>
+    private bool sidebarOpen
+    {
+        get => ModePreferences.Shows(LayoutRegion.Side);
+        set
+        {
+            if (value == ModePreferences.Shows(LayoutRegion.Side)) return;
+            ModePreferences[LayoutRegion.Side] = value ? RegionState.On : RegionState.Off;
+            SaveLayout();
+        }
+    }
 
     private void ToggleHostSidebar(object sender, RoutedEventArgs e) =>
         SetHostSidebar(!sidebarOpen, focusSearch: true);
@@ -27,6 +38,9 @@ public sealed partial class MainWindow
     private void DismissHostSidebar(object sender, TappedRoutedEventArgs e)
     {
         e.Handled = true;
+        // Dismissing the overlay is a temporary layout decision: it must not overwrite
+        // the stored preference, so only the docked state is written here.
+        if (peeking != null) { EndPeek(); return; }
         SetHostSidebar(false, focusSearch: true);
     }
 
@@ -34,7 +48,8 @@ public sealed partial class MainWindow
     {
         if (open == sidebarOpen) return;
         sidebarOpen = open;
-        LayoutHostSidebar();
+        ApplyLayout();
+        SyncLayoutSwitches();
         ToolTipService.SetToolTip(HostsTab, open ? "收起主机侧栏 · Ctrl+Shift+H" : "显示主机侧栏 · Ctrl+Shift+H");
         AutomationProperties.SetHelpText(HostsTab, open ? "主机侧栏已展开" : "主机侧栏已收起");
         if (open)
@@ -52,10 +67,19 @@ public sealed partial class MainWindow
     private void LayoutHostSidebar()
     {
         if (HostSidebar == null) return;
-        bool docked = sidebarOpen && !SidebarOverlays;
-        SidebarColumn.Width = new GridLength(docked ? HostSidebar.Width : 0);
-        HostSidebar.Visibility = sidebarOpen ? Visibility.Visible : Visibility.Collapsed;
-        SidebarBackdrop.Visibility = sidebarOpen && !docked ? Visibility.Visible : Visibility.Collapsed;
+        bool open = sidebarOpen || peeking == LayoutRegion.Side;
+        // The toggle's accessible state is set here, not only when it is clicked, so the
+        // sidebar's initial state is readable before any interaction.
+        ToolTipService.SetToolTip(HostsTab, open ? "收起主机侧栏 · Ctrl+Shift+H" : "显示主机侧栏 · Ctrl+Shift+H");
+        AutomationProperties.SetHelpText(HostsTab, open ? "主机侧栏已展开" : "主机侧栏已收起");
+        // A docked panel takes its stored width; a narrow window overlays it instead.
+        bool docked = open && !SidebarOverlays;
+        double width = ModePreferences.SidebarWidth;
+        SidebarColumn.Width = new GridLength(docked ? width : 0);
+        HostSidebar.Width = width;
+        HostSidebar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        SidebarBackdrop.Visibility = open && !docked ? Visibility.Visible : Visibility.Collapsed;
+        Show(LayoutRegion.Side, open);
     }
 
     private void FilterHosts(object sender, TextChangedEventArgs e)
@@ -114,7 +138,13 @@ public sealed partial class MainWindow
         }
     }
 
-    private void ChooseHost(object sender, SelectionChangedEventArgs e) => UpdateOpenHost();
+    private void ChooseHost(object sender, SelectionChangedEventArgs e)
+    {
+        // One handler serves both selection modes: a batch only refreshes its own bar, and
+        // never reaches the single-host actions.
+        if (batchMode) { UpdateBatchBar(); return; }
+        UpdateOpenHost();
+    }
 
     private void HostRowChanged(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
@@ -130,14 +160,21 @@ public sealed partial class MainWindow
         var newTab = new MenuFlyoutItem { Text = "在新标签中打开" };
         var right = new MenuFlyoutItem { Text = "向右分屏" };
         var below = new MenuFlyoutItem { Text = "向下分屏" };
+        var tunnel = new MenuFlyoutItem { Text = "新建隧道…" };
+        var execute = new MenuFlyoutItem { Text = "执行命令…" };
         AutomationProperties.SetAutomationId(newTab, "SidebarContextNewTab");
         AutomationProperties.SetAutomationId(right, "SidebarContextRight");
         AutomationProperties.SetAutomationId(below, "SidebarContextBelow");
+        AutomationProperties.SetAutomationId(tunnel, "SidebarContextTunnel");
+        AutomationProperties.SetAutomationId(execute, "SidebarContextExecute");
         menu.Items.Add(open);
         menu.Items.Add(newTab);
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(right);
         menu.Items.Add(below);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(tunnel);
+        menu.Items.Add(execute);
         menu.Opening += (_, _) =>
         {
             bool existing = FindTerminalTab(item.Host) != null;
@@ -145,11 +182,17 @@ public sealed partial class MainWindow
             open.IsEnabled = existing || CanOpenNewTerminal();
             newTab.IsEnabled = CanOpenNewTerminal();
             right.IsEnabled = below.IsEnabled = newTab.IsEnabled && currentPane != null;
+            tunnel.IsEnabled = TunnelCapable && !tunnelBusy;
+            execute.IsEnabled = ExecutionCapable;
         };
         open.Click += (_, _) => OpenTerminal(item.Host, alwaysNew: false);
         newTab.Click += (_, _) => OpenTerminal(item.Host, alwaysNew: true);
         right.Click += (_, _) => SplitPane(item.Host, right: true);
         below.Click += (_, _) => SplitPane(item.Host, right: false);
+        tunnel.Tag = item.Host;
+        tunnel.Click += (_, _) => CreateTunnelForHost(tunnel, new RoutedEventArgs());
+        execute.Tag = item.Host;
+        execute.Click += (_, _) => ShowExecutionForHost(item.Host);
         args.ItemContainer.ContextFlyout = menu;
     }
 }

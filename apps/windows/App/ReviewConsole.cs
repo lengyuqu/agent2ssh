@@ -46,11 +46,29 @@ public sealed partial class MainWindow
     private readonly Brush cardBackground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 35, 48));
     private ReviewConnection? review;
 
+    // The activity page now holds only the activity and audit panes; approvals live in
+    // their own sidebar. Named indices keep call sites from drifting with the Pivot.
+    private const int ActivityPaneIndex = 0;
+    private const int AuditPaneIndex = 1;
+
+    /// <summary>Opens the review sidebar over the current page without moving the terminal.</summary>
     private void ShowApprovals(object sender, RoutedEventArgs e)
     {
-        ReviewTabs.SelectedIndex = 0;
-        Page(ActivityPage);
+        ModePreferences[LayoutRegion.Review] = RegionState.On;
+        ApplyLayout();
+        SaveLayout();
+        SyncLayoutSwitches();
         OpenReview();
+    }
+
+    private void CloseReview(object sender, RoutedEventArgs e)
+    {
+        ModePreferences[LayoutRegion.Review] = RegionState.Off;
+        ApplyLayout();
+        SaveLayout();
+        SyncLayoutSwitches();
+        if (!remotePage && AcceptInput) FocusTerminal();
+        else ApprovalsTab.Focus(FocusState.Programmatic);
     }
 
     private void OpenReview()
@@ -65,7 +83,7 @@ public sealed partial class MainWindow
         reviewClock.Start();
         _ = ReadReview(connection);
         _ = WatchEvents(connection);
-        if (ActivityPage.Visibility == Visibility.Visible && ReviewTabs.SelectedIndex == 2)
+        if (ActivityPage.Visibility == Visibility.Visible && ReviewTabs.SelectedIndex == AuditPaneIndex)
             _ = ReadAudit(connection);
     }
 
@@ -183,7 +201,7 @@ public sealed partial class MainWindow
     {
         connection.Events.AddFirst(line);
         if (connection.Events.Count > 200) connection.Events.RemoveLast();
-        if (ActivityPage.Visibility == Visibility.Visible && ReviewTabs.SelectedIndex == 1)
+        if (ActivityPage.Visibility == Visibility.Visible && ReviewTabs.SelectedIndex == ActivityPaneIndex)
             RenderEvents(connection);
     }
 
@@ -264,9 +282,12 @@ public sealed partial class MainWindow
         var gate = connection?.Snapshot?.Gate;
         bool ready = connection?.Snapshot != null && connection.SnapshotError == null;
         ReviewRefresh.IsEnabled = connection != null;
-        ReviewConnectionStatus.Text = connection == null ? "尚未连接本地 daemon" : Join(
+        // The activity page keeps the live console status the existing window tests read.
+        string status = connection == null ? "尚未连接本地 daemon" : Join(
             $"daemon {connection.Client.Pid}", connection.Live ? "事件流在线" : connection.Gap ? "事件流中断，正在重连" : "等待事件流",
             connection.SnapshotError is { } error ? $"状态读取失败：{error}" : gate == null ? "正在读取状态" : null);
+        ReviewConnectionStatus.Text = status;
+        ActivityConnectionStatus.Text = status;
         GateAction.IsEnabled = ready && connection?.GateWrite == null;
         GateAction.Content = gate?.Paused == true ? "恢复执行" : "暂停执行";
         GateLabel.Text = gate == null ? "执行状态未知" : Join(gate.Paused ? "执行已暂停" : "允许执行", gate.Reason, gate.UpdatedBy);
@@ -302,8 +323,21 @@ public sealed partial class MainWindow
                 _ => $"待审批 · {approval.ExpiresAt.ToLocalTime():HH:mm:ss} 到期"
             };
         }
+        // The rail shows a bare count; the established "审批 (N)" text stays available so the
+        // existing approval-count assertions keep their meaning.
         string tab = pending == 0 ? "审批" : $"审批 ({pending})";
-        if (!Equals(ApprovalsTab.Content, tab)) ApprovalsTab.Content = tab;
+        if (!Equals(ApprovalsTabLabel.Text, tab)) ApprovalsTabLabel.Text = tab;
+        if (!Equals(ApprovalsNavLabel.Text, pending == 0 ? "审批" : $"审批 {pending}"))
+            ApprovalsNavLabel.Text = pending == 0 ? "审批" : $"审批 {pending}";
+        // The rail's accessible name keeps the count in the established form so the existing
+        // approval-count assertions still read a number they understand.
+        AutomationProperties.SetName(ApprovalsTab, tab);
+        ToolTipService.SetToolTip(ApprovalsTab, pending == 0 ? "审批侧栏" : $"审批侧栏 · {pending} 项待处理");
+        if (ResidentPending != null)
+        {
+            ResidentPending.Text = pending == 0 ? "" : $"待审批 {pending}";
+            ResidentPending.Visibility = pending == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
         ApprovalHeading.Text = connection?.Snapshot == null ? "待审批" : pending == 0 ? "暂无待审批" : $"待审批 · {pending}";
         ApprovalHistoryHeading.Visibility = DecidedCards.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -423,14 +457,17 @@ public sealed partial class MainWindow
     {
         if (review is not { } connection) return;
         _ = ReadReview(connection);
-        if (ReviewTabs.SelectedIndex == 2) _ = ReadAudit(connection);
+        if (ReviewTabs.SelectedIndex == AuditPaneIndex) _ = ReadAudit(connection);
+        // Tunnels are read from their own route, so the shared refresh has to ask for them too.
+        if (ReviewTabs.SelectedIndex == TunnelPaneIndex && client is { } source) _ = LoadTunnels(source);
     }
 
     private void ReviewTabChanged(object sender, SelectionChangedEventArgs e)
     {
         if (review is not { } connection || !ReferenceEquals(e.OriginalSource, ReviewTabs)) return;
-        if (ReviewTabs.SelectedIndex == 1) RenderEvents(connection);
-        if (ReviewTabs.SelectedIndex == 2) _ = ReadAudit(connection);
+        if (ReviewTabs.SelectedIndex == ActivityPaneIndex) RenderEvents(connection);
+        if (ReviewTabs.SelectedIndex == AuditPaneIndex) _ = ReadAudit(connection);
+        if (ReviewTabs.SelectedIndex == TunnelPaneIndex && client is { } source) _ = LoadTunnels(source);
     }
 
     private async void RefreshAudit(object sender, RoutedEventArgs e)

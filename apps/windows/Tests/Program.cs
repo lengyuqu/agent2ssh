@@ -8,6 +8,8 @@ try
         return await PtyTests.Run(tools, args[0] == "--pty-view");
     Replay.Verify();
     Interactions.Verify();
+    LayoutTests.Verify();
+    FeatureTests.Verify();
     return 0;
 }
 catch (Exception error)

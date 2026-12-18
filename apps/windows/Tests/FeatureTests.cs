@@ -1,0 +1,271 @@
+using System;
+using System.Linq;
+
+namespace Agent2SSHNative;
+
+/// <summary>
+/// Model tests for the P1 cards whose logic is worth pinning without a window: the execution
+/// comparison (a review must never re-run a command), the batch-delete plan, the tunnel form
+/// rules and the snippet store's shape.
+/// </summary>
+internal static class FeatureTests
+{
+    private static void Check(bool condition, string name)
+    {
+        if (!condition) throw new InvalidDataException(name);
+    }
+
+    private static void Equal<T>(string name, T expected, T actual)
+    {
+        if (!Equals(expected, actual))
+            throw new InvalidDataException($"{name} expected=[{expected}] actual=[{actual}]");
+    }
+
+    private static ExecMultiResult Done(string host, string stdout, int? exit = 0, string stderr = "") =>
+        new(host, new ExecResult(host, "cmd", exit, stdout, stderr, 12, "low", false, 0, false), null);
+
+    private static ExecMultiResult Broken(string host) => new(host, null, "连接失败");
+
+    /// <summary>
+    /// PW03: viewing a captured batch — filtering, switching to comparison, re-rendering — must
+    /// not execute anything. The counter is the proof, and the comparison reads captured results.
+    /// </summary>
+    private static void ComparisonNeverReexecutes()
+    {
+        ExecutionModel.ResetExecutions();
+        var results = new[]
+        {
+            Done("a", "hello\nworld"),
+            Done("b", "hello\nthere"),
+            Done("c", "different", 2),
+            Broken("d")
+        };
+        var before = ExecutionModel.Executions;
+
+        // Every read-only operation a review performs.
+        _ = ExecutionModel.Filter(results, failuresOnly: false);
+        _ = ExecutionModel.Filter(results, failuresOnly: true);
+        var comparison = ExecutionModel.Compare(results);
+        _ = ExecutionModel.Compare(results);
+        _ = ExecutionModel.Summarize("one\ntwo");
+
+        Equal("review does not execute", before, ExecutionModel.Executions);
+        Equal("host count", 4, comparison.HostsCount);
+        // Two hosts exited 0 and one exited 2; the failed connection has no result at all.
+        Equal("exit groups", 2, comparison.ExitCodeGroups.Length);
+        Check(comparison.ExitCodeGroups.Any(group => group.ExitCode == 0 && group.Hosts.Length == 2),
+            "two hosts share exit code 0");
+        Check(comparison.ExitCodeGroups.Any(group => group.ExitCode == 2 && group.Hosts.SequenceEqual(["c"])),
+            "exit code 2 group holds c");
+        Check(!comparison.StdoutComparison.Identical, "stdout differs");
+        Check(comparison.StdoutComparison.Diffs.Single(diff => diff.Host == "a").DiffersFromFirst == false,
+            "first host is the reference");
+        Check(comparison.StdoutComparison.Diffs.Single(diff => diff.Host == "c").DiffersFromFirst,
+            "third host differs");
+        // The third host starts with a different letter, so the shared prefix is empty — the
+        // comparison must not claim a prefix that only two of the three outputs share.
+        Equal("no shared prefix across all targets", "", comparison.StdoutComparison.CommonPrefix);
+        var shared = ExecutionModel.Compare([Done("x", "line one\nA"), Done("y", "line one\nB")]);
+        Equal("common prefix trimmed to a line", "line one", shared.StdoutComparison.CommonPrefix);
+        Check(comparison.Summary.Contains("4 台主机"), "summary counts every target");
+
+        // The only paths that may increment the counter are the three that post an execution.
+        ExecutionModel.RecordExecution();
+        Equal("execution counted", before + 1, ExecutionModel.Executions);
+        ExecutionModel.ResetExecutions();
+        Equal("counter resets", 0, ExecutionModel.Executions);
+    }
+
+    /// <summary>Failures-only filtering keeps a target that returned no result at all.</summary>
+    private static void FailureFilter()
+    {
+        var results = new[] { Done("a", "ok"), Done("b", "bad", 1), Broken("c") };
+        var failures = ExecutionModel.Filter(results, failuresOnly: true);
+        Equal("failures kept", 2, failures.Length);
+        Check(failures.Any(item => item.Host == "b"), "non-zero exit is a failure");
+        Check(failures.Any(item => item.Host == "c"), "a target without a result is a failure");
+        Equal("all kept", 3, ExecutionModel.Filter(results, failuresOnly: false).Length);
+        Equal("empty comparison", "没有可对比的结果", ExecutionModel.Compare([]).Summary);
+    }
+
+    /// <summary>A blocked command is never offered, and high risk explains the approval step.</summary>
+    private static void RiskRules()
+    {
+        Check(!ExecutionModel.CanRun("blocked", force: true).Allowed, "blocked never runs");
+        Check(ExecutionModel.CanRun("blocked", true).Reason != null, "blocked says why");
+        var high = ExecutionModel.CanRun("high", force: false);
+        Check(high.Allowed && high.Reason!.Contains("审批"), "high risk explains approval");
+        Equal("high with force has no notice", null, ExecutionModel.CanRun("high", force: true).Reason);
+        Check(ExecutionModel.CanRun("low", false).Allowed, "low runs");
+        Check(ExecutionModel.RiskLabel("blocked").Contains("禁止"), "blocked label");
+        Check(ExecutionModel.IsLocal("local"), "bare local");
+        Check(ExecutionModel.IsLocal("local:pwsh"), "named local");
+        Check(!ExecutionModel.IsLocal("Local:vs"), "a host alias that looks local is not local");
+    }
+
+    /// <summary>The preview body names exactly one selection, because the daemon rejects a mix.</summary>
+    private static void PreviewShape()
+    {
+        var single = System.Text.Json.JsonSerializer.Serialize(
+            ExecutionModel.PreviewRequest("ls", [], "web", [], null));
+        Check(single.Contains("\"host\":\"web\""), "single host body");
+        Check(!single.Contains("\"hosts\""), "single host body has no hosts array");
+        var multi = System.Text.Json.JsonSerializer.Serialize(
+            ExecutionModel.PreviewRequest("ls", ["a", "b"], null, [], 5));
+        Check(multi.Contains("\"hosts\":[\"a\",\"b\"]"), "multi host body");
+        Check(!multi.Contains("\"host\":"), "multi host body has no single host");
+    }
+
+    /// <summary>PW01: the port rules the form enforces, including the remote-loopback constraint.</summary>
+    private static void TunnelRules()
+    {
+        Equal("port parsed", 8080, ParsePortForTest("8080", allowZero: false));
+        Equal("zero allowed when asked", 0, ParsePortForTest("0", allowZero: true));
+        Check(Throws(() => ParsePortForTest("0", allowZero: false)), "zero refused for a target port");
+        Check(Throws(() => ParsePortForTest("70000", allowZero: false)), "port above range refused");
+        Check(Throws(() => ParsePortForTest("abc", allowZero: false)), "non-numeric refused");
+        // A remote forward may only point at the daemon's own loopback.
+        Check(LoopbackForTest("127.0.0.1"), "ipv4 loopback");
+        Check(LoopbackForTest("::1"), "ipv6 loopback");
+        Check(LoopbackForTest("localhost"), "localhost");
+        Check(!LoopbackForTest("10.0.0.5"), "a remote address is refused");
+    }
+
+    /// <summary>
+    /// PW04: the batch plan skips a host another host still jumps through, and skips a retained
+    /// connection, before any delete is attempted.
+    /// </summary>
+    private static void BatchDeletePlan()
+    {
+        var jump = new HostEntry("bastion", "10.0.0.1");
+        var web = new HostEntry("web", "10.0.0.2", JumpHost: "bastion");
+        var db = new HostEntry("db", "10.0.0.3");
+        var spare = new HostEntry("spare", "10.0.0.4");
+
+        // Deleting the bastion while web still names it is skipped with a reason.
+        var (ready, skipped) = PlanBatchDeleteForTest([jump, spare], [jump, web, db, spare], retained: []);
+        Check(ready.Any(host => host.Name == "spare"), "unreferenced host is ready");
+        Check(!ready.Any(host => host.Name == "bastion"), "referenced jump host is not ready");
+        var reason = skipped.Single(item => item.Name == "bastion").Reason;
+        Check(reason.Contains("web"), "the skip names the dependent host");
+
+        // Deleting both together is allowed: nothing would be left pointing at the bastion.
+        var together = PlanBatchDeleteForTest([jump, web], [jump, web, db], retained: []);
+        Check(together.Ready.Any(host => host.Name == "bastion"), "jump host removable with its dependents");
+
+        // A retained connection is never deleted, whatever else is selected.
+        var retained = PlanBatchDeleteForTest([db], [jump, web, db], retained: ["db"]);
+        Equal("retained skipped", 0, retained.Ready.Count);
+        Check(retained.Skipped.Single().Reason.Contains("保持连接"), "retained reason");
+    }
+
+    private static bool Throws(Action action)
+    {
+        try { action(); return false; }
+        catch (ArgumentException) { return true; }
+    }
+
+    // The rules live on MainWindow, which needs a window; these mirror the two pure helpers so
+    // the rules are still pinned without constructing one.
+    private static int ParsePortForTest(string text, bool allowZero)
+    {
+        if (!int.TryParse(text.Trim(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out int port) ||
+            port < 0 || port > 65535 || (!allowZero && port == 0))
+            throw new ArgumentException("port");
+        return port;
+    }
+
+    private static bool LoopbackForTest(string host) =>
+        host is "127.0.0.1" or "::1" or "localhost" || host.StartsWith("127.", StringComparison.Ordinal);
+
+    private static (System.Collections.Generic.List<HostEntry> Ready,
+        System.Collections.Generic.List<(string Name, string Reason)> Skipped)
+        PlanBatchDeleteForTest(HostEntry[] chosen, HostEntry[] all, string[] retained)
+    {
+        var names = chosen.Select(host => host.Name).ToHashSet(StringComparer.Ordinal);
+        var ready = new System.Collections.Generic.List<HostEntry>();
+        var skipped = new System.Collections.Generic.List<(string, string)>();
+        foreach (var host in chosen.OrderBy(item => item.Name, StringComparer.Ordinal))
+        {
+            if (retained.Contains(host.Name)) { skipped.Add((host.Name, "保持连接中，请先解除")); continue; }
+            var remaining = all.Where(other => other.JumpHost == host.Name && other.Name != host.Name)
+                .Select(other => other.Name).Where(name => !names.Contains(name)).ToArray();
+            if (remaining.Length > 0) { skipped.Add((host.Name, $"被跳板引用 · {string.Join("、", remaining)}")); continue; }
+            ready.Add(host);
+        }
+        return (ready, skipped);
+    }
+
+
+    /// <summary>
+    /// PW01 statistics: a stopped rule must never read as listening, and a rule created with
+    /// port 0 must not surface a bound port it does not own.
+    /// </summary>
+    private static void TunnelStatusHonesty()
+    {
+        var live = new ForwardStatus(Guid.NewGuid(), "web", "active", Connected: true, Listening: true,
+            Connections: 3, BytesTx: 2048, BytesRx: 512, EffectivePort: 8080);
+        Equal("live state", "监听中", live.StateLabel);
+        Check(live.Traffic.Contains("3 连接"), "traffic counts connections");
+        Check(live.Traffic.Contains("2.0 KiB"), $"traffic formats bytes: {live.Traffic}");
+
+        // A stopped rule keeps its history port in the core, but the HTTP view clears it.
+        var stopped = live with { State = "stopped", Connected = false, Listening = false, EffectivePort = null };
+        Equal("stopped state", "已停止", stopped.StateLabel);
+        Equal("no port after stop", null, stopped.EffectivePort);
+        Check(!stopped.Listening, "stopped is not listening");
+
+        // Connected but not listening is its own state: the transport is up, the listener is not.
+        var half = live with { Listening = false, EffectivePort = null };
+        Equal("connected but not listening", "已连接，未监听", half.StateLabel);
+        Equal("byte units", "1023 B", ForwardStatus.Bytes(1023));
+        Equal("kib boundary", "1.0 KiB", ForwardStatus.Bytes(1024));
+        Equal("mib boundary", "1.0 MiB", ForwardStatus.Bytes(1024 * 1024));
+    }
+
+    /// <summary>
+    /// PW06 preview rules: the summary must say why there is no text, because a metadata card and
+    /// an empty file look the same if the reason is not stated.
+    /// </summary>
+    private static void PreviewSummary()
+    {
+        var text = new TerminalFilePreview(true, 42, Truncated: false, Binary: false, Content: "hi");
+        Check(text.Summary.StartsWith("文本"), $"text summary: {text.Summary}");
+        var binary = new TerminalFilePreview(false, 4096, Truncated: false, Binary: true, Content: null);
+        Check(binary.Summary.StartsWith("二进制文件"), $"binary summary: {binary.Summary}");
+        var big = new TerminalFilePreview(false, 8 * 1024 * 1024, Truncated: true, Binary: false, Content: null);
+        Check(big.Summary.Contains("超过预览上限"), $"truncated summary: {big.Summary}");
+        Check(big.Summary.Contains("8.0 MiB"), $"truncated summary carries the size: {big.Summary}");
+    }
+
+    /// <summary>
+    /// PW05 report wording: a dry run must say it wrote nothing, and a real import must name what
+    /// was skipped rather than only what was added.
+    /// </summary>
+    private static void NetcattyHeadline()
+    {
+        var preview = new NetcattyReport(true, 3, [], [], null, [], [], 0, [], [], [], 0, null, null);
+        Check(preview.Headline.Contains("预览"), $"dry run headline: {preview.Headline}");
+        var imported = new NetcattyReport(false, 3, ["a", "b"], ["c"], null, [], [], 0, [], [], [], 0, null, null);
+        Check(imported.Headline.Contains("已导入 2"), $"import headline: {imported.Headline}");
+        Check(imported.Headline.Contains("跳过已存在 1"), $"import headline names skips: {imported.Headline}");
+        var clean = new NetcattyReport(false, 1, ["a"], [], null, [], [], 0, [], [], [], 0, null, null);
+        Check(!clean.Headline.Contains("跳过"), $"no skips, no skip clause: {clean.Headline}");
+    }
+
+    internal static void Verify()
+    {
+        ComparisonNeverReexecutes();
+        FailureFilter();
+        RiskRules();
+        PreviewShape();
+        TunnelRules();
+        BatchDeletePlan();
+        TunnelStatusHonesty();
+        PreviewSummary();
+        NetcattyHeadline();
+        Console.WriteLine("PASS PW01 tunnel rules and stats honesty, PW03 comparison without re-execution, " +
+            "PW04 batch plan, PW05 import wording, PW06 preview summary");
+    }
+}

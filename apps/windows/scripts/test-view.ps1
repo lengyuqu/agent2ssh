@@ -3,7 +3,8 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture,
       [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
-      [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture)
+      [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture, [switch]$SwitchFixture,
+      [switch]$P1Fixture, [string]$SwitchOutput)
 
 $ErrorActionPreference = 'Stop'
 $path = (Resolve-Path -LiteralPath "$Package/Agent2SSHNative.exe").Path
@@ -21,6 +22,12 @@ public static class WindowProbe {
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint message,IntPtr w,IntPtr l);
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
 [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int z,uint flags);
+[DllImport("user32.dll")] public static extern IntPtr GetWindowThreadProcessId(IntPtr h,IntPtr pid);
+[DllImport("user32.dll")] public static extern bool AttachThreadInput(IntPtr a,IntPtr b,bool attach);
+[DllImport("kernel32.dll")] public static extern IntPtr GetCurrentThreadId();
+[DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+[DllImport("user32.dll")] public static extern bool SetFocus(IntPtr h);
 }
 '@
 [void][WindowProbe]::SetProcessDpiAwarenessContext(-4)
@@ -34,18 +41,53 @@ function Wait-Ui([int]$ms=250){ Start-Sleep -Milliseconds $ms }
 function Check-Foreground {
     if ([WindowProbe]::GetForegroundWindow() -ne $hw) { throw 'Test window lost foreground. No keys sent.' }
 }
-function Activate-TestWindow {
-    if ([WindowProbe]::GetForegroundWindow() -eq $hw) { return }
+function Hold-Foreground {
+    # Another app can take the foreground at any moment; while the suite runs, the test window is
+    # temporarily topmost and the input queues are attached, so keystrokes reach it. The style is
+    # cleared when the run ends.
+    [void][WindowProbe]::SetWindowPos($hw, -1, 0, 0, 0, 0, 0x0001 -bor 0x0002)
+    [void][WindowProbe]::BringWindowToTop($hw)
     [void][WindowProbe]::SetForegroundWindow($hw)
-    Wait-Ui 120
-    if ([WindowProbe]::GetForegroundWindow() -ne $hw) {
-        [void][WindowProbe]::ShowWindow($hw,6)
-        Wait-Ui 100
-        [void][WindowProbe]::ShowWindow($hw,9)
+    Wait-Ui 200
+}
+
+function Force-Foreground {
+    # Attaching to the current foreground thread is what actually moves focus when another app
+    # keeps calling SetForegroundWindow itself.
+    $foreground = [WindowProbe]::GetForegroundWindow()
+    if ($foreground -eq $hw) { return }
+    $current = [WindowProbe]::GetCurrentThreadId()
+    $owner = [WindowProbe]::GetWindowThreadProcessId($foreground, [IntPtr]::Zero)
+    [void][WindowProbe]::AttachThreadInput($current, $owner, $true)
+    try {
+        [void][WindowProbe]::BringWindowToTop($hw)
+        [void][WindowProbe]::SetForegroundWindow($hw)
+        [void][WindowProbe]::SetFocus($hw)
+    } finally {
+        [void][WindowProbe]::AttachThreadInput($current, $owner, $false)
+    }
+    Wait-Ui 200
+}
+function Release-Foreground {
+    [void][WindowProbe]::SetWindowPos($hw, -2, 0, 0, 0, 0, 0x0001 -bor 0x0002)
+}
+
+function Activate-TestWindow {
+    # Best effort only. A disconnected RDP session has no foreground window at all
+    # (GetForegroundWindow returns 0), so a foreground is impossible there — and the UI
+    # Automation paths do not need one. Send-Keys keeps the strict check.
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        if ([WindowProbe]::GetForegroundWindow() -eq $hw) { return }
         [void][WindowProbe]::SetForegroundWindow($hw)
         Wait-Ui 150
+        if ([WindowProbe]::GetForegroundWindow() -eq $hw) { return }
+        [void][WindowProbe]::ShowWindow($hw,6)
+        Wait-Ui 120
+        [void][WindowProbe]::ShowWindow($hw,9)
+        [void][WindowProbe]::SetForegroundWindow($hw)
+        Wait-Ui 200
     }
-    Check-Foreground
+    try { Force-Foreground } catch {}
 }
 function Send-Keys([string]$value){ Activate-TestWindow; [System.Windows.Forms.SendKeys]::SendWait($value); Wait-Ui }
 function Invoke-Button([string]$id) {
@@ -181,7 +223,7 @@ function Read-PtyId([string]$alias) {
     Invoke-Button ActivityTab
     Wait-Review { (Get-Label SessionInfo) -like "$alias*已收到远端输出*PTY  *" } "$alias connected"
     $info = Get-Label SessionInfo
-    if ($info -notmatch 'PTY  ([a-f0-9-]{36})') { throw "$alias did not report a terminal ID" }
+    if ($info -notmatch 'PTY  ([a-f0-9-]{36})') { throw "$alias did not report a terminal ID / $($info -replace "\n",' | ')" }
     $Matches[1]
 }
 function Preview-Pty([string]$id, [string]$alias) {
@@ -321,6 +363,7 @@ function Test-Review {
     }
     Invoke-Button ApprovalsTab
     Wait-Review { (Get-Label ReviewConnectionStatus) -like '*事件流在线*' -and (Get-Label GateLabel) -like '允许执行*' } 'Console discovery'
+    Assert-View ((Get-Label GateLabel) -like '允许执行*') 'Approval sidebar did not render the gate'
     $addr = $env:AGENT2SSH_DAEMON_ADDR
     $transport = [Net.Http.HttpClientHandler]::new()
     $transport.UseProxy = $false
@@ -385,6 +428,7 @@ function Test-Review {
             }
             $info = [Diagnostics.ProcessStartInfo]::new($path)
             $info.UseShellExecute = $false
+            $info.Environment['AGENT2SSH_LAYOUT_DIR'] = $layoutState
             $info.Environment['AGENT2SSH_DAEMON_ADDR'] = $relayAddr
             $probe = [Diagnostics.Process]::Start($info)
             for ($i=0; $i -lt 100 -and $probe.MainWindowHandle -eq [IntPtr]::Zero -and !$probe.HasExited; $i++) {
@@ -600,7 +644,23 @@ if ($TabsFixture -or $LifecycleRound -or $SftpFixture -or $SplitFixture -or $Wor
 if ($SftpFixture -or $SplitFixture -or $WorkspaceFixture) { . "$PSScriptRoot/sftp-view.ps1" }
 if ($SplitFixture -or $WorkspaceFixture) { . "$PSScriptRoot/split-view.ps1" }
 if ($WorkspaceFixture) { . "$PSScriptRoot/workspace-view.ps1" }
-$app=[Diagnostics.Process]::Start($path)
+if ($P1Fixture) {
+    # The file panel helpers live with the SFTP view; the P1 cards reuse them.
+    . "$PSScriptRoot/sftp-view.ps1"
+    . "$PSScriptRoot/p1-view.ps1"
+}
+if ($SwitchFixture) {
+    $env:AGENT2SSH_SWITCH_PACKAGE = $Package
+    . "$PSScriptRoot/switch-view.ps1" -SwitchOutput $SwitchOutput
+    return
+}
+# Each run gets its own layout store: a stored mode from an earlier session must not
+# decide which regions this run starts with.
+$layoutState = Join-Path ([IO.Directory]::CreateTempSubdirectory('Agent2SSH-LayoutState-').FullName) 'layout'
+$layoutStart = [Diagnostics.ProcessStartInfo]::new($path)
+$layoutStart.UseShellExecute = $false
+$layoutStart.Environment['AGENT2SSH_LAYOUT_DIR'] = $layoutState
+$app=[Diagnostics.Process]::Start($layoutStart)
 $viewFailed = $false
 try {
     for($i=0; $i -lt 100; $i++){
@@ -624,12 +684,14 @@ try {
     }
 
     Activate-TestWindow
+    Hold-Foreground
     Assert-View ((Get-Label PreviewStatus) -like '*回读成功*') 'Startup'
     Assert-Anchor
     if ($SftpFixture) { Test-SftpView; return }
     if ($TabsFixture) { Test-TerminalTabs; return }
     if ($SplitFixture) { Test-SplitView; return }
     if ($WorkspaceFixture) { Test-WorkspaceView; return }
+    if ($P1Fixture) { Test-P1View; return }
     if ($ManagementFixture) { Test-ManagementView; return }
     if ($LifecycleRound) { Test-Lifecycle; return }
     if ($ReviewFixture) { Test-Review; return }
@@ -686,11 +748,21 @@ try {
     throw
 } finally {
     $closeFailure = $null
+    try { Release-Foreground } catch {}
     if(!$app.HasExited) {
         [void]$app.CloseMainWindow()
-        if (!$app.WaitForExit(800) -and $window) {
+        # The close confirmation can appear a moment after the request, so retry it rather than
+        # checking once: a live PTY is exactly what the dialog is for.
+        for ($attempt = 0; $attempt -lt 8 -and !$app.WaitForExit(400); $attempt++) {
+            if (!$window) { continue }
             try {
-                $confirm = Get-Control PrimaryButton
+                $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                    [System.Windows.Automation.PropertyCondition]::new(
+                        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                        [System.Windows.Automation.ControlType]::Button))
+                $confirm = $buttons | Where-Object {
+                    $_.Current.AutomationId -eq 'PrimaryButton' -or $_.Current.Name -in @('退出','关闭','删除','确定')
+                } | Select-Object -First 1
                 if ($confirm) {
                     $confirm.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
                 }
