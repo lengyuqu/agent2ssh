@@ -15,6 +15,12 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
+    // Named pivot indices keep call sites from drifting when a page is inserted.
+    private const int CredentialPaneIndex = 0;
+    private const int KeyPaneIndex = 1;
+    private const int ProxyPaneIndex = 3;
+    private const int SnippetPaneIndex = 5;
+
     private HostGroup[] hostGroups = [];
     private AuthPrompt[] authPrompts = [];
     private CredentialStatus? credentials;
@@ -42,8 +48,11 @@ public sealed partial class MainWindow
 
     private void ManagementTabChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ReferenceEquals(e.OriginalSource, ManagementTabs) && ManagementPage.Visibility == Visibility.Visible &&
-            client is { } source) _ = LoadManagement(source);
+        if (!ReferenceEquals(e.OriginalSource, ManagementTabs)) return;
+        // Paint the newly selected page before the read returns, so its empty state and its
+        // controls are readable immediately instead of after a round trip.
+        if (ManagementTabs.SelectedIndex == SnippetPaneIndex) PaintSnippets();
+        if (ManagementPage.Visibility == Visibility.Visible && client is { } source) _ = LoadManagement(source);
     }
 
     private void ManagementSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateManagementActions();
@@ -107,24 +116,30 @@ public sealed partial class MainWindow
     private async Task LoadManagementTab(ReviewConnection connection, int request, int tab, CancellationToken ct)
     {
         var source = connection.Client;
-        if (tab == 0 && source.Supports("secrets.unlock"))
+        if (tab == CredentialPaneIndex && source.Supports("secrets.unlock"))
         {
             var status = await source.Credentials(ct);
             if (!IsCurrentReview(connection) || request != managementRead) return;
             credentials = status;
             await ReadPrompts(connection);
         }
-        else if (tab == 1 && source.Supports("keys.manage"))
+        else if (tab == KeyPaneIndex && source.Supports("keys.manage"))
         {
             var keys = await source.Keys(ct);
             if (!IsCurrentReview(connection) || request != managementRead) return;
             SetItems(KeyList, keys, (KeyList.SelectedItem as ManagedKey)?.Name, item => item.Name);
         }
-        else if (tab == 3 && source.Supports("proxies.write"))
+        else if (tab == ProxyPaneIndex && source.Supports("proxies.write"))
         {
             var proxies = await source.Proxies(ct);
             if (!IsCurrentReview(connection) || request != managementRead) return;
             SetItems(ProxyList, proxies, (ProxyList.SelectedItem as HostProxy)?.Id, item => item.Id);
+        }
+        else if (tab == SnippetPaneIndex)
+        {
+            await LoadSnippets(source, ct);
+            if (!IsCurrentReview(connection) || request != managementRead) return;
+            PaintSnippets();
         }
     }
 
@@ -157,6 +172,11 @@ public sealed partial class MainWindow
         HostEdit.IsEnabled = canWrite && selected != null;
         HostDelete.IsEnabled = canWrite && selected != null && selected.Name is not ("." or ".." or "import");
         HostImport.IsEnabled = ready && Supports("hosts.import_path");
+        // PW05: the Netcatty entry exists only when the daemon declares the capability, so an
+        // older daemon never shows an action that would answer 404.
+        HostImportNetcatty.Visibility = ready && Supports("netcatty.import")
+            ? Visibility.Visible : Visibility.Collapsed;
+        HostImportNetcatty.IsEnabled = ready && Supports("netcatty.import");
         HostFingerprint.IsEnabled = ready && Supports("hosts.fingerprint") &&
             selected != null && selected.Name is not ("." or "..");
         bool retained = selected != null && IsRetained(selected.Name);
@@ -283,9 +303,17 @@ public sealed partial class MainWindow
     private async Task<bool> EditDialog(string title, string primary, FrameworkElement fields, Func<Task> apply,
         CancellationToken ct)
     {
+        // Two ContentDialogs on one XamlRoot crash the window inside combase (E_UNEXPECTED), so a
+        // second request is refused rather than allowed to race the first. The flag is released
+        // only after ShowAsync has returned, which is when the dialog is really gone.
         if (editDialogOpen || closeDialog) return false;
+        editDialogOpen = true;
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         AutomationProperties.SetAutomationId(message, "ManagementDialogMessage");
+        // A TextBlock's text is not its automation Name; publishing it as help text makes the
+        // dialog body readable to a screen reader and to the window tests.
+        message.RegisterPropertyChangedCallback(TextBlock.TextProperty, (sender, _) =>
+            AutomationProperties.SetHelpText((TextBlock)sender!, ((TextBlock)sender!).Text));
         var stack = new StackPanel { Spacing = 10 };
         stack.Children.Add(fields);
         stack.Children.Add(message);
@@ -329,17 +357,29 @@ public sealed partial class MainWindow
             {
                 fields.IsHitTestVisible = true;
                 dialog.IsPrimaryButtonEnabled = !needsRefresh && !ct.IsCancellationRequested;
+                // The Closing handler vetoes while a submission is in flight. Clear that flag
+                // before completing the deferral, or the dialog stays up after a successful
+                // apply and every later read of the window fails.
                 submitting = false;
                 deferral.Complete();
             }
         };
-        editDialogOpen = true;
         try { return await dialog.ShowAsync() == ContentDialogResult.Primary; }
         finally { editDialogOpen = false; }
     }
 
-    private Task<bool> ConfirmManagement(string title, string primary, string text, Func<Task> apply, CancellationToken ct) =>
-        EditDialog(title, primary, new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }, apply, ct);
+    private Task<bool> ConfirmManagement(string title, string primary, string text, Func<Task> apply, CancellationToken ct,
+        FrameworkElement? content = null)
+    {
+        // The body goes in the dialog's own message block, which is what the error path writes
+        // into and what carries the accessible text; `content` adds a table or form above it.
+        var body = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        AutomationProperties.SetAutomationId(body, "ManagementDialogBody");
+        AutomationProperties.SetHelpText(body, text);
+        body.Text = text;
+        var fields = content == null ? (FrameworkElement)body : Form(content, body);
+        return EditDialog(title, primary, fields, apply, ct);
+    }
 
     private static TextBox Field(string id, string header, string? text = null)
     {

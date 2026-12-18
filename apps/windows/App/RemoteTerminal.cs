@@ -22,17 +22,18 @@ public sealed partial class MainWindow
     private void Page(FrameworkElement page)
     {
         remotePage = page != TerminalPage;
-        SshTabs.Visibility = TerminalTools.Visibility = remotePage ? Visibility.Collapsed : Visibility.Visible;
         ActivityPage.Visibility = page == ActivityPage ? Visibility.Visible : Visibility.Collapsed;
         ManagementPage.Visibility = page == ManagementPage ? Visibility.Visible : Visibility.Collapsed;
         TerminalPage.Visibility = remotePage ? Visibility.Collapsed : Visibility.Visible;
         if (SidebarOverlays) SetHostSidebar(false);
+        // Tabs and the command bar belong to the terminal page; a mode change or a page
+        // change only reflows the grid, it never recreates a session.
+        ApplyLayout();
         SyncFiles();
         if (remotePage)
         {
             CancelComposition();
             if (page == ManagementPage) ManagementTab.Focus(FocusState.Programmatic);
-            else if (ReviewTabs.SelectedIndex == 0) ApprovalsTab.Focus(FocusState.Programmatic);
             else ActivityTab.Focus(FocusState.Programmatic);
         }
         else
@@ -50,7 +51,7 @@ public sealed partial class MainWindow
 
     private void ShowActivity(object sender, RoutedEventArgs e)
     {
-        ReviewTabs.SelectedIndex = 1;
+        ReviewTabs.SelectedIndex = ActivityPaneIndex;
         Page(ActivityPage);
         UpdateActivity();
         if (review is { } connection) RenderEvents(connection);
@@ -158,10 +159,13 @@ public sealed partial class MainWindow
         var selected = HostList.SelectedItem as Item;
         bool current = selected != null && FindTerminalTab(selected.Host) != null;
         OpenHost.Content = current ? "返回终端" : "打开终端";
-        OpenHost.IsEnabled = selected != null && (current || CanOpenNewTerminal());
-        OpenHostNewTab.IsEnabled = selected != null && CanOpenNewTerminal();
-        OpenHostSplit.IsEnabled = selected != null && currentPane != null && CanOpenNewTerminal();
+        // A collected batch disables the single-host actions so a click cannot open a host
+        // the user is about to delete.
+        OpenHost.IsEnabled = !batchMode && selected != null && (current || CanOpenNewTerminal());
+        OpenHostNewTab.IsEnabled = !batchMode && selected != null && CanOpenNewTerminal();
+        OpenHostSplit.IsEnabled = !batchMode && selected != null && currentPane != null && CanOpenNewTerminal();
         SplitTerminal.IsEnabled = currentPane != null && CanOpenNewTerminal();
+        UpdateBatchBar();
         UpdateManagementActions();
     }
 

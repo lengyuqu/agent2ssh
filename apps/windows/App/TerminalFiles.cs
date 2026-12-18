@@ -14,8 +14,10 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
-    private bool filesOpen, paintingFiles;
+    private bool paintingFiles;
     private TerminalPane? paintedFileTab;
+
+    private bool filesOpen => ModePreferences.Shows(LayoutRegion.Files);
 
     private TerminalFileApi? FileApi(TerminalPane tab) =>
         !tab.Files.Closed && tab.Session.Writable && tab.Session.Id is Guid id && client == tab.Source &&
@@ -24,15 +26,24 @@ public sealed partial class MainWindow
     private void ToggleFiles(object sender, RoutedEventArgs e)
     {
         if (currentPane == null || remotePage) return;
-        filesOpen = !filesOpen;
-        SyncFiles();
-        if (!filesOpen) FocusTerminal();
+        // The file panel is a layout region; its switch and this button share one preference.
+        bool open = !ModePreferences.Shows(LayoutRegion.Files);
+        ModePreferences[LayoutRegion.Files] = open ? RegionState.On : RegionState.Off;
+        ApplyLayout();
+        SaveLayout();
+        SyncLayoutSwitches();
+        if (!open) FocusTerminal();
     }
 
     private void SizeFilePanel()
     {
-        if (FilesPanel.Visibility == Visibility.Visible)
-            FilesPanel.Height = Math.Clamp(TerminalPage.ActualHeight * .48, 135, 320);
+        if (FilesPanel == null || FilesPanel.Visibility != Visibility.Visible) return;
+        // The stored ratio is the user's intent; a short window only compresses the
+        // rendered height and never writes the compressed value back.
+        double available = TerminalPage.ActualHeight;
+        if (available <= 0) return;
+        double wanted = available * ModePreferences.FileHeight;
+        FilesPanel.Height = Math.Clamp(wanted, 135, Math.Max(135, available - 120));
     }
 
     private void SyncFiles()
@@ -41,6 +52,12 @@ public sealed partial class MainWindow
         int transfers = Panes.Count(tab => tab.Files.Transfer != null);
         FilesToggle.IsEnabled = currentPane != null && !remotePage;
         FilesToggle.Content = transfers == 0 ? "文件" : $"文件 ({transfers})";
+        // The transfer summary stays reachable after the panel or the strip collapses.
+        if (ResidentTransfer != null && mode == LayoutMode.Focus)
+        {
+            ResidentTransfer.Text = transfers == 0 ? "" : $"传输 {transfers}";
+            ResidentTransfer.Visibility = transfers == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
         if (currentPane is not { } tab || remotePage || !filesOpen)
         {
             FilesPanel.Visibility = Visibility.Collapsed;
@@ -58,7 +75,8 @@ public sealed partial class MainWindow
         PaintFiles(tab);
     }
 
-    private bool FilesVisible(TerminalPane tab) => !closed && !remotePage && filesOpen && currentPane == tab;
+    private bool FilesVisible(TerminalPane tab) =>
+        !closed && !remotePage && filesOpen && currentPane == tab && FilesPanel.Visibility == Visibility.Visible;
 
     private async Task ReadFiles(TerminalPane tab, TerminalFileBrowser browser, string path)
     {
@@ -150,7 +168,19 @@ public sealed partial class MainWindow
         FileUpload.IsEnabled = local && remote && localCount > 0;
         FileDownload.IsEnabled = local && remote && remoteCount > 0;
         FileCancel.IsEnabled = files.Transfer is { Stop.IsCancellationRequested: false };
+        // PW07: the continue button exists only when the daemon can resume and the failed job left
+        // a resumable file; an older daemon hides it instead of failing on click.
+        bool resumable = files.Transfer is { CanResume: true } && tab.Source.Supports("sftp.terminal.resume") &&
+            !files.Working;
+        FileResume.Visibility = resumable ? Visibility.Visible : Visibility.Collapsed;
         InsertRemotePath.IsEnabled = connected && files.Remote.Settled && remoteCount == 1;
+        // PW06: preview needs one regular file and, for the remote side, the daemon capability.
+        bool previewable = files.Remote.Settled && remoteCount == 1 &&
+            FileRemoteList.SelectedItem is TerminalFileEntry { Regular: true } &&
+            tab.Source.Supports("sftp.terminal.read");
+        bool localPreviewable = files.Local.Settled && localCount == 1 &&
+            FileLocalList.SelectedItem is TerminalFileEntry { Regular: true };
+        PreviewRemoteFile.IsEnabled = previewable || localPreviewable;
         UpdateTerminalDirectoryButton();
         FileStatus.Text = files.Status ?? files.Remote.Error ?? files.Local.Error ??
             (!tab.Source.Supports("sftp.terminal") ? "当前 daemon 未声明终端 SFTP 能力" :
@@ -213,8 +243,11 @@ public sealed partial class MainWindow
 
     private void FileDoubleTap(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (currentPane is not { } tab || sender is not ListView { SelectedItem: TerminalFileEntry { Directory: true } entry } list ||
+        if (currentPane is not { } tab || sender is not ListView { SelectedItem: TerminalFileEntry entry } list ||
             list.SelectedItems.Count != 1) return;
+        // PW06: a directory still navigates; a regular file opens the read-only preview.
+        if (entry.Regular) { _ = PreviewSelection(); return; }
+        if (!entry.Directory) return;
         var browser = tab.Files.Browser(Equals(list.Tag, "remote"));
         if (!browser.Settled) return;
         try { _ = ReadFiles(tab, browser, WindowsTerminalFiles.Join(browser.Remote, browser.Path, entry.Name)); }

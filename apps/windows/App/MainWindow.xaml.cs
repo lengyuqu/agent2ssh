@@ -55,19 +55,29 @@ public sealed partial class MainWindow : Window
         BindSurface(demoSurface, null);
         TerminalLayoutHost.Children.Add(demoSurface);
         BindDividerDrag();
+        BindLayoutRegions();
         TerminalLayoutHost.SizeChanged += (_, _) => LayoutPaneSurfaces();
         RenderPaneLayout();
         BindInput();
         BindRemote();
-        Root.SizeChanged += (_, _) => LayoutHostSidebar();
+        Root.SizeChanged += (_, _) => OnShellResized();
         reviewClock.Tick += (_, _) => TickReview();
+        // The stored mode decides the first layout, so it is read before the first terminal pass.
+        LoadLayout();
         Root.Loaded += (_, _) =>
         {
             double scale = Root.XamlRoot.RasterizationScale;
             AppWindow.ResizeClient(new SizeInt32((int)(970 * scale), (int)(690 * scale)));
             Root.XamlRoot.Changed += RootChanged;
             TerminalPage.SizeChanged += (_, _) => SizeFilePanel();
-            Root.DispatcherQueue.TryEnqueue(Reset);
+            Root.DispatcherQueue.TryEnqueue(() =>
+            {
+                ApplyLayout();
+                Reset();
+                // Standard mode shows the host panel, so its list has to be filled: opening a
+                // panel is what loads hosts, and the panel is already open here.
+                if (sidebarOpen && finding == null && inventory == null) _ = DiscoverHosts();
+            });
         };
         Activated += (_, e) =>
         {
@@ -97,6 +107,14 @@ public sealed partial class MainWindow : Window
     {
         LayoutTerminal();
         RefreshVisiblePanes();
+    }
+
+    // Window resizes reflow the shell but never write a preference: a snapped or narrow
+    // window is a temporary layout decision, not a user choice.
+    private void OnShellResized()
+    {
+        LayoutHostSidebar();
+        ApplyLayout();
     }
 
     private void OnReload(object sender, RoutedEventArgs e) => Reset();

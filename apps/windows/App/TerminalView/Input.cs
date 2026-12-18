@@ -164,12 +164,26 @@ public sealed partial class MainWindow
     private async void OnKey(object sender, KeyRoutedEventArgs e)
     {
         bool ctrl = Held(VirtualKey.Control), shift = Held(VirtualKey.Shift), alt = Held(VirtualKey.Menu);
-        if (e.Key == VirtualKey.Escape && sidebarOpen && SidebarOverlays &&
-            ReferenceEquals(FocusManager.GetFocusedElement(Root.XamlRoot), HostsTab))
+        // Layout keys run before the terminal sees the key, but never while an IME owns
+        // the composition or a modal dialog is open.
+        if (LayoutKey(e.Key, ctrl, shift, alt))
         {
             e.Handled = true;
-            SetHostSidebar(false, focusSearch: true);
             return;
+        }
+        if (e.Key == VirtualKey.Escape)
+        {
+            // Esc unwinds the file preview first, then the temporary layout preview; a bare Esc
+            // still reaches the terminal.
+            if (PreviewKeyEscape()) { e.Handled = true; return; }
+            if (peeking != null) { e.Handled = true; EndPeek(); return; }
+            if (sidebarOpen && SidebarOverlays &&
+                ReferenceEquals(FocusManager.GetFocusedElement(Root.XamlRoot), HostsTab))
+            {
+                e.Handled = true;
+                SetHostSidebar(false, focusSearch: true);
+                return;
+            }
         }
         if (ctrl && alt && !shift && !remotePage && currentPane?.Group.Layout is PaneBranch &&
             e.Key is VirtualKey.Left or VirtualKey.Right)

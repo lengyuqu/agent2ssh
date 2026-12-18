@@ -120,6 +120,9 @@ public sealed partial class MainWindow
         var (vault, clearUnlock) = InlineVault(source, vaultTask.Result, ct);
         var fields = Form(alias, address, user, port, group, proxy, jump, keyField, managed,
             vault, password.View, passphrase.View, tags, env, role, owner, init, risk, ai);
+        // A conflict is detected inside the dialog (the daemon answers 409) but explained after it
+        // closes: a second ContentDialog cannot open while the first is still up.
+        HostEntry? conflicted = null;
         try
         {
             await EditDialog(original == null ? "新增 SSH 主机" : $"编辑 {original.Name}", "保存", fields, async () =>
@@ -142,7 +145,17 @@ public sealed partial class MainWindow
                 string? newPassphrase = passphrase.Read();
                 if (password.Changed || passphrase.Changed)
                     await RequireUnlocked(source, ct);
-                var saved = await source.SaveHost(original, profile, newPassword, newPassphrase, ct);
+                HostEntry saved;
+                try
+                {
+                    saved = await source.SaveHost(original, profile, newPassword, newPassphrase, ct);
+                }
+                catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.Conflict)
+                {
+                    // Keep the draft: the comparison needs it, and the user may still want it.
+                    conflicted = profile;
+                    throw;
+                }
                 password.Clear();
                 passphrase.Clear();
                 HostManagementNotice.Text = $"已保存 {saved.Name}";
@@ -164,6 +177,15 @@ public sealed partial class MainWindow
             passphrase.Clear();
             clearUnlock();
         }
+        // PW27: the daemon refused because the profile moved underneath the editor, so show the
+        // three columns instead of leaving the user with a one-line rejection.
+        if (conflicted is { } draft && original is { } before && !closed && client == source)
+        {
+            HostEntry? current = null;
+            try { current = (await source.Hosts(ct)).FirstOrDefault(item => item.Name == before.Name); }
+            catch (Exception) { }
+            if (current != null) await ShowHostConflict(source, before, current, draft, ct);
+        }
     }
 
     private async void DeleteHost(object sender, RoutedEventArgs e)
@@ -180,21 +202,6 @@ public sealed partial class MainWindow
                 {
                     await source.DeleteHost(item.Host.Name, ct);
                     HostManagementNotice.Text = $"已删除 {item.Host.Name}";
-                }, ct);
-        });
-    }
-
-    private async void ImportHosts(object sender, RoutedEventArgs e)
-    {
-        await RunManagement(async (source, ct) =>
-        {
-            var (path, input) = PathField("HostImportPath", "OpenSSH 配置文件");
-            await EditDialog("导入 SSH 主机", "导入",
-                Form(new TextBlock { Text = "留空使用默认 .ssh/config。导入只添加新的别名。", TextWrapping = TextWrapping.Wrap }, path),
-                async () =>
-                {
-                    var added = await source.ImportHosts(Optional(input), ct);
-                    HostManagementNotice.Text = $"已导入 {added.Length} 台主机";
                 }, ct);
         });
     }

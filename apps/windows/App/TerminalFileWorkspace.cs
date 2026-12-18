@@ -48,6 +48,21 @@ internal sealed class FileTransferJob(FileTransferPlan plan) : IDisposable
     internal int Completed;
     internal DateTime RefreshAfter;
 
+    /// <summary>
+    /// PW07: the one file a retry can continue, set when a transfer failed or was cancelled while
+    /// the daemon was keeping a partial. Only a resumable failure sets this; a refused or
+    /// completed transfer leaves it null so no "continue" is offered for work that cannot resume.
+    /// </summary>
+    internal string? ResumableFile { get; set; }
+
+    /// <summary>The destination the partial belongs to, captured with the file so a retry cannot
+    /// be pointed at a different path by a later selection.</summary>
+    internal string? ResumableLocal { get; set; }
+    internal string? ResumableRemote { get; set; }
+    internal bool ResumableReplace { get; set; }
+
+    internal bool CanResume => ResumableFile != null;
+
     public void Dispose() => Stop.Dispose();
 }
 

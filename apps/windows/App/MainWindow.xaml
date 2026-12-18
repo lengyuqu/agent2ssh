@@ -10,6 +10,15 @@
                 <Setter Property="Padding" Value="10,6"/>
                 <Setter Property="Foreground" Value="#D8E1EF"/>
             </Style>
+            <Style x:Key="NavButton" TargetType="Button">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Width" Value="56"/>
+                <Setter Property="Height" Value="52"/>
+                <Setter Property="Foreground" Value="#C6D2E4"/>
+                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            </Style>
             <DataTemplate x:Key="TerminalFileEntryTemplate">
                 <Grid ColumnSpacing="10">
                     <Grid.ColumnDefinitions>
@@ -30,25 +39,77 @@
             </DataTemplate>
         </Grid.Resources>
         <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="NavColumn" Width="64"/>
             <ColumnDefinition x:Name="SidebarColumn" Width="0"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
-            <RowDefinition Height="42"/>
-            <RowDefinition Height="42"/>
-            <RowDefinition Height="48"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="50"/>
-            <RowDefinition Height="32"/>
+            <RowDefinition x:Name="TitleRow" Height="42"/>
+            <RowDefinition x:Name="TabRow" Height="42"/>
+            <RowDefinition x:Name="ToolsRow" Height="48"/>
+            <RowDefinition x:Name="ResidentRow" Height="0"/>
+            <RowDefinition x:Name="ContentRow" Height="*"/>
+            <RowDefinition x:Name="QueueRow" Height="50"/>
+            <RowDefinition x:Name="FootRow" Height="32"/>
         </Grid.RowDefinitions>
-        <Button x:Name="HostsTab" Grid.ColumnSpan="2" Click="ToggleHostSidebar" HorizontalAlignment="Left" Margin="10,0,0,0"
+
+        <!-- nav: the page rail. Collapsing it keeps every destination in the title menu. -->
+        <Grid x:Name="NavRail" Grid.RowSpan="7" Width="64" Background="#101620" BorderThickness="0,0,1,0" BorderBrush="#222B3A">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Spacing="2" Margin="0,8,0,0">
+                <Button x:Name="TerminalTab" Click="ShowTerminal" Style="{StaticResource NavButton}"
+                        AutomationProperties.Name="终端" ToolTipService.ToolTip="终端">
+                    <StackPanel Spacing="2">
+                        <FontIcon Glyph="&#xE756;" FontSize="16" HorizontalAlignment="Center"/>
+                        <TextBlock Text="终端" FontSize="11" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+                <Button x:Name="ActivityTab" Click="ShowActivity" Style="{StaticResource NavButton}"
+                        AutomationProperties.Name="活动" ToolTipService.ToolTip="活动">
+                    <StackPanel Spacing="2">
+                        <FontIcon Glyph="&#xE9D9;" FontSize="16" HorizontalAlignment="Center"/>
+                        <TextBlock Text="活动" FontSize="11" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+                <Button x:Name="ApprovalsTab" Click="ShowApprovals" Style="{StaticResource NavButton}"
+                        AutomationProperties.Name="审批" ToolTipService.ToolTip="审批侧栏">
+                    <StackPanel Spacing="2">
+                        <FontIcon Glyph="&#xE8FB;" FontSize="16" HorizontalAlignment="Center"/>
+                        <TextBlock x:Name="ApprovalsNavLabel" Text="审批" FontSize="11" HorizontalAlignment="Center"/>
+                        <TextBlock x:Name="ApprovalsTabLabel" Text="审批" Visibility="Collapsed"/>
+                    </StackPanel>
+                </Button>
+                <Button x:Name="ManagementTab" Click="ShowManagement" Style="{StaticResource NavButton}"
+                        AutomationProperties.Name="管理" ToolTipService.ToolTip="管理">
+                    <StackPanel Spacing="2">
+                        <FontIcon Glyph="&#xE72E;" FontSize="16" HorizontalAlignment="Center"/>
+                        <TextBlock Text="管理" FontSize="11" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+            <Button Grid.Row="2" Click="OpenLayoutFlyout" Style="{StaticResource NavButton}" Margin="0,0,0,8"
+                    AutomationProperties.Name="布局" ToolTipService.ToolTip="布局与工具栏 · Ctrl+Shift+L">
+                <StackPanel Spacing="2">
+                    <FontIcon Glyph="&#xE7C4;" FontSize="16" HorizontalAlignment="Center"/>
+                    <TextBlock Text="布局" FontSize="11" HorizontalAlignment="Center"/>
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <!-- The title band keeps caption space, one drag area and the layout entry. -->
+        <Button x:Name="HostsTab" Grid.Row="0" Grid.Column="1" Click="ToggleHostSidebar" HorizontalAlignment="Left" Margin="10,0,0,0"
                 AutomationProperties.Name="主机侧栏" ToolTipService.ToolTip="显示主机侧栏 · Ctrl+Shift+H">
             <StackPanel Orientation="Horizontal" Spacing="7">
                 <FontIcon Glyph="&#xE700;" FontSize="14"/>
                 <TextBlock Text="主机"/>
             </StackPanel>
         </Button>
-        <Grid x:Name="TitleRegion" Grid.ColumnSpan="2" Background="Transparent" ColumnSpacing="10" Margin="92,0,414,0">
+        <Grid x:Name="TitleRegion" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Background="Transparent"
+              ColumnSpacing="10" Margin="96,0,392,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
@@ -62,18 +123,179 @@
             <TextBlock Grid.Column="3" x:Name="TitleLabel" Text="离线终端" Foreground="#B5C0D2"
                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         </Grid>
-        <StackPanel Grid.ColumnSpan="2" HorizontalAlignment="Right" Margin="0,0,154,0" Orientation="Horizontal" Spacing="6">
-            <Button x:Name="TerminalTab" Click="ShowTerminal" Content="终端" />
-            <Button x:Name="ApprovalsTab" Click="ShowApprovals" Content="审批" />
-            <Button x:Name="ActivityTab" Click="ShowActivity" Content="活动" />
-            <Button x:Name="ManagementTab" Click="ShowManagement" Content="管理" />
+        <TextBlock x:Name="LayoutNotice" Grid.Row="0" Grid.Column="2" VerticalAlignment="Center"
+                   Margin="0,0,430,0" Foreground="#F0B67F" FontSize="12" Visibility="Collapsed"
+                   TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+        <StackPanel Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" HorizontalAlignment="Right" Margin="0,0,154,0"
+                    Orientation="Horizontal" Spacing="4">
+            <Button x:Name="LayoutButton" Click="OpenLayoutFlyout" AutomationProperties.Name="布局与工具栏"
+                    ToolTipService.ToolTip="布局与工具栏 · Ctrl+Shift+L">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon Glyph="&#xE7C4;" FontSize="14"/>
+                    <TextBlock x:Name="ModeName" Text="标准" FontSize="12"/>
+                    <FontIcon Glyph="&#xE70D;" FontSize="10"/>
+                </StackPanel>
+                <Button.Flyout>
+                    <Flyout x:Name="LayoutFlyout" Placement="Bottom">
+                        <StackPanel Width="430" Spacing="10">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="布局与工具栏" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" Text="Ctrl+Shift+L" FontSize="12" Foreground="#8A99B0" VerticalAlignment="Center"/>
+                            </Grid>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <RadioButton x:Name="LayoutStandard" GroupName="LayoutModes" Content="标准" Checked="LayoutModeChecked"/>
+                                <RadioButton x:Name="LayoutCompact" GroupName="LayoutModes" Content="紧凑" Checked="LayoutModeChecked"/>
+                                <RadioButton x:Name="LayoutFocus" GroupName="LayoutModes" Content="专注" Checked="LayoutModeChecked"/>
+                            </StackPanel>
+                            <TextBlock Text="按模式单独记忆，更改立即生效。" FontSize="12" Foreground="#8A99B0" TextWrapping="Wrap"/>
+                            <ScrollViewer MaxHeight="330">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="窗口" FontSize="12" FontWeight="SemiBold" Foreground="#A4B4CD"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <ToggleButton x:Name="RegionNav" Tag="Nav" Content="功能导航" Click="LayoutRegionClick"/>
+                                        <ToggleButton x:Name="RegionFoot" Tag="Foot" Content="状态栏" Click="LayoutRegionClick"/>
+                                    </StackPanel>
+                                    <TextBlock Text="主机" FontSize="12" FontWeight="SemiBold" Foreground="#A4B4CD"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <ToggleButton x:Name="RegionSide" Tag="Side" Content="主机面板" Click="LayoutRegionClick"/>
+                                        <ToggleButton x:Name="RegionHosts" Tag="Hosts" Content="主机工具栏" Click="LayoutRegionClick"/>
+                                    </StackPanel>
+                                    <TextBlock Text="终端" FontSize="12" FontWeight="SemiBold" Foreground="#A4B4CD"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <ToggleButton x:Name="RegionTabs" Tag="Tabs" Content="会话标签" Click="LayoutRegionClick"/>
+                                        <ToggleButton x:Name="RegionTools" Tag="Tools" Content="终端工具栏" Click="LayoutRegionClick"/>
+                                        <ToggleButton x:Name="RegionHeaders" Tag="Headers" Content="分屏标题栏" Click="LayoutRegionClick"/>
+                                    </StackPanel>
+                                    <TextBlock Text="文件" FontSize="12" FontWeight="SemiBold" Foreground="#A4B4CD"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <ToggleButton x:Name="RegionFiles" Tag="Files" Content="文件面板" Click="LayoutRegionClick"/>
+                                        <ToggleButton x:Name="RegionFileBar" Tag="FileBar" Content="文件总工具栏" Click="LayoutRegionClick"/>
+                                        <ToggleButton x:Name="RegionQueue" Tag="Queue" Content="传输进度条" Click="LayoutRegionClick"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <ToggleButton x:Name="RegionLocal" Tag="Local" Content="本机工具栏" Click="LayoutRegionClick"/>
+                                        <ToggleButton x:Name="RegionRemote" Tag="Remote" Content="远端工具栏" Click="LayoutRegionClick"/>
+                                    </StackPanel>
+                                    <TextBlock Text="审阅与管理" FontSize="12" FontWeight="SemiBold" Foreground="#A4B4CD"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <ToggleButton x:Name="RegionReview" Tag="Review" Content="审批侧栏" Click="LayoutRegionClick"/>
+                                        <ToggleButton x:Name="RegionGate" Tag="Gate" Content="审批工具栏" Click="LayoutRegionClick"/>
+                                        <ToggleButton x:Name="RegionActivity" Tag="Activity" Content="活动工具栏" Click="LayoutRegionClick"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <ToggleButton x:Name="RegionAudit" Tag="Audit" Content="审计筛选栏" Click="LayoutRegionClick"/>
+                                        <ToggleButton x:Name="RegionCreds" Tag="Creds" Content="凭据工具栏" Click="LayoutRegionClick"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </ScrollViewer>
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Text="主机栏" FontSize="12" VerticalAlignment="Center"/>
+                                    <NumberBox x:Name="SidebarWidthBox" Width="86" Minimum="200" Maximum="320"
+                                               SpinButtonPlacementMode="Compact" SmallChange="5"
+                                               ValueChanged="SidebarWidthValueChanged" AutomationProperties.Name="主机栏宽度"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Text="文件高度" FontSize="12" VerticalAlignment="Center"/>
+                                    <NumberBox x:Name="FileHeightBox" Width="86" Minimum="26" Maximum="60"
+                                               SpinButtonPlacementMode="Compact" SmallChange="1"
+                                               ValueChanged="FileHeightValueChanged" AutomationProperties.Name="文件高度"/>
+                                </StackPanel>
+                                <CheckBox Grid.Column="2" x:Name="EdgePeekBox" Content="靠近边缘预览" Click="EdgePeekClick"
+                                          AutomationProperties.Name="靠近边缘预览"/>
+                            </Grid>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="LayoutReset" Click="LayoutResetClick" Content="恢复当前模式默认"/>
+                                <Button Grid.Column="1" x:Name="LayoutDone" Click="CloseLayoutFlyout" Content="完成"
+                                        AutomationProperties.AutomationId="LayoutDone" Style="{StaticResource AccentButtonStyle}"/>
+                            </Grid>
+                        </StackPanel>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
+            <Button x:Name="ExitFocus" Click="ExitFocusMode" Visibility="Collapsed" AutomationProperties.Name="退出专注"
+                    ToolTipService.ToolTip="退出专注并恢复进入前的布局">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon Glyph="&#xE72B;" FontSize="13"/>
+                    <TextBlock Text="退出专注" FontSize="12"/>
+                </StackPanel>
+            </Button>
+            <!-- The overflow menu is the recovery entry for a collapsed rail and for focus
+                 mode, so every destination stays reachable without the navigation column. -->
+            <Button x:Name="PageMenu" AutomationProperties.Name="页面与工具菜单" ToolTipService.ToolTip="页面与工具">
+                <FontIcon Glyph="&#xE712;" FontSize="15"/>
+                <Button.Flyout>
+                    <MenuFlyout Placement="BottomEdgeAlignedRight">
+                        <MenuFlyoutItem x:Name="MenuTerminal" Text="终端" Click="ShowTerminal"
+                                        AutomationProperties.AutomationId="MenuTerminal"
+                                        KeyboardAcceleratorTextOverride="Ctrl+Tab"/>
+                        <MenuFlyoutItem x:Name="MenuActivity" Text="活动" Click="ShowActivity"
+                                        AutomationProperties.AutomationId="MenuActivity"/>
+                        <MenuFlyoutItem x:Name="MenuApprovals" Text="审批" Click="ShowApprovals"
+                                        AutomationProperties.AutomationId="MenuApprovals"/>
+                        <MenuFlyoutItem x:Name="MenuManagement" Text="管理" Click="ShowManagement"
+                                        AutomationProperties.AutomationId="MenuManagement"/>
+                        <MenuFlyoutItem x:Name="MenuSnippets" Text="命令片段" Click="ShowSnippets"
+                                        AutomationProperties.AutomationId="MenuSnippets"/>
+                        <MenuFlyoutItem x:Name="MenuTunnels" Text="隧道" Click="ShowTunnels"
+                                        AutomationProperties.AutomationId="MenuTunnels"/>
+                        <MenuFlyoutItem x:Name="MenuExecute" Text="执行命令…" Click="ShowExecution"
+                                        AutomationProperties.AutomationId="MenuExecute"/>
+                        <MenuFlyoutSeparator/>
+                        <MenuFlyoutItem x:Name="MenuRenameTab" Text="重命名标签…" Click="RenameCurrentTab"
+                                        AutomationProperties.AutomationId="MenuRenameTab"/>
+                        <MenuFlyoutSeparator/>
+                        <MenuFlyoutItem x:Name="MenuHosts" Text="主机侧栏" Click="ToggleHostSidebar"
+                                        AutomationProperties.AutomationId="MenuHosts"
+                                        KeyboardAcceleratorTextOverride="Ctrl+Shift+H"/>
+                        <MenuFlyoutItem x:Name="MenuFiles" Text="终端文件" Click="ToggleFiles"
+                                        AutomationProperties.AutomationId="MenuFiles"
+                                        KeyboardAcceleratorTextOverride="Ctrl+Shift+F"/>
+                        <MenuFlyoutItem x:Name="MenuSplit" Text="分屏" Click="SplitCurrentHost"
+                                        AutomationProperties.AutomationId="MenuSplit"
+                                        KeyboardAcceleratorTextOverride="Ctrl+Shift+D"/>
+                        <MenuFlyoutItem x:Name="MenuCopy" Text="复制" Click="Copy"
+                                        AutomationProperties.AutomationId="MenuCopy"/>
+                        <MenuFlyoutItem x:Name="MenuPaste" Text="粘贴" Click="Paste"
+                                        AutomationProperties.AutomationId="MenuPaste"/>
+                        <MenuFlyoutSeparator/>
+                        <MenuFlyoutItem x:Name="MenuLayout" Text="布局与工具栏" Click="OpenLayoutFlyout"
+                                        AutomationProperties.AutomationId="MenuLayout"
+                                        KeyboardAcceleratorTextOverride="Ctrl+Shift+L"/>
+                        <MenuFlyoutItem x:Name="MenuFullscreen" Text="全屏" Click="Fullscreen"
+                                        AutomationProperties.AutomationId="MenuFullscreen"
+                                        KeyboardAcceleratorTextOverride="F11"/>
+                    </MenuFlyout>
+                </Button.Flyout>
+            </Button>
+            <Button x:Name="Full" Click="Fullscreen" ToolTipService.ToolTip="切换全屏   F11">
+                <FontIcon x:Name="FullIcon" Glyph="&#xE740;" FontSize="15" AutomationProperties.Name="全屏"/>
+            </Button>
         </StackPanel>
-        <TabView Grid.Row="1" Grid.Column="1" x:Name="SshTabs" Height="42" TabWidthMode="SizeToContent"
+
+        <!-- tabs: session tabs. Its own row so collapsing returns the whole height. -->
+        <TabView Grid.Row="1" Grid.Column="2" x:Name="SshTabs" Height="42" TabWidthMode="SizeToContent"
                  CanDragTabs="False" CloseButtonOverlayMode="Always" AddTabButtonClick="AddTerminalTab"
-                 TabCloseRequested="CloseTerminalTab" SelectionChanged="TerminalTabChanged" AutomationProperties.Name="终端标签">
+                 TabCloseRequested="CloseTerminalTab" SelectionChanged="TerminalTabChanged"
+                 AutomationProperties.Name="终端标签">
             <TabViewItem x:Name="DemoTab" Header="离线样例" IsClosable="False"/>
         </TabView>
-        <Grid Grid.Row="2" Grid.Column="1" x:Name="TerminalTools" Background="#1D2330" Padding="12,0" ColumnSpacing="8">
+
+        <!-- tools: the command bar. Hidden means the row is gone, not blank. -->
+        <Grid Grid.Row="2" Grid.Column="2" x:Name="TerminalTools" Background="#1D2330" Padding="12,0" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
@@ -119,105 +341,511 @@
                 <Button Click="Paste" x:Name="PasteButton" ToolTipService.ToolTip="粘贴   Ctrl+Shift+V">
                     <FontIcon Glyph="&#xE77F;" FontSize="16" AutomationProperties.Name="粘贴"/>
                 </Button>
+                <Button x:Name="SnippetButton" Click="OpenSnippetMenu" Content="片段"
+                        ToolTipService.ToolTip="插入命令片段（不回车）"
+                        AutomationProperties.Name="命令片段"/>
+                <Button x:Name="ExecuteButton" Click="ShowExecutionForSelectedHost" Content="执行"
+                        ToolTipService.ToolTip="打开执行工作台（单机/批量/对比/Ping）"
+                        AutomationProperties.Name="执行命令"/>
                 <Button x:Name="FilesToggle" Click="ToggleFiles" Content="文件" ToolTipService.ToolTip="终端文件   Ctrl+Shift+F"/>
-                <Button x:Name="Full" Click="Fullscreen" ToolTipService.ToolTip="切换全屏   F11">
-                    <FontIcon x:Name="FullIcon" Glyph="&#xE740;" FontSize="16" AutomationProperties.Name="全屏"/>
-                </Button>
             </StackPanel>
         </Grid>
-        <Grid Grid.Row="3" Grid.Column="1" Background="#0E131C" x:Name="TerminalPage">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="*"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
-            <Canvas x:Name="TerminalLayoutHost" Background="Transparent"/>
-            <Grid x:Name="FilesPanel" Grid.Row="1" Height="280" Visibility="Collapsed" Background="#151922"
-                  BorderThickness="0,1,0,0" BorderBrush="#2B3545" Padding="12,4,12,4" RowSpacing="4" ColumnSpacing="12">
+
+        <!-- Resident strip: the only chrome focus mode keeps besides the target. -->
+        <Grid x:Name="ResidentBar" Grid.Row="3" Grid.Column="2" Height="36" Background="#1A2130"
+              BorderThickness="0,0,0,1" BorderBrush="#2B3545" Padding="12,0" ColumnSpacing="10"
+              Visibility="Collapsed" AutomationProperties.Name="专注常驻条">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <FontIcon Glyph="&#xE756;" FontSize="13" Foreground="#72E3C0" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="1" x:Name="ResidentTarget" Text="离线终端" VerticalAlignment="Center"
+                       FontSize="12" TextTrimming="CharacterEllipsis" Foreground="#D8E1EF"/>
+            <TextBlock Grid.Column="2" x:Name="ResidentPending" VerticalAlignment="Center" FontSize="12"
+                       Foreground="#F0B67F" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock Grid.Column="3" x:Name="ResidentTransfer" VerticalAlignment="Center" FontSize="12"
+                       Foreground="#83C7FF" Visibility="Collapsed"/>
+            <Button Grid.Column="4" Click="OpenLayoutFlyout" Padding="6,2" AutomationProperties.Name="布局">
+                <FontIcon Glyph="&#xE7C4;" FontSize="13"/>
+            </Button>
+        </Grid>
+
+        <Grid Grid.Row="4" Grid.Column="2" x:Name="ContentArea">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition x:Name="ReviewColumn" Width="0"/>
+            </Grid.ColumnDefinitions>
+
+            <Grid Background="#0E131C" x:Name="TerminalPage">
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <Grid Grid.ColumnSpan="2" ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="144"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="FileTarget" Text="终端文件" VerticalAlignment="Center"
-                        FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                    <TextBox x:Name="FileFilter" Grid.Column="1" TextChanged="FileFilterChanged" PlaceholderText="筛选文件"/>
-                    <CheckBox x:Name="ShowHiddenFiles" Grid.Column="2" Content="隐藏文件" Click="FileFilterChanged"/>
-                    <Button x:Name="FileCancel" Grid.Column="3" Content="取消传输" Click="CancelFileTransfer"/>
+                <Canvas x:Name="TerminalLayoutHost" Background="Transparent"/>
+                <!-- headers: the split-pane title strip. Collapsing it leaves the active outline. -->
+                <Grid x:Name="PaneHeaderOverlay" VerticalAlignment="Top" HorizontalAlignment="Stretch"
+                      Height="30" Background="#161D29" Visibility="Collapsed" IsHitTestVisible="False"
+                      AutomationProperties.Name="分屏标题栏">
+                    <TextBlock x:Name="PaneHeaderTarget" Margin="12,0" VerticalAlignment="Center" FontSize="12"
+                               Foreground="#A4B4CD" TextTrimming="CharacterEllipsis"/>
                 </Grid>
-                <Grid x:Name="LocalBrowserControls" Grid.Row="1" ColumnSpacing="4" Margin="0,0,4,0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <Button x:Name="FileLocalUp" Content="↑" Tag="local" Click="FileUp" AutomationProperties.Name="本机上一级"/>
-                    <TextBox x:Name="FileLocalPath" Grid.Column="1" Tag="local" KeyDown="FilePathKey"
-                             TextChanged="FilePathChanged" AutomationProperties.Name="本机目录"/>
-                    <Button x:Name="FileLocalGo" Grid.Column="2" Content="前往" Tag="local" Click="FileGo"/>
-                    <Button x:Name="FileLocalBrowse" Grid.Column="3" Content="浏览" Click="BrowseLocalFiles"/>
-                </Grid>
-                <Grid x:Name="RemoteBrowserControls" Grid.Row="1" Grid.Column="1" ColumnSpacing="4" Margin="0,0,4,0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <Button x:Name="FileRemoteUp" Content="↑" Tag="remote" Click="FileUp" AutomationProperties.Name="远端上一级"/>
-                    <TextBox x:Name="FileRemotePath" Grid.Column="1" Tag="remote" KeyDown="FilePathKey"
-                             TextChanged="FilePathChanged" AutomationProperties.Name="远端目录"/>
-                    <Button x:Name="FileRemoteGo" Grid.Column="2" Content="前往" Tag="remote" Click="FileGo"/>
-                    <Button x:Name="FileTerminalDirectory" Grid.Column="3" Content="终端目录" Click="OpenTerminalDirectory"/>
-                </Grid>
-                <ListView x:Name="FileLocalList" Grid.Row="2" Tag="local" SelectionMode="Extended"
-                          ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
-                          SelectionChanged="FileSelectionChanged" AutomationProperties.Name="本机文件"/>
-                <ListView x:Name="FileRemoteList" Grid.Row="2" Grid.Column="1" Tag="remote" SelectionMode="Extended"
-                          ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
-                          SelectionChanged="FileSelectionChanged" AutomationProperties.Name="远端文件"/>
-                <Grid Grid.Row="3" Grid.ColumnSpan="2" RowSpacing="4">
+                <Grid x:Name="FilesPanel" Grid.Row="1" Height="280" Visibility="Collapsed" Background="#151922"
+                      BorderThickness="0,1,0,0" BorderBrush="#2B3545" Padding="12,4,12,4" RowSpacing="4" ColumnSpacing="12">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <StackPanel Orientation="Horizontal" Spacing="3">
-                        <Button x:Name="FileUpload" Content="上传 →" Tag="local" Click="StartFileTransfer"/>
-                        <Button x:Name="FileLocalNew" Content="新建目录" Tag="local" Click="CreateFileDirectory"/>
-                        <Button x:Name="FileLocalRename" Content="重命名" Tag="local" Click="RenameFileEntry"/>
-                        <Button x:Name="FileLocalDelete" Content="删除" Tag="local" Click="DeleteFileEntries"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="3">
-                        <Button x:Name="FileDownload" Content="← 下载" Tag="remote" Click="StartFileTransfer"/>
-                        <Button x:Name="FileRemoteNew" Content="新建目录" Tag="remote" Click="CreateFileDirectory"/>
-                        <Button x:Name="FileRemoteRename" Content="重命名" Tag="remote" Click="RenameFileEntry"/>
-                        <Button x:Name="FileRemoteDelete" Content="删除" Tag="remote" Click="DeleteFileEntries"/>
-                        <Button x:Name="InsertRemotePath" Content="插入路径" Click="InsertFilePath"/>
-                    </StackPanel>
-                    <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="FileStatus" TextTrimming="CharacterEllipsis"
-                               Foreground="#BAC9DB" AutomationProperties.LiveSetting="Polite"/>
+                    <Grid x:Name="FileHeaderRow" Grid.ColumnSpan="2" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="144"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="FileTarget" Text="终端文件" VerticalAlignment="Center"
+                            FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        <TextBox x:Name="FileFilter" Grid.Column="1" TextChanged="FileFilterChanged" PlaceholderText="筛选文件"/>
+                        <CheckBox x:Name="ShowHiddenFiles" Grid.Column="2" Content="隐藏文件" Click="FileFilterChanged"/>
+                        <Button x:Name="FileCancel" Grid.Column="3" Content="取消传输" Click="CancelFileTransfer"/>
+                        <!-- PW07: only offered for a file the daemon can actually continue. -->
+                        <Button x:Name="FileResume" Grid.Column="4" Content="继续传输" Click="ResumeFileTransfer"
+                                Visibility="Collapsed" AutomationProperties.AutomationId="FileResume"/>
+                    </Grid>
+                    <Grid x:Name="LocalBrowserControls" Grid.Row="1" ColumnSpacing="4" Margin="0,0,4,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="FileLocalUp" Content="↑" Tag="local" Click="FileUp" AutomationProperties.Name="本机上一级"/>
+                        <TextBox x:Name="FileLocalPath" Grid.Column="1" Tag="local" KeyDown="FilePathKey"
+                                 TextChanged="FilePathChanged" AutomationProperties.Name="本机目录"/>
+                        <Button x:Name="FileLocalGo" Grid.Column="2" Content="前往" Tag="local" Click="FileGo"/>
+                        <Button x:Name="FileLocalBrowse" Grid.Column="3" Content="浏览" Click="BrowseLocalFiles"/>
+                    </Grid>
+                    <Grid x:Name="RemoteBrowserControls" Grid.Row="1" Grid.Column="1" ColumnSpacing="4" Margin="0,0,4,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="FileRemoteUp" Content="↑" Tag="remote" Click="FileUp" AutomationProperties.Name="远端上一级"/>
+                        <TextBox x:Name="FileRemotePath" Grid.Column="1" Tag="remote" KeyDown="FilePathKey"
+                                 TextChanged="FilePathChanged" AutomationProperties.Name="远端目录"/>
+                        <Button x:Name="FileRemoteGo" Grid.Column="2" Content="前往" Tag="remote" Click="FileGo"/>
+                        <Button x:Name="FileTerminalDirectory" Grid.Column="3" Content="终端目录" Click="OpenTerminalDirectory"/>
+                    </Grid>
+                    <ListView x:Name="FileLocalList" Grid.Row="2" Tag="local" SelectionMode="Extended"
+                              ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
+                              KeyDown="PreviewKey"
+                              SelectionChanged="FileSelectionChanged" AutomationProperties.Name="本机文件"/>
+                    <ListView x:Name="FileRemoteList" Grid.Row="2" Grid.Column="1" Tag="remote" SelectionMode="Extended"
+                              ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
+                              KeyDown="PreviewKey"
+                              SelectionChanged="FileSelectionChanged" AutomationProperties.Name="远端文件"/>
+                    <Grid x:Name="FileActions" Grid.Row="3" Grid.ColumnSpan="2" RowSpacing="4">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" Spacing="3">
+                            <Button x:Name="FileUpload" Content="上传 →" Tag="local" Click="StartFileTransfer"/>
+                            <Button x:Name="FileLocalNew" Content="新建目录" Tag="local" Click="CreateFileDirectory"/>
+                            <Button x:Name="FileLocalRename" Content="重命名" Tag="local" Click="RenameFileEntry"/>
+                            <Button x:Name="FileLocalDelete" Content="删除" Tag="local" Click="DeleteFileEntries"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="3">
+                            <Button x:Name="FileDownload" Content="← 下载" Tag="remote" Click="StartFileTransfer"/>
+                            <Button x:Name="FileRemoteNew" Content="新建目录" Tag="remote" Click="CreateFileDirectory"/>
+                            <Button x:Name="FileRemoteRename" Content="重命名" Tag="remote" Click="RenameFileEntry"/>
+                            <Button x:Name="FileRemoteDelete" Content="删除" Tag="remote" Click="DeleteFileEntries"/>
+                            <Button x:Name="PreviewRemoteFile" Content="预览" Click="PreviewFile"
+                                    IsEnabled="False" AutomationProperties.AutomationId="PreviewRemoteFile"
+                                    ToolTipService.ToolTip="只读预览所选文件（空格）"/>
+                            <Button x:Name="InsertRemotePath" Content="插入路径" Click="InsertFilePath"/>
+                        </StackPanel>
+                        <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="FileStatus" TextTrimming="CharacterEllipsis"
+                                   Foreground="#BAC9DB" AutomationProperties.LiveSetting="Polite"/>
+                    </Grid>
+                    <!-- PW06: a read-only preview layer over the file panel. It has no editor and no
+                         save action, so opening it can never change the remote file. -->
+                    <Grid x:Name="FilePreview" Grid.RowSpan="4" Grid.ColumnSpan="2" Visibility="Collapsed"
+                          Background="#0F1520" Padding="14,10" RowSpacing="8"
+                          AutomationProperties.AutomationId="FilePreview">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="FilePreviewTitle" FontWeight="SemiBold" FontSize="15"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="FilePreviewTitle"/>
+                            <Button Grid.Column="1" x:Name="FilePreviewClose" Content="关闭" Click="ClosePreview"
+                                    AutomationProperties.AutomationId="FilePreviewClose"/>
+                        </Grid>
+                        <TextBlock Grid.Row="1" x:Name="FilePreviewMeta" FontSize="12" Foreground="#8A99B0"
+                                   TextWrapping="Wrap" AutomationProperties.AutomationId="FilePreviewMeta"/>
+                        <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Auto">
+                            <TextBox x:Name="FilePreviewText" IsReadOnly="True" AcceptsReturn="True"
+                                     TextWrapping="NoWrap" FontFamily="Cascadia Mono" FontSize="12"
+                                     Background="#0B1018" BorderThickness="0"
+                                     AutomationProperties.AutomationId="FilePreviewText"
+                                     AutomationProperties.Name="文件预览"/>
+                        </ScrollViewer>
+                        <TextBlock Grid.Row="3" x:Name="FilePreviewNote" FontSize="11" Foreground="#8A99B0"
+                                   TextWrapping="Wrap" AutomationProperties.AutomationId="FilePreviewNote"/>
+                    </Grid>
                 </Grid>
             </Grid>
+
+            <Grid Background="#101620" x:Name="ActivityPage" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid x:Name="ActivityToolbar" Margin="24,12,24,0" ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="ActivityConnectionStatus" Text="尚未连接本地 daemon" TextWrapping="Wrap"
+                               Foreground="#B9C7D9" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                    <Button Grid.Column="1" x:Name="ReviewRefresh" Click="RefreshConsole" Content="刷新状态" IsEnabled="False"/>
+                    <Button Grid.Column="2" x:Name="ReviewDiscover" Click="DiscoverClick" Content="重新发现"/>
+                </Grid>
+                <Pivot Grid.Row="1" x:Name="ReviewTabs" Margin="12,0" SelectionChanged="ReviewTabChanged">
+                    <PivotItem x:Name="ActivityPane" Header="活动">
+                        <ScrollViewer>
+                            <StackPanel Margin="12,4,12,20" Spacing="12">
+                                <TextBlock Text="当前终端" FontSize="19" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="SessionInfo" FontFamily="Cascadia Mono" IsTextSelectionEnabled="True" TextWrapping="Wrap"/>
+                                <TextBlock Text="连接记录" FontSize="16" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="SessionHistory" TextWrapping="Wrap" Foreground="#AFC0D4"/>
+                                <TextBlock Text="daemon 事件" FontSize="19" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="DaemonActivity" Text="暂无事件" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </PivotItem>
+                    <PivotItem x:Name="AuditPane" Header="审计">
+                        <Grid Margin="12,4,12,12" RowSpacing="8" ColumnSpacing="10">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid x:Name="AuditFilterRow" ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="AuditHost" PlaceholderText="全部主机" AutomationProperties.Name="按主机别名筛选审计"/>
+                                <Button Grid.Column="1" x:Name="AuditRefresh" Content="查询最近 50 条" Click="RefreshAudit"/>
+                            </Grid>
+                            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="AuditStatus" Foreground="#B9C7D9" TextWrapping="Wrap"/>
+                            <ScrollViewer Grid.Row="2" Grid.ColumnSpan="2">
+                                <StackPanel x:Name="AuditRows" Spacing="8"/>
+                            </ScrollViewer>
+                        </Grid>
+                    </PivotItem>
+                    <!-- PW01: tunnels are activity, so they live beside activity and audit
+                         instead of adding a fifth destination to the rail. -->
+                    <PivotItem x:Name="TunnelPane" Header="隧道" Loaded="TunnelPaneLoaded">
+                        <Grid Margin="12,4,12,12" RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="TunnelStatus" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                           VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"
+                                           AutomationProperties.AutomationId="TunnelStatus"/>
+                                <Button Grid.Column="1" x:Name="TunnelCreate" Content="新建隧道…" Click="CreateTunnel"
+                                        IsEnabled="False" AutomationProperties.AutomationId="TunnelCreate"/>
+                                <Button Grid.Column="2" x:Name="TunnelStart" Content="启动" Click="StartTunnel"
+                                        IsEnabled="False" AutomationProperties.AutomationId="TunnelStart"/>
+                                <Button Grid.Column="3" x:Name="TunnelStop" Content="停止" Click="StopTunnel"
+                                        IsEnabled="False" AutomationProperties.AutomationId="TunnelStop"/>
+                                <Button Grid.Column="4" x:Name="TunnelEdit" Content="编辑" Click="EditTunnel"
+                                        IsEnabled="False" AutomationProperties.AutomationId="TunnelEdit"/>
+                                <Button Grid.Column="5" x:Name="TunnelDelete" Content="删除" Click="DeleteTunnel"
+                                        IsEnabled="False" AutomationProperties.AutomationId="TunnelDelete"/>
+                            </Grid>
+                            <TextBlock Grid.Row="1" x:Name="TunnelStats" FontSize="12" Foreground="#8A99B0"
+                                       TextWrapping="Wrap" AutomationProperties.AutomationId="TunnelStats"/>
+                            <ListView Grid.Row="2" x:Name="TunnelList" SelectionMode="Single"
+                                      SelectionChanged="TunnelSelectionChanged"
+                                      AutomationProperties.Name="隧道规则列表">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Spacing="2" Margin="0,2">
+                                            <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="#A4B4CD"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                            <TextBlock Grid.Row="3" x:Name="TunnelDetail" FontFamily="Cascadia Mono" FontSize="12"
+                                       Foreground="#BAC9DB" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                       AutomationProperties.AutomationId="TunnelDetail"/>
+                        </Grid>
+                    </PivotItem>
+                </Pivot>
+            </Grid>
+
+            <Grid Background="#101620" x:Name="ManagementPage" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid Margin="24,12,24,0" ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="ManagementStatus" Text="尚未连接本地 daemon" TextWrapping="Wrap"
+                               VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                    <Button Grid.Column="1" x:Name="ManagementRefresh" Content="刷新" Click="RefreshManagement"/>
+                </Grid>
+                <Pivot Grid.Row="1" x:Name="ManagementTabs" Margin="12,0" SelectionChanged="ManagementTabChanged">
+                    <PivotItem x:Name="CredentialsPane" Header="凭据">
+                        <ScrollViewer>
+                            <StackPanel Margin="12,4,12,20" Spacing="14">
+                                <TextBlock x:Name="VaultStatus" Text="凭据库状态未知" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                <StackPanel x:Name="CredentialTools" Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="VaultUnlock" Content="解锁凭据库" Click="UnlockVault" IsEnabled="False"/>
+                                    <Button x:Name="VaultRotate" Content="更改主密码" Click="RotatePassword" IsEnabled="False"/>
+                                </StackPanel>
+                                <TextBlock Text="SSH 认证提示" FontSize="18" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="PromptStatus" Text="暂无认证提示" TextWrapping="Wrap"/>
+                                <ListView x:Name="PromptList" MaxHeight="160" SelectionMode="Single"
+                                          SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="SSH 认证提示"/>
+                                <Button x:Name="PromptAnswer" Content="应答所选提示" Click="AnswerAuthentication" IsEnabled="False"/>
+                                <TextBlock Text="临时私钥口令" FontSize="18" FontWeight="SemiBold"/>
+                                <ComboBox x:Name="PassphraseHost" PlaceholderText="选择主机" MinWidth="230"
+                                          SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="临时口令主机"/>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="PassphraseRemember" Content="记忆口令" Click="RememberPassphrase" IsEnabled="False"/>
+                                    <Button x:Name="PassphraseForget" Content="清除此主机口令" Click="ForgetPassphrase" IsEnabled="False"/>
+                                    <Button x:Name="PassphraseClear" Content="清空所有临时口令" Click="ClearPassphrases" IsEnabled="False"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </PivotItem>
+                    <PivotItem Header="SSH 密钥">
+                        <Grid Margin="12,4,12,12" RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="KeyGenerate" Content="生成密钥" Click="GenerateKey" IsEnabled="False"/>
+                                <Button x:Name="KeyImport" Content="导入副本" Click="ImportKey" IsEnabled="False"/>
+                                <Button x:Name="KeyDelete" Content="删除受管密钥" Click="DeleteKey" IsEnabled="False"/>
+                            </StackPanel>
+                            <ListView Grid.Row="1" x:Name="KeyList" SelectionMode="Single"
+                                      SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="受管 SSH 密钥"/>
+                            <TextBox Grid.Row="2" x:Name="KeyDetails" Header="路径、公钥与引用" IsReadOnly="True"
+                                     AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="132"/>
+                        </Grid>
+                    </PivotItem>
+                    <PivotItem Header="主机分组">
+                        <Grid Margin="12,4,12,12" RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="GroupCreate" Content="新增分组" Click="CreateGroup" IsEnabled="False"/>
+                                <Button x:Name="GroupEdit" Content="编辑分组" Click="EditGroup" IsEnabled="False"/>
+                                <Button x:Name="GroupDelete" Content="删除分组" Click="DeleteGroup" IsEnabled="False"/>
+                            </StackPanel>
+                            <ListView Grid.Row="1" x:Name="GroupList" SelectionMode="Single"
+                                      SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="主机分组"/>
+                        </Grid>
+                    </PivotItem>
+                    <PivotItem Header="代理">
+                        <Grid Margin="12,4,12,12" RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="ProxyCreate" Content="新增代理" Click="CreateProxy" IsEnabled="False"/>
+                                <Button x:Name="ProxyEdit" Content="编辑代理" Click="EditProxy" IsEnabled="False"/>
+                                <Button x:Name="ProxyDelete" Content="删除代理" Click="DeleteProxy" IsEnabled="False"/>
+                            </StackPanel>
+                            <ListView Grid.Row="1" x:Name="ProxyList" SelectionMode="Single"
+                                      SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="SSH 代理"/>
+                        </Grid>
+                    </PivotItem>
+                    <PivotItem Header="SSH 信任">
+                        <StackPanel Margin="12,4,12,12" Spacing="12">
+                            <Button x:Name="TrustImport" Content="导入 OpenSSH 信任记录" Click="ImportOpenSshTrust" IsEnabled="False"/>
+                            <Button x:Name="TrustForget" Content="预览并移除系统记录" Click="ForgetOpenSshTrust" IsEnabled="False"/>
+                        </StackPanel>
+                    </PivotItem>
+                    <!-- PW02: snippets are the one management page a terminal needs mid-session,
+                         so the toolbar menu opens it directly instead of going through the rail. -->
+                    <PivotItem x:Name="SnippetPane" Header="命令片段" Loaded="SnippetPaneLoaded">
+                        <Grid Margin="12,4,12,12" RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="SnippetSearch" PlaceholderText="搜索片段名称、说明或命令"
+                                         TextChanged="SnippetFilterChanged" AutomationProperties.Name="搜索命令片段"/>
+                                <Button Grid.Column="1" x:Name="SnippetCreate" Content="新建" Click="CreateSnippet"
+                                        IsEnabled="False" AutomationProperties.AutomationId="SnippetCreate"/>
+                                <Button Grid.Column="2" x:Name="SnippetEdit" Content="编辑" Click="EditSnippet"
+                                        IsEnabled="False" AutomationProperties.AutomationId="SnippetEdit"/>
+                                <Button Grid.Column="3" x:Name="SnippetDelete" Content="删除" Click="DeleteSnippet"
+                                        IsEnabled="False" AutomationProperties.AutomationId="SnippetDelete"/>
+                            </Grid>
+                            <ListView Grid.Row="1" x:Name="SnippetList" SelectionMode="Single"
+                                      SelectionChanged="SnippetSelectionChanged"
+                                      AutomationProperties.Name="命令片段列表">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Spacing="2" Margin="0,2">
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="#A4B4CD"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                            <TextBlock Grid.Row="2" x:Name="SnippetInsertHint" FontSize="12" Foreground="#8A99B0"
+                                       AutomationProperties.AutomationId="SnippetInsertHint"/>
+                            <Grid Grid.Row="3" RowSpacing="6">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="SnippetStatus" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                           VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"
+                                           AutomationProperties.AutomationId="SnippetStatus"/>
+                                <Button Grid.Column="1" x:Name="SnippetInsertSelected" Content="插入当前窗格"
+                                        Click="InsertSelectedSnippet" IsEnabled="False"
+                                        AutomationProperties.AutomationId="SnippetInsertSelected"/>
+                                <TextBox Grid.Row="1" Grid.ColumnSpan="2" x:Name="SnippetDetails" Header="命令"
+                                         IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                                         MaxHeight="120" FontFamily="Cascadia Mono"/>
+                            </Grid>
+                        </Grid>
+                    </PivotItem>
+                </Pivot>
+            </Grid>
+
+            <!-- review: the approval sidebar. Its own column so collapsing frees the width. -->
+            <Grid Grid.Column="1" x:Name="ReviewSidebar" Width="360" Background="#121822"
+                  BorderThickness="1,0,0,0" BorderBrush="#2B3545" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid Padding="14,10" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="审批" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <Button Grid.Column="1" Click="CloseReview" Padding="8,4" AutomationProperties.Name="收起审批侧栏"
+                            ToolTipService.ToolTip="收起审批侧栏">
+                        <FontIcon Glyph="&#xE711;" FontSize="12"/>
+                    </Button>
+                </Grid>
+                <!-- Keeps the established automation id: the sidebar is the surface the
+                     existing review tests read once approvals moved out of the activity page. -->
+                <TextBlock Grid.Row="1" x:Name="ReviewConnectionStatus" Margin="14,0,14,8" Text="尚未连接本地 daemon"
+                           TextWrapping="Wrap" Foreground="#B9C7D9" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
+                <ScrollViewer Grid.Row="2">
+                    <StackPanel Margin="14,0,14,20" Spacing="12">
+                        <Grid x:Name="GateBar" Background="#1D2330" CornerRadius="8" Padding="12" ColumnSpacing="10" RowSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock x:Name="GateLabel" Text="执行状态未知" FontWeight="SemiBold"
+                                       TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            <Button Grid.Column="1" x:Name="GateAction" Content="暂停执行" Click="ChangeGate" IsEnabled="False"/>
+                            <TextBox Grid.Row="1" Grid.ColumnSpan="2" x:Name="GateReason" PlaceholderText="暂停或恢复的原因（可选）"
+                                     AutomationProperties.Name="暂停或恢复的原因"/>
+                            <TextBlock Grid.Row="2" Grid.ColumnSpan="2" x:Name="GateNotice" TextWrapping="Wrap" FontSize="12"
+                                       Foreground="#B9C7D9" AutomationProperties.LiveSetting="Polite"/>
+                        </Grid>
+                        <TextBlock x:Name="ApprovalHeading" Text="待审批" FontSize="16" FontWeight="SemiBold"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                        <StackPanel x:Name="PendingCards" Spacing="8"/>
+                        <TextBlock x:Name="ApprovalHistoryHeading" Text="最近决定" FontSize="14" FontWeight="SemiBold"/>
+                        <StackPanel x:Name="DecidedCards" Spacing="8"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
         </Grid>
-        <Border Grid.Row="1" Grid.RowSpan="3" Grid.ColumnSpan="2" Canvas.ZIndex="2" x:Name="SidebarBackdrop"
+
+        <Border Grid.Row="1" Grid.RowSpan="5" Grid.Column="1" Grid.ColumnSpan="2" Canvas.ZIndex="2" x:Name="SidebarBackdrop"
                 Background="#66090C12" Visibility="Collapsed" Tapped="DismissHostSidebar"/>
-        <Grid Grid.Row="1" Grid.RowSpan="3" Grid.ColumnSpan="2" Canvas.ZIndex="3" x:Name="HostSidebar"
+        <Grid Grid.Row="1" Grid.RowSpan="5" Grid.Column="1" x:Name="HostSidebar"
               Width="260" HorizontalAlignment="Left" Background="#141A24" BorderBrush="#2B3545" BorderThickness="0,0,1,0"
               Visibility="Collapsed" Padding="12,10" RowSpacing="8">
             <Grid.RowDefinitions>
@@ -227,9 +855,10 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <Grid ColumnSpacing="4">
+            <Grid x:Name="HostToolbar" ColumnSpacing="4">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
@@ -238,7 +867,11 @@
                 <Button Grid.Column="1" x:Name="Discover" Content="刷新" Click="DiscoverClick"/>
                 <Button Grid.Column="2" x:Name="HostCreate" Content="+" Click="CreateHost" IsEnabled="False"
                         AutomationProperties.Name="新增主机" ToolTipService.ToolTip="新增主机"/>
-                <Button Grid.Column="3" x:Name="HostActions" Content="···" AutomationProperties.Name="主机管理操作">
+                <!-- PW04: a toggle rather than a separate page, so the list keeps its search,
+                     grouping and context menu while a batch is collected. -->
+                <ToggleButton Grid.Column="3" x:Name="HostMultiSelect" Content="多选" Click="ToggleBatchMode"
+                              AutomationProperties.Name="多选主机" ToolTipService.ToolTip="多选主机以批量删除"/>
+                <Button Grid.Column="4" x:Name="HostActions" Content="···" AutomationProperties.Name="主机管理操作">
                     <Button.Flyout>
                         <MenuFlyout>
                             <MenuFlyoutItem x:Name="HostEdit" Text="编辑主机" Click="EditHost" IsEnabled="False"
@@ -250,6 +883,10 @@
                             <MenuFlyoutSeparator/>
                             <MenuFlyoutItem x:Name="HostImport" Text="导入 OpenSSH 配置" Click="ImportHosts" IsEnabled="False"
                                             AutomationProperties.AutomationId="HostImport"/>
+                            <!-- PW05: hidden until the daemon declares netcatty.import. -->
+                            <MenuFlyoutItem x:Name="HostImportNetcatty" Text="导入 Netcatty 备份…"
+                                            Click="ImportNetcatty" Visibility="Collapsed"
+                                            AutomationProperties.AutomationId="HostImportNetcatty"/>
                             <MenuFlyoutItem x:Name="HostDelete" Text="删除主机" Click="DeleteHost" IsEnabled="False"
                                             AutomationProperties.AutomationId="HostDelete"/>
                         </MenuFlyout>
@@ -263,7 +900,29 @@
                       ContainerContentChanging="HostRowChanged" AutomationProperties.Name="SSH 主机列表"/>
             <TextBlock Grid.Row="2" x:Name="HostEmpty" Visibility="Collapsed" Margin="4,8"
                        Foreground="#A4B4CD" TextWrapping="Wrap" IsHitTestVisible="False"/>
-            <Grid Grid.Row="3" ColumnSpacing="4">
+            <!-- PW04: the batch bar replaces the single-host actions while multi-select is on,
+                 so a batch delete is never one click away from an accidental single open. -->
+            <Grid Grid.Row="3" x:Name="HostBatchBar" Visibility="Collapsed" RowSpacing="6"
+                  AutomationProperties.AutomationId="HostBatchBar">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="HostBatchCount" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"
+                           TextWrapping="Wrap" AutomationProperties.AutomationId="HostBatchCount"/>
+                <Button Grid.Column="1" x:Name="HostBatchClear" Content="清除" Click="ClearBatch" IsEnabled="False"
+                        AutomationProperties.AutomationId="HostBatchClear"/>
+                <Button Grid.Column="2" x:Name="HostBatchDelete" Content="删除所选…" Click="DeleteBatch" IsEnabled="False"
+                        AutomationProperties.AutomationId="HostBatchDelete"/>
+                <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Text="被跳板引用或保持连接的主机会被跳过，不会部分删除。"
+                           FontSize="11" Foreground="#8A99B0" TextWrapping="Wrap"/>
+            </Grid>
+            <Grid Grid.Row="3" x:Name="HostSingleBar" ColumnSpacing="4">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
@@ -286,185 +945,15 @@
             </Grid>
             <StackPanel Grid.Row="4" Spacing="3">
                 <TextBlock x:Name="HostManagementNotice" Foreground="#D8E1EF" FontSize="12" TextWrapping="Wrap"
-                           AutomationProperties.LiveSetting="Polite"/>
+                           AutomationProperties.LiveSetting="Polite"
+                           AutomationProperties.AutomationId="HostManagementNotice"/>
                 <TextBlock x:Name="Service" Foreground="#A4B4CD" FontSize="11" TextWrapping="Wrap"/>
             </StackPanel>
         </Grid>
-        <Grid Grid.Row="1" Grid.Column="1" Grid.RowSpan="3" Background="#101620" x:Name="ActivityPage" Visibility="Collapsed">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-            </Grid.RowDefinitions>
-            <Grid Margin="24,12,24,0" ColumnSpacing="10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <TextBlock x:Name="ReviewConnectionStatus" Text="尚未连接本地 daemon" TextWrapping="Wrap"
-                           Foreground="#B9C7D9" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-                <Button Grid.Column="1" x:Name="ReviewRefresh" Click="RefreshConsole" Content="刷新状态" IsEnabled="False"/>
-                <Button Grid.Column="2" x:Name="ReviewDiscover" Click="DiscoverClick" Content="重新发现"/>
-            </Grid>
-            <Pivot Grid.Row="1" x:Name="ReviewTabs" Margin="12,0" SelectionChanged="ReviewTabChanged">
-                <PivotItem x:Name="ApprovalPane" Header="审批与执行状态">
-                    <ScrollViewer>
-                        <StackPanel Margin="12,4,12,20" Spacing="12">
-                            <Grid Background="#1D2330" CornerRadius="8" Padding="14" ColumnSpacing="12" RowSpacing="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="Auto"/>
-                                </Grid.RowDefinitions>
-                                <TextBlock x:Name="GateLabel" Text="执行状态未知" FontWeight="SemiBold"
-                                           TextWrapping="Wrap" VerticalAlignment="Center"/>
-                                <Button Grid.Column="1" x:Name="GateAction" Content="暂停执行" Click="ChangeGate" IsEnabled="False"/>
-                                <TextBox Grid.Row="1" Grid.ColumnSpan="2" x:Name="GateReason" PlaceholderText="暂停或恢复的原因（可选）"
-                                         AutomationProperties.Name="暂停或恢复的原因"/>
-                                <TextBlock Grid.Row="2" Grid.ColumnSpan="2" x:Name="GateNotice" TextWrapping="Wrap"
-                                           Foreground="#B9C7D9" AutomationProperties.LiveSetting="Polite"/>
-                            </Grid>
-                            <TextBlock x:Name="ApprovalHeading" Text="待审批" FontSize="19" FontWeight="SemiBold"
-                                       AutomationProperties.LiveSetting="Polite"/>
-                            <StackPanel x:Name="PendingCards" Spacing="8"/>
-                            <TextBlock x:Name="ApprovalHistoryHeading" Text="最近决定" FontSize="17" FontWeight="SemiBold"/>
-                            <StackPanel x:Name="DecidedCards" Spacing="8"/>
-                        </StackPanel>
-                    </ScrollViewer>
-                </PivotItem>
-                <PivotItem Header="活动">
-                    <ScrollViewer>
-                        <StackPanel Margin="12,4,12,20" Spacing="12">
-                            <TextBlock Text="当前终端" FontSize="19" FontWeight="SemiBold"/>
-                            <TextBlock x:Name="SessionInfo" FontFamily="Cascadia Mono" IsTextSelectionEnabled="True" TextWrapping="Wrap"/>
-                            <TextBlock Text="连接记录" FontSize="16" FontWeight="SemiBold"/>
-                            <TextBlock x:Name="SessionHistory" TextWrapping="Wrap" Foreground="#AFC0D4"/>
-                            <TextBlock Text="daemon 事件" FontSize="19" FontWeight="SemiBold"/>
-                            <TextBlock x:Name="DaemonActivity" Text="暂无事件" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-                        </StackPanel>
-                    </ScrollViewer>
-                </PivotItem>
-                <PivotItem x:Name="AuditPane" Header="审计">
-                    <Grid Margin="12,4,12,12" RowSpacing="8" ColumnSpacing="10">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
-                        </Grid.RowDefinitions>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBox x:Name="AuditHost" PlaceholderText="全部主机" AutomationProperties.Name="按主机别名筛选审计"/>
-                        <Button Grid.Column="1" x:Name="AuditRefresh" Content="查询最近 50 条" Click="RefreshAudit"/>
-                        <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="AuditStatus" Foreground="#B9C7D9" TextWrapping="Wrap"/>
-                        <ScrollViewer Grid.Row="2" Grid.ColumnSpan="2">
-                            <StackPanel x:Name="AuditRows" Spacing="8"/>
-                        </ScrollViewer>
-                    </Grid>
-                </PivotItem>
-            </Pivot>
-        </Grid>
-        <Grid Grid.Row="1" Grid.Column="1" Grid.RowSpan="3" Background="#101620" x:Name="ManagementPage" Visibility="Collapsed">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-            </Grid.RowDefinitions>
-            <Grid Margin="24,12,24,0" ColumnSpacing="12">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <TextBlock x:Name="ManagementStatus" Text="尚未连接本地 daemon" TextWrapping="Wrap"
-                           VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-                <Button Grid.Column="1" x:Name="ManagementRefresh" Content="刷新" Click="RefreshManagement"/>
-            </Grid>
-            <Pivot Grid.Row="1" x:Name="ManagementTabs" Margin="12,0" SelectionChanged="ManagementTabChanged">
-                <PivotItem Header="凭据">
-                    <ScrollViewer>
-                        <StackPanel Margin="12,4,12,20" Spacing="14">
-                            <TextBlock x:Name="VaultStatus" Text="凭据库状态未知" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button x:Name="VaultUnlock" Content="解锁凭据库" Click="UnlockVault" IsEnabled="False"/>
-                                <Button x:Name="VaultRotate" Content="更改主密码" Click="RotatePassword" IsEnabled="False"/>
-                            </StackPanel>
-                            <TextBlock Text="SSH 认证提示" FontSize="18" FontWeight="SemiBold"/>
-                            <TextBlock x:Name="PromptStatus" Text="暂无认证提示" TextWrapping="Wrap"/>
-                            <ListView x:Name="PromptList" MaxHeight="160" SelectionMode="Single"
-                                      SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="SSH 认证提示"/>
-                            <Button x:Name="PromptAnswer" Content="应答所选提示" Click="AnswerAuthentication" IsEnabled="False"/>
-                            <TextBlock Text="临时私钥口令" FontSize="18" FontWeight="SemiBold"/>
-                            <ComboBox x:Name="PassphraseHost" PlaceholderText="选择主机" MinWidth="230"
-                                      SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="临时口令主机"/>
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button x:Name="PassphraseRemember" Content="记忆口令" Click="RememberPassphrase" IsEnabled="False"/>
-                                <Button x:Name="PassphraseForget" Content="清除此主机口令" Click="ForgetPassphrase" IsEnabled="False"/>
-                                <Button x:Name="PassphraseClear" Content="清空所有临时口令" Click="ClearPassphrases" IsEnabled="False"/>
-                            </StackPanel>
-                        </StackPanel>
-                    </ScrollViewer>
-                </PivotItem>
-                <PivotItem Header="SSH 密钥">
-                    <Grid Margin="12,4,12,12" RowSpacing="8">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button x:Name="KeyGenerate" Content="生成密钥" Click="GenerateKey" IsEnabled="False"/>
-                            <Button x:Name="KeyImport" Content="导入副本" Click="ImportKey" IsEnabled="False"/>
-                            <Button x:Name="KeyDelete" Content="删除受管密钥" Click="DeleteKey" IsEnabled="False"/>
-                        </StackPanel>
-                        <ListView Grid.Row="1" x:Name="KeyList" SelectionMode="Single"
-                                  SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="受管 SSH 密钥"/>
-                        <TextBox Grid.Row="2" x:Name="KeyDetails" Header="路径、公钥与引用" IsReadOnly="True"
-                                 AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="132"/>
-                    </Grid>
-                </PivotItem>
-                <PivotItem Header="主机分组">
-                    <Grid Margin="12,4,12,12" RowSpacing="8">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
-                        </Grid.RowDefinitions>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button x:Name="GroupCreate" Content="新增分组" Click="CreateGroup" IsEnabled="False"/>
-                            <Button x:Name="GroupEdit" Content="编辑分组" Click="EditGroup" IsEnabled="False"/>
-                            <Button x:Name="GroupDelete" Content="删除分组" Click="DeleteGroup" IsEnabled="False"/>
-                        </StackPanel>
-                        <ListView Grid.Row="1" x:Name="GroupList" SelectionMode="Single"
-                                  SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="主机分组"/>
-                    </Grid>
-                </PivotItem>
-                <PivotItem Header="代理">
-                    <Grid Margin="12,4,12,12" RowSpacing="8">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
-                        </Grid.RowDefinitions>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button x:Name="ProxyCreate" Content="新增代理" Click="CreateProxy" IsEnabled="False"/>
-                            <Button x:Name="ProxyEdit" Content="编辑代理" Click="EditProxy" IsEnabled="False"/>
-                            <Button x:Name="ProxyDelete" Content="删除代理" Click="DeleteProxy" IsEnabled="False"/>
-                        </StackPanel>
-                        <ListView Grid.Row="1" x:Name="ProxyList" SelectionMode="Single"
-                                  SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="SSH 代理"/>
-                    </Grid>
-                </PivotItem>
-                <PivotItem Header="SSH 信任">
-                    <StackPanel Margin="12,4,12,12" Spacing="12">
-                        <Button x:Name="TrustImport" Content="导入 OpenSSH 信任记录" Click="ImportOpenSshTrust" IsEnabled="False"/>
-                        <Button x:Name="TrustForget" Content="预览并移除系统记录" Click="ForgetOpenSshTrust" IsEnabled="False"/>
-                    </StackPanel>
-                </PivotItem>
-            </Pivot>
-        </Grid>
-        <Grid Grid.Row="4" Grid.ColumnSpan="2" Padding="20,0" ColumnSpacing="16" BorderThickness="0,1,0,1" BorderBrush="#2B3545">
+
+        <!-- queue: input bytes plus the in-flight transfer summary. -->
+        <Grid Grid.Row="5" Grid.Column="2" x:Name="QueueStrip" Padding="20,0" ColumnSpacing="16"
+              BorderThickness="0,1,0,1" BorderBrush="#2B3545">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -489,7 +978,8 @@
                 </Button.Flyout>
             </Button>
         </Grid>
-        <Grid Grid.Row="5" Grid.ColumnSpan="2" Padding="20,0" Background="#1D2330" ColumnSpacing="16">
+
+        <Grid Grid.Row="6" Grid.Column="2" x:Name="FootBar" Padding="20,0" Background="#1D2330" ColumnSpacing="16">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -504,5 +994,32 @@
             <TextBlock Grid.Column="2" x:Name="Status" FontSize="12" Foreground="#A4B4CD"
                 VerticalAlignment="Center" AutomationProperties.AutomationId="PreviewStatus"/>
         </Grid>
+
+        <!-- Edge grips: the pointer resting near an edge previews a collapsed region;
+             only an explicit click fixes it. The hit band sits inside the terminal margin. -->
+        <Button x:Name="LeftGrip" Grid.Row="4" Grid.Column="2" Width="9" HorizontalAlignment="Left"
+                VerticalAlignment="Stretch" Padding="0" Background="Transparent" BorderThickness="0"
+                AutomationProperties.Name="临时查看主机面板" ToolTipService.ToolTip="临时查看主机面板，点击固定">
+            <Border Width="4" Height="88" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    Background="#3A4A61" CornerRadius="2"/>
+        </Button>
+        <Button x:Name="RightGrip" Grid.Row="4" Grid.Column="2" Width="9" HorizontalAlignment="Right"
+                VerticalAlignment="Stretch" Padding="0" Background="Transparent" BorderThickness="0"
+                AutomationProperties.Name="临时查看审批侧栏" ToolTipService.ToolTip="临时查看审批侧栏，点击固定">
+            <Border Width="4" Height="88" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    Background="#3A4A61" CornerRadius="2"/>
+        </Button>
+        <Button x:Name="TopGrip" Grid.Row="4" Grid.Column="2" Height="9" VerticalAlignment="Top"
+                HorizontalAlignment="Stretch" Padding="0" Background="Transparent" BorderThickness="0"
+                AutomationProperties.Name="临时查看标签和工具栏" ToolTipService.ToolTip="临时查看标签与工具栏，点击固定">
+            <Border Height="4" Width="112" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="#3A4A61" CornerRadius="2"/>
+        </Button>
+        <Button x:Name="BottomGrip" Grid.Row="4" Grid.Column="2" Height="9" VerticalAlignment="Bottom"
+                HorizontalAlignment="Stretch" Padding="0" Background="Transparent" BorderThickness="0"
+                AutomationProperties.Name="临时查看文件与传输" ToolTipService.ToolTip="临时查看文件与传输，点击固定">
+            <Border Height="4" Width="112" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="#3A4A61" CornerRadius="2"/>
+        </Button>
     </Grid>
 </Window>

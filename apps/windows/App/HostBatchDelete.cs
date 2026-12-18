@@ -1,0 +1,181 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Agent2SSHNative;
+
+/// <summary>
+/// PW04 / F06 batch host deletion. The daemon has no bulk route, so this is a loop of
+/// `DELETE /hosts/{name}` over a plan that was checked first: hosts still used as a jump host,
+/// or kept open by the connection supervisor, are skipped with their reason instead of being
+/// attempted and failing halfway.
+/// </summary>
+public sealed partial class MainWindow
+{
+    private bool batchMode, batchBusy;
+
+    /// <summary>Whether the sidebar is collecting a batch instead of opening one host at a time.</summary>
+    private bool BatchMode => batchMode;
+
+    private Item[] BatchSelection => HostList.SelectedItems.OfType<Item>().ToArray();
+
+    private void ToggleBatchMode(object sender, RoutedEventArgs e)
+    {
+        // Follow the toggle's own state rather than negating the field: the batch is also turned
+        // off programmatically after a delete, and a stale field would then flip it back on.
+        SetBatchMode(HostMultiSelect.IsChecked == true);
+    }
+
+    private void SetBatchMode(bool on)
+    {
+        batchMode = on;
+        HostBatchBar.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        HostSingleBar.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        // Clear the collected rows before the mode changes: clearing a Multiple list after it
+        // has been switched back to Single raises E_UNEXPECTED inside WinUI's selection model.
+        if (!on) HostList.SelectedItems.Clear();
+        HostList.SelectionMode = on ? ListViewSelectionMode.Multiple : ListViewSelectionMode.Single;
+        // Double-click opening is a single-target gesture; it stays off while a batch is collected.
+        HostList.DoubleTapped -= DoubleOpen;
+        if (!on) HostList.DoubleTapped += DoubleOpen;
+        // SelectionChanged is shared with the single-host path, so the batch bar is refreshed
+        // from there rather than by a second subscription.
+        HostMultiSelect.IsChecked = on;
+        AutomationProperties.SetHelpText(HostMultiSelect, on ? "多选已开启" : "多选已关闭");
+        UpdateBatchBar();
+    }
+
+    private void BatchSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!batchMode) return;
+        UpdateBatchBar();
+    }
+
+    private void UpdateBatchBar()
+    {
+        if (HostBatchBar == null) return;
+        int count = BatchSelection.Length;
+        HostBatchDelete.Content = count == 0 ? "删除所选…" : $"删除所选（{count}）…";
+        HostBatchDelete.IsEnabled = count > 0 && !batchBusy && client != null && Supports("hosts.write");
+        HostBatchClear.IsEnabled = count > 0 && !batchBusy;
+        HostBatchCount.Text = batchBusy ? "正在删除…" :
+            count == 0 ? "勾选要删除的主机；被引用或保持连接的会被跳过" : $"已选 {count} 台";
+    }
+
+    private void ClearBatch(object sender, RoutedEventArgs e)
+    {
+        HostList.SelectedItems.Clear();
+        UpdateBatchBar();
+    }
+
+    /// <summary>Decides, before any write, which hosts can be deleted and why the rest cannot.</summary>
+    private (List<HostEntry> Ready, List<(string Name, string Reason)> Skipped) PlanBatchDelete(HostEntry[] hosts)
+    {
+        var chosen = hosts.Select(host => host.Name).ToHashSet(StringComparer.Ordinal);
+        var all = inventory?.Hosts ?? [];
+        var ready = new List<HostEntry>();
+        var skipped = new List<(string, string)>();
+        foreach (var host in hosts.OrderBy(item => item.Name, StringComparer.Ordinal))
+        {
+            if (IsRetained(host.Name))
+            {
+                skipped.Add((host.Name, "保持连接中，请先解除"));
+                continue;
+            }
+            // A jump host that some other host still names, inside or outside the selection,
+            // cannot be removed: the daemon refuses and the reference would dangle.
+            var dependents = all.Where(other => other.JumpHost == host.Name && other.Name != host.Name)
+                .Select(other => other.Name).ToArray();
+            var remaining = dependents.Where(name => !chosen.Contains(name)).ToArray();
+            if (remaining.Length > 0)
+            {
+                skipped.Add((host.Name, $"被跳板引用 · {string.Join("、", remaining)}"));
+                continue;
+            }
+            ready.Add(host);
+        }
+        return (ready, skipped);
+    }
+
+    private async void DeleteBatch(object sender, RoutedEventArgs e)
+    {
+        if (batchBusy || client is not { } source || !Supports("hosts.write")) return;
+        var selection = BatchSelection.Select(item => item.Host).ToArray();
+        if (selection.Length == 0) return;
+        var (ready, skipped) = PlanBatchDelete(selection);
+        var summary = new List<string>();
+        summary.Add($"将删除 {ready.Count} 台主机：");
+        summary.Add(ready.Count == 0 ? "（无可删除项）" : string.Join("\n", ready.Select(host => $"· {host.Name}   {host.Address}")));
+        if (skipped.Count > 0)
+        {
+            summary.Add("");
+            summary.Add($"跳过 {skipped.Count} 台：");
+            summary.Add(string.Join("\n", skipped.Select(item => $"· {item.Name}   {item.Reason}")));
+        }
+        if (ready.Count == 0)
+        {
+            HostManagementNotice.Text = "所选主机都被引用或保持连接，未删除任何主机。";
+            return;
+        }
+        batchBusy = true;
+        UpdateBatchBar();
+        try
+        {
+            // The confirmation lists both halves: what will be deleted and what will be skipped.
+            // It runs before RunManagement, because that helper refreshes the host list and would
+            // otherwise reopen a dialog while this one is still on screen.
+            if (review is not { } connection) return;
+            var ct = connection.Token;
+            if (!await ConfirmManagement($"删除 {ready.Count} 台主机？", "删除",
+                    string.Join("\n", summary), () => Task.CompletedTask, ct)) return;
+            var deleted = new List<string>();
+            var failed = new List<string>();
+            foreach (var host in ready)
+            {
+                try
+                {
+                    await source.DeleteHost(host.Name, ct);
+                    deleted.Add(host.Name);
+                }
+                catch (Exception error) when (error is not ManagementResultUnknownException)
+                {
+                    failed.Add($"{host.Name} · {error.Message}");
+                }
+            }
+            var lines = new List<string>();
+            lines.Add(deleted.Count == 0 ? "未删除任何主机"
+                : $"已删除 {deleted.Count} 台 · {string.Join("、", deleted)}");
+            if (failed.Count > 0) lines.Add($"失败 {failed.Count} 台：\n{string.Join("\n", failed)}");
+            if (skipped.Count > 0)
+                lines.Add($"跳过 {skipped.Count} 台 · {string.Join("、", skipped.Select(item => item.Name))}");
+            SetBatchMode(false);
+            // Re-read the list once, after the dialog is gone: this is the same reconcile the
+            // management helper performs, without its second dialog.
+            try
+            {
+                var snapshot = await source.Inventory(ct);
+                if (!closed && client == source)
+                {
+                    inventory = snapshot;
+                    UpdateService();
+                    RebuildList();
+                }
+            }
+            catch (Exception) { }
+            // The summary is written last: rebuilding the list resets the notice, so writing it
+            // earlier would leave the user with no record of what happened.
+            HostManagementNotice.Text = string.Join("\n", lines);
+            AutomationProperties.SetHelpText(HostManagementNotice, HostManagementNotice.Text);
+        }
+        finally
+        {
+            batchBusy = false;
+            if (!closed) UpdateBatchBar();
+        }
+    }
+}

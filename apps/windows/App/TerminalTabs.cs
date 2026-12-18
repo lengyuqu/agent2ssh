@@ -143,6 +143,14 @@ public sealed partial class MainWindow
                 group.Active = created;
                 AutomationProperties.SetAutomationId(group.Item, $"TerminalSessionTab{++nextTabId}");
                 group.Item.Tag = group;
+                // PW27: a tab's own context menu offers renaming that tab, so a background tab
+                // can be named without switching to it first.
+                var tabMenu = new MenuFlyout();
+                var rename = new MenuFlyoutItem { Text = "重命名标签…", Tag = group };
+                AutomationProperties.SetAutomationId(rename, "TabContextRename");
+                rename.Click += RenameTabFromMenu;
+                tabMenu.Items.Add(rename);
+                group.Item.ContextFlyout = tabMenu;
                 tabs.Add(group);
                 SshTabs.TabItems.Add(group.Item);
             }
@@ -299,12 +307,13 @@ public sealed partial class MainWindow
         var activePane = group.Active;
         int count = group.Layout.Panes.Count();
         bool unread = group.Layout.Panes.Any(pane => pane.Session.Received > pane.Seen && (pane != currentPane || remotePage));
-        string title = activePane.Label;
-        if (count > 1) title += $" · {count} 格";
-        if (activePane.Session.State == PtyState.Closed) title += "（已关闭）";
+        // PW27: a local name replaces the display label only; the real target stays in the tooltip.
+        string title = TabTitle(group, activePane, count);
         if (unread) title += " •";
         if (!Equals(group.Item.Header, title)) group.Item.Header = title;
-        ToolTipService.SetToolTip(group.Item, $"{activePane.Host.Address} · {TabStatus(activePane)}");
+        ToolTipService.SetToolTip(group.Item, tabNames.TryGetValue(group, out var named) && named.Length > 0
+            ? $"{named} · {activePane.Host.Name} · {activePane.Host.Address} · {TabStatus(activePane)}"
+            : $"{activePane.Host.Address} · {TabStatus(activePane)}");
         PaintPaneHeader(tab);
     }
 
@@ -372,7 +381,8 @@ public sealed partial class MainWindow
                 Refresh();
                 UpdateTerminalDirectoryButton();
             }
-            else if (tab == currentPane && ActivityPage.Visibility == Visibility.Visible && ReviewTabs.SelectedIndex == 1)
+            else if (tab == currentPane && ActivityPage.Visibility == Visibility.Visible &&
+                ReviewTabs.SelectedIndex == ActivityPaneIndex)
                 UpdateActivity();
             else if (!remotePage && tab.Group == currentPane?.Group)
                 RefreshPassivePane(tab);
@@ -516,7 +526,15 @@ public sealed partial class MainWindow
         // window exit while a management page is refreshing after its dialog.
         if (exiting || (live == 0 && closingPanes.All(task => task.IsCompleted))) return;
         args.Cancel = true;
-        if (closeDialog || managementBusy || editDialogOpen) return;
+        if (closeDialog || managementBusy || editDialogOpen)
+        {
+            // A dialog owns the window right now. Say so instead of leaving the close request
+            // silently dropped, which looks like a hung window.
+            Status.Text = $"请先关闭当前对话框，再退出窗口 (close={closeDialog} mgmt={managementBusy} edit={editDialogOpen})";
+            ToolTipService.SetToolTip(Status, Status.Text);
+            AutomationProperties.SetHelpText(Status, Status.Text);
+            return;
+        }
         if (live > 0 && !await ConfirmTerminalAction("退出 Agent2SSH？",
             $"退出窗口将关闭 {live} 个 SSH 终端。共享 daemon 将继续运行。", "退出")) return;
         exiting = true;
