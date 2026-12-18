@@ -140,7 +140,12 @@ public sealed partial class MainWindow
         string port = status.Listening && status.EffectivePort is { } live
             ? $" · 监听端口 {live}"
             : rule.BindPort == 0 ? " · 绑定端口 0 由系统分配，停止后不显示为监听" : "";
-        return $"\n状态：{status.StateLabel}{port}\n{status.Traffic}";
+        // A stopped rule keeps its historical counters, so label them: otherwise the line reads
+        // as "there is one live connection right now".
+        string traffic = status.State is "stopped" or "error" or "stopping_error"
+            ? $"累计 {status.Traffic}"
+            : status.Traffic;
+        return $"\n状态：{status.StateLabel}{port}\n{traffic}";
     }
 
     private void TunnelPaneLoaded(object sender, RoutedEventArgs e) => PaintTunnels();
