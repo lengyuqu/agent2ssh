@@ -251,22 +251,277 @@ import Testing
     #expect(TunnelDraft.portConflict(otherHost, against: [existing]) == nil)
 }
 
-// MARK: - 编辑无原子替换
+// MARK: - 编辑失败不丢旧规则（PM01-R1）
 
-@MainActor @Test func pm01EditingIsDeleteThenCreateAndSaysSoWhenTheCreateFails() throws {
+/// The plan is the recovery mechanism, so it is pinned as behaviour rather than
+/// as a call order in the source. The three shapes cover every case the card
+/// names: a free port, the port the original holds, and an original that was
+/// already stopped.
+@MainActor @Test func pm01r1TheEditPlanNeverNeedsTheOriginalGoneFirst() {
+    let original = rule(id: UUID(uuidString: "e1000000-0000-0000-0000-000000000001")!,
+                        host: "poc", bind: 8080)
+
+    // Scenario A — a different, free port. The replacement can exist alongside
+    // the original, so the original is not touched until the new one is proven.
+    let free = ForwardAddRequest(host: "poc", direction: .local, bindPort: 9090,
+                                 targetHost: "127.0.0.1", targetPort: 80)
+    #expect(TunnelEditPlanner.plan(original: original, listeningPort: 8080,
+                                   stateKnown: true, request: free) == .createThenRemove)
+
+    // Scenario B — the port the original is bound to. Only here does anything
+    // have to be stopped first, and a stop keeps the rule.
+    let same = ForwardAddRequest(host: "poc", direction: .local, bindPort: 8080,
+                                 targetHost: "127.0.0.1", targetPort: 80)
+    #expect(TunnelEditPlanner.plan(original: original, listeningPort: 8080,
+                                   stateKnown: true, request: same) == .stopCreateRemove)
+
+    // Scenario C — the original is not listening, so nothing contends, but the
+    // stopped state has to be carried over.
+    #expect(TunnelEditPlanner.plan(original: original, listeningPort: nil,
+                                   stateKnown: true, request: same) == .createRemoveKeepStopped)
+
+    // A daemon that cannot report live state must not be assumed idle: stopping
+    // is idempotent, so the stop-first plan is the safe default.
+    #expect(TunnelEditPlanner.plan(original: original, listeningPort: nil,
+                                   stateKnown: false, request: free) == .stopCreateRemove)
+}
+
+/// `bind_port == 0` is the trap: the configured port is 0 forever, and the real
+/// one only exists in `effective_port`. A plan built from the configured value
+/// would decide "no contention" against a listener that is really on 51234.
+@MainActor @Test func pm01r1AnEphemeralOriginalIsJudgedByItsEffectivePort() {
+    let ephemeral = rule(id: UUID(uuidString: "e1000000-0000-0000-0000-000000000002")!,
+                         host: "poc", bind: 0)
+    // Asking for the port it actually holds: must stop first.
+    let collides = ForwardAddRequest(host: "poc", direction: .local, bindPort: 51234,
+                                     targetHost: "127.0.0.1", targetPort: 80)
+    #expect(TunnelEditPlanner.plan(original: ephemeral, listeningPort: 51234,
+                                   stateKnown: true, request: collides) == .stopCreateRemove)
+    // Asking for a different port: no contention.
+    let other = ForwardAddRequest(host: "poc", direction: .local, bindPort: 51235,
+                                  targetHost: "127.0.0.1", targetPort: 80)
+    #expect(TunnelEditPlanner.plan(original: ephemeral, listeningPort: 51234,
+                                   stateKnown: true, request: other) == .createThenRemove)
+    // Asking for 0 again: the OS picks a free port, so it can never collide
+    // with the listener already bound.
+    let again = ForwardAddRequest(host: "poc", direction: .local, bindPort: 0,
+                                  targetHost: "127.0.0.1", targetPort: 80)
+    #expect(TunnelEditPlanner.plan(original: ephemeral, listeningPort: 51234,
+                                   stateKnown: true, request: again) == .createThenRemove)
+}
+
+/// A lost create reply must not be resolved by name, and must not be claimed
+/// when the evidence is ambiguous.
+@MainActor @Test func pm01r1ALostCreateReplyIsClaimedOnlyByExactFields() {
+    let request = ForwardAddRequest(host: "poc", direction: .local, bindPort: 9090,
+                                    targetHost: "127.0.0.1", targetPort: 80)
+    let existing = rule(id: UUID(uuidString: "e1000000-0000-0000-0000-000000000003")!,
+                        host: "poc", bind: 9090)
+    let known: Set<UUID> = [existing.id]
+
+    // A rule with the same five fields that was not there before is the claim.
+    let mine = ForwardRule(id: UUID(), host: "poc", direction: .local, bindPort: 9090,
+                           targetHost: "127.0.0.1", targetPort: 80, name: nil,
+                           groupId: nil, via: nil)
+    #expect(TunnelEditPlanner.claim(request, via: nil, rules: [existing, mine],
+                                    excluding: known) == [mine])
+
+    // The rule that already existed is never a candidate, even though it
+    // matches — this is the "don't adopt someone else's tunnel" guard.
+    #expect(TunnelEditPlanner.claim(request, via: nil, rules: [existing],
+                                    excluding: known).isEmpty)
+
+    // A different target port is a different rule.
+    let different = ForwardRule(id: UUID(), host: "poc", direction: .local, bindPort: 9090,
+                                targetHost: "127.0.0.1", targetPort: 81, name: nil,
+                                groupId: nil, via: nil)
+    #expect(TunnelEditPlanner.claim(request, via: nil, rules: [different],
+                                    excluding: known).isEmpty)
+
+    // `via` is part of the identity: a jump-host tunnel is not this request.
+    let jump = ForwardRule(id: UUID(), host: "poc", direction: .local, bindPort: 9090,
+                           targetHost: "127.0.0.1", targetPort: 80, name: nil,
+                           groupId: nil, via: "bastion")
+    #expect(TunnelEditPlanner.claim(request, via: nil, rules: [jump], excluding: known).isEmpty)
+    #expect(TunnelEditPlanner.claim(request, via: "bastion", rules: [jump],
+                                    excluding: known) == [jump])
+
+    // Two candidates are reported as two, never resolved by picking one.
+    let alsoMine = ForwardRule(id: UUID(), host: "poc", direction: .local, bindPort: 9090,
+                               targetHost: "127.0.0.1", targetPort: 80, name: nil,
+                               groupId: nil, via: nil)
+    #expect(TunnelEditPlanner.claim(request, via: nil, rules: [mine, alsoMine],
+                                    excluding: known).count == 2)
+}
+
+/// The report is what the user is shown, so the four facts the card demands —
+/// original configuration, whether a replacement exists, what is listening and
+/// which step failed — must all be in it, and a failed edit must never read as
+/// success.
+@MainActor @Test func pm01r1AFailedEditReportNamesTheRealStateAndNeverClaimsSuccess() {
+    let original = rule(id: UUID(uuidString: "e1000000-0000-0000-0000-000000000004")!,
+                        host: "poc", bind: 8080)
+    let lost = TunnelEditReport(outcome: .originalLost, original: original,
+                                originalWasRunning: true, replacement: nil,
+                                replacementListening: nil, replacementPort: nil,
+                                failedStep: .creatingReplacement,
+                                reason: "bind 127.0.0.1:8080: address already in use",
+                                uncertain: false, keptStopped: false, restoredOriginal: false,
+                                stoppedOriginal: false, originalStillListed: false)
+    #expect(!lost.succeeded)
+    // The original configuration survives in the report even though the rule
+    // is gone — that is what makes a manual rebuild possible.
+    #expect(lost.detail.contains("8080"))
+    #expect(lost.detail.contains("127.0.0.1"))
+    #expect(lost.detail.contains("新建隧道"))
+    #expect(lost.detail.contains("创建新规则"), "必须指出失败在哪一步")
+    #expect(lost.detail.contains("address already in use"), "必须带上 daemon 的真实原因")
+    #expect(lost.detail.contains("已不在列表中"))
+    #expect(!lost.summary.contains("已恢复"))
+
+    // Two rules at once: the user is told, and told what to do.
+    let both = TunnelEditReport(outcome: .replacedOriginalRemains, original: original,
+                                originalWasRunning: true, replacement: original,
+                                replacementListening: true, replacementPort: 9090,
+                                failedStep: .removingOriginal, reason: "timeout",
+                                uncertain: true, keptStopped: false, restoredOriginal: false,
+                                stoppedOriginal: true, originalStillListed: true)
+    #expect(!both.succeeded)
+    #expect(both.detail.contains("两条规则"))
+    #expect(both.detail.contains("9090"))
+    #expect(both.recovery?.contains("删除") == true)
+
+    // Unknown is its own outcome: it is neither success nor a definite failure,
+    // and it tells the user not to resubmit blindly.
+    let unknown = TunnelEditReport(outcome: .unresolved, original: original,
+                                   originalWasRunning: nil, replacement: nil,
+                                   replacementListening: nil, replacementPort: nil,
+                                   failedStep: .creatingReplacement, reason: "timeout",
+                                   uncertain: true, keptStopped: false, restoredOriginal: false,
+                                   stoppedOriginal: true, originalStillListed: nil)
+    #expect(!unknown.succeeded)
+    #expect(unknown.uncertain)
+    #expect(unknown.recovery?.contains("不要直接重复提交") == true)
+    #expect(unknown.detail.contains("未知"), "状态未知时不能编造运行状态")
+
+    // Success is the only outcome that reads as done, and it still does not
+    // claim the remote executed anything.
+    let done = TunnelEditReport(outcome: .replaced, original: original,
+                                originalWasRunning: true, replacement: original,
+                                replacementListening: true, replacementPort: 9090,
+                                failedStep: nil, reason: nil, uncertain: false,
+                                keptStopped: false, restoredOriginal: false,
+                                stoppedOriginal: false, originalStillListed: false)
+    #expect(done.succeeded)
+    #expect(done.recovery == nil)
+    #expect(!done.summary.contains("执行"))
+}
+
+/// Editing a stopped tunnel must not leave a running one behind. The plan says
+/// so, and the report has a field for it so the notice can be explicit.
+@MainActor @Test func pm01r1EditingAStoppedTunnelKeepsItStopped() {
+    let original = rule(id: UUID(uuidString: "e1000000-0000-0000-0000-000000000005")!,
+                        host: "poc", bind: 8080)
+    let request = ForwardAddRequest(host: "poc", direction: .local, bindPort: 9090,
+                                    targetHost: "127.0.0.1", targetPort: 80)
+    #expect(TunnelEditPlanner.plan(original: original, listeningPort: nil,
+                                   stateKnown: true, request: request) == .createRemoveKeepStopped)
+    let report = TunnelEditReport(outcome: .replaced, original: original,
+                                  originalWasRunning: false, replacement: original,
+                                  replacementListening: false, replacementPort: nil,
+                                  failedStep: nil, reason: nil, uncertain: false,
+                                  keptStopped: true, restoredOriginal: false,
+                                  stoppedOriginal: false, originalStillListed: false)
+    #expect(report.succeeded)
+    #expect(report.summary.contains("保持停止"), "原本停止的隧道编辑后不能变成运行中")
+}
+
+/// A failure on a plan that never stopped the original must not read as "the
+/// original could not be restarted". Found by driving the real window: editing a
+/// `bind_port = 0` tunnel to an occupied port reported "原规则未能自动恢复运行"
+/// while the rule was in fact still listening on 56860 — it had never been
+/// stopped, because `0` asks the OS for a free port and cannot contend.
+@MainActor @Test func pm01r1AFailureThatNeverStoppedTheOriginalDoesNotClaimARestartFailure() {
+    let original = rule(id: UUID(uuidString: "e1000000-0000-0000-0000-000000000006")!,
+                        host: "poc", bind: 0)
+    // The rule is running on 56860; the replacement asks for a *different*
+    // fixed port, so the planner chose create-then-remove and never stopped it.
+    let neverStopped = TunnelEditReport(outcome: .originalKept, original: original,
+                                        originalWasRunning: true, replacement: nil,
+                                        replacementListening: nil, replacementPort: nil,
+                                        failedStep: .creatingReplacement,
+                                        reason: "HTTP 400 · failed to bind 127.0.0.1:56986",
+                                        uncertain: false, keptStopped: false,
+                                        restoredOriginal: false, stoppedOriginal: false,
+                                        originalStillListed: true)
+    #expect(neverStopped.recovery?.contains("未能自动恢复运行") == false,
+            "从未停止过的规则不应被描述成恢复失败")
+    #expect(neverStopped.recovery?.contains("未被停止") == true)
+    #expect(neverStopped.detail.contains("仍在列表中"))
+
+    // When the plan *did* stop it and the restart failed, the advice is right.
+    let stoppedAndLost = TunnelEditReport(outcome: .originalKept, original: original,
+                                          originalWasRunning: true, replacement: nil,
+                                          replacementListening: nil, replacementPort: nil,
+                                          failedStep: .creatingReplacement, reason: "timeout",
+                                          uncertain: false, keptStopped: false,
+                                          restoredOriginal: false, stoppedOriginal: true,
+                                          originalStillListed: true)
+    #expect(stoppedAndLost.recovery?.contains("未能自动恢复运行") == true)
+    #expect(stoppedAndLost.recovery?.contains("点「启动」") == true)
+
+    // Stopped, then restarted successfully: say so, and do not offer a restart.
+    let restored = TunnelEditReport(outcome: .originalKept, original: original,
+                                    originalWasRunning: true, replacement: nil,
+                                    replacementListening: nil, replacementPort: nil,
+                                    failedStep: .creatingReplacement, reason: "timeout",
+                                    uncertain: false, keptStopped: false,
+                                    restoredOriginal: true, stoppedOriginal: true,
+                                    originalStillListed: true)
+    #expect(restored.recovery?.contains("已恢复运行") == true)
+    #expect(restored.recovery?.contains("点「启动」") == false)
+}
+
+/// The store must record that a stop happened, or every later report is wrong.
+@MainActor @Test func pm01r1TheStoreMarksTheOriginalStoppedOnlyWhenItStopsIt() throws {
+    let store = try repairSource("TunnelStore.swift")
+    let replace = try #require(store.range(of: "private func runReplace("))
+    let body = store[replace.lowerBound...]
+    // Declared false, set true only after the stop call, and carried into every
+    // report through the `make` helper.
+    #expect(body.contains("var stoppedOriginal = false"))
+    #expect(body.contains("stoppedOriginal: stoppedOriginal"))
+    let stopMark = try #require(body.range(of: "stoppedOriginal = true"))
+    let create = try #require(body.range(of: "daemon.post(ForwardRule.self, \"/forwards\""))
+    #expect(stopMark.lowerBound < create.lowerBound,
+            "只有真正停止过原规则后才标记，且必须在创建之前")
+}
+
+/// The report is what the user reads, so the fix is also pinned at the source.
+@MainActor @Test func pm01r1TheReportDistinguishesStoppedFromNeverStopped() throws {
+    let edit = try repairSource("TunnelEdit.swift")
+    #expect(edit.contains("let stoppedOriginal: Bool"))
+    #expect(edit.contains("if stoppedOriginal, originalWasRunning == true, !restoredOriginal"))
+    #expect(edit.contains("原规则未被停止"))
+}
+
+/// The store's flow, pinned as source *shape* only where behaviour cannot reach:
+/// the create must come before the delete, and the recovery branches must exist.
+/// Everything else about this card is asserted above through the planner and the
+/// report.
+@MainActor @Test func pm01r1TheReplacementIsCreatedAndVerifiedBeforeTheOriginalIsRemoved() throws {
     let store = try repairSource("TunnelStore.swift")
     let replace = try #require(store.range(of: "func replace("))
-    let body = store[replace.lowerBound...].prefix(3_000)
-    // Both steps are visible, in order: DELETE first, then POST.
-    let delete = try #require(body.range(of: "method: \"DELETE\""))
+    let body = store[replace.lowerBound...]
     let create = try #require(body.range(of: "daemon.post(ForwardRule.self, \"/forwards\""))
-    #expect(delete.lowerBound < create.lowerBound, "替换必须先删除再创建")
-    // A failed create is reported as the port being unbound, not as success.
-    #expect(body.contains("旧规则已删除，但新规则未建立"))
-    // A failed delete keeps the old rule and stops before creating.
-    #expect(body.contains("删除旧规则失败，原规则保留"))
-    // The real state is re-read rather than assumed.
-    #expect(body.contains("reload()"))
+    let remove = try #require(body.range(of: "method: \"DELETE\""))
+    #expect(create.lowerBound < remove.lowerBound, "必须先创建并核对新规则，再删除旧规则")
+    // The recovery paths exist and are named.
+    #expect(body.contains("restore(original"))
+    #expect(body.contains(".stopCreateRemove"))
+    #expect(body.contains("TunnelEditPlanner.claim"))
+    // A double submit cannot start a second sequence.
+    #expect(body.contains("guard !editing else"))
 }
 
 @MainActor @Test func pm01EveryMutationReadsBackInsteadOfAssumingTheOutcome() throws {
@@ -333,10 +588,13 @@ import Testing
     // Delete asks first, and the question names what will break.
     #expect(view.contains("confirmationDialog"))
     #expect(view.contains("正在经它传输的连接会中断"))
-    // The editor states the non-atomic edit before doing it.
+    // The editor states what the edit will do to the live tunnel before doing
+    // it. PM01-R1: it is no longer "delete then create" — the warning now
+    // describes the stop-first case and the recovery it comes with.
     let editor = try repairSource("Views/TunnelEditor.swift")
     #expect(editor.contains("tunnel-edit-warning"))
-    #expect(editor.contains("先删除旧规则再新建"))
+    #expect(editor.contains("先停止旧规则再创建"))
+    #expect(editor.contains("会重新启动旧规则"))
     #expect(editor.contains("tunnel-conflict"))
 }
 

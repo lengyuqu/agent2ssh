@@ -176,17 +176,22 @@ final class TerminalSession: Identifiable {
     /// The target is re-checked here rather than trusted from the menu that
     /// invoked it: a pane can lose visibility, focus or its connection between
     /// the menu opening and the click, and text must never land in a pane the
-    /// user is not looking at. Returns why nothing was sent, or `nil` on
-    /// success.
+    /// user is not looking at. Returns the real outcome, including the
+    /// terminal's own refusal — the whole reason this is not a `Void`.
     @discardableResult
-    func insertSnippet(_ insertion: SnippetInsertion, pageDisplayed: Bool) -> SnippetTarget.Rejection? {
+    func insertSnippet(_ insertion: SnippetInsertion, pageDisplayed: Bool) -> SnippetInsertionOutcome {
         if let rejection = SnippetTarget.checkDelivery(
             hasTerminal: true, displayed: pageDisplayed,
             connected: phase == .attached && visible,
             holdsFirstResponder: view.holdsFirstResponder,
             appActive: NSApp.isActive) {
-            return rejection
+            return Self.outcome(rejection)
         }
+        if view.isComposing { return .inputComposing }
+        // The queue has to be able to take the bytes, or "inserted" would be a
+        // claim about text the session is going to drop on the floor.
+        let bytes = insertion.text.utf8.count
+        guard pendingBytes + bytes <= Self.inputQueueLimit else { return .queueRejected }
         // The text carries no trailing newline (see `SnippetInsertion`), so the
         // shell receives it unsubmitted. Delivery goes through Ghostty's paste
         // path, which applies bracketed-paste mode instead of replaying raw
@@ -194,8 +199,25 @@ final class TerminalSession: Identifiable {
         // has not enabled that mode. The refusal is reported rather than
         // swallowed: claiming "已插入" for text that never left the client is
         // exactly the failure this guard exists for.
-        guard view.deliver(insertion.text) else { return .refusedByTerminal }
-        return nil
+        switch view.deliver(insertion.text) {
+        case .accepted: return .inserted
+        case .refused: return .refusedByTerminal
+        case .empty: return .refusedByTerminal
+        }
+    }
+
+    static let inputQueueLimit = 1_048_576
+
+    private static func outcome(_ rejection: SnippetTarget.Rejection) -> SnippetInsertionOutcome {
+        switch rejection {
+        case .noTerminal: .noTerminal
+        case .pageHidden: .pageHidden
+        case .notConnected: .notConnected
+        case .notFocused: .notFocused
+        case .targetChanged: .targetChanged
+        case .inputComposing: .inputComposing
+        case .refusedByTerminal: .refusedByTerminal
+        }
     }
 
     func close() {
@@ -219,7 +241,7 @@ final class TerminalSession: Identifiable {
 
     private func enqueue(_ data: Data) {
         guard phase == .attached, !data.isEmpty else { return }
-        guard pendingBytes + data.count <= 1_048_576 else {
+        guard pendingBytes + data.count <= Self.inputQueueLimit else {
             error = "终端输入队列已满。请先核对远端输入行。"
             return
         }

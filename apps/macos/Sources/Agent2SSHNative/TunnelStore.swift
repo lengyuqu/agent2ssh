@@ -33,6 +33,13 @@ final class TunnelStore {
     private(set) var busy: Set<UUID> = []
     private(set) var creating = false
     private(set) var deleting: Set<UUID> = []
+    /// True while an edit is running. Edits are serialized through this flag so
+    /// a second click cannot start a second sequence against the same rule —
+    /// the "replace" button lives in a sheet that can be submitted twice.
+    private(set) var editing = false
+    /// The outcome of the last edit, when it did not simply succeed. Kept so the
+    /// page can show the real state after the editor has closed.
+    private(set) var lastEditReport: TunnelEditReport?
 
     /// True once the daemon has answered `/forwards` at least once, which is
     /// what tells "no tunnels" apart from "not read yet".
@@ -118,6 +125,8 @@ final class TunnelStore {
         busy = []
         deleting = []
         creating = false
+        editing = false
+        lastEditReport = nil
         capability = .unsupported
     }
 
@@ -332,17 +341,35 @@ final class TunnelStore {
         }
     }
 
-    /// Editing a rule. There is no atomic replace in the contract, so this is a
-    /// delete followed by a create.
+    /// Editing a rule.
     ///
-    /// The two steps are not rolled back automatically, and pretending otherwise
-    /// would be the dangerous lie: if the create fails, the old rule is already
-    /// gone and the port is unbound. What this does instead is report exactly
-    /// which step failed and re-read the daemon's real state, so the UI can say
-    /// "the old rule was removed and the replacement did not start" rather than
-    /// leaving the user to discover it.
+    /// The daemon has no atomic replace, so an edit is a short sequence of
+    /// ordinary calls — and the order is chosen so that the rule the user
+    /// already had survives a failure. There are three shapes:
+    ///
+    /// - The replacement does not need the port the original is holding: create
+    ///   it, confirm it is really listening, *then* remove the original. A
+    ///   failed create changes nothing.
+    /// - The replacement does need that port: stop the original first (a stop
+    ///   keeps the rule, so it can be started again), create, and start the
+    ///   original back up if the create cannot be completed.
+    /// - The original was stopped: nothing contends, but the replacement is
+    ///   stopped again before the original is removed, so an edit never turns a
+    ///   stopped tunnel into a running one.
+    ///
+    /// A reply that is lost is never treated as a failure *or* as a success:
+    /// the list and statistics are re-read and the outcome is taken from what
+    /// the daemon says. A create whose reply was lost is claimed only when
+    /// exactly one rule matches the request and did not exist before — the
+    /// daemon's instance revision and the rule ids are the ownership proof, not
+    /// a name.
+    ///
+    /// `.failure` means nothing was sent (no daemon, invalid input, an edit
+    /// already running). Everything after the first request comes back as a
+    /// report, because the truth is "what the daemon now has", not "which call
+    /// threw".
     func replace(_ id: UUID, with request: ForwardAddRequest, via: String?,
-                 completion: (@MainActor (Result<ForwardRule, any Error>) -> Void)? = nil) {
+                 completion: (@MainActor (Result<TunnelEditReport, any Error>) -> Void)? = nil) {
         guard let daemon, let revision else {
             completion?(.failure(DaemonError(message: "本地服务不可用。")))
             return
@@ -351,41 +378,401 @@ final class TunnelStore {
             completion?(.failure(DaemonError(message: invalid)))
             return
         }
+        // One edit at a time. The sheet's button can be submitted twice (a
+        // double click, a stale dialog), and a second sequence against the same
+        // rule would create a duplicate.
+        guard !editing else { return }
+        editing = true
         busy.insert(id)
+        failures.removeValue(forKey: id)
+        lastEditReport = nil
+        error = nil
         readTask?.cancel()
         readTask = Task { [weak self] in
-            defer { self?.busy.remove(id) }
-            do {
-                _ = try await daemon.mutate(Acknowledgment.self, "/forwards/\(id.uuidString)",
-                                           method: "DELETE", revision: revision, timeout: 30)
-            } catch {
-                guard let self else { return }
-                // The old rule is still there (or its removal is unconfirmed):
-                // stop here and let the list say which.
-                self.error = "删除旧规则失败，原规则保留：\(error.localizedDescription)"
-                if (error as? DaemonError)?.kind == .resultUnknown { uncertain = true }
-                reload()
-                completion?(.failure(error))
-                return
+            defer {
+                self?.editing = false
+                self?.busy.remove(id)
             }
+            guard let self else { return }
+            let report = await self.runReplace(id: id, request: request, via: via,
+                                               daemon: daemon, revision: revision)
+            guard !Task.isCancelled else { return }
+            self.lastEditReport = report
+            if !report.succeeded {
+                self.error = report.summary
+                if report.uncertain { self.uncertain = true }
+            }
+            await self.finishEdit(report, daemon: daemon, revision: revision)
+            completion?(.success(report))
+        }
+    }
+
+    /// What `GET /forwards` and `GET /forwards/stats` say right now.
+    private struct LiveSnapshot {
+        let rules: [ForwardRule]
+        let stats: [UUID: ForwardStats]
+        let statsAvailable: Bool
+    }
+
+    private func readSnapshot(_ daemon: Daemon, revision: UUID) async throws -> LiveSnapshot {
+        let list = try await daemon.get([ForwardRule].self, "/forwards", revision: revision)
+        guard capability == .live else {
+            return LiveSnapshot(rules: list, stats: [:], statsAvailable: false)
+        }
+        do {
+            let read = try await daemon.get([ForwardStats].self, "/forwards/stats", revision: revision)
+            let known = Set(list.map(\.id))
+            let joined = read.filter { known.contains($0.id) }
+            return LiveSnapshot(rules: list,
+                                stats: Dictionary(uniqueKeysWithValues: joined.map { ($0.id, $0) }),
+                                statsAvailable: true)
+        } catch {
+            // A statistics read that fails leaves the live state unknown, which
+            // the planner handles by stopping first rather than guessing.
+            return LiveSnapshot(rules: list, stats: [:], statsAvailable: false)
+        }
+    }
+
+    private func apply(_ snapshot: LiveSnapshot) {
+        rules = snapshot.rules
+        stats = snapshot.stats
+        loaded = true
+        if snapshot.statsAvailable { capability = .live }
+    }
+
+    /// How one call ended. The distinction that matters is `unknown`: a lost
+    /// reply says nothing about whether the daemon did the work.
+    private enum StepResult {
+        case ok
+        case refused(any Error)
+        case unknown(any Error)
+    }
+
+    private func classify(_ error: any Error) -> StepResult {
+        (error as? DaemonError)?.kind == .resultUnknown ? .unknown(error) : .refused(error)
+    }
+
+    private func runReplace(id: UUID, request: ForwardAddRequest, via: String?,
+                            daemon: Daemon, revision: UUID) async -> TunnelEditReport {
+        let cached = rules.first { $0.id == id }
+        let knownBefore = Set(rules.map(\.id))
+        let synthesized = ForwardRule(id: id, host: request.host, direction: request.direction,
+                                      bindPort: request.bindPort, targetHost: request.targetHost,
+                                      targetPort: request.targetPort, name: nil, groupId: nil, via: via)
+
+        // 1. The plan comes from a fresh read, not from the row on screen: the
+        //    row may be a poll behind, and a stale "listening" is exactly what
+        //    would make the create collide with the original's port.
+        let before: LiveSnapshot
+        do {
+            before = try await readSnapshot(daemon, revision: revision)
+        } catch {
+            return TunnelEditReport(outcome: .unresolved, original: cached ?? synthesized,
+                                    originalWasRunning: nil, replacement: nil,
+                                    replacementListening: nil, replacementPort: nil,
+                                    failedStep: .readingState, reason: error.localizedDescription,
+                                    uncertain: true, keptStopped: false, restoredOriginal: false,
+                                    stoppedOriginal: false, originalStillListed: nil)
+        }
+        guard revision == self.revision else {
+            return TunnelEditReport(outcome: .unresolved, original: cached ?? synthesized,
+                                    originalWasRunning: nil, replacement: nil,
+                                    replacementListening: nil, replacementPort: nil,
+                                    failedStep: .readingState, reason: "daemon 实例已变化，请刷新。",
+                                    uncertain: true, keptStopped: false, restoredOriginal: false,
+                                    stoppedOriginal: false, originalStillListed: nil)
+        }
+        apply(before)
+
+        guard let original = before.rules.first(where: { $0.id == id }) else {
+            return TunnelEditReport(outcome: .originalMissing, original: cached ?? synthesized,
+                                    originalWasRunning: nil, replacement: nil,
+                                    replacementListening: nil, replacementPort: nil,
+                                    failedStep: nil, reason: nil, uncertain: false,
+                                    keptStopped: false, restoredOriginal: false,
+                                    stoppedOriginal: false, originalStillListed: false)
+        }
+
+        let state = before.stats[id]
+        let stateKnown = before.statsAvailable && state != nil
+        let wasRunning: Bool? = stateKnown ? (state?.state.isLive ?? false) : nil
+        let plan = TunnelEditPlanner.plan(original: original, listeningPort: state?.listeningPort,
+                                          stateKnown: stateKnown, request: request)
+
+        // Set once the original has actually been stopped, so the report can
+        // tell "could not restart it" apart from "never had to stop it".
+        var stoppedOriginal = false
+        func make(_ outcome: TunnelEditReport.Outcome, replacement: ForwardRule? = nil,
+                  listening: Bool? = nil, port: Int? = nil, step: TunnelEditStep? = nil,
+                  reason: String? = nil, uncertain: Bool = false, keptStopped: Bool = false,
+                  restored: Bool = false, stillListed: Bool? = nil) -> TunnelEditReport {
+            TunnelEditReport(outcome: outcome, original: original, originalWasRunning: wasRunning,
+                             replacement: replacement, replacementListening: listening,
+                             replacementPort: port, failedStep: step, reason: reason,
+                             uncertain: uncertain, keptStopped: keptStopped,
+                             restoredOriginal: restored, stoppedOriginal: stoppedOriginal,
+                             originalStillListed: stillListed)
+        }
+
+        func stopped(_ rule: ForwardRule, in snapshot: LiveSnapshot?) -> Bool? {
+            guard let snapshot, snapshot.statsAvailable else { return nil }
+            guard let entry = snapshot.stats[rule.id] else { return nil }
+            return !entry.listening && entry.state != .starting
+        }
+
+        // 2. Stop the original when the replacement needs its port.
+        if plan == .stopCreateRemove {
+            let stop: StepResult
             do {
-                let rule = try await daemon.post(ForwardRule.self, "/forwards", body: request,
-                                                 query: via.map { [URLQueryItem(name: "via", value: $0)] } ?? [],
-                                                 revision: revision, timeout: 30)
-                guard let self else { return }
-                rules.removeAll { $0.id == id || $0.id == rule.id }
-                rules.append(rule)
-                completion?(.success(rule))
-                reload()
+                _ = try await daemon.post(Acknowledgment.self, "/forwards/\(id.uuidString)/stop",
+                                          revision: revision, timeout: 30)
+                stop = .ok
             } catch {
-                guard let self else { return }
-                // Old rule gone, new one not created: the port is unbound now.
-                self.error = "旧规则已删除，但新规则未建立，该端口当前没有隧道：\(error.localizedDescription)"
-                self.failures[id] = "替换未完成：新规则未建立"
-                if (error as? DaemonError)?.kind == .resultUnknown { uncertain = true }
-                reload()
-                completion?(.failure(error))
+                stop = classify(error)
+            }
+            if case .refused(let failure) = stop {
+                return make(.originalKept, step: .stoppingOriginal,
+                            reason: failure.localizedDescription)
+            }
+            // The stop call returned (or was unconfirmed but the daemon now
+            // reports it stopped), so any later failure may need a restart.
+            stoppedOriginal = true
+            if case .unknown(let failure) = stop, stateKnown {
+                // The stop may have landed. Only continue when the daemon
+                // confirms it; a rule still holding the port would make the
+                // create fail for a reason the report would misattribute.
+                let after = try? await readSnapshot(daemon, revision: revision)
+                if let after { apply(after) }
+                if stopped(original, in: after) != true {
+                    return make(.originalKept, step: .stoppingOriginal,
+                                reason: "停止原规则的结果未知：\(failure.localizedDescription)",
+                                uncertain: true,
+                                stillListed: after.map { snapshot in
+                                    snapshot.rules.contains { $0.id == id }
+                                })
+                }
             }
         }
+
+        // 3. Create the replacement.
+        var created: ForwardRule?
+        do {
+            created = try await daemon.post(ForwardRule.self, "/forwards", body: request,
+                                            query: via.map { [URLQueryItem(name: "via", value: $0)] } ?? [],
+                                            revision: revision, timeout: 30)
+        } catch {
+            switch classify(error) {
+            case .refused(let failure):
+                // A definite refusal means nothing was created. The original is
+                // stopped if the plan stopped it, so it is started again.
+                let restored = await restore(original, plan: plan, wasRunning: wasRunning,
+                                             daemon: daemon, revision: revision)
+                let after = try? await readSnapshot(daemon, revision: revision)
+                if let after { apply(after) }
+                return make(.originalKept, step: .creatingReplacement,
+                            reason: failure.localizedDescription,
+                            restored: restored,
+                            stillListed: after.map { snapshot in
+                                snapshot.rules.contains { $0.id == id }
+                            })
+            case .unknown(let failure):
+                // The create may have landed. Claim it only when the daemon
+                // shows exactly one matching rule that did not exist before.
+                guard let after = try? await readSnapshot(daemon, revision: revision) else {
+                    return make(.unresolved, step: .creatingReplacement,
+                                reason: "创建结果未知，且无法重新读取规则列表：\(failure.localizedDescription)",
+                                uncertain: true)
+                }
+                apply(after)
+                let claims = TunnelEditPlanner.claim(request, via: via, rules: after.rules,
+                                                     excluding: knownBefore)
+                if claims.count == 1 {
+                    created = claims[0]
+                    break
+                }
+                if claims.isEmpty {
+                    // Not created, but not confirmed either. Do not retry and do
+                    // not start the original: a retry could create a duplicate
+                    // and the original may already be the only working rule.
+                    return make(.unresolved, step: .creatingReplacement,
+                                reason: "创建请求的回复丢失，重新读取后未见新规则，也未确认原规则状态。请核对后再操作：\(failure.localizedDescription)",
+                                uncertain: true,
+                                stillListed: after.rules.contains { $0.id == id })
+                }
+                return make(.unresolved, step: .creatingReplacement,
+                            reason: "创建请求的回复丢失，重新读取后有 \(claims.count) 条规则符合请求，无法确定归属。请核对后再操作。",
+                            uncertain: true,
+                            stillListed: after.rules.contains { $0.id == id })
+            case .ok:
+                break
+            }
+        }
+        guard let replacement = created else {
+            return make(.unresolved, step: .creatingReplacement, reason: "创建未返回规则。",
+                        uncertain: true)
+        }
+
+        // 4. Confirm the replacement really is listening before the original is
+        //    touched. A rule that exists but is not bound is not a replacement.
+        var verify = try? await readSnapshot(daemon, revision: revision)
+        if let verify { apply(verify) }
+        guard verify?.rules.contains(where: { $0.id == replacement.id }) == true else {
+            // The create reported success but the rule is not in the list.
+            let restored = await restore(original, plan: plan, wasRunning: wasRunning,
+                                         daemon: daemon, revision: revision)
+            return make(.originalKept, step: .verifyingReplacement,
+                        reason: "新规则创建成功但回读时不在列表中。",
+                        uncertain: verify == nil, restored: restored,
+                        stillListed: verify.map { snapshot in
+                            snapshot.rules.contains { $0.id == id }
+                        })
+        }
+        let replacementStats = verify?.stats[replacement.id]
+        let replacementPort = replacementStats?.listeningPort
+        if let verify, verify.statsAvailable, let entry = replacementStats, !entry.listening {
+            // It exists but is not accepting connections. Keep the original as it
+            // is and report both, rather than removing a working tunnel for one
+            // that is not.
+            let restored = await restore(original, plan: plan, wasRunning: wasRunning,
+                                         daemon: daemon, revision: revision)
+            return make(.originalKept, replacement: replacement, listening: false,
+                        step: .verifyingReplacement,
+                        reason: "新规则已创建，但状态是「\(entry.state.title)」，未在监听。",
+                        restored: restored,
+                        stillListed: verify.rules.contains { $0.id == id })
+        }
+
+        // 5. Keep a stopped original stopped: the replacement is stopped before
+        //    the original goes away, so the edit cannot leave the user with a
+        //    running tunnel they had switched off.
+        var keptStopped = false
+        if wasRunning == false {
+            do {
+                _ = try await daemon.post(Acknowledgment.self, "/forwards/\(replacement.id.uuidString)/stop",
+                                          revision: revision, timeout: 30)
+                keptStopped = true
+            } catch {
+                // Undo the replacement instead of leaving it running: that
+                // returns the user to exactly the state they had.
+                let undone: Bool
+                do {
+                    _ = try await daemon.mutate(Acknowledgment.self,
+                                                "/forwards/\(replacement.id.uuidString)",
+                                                method: "DELETE", revision: revision, timeout: 30)
+                    undone = true
+                } catch {
+                    undone = false
+                }
+                let after = try? await readSnapshot(daemon, revision: revision)
+                if let after { apply(after) }
+                return make(.originalKept,
+                            replacement: undone ? nil : replacement,
+                            listening: undone ? nil : true,
+                            port: undone ? nil : replacementPort,
+                            step: .preservingStoppedState,
+                            reason: "无法停止新规则以保持原规则的停止状态，已\(undone ? "撤销新规则" : "保留新规则")：\(error.localizedDescription)",
+                            stillListed: after.map { snapshot in
+                                snapshot.rules.contains { $0.id == id }
+                            })
+            }
+            // Re-read so the report's listening state is the daemon's, not ours.
+            verify = try? await readSnapshot(daemon, revision: revision)
+            if let verify { apply(verify) }
+        }
+
+        // 6. Remove the original. By now the replacement is confirmed, so a
+        //    failure here leaves two working rules rather than none.
+        let removal: StepResult
+        do {
+            _ = try await daemon.mutate(Acknowledgment.self, "/forwards/\(id.uuidString)",
+                                        method: "DELETE", revision: revision, timeout: 30)
+            removal = .ok
+        } catch {
+            removal = classify(error)
+        }
+        let final = try? await readSnapshot(daemon, revision: revision)
+        if let final { apply(final) }
+        let stillListed = final.map { snapshot in snapshot.rules.contains { $0.id == id } }
+        let finalReplacement = final?.rules.first { $0.id == replacement.id }
+        let finalPort = final?.stats[replacement.id]?.listeningPort ?? replacementPort
+        let finalListening = final?.statsAvailable == true
+            ? (final?.stats[replacement.id]?.listening ?? false) : nil
+
+        switch removal {
+        case .ok:
+            if stillListed == true {
+                // The delete said OK but the rule is still there.
+                return make(.replacedOriginalRemains, replacement: finalReplacement ?? replacement,
+                            listening: finalListening, port: finalPort,
+                            step: .removingOriginal,
+                            reason: "删除旧规则返回成功，但回读时它仍在列表中。",
+                            keptStopped: keptStopped, stillListed: true)
+            }
+            return make(.replaced, replacement: finalReplacement ?? replacement,
+                        listening: finalListening, port: finalPort,
+                        keptStopped: keptStopped, stillListed: stillListed ?? false)
+        case .refused(let failure):
+            return make(.replacedOriginalRemains, replacement: finalReplacement ?? replacement,
+                        listening: finalListening, port: finalPort, step: .removingOriginal,
+                        reason: failure.localizedDescription,
+                        keptStopped: keptStopped, stillListed: stillListed)
+        case .unknown(let failure):
+            guard let stillListed else {
+                return make(.unresolved, replacement: finalReplacement ?? replacement,
+                            listening: finalListening, port: finalPort,
+                            step: .removingOriginal,
+                            reason: "删除旧规则的回复丢失，且无法重新读取列表：\(failure.localizedDescription)",
+                            uncertain: true, keptStopped: keptStopped)
+            }
+            // The re-read is what decides: gone means replaced, present means two.
+            return stillListed
+                ? make(.replacedOriginalRemains, replacement: finalReplacement ?? replacement,
+                       listening: finalListening, port: finalPort, step: .removingOriginal,
+                       reason: "删除旧规则的回复丢失，重新读取后旧规则仍在。",
+                       uncertain: true, keptStopped: keptStopped, stillListed: true)
+                : make(.replaced, replacement: finalReplacement ?? replacement,
+                       listening: finalListening, port: finalPort,
+                       keptStopped: keptStopped, stillListed: false)
+        }
+    }
+
+    /// Starts the original again when an edit had to stop it and then failed.
+    /// Returns whether the daemon confirms it is running.
+    private func restore(_ original: ForwardRule, plan: TunnelEditPlan, wasRunning: Bool?,
+                         daemon: Daemon, revision: UUID) async -> Bool {
+        guard plan == .stopCreateRemove, wasRunning == true else { return false }
+        do {
+            _ = try await daemon.post(Acknowledgment.self, "/forwards/\(original.id.uuidString)/start",
+                                      revision: revision, timeout: 30)
+        } catch {
+            return false
+        }
+        // Confirmed by the daemon, not by the call returning.
+        guard let after = try? await readSnapshot(daemon, revision: revision) else { return false }
+        apply(after)
+        return after.stats[original.id]?.state.isLive == true
+    }
+
+    /// Re-reads after an edit so the page and the statistics reflect the daemon
+    /// rather than this sequence's expectations.
+    private func finishEdit(_ report: TunnelEditReport, daemon: Daemon,
+                            revision: UUID) async {
+        if let snapshot = try? await readSnapshot(daemon, revision: revision) {
+            apply(snapshot)
+        }
+        for tunnel in tunnels where tunnel.stats?.state.isLive == true {
+            failures.removeValue(forKey: tunnel.id)
+        }
+        if !report.succeeded, let step = report.failedStep {
+            failures[report.original.id] = "编辑未完成：\(step.title)失败"
+        }
+    }
+
+    /// Clears the edit report the page shows. The state it described is already
+    /// in `rules`/`stats`, so dismissing it loses no information.
+    func dismissEditReport() {
+        lastEditReport = nil
+        error = nil
+        uncertain = false
     }
 }

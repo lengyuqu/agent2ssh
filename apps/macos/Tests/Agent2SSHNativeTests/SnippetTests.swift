@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GhosttyVt
 import SwiftUI
 import Testing
 @testable import Agent2SSHNative
@@ -131,22 +132,151 @@ import Testing
 /// successful insertion. Ghostty declines a multi-line paste when the remote has
 /// not enabled bracketed paste, and claiming "已插入" for text that never left
 /// the client is the exact failure this guard exists for.
-@MainActor @Test func pm02ATerminalRefusalIsReportedNotSwallowed() throws {
+@MainActor @Test func pm02ATerminalRefusalIsReportedNotSwallowed() {
+    // The real refusal, through a real VT: bracketed paste off, multi-line text.
+    let vt = GhosttyTerminalModel(cols: 40, rows: 6)
+    vt.feed("\u{1b}[?2004l")
+    let (_, refused) = vt.paste(Data("echo a\necho b".utf8))
+    #expect(!refused, "括号粘贴关闭时多行粘贴必须被拒绝")
+    #expect(vt.takeWrites().isEmpty, "被拒绝时不能写出任何数据块")
+
+    // And the accepted case, so the two are distinguishable by the same probe.
+    vt.feed("\u{1b}[?2004h")
+    let (okResult, okPasted) = vt.paste(Data("echo a\necho b".utf8))
+    #expect(okResult == GHOSTTY_SUCCESS)
+    #expect(okPasted)
+    #expect(vt.takeWrites().count == 1, "括号粘贴开启时恰好写出一个数据块")
+}
+
+/// The outcome type has to be able to say all of these apart, because each one
+/// needs a different thing from the user.
+@MainActor @Test func pm02r1EveryInsertionResultIsDistinctAndActionable() {
+    let outcomes: [SnippetInsertionOutcome] = [
+        .inserted, .cancelled, .noTerminal, .pageHidden, .notConnected,
+        .targetChanged, .targetClosed, .notFocused, .inputComposing,
+        .refusedByTerminal, .queueRejected, .emptySnippet
+    ]
+    // Only one of them is success, and only success claims anything happened.
+    #expect(outcomes.filter(\.isSuccess) == [.inserted])
+    #expect(outcomes.filter(\.sentNothing).count == outcomes.count - 1)
+    // Every message is a sentence, and none of them claims a remote execution.
+    for outcome in outcomes {
+        #expect(outcome.message.count > 6, "\(outcome) 缺少可读消息")
+        #expect(!outcome.message.contains("执行成功"), "\(outcome) 不能把本地发送说成远端执行成功")
+    }
+    // The refusal message has to point at the cause and keep the content.
+    #expect(SnippetInsertionOutcome.refusedByTerminal.message.contains("bracketed paste"))
+    #expect(SnippetInsertionOutcome.refusedByTerminal.message.contains("保留"))
+    // A changed target and a closed one are different problems.
+    #expect(SnippetInsertionOutcome.targetChanged.message
+            != SnippetInsertionOutcome.targetClosed.message)
+    // Cancelling says zero bytes went out.
+    #expect(SnippetInsertionOutcome.cancelled.message.contains("没有发送"))
+}
+
+/// Both menus must reach the same pipeline. The old bug was that the toolbar
+/// checked `needsPreview` and the menu bar did not, so this pins the *entry
+/// point* rather than a call order.
+@MainActor @Test func pm02r1BothMenusGoThroughTheOneInsertionEntryPoint() throws {
+    let menu = try repairSource("Views/SnippetMenu.swift")
+    #expect(menu.contains("from: .toolbar"), "工具栏入口必须声明自己的入口点")
+    // The menu itself no longer decides about previews or owns a dialog.
+    #expect(!menu.contains("needsPreview"), "预览判断不应留在菜单里")
+    #expect(!menu.contains("confirmationDialog"), "确认框应只有一处，避免两个入口漂移")
+
+    let window = try repairSource("Agent2SSHNative.swift")
+    #expect(window.contains("from: .systemMenu"), "系统菜单入口必须走同一函数")
+    #expect(window.contains("workspace.pendingSnippet"), "确认框由窗口统一承载")
+    #expect(window.contains("workspace.confirmSnippet("))
+    #expect(window.contains("workspace.cancelSnippet()"))
+
+    // One place builds the plan and one place sends it.
+    let workspace = try repairSource("Workspace.swift")
+    #expect(workspace.contains("func insertSnippet(_ snippet: Snippet, from entryPoint: SnippetEntryPoint"))
+    #expect(workspace.contains("if plan.needsPreview {"))
+    #expect(workspace.contains("func deliverSnippet("))
+    // The old per-entry signature is gone, so no caller can bypass the entry point.
+    #expect(!workspace.contains("func insertSnippet(_ snippet: Snippet, pageDisplayed: Bool) -> Bool"),
+            "旧的布尔返回入口应已移除")
+}
+
+/// The preview has to show the whole text with the breaks visible, and it must
+/// not be offered for single-line snippets.
+@MainActor @Test func pm02r1ThePreviewShowsEveryLineAndIsOnlyAskedForMultiLineText() {
+    let multi = Snippet(name: "部署", command: "cd /srv\nmake deploy\necho done", description: nil)
+    let plan = SnippetPlan(snippet: multi,
+                           insertion: SnippetInsertion.prepare(multi.command)!,
+                           entryPoint: .systemMenu, target: UUID(), host: "poc", composing: false)
+    #expect(plan.needsPreview)
+    #expect(plan.insertion.lineBreaks == 2)
+    // Every line is present, and the breaks are visible as ⏎.
+    for line in ["cd /srv", "make deploy", "echo done"] {
+        #expect(plan.previewText.contains(line), "预览缺少 \(line)")
+    }
+    #expect(plan.previewText.contains("⏎"))
+    #expect(plan.previewText.contains("不会自动回车"))
+    #expect(plan.previewText.contains("2 处换行"))
+
+    let single = Snippet(name: "ls", command: "ls -la", description: nil)
+    let singlePlan = SnippetPlan(snippet: single,
+                                 insertion: SnippetInsertion.prepare(single.command)!,
+                                 entryPoint: .toolbar, target: nil, host: nil, composing: false)
+    #expect(!singlePlan.needsPreview, "单行片段不应要求确认")
+    #expect(singlePlan.blocked == nil)
+}
+
+/// An input method holding uncommitted text is a refusal, not a preview: there
+/// is no coherent text to show yet, and committing would put the snippet into
+/// the preedit instead of the shell.
+@MainActor @Test func pm02r1ComposingInputBlocksTheInsertionOutright() {
+    let snippet = Snippet(name: "ls", command: "ls", description: nil)
+    let composing = SnippetPlan(snippet: snippet,
+                                insertion: SnippetInsertion.prepare(snippet.command)!,
+                                entryPoint: .toolbar, target: UUID(), host: "poc",
+                                composing: true)
+    #expect(composing.blocked == .inputComposing)
+    #expect(composing.blocked?.message.contains("输入法") == true)
+    // It is not a preview condition: the user must resolve the composition first.
+    #expect(!composing.needsPreview)
+}
+
+/// The session's delivery path must be able to report the terminal's refusal and
+/// a full input queue, so `inserted` is never claimed for bytes that were
+/// dropped locally.
+@MainActor @Test func pm02r1DeliveryReportsRefusalAndQueuePressure() throws {
     let session = try repairSource("TerminalSession.swift")
     let insert = try #require(session.range(of: "func insertSnippet("))
-    let body = session[insert.lowerBound...].prefix(1_200)
-    #expect(body.contains("view.deliver("), "插入必须能观察到是否真的送达")
-    #expect(body.contains("refusedByTerminal"))
-    // `pasteText` is fire-and-forget and would hide the refusal.
-    #expect(!body.contains("view.pasteText("), "不应使用无法返回结果的粘贴路径")
+    let body = session[insert.lowerBound...].prefix(1_600)
+    #expect(body.contains("-> SnippetInsertionOutcome"), "送达必须返回真实结果")
+    #expect(body.contains("case .accepted: return .inserted"))
+    #expect(body.contains("case .refused: return .refusedByTerminal"))
+    #expect(body.contains("return .queueRejected"), "输入队列放不下时不能报告已插入")
+    #expect(body.contains("view.isComposing"), "组合输入期间必须拒绝")
+    // It goes through the paste path that reports a result, never raw bytes.
+    #expect(body.contains("view.deliver("))
 
     let view = try repairSource("TerminalInputView.swift")
-    #expect(view.contains("func deliver("))
-    #expect(view.contains("guard result == GHOSTTY_SUCCESS, pasted else { return false }"))
-    // The refusal has its own reason with an actionable message.
-    let store = try repairSource("SnippetStore.swift")
-    #expect(store.contains("case refusedByTerminal"))
-    #expect(store.contains("bracketed paste"))
+    #expect(view.contains("enum PasteResult"))
+    #expect(view.contains("case accepted(chunks: Int)"), "返回值要能说明写了几块")
+    // The clipboard path keeps its own refusal surface.
+    #expect(view.contains("if deliver(text) == .refused { pasteRefused() }"))
+}
+
+/// A preview that stays open while the user switches panes must not deliver
+/// into whatever became active.
+@MainActor @Test func pm02r1ASwitchedOrClosedTargetIsRefusedAtDelivery() throws {
+    let workspace = try repairSource("Workspace.swift")
+    let deliver = try #require(workspace.range(of: "func deliverSnippet("))
+    let body = workspace[deliver.lowerBound...].prefix(1_600)
+    // The pane identity captured by the plan is what is compared, not the host
+    // name — two panes can share a host.
+    #expect(body.contains("if let target = plan.target, target != session.id"))
+    #expect(body.contains(".targetChanged"))
+    #expect(body.contains(".targetClosed"))
+    #expect(body.contains("original?.isClosed == true"))
+    // And the plan captures that identity before the confirmation.
+    let plan = try #require(workspace.range(of: "func planSnippet("))
+    #expect(workspace[plan.lowerBound...].prefix(900).contains("target: session?.id"))
 }
 
 @MainActor @Test func pm02TheInsertionTargetIsRecheckedAtDeliveryTime() throws {
@@ -240,8 +370,14 @@ import Testing
     #expect(!menu.contains("store.save("), "终端菜单不应重复创建/编辑逻辑")
     #expect(!menu.contains("store.delete("))
     // A multi-line snippet is confirmed, never inserted straight from the menu.
-    #expect(menu.contains("confirmationDialog"))
-    #expect(menu.contains("insertion.needsPreview"))
+    // PM02-R1: the confirmation moved to `MainWindow` so both menus share it,
+    // so this asserts that the menu hands off rather than owning a dialog.
+    #expect(menu.contains("from: .toolbar"))
+    #expect(!menu.contains("insertion.needsPreview"),
+            "预览判断不应留在菜单里——两个入口必须共用同一处")
+    let window = try repairSource("Agent2SSHNative.swift")
+    #expect(window.contains("confirmationDialog"))
+    #expect(window.contains("workspace.pendingSnippet"))
 }
 
 @MainActor @Test func pm02TheSettingsPageOwnsTheFullCRUD() throws {

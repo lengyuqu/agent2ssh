@@ -3,13 +3,14 @@ import SwiftUI
 /// The terminal toolbar's snippet menu: pick a snippet and it is inserted into
 /// the active pane, unsubmitted.
 ///
-/// A multi-line snippet asks first. Its stored text carries line breaks, and a
-/// shell treats each one as a submit — so what is about to be sent is shown in
-/// full, with the line breaks made visible, before anything reaches the PTY.
+/// This menu makes no decisions of its own. It hands the snippet to
+/// `Workspace.insertSnippet` with its entry point, and the workspace decides
+/// whether a preview is needed, re-checks the target and reports what the
+/// terminal actually did. The confirmation dialog lives in `MainWindow`, so
+/// this menu and the macOS menu bar produce the same one.
 struct SnippetMenu: View {
     let workspace: Workspace
     let pageDisplayed: Bool
-    @State private var confirming: Snippet?
 
     private var store: SnippetStore { workspace.snippets }
     private var target: TerminalSession? { workspace.tabs.current }
@@ -58,21 +59,6 @@ struct SnippetMenu: View {
         .task(id: workspace.available) {
             if store.supported { store.reload() }
         }
-        .confirmationDialog("插入多行片段「\(confirming?.name ?? "")」？",
-                            isPresented: Binding(get: { confirming != nil },
-                                                 set: { if !$0 { confirming = nil } }),
-                            presenting: confirming) { snippet in
-            Button("插入") {
-                let pending = snippet
-                confirming = nil
-                workspace.insertSnippet(pending, pageDisplayed: pageDisplayed)
-            }
-            Button("取消", role: .cancel) { confirming = nil }
-        } message: { snippet in
-            // Show every line, with the breaks made visible, so "how many
-            // commands is this" is answerable before the text is sent.
-            Text("这个片段包含换行。插入后每一行都会留在远端输入行，由你自己按回车执行：\n\n\(snippet.command)")
-        }
     }
 
     private var helpText: String {
@@ -81,15 +67,7 @@ struct SnippetMenu: View {
     }
 
     private func insert(_ snippet: Snippet) {
-        guard let insertion = SnippetInsertion.prepare(snippet.command) else {
-            workspace.noteAction("片段「\(snippet.name)」没有可插入的内容。")
-            return
-        }
-        if insertion.needsPreview {
-            confirming = snippet
-        } else {
-            workspace.insertSnippet(snippet, pageDisplayed: pageDisplayed)
-        }
+        workspace.insertSnippet(snippet, from: .toolbar, pageDisplayed: pageDisplayed)
     }
 
     private func openSettings() {

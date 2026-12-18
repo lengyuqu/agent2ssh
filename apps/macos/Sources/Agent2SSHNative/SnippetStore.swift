@@ -177,6 +177,11 @@ enum SnippetTarget {
         case pageHidden
         case notConnected
         case notFocused
+        /// The pane the flow started on is gone or is no longer the active one.
+        case targetChanged
+        /// An input method is composing; committing now would put the text in
+        /// the preedit instead of the shell.
+        case inputComposing
         /// The terminal refused the text itself — Ghostty declines a multi-line
         /// paste when the remote has not enabled bracketed paste. Retrying the
         /// same way will fail the same way, so the message says what to change.
@@ -188,8 +193,10 @@ enum SnippetTarget {
             case .pageHidden: "回到终端页后才能插入片段。"
             case .notConnected: "当前终端尚未连接，无法插入片段。"
             case .notFocused: "请先点击终端正文，让键盘输入指向它。"
+            case .targetChanged: "插入前目标窗格已切换。已取消，没有发送任何内容；请重新选择片段。"
+            case .inputComposing: "输入法正在组合文字，先完成或取消组合再插入片段。"
             case .refusedByTerminal:
-                "片段未插入：远端未启用括号粘贴，多行文本会被拒绝。请逐行复制，或在远端启用 bracketed paste。"
+                "片段未插入：终端拒绝了这次粘贴，通常是远端未启用括号粘贴（bracketed paste）导致多行文本被拒。片段内容仍保留，可复制后逐行粘贴，或在远端启用该模式。"
             }
         }
     }

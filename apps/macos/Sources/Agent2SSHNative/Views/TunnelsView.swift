@@ -152,6 +152,7 @@ struct TunnelsView: View {
     private var list: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
+                if let report = store.lastEditReport, !report.succeeded { editReportBanner(report) }
                 if store.uncertain { uncertainBanner }
                 ForEach(store.sorted) { tunnel in
                     row(tunnel)
@@ -160,6 +161,31 @@ struct TunnelsView: View {
             .padding(.horizontal, 12).padding(.vertical, 8)
         }
         .accessibilityIdentifier("tunnel-list")
+    }
+
+    /// What an unfinished edit actually left behind, kept on the page after the
+    /// editor closes. It names the original configuration, whether a
+    /// replacement exists, which step failed and what can be done — the four
+    /// things a person needs to get back to a working tunnel.
+    private func editReportBanner(_ report: TunnelEditReport) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(report.outcome.title, systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(report.outcome == .originalLost ? .red : .orange)
+                Spacer()
+                Button("刷新") { store.reload() }.buttonStyle(.link).font(.caption)
+                Button("知道了") { store.dismissEditReport() }.buttonStyle(.link).font(.caption)
+                    .accessibilityIdentifier("tunnel-edit-report-dismiss")
+            }
+            Text(report.detail)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityIdentifier("tunnel-edit-report")
     }
 
     private var uncertainBanner: some View {

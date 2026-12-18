@@ -127,6 +127,21 @@ struct MainWindow: View {
                 page = .activity
             }
         }
+        // One confirmation for every snippet entry point. The toolbar menu and
+        // the macOS menu bar both park a plan in `pendingSnippet`, so the
+        // multi-line preview cannot exist on one route and not the other — the
+        // drift this replaced.
+        .confirmationDialog("插入多行片段「\(workspace.pendingSnippet?.snippet.name ?? "")」？",
+                            isPresented: Binding(get: { workspace.pendingSnippet != nil },
+                                                 set: { if !$0 { workspace.cancelSnippet() } }),
+                            presenting: workspace.pendingSnippet) { plan in
+            Button("插入") {
+                workspace.confirmSnippet(plan, pageDisplayed: page == .terminal)
+            }
+            Button("取消", role: .cancel) { workspace.cancelSnippet() }
+        } message: { plan in
+            Text(plan.previewText)
+        }
         .onChange(of: workspace.hostRevision) { _, _ in hostAction = nil }
         // A per-pane header exception belongs to that pane's lifetime. Pruning
         // from the live pane set covers every path that destroys a pane —
@@ -262,9 +277,11 @@ struct MainWindow: View {
             insertSnippet: { name in
                 guard let snippet = workspace.snippets.snippets.first(where: { $0.name == name })
                 else { return }
-                // The system menu does not know the page; the window does, and
-                // `insertSnippet` re-checks the target either way.
-                workspace.insertSnippet(snippet, pageDisplayed: page == .terminal)
+                // The same call the toolbar makes. The window supplies the page
+                // because the menu bar cannot know it; the preview, the target
+                // re-check and the outcome all happen inside the workspace, so
+                // this entry cannot drift from the toolbar's.
+                workspace.insertSnippet(snippet, from: .systemMenu, pageDisplayed: page == .terminal)
             },
             showSnippets: {
                 NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)

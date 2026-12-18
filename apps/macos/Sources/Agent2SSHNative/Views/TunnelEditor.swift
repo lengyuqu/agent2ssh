@@ -45,15 +45,17 @@ struct TunnelEditor: View {
         return TunnelDraft.portConflict(request, against: store.rules, ignoring: draft.replacing)
     }
 
-    /// Editing replaces a rule by deleting it first, so a same-port edit drops
-    /// the live tunnel for the moment in between. That is worth a sentence.
+    /// What the edit will do to the live tunnel, in the terms the sequence
+    /// actually uses. A same-port edit still interrupts connections — the
+    /// listener has to be released — but the rule itself is kept, so a failure
+    /// leaves something to go back to.
     private var editWarning: String? {
         guard draft.isEditing, let request, let old = store.rules.first(where: { $0.id == draft.replacing })
         else { return nil }
         if old.bindPort == request.bindPort, old.direction == request.direction {
-            return "编辑会先删除旧规则再新建。同一端口上的现有连接会中断，且两步之间失败会让该端口暂时没有隧道。"
+            return "新规则需要原规则正在使用的端口，因此会先停止旧规则再创建。现有连接会中断；新规则建立失败时会重新启动旧规则。"
         }
-        return "编辑会先删除旧规则再新建。旧规则监听过的端口会先释放。"
+        return "新规则会先建立并确认在监听，然后才移除旧规则。旧规则监听的端口随后释放。"
     }
 
     var body: some View {
@@ -89,7 +91,9 @@ struct TunnelEditor: View {
                     // The condition reads the fields directly rather than
                     // through a helper: a helper called from `disabled` is not
                     // re-evaluated when `@State` changes on every macOS version.
-                    .disabled(!isReady || store.creating)
+                    // `store.editing` is what stops a second click from starting
+                    // a second sequence.
+                    .disabled(!isReady || store.creating || store.editing)
                     .accessibilityIdentifier(draft.isEditing ? "tunnel-save-edit" : "tunnel-create")
             }
         }
@@ -99,7 +103,7 @@ struct TunnelEditor: View {
             Button("替换", role: .destructive) { save() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("旧规则会先被删除；若新规则未能建立，该端口将暂时没有隧道。")
+            Text("会先建立并确认新规则，再移除旧规则。若新规则需要旧规则正在使用的端口，旧规则会先停止；新规则失败时旧规则会被重新启动。")
         }
     }
 
@@ -202,6 +206,28 @@ struct TunnelEditor: View {
         }
         error = nil
         let chosenVia = via.isEmpty ? nil : via
+        if let replacing = draft.replacing {
+            store.replace(replacing, with: request, via: chosenVia) { result in
+                switch result {
+                case let .success(report):
+                    // The report is the outcome, not the call: a failed edit
+                    // still has a real state to show, so the sheet only closes
+                    // when the replacement is confirmed. Otherwise the user is
+                    // left looking at what actually happened and what to do.
+                    if report.succeeded {
+                        dismiss()
+                        done()
+                    } else {
+                        error = report.detail
+                    }
+                case let .failure(failure):
+                    // Nothing was sent: no daemon, bad input, an edit already
+                    // running. The form stays open with the fields intact.
+                    error = failure.localizedDescription
+                }
+            }
+            return
+        }
         let finish: @MainActor (Result<ForwardRule, any Error>) -> Void = { result in
             switch result {
             case .success:
@@ -211,10 +237,6 @@ struct TunnelEditor: View {
                 error = failure.localizedDescription
             }
         }
-        if let replacing = draft.replacing {
-            store.replace(replacing, with: request, via: chosenVia, completion: finish)
-        } else {
-            store.create(request, via: chosenVia, completion: finish)
-        }
+        store.create(request, via: chosenVia, completion: finish)
     }
 }

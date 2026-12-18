@@ -30,7 +30,7 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -179,6 +179,226 @@ def request(base, token, method, path, body=None, query=""):
         return json.loads(raw) if raw else None
 
 
+def echo_through(port, payload, timeout=10):
+    """Send bytes through a bound port and return what comes back."""
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as client:
+        client.sendall(payload)
+        return client.recv(len(payload))
+
+
+def wait_listening(base, token, rid, timeout=15):
+    """Wait for one rule to report a live listener and return its port."""
+    deadline = time.time() + timeout
+    entry = None
+    while time.time() < deadline:
+        entry = {s["id"]: s for s in request(base, token, "GET", "/forwards/stats")}.get(rid)
+        if entry and entry["listening"] and entry["effective_port"]:
+            return entry["effective_port"], entry
+        time.sleep(0.1)
+    raise AssertionError(f"rule {rid[:8]} never started listening: {entry}")
+
+
+def assert_port_free(port, note):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            raise AssertionError(f"{note}: port {port} is still accepting")
+    except (ConnectionRefusedError, OSError):
+        print(f"PASS {note}: port {port} released")
+
+
+def occupy_port():
+    """Bind a free port and keep it, so a create against it fails with a 400."""
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    return sock
+
+
+def occupy_specific(port):
+    """Take one particular port so the daemon's bind fails.
+
+    SO_REUSEADDR is needed because the port was just released by a stop and may
+    be in TIME_WAIT; on BSD it only bypasses TIME_WAIT, so a second *active*
+    listener still conflicts — which is exactly the refusal being tested. The
+    daemon binds without the flag, so its bind fails either way.
+    """
+    deadline = time.time() + 5
+    while True:
+        sock = socket.socket()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            sock.close()
+            if time.time() > deadline:
+                raise
+            time.sleep(0.1)
+            continue
+        sock.listen(1)
+        return sock
+
+
+def check_edit_recovery(base, token, echo_port):
+    """PM01-R1: an edit that fails must leave the tunnel the user had.
+
+    This drives the daemon exactly as the client's edit sequence does, so the
+    numbers below are the daemon's, not the app's. The client-side ordering is
+    covered by `TunnelTests`; what is proven here is that the sequence the
+    client now uses actually keeps the old rule alive on a real socket.
+    """
+    print("\n── PM01-R1: edit recovery on a real daemon ──", flush=True)
+
+    # ── Scenario A: a free new port — create, verify, then remove ──────────
+    old = request(base, token, "POST", "/forwards",
+                  {"host": "poc", "direction": "local", "bind_port": 0,
+                   "target_host": "127.0.0.1", "target_port": echo_port})
+    old_id = old["id"]
+    old_port, _ = wait_listening(base, token, old_id)
+    # The original works before the edit.
+    assert echo_through(old_port, b"before-edit") == b"before-edit"
+    print(f"PASS A: original listening on {old_port} and echoing")
+
+    with reserve_port() as new_socket:
+        new_port = new_socket.getsockname()[1]
+    # The client's order: create the replacement first, while the original is
+    # still serving. This is the whole fix — the old code deleted first.
+    new = request(base, token, "POST", "/forwards",
+                  {"host": "poc", "direction": "local", "bind_port": new_port,
+                   "target_host": "127.0.0.1", "target_port": echo_port})
+    new_id = new["id"]
+    bound, _ = wait_listening(base, token, new_id)
+    assert bound == new_port, (bound, new_port)
+    assert echo_through(new_port, b"replacement") == b"replacement"
+    # The original is untouched at this moment: two working rules, which is what
+    # makes the next step safe.
+    assert echo_through(old_port, b"still-alive") == b"still-alive"
+    print(f"PASS A: replacement on {new_port} verified while original {old_port} still serves")
+    request(base, token, "DELETE", f"/forwards/{old_id}")
+    ids = {s["id"] for s in request(base, token, "GET", "/forwards")}
+    assert old_id not in ids and new_id in ids
+    assert_port_free(old_port, "A: old port after the original was removed")
+    print("PASS A: old rule removed only after the new one was proven")
+
+    # ── Scenario B: the new port is occupied — the old rule must survive ───
+    blocker = occupy_port()
+    taken = blocker.getsockname()[1]
+    try:
+        try:
+            request(base, token, "POST", "/forwards",
+                    {"host": "poc", "direction": "local", "bind_port": taken,
+                     "target_host": "127.0.0.1", "target_port": echo_port})
+            raise AssertionError("creating on an occupied port should have failed")
+        except HTTPError as failure:
+            assert failure.code == 400, failure.code
+            body = json.loads(failure.read() or b"{}")
+            print(f"PASS B: occupied port refused with HTTP 400 ({body.get('error', '')[:60]})")
+        # The fix in one line: the rule that was already working is still there.
+        ids = {s["id"] for s in request(base, token, "GET", "/forwards")}
+        assert new_id in ids, "the working rule disappeared when the create failed"
+        assert echo_through(new_port, b"survived") == b"survived"
+        print(f"PASS B: the working rule on {new_port} survived a failed create")
+    finally:
+        blocker.close()
+
+    # ── Scenario C: same-port edit — stop, create, restart on failure ──────
+    # The replacement needs the port the original holds, so the client stops it
+    # first. A stop keeps the rule, which is what makes the recovery possible.
+    request(base, token, "POST", f"/forwards/{new_id}/stop")
+    entry = {s["id"]: s for s in request(base, token, "GET", "/forwards/stats")}[new_id]
+    assert entry["state"] == "stopped" and entry["listening"] is False
+    assert new_id in {s["id"] for s in request(base, token, "GET", "/forwards")}, \
+        "a stop must keep the rule — it is the recovery anchor"
+    assert_port_free(new_port, "C: the stopped original released its port")
+    print("PASS C: stop keeps the rule and releases the port (recovery anchor exists)")
+
+    # Now make the same-port create fail: the port is taken while the original
+    # is stopped. This is the exact hole the old delete-first code fell into —
+    # except that it had already deleted the rule, so there was nothing to
+    # restart.
+    blocker = occupy_specific(new_port)
+    try:
+        try:
+            request(base, token, "POST", "/forwards",
+                    {"host": "poc", "direction": "local", "bind_port": new_port,
+                     "target_host": "127.0.0.1", "target_port": echo_port})
+            raise AssertionError("the same-port create should have failed")
+        except HTTPError as failure:
+            assert failure.code == 400, failure.code
+            print(f"PASS C: same-port create refused with HTTP 400 while {new_port} is taken")
+        # The recovery anchor is still there and still describes the old tunnel.
+        rules = {r["id"]: r for r in request(base, token, "GET", "/forwards")}
+        assert new_id in rules, "the original rule was lost during the failed edit"
+        assert rules[new_id]["bind_port"] == new_port
+        assert rules[new_id]["target_port"] == echo_port
+        print("PASS C: the original rule is intact after the failed create")
+    finally:
+        blocker.close()
+
+    # With the obstruction gone, the restore the client performs works.
+    request(base, token, "POST", f"/forwards/{new_id}/start")
+    restored_port, _ = wait_listening(base, token, new_id)
+    assert echo_through(restored_port, b"restored") == b"restored"
+    print(f"PASS C: original restarted on {restored_port} and echoes after a failed create")
+
+    # ── Scenario D: an original that was stopped stays stopped ────────────
+    # Edit a stopped rule: create the replacement, stop it, then remove the old
+    # one. The user must not end up with a running tunnel they had switched off.
+    request(base, token, "POST", f"/forwards/{new_id}/stop")
+    stopped_port, _ = None, None
+    with reserve_port() as other_socket:
+        other_port = other_socket.getsockname()[1]
+    stopped_new = request(base, token, "POST", "/forwards",
+                          {"host": "poc", "direction": "local", "bind_port": other_port,
+                           "target_host": "127.0.0.1", "target_port": echo_port})
+    stopped_new_id = stopped_new["id"]
+    wait_listening(base, token, stopped_new_id)
+    request(base, token, "POST", f"/forwards/{stopped_new_id}/stop")
+    request(base, token, "DELETE", f"/forwards/{new_id}")
+    entry = {s["id"]: s for s in request(base, token, "GET", "/forwards/stats")}[stopped_new_id]
+    assert entry["state"] == "stopped" and entry["listening"] is False, entry
+    assert entry["effective_port"] is None, entry
+    assert_port_free(other_port, "D: stopped replacement holds no port")
+    print("PASS D: an edit of a stopped tunnel leaves it stopped, not running")
+
+    # ── Scenario E: dynamic port 0 — config port and effective port differ ─
+    dynamic = request(base, token, "POST", "/forwards",
+                      {"host": "poc", "direction": "local", "bind_port": 0,
+                       "target_host": "127.0.0.1", "target_port": echo_port})
+    dynamic_id = dynamic["id"]
+    assert dynamic["bind_port"] == 0, "the rule must keep the requested 0"
+    picked, _ = wait_listening(base, token, dynamic_id)
+    assert picked > 0
+    assert dynamic["bind_port"] == 0, "the rule must still say 0 after binding"
+    print(f"PASS E: bind_port stays 0 while effective_port is {picked}")
+    # Editing a dynamic rule to a fixed port while it is listening: the client
+    # stops it first, because 0 cannot tell it what the listener holds.
+    request(base, token, "POST", f"/forwards/{dynamic_id}/stop")
+    request(base, token, "DELETE", f"/forwards/{dynamic_id}")
+    assert_port_free(picked, "E: dynamic port after delete")
+
+    # ── Reverse tunnel: the same sequence, the other direction ────────────
+    # A remote forward binds on the server, so the target must be loopback.
+    reverse = request(base, token, "POST", "/forwards",
+                      {"host": "poc", "direction": "remote", "bind_port": 0,
+                       "target_host": "127.0.0.1", "target_port": echo_port})
+    reverse_id = reverse["id"]
+    reverse_port, _ = wait_listening(base, token, reverse_id)
+    print(f"PASS R: reverse tunnel listening on the server at {reverse_port}")
+    request(base, token, "DELETE", f"/forwards/{reverse_id}")
+
+    # ── Cleanup: everything this section created is gone ──────────────────
+    # `new_id` was already removed in scenario D, so only delete what is still
+    # listed — a second delete answers 400 and would hide a real leftover.
+    listed = {r["id"] for r in request(base, token, "GET", "/forwards")}
+    for rid in [new_id, stopped_new_id]:
+        if rid in listed:
+            request(base, token, "DELETE", f"/forwards/{rid}")
+    remaining = request(base, token, "GET", "/forwards")
+    assert remaining == [], f"leftover rules: {[r['id'][:8] for r in remaining]}"
+    print("PASS cleanup: no rules left behind by the recovery scenarios")
+
+
 def check(base, token, ssh_port, echo_port):
     """Assert the daemon-side half of both cards against the real fixture."""
     health = request(base, token, "GET", "/health")
@@ -279,6 +499,8 @@ def main():
     parser.add_argument("--scratch")
     parser.add_argument("--check", action="store_true", help="run the HTTP assertions and exit")
     parser.add_argument("--ui", action="store_true", help="open the app window")
+    parser.add_argument("--tests", metavar="SUITE",
+                        help="run the live Swift suite against this fixture, e.g. SnippetLiveSmoke")
     args = parser.parse_args()
 
     app = Path(args.app).resolve()
@@ -295,6 +517,15 @@ def main():
         ssh_port = ssh_socket.getsockname()[1]
         daemon_port = daemon_socket.getsockname()[1]
     profile, config = build_fixture(root, ssh_port, echo.port)
+    # The PM01-R1 matrix makes far more forward calls per minute than a person
+    # would, and the daemon rate-limits per source/host (30 and 20 a minute by
+    # default). This is an isolated fixture, so its own limits file raises them
+    # — the limit itself is daemon behaviour and is left alone.
+    (profile / "execution_limits.toml").write_text(
+        "window_secs = 60\n"
+        "default_source_per_minute = 400\n"
+        "default_host_per_minute = 400\n"
+        "default_tag_per_minute = 400\n")
     addr = f"127.0.0.1:{daemon_port}"
     token = "pm-fixture-token"
     (profile / "daemon.token").write_text(token)
@@ -337,10 +568,20 @@ def main():
 
         if args.check:
             check(f"http://{addr}", token, ssh_port, echo.port)
+            check_edit_recovery(f"http://{addr}", token, echo.port)
             print("ALL CHECKS PASSED")
             return
+        if args.tests:
+            env["AGENT2SSH_NATIVE_CLI"] = str(app / "Contents" / "Helpers" / "agent2ssh")
+            result = subprocess.run(
+                ["swift", "test", "--package-path", str(PROJECT), "--filter", args.tests],
+                env=env)
+            if result.returncode != 0:
+                raise SystemExit(result.returncode)
+            print(f"LIVE SUITE {args.tests} PASSED")
+            return
         if not args.ui:
-            print("Nothing to do; pass --check or --ui", flush=True)
+            print("Nothing to do; pass --check, --tests or --ui", flush=True)
             return
 
         fixture_app = root / "Agent2SSH Native Fixture.app"

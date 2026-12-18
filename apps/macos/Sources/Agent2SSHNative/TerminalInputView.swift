@@ -393,27 +393,43 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     func pasteText(_ text: String) {
-        let (result, pasted) = terminal.paste(Data(text.utf8))
-        guard result == GHOSTTY_SUCCESS && pasted else {
-            pasteRefused()
-            return
-        }
-        for bytes in terminal.takeWrites() { emit(bytes) }
+        // The clipboard path keeps its own error surface: the user pressed ⌘V
+        // and there is no other place to report a refusal.
+        if deliver(text) == .refused { pasteRefused() }
     }
 
-    /// Delivers text and reports whether it actually reached the PTY.
-    ///
-    /// `pasteText` is fire-and-forget, which is fine for the clipboard but not
-    /// for a snippet: Ghostty refuses a multi-line paste when the remote has not
-    /// enabled bracketed paste, and a caller that cannot see the refusal would
-    /// claim an insertion that never happened.
-    @discardableResult
-    func deliver(_ text: String) -> Bool {
-        let (result, pasted) = terminal.paste(Data(text.utf8))
-        guard result == GHOSTTY_SUCCESS, pasted else { return false }
-        for bytes in terminal.takeWrites() { emit(bytes) }
-        return true
+    /// What the terminal did with a paste request.
+    enum PasteResult: Equatable {
+        /// Ghostty accepted the text and wrote it; `chunks` is how many blocks
+        /// it handed back (1 for a bracketed paste, more if it split).
+        case accepted(chunks: Int)
+        /// Ghostty refused the paste outright — multi-line text with bracketed
+        /// paste off is the usual cause. Zero blocks were written.
+        case refused
+        /// Ghostty accepted it but produced no output at all.
+        case empty
     }
+
+    /// Delivers text and reports what actually happened.
+    ///
+    /// The return value is the point: `pasteText` used to swallow the refusal,
+    /// so a caller could not tell "the text is on the remote input line" from
+    /// "Ghostty said no and zero bytes left this process". `chunks` is the
+    /// observable evidence — a bracketed paste is one block, a refusal is none.
+    @discardableResult
+    func deliver(_ text: String) -> PasteResult {
+        let (result, pasted) = terminal.paste(Data(text.utf8))
+        guard result == GHOSTTY_SUCCESS, pasted else { return .refused }
+        let writes = terminal.takeWrites()
+        guard !writes.isEmpty else { return .empty }
+        for bytes in writes { emit(bytes) }
+        return .accepted(chunks: writes.count)
+    }
+
+    /// Whether an input method currently holds uncommitted composition text.
+    /// Read before delivering a snippet: committing it mid-composition would
+    /// put the text into the preedit rather than the shell.
+    var isComposing: Bool { hasMarkedText() }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self,

@@ -24,6 +24,11 @@ final class Workspace {
     /// presents it and clears it, so the host menu and the system menu share one
     /// sheet instead of each owning their own.
     var openTunnelEditor: TunnelEditorDraft?
+    /// Set when a snippet needs a confirmation. `MainWindow` presents it, so the
+    /// terminal toolbar and the macOS menu bar share one dialog instead of each
+    /// deciding for itself whether a preview is needed — the drift that let the
+    /// system menu bypass the multi-line confirmation.
+    var pendingSnippet: SnippetPlan?
     var connections: [Connection] = []
     let review = ReviewStore()
     let credentials = CredentialStore()
@@ -401,28 +406,100 @@ final class Workspace {
         actionNotice = message
     }
 
-    /// Inserts a snippet into the active pane and nothing else.
+    /// The single insertion entry point. Every surface calls this and nothing
+    /// else, so the preview rule cannot differ between the toolbar and the menu
+    /// bar.
     ///
-    /// Every guard runs immediately before the text is delivered, not when the
-    /// menu was built: the active pane, the page and the connection can all
-    /// change while a menu is open. A refusal is reported as a notice so the
-    /// user knows the click did something and why it did not type.
+    /// A multi-line snippet does not send: it parks the plan in
+    /// `pendingSnippet` for `MainWindow` to confirm. Everything else goes
+    /// straight through `deliverSnippet`, which re-checks the target and returns
+    /// what the terminal actually did.
     @discardableResult
-    func insertSnippet(_ snippet: Snippet, pageDisplayed: Bool) -> Bool {
+    func insertSnippet(_ snippet: Snippet, from entryPoint: SnippetEntryPoint,
+                       pageDisplayed: Bool) -> SnippetInsertionOutcome {
+        guard let plan = planSnippet(snippet, from: entryPoint, pageDisplayed: pageDisplayed) else {
+            return .emptySnippet
+        }
+        if plan.needsPreview {
+            // Nothing is sent yet. The confirmation is the window's, so the two
+            // menus produce the same dialog and the same outcome.
+            pendingSnippet = plan
+            return .cancelled
+        }
+        return deliverSnippet(plan, pageDisplayed: pageDisplayed)
+    }
+
+    /// Confirms a parked plan. Called only from the window's dialog.
+    @discardableResult
+    func confirmSnippet(_ plan: SnippetPlan, pageDisplayed: Bool) -> SnippetInsertionOutcome {
+        pendingSnippet = nil
+        return deliverSnippet(plan, pageDisplayed: pageDisplayed)
+    }
+
+    /// Dismisses a parked plan. Zero bytes are sent; the notice says so, because
+    /// "nothing happened" is the reassurance a cancel needs.
+    func cancelSnippet() {
+        pendingSnippet = nil
+        noteAction(SnippetInsertionOutcome.cancelled.message)
+    }
+
+    /// Builds the plan for a snippet, whichever entry point asked for it.
+    ///
+    /// The rule, the target identity and the result are the same everywhere. The
+    /// pane and host are captured *now*: a preview that stays open while the
+    /// user switches tabs must not deliver into the new pane.
+    func planSnippet(_ snippet: Snippet, from entryPoint: SnippetEntryPoint,
+                     pageDisplayed: Bool) -> SnippetPlan? {
         guard let insertion = SnippetInsertion.prepare(snippet.command) else {
-            noteAction("片段「\(snippet.name)」没有可插入的内容。")
-            return false
+            noteAction(SnippetInsertionOutcome.emptySnippet.message)
+            return nil
+        }
+        let session = tabs.current
+        return SnippetPlan(snippet: snippet, insertion: insertion, entryPoint: entryPoint,
+                           target: session?.id, host: session?.host,
+                           composing: session?.view.isComposing ?? false)
+    }
+
+    /// Delivers a prepared plan and reports what actually happened.
+    ///
+    /// This is the only place a snippet reaches a terminal. The checks run here,
+    /// immediately before the bytes, rather than when a menu was built: the
+    /// active pane, the page, the connection and the input method can all change
+    /// while a confirmation is open.
+    @discardableResult
+    func deliverSnippet(_ plan: SnippetPlan, pageDisplayed: Bool) -> SnippetInsertionOutcome {
+        if let blocked = plan.blocked {
+            return record(blocked, plan: plan)
         }
         guard let session = tabs.current else {
-            noteAction(SnippetTarget.Rejection.noTerminal.message)
-            return false
+            return record(.noTerminal, plan: plan)
         }
-        if let rejection = session.insertSnippet(insertion, pageDisplayed: pageDisplayed) {
-            noteAction(rejection.message)
-            return false
+        // The pane identity is the guard against a preview delivering into
+        // whatever became active while it was open. A closed original pane and a
+        // switched one are reported separately because the advice differs.
+        if let target = plan.target, target != session.id {
+            let original = tabs.sessions.first { $0.id == target }
+            let outcome: SnippetInsertionOutcome = (original == nil || original?.isClosed == true)
+                ? .targetClosed : .targetChanged
+            return record(outcome, plan: plan)
         }
-        noteAction("已插入片段「\(snippet.name)」，未回车执行。")
-        return true
+        let outcome = session.insertSnippet(plan.insertion, pageDisplayed: pageDisplayed)
+        return record(outcome, plan: plan)
+    }
+
+    /// One notice per attempt, from one place. The message names the snippet so
+    /// a refusal is attributable, and it never claims the remote executed
+    /// anything.
+    @discardableResult
+    private func record(_ outcome: SnippetInsertionOutcome,
+                        plan: SnippetPlan) -> SnippetInsertionOutcome {
+        switch outcome {
+        case .inserted:
+            noteAction("已插入片段「\(plan.snippet.name)」，未回车执行。")
+        default:
+            noteAction("片段「\(plan.snippet.name)」：\(outcome.message)")
+        }
+        return outcome
     }
 
     func recheckApproval(_ id: String) {
