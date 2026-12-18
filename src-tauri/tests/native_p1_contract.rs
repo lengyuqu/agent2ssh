@@ -18,7 +18,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use common::daemon::{free_loopback_addr, TestDaemon};
 use serde_json::{json, Value};
@@ -892,6 +892,17 @@ fn start_request_with_cancel(
     body: Value,
     progress_path: String,
 ) -> (u16, Value, Value) {
+    start_request_with_cancel_after(addr, token, request_path, body, progress_path, 1)
+}
+
+fn start_request_with_cancel_after(
+    addr: &str,
+    token: &str,
+    request_path: &str,
+    body: Value,
+    progress_path: String,
+    cancel_at_bytes: u64,
+) -> (u16, Value, Value) {
     let addr_owned = addr.to_string();
     let token_owned = token.to_string();
     let path_owned = request_path.to_string();
@@ -924,7 +935,7 @@ fn start_request_with_cancel(
         );
         if status == 200 {
             let bytes = progress["bytes"].as_u64().unwrap_or(0);
-            if bytes > 0 {
+            if bytes >= cancel_at_bytes {
                 last_progress = progress;
                 let (cancel_status, cancel_body) = api_raw(
                     &client,
@@ -1457,4 +1468,1010 @@ fn pa02_pa03_terminal_preview_and_resume() {
         before_names, after_names,
         "resume=false must delete its staging file and leave no partial/sidecar"
     );
+}
+
+// ── PA03-R1: upload/download resume state matrix ───────────────────────────
+
+fn local_mtime_parts(path: &Path) -> (u64, u32) {
+    let delta = fs::metadata(path)
+        .expect("source metadata")
+        .modified()
+        .expect("source mtime")
+        .duration_since(UNIX_EPOCH)
+        .expect("source mtime after epoch");
+    (delta.as_secs(), delta.subsec_nanos())
+}
+
+fn resume_meta_json(
+    key: Uuid,
+    operation: &str,
+    source_path: &str,
+    destination_path: &str,
+    source_size: u64,
+    mtime: (u64, u32),
+) -> Value {
+    json!({
+        "version": 1,
+        "transfer_id": key,
+        "operation": operation,
+        "host": "fixture",
+        "source_path": source_path,
+        "destination_path": destination_path,
+        "source_size": source_size,
+        "source_mtime_secs": mtime.0,
+        "source_mtime_nanos": mtime.1,
+    })
+}
+
+fn remote_entry(daemon: &TestDaemon, terminal_id: &str, root: &str, name: &str) -> Option<Value> {
+    let (status, listing) = sftp_op(
+        daemon,
+        terminal_id,
+        json!({ "operation": "list", "path": root }),
+    );
+    assert_eq!(status, 200, "list {root} failed: {listing}");
+    listing["entries"].as_array().and_then(|entries| {
+        entries
+            .iter()
+            .find(|entry| entry["name"].as_str() == Some(name))
+            .cloned()
+    })
+}
+
+fn remote_modified_unix(daemon: &TestDaemon, terminal_id: &str, root: &str, name: &str) -> u64 {
+    remote_entry(daemon, terminal_id, root, name)
+        .and_then(|entry| entry["modified_unix"].as_u64())
+        .unwrap_or_else(|| panic!("remote entry {name} has no modified_unix"))
+}
+
+fn remote_file_bytes(
+    daemon: &TestDaemon,
+    terminal_id: &str,
+    remote: &str,
+    scratch: &Path,
+) -> Vec<u8> {
+    let local = scratch.join(format!("verify-{}.bin", Uuid::new_v4()));
+    let (status, reply) = download_file(daemon, terminal_id, remote, &local, false);
+    assert_eq!(status, 200, "verify download {remote} failed: {reply}");
+    fs::read(&local).expect("read verified download")
+}
+
+fn upload_resume_request(
+    daemon: &TestDaemon,
+    terminal_id: &str,
+    local_source: &Path,
+    remote_destination: &str,
+    key: Uuid,
+    replace: bool,
+) -> (u16, Value) {
+    sftp_op(
+        daemon,
+        terminal_id,
+        json!({
+            "operation": "upload",
+            "path": remote_destination,
+            "local_path": local_source.to_string_lossy(),
+            "transfer_id": key,
+            "replace": replace,
+            "resume": true
+        }),
+    )
+}
+
+fn download_resume_request(
+    daemon: &TestDaemon,
+    terminal_id: &str,
+    remote_source: &str,
+    local_destination: &Path,
+    key: Uuid,
+    replace: bool,
+) -> (u16, Value) {
+    sftp_op(
+        daemon,
+        terminal_id,
+        json!({
+            "operation": "download",
+            "path": remote_source,
+            "local_path": local_destination.to_string_lossy(),
+            "transfer_id": key,
+            "replace": replace,
+            "resume": true
+        }),
+    )
+}
+
+fn assert_resume_rejected(reply: &Value, needle: &str) {
+    let message = reply["error"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("resume_rejected:"),
+        "expected resume_rejected, got {message:?}"
+    );
+    assert!(
+        message.contains(needle),
+        "expected {needle:?} in resume rejection, got {message:?}"
+    );
+}
+
+fn assert_terminal_pty_alive(terminal: &mut TerminalWs, marker: &str) {
+    send_ws_binary(&mut terminal.stream, format!("echo {marker}\r").as_bytes());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seen = String::new();
+    while !seen.contains(marker) {
+        assert!(
+            Instant::now() < deadline,
+            "terminal produced no PTY output for {marker}: {seen:?}"
+        );
+        let (opcode, payload) = read_ws_frame(&mut terminal.stream);
+        match opcode {
+            0x1 => {
+                let value: Value = serde_json::from_slice(&payload)
+                    .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&payload) }));
+                assert_ne!(value["type"], "error", "terminal error: {value}");
+            }
+            0x2 => seen.push_str(&String::from_utf8_lossy(&payload)),
+            0x8 => panic!("terminal closed during {marker}: {seen:?}"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn pa03_r1_upload_resume_matrix() {
+    let Some(fixture) = ssh_fixture() else {
+        return;
+    };
+    let daemon = daemon_with_fixture("pa03-r1-upload", &fixture);
+    let mut terminal = open_terminal(&daemon, "fixture");
+    let id = terminal.terminal_id.clone();
+    let remote_root = format!("/tmp/a2s-pa03r1-up-{}", Uuid::new_v4());
+    let (status, made) = sftp_op(
+        &daemon,
+        &id,
+        json!({ "operation": "mkdir", "path": remote_root }),
+    );
+    assert_eq!(status, 200, "mkdir {remote_root} failed: {made}");
+    let scratch = tempfile::Builder::new()
+        .prefix("a2s-pa03r1-up-local-")
+        .tempdir()
+        .expect("local temp dir");
+    let local_root = scratch.path().to_path_buf();
+
+    let source = |name: &str, bytes: &[u8]| -> PathBuf {
+        let path = local_root.join(format!("{name}-{}.bin", Uuid::new_v4()));
+        fs::write(&path, bytes).expect("write local source");
+        path
+    };
+    let seed_remote = |name: &str, bytes: &[u8]| -> String {
+        let local = local_root.join(format!("seed-{}.bin", Uuid::new_v4()));
+        fs::write(&local, bytes).expect("write remote seed source");
+        let remote = format!("{remote_root}/{name}");
+        let (status, reply) = upload_file(&daemon, &id, &local, &remote, false);
+        assert_eq!(status, 200, "seed remote {name} failed: {reply}");
+        remote
+    };
+    let upload_clean = |key: Uuid| -> (bool, bool) {
+        let entries = remote_entries(&daemon, &id, &remote_root);
+        (
+            entries.contains_key(&format!(".agent2ssh-{key}.resume.part")),
+            entries.contains_key(&format!(".agent2ssh-{key}.resume.json")),
+        )
+    };
+
+    // 1. Fresh transfer: no partial and no metadata.
+    let key = Uuid::new_v4();
+    let src = source("fresh", b"hello");
+    let dest_name = "fresh-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+    assert_eq!(status, 200, "fresh resume upload failed: {reply}");
+    assert_eq!(reply["bytes"], 5);
+    assert_eq!(reply["resumed_from"], 0);
+    assert_eq!(
+        remote_file_bytes(&daemon, &id, &dest, &local_root),
+        b"hello"
+    );
+    assert_eq!(upload_clean(key), (false, false));
+
+    // 2 & 18. Valid zero-byte partial + matching metadata: verified existing
+    // state at offset 0, and cleanup after success.
+    let key = Uuid::new_v4();
+    let src = source("zero-part", b"hello");
+    let src_str = src.to_string_lossy().into_owned();
+    let mtime = local_mtime_parts(&src);
+    let dest_name = "zero-part-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    seed_remote(&format!(".agent2ssh-{key}.resume.part"), b"");
+    let meta_bytes =
+        serde_json::to_vec(&resume_meta_json(key, "upload", &src_str, &dest, 5, mtime)).unwrap();
+    seed_remote(&format!(".agent2ssh-{key}.resume.json"), &meta_bytes);
+    let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+    assert_eq!(status, 200, "zero-byte partial upload failed: {reply}");
+    assert_eq!(reply["bytes"], 5);
+    assert_eq!(reply["resumed_from"], 0);
+    assert_eq!(
+        remote_file_bytes(&daemon, &id, &dest, &local_root),
+        b"hello"
+    );
+    assert_eq!(upload_clean(key), (false, false));
+
+    // 3. Valid one-byte partial.
+    let key = Uuid::new_v4();
+    let src = source("one-byte", b"hello");
+    let src_str = src.to_string_lossy().into_owned();
+    let mtime = local_mtime_parts(&src);
+    let dest_name = "one-byte-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    seed_remote(&format!(".agent2ssh-{key}.resume.part"), b"h");
+    let meta_bytes =
+        serde_json::to_vec(&resume_meta_json(key, "upload", &src_str, &dest, 5, mtime)).unwrap();
+    seed_remote(&format!(".agent2ssh-{key}.resume.json"), &meta_bytes);
+    let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+    assert_eq!(status, 200, "one-byte partial upload failed: {reply}");
+    assert_eq!(reply["bytes"], 4);
+    assert_eq!(reply["resumed_from"], 1);
+    assert_eq!(
+        remote_file_bytes(&daemon, &id, &dest, &local_root),
+        b"hello"
+    );
+    assert_eq!(upload_clean(key), (false, false));
+
+    // 4. Valid large non-zero partial.
+    let key = Uuid::new_v4();
+    let src = local_root.join(format!("large-upload-{}.bin", Uuid::new_v4()));
+    let data = write_pattern_file(&src, 300_000);
+    let prefix = 123_456usize;
+    let src_str = src.to_string_lossy().into_owned();
+    let mtime = local_mtime_parts(&src);
+    let dest_name = "large-upload-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    seed_remote(&format!(".agent2ssh-{key}.resume.part"), &data[..prefix]);
+    let meta_bytes = serde_json::to_vec(&resume_meta_json(
+        key,
+        "upload",
+        &src_str,
+        &dest,
+        data.len() as u64,
+        mtime,
+    ))
+    .unwrap();
+    seed_remote(&format!(".agent2ssh-{key}.resume.json"), &meta_bytes);
+    let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+    assert_eq!(status, 200, "large partial upload failed: {reply}");
+    assert_eq!(reply["resumed_from"], prefix as u64);
+    assert_eq!(reply["bytes"], (data.len() - prefix) as u64);
+    assert_eq!(remote_file_bytes(&daemon, &id, &dest, &local_root), data);
+    assert_eq!(upload_clean(key), (false, false));
+
+    // 5. Partial exists without metadata.
+    let key = Uuid::new_v4();
+    let src = source("no-meta", b"hello");
+    let dest_name = "no-meta-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    let part_name = format!(".agent2ssh-{key}.resume.part");
+    seed_remote(&part_name, b"h");
+    let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+    assert_eq!(status, 409, "missing metadata must be 409: {reply}");
+    assert_resume_rejected(&reply, "without its metadata");
+    assert!(remote_entry(&daemon, &id, &remote_root, dest_name).is_none());
+    assert_eq!(
+        remote_file_bytes(
+            &daemon,
+            &id,
+            &format!("{remote_root}/{part_name}"),
+            &local_root
+        ),
+        b"h"
+    );
+    assert_eq!(upload_clean(key), (true, false));
+
+    // 6. Metadata exists without partial.
+    let key = Uuid::new_v4();
+    let src = source("no-part", b"hello");
+    let src_str = src.to_string_lossy().into_owned();
+    let mtime = local_mtime_parts(&src);
+    let dest_name = "no-part-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    let meta_bytes =
+        serde_json::to_vec(&resume_meta_json(key, "upload", &src_str, &dest, 5, mtime)).unwrap();
+    seed_remote(&format!(".agent2ssh-{key}.resume.json"), &meta_bytes);
+    let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+    assert_eq!(status, 409, "missing partial must be 409: {reply}");
+    assert_resume_rejected(&reply, "metadata exists without the partial file");
+    assert!(remote_entry(&daemon, &id, &remote_root, dest_name).is_none());
+    assert_eq!(
+        remote_file_bytes(
+            &daemon,
+            &id,
+            &format!("{remote_root}/.agent2ssh-{key}.resume.json"),
+            &local_root
+        ),
+        meta_bytes
+    );
+    assert_eq!(upload_clean(key), (false, true));
+
+    // 7. transfer_id in metadata does not match the requested transfer id.
+    let key = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let src = source("wrong-id", b"hello");
+    let src_str = src.to_string_lossy().into_owned();
+    let mtime = local_mtime_parts(&src);
+    let dest_name = "wrong-id-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    seed_remote(&format!(".agent2ssh-{key}.resume.part"), b"h");
+    let meta_bytes = serde_json::to_vec(&resume_meta_json(
+        other, "upload", &src_str, &dest, 5, mtime,
+    ))
+    .unwrap();
+    seed_remote(&format!(".agent2ssh-{key}.resume.json"), &meta_bytes);
+    let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+    assert_eq!(status, 409, "transfer id mismatch must be 409: {reply}");
+    assert_resume_rejected(&reply, "different transfer id");
+    assert!(remote_entry(&daemon, &id, &remote_root, dest_name).is_none());
+
+    // 8. Source path or destination path mismatch in metadata.
+    for mismatch in ["source", "destination"] {
+        let key = Uuid::new_v4();
+        let src = source(&format!("path-{mismatch}"), b"hello");
+        let src_str = src.to_string_lossy().into_owned();
+        let mtime = local_mtime_parts(&src);
+        let dest_name = format!("path-{mismatch}-dest.bin");
+        let dest = format!("{remote_root}/{dest_name}");
+        let recorded_src = if mismatch == "source" {
+            format!("{src_str}.other")
+        } else {
+            src_str.clone()
+        };
+        let recorded_dest = if mismatch == "destination" {
+            format!("{dest}.other")
+        } else {
+            dest.clone()
+        };
+        seed_remote(&format!(".agent2ssh-{key}.resume.part"), b"h");
+        let meta_bytes = serde_json::to_vec(&resume_meta_json(
+            key,
+            "upload",
+            &recorded_src,
+            &recorded_dest,
+            5,
+            mtime,
+        ))
+        .unwrap();
+        seed_remote(&format!(".agent2ssh-{key}.resume.json"), &meta_bytes);
+        let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+        assert_eq!(status, 409, "{mismatch} path mismatch must be 409: {reply}");
+        assert_resume_rejected(&reply, "different source or destination");
+        assert!(remote_entry(&daemon, &id, &remote_root, &dest_name).is_none());
+        assert_eq!(upload_clean(key), (true, true));
+    }
+
+    // 9. Source size changed after the partial was recorded.
+    let key = Uuid::new_v4();
+    let src = source("size-changed", b"hello");
+    let src_str = src.to_string_lossy().into_owned();
+    let mtime = local_mtime_parts(&src);
+    let dest_name = "size-changed-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    let part_name = format!(".agent2ssh-{key}.resume.part");
+    seed_remote(&part_name, b"he");
+    let meta_bytes =
+        serde_json::to_vec(&resume_meta_json(key, "upload", &src_str, &dest, 5, mtime)).unwrap();
+    seed_remote(&format!(".agent2ssh-{key}.resume.json"), &meta_bytes);
+    {
+        let mut file = fs::OpenOptions::new().append(true).open(&src).unwrap();
+        file.write_all(b"!").unwrap();
+    }
+    let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+    assert_eq!(status, 409, "source size change must be 409: {reply}");
+    assert_resume_rejected(&reply, "source size changed");
+    assert!(remote_entry(&daemon, &id, &remote_root, dest_name).is_none());
+    assert_eq!(
+        remote_file_bytes(
+            &daemon,
+            &id,
+            &format!("{remote_root}/{part_name}"),
+            &local_root
+        ),
+        b"he"
+    );
+    assert_eq!(upload_clean(key), (true, true));
+
+    // 10. Source modification time changed.
+    let key = Uuid::new_v4();
+    let src = source("mtime-changed", b"hello");
+    let src_str = src.to_string_lossy().into_owned();
+    let mtime = local_mtime_parts(&src);
+    let dest_name = "mtime-changed-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    seed_remote(&format!(".agent2ssh-{key}.resume.part"), b"he");
+    let meta_bytes = serde_json::to_vec(&resume_meta_json(
+        key,
+        "upload",
+        &src_str,
+        &dest,
+        5,
+        (mtime.0 + 1, mtime.1),
+    ))
+    .unwrap();
+    seed_remote(&format!(".agent2ssh-{key}.resume.json"), &meta_bytes);
+    let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+    assert_eq!(status, 409, "source mtime change must be 409: {reply}");
+    assert_resume_rejected(&reply, "modification time changed");
+    assert!(remote_entry(&daemon, &id, &remote_root, dest_name).is_none());
+    assert_eq!(upload_clean(key), (true, true));
+
+    // 11 & 12. Partial length equals or exceeds the source length.
+    for (label, partial) in [
+        ("equal", b"hello".as_slice()),
+        ("longer", b"hello!".as_slice()),
+    ] {
+        let key = Uuid::new_v4();
+        let src = source(&format!("len-{label}"), b"hello");
+        let src_str = src.to_string_lossy().into_owned();
+        let mtime = local_mtime_parts(&src);
+        let dest_name = format!("len-{label}-dest.bin");
+        let dest = format!("{remote_root}/{dest_name}");
+        seed_remote(&format!(".agent2ssh-{key}.resume.part"), partial);
+        let meta_bytes =
+            serde_json::to_vec(&resume_meta_json(key, "upload", &src_str, &dest, 5, mtime))
+                .unwrap();
+        seed_remote(&format!(".agent2ssh-{key}.resume.json"), &meta_bytes);
+        let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+        assert_eq!(status, 409, "{label} partial must be 409: {reply}");
+        assert_resume_rejected(&reply, "not smaller than");
+        assert!(remote_entry(&daemon, &id, &remote_root, &dest_name).is_none());
+        assert_eq!(
+            remote_file_bytes(
+                &daemon,
+                &id,
+                &format!("{remote_root}/.agent2ssh-{key}.resume.part"),
+                &local_root
+            ),
+            partial
+        );
+        assert_eq!(upload_clean(key), (true, true));
+    }
+
+    // 13. Cancelled again while resuming, then final resume succeeds.
+    let big_size = 32 * 1024 * 1024usize;
+    let big_src = local_root.join(format!("double-cancel-{}.bin", Uuid::new_v4()));
+    let big_data = write_pattern_file(&big_src, big_size);
+    let big_sha = sha256_bytes(&big_data);
+    let big_key = Uuid::new_v4();
+    let big_dest_name = "double-cancel-dest.bin";
+    let big_dest = format!("{remote_root}/{big_dest_name}");
+    let progress_path = format!("/sftp/terminal/{id}/transfers/{big_key}");
+    let request_path = format!("/sftp/terminal/{id}");
+    let big_body = json!({
+        "operation": "upload",
+        "path": big_dest,
+        "local_path": big_src.to_string_lossy(),
+        "transfer_id": big_key,
+        "replace": false,
+        "resume": true
+    });
+    let (status, reply, first_progress) = start_request_with_cancel_after(
+        &daemon.addr,
+        &daemon.token,
+        &request_path,
+        big_body.clone(),
+        progress_path.clone(),
+        1,
+    );
+    assert_eq!(status, 410, "first cancel must be 410: {reply}");
+    assert_eq!(first_progress["resumed_from"], 0);
+    let first_len = *remote_entries(&daemon, &id, &remote_root)
+        .get(&format!(".agent2ssh-{big_key}.resume.part"))
+        .expect("partial after first cancel");
+    assert!(first_len > 0 && first_len < big_size as u64);
+    assert!(remote_entry(&daemon, &id, &remote_root, big_dest_name).is_none());
+
+    let (status, reply, second_progress) = start_request_with_cancel_after(
+        &daemon.addr,
+        &daemon.token,
+        &request_path,
+        big_body,
+        progress_path,
+        first_len + 1,
+    );
+    assert_eq!(status, 410, "second cancel must be 410: {reply}");
+    assert_eq!(second_progress["resumed_from"], first_len);
+    assert!(second_progress["bytes"].as_u64().unwrap() > first_len);
+    let second_len = *remote_entries(&daemon, &id, &remote_root)
+        .get(&format!(".agent2ssh-{big_key}.resume.part"))
+        .expect("partial after second cancel");
+    assert!(second_len > first_len && second_len < big_size as u64);
+    assert!(remote_entry(&daemon, &id, &remote_root, big_dest_name).is_none());
+
+    let (status, resumed) =
+        upload_resume_request(&daemon, &id, &big_src, &big_dest, big_key, false);
+    assert_eq!(
+        status, 200,
+        "final resume after second cancel failed: {resumed}"
+    );
+    assert_eq!(resumed["resumed_from"], second_len);
+    assert_eq!(resumed["bytes"], big_size as u64 - second_len);
+    let final_bytes = remote_file_bytes(&daemon, &id, &big_dest, &local_root);
+    assert_eq!(sha256_bytes(&final_bytes), big_sha);
+    assert_eq!(upload_clean(big_key), (false, false));
+    drop(big_data);
+
+    // 14. Destination already exists and replace=false: conflict, untouched.
+    let key = Uuid::new_v4();
+    let src = source("conflict", b"hello");
+    let src_str = src.to_string_lossy().into_owned();
+    let mtime = local_mtime_parts(&src);
+    let dest_name = "conflict-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    seed_remote(dest_name, b"old-target");
+    seed_remote(&format!(".agent2ssh-{key}.resume.part"), b"he");
+    let meta_bytes =
+        serde_json::to_vec(&resume_meta_json(key, "upload", &src_str, &dest, 5, mtime)).unwrap();
+    seed_remote(&format!(".agent2ssh-{key}.resume.json"), &meta_bytes);
+    let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+    assert_eq!(status, 409, "replace=false conflict must be 409: {reply}");
+    assert_eq!(
+        remote_file_bytes(&daemon, &id, &dest, &local_root),
+        b"old-target"
+    );
+    assert_eq!(upload_clean(key), (true, true));
+
+    // 15. Destination already exists and replace=true: atomic replacement.
+    let key = Uuid::new_v4();
+    let src = source("replace", b"hello");
+    let src_str = src.to_string_lossy().into_owned();
+    let mtime = local_mtime_parts(&src);
+    let dest_name = "replace-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    seed_remote(dest_name, b"old-target");
+    seed_remote(&format!(".agent2ssh-{key}.resume.part"), b"he");
+    let meta_bytes =
+        serde_json::to_vec(&resume_meta_json(key, "upload", &src_str, &dest, 5, mtime)).unwrap();
+    seed_remote(&format!(".agent2ssh-{key}.resume.json"), &meta_bytes);
+    let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, true);
+    assert_eq!(status, 200, "replace=true resume failed: {reply}");
+    assert_eq!(reply["resumed_from"], 2);
+    assert_eq!(reply["bytes"], 3);
+    assert_eq!(
+        remote_file_bytes(&daemon, &id, &dest, &local_root),
+        b"hello"
+    );
+    assert_eq!(upload_clean(key), (false, false));
+
+    // 16. resume=false keeps the original full-transfer behavior.
+    let before_names: BTreeSet<String> = remote_entries(&daemon, &id, &remote_root)
+        .into_keys()
+        .collect();
+    let src = source("default", b"default-flow");
+    let dest_name = "default-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    let (status, reply) = upload_file(&daemon, &id, &src, &dest, false);
+    assert_eq!(status, 200, "resume=false upload failed: {reply}");
+    assert_eq!(reply["bytes"], 12);
+    assert_eq!(reply["resumed_from"], 0);
+    assert_eq!(
+        remote_file_bytes(&daemon, &id, &dest, &local_root),
+        b"default-flow"
+    );
+    let after_names: BTreeSet<String> = remote_entries(&daemon, &id, &remote_root)
+        .into_keys()
+        .collect();
+    let added: Vec<&String> = after_names.difference(&before_names).collect();
+    assert_eq!(added, vec![&dest_name.to_string()]);
+
+    // 17. Empty source first transfer (resume=true fresh and default path).
+    for resume_mode in [true, false] {
+        let src = source("empty", b"");
+        let dest_name = format!("empty-dest-{resume_mode}.bin");
+        let dest = format!("{remote_root}/{dest_name}");
+        let key = Uuid::new_v4();
+        let (status, reply) = if resume_mode {
+            upload_resume_request(&daemon, &id, &src, &dest, key, false)
+        } else {
+            upload_file(&daemon, &id, &src, &dest, false)
+        };
+        assert_eq!(
+            status, 200,
+            "empty upload resume={resume_mode} failed: {reply}"
+        );
+        assert_eq!(reply["bytes"], 0);
+        assert_eq!(reply["resumed_from"], 0);
+        let entry =
+            remote_entry(&daemon, &id, &remote_root, &dest_name).expect("empty destination exists");
+        assert_eq!(entry["size"], 0);
+        assert_eq!(upload_clean(key), (false, false));
+    }
+
+    // Original terminal PTY stays usable after the resume matrix.
+    assert_terminal_pty_alive(&mut terminal, "pty-alive-after-upload-matrix");
+}
+
+#[test]
+fn pa03_r1_download_resume_matrix() {
+    let Some(fixture) = ssh_fixture() else {
+        return;
+    };
+    let daemon = daemon_with_fixture("pa03-r1-download", &fixture);
+    let mut terminal = open_terminal(&daemon, "fixture");
+    let id = terminal.terminal_id.clone();
+    let remote_root = format!("/tmp/a2s-pa03r1-down-{}", Uuid::new_v4());
+    let (status, made) = sftp_op(
+        &daemon,
+        &id,
+        json!({ "operation": "mkdir", "path": remote_root }),
+    );
+    assert_eq!(status, 200, "mkdir {remote_root} failed: {made}");
+    let scratch = tempfile::Builder::new()
+        .prefix("a2s-pa03r1-down-local-")
+        .tempdir()
+        .expect("local temp dir");
+    let local_root = scratch.path().to_path_buf();
+
+    let remote_source = |name: &str, bytes: &[u8]| -> (String, u64) {
+        let local = local_root.join(format!("seed-{}.bin", Uuid::new_v4()));
+        fs::write(&local, bytes).expect("write remote source seed");
+        let remote = format!("{remote_root}/{name}");
+        let (status, reply) = upload_file(&daemon, &id, &local, &remote, false);
+        assert_eq!(status, 200, "seed remote source {name} failed: {reply}");
+        let modified = remote_modified_unix(&daemon, &id, &remote_root, name);
+        (remote, modified)
+    };
+    let replace_remote = |name: &str, bytes: &[u8]| -> String {
+        let local = local_root.join(format!("replace-{}.bin", Uuid::new_v4()));
+        fs::write(&local, bytes).expect("write replacement source");
+        let remote = format!("{remote_root}/{name}");
+        let (status, reply) = upload_file(&daemon, &id, &local, &remote, true);
+        assert_eq!(status, 200, "replace remote source {name} failed: {reply}");
+        remote
+    };
+    let local_part_name = |key: Uuid| format!(".agent2ssh-{key}.resume.part");
+    let local_meta_name = |key: Uuid| format!(".agent2ssh-{key}.resume.json");
+    let local_clean = |key: Uuid| -> (bool, bool) {
+        (
+            local_root.join(local_part_name(key)).exists(),
+            local_root.join(local_meta_name(key)).exists(),
+        )
+    };
+    let seed_local = |key: Uuid, partial: &[u8], meta: &Value| {
+        fs::write(local_root.join(local_part_name(key)), partial).unwrap();
+        fs::write(
+            local_root.join(local_meta_name(key)),
+            serde_json::to_vec(meta).unwrap(),
+        )
+        .unwrap();
+    };
+
+    // 1. Fresh transfer: no partial and no metadata.
+    let key = Uuid::new_v4();
+    let (remote, _) = remote_source("fresh-src.bin", b"hello");
+    let dest = local_root.join("fresh-dest.bin");
+    let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, false);
+    assert_eq!(status, 200, "fresh resume download failed: {reply}");
+    assert_eq!(reply["bytes"], 5);
+    assert_eq!(reply["resumed_from"], 0);
+    assert_eq!(fs::read(&dest).unwrap(), b"hello");
+    assert_eq!(local_clean(key), (false, false));
+
+    // 2 & 18. Valid zero-byte local partial + matching metadata, then cleanup.
+    let key = Uuid::new_v4();
+    let (remote, remote_mtime) = remote_source("zero-src.bin", b"hello");
+    let dest = local_root.join("zero-dest.bin");
+    let dest_str = dest.to_string_lossy().into_owned();
+    let meta = resume_meta_json(key, "download", &remote, &dest_str, 5, (remote_mtime, 0));
+    seed_local(key, b"", &meta);
+    let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, false);
+    assert_eq!(status, 200, "zero-byte partial download failed: {reply}");
+    assert_eq!(reply["bytes"], 5);
+    assert_eq!(reply["resumed_from"], 0);
+    assert_eq!(fs::read(&dest).unwrap(), b"hello");
+    assert_eq!(local_clean(key), (false, false));
+
+    // 3. Valid one-byte local partial.
+    let key = Uuid::new_v4();
+    let (remote, remote_mtime) = remote_source("one-src.bin", b"hello");
+    let dest = local_root.join("one-dest.bin");
+    let dest_str = dest.to_string_lossy().into_owned();
+    let meta = resume_meta_json(key, "download", &remote, &dest_str, 5, (remote_mtime, 0));
+    seed_local(key, b"h", &meta);
+    let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, false);
+    assert_eq!(status, 200, "one-byte partial download failed: {reply}");
+    assert_eq!(reply["bytes"], 4);
+    assert_eq!(reply["resumed_from"], 1);
+    assert_eq!(fs::read(&dest).unwrap(), b"hello");
+    assert_eq!(local_clean(key), (false, false));
+
+    // 4. Valid large non-zero local partial.
+    let key = Uuid::new_v4();
+    let data = write_pattern_file(&local_root.join("large-seed-source.bin"), 300_000);
+    let prefix = 123_456usize;
+    let (remote, remote_mtime) = remote_source("large-src.bin", &data);
+    let dest = local_root.join("large-dest.bin");
+    let dest_str = dest.to_string_lossy().into_owned();
+    let meta = resume_meta_json(
+        key,
+        "download",
+        &remote,
+        &dest_str,
+        data.len() as u64,
+        (remote_mtime, 0),
+    );
+    seed_local(key, &data[..prefix], &meta);
+    let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, false);
+    assert_eq!(status, 200, "large partial download failed: {reply}");
+    assert_eq!(reply["resumed_from"], prefix as u64);
+    assert_eq!(reply["bytes"], (data.len() - prefix) as u64);
+    assert_eq!(fs::read(&dest).unwrap(), data);
+    assert_eq!(local_clean(key), (false, false));
+
+    // 5. Partial exists without metadata.
+    let key = Uuid::new_v4();
+    let (remote, _) = remote_source("no-meta-src.bin", b"hello");
+    let dest = local_root.join("no-meta-dest.bin");
+    fs::write(local_root.join(local_part_name(key)), b"h").unwrap();
+    let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, false);
+    assert_eq!(status, 409, "missing metadata must be 409: {reply}");
+    assert_resume_rejected(&reply, "without its metadata");
+    assert!(!dest.exists());
+    assert_eq!(
+        fs::read(local_root.join(local_part_name(key))).unwrap(),
+        b"h"
+    );
+    assert_eq!(local_clean(key), (true, false));
+
+    // 6. Metadata exists without partial.
+    let key = Uuid::new_v4();
+    let (remote, remote_mtime) = remote_source("no-part-src.bin", b"hello");
+    let dest = local_root.join("no-part-dest.bin");
+    let dest_str = dest.to_string_lossy().into_owned();
+    let meta = resume_meta_json(key, "download", &remote, &dest_str, 5, (remote_mtime, 0));
+    let meta_bytes = serde_json::to_vec(&meta).unwrap();
+    fs::write(local_root.join(local_meta_name(key)), &meta_bytes).unwrap();
+    let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, false);
+    assert_eq!(status, 409, "missing partial must be 409: {reply}");
+    assert_resume_rejected(&reply, "metadata exists without the partial file");
+    assert!(!dest.exists());
+    assert_eq!(
+        fs::read(local_root.join(local_meta_name(key))).unwrap(),
+        meta_bytes
+    );
+    assert_eq!(local_clean(key), (false, true));
+
+    // 7. transfer_id in metadata does not match the requested transfer id.
+    let key = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let (remote, remote_mtime) = remote_source("wrong-id-src.bin", b"hello");
+    let dest = local_root.join("wrong-id-dest.bin");
+    let dest_str = dest.to_string_lossy().into_owned();
+    let meta = resume_meta_json(other, "download", &remote, &dest_str, 5, (remote_mtime, 0));
+    seed_local(key, b"h", &meta);
+    let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, false);
+    assert_eq!(status, 409, "transfer id mismatch must be 409: {reply}");
+    assert_resume_rejected(&reply, "different transfer id");
+    assert!(!dest.exists());
+    assert_eq!(local_clean(key), (true, true));
+
+    // 8. Source path or destination path mismatch in metadata.
+    for mismatch in ["source", "destination"] {
+        let key = Uuid::new_v4();
+        let (remote, remote_mtime) = remote_source(&format!("path-{mismatch}-src.bin"), b"hello");
+        let dest = local_root.join(format!("path-{mismatch}-dest.bin"));
+        let dest_str = dest.to_string_lossy().into_owned();
+        let recorded_src = if mismatch == "source" {
+            format!("{remote}.other")
+        } else {
+            remote.clone()
+        };
+        let recorded_dest = if mismatch == "destination" {
+            format!("{dest_str}.other")
+        } else {
+            dest_str.clone()
+        };
+        let meta = resume_meta_json(
+            key,
+            "download",
+            &recorded_src,
+            &recorded_dest,
+            5,
+            (remote_mtime, 0),
+        );
+        seed_local(key, b"h", &meta);
+        let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, false);
+        assert_eq!(status, 409, "{mismatch} path mismatch must be 409: {reply}");
+        assert_resume_rejected(&reply, "different source or destination");
+        assert!(!dest.exists());
+        assert_eq!(local_clean(key), (true, true));
+    }
+
+    // 9. Remote source size changed after the partial was recorded.
+    let key = Uuid::new_v4();
+    let (remote, remote_mtime) = remote_source("size-changed-src.bin", b"hello");
+    let dest = local_root.join("size-changed-dest.bin");
+    let dest_str = dest.to_string_lossy().into_owned();
+    let meta = resume_meta_json(key, "download", &remote, &dest_str, 5, (remote_mtime, 0));
+    seed_local(key, b"he", &meta);
+    let replaced = replace_remote("size-changed-src.bin", b"hello!");
+    assert_eq!(replaced, remote);
+    let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, false);
+    assert_eq!(status, 409, "source size change must be 409: {reply}");
+    assert_resume_rejected(&reply, "source size changed");
+    assert!(!dest.exists());
+    assert_eq!(
+        fs::read(local_root.join(local_part_name(key))).unwrap(),
+        b"he"
+    );
+    assert_eq!(local_clean(key), (true, true));
+
+    // 10. Source modification time changed.
+    let key = Uuid::new_v4();
+    let (remote, remote_mtime) = remote_source("mtime-changed-src.bin", b"hello");
+    let dest = local_root.join("mtime-changed-dest.bin");
+    let dest_str = dest.to_string_lossy().into_owned();
+    let meta = resume_meta_json(
+        key,
+        "download",
+        &remote,
+        &dest_str,
+        5,
+        (remote_mtime + 1, 0),
+    );
+    seed_local(key, b"he", &meta);
+    let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, false);
+    assert_eq!(status, 409, "source mtime change must be 409: {reply}");
+    assert_resume_rejected(&reply, "modification time changed");
+    assert!(!dest.exists());
+    assert_eq!(local_clean(key), (true, true));
+
+    // 11 & 12. Partial length equals or exceeds the source length.
+    for (label, partial) in [
+        ("equal", b"hello".as_slice()),
+        ("longer", b"hello!".as_slice()),
+    ] {
+        let key = Uuid::new_v4();
+        let (remote, remote_mtime) = remote_source(&format!("len-{label}-src.bin"), b"hello");
+        let dest = local_root.join(format!("len-{label}-dest.bin"));
+        let dest_str = dest.to_string_lossy().into_owned();
+        let meta = resume_meta_json(key, "download", &remote, &dest_str, 5, (remote_mtime, 0));
+        seed_local(key, partial, &meta);
+        let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, false);
+        assert_eq!(status, 409, "{label} partial must be 409: {reply}");
+        assert_resume_rejected(&reply, "not smaller than");
+        assert!(!dest.exists());
+        assert_eq!(
+            fs::read(local_root.join(local_part_name(key))).unwrap(),
+            partial
+        );
+        assert_eq!(local_clean(key), (true, true));
+    }
+
+    // 13. Cancelled again while resuming, then final resume succeeds.
+    let big_size = 32 * 1024 * 1024usize;
+    let big_local = local_root.join("double-cancel-remote-source.bin");
+    let big_data = write_pattern_file(&big_local, big_size);
+    let big_sha = sha256_bytes(&big_data);
+    let big_remote_name = "double-cancel-src.bin";
+    let big_remote = format!("{remote_root}/{big_remote_name}");
+    let (status, uploaded) = upload_file(&daemon, &id, &big_local, &big_remote, false);
+    assert_eq!(
+        status, 200,
+        "seed 32 MiB download source failed: {uploaded}"
+    );
+    let big_key = Uuid::new_v4();
+    let big_dest = local_root.join("double-cancel-dest.bin");
+    let progress_path = format!("/sftp/terminal/{id}/transfers/{big_key}");
+    let request_path = format!("/sftp/terminal/{id}");
+    let big_body = json!({
+        "operation": "download",
+        "path": big_remote,
+        "local_path": big_dest.to_string_lossy(),
+        "transfer_id": big_key,
+        "replace": false,
+        "resume": true
+    });
+    let (status, reply, first_progress) = start_request_with_cancel_after(
+        &daemon.addr,
+        &daemon.token,
+        &request_path,
+        big_body.clone(),
+        progress_path.clone(),
+        1,
+    );
+    assert_eq!(status, 410, "first download cancel must be 410: {reply}");
+    assert_eq!(first_progress["resumed_from"], 0);
+    let first_len = fs::metadata(local_root.join(local_part_name(big_key)))
+        .expect("local partial after first cancel")
+        .len();
+    assert!(first_len > 0 && first_len < big_size as u64);
+    assert!(!big_dest.exists());
+
+    let (status, reply, second_progress) = start_request_with_cancel_after(
+        &daemon.addr,
+        &daemon.token,
+        &request_path,
+        big_body,
+        progress_path,
+        first_len + 1,
+    );
+    assert_eq!(status, 410, "second download cancel must be 410: {reply}");
+    assert_eq!(second_progress["resumed_from"], first_len);
+    assert!(second_progress["bytes"].as_u64().unwrap() > first_len);
+    let second_len = fs::metadata(local_root.join(local_part_name(big_key)))
+        .expect("local partial after second cancel")
+        .len();
+    assert!(second_len > first_len && second_len < big_size as u64);
+    assert!(!big_dest.exists());
+
+    let (status, resumed) =
+        download_resume_request(&daemon, &id, &big_remote, &big_dest, big_key, false);
+    assert_eq!(status, 200, "final download resume failed: {resumed}");
+    assert_eq!(resumed["resumed_from"], second_len);
+    assert_eq!(resumed["bytes"], big_size as u64 - second_len);
+    assert_eq!(sha256_bytes(&fs::read(&big_dest).unwrap()), big_sha);
+    assert_eq!(local_clean(big_key), (false, false));
+    drop(big_data);
+
+    // 14. Destination already exists and replace=false: conflict, untouched.
+    let key = Uuid::new_v4();
+    let (remote, remote_mtime) = remote_source("conflict-src.bin", b"hello");
+    let dest = local_root.join("conflict-dest.bin");
+    fs::write(&dest, b"old-target").unwrap();
+    let dest_str = dest.to_string_lossy().into_owned();
+    let meta = resume_meta_json(key, "download", &remote, &dest_str, 5, (remote_mtime, 0));
+    seed_local(key, b"he", &meta);
+    let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, false);
+    assert_eq!(status, 409, "replace=false conflict must be 409: {reply}");
+    assert_eq!(fs::read(&dest).unwrap(), b"old-target");
+    assert_eq!(local_clean(key), (true, true));
+
+    // 15. Destination already exists and replace=true: atomic replacement.
+    let key = Uuid::new_v4();
+    let (remote, remote_mtime) = remote_source("replace-src.bin", b"hello");
+    let dest = local_root.join("replace-dest.bin");
+    fs::write(&dest, b"old-target").unwrap();
+    let dest_str = dest.to_string_lossy().into_owned();
+    let meta = resume_meta_json(key, "download", &remote, &dest_str, 5, (remote_mtime, 0));
+    seed_local(key, b"he", &meta);
+    let (status, reply) = download_resume_request(&daemon, &id, &remote, &dest, key, true);
+    assert_eq!(status, 200, "replace=true resume failed: {reply}");
+    assert_eq!(reply["resumed_from"], 2);
+    assert_eq!(reply["bytes"], 3);
+    assert_eq!(fs::read(&dest).unwrap(), b"hello");
+    assert_eq!(local_clean(key), (false, false));
+
+    // 16. resume=false keeps the original full-transfer behavior and cleanup.
+    let default_dir = local_root.join("default-download-dir");
+    fs::create_dir_all(&default_dir).unwrap();
+    let (remote, _) = remote_source("default-src.bin", b"default-flow");
+    let dest = default_dir.join("default-dest.bin");
+    let (status, reply) = download_file(&daemon, &id, &remote, &dest, false);
+    assert_eq!(status, 200, "resume=false download failed: {reply}");
+    assert_eq!(reply["bytes"], 12);
+    assert_eq!(reply["resumed_from"], 0);
+    assert_eq!(fs::read(&dest).unwrap(), b"default-flow");
+    let names: BTreeSet<String> = fs::read_dir(&default_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, BTreeSet::from(["default-dest.bin".to_string()]));
+
+    // 17. Empty source first transfer (resume=true fresh and default path).
+    let (empty_remote, _) = remote_source("empty-src.bin", b"");
+    for resume_mode in [true, false] {
+        let key = Uuid::new_v4();
+        let dest = local_root.join(format!("empty-dest-{resume_mode}.bin"));
+        let (status, reply) = if resume_mode {
+            download_resume_request(&daemon, &id, &empty_remote, &dest, key, false)
+        } else {
+            download_file(&daemon, &id, &empty_remote, &dest, false)
+        };
+        assert_eq!(
+            status, 200,
+            "empty download resume={resume_mode} failed: {reply}"
+        );
+        assert_eq!(reply["bytes"], 0);
+        assert_eq!(reply["resumed_from"], 0);
+        assert_eq!(fs::metadata(&dest).unwrap().len(), 0);
+        assert_eq!(local_clean(key), (false, false));
+    }
+
+    // Original terminal PTY stays usable after the resume matrix.
+    assert_terminal_pty_alive(&mut terminal, "pty-alive-after-download-matrix");
 }

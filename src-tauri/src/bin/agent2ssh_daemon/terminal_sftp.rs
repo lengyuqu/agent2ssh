@@ -598,6 +598,24 @@ struct ResumeMeta {
     source_mtime_nanos: u32,
 }
 
+/// Where a resume request starts. A validated partial file of length zero is
+/// `Existing { offset: 0 }`, not `Fresh`: the file already exists and must be
+/// opened for writing, never exclusively created again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResumeState {
+    Fresh,
+    Existing { offset: u64 },
+}
+
+impl ResumeState {
+    fn offset(self) -> u64 {
+        match self {
+            Self::Fresh => 0,
+            Self::Existing { offset } => offset,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn validate_resume_meta(
     meta: &ResumeMeta,
@@ -852,8 +870,8 @@ fn upload(
     let part_stat = sftp.lstat_optional(part)?;
     let meta_value = read_remote_resume_meta(sftp, &meta_name)?;
     let source_path = local.to_string_lossy().into_owned();
-    let offset = match (part_stat, meta_value) {
-        (None, None) => 0,
+    let resume_state = match (part_stat, meta_value) {
+        (None, None) => ResumeState::Fresh,
         (Some(part_stat), Some(meta)) => {
             if kind(&part_stat) != EntryKind::Regular {
                 return Err(resume_rejected("the partial file is not a regular file"));
@@ -861,7 +879,7 @@ fn upload(
             let existing_len = part_stat
                 .size
                 .context("could not determine the partial file size")?;
-            validate_resume_meta(
+            let offset = validate_resume_meta(
                 &meta,
                 transfer_id,
                 "upload",
@@ -871,7 +889,8 @@ fn upload(
                 size,
                 source_mtime,
                 existing_len,
-            )?
+            )?;
+            ResumeState::Existing { offset }
         }
         (Some(_), None) => {
             return Err(resume_rejected(
@@ -884,37 +903,41 @@ fn upload(
             ))
         }
     };
+    let offset = resume_state.offset();
     transfer.resumed_from.store(offset, Ordering::Relaxed);
     transfer.bytes.store(offset, Ordering::Relaxed);
     input.seek(SeekFrom::Start(offset))?;
 
-    let mut output = if offset == 0 {
-        let file = sftp.open_mode(
-            part,
-            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
-            if replace { 0o600 } else { 0o644 },
-            OpenType::File,
-        )?;
-        let meta = ResumeMeta {
-            version: RESUME_META_VERSION,
-            transfer_id,
-            operation: "upload".into(),
-            host: attachment.profile.name.clone(),
-            source_path,
-            destination_path: remote_path.to_string(),
-            source_size: size,
-            source_mtime_secs: source_mtime.0,
-            source_mtime_nanos: source_mtime.1,
-        };
-        if let Err(error) = write_remote_resume_meta(sftp, &meta_name, &meta) {
-            let _ = sftp.unlink(part);
-            return Err(error);
+    let mut output = match resume_state {
+        ResumeState::Fresh => {
+            let file = sftp.open_mode(
+                part,
+                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
+                if replace { 0o600 } else { 0o644 },
+                OpenType::File,
+            )?;
+            let meta = ResumeMeta {
+                version: RESUME_META_VERSION,
+                transfer_id,
+                operation: "upload".into(),
+                host: attachment.profile.name.clone(),
+                source_path,
+                destination_path: remote_path.to_string(),
+                source_size: size,
+                source_mtime_secs: source_mtime.0,
+                source_mtime_nanos: source_mtime.1,
+            };
+            if let Err(error) = write_remote_resume_meta(sftp, &meta_name, &meta) {
+                let _ = sftp.unlink(part);
+                return Err(error);
+            }
+            file
         }
-        file
-    } else {
-        let mut file = sftp.open_mode(part, OpenFlags::WRITE, 0o600, OpenType::File)?;
-        file.seek(SeekFrom::Start(offset))?;
-        file
+        ResumeState::Existing { offset } => {
+            let mut file = sftp.open_mode(part, OpenFlags::WRITE, 0o600, OpenType::File)?;
+            file.seek(SeekFrom::Start(offset))?;
+            file
+        }
     };
 
     let mut reader = (&mut input).take(size - offset);
@@ -1033,15 +1056,15 @@ fn download(
         Err(error) => return Err(error.into()),
     };
     let meta_value = read_local_resume_meta(&meta_path)?;
-    let offset = match (part_stat, meta_value) {
-        (None, None) => 0,
+    let resume_state = match (part_stat, meta_value) {
+        (None, None) => ResumeState::Fresh,
         (Some(stat), Some(meta)) => {
             if !stat.is_file() {
                 return Err(resume_rejected(
                     "the local partial file is not a regular file",
                 ));
             }
-            validate_resume_meta(
+            let offset = validate_resume_meta(
                 &meta,
                 transfer_id,
                 "download",
@@ -1051,7 +1074,8 @@ fn download(
                 size,
                 source_mtime,
                 stat.len(),
-            )?
+            )?;
+            ResumeState::Existing { offset }
         }
         (Some(_), None) => {
             return Err(resume_rejected(
@@ -1064,36 +1088,40 @@ fn download(
             ))
         }
     };
+    let offset = resume_state.offset();
     transfer.resumed_from.store(offset, Ordering::Relaxed);
     transfer.bytes.store(offset, Ordering::Relaxed);
 
-    let mut stage = if offset == 0 {
-        let file = create_local_resume_file(&part).map_err(|error| {
-            resume_rejected(format!("could not create the local partial file: {error}"))
-        })?;
-        let meta = ResumeMeta {
-            version: RESUME_META_VERSION,
-            transfer_id,
-            operation: "download".into(),
-            host: attachment.profile.name.clone(),
-            source_path: remote_path.to_string(),
-            destination_path: local_path,
-            source_size: size,
-            source_mtime_secs: source_mtime.0,
-            source_mtime_nanos: source_mtime.1,
-        };
-        if let Err(error) = write_local_resume_meta(&meta_path, &meta) {
-            let _ = fs::remove_file(&part);
-            return Err(error);
+    let mut stage = match resume_state {
+        ResumeState::Fresh => {
+            let file = create_local_resume_file(&part).map_err(|error| {
+                resume_rejected(format!("could not create the local partial file: {error}"))
+            })?;
+            let meta = ResumeMeta {
+                version: RESUME_META_VERSION,
+                transfer_id,
+                operation: "download".into(),
+                host: attachment.profile.name.clone(),
+                source_path: remote_path.to_string(),
+                destination_path: local_path,
+                source_size: size,
+                source_mtime_secs: source_mtime.0,
+                source_mtime_nanos: source_mtime.1,
+            };
+            if let Err(error) = write_local_resume_meta(&meta_path, &meta) {
+                let _ = fs::remove_file(&part);
+                return Err(error);
+            }
+            file
         }
-        file
-    } else {
-        OpenOptions::new()
-            .write(true)
-            .open(&part)
-            .map_err(|error| {
-                resume_rejected(format!("could not open the local partial file: {error}"))
-            })?
+        ResumeState::Existing { .. } => {
+            OpenOptions::new()
+                .write(true)
+                .open(&part)
+                .map_err(|error| {
+                    resume_rejected(format!("could not open the local partial file: {error}"))
+                })?
+        }
     };
     stage.seek(SeekFrom::Start(offset))?;
     input.seek(SeekFrom::Start(offset))?;
@@ -1342,6 +1370,15 @@ mod tests {
                 "{label} must carry the resume_rejected marker: {text}"
             );
         }
+    }
+
+    #[test]
+    fn resume_state_distinguishes_fresh_from_existing_zero_offset() {
+        assert_eq!(ResumeState::Fresh.offset(), 0);
+        let existing = ResumeState::Existing { offset: 0 };
+        assert_eq!(existing.offset(), 0);
+        assert_ne!(ResumeState::Fresh, existing);
+        assert_eq!(ResumeState::Existing { offset: 7 }.offset(), 7);
     }
 
     #[test]
