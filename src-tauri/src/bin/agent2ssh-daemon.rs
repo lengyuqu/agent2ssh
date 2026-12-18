@@ -40,6 +40,7 @@ use agent2ssh::keys::{
     KeyAlgorithm, KeyDeleteError, KeyNameConflict, SshKeyInfo,
 };
 use agent2ssh::limits::{load_execution_limits, ExecutionLimitRejection, ExecutionLimiter};
+use agent2ssh::netcatty_import::{import_netcatty_core, ImportOptions, ImportReport};
 use agent2ssh::notify::{
     fire_webhook, load_webhook_config, notify_approval_pending, save_webhook_config, WebhookConfig,
     WebhookEvent,
@@ -1449,7 +1450,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password"],
+                         "secrets.change-password", "forwards.stats", "netcatty.import", "sftp.terminal.read", "sftp.terminal.resume"],
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
         // a PID read from *a* config dir, and the listener that answers may
@@ -1842,6 +1843,63 @@ async fn import_config(
     })
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NetcattyImportBody {
+    path: String,
+    #[serde(default, rename = "dryRun", alias = "dry_run")]
+    dry_run: bool,
+    #[serde(default)]
+    service: Option<String>,
+    #[serde(default, rename = "skipCredentials", alias = "skip_credentials")]
+    skip_credentials: bool,
+}
+
+fn netcatty_import_error(error: anyhow::Error) -> CredentialError {
+    let detail = format!("{error:#}");
+    let lower = detail.to_ascii_lowercase();
+    let status = if lower.contains("credential store") {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    err(status, detail)
+}
+
+async fn import_netcatty(
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<NetcattyImportBody>,
+) -> Result<Json<ImportReport>, CredentialError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let source = std::path::Path::new(&body.path);
+    if body.path.trim().is_empty() || !source.is_absolute() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Netcatty backup path must be an absolute file path",
+        ));
+    }
+    if !source.is_file() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "selected Netcatty backup file is unavailable",
+        ));
+    }
+    let options = ImportOptions {
+        service: body.service,
+        local_state: None,
+        dry_run: body.dry_run,
+        skip_credentials: body.skip_credentials,
+    };
+    let path = body.path;
+    run_management(move || {
+        import_netcatty_core(std::path::Path::new(&path), &options)
+            .map(Json)
+            .map_err(netcatty_import_error)
+    })
+    .await
 }
 
 fn ensure_fingerprint_target(name: &str) -> Result<(), (StatusCode, Json<ErrorBody>)> {
@@ -2838,6 +2896,7 @@ async fn terminal_sftp_progress(
     Ok(Json(serde_json::json!({
         "bytes": transfer.bytes.load(Ordering::Relaxed),
         "total": total,
+        "resumed_from": transfer.resumed_from.load(Ordering::Relaxed),
     })))
 }
 
@@ -3885,11 +3944,25 @@ async fn resident_session_close(
 
 // ── Forwards ─────────────────────────────────────────────────────────────────
 
+/// The five fields `POST /forwards` reads. Kept separate from `ForwardRule`
+/// so a minimal request without a client-generated `id` works (the old
+/// `Json<ForwardRule>` shape rejected it with 422); any extra `id`, `name`,
+/// `group_id` or `via` field older clients send is ignored as before, and
+/// `via` is still read only from the query string.
+#[derive(Debug, Deserialize)]
+struct ForwardAddBody {
+    host: String,
+    direction: ForwardDirection,
+    bind_port: u16,
+    target_host: String,
+    target_port: u16,
+}
+
 async fn forward_add(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
-    Json(req): Json<ForwardRule>,
+    Json(req): Json<ForwardAddBody>,
 ) -> Result<Json<ForwardRule>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let via = params.get("via").map(String::as_str);
@@ -3966,6 +4039,19 @@ async fn forward_list(
             .collect(),
     ))
 }
+async fn forward_stats(
+    Extension(auth): Extension<AuthContext>,
+) -> Json<Vec<agent2ssh::forward::ForwardRuleStatus>> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    Json(
+        agent2ssh::forward::forward_status_core()
+            .await
+            .into_iter()
+            .filter(|status| scope_allows_observe_host(&auth, &status.host))
+            .collect(),
+    )
+}
+
 async fn forward_remove(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -6943,6 +7029,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/hosts/{name}/fingerprint", post(probe_host))
         .route("/hosts/{name}/trust", post(trust_host))
         .route("/hosts/import", post(import_config))
+        .route("/hosts/import-netcatty", post(import_netcatty))
         .route("/hosts/{name}", delete(remove_host))
         .route("/hosts/{name}/policy", get(host_policy))
         .route("/snippets", get(list_snippets).post(save_snippet))
@@ -7021,6 +7108,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/forwards", post(forward_add).get(forward_list))
         .route("/forwards/multi", post(forward_add_multi))
+        .route("/forwards/stats", get(forward_stats))
         .route("/forwards/{id}", delete(forward_remove))
         .route("/forwards/{id}/stop", post(forward_stop))
         .route("/forwards/{id}/start", post(forward_start))
@@ -7901,5 +7989,82 @@ denied_commands = ["rm *"]
                 assert_eq!(denied_host.0, StatusCode::FORBIDDEN);
             })
         });
+    }
+
+    #[test]
+    fn forward_add_body_accepts_minimal_and_legacy_shapes() {
+        let minimal: ForwardAddBody = serde_json::from_value(serde_json::json!({
+            "host": "fixture",
+            "direction": "local",
+            "bind_port": 0,
+            "target_host": "127.0.0.1",
+            "target_port": 8080
+        }))
+        .expect("the documented minimal body must deserialize");
+        assert_eq!(minimal.host, "fixture");
+        assert_eq!(minimal.bind_port, 0);
+
+        let legacy = serde_json::json!({
+            "id": Uuid::new_v4(),
+            "host": "fixture",
+            "direction": "remote",
+            "bind_port": 9000,
+            "target_host": "localhost",
+            "target_port": 3000,
+            "name": "legacy",
+            "group_id": null,
+            "via": null
+        });
+        let parsed: ForwardAddBody = serde_json::from_value(legacy)
+            .expect("older full ForwardRule bodies must still deserialize");
+        assert_eq!(parsed.host, "fixture");
+        assert_eq!(parsed.target_port, 3000);
+    }
+
+    #[test]
+    fn health_declares_the_p1_contract_capabilities() {
+        with_temp_config(|| {
+            let body = tokio::runtime::Runtime::new().unwrap().block_on(health()).0;
+            let capabilities = body["capabilities"]
+                .as_array()
+                .expect("health has a capabilities array");
+            for expected in [
+                "forwards.stats",
+                "netcatty.import",
+                "sftp.terminal.read",
+                "sftp.terminal.resume",
+            ] {
+                assert!(
+                    capabilities.iter().any(|value| value == expected),
+                    "missing capability {expected}: {capabilities:?}"
+                );
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn netcatty_import_requires_the_unrestricted_admin_token() {
+        let scoped = AuthContext {
+            scope: Some(DaemonScope::default()),
+            principal: [0; 32],
+        };
+        let result = import_netcatty(
+            Extension(scoped),
+            Json(NetcattyImportBody {
+                path: "/tmp/backup.json".into(),
+                dry_run: true,
+                service: None,
+                skip_credentials: false,
+            }),
+        )
+        .await;
+        let Err((status, Json(body))) = result else {
+            panic!("scoped token unexpectedly reached the Netcatty importer");
+        };
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body.error,
+            "this endpoint requires the unrestricted admin token"
+        );
     }
 }

@@ -617,11 +617,12 @@ components:
     ForwardAddRequest:
       type: object
       description: >-
-        The five fields the handler reads. The body is deserialized into the
-        server's own `ForwardRule`, so `id`, `name`, `group_id` and `via` are
-        accepted without a 400 and then ignored: a jump host goes in the `via`
-        query parameter, and a named or grouped rule goes through
-        `POST /forwards/multi` or the desktop app.
+        The five fields `POST /forwards` reads. A minimal body carrying only
+        these fields is accepted and the daemon generates the rule id. Older
+        clients that send the whole `ForwardRule` shape (`id`, `name`,
+        `group_id`, `via`) are still accepted: those extra fields are ignored,
+        a jump host is set only with the `via` query parameter, and a named or
+        grouped rule goes through `POST /forwards/multi` or the desktop app.
       required: [host, direction, bind_port, target_host, target_port]
       properties:
         host:        { type: string }
@@ -2375,6 +2376,93 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /hosts/import-netcatty:
+    post:
+      summary: Import hosts, keys and snippets from a Netcatty backup
+      description: >-
+        Requires the unrestricted admin token. The body names an absolute path
+        readable on the daemon machine and mirrors the desktop Netcatty import
+        options. With `dryRun` true the daemon decodes, plans and counts
+        without writing config, hosts or key files. A real import skips hosts
+        whose alias already exists and keys whose name already exists (reported
+        in `hostsSkippedExisting` and `keysSkippedExisting`), renames repeated
+        labels inside the backup, and validates the backup before writing. If
+        the backup carries passwords and the credential store is locked or not
+        initialized, the response is 409 and nothing is written; pass
+        `skipCredentials` true to import without passwords and referenced
+        keys. Clients must check the `netcatty.import` capability before
+        offering this route; an older daemon answers 404.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path]
+              properties:
+                path: { type: string, description: "Absolute path to the Netcatty backup JSON on the daemon's machine." }
+                dryRun: { type: boolean, default: false, description: "Decode and report without writing anything." }
+                service: { type: string, nullable: true, description: "Credential-store service override for safeStorage backups." }
+                skipCredentials: { type: boolean, default: false, description: "Import hosts without passwords or referenced keys." }
+      responses:
+        "200":
+          description: Import report; with dryRun true the same structure describes what would happen with no writes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dryRun: { type: boolean }
+                  hostsPlanned: { type: integer }
+                  hostsImported: { type: array, items: { type: string } }
+                  hostsSkippedExisting: { type: array, items: { type: string } }
+                  hostsRenamed: { type: array, items: { type: array, items: { type: string } } }
+                  keysWritten: { type: array, items: { type: string } }
+                  keysSkippedExisting: { type: array, items: { type: string } }
+                  passwordsSealed: { type: integer }
+                  groupsCreated: { type: array, items: { type: string } }
+                  snippetsImported: { type: array, items: { type: string } }
+                  snippetsSkippedExisting: { type: array, items: { type: string } }
+                  jumpHostsLinked: { type: integer }
+                  warnings: { type: array, items: { type: string } }
+                  forwardsNotImported: { type: array, items: { type: string } }
+        "400":
+          description: The path is missing, not absolute, unavailable, the backup format is invalid, or writing the import failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The backup carries passwords but the credential store is locked or not initialized; nothing was written.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The request body did not declare application/json.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON body did not match this schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The import worker did not finish.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /hosts/{name}:
     delete:
       summary: Remove a host profile
@@ -3657,8 +3745,25 @@ paths:
         destination's ordinary POSIX permission bits on Unix and excludes special
         mode bits. Remote replacement requires the OpenSSH POSIX rename extension.
         Download is capped at 100 MiB per file.
-        Closing the terminal requests cancellation of unpublished transfers. A lost
-        response is indeterminate; clients reconcile through a new listing.
+        Read previews a regular remote file on the same attachment without
+        writing anything: `maxBytes` (default 1 MiB, at most 4 MiB) bounds the
+        text returned. A file larger than `maxBytes` reports `truncated: true`;
+        NUL bytes or invalid UTF-8 report `binary: true`; neither returns
+        `content`. Directories, symlinks and special files are rejected with 400.
+        Upload and download with `resume: true` use a deterministic partial file
+        beside the destination (never the formal file) plus a metadata sidecar
+        recording the transfer id, paths, size and modification time. A fresh
+        `resume: true` request starts at offset 0 and keeps that partial on any
+        failure or cancellation; a retry with the same destination and partial
+        continues from its length only when the sidecar matches and the partial
+        is smaller than an unchanged source. A changed source, missing or
+        invalid metadata, unknown size, or a partial at least as large as the
+        source is rejected with 409 whose error text begins `resume_rejected:`,
+        leaving the formal destination untouched. `resume: false` (default)
+        keeps the original one-shot staging behavior and deletes its staging
+        file on failure. Closing the terminal requests cancellation of
+        unpublished transfers. A lost response is indeterminate; clients
+        reconcile through a new listing.
       parameters:
         - name: id
           in: path
@@ -3672,14 +3777,16 @@ paths:
               type: object
               required: [operation, path]
               properties:
-                operation: { type: string, enum: [list, mkdir, rename, remove, upload, download] }
+                operation: { type: string, enum: [list, mkdir, rename, remove, upload, download, read] }
                 path: { type: string, description: Remote path }
                 to: { type: string, description: Required destination for rename }
                 directory: { type: boolean, default: false, description: Remove a directory }
                 recursive: { type: boolean, default: false, description: Remove the directory and its contents }
                 local_path: { type: string, description: Required absolute daemon-machine path for upload or download }
-                transfer_id: { type: string, format: uuid, description: Required client-generated UUID for upload or download }
+                transfer_id: { type: string, format: uuid, description: Required client-generated UUID for upload or download; with resume it also scopes the partial file and metadata sidecar }
                 replace: { type: boolean, default: false, description: Replace an existing regular file after user confirmation }
+                resume: { type: boolean, default: false, description: "Upload or download only: continue from the owned partial file after an interruption or cancellation instead of transferring the whole file again." }
+                maxBytes: { type: integer, format: int64, default: 1048576, minimum: 1, maximum: 4194304, description: "Read only: maximum text bytes to return; above the cap only metadata is returned." }
       responses:
         "200":
           description: Structured listing, or confirmation of a completed operation
@@ -3705,9 +3812,18 @@ paths:
                     required: [ok]
                     properties:
                       ok: { type: boolean }
-                      bytes: { type: integer, format: int64 }
+                      bytes: { type: integer, format: int64, description: "For upload or download: bytes copied by this request, excluding any resumed offset." }
+                      resumed_from: { type: integer, format: int64, description: "For upload or download: non-zero offset the request resumed from; zero otherwise." }
+                  - type: object
+                    required: [ok, size, truncated, binary]
+                    properties:
+                      ok: { type: boolean }
+                      content: { type: string, description: "Present only when read found a regular file complete within maxBytes, valid UTF-8, with no NUL byte." }
+                      size: { type: integer, format: int64 }
+                      truncated: { type: boolean, description: "Read only: true when the file is larger than maxBytes; content is omitted." }
+                      binary: { type: boolean, description: "Read only: true when the sample has a NUL byte or invalid UTF-8; content is omitted." }
         "400":
-          description: Invalid operation or SFTP failure
+          description: Invalid operation, read of a non-regular or missing path, invalid maxBytes, or another SFTP failure
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -3742,7 +3858,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: Destination conflict or transfer already active on this terminal
+          description: Destination conflict, transfer already active on this terminal, or resume rejected with an error message beginning resume_rejected (source changed, metadata mismatch, unknown size, or partial not smaller than source).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -3787,10 +3903,10 @@ paths:
         schema: { type: string, format: uuid }
     get:
       summary: Read progress of an active terminal file copy
-      description: Requires the same unrestricted token and terminal as the original transfer. Progress counts bytes staged, before final publication.
+      description: Requires the same unrestricted token and terminal as the original transfer. Progress counts bytes staged, before final publication; for a resumed copy bytes includes the resumed offset.
       responses:
         "200":
-          description: Bytes copied so far, with a total once the source opens
+          description: Bytes staged so far (including any resumed offset), with a total once the source opens
           content:
             application/json:
               schema:
@@ -3799,6 +3915,7 @@ paths:
                 properties:
                   bytes: { type: integer, format: int64 }
                   total: { type: integer, format: int64, nullable: true }
+                  resumed_from: { type: integer, format: int64, description: "Offset this transfer resumed from; zero for a fresh copy." }
         "401":
           description: Missing or invalid bearer token.
           content:
@@ -5034,7 +5151,12 @@ paths:
   /forwards:
     post:
       summary: Add a port forward tunnel
-      description: Applies bearer-token scope, execution gate, execution limits, effective risk, and approval policy using a `forward ...` operation string.
+      description: >-
+        Applies bearer-token scope, execution gate, execution limits,
+        effective risk, and approval policy using a `forward ...` operation
+        string. There is no atomic same-port replacement: editing a rule
+        requires removing the old rule and adding a new one, so a failure
+        between those requests leaves the port unbound until a retry succeeds.
       parameters:
         - name: via
           in: query
@@ -5100,6 +5222,45 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/ForwardRule" }
 
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /forwards/stats:
+    get:
+      summary: Read live state and counters for tunnels
+      description: >-
+        Returns one entry per rule in the live forwarding table that the bearer
+        token may observe, joined to `GET /forwards` by `id`. Counters are the
+        same per-rule values the desktop `forward_stats` command reads, but
+        `effective_port` is reported only while the listener is live: after a
+        rule is stopped or errors, `connected` is false and `effective_port`
+        is null even though the core keeps the last bound port as history.
+        Clients must check the `forwards.stats` capability before enabling a
+        live statistics view; an older daemon answers 404. Polling is read-only
+        and does not consult the execution gate, approval policy, or audit log.
+      responses:
+        "200":
+          description: Live per-rule status snapshots, possibly empty
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, host, state, connected, listening, connections, bytes_tx, bytes_rx, effective_port]
+                  properties:
+                    id: { type: string, format: uuid }
+                    host: { type: string, description: "Host profile name the rule belongs to." }
+                    state: { type: string, enum: [starting, active, stopped, error, stopping_error] }
+                    connected: { type: boolean, description: "Whether the rule's transport reports itself alive." }
+                    listening: { type: boolean, description: "True only when state is active and connected is true." }
+                    connections: { type: integer, description: "Client connections accepted by this rule." }
+                    bytes_tx: { type: integer, format: int64, description: "Bytes copied from the client to the remote target." }
+                    bytes_rx: { type: integer, format: int64, description: "Bytes copied from the remote target back to the client." }
+                    effective_port: { type: integer, nullable: true, description: "Currently bound port while listening is true; null otherwise." }
         "401":
           description: Missing or invalid bearer token.
           content:
