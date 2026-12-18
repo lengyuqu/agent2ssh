@@ -226,7 +226,7 @@ struct ExecutionWindow: View {
                 .lineLimit(2)
             Spacer(minLength: 8)
             if model.pendingApprovalCount > 0 {
-                Label("待审批 \(model.pendingApprovalCount)", systemImage: "checkmark.shield")
+                Label("本机待审批 \(model.pendingApprovalCount)", systemImage: "checkmark.shield")
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("exec-pending-approvals")
             }
@@ -558,13 +558,18 @@ private struct ApprovalBanner: View {
 
     var body: some View {
         let active = model.singleRun?.phase.isActive == true || model.batchRun?.phase.isActive == true
-        if active && (model.pendingApprovalCount > 0 || isAwaiting) {
+        if active && (hostPending > 0 || isPredicted) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "checkmark.shield").foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(isAwaiting ? "等待审批" : "审批侧栏有 \(model.pendingApprovalCount) 条待决定请求")
+                    // Two separate facts, never merged into one claim:
+                    // the preview's prediction about *this* command, and how
+                    // many requests this app has pending on the *host*. The
+                    // protocol cannot prove a given card belongs to this run, so
+                    // neither line says "this command is waiting on that card".
+                    Text(headline)
                         .font(.callout.weight(.semibold)).foregroundStyle(.orange)
-                    Text("请在主窗口的审批侧栏按原请求核对并决定；本窗口不创建第二套审批、不自动批准或拒绝，也不会重复提交命令。批准仅代表授权，实际执行结果以本窗口收到的响应为准。")
+                    Text(detail)
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -578,8 +583,38 @@ private struct ApprovalBanner: View {
         }
     }
 
-    private var isAwaiting: Bool {
+    /// Requests this app has pending on the run's own host(s).
+    private var hostPending: Int {
+        if let run = model.singleRun, run.phase.isActive {
+            return model.pendingApprovals(for: run.target.hostName)
+        }
+        if let run = model.batchRun, run.phase.isActive {
+            return run.targets.reduce(0) { $0 + model.pendingApprovals(for: $1) }
+        }
+        return 0
+    }
+
+    /// The preview said this command would need a decision. That is a
+    /// prediction, so the wording says so.
+    private var isPredicted: Bool {
         model.singleRun?.phase == .awaitingApproval || model.batchRun?.phase == .awaitingApproval
+    }
+
+    private var headline: String {
+        if isPredicted { return "风险预览显示本次操作可能需要审批" }
+        return "审批侧栏有 \(hostPending) 条本机待决定请求"
+    }
+
+    private var detail: String {
+        var lines = [String]()
+        if isPredicted {
+            lines.append("这是按风险与策略得出的预判；协议没有把审批卡与具体执行请求关联的字段，所以无法确认某一条就是本次执行的。")
+        }
+        if hostPending > 0 {
+            lines.append("同一主机上另有 \(hostPending) 条待决定请求，可能属于本次执行，也可能属于其他客户端。")
+        }
+        lines.append("请在主窗口的审批侧栏按原请求核对并决定；本窗口不创建第二套审批、不自动批准或拒绝，也不会重复提交命令。批准仅代表授权，实际执行结果以本窗口收到的响应为准。")
+        return lines.joined(separator: "")
     }
 }
 
@@ -666,7 +701,7 @@ private struct ExecutionSinglePane: View {
     }
 
     private var runTitle: String {
-        if model.singleRun?.phase == .awaitingApproval { return "等待审批…" }
+        if model.singleRun?.phase == .awaitingApproval { return "已提交，预计需要审批…" }
         if model.singleBusy { return "正在执行…" }
         return "执行命令"
     }
@@ -958,7 +993,7 @@ private struct ExecutionBatchPane: View {
     }
 
     private var runTitle: String {
-        if model.batchRun?.phase == .awaitingApproval { return "等待审批…" }
+        if model.batchRun?.phase == .awaitingApproval { return "已提交，预计需要审批…" }
         if model.batchBusy { return "正在执行…" }
         return "执行批量命令"
     }

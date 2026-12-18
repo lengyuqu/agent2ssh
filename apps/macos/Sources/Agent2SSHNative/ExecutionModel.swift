@@ -62,6 +62,13 @@ enum SingleTarget: Hashable, Sendable {
 enum ExecutionPhase: Equatable, Sendable {
     case idle
     case checkingRisk
+    /// The risk preview says this command will need a person's decision.
+    ///
+    /// This is a *prediction* about the request, not an observation of a card:
+    /// the contract has no way to prove which pending card belongs to this run,
+    /// so the run never claims to be waiting on one. It stays in this state
+    /// while the request is in flight and leaves it only when the daemon
+    /// answers — with the command's result, a rejection, or a timeout.
     case awaitingApproval
     case running
     case success
@@ -83,7 +90,7 @@ enum ExecutionPhase: Equatable, Sendable {
         switch self {
         case .idle: "尚未执行"
         case .checkingRisk: "正在检查风险"
-        case .awaitingApproval: "等待审批"
+        case .awaitingApproval: "预计需要审批"
         case .running: "正在执行"
         case .success: "执行成功"
         case .nonZeroExit(let code): "非零退出（\(code)）"
@@ -107,7 +114,7 @@ enum ExecutionPhase: Equatable, Sendable {
              .failed(let message), .unknown(let message):
             message
         case .awaitingApproval:
-            "请求已提交，若策略要求审批，请在主窗口审批侧栏完成决定；批准只代表授权，实际结果以本方响应为准。本窗口不会自动决定或重复提交。"
+            "风险预览显示这条命令很可能需要人工决定，请求已提交。审批侧栏里同一主机上的待办请求可能属于本次执行，也可能属于其他客户端——本窗口无法从协议确认是哪一条，因此不会替你认定。请在审批侧栏按原请求核对后决定；批准只代表授权，实际结果以本窗口收到的响应为准。本窗口不会自动决定或重复提交。"
         case .running:
             "本地请求进行中。关闭窗口或取消本地等待不会终止远端进程，也不会自动重发请求。"
         default:
@@ -147,7 +154,14 @@ struct SingleRun: Identifiable, Equatable {
     var result: ExecResult?
     var error: String?
     var predictedApproval: Bool
+    /// Set only when the protocol can prove a card belongs to this run. No such
+    /// field exists today, so nothing sets it: a card on the same host is a
+    /// host-level fact, not evidence about this run. Kept as the single place a
+    /// future contract would flip.
     var approvalSeen = false
+    /// True only when a decision on *this run's own* approval was confirmed.
+    /// Never set from a card merely disappearing — an unrelated card going away
+    /// says nothing about this request.
     var approvalDecisionObserved = false
     var finishedAt: Date?
 
@@ -171,7 +185,14 @@ struct BatchRun: Identifiable, Equatable {
     var response: ExecMultiBatchResult?
     var error: String?
     var predictedApproval: Bool
+    /// Set only when the protocol can prove a card belongs to this run. No such
+    /// field exists today, so nothing sets it: a card on the same host is a
+    /// host-level fact, not evidence about this run. Kept as the single place a
+    /// future contract would flip.
     var approvalSeen = false
+    /// True only when a decision on *this run's own* approval was confirmed.
+    /// Never set from a card merely disappearing — an unrelated card going away
+    /// says nothing about this request.
     var approvalDecisionObserved = false
     var finishedAt: Date?
 
@@ -285,9 +306,15 @@ final class ExecutionModel {
     private(set) var pingFormError: String?
     var pingProblemsOnly = false
 
-    // Approval observation for the active request. Matching uses the daemon's
-    // source label and target host, never the command text.
+    // Approval observation for the active request. The contract offers no field
+    // that ties a card to the request that raised it, so nothing here claims a
+    // card belongs to a run: `pendingApprovalCount` and `hostPendingApprovals`
+    // are host-level facts, and a run's own state comes from its response.
     private(set) var pendingApprovalCount = 0
+    /// Pending requests per host, from this app's source label. Used only for a
+    /// host-level notice ("this host has requests waiting"), never to claim the
+    /// active run is the one waiting.
+    private(set) var hostPendingApprovals: [String: Int] = [:]
 
     private(set) var focusCommandNonce = 0
 
@@ -948,46 +975,60 @@ final class ExecutionModel {
 
     // MARK: Approval observation and window lifecycle
 
+    /// Records what the approval list says, without claiming any card belongs
+    /// to the active run.
+    ///
+    /// The daemon's contract has no field that ties an approval to the request
+    /// that caused it: `POST /exec` blocks until the card is decided and answers
+    /// with the command's own result, the card carries only `id`/`host`/
+    /// `command`/`risk_level`/`requested_at`, and `context.source` comes from
+    /// the daemon's environment rather than the request body. So "an approval
+    /// exists on this host, created near this time, from a native source" is
+    /// equally true of a card another client raised for its own command — it
+    /// identifies a *host*, not a run.
+    ///
+    /// Treating that as evidence used to flip the active run to
+    /// `.awaitingApproval`, and then — when the unrelated card went away — to
+    /// record `approvalDecisionObserved` as if the run's own approval had been
+    /// granted. Both were fabrications: the run's request was still in flight
+    /// the whole time.
+    ///
+    /// What this does instead:
+    ///
+    /// - `pendingApprovalCount` and `hostPendingApprovals` report the list as it
+    ///   is, so the window can say "this host has requests waiting" without
+    ///   implying they are this run's.
+    /// - A run that is `.running` stays `.running`. It is only ever moved out of
+    ///   that state by the daemon's own response (or its failure), because only
+    ///   the response knows whether the command ran.
+    /// - `.awaitingApproval` is now *only* the prediction from the risk preview
+    ///   (`predictedApproval`), never an observation. When the preview predicted
+    ///   approval, the run keeps saying so until the real response arrives, and
+    ///   the wording names it as a prediction rather than a confirmed wait.
+    /// - No approval disappearing ever sets `approvalDecisionObserved`.
     func observeApprovals(_ approvals: [Approval], source: String = "native") {
         let pending = approvals.filter { $0.status == "pending" }
         pendingApprovalCount = pending.count
-        func matching(_ targets: [String], started: Date) -> Bool {
-            pending.contains { approval in
-                guard approval.context?.source == source, targets.contains(approval.host) else {
-                    return false
-                }
-                if let date = APITime.date(approval.requestedAt) {
-                    return date >= started.addingTimeInterval(-2)
-                }
-                return true
-            }
-        }
-        if var run = singleRun, run.phase.isActive {
-            let targets = run.target.hostName.map { [$0] } ?? []
-            if matching(targets, started: run.startedAt) {
-                run.approvalSeen = true
-                if run.phase == .running { run.phase = .awaitingApproval }
-                singleRun = run
-            } else if run.phase == .awaitingApproval, run.approvalSeen {
-                run.approvalSeen = false
-                run.approvalDecisionObserved = true
-                run.phase = .running
-                singleRun = run
-            }
-        }
-        if var run = batchRun, run.phase.isActive {
-            if matching(run.targets, started: run.startedAt) {
-                run.approvalSeen = true
-                if run.phase == .running { run.phase = .awaitingApproval }
-                batchRun = run
-            } else if run.phase == .awaitingApproval, run.approvalSeen {
-                run.approvalSeen = false
-                run.approvalDecisionObserved = true
-                run.phase = .running
-                batchRun = run
-            }
-        }
+        // Same host *and* same source label: the closest thing the contract
+        // offers to "someone in this app is waiting", which is a host-level
+        // notice, not a run-level one.
+        hostPendingApprovals = Dictionary(grouping: pending.filter { $0.context?.source == source },
+                                          by: \.host).mapValues(\.count)
     }
+
+    /// How many pending requests the approval list has for a host, from this
+    /// app's source label. Reported as a host-level fact.
+    func pendingApprovals(for host: String?) -> Int {
+        guard let host else { return 0 }
+        return hostPendingApprovals[host] ?? 0
+    }
+
+    /// Whether the active run's own approval state is confirmed by the protocol.
+    ///
+    /// Always false today: no field ties a card to a run, so a run can only
+    /// report a *prediction* or a *host-level notice*. Kept as a named property
+    /// so the UI says "predicted" and a future contract can flip one place.
+    var runApprovalIsConfirmed: Bool { false }
 
     /// Closing the execution window releases every local wait. It never claims
     /// a remote process stopped; an in-flight request becomes explicitly

@@ -380,7 +380,16 @@ struct ExecutionTests {
         #expect(service.previewRequests.last?.command == "echo batch")
     }
 
-    @Test("Approval waits on source and host, not command text, and decision is not success")
+    /// PM03-R1. The contract cannot tie a card to the request that raised it, so
+    /// no approval in the list may change a run's phase. This replaces the old
+    /// `approvalObservation` test, which asserted that a same-host, same-source,
+    /// recently-created card *was* the run's approval — the behaviour that let
+    /// another client's request put this run into `.awaitingApproval`.
+    ///
+    /// The old test also asserted `approvalDecisionObserved == true` when a card
+    /// disappeared. That was the second half of the bug: an unrelated card going
+    /// away was read as "this command was approved".
+    @Test("PM03-R1: no card in the list can change a run's phase")
     func approvalObservation() async throws {
         let service = MockExecutionService()
         let model = ExecutionModel(service: service, hosts: [host("a"), host("b")],
@@ -397,33 +406,214 @@ struct ExecutionTests {
         try await waitUntil("request running") { service.singleRequests.count == 1 }
         #expect(model.singleRun?.phase == .running)
 
-        let sameCommandOtherHost = try approval(id: "other-host", host: "b",
-                                                command: "echo risky-but-preview-low", source: "native")
-        model.observeApprovals([sameCommandOtherHost])
-        #expect(model.singleRun?.phase == .running, "must not match approval by command text")
+        // Every shape of "somebody else's card" leaves the run alone.
+        let cases: [(String, Approval)] = [
+            ("same command, other host", try approval(id: "other-host", host: "b",
+                                                      command: "echo risky-but-preview-low", source: "native")),
+            ("same host, other source", try approval(id: "wrong-source", host: "a",
+                                                     command: "echo risky-but-preview-low", source: "mcp")),
+            ("same host, same source, other command", try approval(id: "independent-native-client", host: "a",
+                                                                  command: "echo unrelated", source: "native")),
+            ("same host, same source, same command, other request", try approval(id: "twin", host: "a",
+                                                                                command: "echo risky-but-preview-low", source: "native")),
+            ("same host, same source, rewritten command", try approval(id: "rewritten", host: "a",
+                                                                      command: "some rewritten command", source: "native")),
+        ]
+        for (label, card) in cases {
+            model.observeApprovals([card])
+            #expect(model.singleRun?.phase == .running,
+                    "一张无关审批不得改变执行状态：\(label)")
+            #expect(model.singleRun?.approvalDecisionObserved == false,
+                    "无关审批出现时不得记成已收到决定：\(label)")
+            // The host-level count is still reported, because that is a fact.
+            #expect(model.pendingApprovalCount == 1)
+        }
 
-        let wrongSource = try approval(id: "wrong-source", host: "a",
-                                       command: "echo risky-but-preview-low", source: "mcp")
-        model.observeApprovals([wrongSource])
+        // Several at once on the same host: still a host-level fact only.
+        model.observeApprovals([cases[2].1, cases[3].1])
         #expect(model.singleRun?.phase == .running)
+        #expect(model.pendingApprovalCount == 2)
+        #expect(model.pendingApprovals(for: "a") == 2)
+        #expect(model.pendingApprovals(for: "b") == 0)
 
-        let matching = try approval(id: "match", host: "a",
-                                    command: "some rewritten command", source: "native")
-        model.observeApprovals([matching])
-        #expect(model.singleRun?.phase == .awaitingApproval)
-        #expect(model.pendingApprovalCount == 1)
-
-        // Decision observed: approval card disappears while response is still pending.
+        // A card going away is not a decision on this run.
         model.observeApprovals([])
-        #expect(model.singleRun?.approvalDecisionObserved == true)
         #expect(model.singleRun?.phase == .running)
-        #expect(model.singleRun?.phase != .success, "approval decision is not execution success")
+        #expect(model.singleRun?.approvalDecisionObserved == false,
+                "无关审批消失不得被解释成本次命令已获批准")
+        #expect(model.pendingApprovalCount == 0)
 
+        // Only the daemon's own response ends the run.
         continuation?.resume(returning: result("a", exit: 0, stdout: "done\n"))
         continuation = nil
         await model.waitForSingleRunToFinish()
         #expect(model.singleRun?.phase == .success)
         #expect(model.singleRun?.result?.stdout == "done\n")
+    }
+
+    /// The preview's prediction is the only source of `.awaitingApproval`, and it
+    /// survives cards appearing and disappearing because it is a statement about
+    /// the request, not an observation of the list.
+    @Test("PM03-R1: awaitingApproval is the preview prediction and nothing else")
+    func approvalPhaseIsOnlyAPrediction() async throws {
+        let service = MockExecutionService()
+        let model = ExecutionModel(service: service, hosts: [host("a")],
+                                   groups: [], previewDebounce: .milliseconds(5))
+        model.setSingleTarget(.host("a"))
+        model.setSingleCommand("echo gated")
+        try await waitUntil("preview") { model.singleRisk.riskLevel != nil && !model.singleRisk.checking }
+        // Make the preview predict an approval, which is what a gated policy does.
+        service.previewHandler = { request in
+            ExecPreview(targets: (request.hosts ?? request.host.map { [$0] } ?? []).map {
+                ExecPreviewTarget(host: $0, riskLevel: "high", needsForce: true,
+                                  blocked: false, timeoutSecs: request.timeoutSecs ?? 60)
+            }, overallRisk: "high", requiresApproval: true)
+        }
+        model.setSingleCommand("echo gated-2")
+        try await waitUntil("preview predicting approval") { model.singleRisk.requiresApproval }
+
+        var continuation: CheckedContinuation<ExecResult, Error>?
+        service.singleHandler = { _ in
+            try await withCheckedThrowingContinuation { cont in continuation = cont }
+        }
+        #expect(model.runSingle())
+        try await waitUntil("request running") { service.singleRequests.count == 1 }
+        // Predicted: the phase says so before any card exists.
+        #expect(model.singleRun?.phase == .awaitingApproval)
+        #expect(model.singleRun?.predictedApproval == true)
+        // Its wording must not claim a confirmed wait.
+        #expect(ExecutionPhase.awaitingApproval.title.contains("预计"))
+        #expect(ExecutionPhase.awaitingApproval.detail?.contains("无法从协议确认") == true)
+
+        // A card appearing does not confirm it; a card leaving does not clear it.
+        model.observeApprovals([try approval(id: "any", host: "a", command: "echo other", source: "native")])
+        #expect(model.singleRun?.phase == .awaitingApproval)
+        model.observeApprovals([])
+        #expect(model.singleRun?.phase == .awaitingApproval,
+                "审批列表变化不改变预测状态")
+        #expect(model.singleRun?.approvalDecisionObserved == false)
+
+        continuation?.resume(returning: result("a", exit: 0, stdout: "ok\n"))
+        continuation = nil
+        await model.waitForSingleRunToFinish()
+        #expect(model.singleRun?.phase == .success)
+    }
+
+    /// A rejection is the daemon's answer, so it must reach the run through the
+    /// response path — not through a card vanishing from the list.
+    @Test("PM03-R1: rejection arrives as the response, never as a disappearing card")
+    func rejectionComesFromTheResponse() async throws {
+        let service = MockExecutionService()
+        let model = ExecutionModel(service: service, hosts: [host("a")],
+                                   groups: [], previewDebounce: .milliseconds(5))
+        model.setSingleTarget(.host("a"))
+        model.setSingleCommand("echo deny-me")
+        service.singleHandler = { _ in
+            // A rejection is an HTTP answer, so `kind` is `.response` — the
+            // default `.diagnostic` would be classified as "service unavailable".
+            throw DaemonError(message: "approval rejected", status: 403, kind: .response)
+        }
+        #expect(model.runSingle())
+        await model.waitForSingleRunToFinish()
+        if case .rejected = try #require(model.singleRun?.phase) {} else {
+            Issue.record("expected rejected, got \(String(describing: model.singleRun?.phase))")
+        }
+        #expect(model.singleRun?.result == nil, "被拒绝时没有执行结果")
+        // A card disappearing afterwards must not turn this into a success.
+        model.observeApprovals([])
+        #expect(model.singleRun?.phase != .success)
+        #expect(model.singleRun?.approvalDecisionObserved == false)
+    }
+
+    /// Two clients, one host: each run keeps its own state, and neither adopts
+    /// the other's card.
+    @Test("PM03-R1: two runs on one host do not share approval state")
+    func concurrentRunsOnOneHostStaySeparate() async throws {
+        let service = MockExecutionService()
+        let mine = ExecutionModel(service: service, hosts: [host("a")],
+                                  groups: [], previewDebounce: .milliseconds(5))
+        let theirs = ExecutionModel(service: service, hosts: [host("a")],
+                                    groups: [], previewDebounce: .milliseconds(5))
+        var mineCont: CheckedContinuation<ExecResult, Error>?
+        var theirsCont: CheckedContinuation<ExecResult, Error>?
+        var calls = 0
+        service.singleHandler = { _ in
+            calls += 1
+            let index = calls
+            return try await withCheckedThrowingContinuation { cont in
+                if index == 1 { mineCont = cont } else { theirsCont = cont }
+            }
+        }
+        for model in [mine, theirs] {
+            model.setSingleTarget(.host("a"))
+            model.setSingleCommand("echo mine")
+            #expect(model.runSingle())
+        }
+        try await waitUntil("both requests in flight") { calls == 2 }
+        #expect(mine.singleRun?.phase == .running)
+        #expect(theirs.singleRun?.phase == .running)
+
+        // The other client's card exists on the same host and source label.
+        mine.observeApprovals([try approval(id: "theirs", host: "a", command: "echo theirs", source: "native")])
+        theirs.observeApprovals([try approval(id: "theirs", host: "a", command: "echo theirs", source: "native")])
+        #expect(mine.singleRun?.phase == .running)
+        #expect(theirs.singleRun?.phase == .running)
+
+        mineCont?.resume(returning: result("a", exit: 0, stdout: "mine\n"))
+        mineCont = nil
+        await mine.waitForSingleRunToFinish()
+        // One run finishing says nothing about the other.
+        #expect(mine.singleRun?.phase == .success)
+        #expect(theirs.singleRun?.phase == .running)
+
+        theirsCont?.resume(returning: result("a", exit: 1, stdout: "", stderr: "boom\n"))
+        theirsCont = nil
+        await theirs.waitForSingleRunToFinish()
+        if case .nonZeroExit = try #require(theirs.singleRun?.phase) {} else {
+            Issue.record("expected nonZeroExit, got \(String(describing: theirs.singleRun?.phase))")
+        }
+        #expect(calls == 2, "每次提交只执行一次")
+    }
+
+    /// A batch with one host that has an unrelated card must not be marked as
+    /// waiting as a whole, and its per-host results stay attributed.
+    @Test("PM03-R1: a batch is not polluted by one host's unrelated approval")
+    func batchNotPollutedByOneHostsApproval() async throws {
+        let service = MockExecutionService()
+        let model = ExecutionModel(service: service, hosts: [host("a"), host("b")],
+                                   groups: [], previewDebounce: .milliseconds(5))
+        model.setMode(.batch)
+        model.setBatchSelection(["a", "b"])
+        model.setBatchCommand("echo batch")
+        var continuation: CheckedContinuation<ExecMultiBatchResult, Error>?
+        service.batchHandler = { _ in
+            try await withCheckedThrowingContinuation { cont in continuation = cont }
+        }
+        #expect(model.runBatch())
+        try await waitUntil("batch running") { service.batchRequests.count == 1 }
+        #expect(model.batchRun?.phase == .running)
+
+        // Only host a has a card, from another client.
+        model.observeApprovals([try approval(id: "other-a", host: "a", command: "echo other", source: "native")])
+        #expect(model.batchRun?.phase == .running, "一台主机上的无关审批不得把整批标记为等待")
+        #expect(model.pendingApprovals(for: "a") == 1)
+        #expect(model.pendingApprovals(for: "b") == 0)
+        #expect(model.pendingApprovalCount == 1)
+
+        model.observeApprovals([])
+        #expect(model.batchRun?.phase == .running)
+        #expect(model.batchRun?.approvalDecisionObserved == false)
+
+        // The real result still lands per host.
+        continuation?.resume(returning: ExecMultiBatchResult(
+            results: [
+                ExecMultiResult(host: "a", result: result("a", exit: 0, stdout: "a-ok\n"), error: nil),
+                ExecMultiResult(host: "b", result: nil, error: "unreachable"),
+            ], totalHosts: 2, successful: 1, failed: 1))
+        continuation = nil
+        await model.waitForBatchRunToFinish()
+        #expect(model.batchRun?.phase == .batchFinished(successful: 1, failed: 1, skipped: 0))
+        #expect(service.batchRequests.count == 1, "审批列表变化不得触发重发")
     }
 
     @Test("Batch freezes targets and command; result views never re-execute")
