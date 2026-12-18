@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
@@ -169,6 +170,21 @@ public sealed partial class MainWindow
             if (connection.Gap) AddActivity(connection, $"{DateTime.Now:HH:mm:ss}    事件流已恢复，正在补查状态");
             connection.Live = true;
             connection.Gap = false;
+            _ = ReadReview(connection);
+            return;
+        }
+
+        // The daemon reports a lagged subscriber as an event rather than by dropping the stream,
+        // so a burst is visible as a numbered gap instead of silence. Treat it as a gap: say how
+        // many events were missed and re-read the snapshot, because approvals may have moved on.
+        if (evt.EventType == "event_bus_lagged")
+        {
+            long skipped = evt.Detail("skipped") is { } text && long.TryParse(text, out var count) ? count
+                : evt.Data.ValueKind == JsonValueKind.Object && evt.Data.TryGetProperty("skipped", out var raw) &&
+                  raw.ValueKind == JsonValueKind.Number && raw.TryGetInt64(out var number) ? number
+                : 0;
+            connection.Gap = true;
+            AddActivity(connection, $"{DateTime.Now:HH:mm:ss}    事件流滞后，跳过 {(skipped > 0 ? skipped : 0)} 条事件，正在补查状态");
             _ = ReadReview(connection);
             return;
         }
@@ -469,7 +485,9 @@ public sealed partial class MainWindow
                 () => Task.CompletedTask, connection.Token)) return;
         // Re-check each id right before its POST: another client may have decided it meanwhile,
         // and a stale decision would be a wrong decision.
-        int rejected = 0, skipped = 0;
+        // Four outcomes, not two: a write whose reply was lost is "awaiting confirmation", and
+        // counting it as submitted would claim a decision the daemon never acknowledged.
+        int submitted = 0, uncertain = 0, skipped = 0, failed = 0;
         foreach (var target in targets)
         {
             var current = (await connection.Client.Review(connection.Token)).Approvals
@@ -484,14 +502,23 @@ public sealed partial class MainWindow
                 skipped++;
                 continue;
             }
-            connection.Decisions[target.Id] = await Submit(connection,
+            var stage = await Submit(connection,
                 () => connection.Client.Decide(target.Id, approve: false, connection.Token), connection.Token);
-            rejected++;
+            connection.Decisions[target.Id] = stage;
+            switch (stage)
+            {
+                case WriteStage.Acknowledged: submitted++; break;
+                case WriteStage.AwaitingConfirmation: uncertain++; break;
+                default: failed++; break;
+            }
         }
         if (!IsCurrentReview(connection)) return;
-        GateNotice.Text = skipped == 0
-            ? $"已提交拒绝 {rejected} 项，正在回查"
-            : $"已提交拒绝 {rejected} 项，跳过 {skipped} 项（已被他端决定或不可用）";
+        var parts = new List<string> { $"已提交拒绝 {submitted} 项" };
+        if (uncertain > 0) parts.Add($"待确认 {uncertain} 项");
+        if (skipped > 0) parts.Add($"跳过 {skipped} 项（已被他端决定或不可用）");
+        if (failed > 0) parts.Add($"未提交 {failed} 项");
+        parts.Add("正在回查");
+        GateNotice.Text = string.Join(" · ", parts);
         RenderReview();
         await ReadReview(connection);
     }
@@ -696,6 +723,9 @@ public sealed partial class MainWindow
             _ => TimeSpan.FromHours(24)
         });
         var now = DateTimeOffset.Now;
+        // State the sample behind the bars: a 24-hour axis fed by 50 rows is not a 24-hour history.
+        AuditChartScope.Text = AuditModel.ChartScope(entries.Length, range);
+        AutomationProperties.SetHelpText(AuditChartScope, AuditChartScope.Text);
         AuditChartTrend.Text = AuditModel.Render(AuditModel.ByHour(entries, range, now));
         AuditChartRisk.Text = AuditModel.Render(AuditModel.ByRisk(entries), 12);
         AuditChartSource.Text = AuditModel.Render(AuditModel.BySource(entries), 12);

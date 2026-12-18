@@ -10,18 +10,31 @@ using Microsoft.UI.Xaml.Controls;
 namespace Agent2SSHNative;
 
 /// <summary>
-/// PW17 / F19. Broadcasting types one command into several live terminals. The daemon authorizes
-/// the whole batch and rejects it as a unit, so this previews first and only submits after an
-/// explicit confirmation — a refusal must leave every terminal untouched.
+/// PW17 / F19. Broadcasting types one command into several live terminals.
+///
+/// The daemon contract shapes this UI in three ways that are easy to get wrong:
+///  - a target is a <c>terminal_id</c>, never a host name — two panes on one host are two
+///    different targets, and a similar alias must never be matched by text;
+///  - authorization refusals come back as HTTP 200 with per-target <c>authorized: false</c> and an
+///    <c>error</c>, so a refusal is not an exception and must be read from the body;
+///  - <c>sent</c> means "enqueued to the live terminal", not "the remote command finished".
+///
+/// The flow is therefore preview → explicit confirm → send, and any change to the command or the
+/// target set invalidates the preview.
 /// </summary>
 public sealed partial class MainWindow
 {
     private bool broadcastBusy;
 
-    /// <summary>Every pane that is actually writable right now, with the host it is connected to.</summary>
-    private BroadcastTarget[] BroadcastTargets() => Panes
+    /// <summary>One selectable target, bound to its terminal id and never resolved from a label.</summary>
+    private sealed record BroadcastChoice(string TerminalId, string Host, string Label, TerminalPane Pane)
+    {
+        public override string ToString() => $"{Label} · {Host}";
+    }
+
+    private BroadcastChoice[] BroadcastChoices() => Panes
         .Where(pane => pane.Session.Writable && pane.Session.Id is Guid)
-        .Select(pane => new BroadcastTarget(pane.Session.Id!.Value.ToString(), pane.Host.Name))
+        .Select(pane => new BroadcastChoice(pane.Session.Id!.Value.ToString(), pane.Host.Name, pane.Label, pane))
         .ToArray();
 
     private void OpenBroadcast(object sender, RoutedEventArgs e) => _ = BroadcastDialog();
@@ -29,55 +42,107 @@ public sealed partial class MainWindow
     private async Task BroadcastDialog()
     {
         if (closed || client is not { } source || broadcastBusy || closeDialog) return;
-        var targets = BroadcastTargets();
-        if (targets.Length == 0)
+        var choices = BroadcastChoices();
+        if (choices.Length < 2)
         {
-            if (!remotePage) Bytes.Text = "没有已连接的终端可以广播";
+            // The route refuses fewer than two targets, so saying so is better than a 400 later.
+            if (!remotePage) Bytes.Text = "广播需要至少两个已连接的终端";
+            else HostManagementNotice.Text = "广播需要至少两个已连接的终端";
             return;
         }
-        var command = Field("BroadcastCommand", "命令");
-        command.AcceptsReturn = false;
-        var selected = new ListView { SelectionMode = ListViewSelectionMode.Multiple, MaxHeight = 160 };
+        var command = Field("BroadcastCommand", "命令（单行，服务端会追加回车）");
+        var selected = new ListView { SelectionMode = ListViewSelectionMode.Multiple, MaxHeight = 150 };
         AutomationProperties.SetAutomationId(selected, "BroadcastTargets");
-        foreach (var pane in Panes.Where(item => item.Session.Writable))
-            selected.Items.Add($"{pane.Label} · {pane.Host.Address}");
-        for (int i = 0; i < selected.Items.Count; i++) selected.SelectedItems.Add(selected.Items[i]);
+        foreach (var choice in choices) selected.Items.Add(choice);
+        // Default: every live terminal, which is what the card asks for.
+        foreach (var choice in choices) selected.SelectedItems.Add(choice);
         var preview = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         AutomationProperties.SetAutomationId(preview, "BroadcastPreview");
-        preview.RegisterPropertyChangedCallback(TextBlock.TextProperty, (sender, _) =>
-            AutomationProperties.SetHelpText((TextBlock)sender!, ((TextBlock)sender!).Text));
+        preview.RegisterPropertyChangedCallback(TextBlock.TextProperty, (s, _) =>
+            AutomationProperties.SetHelpText((TextBlock)s!, ((TextBlock)s!).Text));
+        var notice = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Hint(), FontSize = 12 };
+        AutomationProperties.SetAutomationId(notice, "BroadcastNotice");
+
+        // The dialog only previews. Confirming is what sends, and it re-derives the target set
+        // from the boxes rather than from anything captured when the preview ran.
+        var confirm = new Button { Content = "确认广播", IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Left };
+        AutomationProperties.SetAutomationId(confirm, "BroadcastConfirm");
+        // Any edit invalidates the preview: the confirmed command must be the previewed one.
+        void Invalidate()
+        {
+            confirm.IsEnabled = false;
+            preview.Text = "";
+            notice.Text = "命令或目标已变更，请重新预览";
+        }
+        command.TextChanged += (_, _) => Invalidate();
+        selected.SelectionChanged += (_, _) => Invalidate();
+        var previewButton = new Button { Content = "预览风险", HorizontalAlignment = HorizontalAlignment.Left };
+        AutomationProperties.SetAutomationId(previewButton, "BroadcastPreviewButton");
+
+        BroadcastResult? plan = null;
+        BroadcastChoice[] plannedTargets = [];
+        string plannedCommand = "";
+        previewButton.Click += async (_, _) =>
+        {
+            try
+            {
+                var chosen = selected.SelectedItems.OfType<BroadcastChoice>().ToArray();
+                string text = command.Text;
+                ValidateBroadcast(text, chosen);
+                previewButton.IsEnabled = false;
+                plan = await source.PreviewBroadcast(text,
+                    chosen.Select(item => new BroadcastTarget(item.TerminalId, item.Host)).ToArray(),
+                    CancellationToken.None);
+                if (closed) return;
+                plannedTargets = chosen;
+                plannedCommand = text;
+                preview.Text = DescribePreview(plan);
+                notice.Text = plan.Targets.Any(item => !item.Authorized)
+                    ? "有目标未通过预检，正式广播时会被拒绝（零发送）"
+                    : plan.RequiresApproval ? "整批需要审批，确认后会等待审批结果" : "可以广播";
+                confirm.IsEnabled = true;
+            }
+            catch (Exception error) { notice.Text = error.Message; }
+            finally { previewButton.IsEnabled = true; }
+        };
+        confirm.Click += async (_, _) =>
+        {
+            if (plan == null) return;
+            try
+            {
+                // Re-check the identity of what is about to be sent against what was previewed.
+                var chosen = selected.SelectedItems.OfType<BroadcastChoice>().ToArray();
+                if (!string.Equals(command.Text, plannedCommand, StringComparison.Ordinal) ||
+                    !chosen.Select(item => item.TerminalId).OrderBy(id => id)
+                        .SequenceEqual(plannedTargets.Select(item => item.TerminalId).OrderBy(id => id)))
+                    throw new InvalidOperationException("命令或目标与预览时不同，请重新预览");
+                ValidateBroadcast(command.Text, chosen);
+                confirm.IsEnabled = false;
+                var result = await source.Broadcast(command.Text,
+                    chosen.Select(item => new BroadcastTarget(item.TerminalId, item.Host)).ToArray(),
+                    CancellationToken.None);
+                if (closed) return;
+                preview.Text = DescribePreview(plan) + "\n\n" + DescribeResult(result, plannedTargets);
+                notice.Text = result.Sent > 0
+                    ? $"已入队 {result.Sent} 个终端（入队不等于远端执行完成）"
+                    : "没有任何终端收到命令";
+                HostManagementNotice.Text = notice.Text;
+            }
+            catch (Exception error) { notice.Text = error.Message; confirm.IsEnabled = true; }
+        };
+
         broadcastBusy = true;
         try
         {
-            await EditDialog("广播到已连接终端", "广播", Form(
+            await EditDialog("广播到已连接终端", "关闭", Form(
                 new TextBlock
                 {
-                    Text = "命令会写入所选终端的 PTY。daemon 对整批做一次授权：被拒时不会写入任何终端。",
+                    Text = "目标按终端实例选择，同一主机的两个终端是两个目标。先预览，再确认；"
+                         + "daemon 对整批做一次授权，任一目标被拒时不会向任何终端写入。",
                     TextWrapping = TextWrapping.Wrap, Foreground = Hint()
-                }, selected, command, preview), async () =>
-            {
-                string text = command.Text;
-                if (text.Length == 0) throw new ArgumentException("请输入要广播的命令");
-                // Control characters would let one "line" inject extra commands into every
-                // terminal, so the command has to be a single line.
-                if (text.Any(char.IsControl)) throw new ArgumentException("命令不能包含换行或控制字符");
-                var chosen = BroadcastTargets()
-                    .Where(target => selected.SelectedItems.OfType<string>()
-                        .Any(label => label.Contains(target.Host, StringComparison.Ordinal)))
-                    .ToArray();
-                if (chosen.Length == 0) throw new ArgumentException("请选择至少一个终端");
-                var plan = await source.PreviewBroadcast(text, chosen, CancellationToken.None);
-                preview.Text = Describe(plan);
-                if (plan.Targets.Any(item => item.Blocked) || plan.OverallRisk == "blocked")
-                    throw new InvalidOperationException("至少一个目标被策略禁止，未发送任何命令");
-                var result = await source.Broadcast(text, chosen, CancellationToken.None);
-                preview.Text = Describe(plan) + "\n\n" + Describe(result);
-                (HostManagementNotice.Text) = result.Error == null
-                    ? $"已广播到 {result.Sent} 个终端"
-                    : $"已广播到 {result.Sent} 个终端 · 拒绝 {result.Rejected} · {result.Error}";
-            }, CancellationToken.None);
+                }, selected, command, previewButton, preview, notice, confirm), () => Task.CompletedTask,
+                CancellationToken.None);
         }
-        catch (Exception error) { (HostManagementNotice.Text) = error.Message; }
         finally
         {
             broadcastBusy = false;
@@ -85,20 +150,44 @@ public sealed partial class MainWindow
         }
     }
 
-    private static string Describe(BroadcastPreview plan)
+    /// <summary>The daemon's own request rules, checked here so the failure names the field.</summary>
+    private static void ValidateBroadcast(string command, BroadcastChoice[] chosen)
+    {
+        if (command.Length == 0) throw new ArgumentException("请输入要广播的命令");
+        if (command.Any(char.IsControl)) throw new ArgumentException("命令不能包含换行或控制字符");
+        if (chosen.Length < 2) throw new ArgumentException("至少选择两个终端");
+        if (chosen.Length > 32) throw new ArgumentException("最多 32 个终端");
+        if (chosen.Select(item => item.TerminalId).Distinct().Count() != chosen.Length)
+            throw new ArgumentException("目标中有重复的终端");
+    }
+
+    private static string DescribePreview(BroadcastResult plan)
     {
         var text = new StringBuilder();
         text.AppendLine($"整体风险 · {RiskLabel(plan.OverallRisk)}" +
-            (plan.RequiresApproval ? " · 需要审批" : ""));
+            (plan.RequiresApproval ? " · 整批需要审批" : ""));
         foreach (var target in plan.Targets)
             text.AppendLine($"· {target.Host} · {RiskLabel(target.RiskLevel)}" +
-                (target.Blocked ? " · 禁止" : target.NeedsApproval ? " · 需审批" : "") +
-                (target.Reason == null ? "" : $" · {target.Reason}"));
-        if (plan.Warnings.Length > 0) text.AppendLine("警告 · " + string.Join("；", plan.Warnings));
+                (target.Authorized ? "" : " · 未通过预检") +
+                (target.RequiresApproval ? " · 需审批" : "") +
+                (target.MatchedPolicy == null ? "" : $" · {target.MatchedPolicy}"));
         return text.ToString().TrimEnd();
     }
 
-    private static string Describe(BroadcastResult result) => result.Error == null
-        ? $"已写入 {result.Sent} 个终端 · 拒绝 {result.Rejected}"
-        : $"已写入 {result.Sent} · 拒绝 {result.Rejected} · {result.Error}";
+    private static string DescribeResult(BroadcastResult result, BroadcastChoice[] targets)
+    {
+        var text = new StringBuilder();
+        text.AppendLine($"广播 {result.BroadcastId?.ToString()[..8] ?? "—"} · 入队 {result.Sent} · 拒绝 {result.Rejected}");
+        foreach (var target in result.Targets)
+        {
+            var label = targets.FirstOrDefault(item => item.TerminalId == target.TerminalId)?.Label ?? target.Host;
+            // "sent" is the queue accepting the bytes; the remote command has not finished.
+            string state = target.Sent ? "已入队（远端尚未完成）"
+                : !target.Authorized ? "被拒绝"
+                : target.RequiresApproval && !target.ApprovalGranted ? "审批未通过"
+                : "未发送";
+            text.AppendLine($"· {label} · {state}" + (target.Error == null ? "" : $" · {target.Error}"));
+        }
+        return text.ToString().TrimEnd();
+    }
 }

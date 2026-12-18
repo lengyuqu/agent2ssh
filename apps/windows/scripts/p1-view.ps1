@@ -726,6 +726,73 @@ function Test-P2Surfaces {
     Write-Host 'PASS PW08 filter, PW09 filters, PW10 audit charts and PW15 session section'
 }
 
+
+# ---- PW20 / PW23: recording, diagnostics and help ---------------------------------
+
+function Test-P3Surfaces {
+    Assert-Fixture
+    Invoke-Button ManagementTab
+    Wait-Review { $null -ne (Get-Control ManagementTabs) } 'P3: management page'
+
+    # PW20: the recording section reports the daemon's own opt-in switch.
+    $items = (Get-Control ManagementTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    $recordingTab = $items | Where-Object { $_.Current.Name -like '*录制*' } | Select-Object -First 1
+    Assert-View ($null -ne $recordingTab) 'PW20: recording section missing'
+    $recordingTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Ui 900
+    $recordingStatus = (P1-Control $window 'RecordingStatus').Current.HelpText +
+        (P1-Control $window 'RecordingStatus').Current.Name
+    Write-Host "PW20 status: [$recordingStatus]"
+    Assert-View ($recordingStatus.Length -gt 0) 'PW20: recording status is empty'
+    Assert-View ($null -ne (P1-Control $window 'RecordingToggle')) 'PW20: recording toggle missing'
+    P1-Snapshot '11-recording'
+
+    # PW23: diagnostics read the daemon's health and its own log.
+    $items = (Get-Control ManagementTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    $diagTab = $items | Where-Object { $_.Current.Name -like '*诊断*' } | Select-Object -First 1
+    Assert-View ($null -ne $diagTab) 'PW23: diagnostics tab missing'
+    $diagTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Ui 1800
+    Write-Host "PW23 tab selected=[$($diagTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected)] paneExists=[$($null -ne (P1-Control $window 'DiagnosticsPane'))] mgmtStatus=[$((P1-Control $window 'ManagementStatus').Current.Name)]"
+    # TextBlocks in this app do not always surface their text through Name or HelpText, so the
+    # assertion falls back to the pane's whole visible text.
+    $pane = P1-Control $window 'DiagnosticsPane'
+    $all = if ($pane) {
+        ($pane.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { "$($_.Current.Name)$($_.Current.HelpText)" }) -join ' '
+    } else { '' }
+    $vBox = P1-Control $window 'DiagnosticsVersion'
+    $sBox = P1-Control $window 'DiagnosticsState'
+    $version = if ($vBox) { "$($vBox.Current.Name)$($vBox.Current.HelpText)" } else { $all }
+    $state = if ($sBox) { "$($sBox.Current.Name)$($sBox.Current.HelpText)" } else { $all }
+    if ($version.Length -eq 0) { $version = $all }
+    if ($state.Length -eq 0) { $state = $all }
+    $notice = P1-Control $window 'DiagnosticsNotice'
+    Write-Host "PW23 version=[$version] state=[$state] notice=[$(if($notice){$notice.Current.Name})] logPath=[$(if(P1-Control $window 'DiagnosticsLogPath'){(P1-Control $window 'DiagnosticsLogPath').Current.Name})]"
+    Assert-View ($version -like '*Agent2SSH*') 'PW23: version not reported'
+    Assert-View ($state -like '*健康*' -or $state -like '*不可用*') 'PW23: daemon state not reported'
+    # The page must not offer a stop control for the shared daemon.
+    Assert-View ($null -eq (P1-Control $window 'StopDaemon')) 'PW23: a stop button exists for the shared daemon'
+    Assert-View ($null -ne (P1-Control $window 'StartDaemon')) 'PW23: start control missing'
+    P1-Snapshot '12-diagnostics'
+
+    # PW23: the help page carries the checklist and the ownership statement.
+    $items = (Get-Control ManagementTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    ($items | Where-Object { $_.Current.Name -like '*帮助*' } | Select-Object -First 1).
+        GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Ui 800
+    $helpBox = P1-Control $window 'HelpChecklist'
+    $checklist = if ($helpBox) { "$($helpBox.Current.HelpText)$($helpBox.Current.Name)" } else { '' }
+    Write-Host "PW23 checklist: [$($checklist -replace "`n",' | ')]"
+    Assert-View ($checklist.Length -gt 0) 'PW23: help checklist empty'
+    P1-Snapshot '13-help'
+    Write-Host 'PASS PW20 recording section and PW23 diagnostics/help surfaces'
+}
+
 function Test-P1View {
     Assert-Fixture
     Test-P1Snippets
@@ -737,6 +804,7 @@ function Test-P1View {
     # The contract cards run last and each re-establishes its own window state, because the
     # import path rebuilds the host list and can move focus.
     Test-P2Surfaces
+    Test-P3Surfaces
     Test-P1Contracts
     # Leave nothing live: the shared teardown then closes the window without a confirmation
     # it cannot reliably answer after the assertions have finished.

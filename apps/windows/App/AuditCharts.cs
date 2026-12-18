@@ -147,6 +147,14 @@ internal static class AuditModel
         return string.Join("\n", lines);
     }
 
+    /// <summary>
+    /// What the charts are actually drawn from. A trend over 24 hours that only had 50 records
+    /// to work with is not a 24-hour history, and saying so is what keeps the bars honest.
+    /// </summary>
+    internal static string ChartScope(int records, TimeSpan window) =>
+        $"{records} 条记录（单次查询上限 {QueryLimit}）· 时间窗 {(int)window.TotalHours} 小时" +
+        (records >= QueryLimit ? " · 样本已满，更早的记录不在图中" : "");
+
     /// <summary>The truncation notice the page shows when the 50-row window is full.</summary>
     internal static string Coverage(int shown, int limit) => shown >= limit
         ? $"显示最近 {shown} 条（已达单次查询上限 {limit}，更早的记录需缩小时间范围）"
