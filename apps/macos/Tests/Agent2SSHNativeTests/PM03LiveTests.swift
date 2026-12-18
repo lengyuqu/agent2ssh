@@ -207,10 +207,16 @@ struct PM03LiveTests {
             workspace.approvals.contains { $0.host == "alpha" && $0.command == "echo A2S_PM03_ALLOW" }
         }
         model.observeApprovals(workspace.approvals)
-        if case .awaitingApproval = try #require(model.singleRun?.phase) {} else {
-            Issue.record("expected awaiting approval, got \(String(describing: model.singleRun?.phase))")
-        }
+        // PM03-R1: the card exists on this host and this app's source label, but
+        // the protocol cannot prove it belongs to *this* request, so the run must
+        // not adopt it. What is provable is the host-level fact and the fact that
+        // the request is still in flight.
+        #expect(model.pendingApprovals(for: "alpha") >= 1, "同一主机上的待办请求应作为主机级事实呈现")
+        #expect(model.singleRun?.phase.isActive == true,
+                "请求仍在进行中，实际是 \(String(describing: model.singleRun?.phase))")
         #expect(model.singleRun?.result == nil)
+        #expect(model.singleRun?.approvalDecisionObserved == false,
+                "一张待办卡不得被记成本次执行已获批准")
         try await capture(window: window, hosting: hosting, model: model, name: "pm03-approval-wait.png")
         let allowCard = try #require(workspace.approvals.first { $0.command == "echo A2S_PM03_ALLOW" })
         workspace.respond(to: allowCard.id, approve: true)
@@ -218,6 +224,54 @@ struct PM03LiveTests {
         #expect(model.singleRun?.phase == .success)
         #expect(model.singleRun?.result?.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "A2S_PM03_ALLOW")
         model.observeApprovals(workspace.approvals)
+        // The success above came from the response, not from the card leaving.
+        #expect(model.singleRun?.phase == .success)
+        #expect(model.singleRun?.approvalDecisionObserved == false,
+                "成功应来自 daemon 的真实响应，而不是审批卡消失")
+
+        // ── 5b (PM03-R1): another client's approval on the same host ─────────
+        // A low-risk command runs with no card of its own, while a second native
+        // client raises a gated command on the same host. The window must report
+        // the host-level fact without claiming this run is the one waiting.
+        // Deliberately slow, so the run is observably in flight while the other
+        // client's card is pending — that is the state this card is about.
+        model.setSingleCommand("echo A2S_PM03R1_UNRELATED_RUN; sleep 4")
+        try await wait("unrelated-run preview") { model.singleRisk.riskLevel != nil && !model.singleRisk.checking }
+        #expect(model.runSingle())
+        // Raised through the daemon's own HTTP route, from a separate process,
+        // so it is genuinely another client's request rather than a second call
+        // inside this one.
+        let otherClient = try startOtherClient(
+            settings: settings, host: "alpha", command: "echo A2S_PM03_GATED_LIVE_OTHER")
+        try await wait("the other client's card") {
+            workspace.approvals.contains { $0.command == "echo A2S_PM03_GATED_LIVE_OTHER" }
+        }
+        model.observeApprovals(workspace.approvals)
+        // Whatever the preview predicted, no card may move the run out of flight
+        // on its own, and a card must never be recorded as a decision.
+        #expect(model.singleRun?.approvalDecisionObserved == false)
+        #expect(model.pendingApprovals(for: "alpha") >= 1)
+        let phaseBeforeDecision = model.singleRun?.phase
+        #expect(phaseBeforeDecision == .running || phaseBeforeDecision == .awaitingApproval)
+        // Captured while our own request is still in flight: the banner must show
+        // the host-level notice, not a claim that this run is waiting on the card.
+        try await capture(window: window, hosting: hosting, model: model,
+                          name: "pm03r1-unrelated-approval.png")
+
+        // Decide the other client's card: our run's own answer must not change.
+        if let card = workspace.approvals.first(where: { $0.command == "echo A2S_PM03_GATED_LIVE_OTHER" }) {
+            workspace.respond(to: card.id, approve: true)
+        }
+        await model.waitForSingleRunToFinish()
+        otherClient.waitUntilExit()
+        #expect(model.singleRun?.approvalDecisionObserved == false,
+                "另一客户端的审批被批准，不得记成这次执行的决定")
+        // Our command ran once with its own real result.
+        #expect(model.singleRun?.result?.stdout.contains("A2S_PM03R1_UNRELATED_RUN") == true,
+                "本次执行的输出必须来自它自己的响应")
+        #expect(model.singleRun?.phase == .success, "最终状态来自真实响应")
+        try await capture(window: window, hosting: hosting, model: model,
+                          name: "pm03r1-unrelated-approved.png")
 
         model.setSingleCommand("echo A2S_PM03_DENY")
         try await wait("deny preview") { !model.singleRisk.checking && model.singleRisk.riskLevel != nil }
@@ -284,6 +338,30 @@ struct PM03LiveTests {
         #expect(closeLines == 1, "closing must not retry the command")
 
         print("PM03 live: single/local/batch/diff/ping/approval/gate/close all verified against real daemon + two sshd + unreachable")
+    }
+
+    /// Starts another client's `/exec` in a separate process. The command is
+    /// gated by the fixture policy, so the daemon raises a card for it.
+    private func startOtherClient(settings: DaemonSettings, host: String,
+                                  command: String) throws -> Process {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "host": host, "command": command, "source": "native", "timeout_secs": 30,
+        ])
+        let bodyURL = settings.directory.appending(path: "pm03r1-other-body.json")
+        try body.write(to: bodyURL)
+        let token = try String(contentsOf: settings.directory.appending(path: "daemon.token"),
+                               encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        process.arguments = [
+            "-s", "-o", "/dev/null", "-X", "POST",
+            "-H", "Authorization: Bearer \(token)",
+            "-H", "Content-Type: application/json",
+            "--data-binary", "@\(bodyURL.path)",
+            "\(settings.baseURL.absoluteString)/exec",
+        ]
+        try process.run()
+        return process
     }
 
     private func wait(_ label: String, timeout: Duration = .seconds(15),
