@@ -759,6 +759,57 @@ pub async fn forward_stats_core() -> HashMap<Uuid, RuleStats> {
         .collect()
 }
 
+/// A truthful HTTP-facing status snapshot for one forward rule.
+///
+/// `RuleStats::effective_port` keeps the last bound port after a stop, which is
+/// useful history but would read as "listening" to a client that shows the port
+/// next to the rule. This view clears `effective_port` unless the listener is
+/// live (state `active` and transport `connected`).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ForwardRuleStatus {
+    pub id: Uuid,
+    pub host: String,
+    pub state: RuleState,
+    pub connected: bool,
+    /// True only while the worker is `active` and its SSH transport is alive.
+    pub listening: bool,
+    pub connections: u32,
+    pub bytes_tx: u64,
+    pub bytes_rx: u64,
+    /// The currently bound port; `null` whenever `listening` is false.
+    pub effective_port: Option<u16>,
+}
+
+fn forward_status_of(id: Uuid, rule: &ForwardRule, control: &RuleControl) -> ForwardRuleStatus {
+    let stats = control.snapshot();
+    let listening = stats.state == RuleState::Active && stats.connected;
+    ForwardRuleStatus {
+        id,
+        host: rule.host.clone(),
+        state: stats.state,
+        connected: stats.connected,
+        listening,
+        connections: stats.connections,
+        bytes_tx: stats.bytes_tx,
+        bytes_rx: stats.bytes_rx,
+        effective_port: if listening {
+            stats.effective_port
+        } else {
+            None
+        },
+    }
+}
+
+/// Snapshot every rule's rule identity and live counters in one lock.
+pub async fn forward_status_core() -> Vec<ForwardRuleStatus> {
+    forwards()
+        .lock()
+        .await
+        .iter()
+        .map(|(id, handle)| forward_status_of(*id, &handle.rule, &handle.control))
+        .collect()
+}
+
 pub async fn forward_remove_core(id: Uuid) -> Result<()> {
     let mut store = forwards().lock().await;
     if store.remove(&id).is_none() {
@@ -1034,6 +1085,44 @@ mod tests {
 
         rc.set_state(RuleState::Stopped);
         assert_eq!(rc.snapshot().state, RuleState::Stopped);
+    }
+
+    #[test]
+    fn forward_status_clears_effective_port_unless_listening() {
+        let rule = ForwardRule {
+            id: Uuid::new_v4(),
+            host: "web".into(),
+            direction: crate::types::ForwardDirection::Local,
+            bind_port: 0,
+            target_host: "127.0.0.1".into(),
+            target_port: 80,
+            name: None,
+            group_id: None,
+            via: None,
+        };
+        let control = RuleControl::new();
+        control.effective_port.store(41234, Ordering::Relaxed);
+        // Starting: transport not yet live, even though a port is recorded.
+        let starting = forward_status_of(rule.id, &rule, &control);
+        assert_eq!(starting.state, RuleState::Starting);
+        assert!(!starting.listening);
+        assert_eq!(starting.effective_port, None);
+
+        control.connected.store(true, Ordering::Relaxed);
+        control.set_state(RuleState::Active);
+        let active = forward_status_of(rule.id, &rule, &control);
+        assert!(active.listening);
+        assert_eq!(active.effective_port, Some(41234));
+
+        control.connected.store(false, Ordering::Relaxed);
+        control.set_state(RuleState::Stopped);
+        let stopped = forward_status_of(rule.id, &rule, &control);
+        assert_eq!(stopped.state, RuleState::Stopped);
+        assert!(!stopped.listening);
+        assert_eq!(
+            stopped.effective_port, None,
+            "a stopped rule must not keep reporting its last bound port as live"
+        );
     }
 
     #[test]
