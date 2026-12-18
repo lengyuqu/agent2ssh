@@ -770,6 +770,7 @@ fn require_resume_size(size: Option<u64>) -> Result<u64> {
     size.ok_or_else(|| resume_rejected("the source size is unknown"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn upload(
     attachment: &Attachment,
     sftp: &Sftp,
@@ -951,6 +952,7 @@ fn upload(
     Ok(copied)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn download(
     attachment: &Attachment,
     sftp: &Sftp,
