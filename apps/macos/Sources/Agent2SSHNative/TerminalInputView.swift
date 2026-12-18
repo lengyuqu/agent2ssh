@@ -17,6 +17,25 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     private var pressedKeys: Set<UInt16> = []
     private var interpretingComposition = false
     private var reportedFocus = false
+
+    /// Whether this terminal currently owns the window's keyboard focus.
+    /// Read before delivering text from a menu, so a snippet never lands in a
+    /// pane that merely looks active.
+    var isFocused: Bool {
+        window?.isKeyWindow == true && window?.firstResponder === self
+    }
+
+    /// Whether this terminal is the window's first responder, regardless of
+    /// which window happens to be key.
+    ///
+    /// Menus are the reason this exists: opening one from the toolbar does not
+    /// move the first responder, but a Settings window can still be the key
+    /// window for a moment. Delivery still requires `isFocused` — this is only
+    /// for explaining *why* a menu item is disabled, so a transient key-window
+    /// change does not read as "click the terminal first".
+    var holdsFirstResponder: Bool {
+        window?.firstResponder === self
+    }
     private var selectionDrag = false
     private var remoteDrag = false
     private var scrollRemainder: CGFloat = 0
@@ -380,6 +399,20 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             return
         }
         for bytes in terminal.takeWrites() { emit(bytes) }
+    }
+
+    /// Delivers text and reports whether it actually reached the PTY.
+    ///
+    /// `pasteText` is fire-and-forget, which is fine for the clipboard but not
+    /// for a snippet: Ghostty refuses a multi-line paste when the remote has not
+    /// enabled bracketed paste, and a caller that cannot see the refusal would
+    /// claim an insertion that never happened.
+    @discardableResult
+    func deliver(_ text: String) -> Bool {
+        let (result, pasted) = terminal.paste(Data(text.utf8))
+        guard result == GHOSTTY_SUCCESS, pasted else { return false }
+        for bytes in terminal.takeWrites() { emit(bytes) }
+        return true
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

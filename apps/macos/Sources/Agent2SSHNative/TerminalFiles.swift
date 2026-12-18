@@ -19,6 +19,9 @@ final class FileBrowser {
     private(set) var history: [String] = []
     private(set) var loading = false
     private(set) var error: String?
+    /// A structured reason for the current error, so the view can tell a policy
+    /// refusal from an I/O failure instead of matching on message text.
+    private(set) var failure: DaemonError?
     private(set) var hasListing = false
     @ObservationIgnored private var reading: Task<Void, Never>?
 
@@ -43,6 +46,7 @@ final class FileBrowser {
         reading?.cancel()
         loading = true
         error = nil
+        failure = nil
         reading = Task { [weak self] in
             do {
                 let listing = try await read(destination)
@@ -62,6 +66,7 @@ final class FileBrowser {
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 self.error = error.localizedDescription
+                self.failure = error as? DaemonError
                 loading = false
             }
         }
@@ -84,6 +89,30 @@ struct FileTransferPlan: Sendable {
     var label: String { direction == .local ? "上传" : "下载" }
 }
 
+/// The immutable facts about one transfer, frozen when it is started. A task
+/// stays bound to the pane, connection and paths it began with, so switching
+/// panes or tabs never redirects an in-flight copy.
+struct TransferTask: Identifiable, Sendable {
+    enum State: String, Sendable {
+        case running, finished, failed, cancelled
+    }
+
+    let id: UUID
+    let direction: FileSide
+    let host: String
+    let fileName: String
+    let destination: String
+    let itemCount: Int
+    var state: State
+    var bytes: UInt64?
+    var total: UInt64?
+
+    var label: String { direction == .local ? "上传" : "下载" }
+    /// "上传 server.ts → api-dev" — the shape the footer and the menu show.
+    var summary: String { "\(label) \(fileName) → \(host)" }
+    var isRunning: Bool { state == .running }
+}
+
 @MainActor @Observable
 final class TerminalFiles {
     let local = FileBrowser(path: ProcessInfo.processInfo.environment["HOME"]
@@ -96,6 +125,9 @@ final class TerminalFiles {
     private(set) var progress: FileProgress?
     private(set) var status: String?
     private(set) var failed = false
+    /// The transfer this pane is running or last ran. Kept after completion so
+    /// the summary can explain what happened, not just disappear.
+    private(set) var task: TransferTask?
     @ObservationIgnored private var api: TerminalFileAPI?
     @ObservationIgnored private var transferID: UUID?
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -184,11 +216,29 @@ final class TerminalFiles {
     func report(_ error: any Error) {
         status = error.localizedDescription
         failed = true
+        if task?.state == .running {
+            task?.state = stopping ? .cancelled : .failed
+        }
     }
 
-    func transfer(_ plan: FileTransferPlan) {
+    /// Drops a finished task from the summary. A running one is left alone:
+    /// folding the strip must never cancel work.
+    func dismissTask(_ id: UUID) {
+        guard task?.id == id, task?.isRunning != true else { return }
+        task = nil
+    }
+
+    func transfer(_ plan: FileTransferPlan, host: String) {
         guard let api, connected, !running else { return }
         transferring = true
+        let taskID = UUID()
+        let names = plan.entries.map(\.name)
+        task = TransferTask(
+            id: taskID, direction: plan.direction, host: host,
+            fileName: names.count == 1 ? names[0] : "\(names[0]) 等 \(names.count) 项",
+            destination: plan.destination, itemCount: plan.entries.count,
+            state: .running, bytes: nil, total: nil
+        )
         start { [weak self] in
             guard let self else { return }
             defer {
@@ -196,6 +246,7 @@ final class TerminalFiles {
                 stopping = false
                 progress = nil
                 transferID = nil
+                if task?.id == taskID, task?.state == .running { task?.state = .finished }
             }
             var count = 0
             do {
@@ -315,6 +366,10 @@ final class TerminalFiles {
             while !Task.isCancelled {
                 if let progress = try? await api.progress(id), let self, transferID == id, !Task.isCancelled {
                     self.progress = progress
+                    if self.task?.state == .running {
+                        self.task?.bytes = progress.bytes
+                        self.task?.total = progress.total
+                    }
                     if stopping && !sentCancel {
                         sentCancel = true
                         try? await api.cancel(id)

@@ -3,6 +3,7 @@ import SwiftUI
 struct TerminalSplitView: View {
     let tab: TerminalTab
     let workspace: Workspace
+    @Bindable var layout: LayoutPreferences
 
     var body: some View {
         GeometryReader { geometry in
@@ -10,7 +11,8 @@ struct TerminalSplitView: View {
             ZStack(alignment: .topLeading) {
                 ForEach(placement.panes) { item in
                     TerminalSplitPane(session: item.pane, active: tab.active === item.pane,
-                                      grouped: placement.panes.count > 1, workspace: workspace)
+                                      grouped: placement.panes.count > 1, workspace: workspace,
+                                      layout: layout)
                         .frame(width: item.frame.width, height: item.frame.height)
                         .clipped()
                         .position(x: item.frame.midX, y: item.frame.midY)
@@ -40,11 +42,19 @@ private struct TerminalSplitPane: View {
     let active: Bool
     let grouped: Bool
     let workspace: Workspace
+    @Bindable var layout: LayoutPreferences
     @State private var showStatus = false
+    @State private var hovering = false
+
+    /// A grouped pane's header is on when the global default is on, unless this
+    /// pane carries its own exception for the current mode's lifetime.
+    private var headerShown: Bool {
+        grouped && (layout.headerShown(for: session.id) || hovering)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            if grouped { header }
+            if headerShown { header }
             TerminalPane(terminal: session)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
@@ -60,6 +70,18 @@ private struct TerminalSplitPane: View {
                     .accessibilityHidden(true)
             }
         }
+        .overlay(alignment: .topTrailing) {
+            // A folded header keeps a hover-only restore affordance in the
+            // pane's corner, so the region is never unreachable.
+            if grouped && !headerShown {
+                RegionFoldButton(region: .headers, shown: false) {
+                    layout.setPaneHeader(session.id, shown: true)
+                }
+                .padding(.trailing, 4).padding(.top, 2)
+                .opacity(hovering ? 1 : 0)
+            }
+        }
+        .onHover { hovering = $0 }
     }
 
     private var header: some View {
@@ -72,6 +94,21 @@ private struct TerminalSplitPane: View {
                     Text(session.title)
                         .font(.system(size: 12, weight: active ? .semibold : .regular))
                         .lineLimit(1).truncationMode(.middle)
+                    // The real connection target, so two panes of the same
+                    // alias are still distinguishable at a glance.
+                    Text(session.address)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                    // The shell's own reported directory, when it sends OSC 7.
+                    // Absent otherwise — never a placeholder, and never probed.
+                    if let cwd = session.displayCwd {
+                        Text(cwd)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1).truncationMode(.middle)
+                            .accessibilityIdentifier("pane-cwd-\(session.host)-\(session.number)")
+                    }
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
@@ -97,6 +134,10 @@ private struct TerminalSplitPane: View {
             } else if session.hasNewOutput {
                 Circle().fill(.blue).frame(width: 5, height: 5).accessibilityLabel("有新输出")
             }
+            RegionFoldButton(region: .headers, shown: true) {
+                layout.setPaneHeader(session.id, shown: false)
+            }
+            .help("收起此格标题（本次会话）")
             Button { workspace.requestClosePane(session) } label: {
                 Image(systemName: "xmark").frame(width: 18, height: 22).contentShape(Rectangle())
             }
