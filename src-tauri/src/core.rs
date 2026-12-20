@@ -432,22 +432,132 @@ pub fn remove_host_core(name: &str) -> Result<()> {
 
 fn remove_host_locked(mut config: crate::types::AppConfig, name: &str) -> Result<()> {
     let before = config.hosts.len();
+    let profile = config.hosts.iter().find(|h| h.name == name).cloned();
     config.hosts.retain(|h| h.name != name);
-    if config.hosts.len() == before {
-        return Err(anyhow!("no host profile named '{name}'"));
+    let Some(profile) = profile else {
+        // Genuinely absent. This is the **only** case that answers `Missing`.
+        return Err(HostWriteError::Missing(name.to_string()).into());
+    };
+    debug_assert!(config.hosts.len() < before);
+
+    // Order matters. The credential cleanup used to run after the configuration
+    // was already saved, so any failure there left the host removed and the
+    // reply ambiguous. Now the cleanup is decided first, and the configuration
+    // is only written when the outcome is known.
+    //
+    // `delete_secret` cannot answer "is there anything to delete?" while the
+    // store is locked: it refuses before it can look. So a locked store with a
+    // host that *may* own credentials is a decision the caller has to make up
+    // front, not a failure discovered halfway through.
+    let cleanup = remove_credentials_for(name, &profile);
+
+    match cleanup {
+        CredentialCleanup::Done => {}
+        CredentialCleanup::NotNeeded => {}
+        CredentialCleanup::Locked => {
+            // Nothing has been written. Refusing here is the whole point: the
+            // caller unlocks and retries, and the configuration is untouched.
+            return Err(HostWriteError::Conflict(format!(
+                "unlock the credential store before deleting host '{name}': its saved credentials cannot be removed while the store is locked"
+            ))
+            .into());
+        }
+        CredentialCleanup::Failed(detail) => {
+            // The entries exist and could not be removed. Writing the config now
+            // would strand them with nothing pointing at them, so the deletion
+            // is abandoned before it starts.
+            return Err(HostWriteError::Conflict(format!(
+                "could not clear the saved credentials for host '{name}': {detail}"
+            ))
+            .into());
+        }
+        CredentialCleanup::PartiallyCleared(detail) => {
+            // Some entries were removed and some could not be. The config is
+            // still untouched, so the honest answer is "not done, and here is
+            // why" rather than a half-deletion the client cannot see.
+            return Err(HostWriteError::Conflict(format!(
+                "host '{name}' was not deleted because its saved credentials could only be partially cleared: {detail}"
+            ))
+            .into());
+        }
     }
+
     save_config_unlocked(&config)?;
-    // K1: drop the host's encrypted secret so removed hosts don't leave orphaned
-    // entries behind. The host is already gone from the config, so a failure
-    // here is reported honestly: the credential may still exist on disk.
-    crate::secrets::delete_secret(&crate::secrets::host_account(name)).with_context(|| {
-        format!("host '{name}' removed, but its stored password could not be deleted")
-    })?;
-    crate::secrets::delete_secret(&crate::secrets::host_passphrase_account(name)).with_context(
-        || format!("host '{name}' removed, but its stored passphrase could not be deleted"),
-    )?;
     crate::embedded_ssh::passphrase_cache_evict(&format!("host:{name}"));
     Ok(())
+}
+
+/// What happened when the credentials owned by `name` were removed.
+enum CredentialCleanup {
+    /// Every entry that existed was removed.
+    Done,
+    /// There was nothing to remove.
+    NotNeeded,
+    /// The store is locked, so nothing could be decided or removed.
+    Locked,
+    /// The store was readable but a removal failed.
+    Failed(String),
+    /// Some entries went, some did not.
+    PartiallyCleared(String),
+}
+
+/// Remove the password and passphrase entries belonging to one host.
+///
+/// Deliberately does not treat "locked" as "absent": while locked the store
+/// cannot be read, so `delete_secret` would fail for an account that never
+/// existed just as readily as for one that does. That conflation is what made a
+/// plain host look like it had credentials to clean up.
+fn remove_credentials_for(name: &str, profile: &HostProfile) -> CredentialCleanup {
+    let password_account = crate::secrets::host_account(name);
+    let passphrase_account = crate::secrets::host_passphrase_account(name);
+
+    // Whether the *profile* claims credentials. This is independent of the
+    // store's state and is what the pre-check already used.
+    let profile_claims = profile.password.is_some() || profile.passphrase.is_some();
+
+    if !crate::secrets::is_unlocked() {
+        // Locked. The store cannot be decrypted, but its **keys** can still be
+        // read: `secret_exists` parses the envelope and answers whether the
+        // account name is present without touching the key. That is enough to
+        // tell a host with nothing to clean from one that still owns entries,
+        // and it is the distinction the earlier code got wrong by treating
+        // "locked" as "there is something here".
+        let owns_password = crate::secrets::secret_exists(&password_account);
+        let owns_passphrase = crate::secrets::secret_exists(&passphrase_account);
+        if profile_claims || owns_password || owns_passphrase {
+            // There is something to remove and it cannot be removed now.
+            return CredentialCleanup::Locked;
+        }
+        // Nothing is stored for this host, so the deletion leaves no orphan
+        // behind and does not need the store at all.
+        return CredentialCleanup::NotNeeded;
+    }
+
+    // Unlocked: removal is a real answer, including "there was nothing there".
+    // `delete_secret` is idempotent for a missing account.
+    let mut failures: Vec<String> = Vec::new();
+    let mut removed_any = false;
+    for (account, what) in [
+        (&password_account, "password"),
+        (&passphrase_account, "passphrase"),
+    ] {
+        match crate::secrets::delete_secret(account) {
+            Ok(()) => removed_any = true,
+            Err(error) => failures.push(format!("{what}: {error}")),
+        }
+    }
+    if failures.is_empty() {
+        return if removed_any || profile_claims {
+            CredentialCleanup::Done
+        } else {
+            CredentialCleanup::NotNeeded
+        };
+    }
+    if failures.len() == 2 {
+        CredentialCleanup::Failed(failures.join("; "))
+    } else {
+        CredentialCleanup::PartiallyCleared(failures.join("; "))
+    }
 }
 
 pub fn save_proxy_core(proxy: ProxyProfile) -> Result<ProxyProfile> {

@@ -478,6 +478,25 @@ struct ErrorBody {
     /// Terminal SFTP rate refusal before approval and before subsystem I/O.
     #[serde(skip_serializing_if = "Option::is_none")]
     sftp_retry_after_secs: Option<u64>,
+    /// A stable, machine-readable classification of this failure.
+    ///
+    /// Present where a status code alone cannot separate two situations a
+    /// client must treat differently — `DELETE /hosts/{name}`'s 404 vs a failed
+    /// removal is the reason this exists. Clients match on this, never on the
+    /// English message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<Box<str>>,
+}
+
+impl ErrorBody {
+    /// An error body carrying a machine-readable code as well as the prose.
+    fn coded(code: &str, message: impl ToString) -> Self {
+        Self {
+            error: message.to_string(),
+            code: Some(code.into()),
+            ..Self::default()
+        }
+    }
 }
 
 fn err(status: StatusCode, msg: impl ToString) -> (StatusCode, Json<ErrorBody>) {
@@ -1752,6 +1771,23 @@ async fn delete_proxy(
     .await
 }
 
+/// `DELETE /hosts/{name}`.
+///
+/// Three outcomes, three answers — the point of this handler:
+///
+/// - **200** the host is gone and nothing it owned is left behind;
+/// - **404** there is no such host. This is the *only* meaning of 404 here, and
+///   the `code` field says so (`host_missing`);
+/// - **409** the deletion was refused before anything was written, either
+///   because a jump reference blocks it or because the credential store is
+///   locked and the host's credentials cannot be cleared.
+///
+/// Anything else is a **5xx**. Before this change every non-`HostWriteError`
+/// was mapped to 404, so a failed config write and a host that never existed
+/// looked identical to a client.
+///
+/// The body always carries a machine-readable `code` so a client never has to
+/// match English prose.
 async fn remove_host(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -1761,11 +1797,29 @@ async fn remove_host(
     require_admin(&auth)?;
     remove_unreferenced_host_core(&name)
         .map(|_| Json(OkBody { ok: true }))
-        .map_err(|e| {
-            if e.is::<HostWriteError>() {
-                return err(StatusCode::CONFLICT, e);
+        .map_err(|error| match error.downcast_ref::<HostWriteError>() {
+            Some(HostWriteError::Missing(_)) => (
+                StatusCode::NOT_FOUND,
+                Json(ErrorBody::coded("host_missing", error)),
+            ),
+            Some(HostWriteError::Conflict(message)) => {
+                // Two conflicts are worth distinguishing without prose: a jump
+                // reference, and a locked credential store. The message is the
+                // only place that difference exists today, so it is classified
+                // here once rather than by every client.
+                let code = if message.contains("jump host") {
+                    "host_referenced"
+                } else if message.contains("credential store") || message.contains("credentials") {
+                    "host_credentials_locked"
+                } else {
+                    "host_conflict"
+                };
+                (StatusCode::CONFLICT, Json(ErrorBody::coded(code, error)))
             }
-            err(StatusCode::NOT_FOUND, e)
+            None => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorBody::coded("host_removal_failed", error)),
+            ),
         })
 }
 

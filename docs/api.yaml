@@ -2466,9 +2466,32 @@ paths:
   /hosts/{name}:
     delete:
       summary: Remove a host profile
-      description: >-
-        The alias import collides with the fixed import path. Manage that alias
-        through the desktop app or CLI.
+      description: |
+        Removes one host and the encrypted credentials it owned.
+
+        The credentials are decided **before** the configuration is written, so
+        the reply describes one of three states rather than a guess:
+
+        - `200` — the host is gone and nothing it owned is left behind;
+        - `404` — there is no host profile with this alias. This is the only
+          meaning of 404 on this route, and the body says `code: host_missing`;
+        - `409` — the deletion was refused **before anything was written**,
+          because another host uses this one as a jump host
+          (`code: host_referenced`) or because the credential store is locked and
+          this host still owns credentials (`code: host_credentials_locked`).
+          Unlock the store and retry.
+
+        Every other failure is a `5xx` (`code: host_removal_failed`), because a
+        write that did not happen is not a missing host. Previously every
+        non-conflict error — including a failed config write and a failed
+        credential cleanup — was reported as 404, which a client could not
+        distinguish from "the host was never there".
+
+        Error bodies carry a machine-readable `code`; clients match on that and
+        never on the message text.
+
+        The alias `import` collides with the fixed import route; manage that
+        alias through the desktop app or CLI.
       parameters:
         - name: name
           in: path
@@ -2476,6 +2499,7 @@ paths:
           schema: { type: string }
       responses:
         "200":
+          description: The host was removed and its credentials were cleared (or it had none).
           content:
             application/json:
               schema:
@@ -2494,17 +2518,26 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "404":
           description: >-
-            No host profile named this — or the config could not be written.
-            The remove operation lets the write lock, `load_config` and
-            `save_config_unlocked` fail through the same `?` chain the "not found"
-            error takes, and `remove_host` maps the whole chain onto 404. So a
-            read-only config directory answers 404 while the host is still there.
-            Retrying is safe; treating 404 as "it is gone" is not.
+            No host profile named this. `code: host_missing`. Nothing was
+            written. This is the only situation that answers 404 — a failed
+            write answers 5xx.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: The host is referenced as a jump host, or its saved credentials require an unlocked store.
+          description: >-
+            Refused before any write. `code: host_referenced` when another host
+            uses this one as a jump host; `code: host_credentials_locked` when
+            the credential store is locked and this host still owns credentials.
+            Unlock and retry — the configuration is unchanged.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: >-
+            The removal failed for an environmental reason (config read, write
+            lock or save). `code: host_removal_failed`. The host may or may not
+            still exist; re-read the host list before retrying.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
