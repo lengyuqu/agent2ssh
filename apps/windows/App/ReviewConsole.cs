@@ -119,8 +119,10 @@ public sealed partial class MainWindow
         client?.Dispose();
         client = null;
         inventory = null;
-        // A posture belongs to the daemon that reported it; a new instance starts fresh.
+        // A posture belongs to the daemon that reported it; a new instance starts fresh. The same
+        // holds for the agent integration lists, which describe the old daemon's config.
         ResetApprovalMode();
+        ResetAgentIntegration();
         RebuildList();
         ReviewConnectionStatus.Text = "原 daemon 实例或认证已失效，正在重新发现…";
         _ = DiscoverHosts(allowStart: false);

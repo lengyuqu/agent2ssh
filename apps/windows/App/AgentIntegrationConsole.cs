@@ -213,10 +213,4 @@ public sealed partial class MainWindow
         return accepted;
     }
 
-    private void ShowAgentIntegration(object sender, RoutedEventArgs e)
-    {
-        Page(ManagementPage);
-        ManagementTabs.SelectedIndex = AgentPaneIndex;
-        if (client is { } source) _ = LoadManagement(source);
-    }
 }

@@ -226,18 +226,4 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(HelpChecklist, HelpChecklist.Text);
     }
 
-    private void ShowDiagnostics(object sender, RoutedEventArgs e)
-    {
-        Page(ManagementPage);
-        ManagementTabs.SelectedIndex = DiagnosticsPaneIndex;
-        if (client is { } source) _ = LoadManagement(source);
-        else if (finding == null) _ = DiscoverHosts();
-    }
-
-    private void ShowHelp(object sender, RoutedEventArgs e)
-    {
-        Page(ManagementPage);
-        ManagementTabs.SelectedIndex = HelpPaneIndex;
-        PaintHelp();
-    }
 }

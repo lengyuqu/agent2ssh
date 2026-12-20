@@ -148,14 +148,6 @@ public sealed partial class MainWindow
         }
     }
 
-    private void ShowRecordings(object sender, RoutedEventArgs e)
-    {
-        Page(ManagementPage);
-        ManagementTabs.SelectedIndex = RecordingPaneIndex;
-        if (client is { } source) _ = LoadManagement(source);
-        else if (finding == null) _ = DiscoverHosts();
-    }
-
     /// <summary>
     /// Deletes a recording after an explicit confirmation. The daemon's route takes a literal
     /// `confirm=delete`, so an unconfirmed call cannot remove a file by accident.
