@@ -120,12 +120,25 @@ pub struct CustomEnvironment {
     pub env: Vec<(String, String)>,
 }
 
+/// One `[[environment]]` definition that failed validation, with the fields
+/// the listing still needs to show it as a disabled row with its reason.
+#[derive(Debug, Clone)]
+pub struct RejectedEnvironment {
+    /// The id exactly as written in the file (before any `local:` prefix).
+    pub id: String,
+    /// The base as written, or `None` when the table omitted it.
+    pub base: Option<String>,
+    pub description: Option<String>,
+    pub env_count: usize,
+    pub reason: String,
+}
+
 /// Everything loaded from `environments.toml`.
 #[derive(Debug, Default)]
 pub struct EnvironmentRegistry {
     environments: Vec<CustomEnvironment>,
-    /// `(id as written, reason)` for definitions that failed validation.
-    rejected: Vec<(String, String)>,
+    /// Definitions that failed validation, in file order.
+    rejected: Vec<RejectedEnvironment>,
     /// Set when the file could not be read or parsed as a whole.
     load_error: Option<String>,
 }
@@ -147,13 +160,25 @@ impl EnvironmentRegistry {
         let mut seen = HashSet::new();
         for raw in file.environment {
             let written_id = raw.id.clone();
+            let base = raw.base.clone();
+            let description = raw.description.clone();
+            let env_count = raw.env.len();
             match validate(raw) {
-                Err(reason) => registry.rejected.push((written_id, reason)),
+                Err(reason) => registry.rejected.push(RejectedEnvironment {
+                    id: written_id,
+                    base,
+                    description,
+                    env_count,
+                    reason,
+                }),
                 Ok(environment) if !seen.insert(environment.id.clone()) => {
-                    registry.rejected.push((
-                        written_id,
-                        "duplicate id (the first definition is kept)".to_string(),
-                    ));
+                    registry.rejected.push(RejectedEnvironment {
+                        id: written_id,
+                        base,
+                        description,
+                        env_count,
+                        reason: "duplicate id (the first definition is kept)".to_string(),
+                    });
                 }
                 Ok(environment) => registry.environments.push(environment),
             }
@@ -174,8 +199,14 @@ impl EnvironmentRegistry {
     pub fn rejection(&self, id: &str) -> Option<&str> {
         self.rejected
             .iter()
-            .find(|(rejected, _)| rejected == id)
-            .map(|(_, reason)| reason.as_str())
+            .find(|rejected| rejected.id == id)
+            .map(|rejected| rejected.reason.as_str())
+    }
+
+    /// Every rejected definition, for the daemon listing that shows invalid
+    /// rows with their reason instead of hiding them.
+    pub fn rejected(&self) -> &[RejectedEnvironment] {
+        &self.rejected
     }
 
     pub fn ids(&self) -> Vec<&str> {
@@ -207,9 +238,10 @@ impl EnvironmentRegistry {
                  available: {error}"
             ));
         }
-        for (id, reason) in &self.rejected {
+        for rejected in &self.rejected {
             lines.push(format!(
-                "environment '{id}' in {ENVIRONMENTS_FILE} was rejected: {reason}"
+                "environment '{}' in {ENVIRONMENTS_FILE} was rejected: {}",
+                rejected.id, rejected.reason
             ));
         }
         lines
@@ -392,6 +424,100 @@ pub fn list_environments() -> Vec<LocalEnvironmentInfo> {
     });
 
     builtins.chain(custom).collect()
+}
+
+/// One row of the daemon contract listing (`GET /local-environments`).
+///
+/// Built-ins and user-defined environments share one shape; a definition that
+/// failed validation is still listed with `valid: false` and its reason, so a
+/// client can render a disabled row instead of the entry silently vanishing.
+/// Environment variable *values* are never part of this shape.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct EnvironmentListing {
+    pub id: String,
+    pub base: String,
+    pub description: String,
+    pub env_count: usize,
+    pub source: String,
+    pub valid: bool,
+    pub problem: Option<String>,
+}
+
+fn listing_base(base: LocalEnvironment) -> String {
+    match base {
+        LocalEnvironment::Default => "default".to_string(),
+        other => other.id().to_string(),
+    }
+}
+
+/// Built-ins, valid user-defined environments, and rejected definitions, for
+/// the daemon's `GET /local-environments`. Reads through [`current`], so a
+/// changed `environments.toml` is picked up without a restart.
+pub fn list_environment_entries() -> Vec<EnvironmentListing> {
+    let mut rows = Vec::new();
+    for (id, description) in builtin_catalog() {
+        let base = id
+            .strip_prefix("local:")
+            .map(str::to_string)
+            .unwrap_or_else(|| "default".to_string());
+        rows.push(EnvironmentListing {
+            id: id.to_string(),
+            base,
+            description,
+            env_count: 0,
+            source: "builtin".to_string(),
+            valid: true,
+            problem: None,
+        });
+    }
+
+    let registry = current();
+    for id in registry.ids() {
+        let Some(environment) = registry.get(id) else {
+            continue;
+        };
+        rows.push(EnvironmentListing {
+            id: format!("local:{id}"),
+            base: listing_base(environment.base),
+            description: environment.description.clone().unwrap_or_default(),
+            env_count: environment.env.len(),
+            source: "user".to_string(),
+            valid: true,
+            problem: None,
+        });
+    }
+    for rejected in registry.rejected() {
+        let base = rejected
+            .base
+            .as_deref()
+            .map(str::trim)
+            .filter(|base| !base.is_empty())
+            .map(|base| base.to_ascii_lowercase())
+            .unwrap_or_else(|| "default".to_string());
+        rows.push(EnvironmentListing {
+            id: format!("local:{}", rejected.id),
+            base,
+            description: rejected.description.clone().unwrap_or_default(),
+            env_count: rejected.env_count,
+            source: "user".to_string(),
+            valid: false,
+            problem: Some(rejected.reason.clone()),
+        });
+    }
+    if let Some(error) = registry.load_error() {
+        rows.push(EnvironmentListing {
+            id: ENVIRONMENTS_FILE.to_string(),
+            base: String::new(),
+            description: ENVIRONMENTS_FILE.to_string(),
+            env_count: 0,
+            source: "user".to_string(),
+            valid: false,
+            problem: Some(format!(
+                "{ENVIRONMENTS_FILE} could not be loaded, so no custom environments are available: {error}"
+            )),
+        });
+    }
+    rows
 }
 
 pub fn current() -> Arc<EnvironmentRegistry> {
