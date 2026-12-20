@@ -25,6 +25,10 @@ struct ConsoleActions {
     let insertSnippet: (String) -> Void
     let showSnippets: () -> Void
     let openExecution: () -> Void
+    /// PM17. The system menu reaches it so broadcast stays usable in focus
+    /// mode, where the terminal toolbar is folded.
+    let openBroadcast: () -> Void
+    let canBroadcast: Bool
 }
 
 private struct ConsoleActionsKey: FocusedValueKey {
@@ -76,6 +80,10 @@ struct ConsoleCommands: Commands {
                 .keyboardShortcut("a", modifiers: [.command, .option])
             Divider()
             Button("管理命令片段…") { actions?.showSnippets() }
+            Divider()
+            Button("广播到已连接终端…") { actions?.openBroadcast() }
+                .disabled(actions?.canBroadcast != true)
+                .accessibilityIdentifier("menu-open-broadcast")
         }
         CommandMenu("隧道") {
             Button("隧道列表") { actions?.showTunnels() }

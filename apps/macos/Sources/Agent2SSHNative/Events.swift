@@ -20,13 +20,37 @@ struct DaemonEvent: Decodable, Identifiable {
     let eventType: String
     let timestamp: String?
     let data: Details?
+    /// How many events the daemon dropped before this frame, for the control
+    /// frame `event_bus_lagged`. Nil on every ordinary event.
+    let skipped: Int?
+    let message: String?
 
-    private enum CodingKeys: String, CodingKey { case id, eventType, timestamp, data }
+    /// True for the daemon's "you missed events" control frame.
+    ///
+    /// That frame is not an event: it carries `event_type`, `skipped` and
+    /// `message`, and deliberately no `id`. Requiring an `id` here is what made
+    /// the decoder throw `keyNotFound` and tear the stream down — a dropped-event
+    /// notice looked like a corrupt frame, so the client reconnected and lost
+    /// more events instead of reporting the gap.
+    var isLaggedNotice: Bool { eventType == "event_bus_lagged" }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, eventType, timestamp, data, skipped, message
+    }
 
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        id = try values.decode(String.self, forKey: .id)
         eventType = try values.decode(String.self, forKey: .eventType)
+        skipped = try? values.decode(Int.self, forKey: .skipped)
+        message = try? values.decode(String.self, forKey: .message)
+        // The control frame has no identity. Ordinary events still must have
+        // one: an event without an id cannot be deduplicated, so accepting it
+        // silently would trade one bug for another.
+        if eventType == "event_bus_lagged" {
+            id = try values.decodeIfPresent(String.self, forKey: .id) ?? "lagged-\(skipped ?? 0)"
+        } else {
+            id = try values.decode(String.self, forKey: .id)
+        }
         timestamp = try? values.decode(String.self, forKey: .timestamp)
         data = try? values.decode(Details.self, forKey: .data)
     }

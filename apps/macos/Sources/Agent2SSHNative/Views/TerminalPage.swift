@@ -253,6 +253,17 @@ private struct TerminalTabBar: View {
                 Button("命名当前标签页…") { renaming = workspace.tabs.currentTab }
                     .accessibilityIdentifier("rename-current-tab")
                 Divider()
+                // PM17: one command to several already-connected terminals.
+                // A sheet, not a resident toolbar, and not a keyboard mode.
+                Button("广播到已连接终端…", systemImage: "antenna.radiowaves.left.and.right") {
+                    workspace.openBroadcast()
+                }
+                .disabled(workspace.broadcastCandidates().count < 2)
+                .help(workspace.broadcastCandidates().count < 2
+                      ? "至少需要两个已连接的终端"
+                      : "向多个已连接的终端各发送一条命令")
+                .accessibilityIdentifier("open-broadcast")
+                Divider()
                 ForEach(workspace.tabs.tabs) { tab in
                     Button {
                         workspace.selectTab(tab)

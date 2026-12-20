@@ -9,21 +9,64 @@ struct ApprovalPanel: View {
     @State private var resolvedExpanded = false
     @State private var gateMenu = false
     @State private var gateReason = ""
+    /// Display-only filter. It never changes the pending count the badge shows,
+    /// and a batch acts only on what it lets through.
+    @State private var filter = ApprovalFilter()
+    @State private var filtering = false
+    @State private var batchPlan: ApprovalBatchPlan?
+    @State private var batch = ApprovalBatchModel()
+
+    /// What the filter lets through. The badge keeps using
+    /// `workspace.approvals.count`, so a filter can never make the window claim
+    /// there are fewer pending requests than there are.
+    private var filtered: [Approval] {
+        filter.isEmpty ? workspace.approvals : workspace.approvals.filter(filter.matches)
+    }
+
+    private var risks: [String] {
+        Array(Set(workspace.approvals.map(\.riskLevel))).sorted()
+    }
+
+    private var sources: [String] {
+        Array(Set(workspace.approvals.compactMap { $0.context?.source })).sorted()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Label("待审批", systemImage: "checkmark.shield").font(.headline)
+                // The badge is always the *total*: filtering must not be able
+                // to make the window understate what is waiting.
                 Text(workspace.approvals.count.formatted()).monospacedDigit()
                     .accessibilityLabel("待审批数量")
                     .accessibilityIdentifier("approval-count")
+                if !filter.isEmpty {
+                    Text("匹配 \(filtered.count)")
+                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        .accessibilityIdentifier("approval-match-count")
+                }
                 Spacer()
+                Button {
+                    filtering.toggle()
+                } label: {
+                    Image(systemName: filter.isEmpty ? "line.3.horizontal.decrease.circle"
+                                                     : "line.3.horizontal.decrease.circle.fill")
+                }
+                .buttonStyle(.borderless)
+                .help(filter.isEmpty ? "筛选审批" : "筛选生效中：\(filter.summary)")
+                .accessibilityIdentifier("approval-filter-toggle")
                 RegionFoldButton(region: .review, shown: true) {
                     layout.set(.review, shown: false)
                 }
             }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
             if layout.shown(.gate) { gateBar } else { foldedGateBar }
             Divider()
+            if filtering { filterBar }
+            if let plan = batchPlan {
+                batchConfirm(plan)
+            } else if !batch.outcomes.isEmpty, let report = batch.report {
+                batchResult(report)
+            }
             if let snapshot = workspace.review.approvalTime, !workspace.eventStreamOnline {
                 Label("快照 \(snapshot.formatted(date: .omitted, time: .standard))", systemImage: "clock")
                     .font(.caption)
@@ -38,8 +81,14 @@ struct ApprovalPanel: View {
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    ForEach(workspace.approvals) { request in
+                    ForEach(filtered) { request in
                         card(request, status: "pending")
+                    }
+                    if !workspace.approvals.isEmpty && filtered.isEmpty {
+                        Text("没有匹配的待审批请求。清除筛选可看到全部 \(workspace.approvals.count) 项。")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("approval-no-match")
                     }
                     if !workspace.review.resolved.isEmpty {
                         DisclosureGroup("最近处理", isExpanded: $resolvedExpanded) {
@@ -57,6 +106,138 @@ struct ApprovalPanel: View {
             .accessibilityIdentifier("approvals")
         }
         .frame(maxHeight: .infinity)
+    }
+
+    // MARK: - Filter
+
+    private var filterBar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                TextField("搜索主机或命令", text: $filter.search)
+                    .textFieldStyle(.roundedBorder).font(.caption)
+                    .accessibilityIdentifier("approval-search")
+                if !filter.isEmpty {
+                    Button("清除") { filter = ApprovalFilter() }
+                        .buttonStyle(.link).font(.caption)
+                        .accessibilityIdentifier("approval-filter-clear")
+                }
+            }
+            HStack(spacing: 6) {
+                Picker("", selection: $filter.host) {
+                    Text("全部主机").tag("")
+                    ForEach(Array(Set(workspace.approvals.map(\.host))).sorted(), id: \.self) {
+                        Text($0).tag($0)
+                    }
+                }
+                .labelsHidden().font(.caption)
+                .accessibilityIdentifier("approval-filter-host")
+                Picker("", selection: $filter.risk) {
+                    Text("全部风险").tag("")
+                    ForEach(risks, id: \.self) { Text(ReviewLabels.risk($0)).tag($0) }
+                }
+                .labelsHidden().font(.caption)
+                .accessibilityIdentifier("approval-filter-risk")
+                Picker("", selection: $filter.source) {
+                    Text("全部来源").tag("")
+                    ForEach(sources, id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden().font(.caption)
+                .accessibilityIdentifier("approval-filter-source")
+            }
+            HStack(spacing: 6) {
+                // Refusal only: there is no batch-approve path anywhere in this
+                // view, and no default action that approves.
+                Button("拒绝筛选结果（\(filtered.count)）…") {
+                    batchPlan = batch.plan(filtered: filtered,
+                                           revision: workspace.hostRevision ?? UUID())
+                }
+                .buttonStyle(.borderless).font(.caption)
+                .disabled(filtered.isEmpty || workspace.hostRevision == nil || batch.running)
+                .accessibilityIdentifier("approval-batch-reject")
+                Spacer()
+                Text("匹配 \(filtered.count) / 全部待办 \(workspace.approvals.count)")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("approval-filter-summary")
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.quinary)
+    }
+
+    /// The confirmation freezes the ids. Nothing outside the plan is touched,
+    /// and a request that arrives while this is open is not in it.
+    private func batchConfirm(_ plan: ApprovalBatchPlan) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("拒绝 \(plan.count) 项审批？").font(.caption.weight(.semibold))
+            Text("主机：\(plan.hosts.joined(separator: "、"))")
+                .font(.caption2).foregroundStyle(.secondary)
+            Text("将逐个提交拒绝，每项最多一次。筛选之外和之后新到的请求不受影响。")
+                .font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Spacer()
+                // Cancel is the default action: the escape key and the
+                // highlighted button both do nothing.
+                Button("取消") { batchPlan = nil }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("approval-batch-cancel")
+                Button("拒绝 \(plan.count) 项", role: .destructive) {
+                    let frozen = plan
+                    batchPlan = nil
+                    Task { await runBatch(frozen) }
+                }
+                .accessibilityIdentifier("approval-batch-confirm")
+            }
+        }
+        .padding(10)
+        .background(.orange.opacity(0.12))
+    }
+
+    @ViewBuilder private func batchResult(_ report: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(report).font(.caption).textSelection(.enabled)
+                .accessibilityIdentifier("approval-batch-report")
+            ForEach(batch.outcomes, id: \.id) { outcome in
+                batchRow(outcome)
+            }
+            Button("清除结果") { batch.reset() }
+                .buttonStyle(.link).font(.caption2)
+                .accessibilityIdentifier("approval-batch-dismiss")
+        }
+        .padding(10)
+        .background(.quinary)
+    }
+
+    private func batchRow(_ outcome: ApprovalBatchOutcome) -> some View {
+        HStack(spacing: 4) {
+            Text(outcome.host).font(.caption2)
+            Text(batchText(outcome.result)).font(.caption2)
+                .foregroundStyle(outcome.result.isRejected ? Color.secondary : Color.orange)
+        }
+        .accessibilityIdentifier("approval-batch-outcome-\(outcome.id)")
+    }
+
+    private func batchText(_ result: ApprovalBatchOutcome.Result) -> String {
+        switch result {
+        case .rejected: "已拒绝"
+        case .alreadyDecided(let status): "他端已处理（\(ReviewLabels.decision(status))）"
+        case .expired: "已过期"
+        case .noLongerPending: "已不在待办"
+        case .failed(let message): "失败：\(message)"
+        case .unknown(let message): "结果待确认：\(message)"
+        case .notAttempted(let reason): "未执行：\(reason)"
+        }
+    }
+
+    /// Run one frozen plan. The snapshot is re-read before **each** id, so a
+    /// request decided elsewhere in the meantime is skipped rather than
+    /// double-decided.
+    private func runBatch(_ plan: ApprovalBatchPlan) async {
+        await batch.run(plan) {
+            await workspace.approvalSnapshot()
+        } reject: { id in
+            await workspace.rejectApproval(id)
+        }
     }
 
     /// Execution control lives in the approval sidebar, not the top bar: it is

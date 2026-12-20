@@ -4,6 +4,9 @@ import SwiftUI
 enum TunnelSection: Hashable {
     case events
     case tunnels
+    /// Daemon persistent PTY sessions and resident shells (PM15). A third
+    /// segment, not a new destination: the activity page stays one place.
+    case sessions
 }
 
 struct ActivityView: View {
@@ -16,9 +19,40 @@ struct ActivityView: View {
     var workspace: Workspace?
     @State private var section = TunnelSection.events
     @State private var newestFirst = true
+    /// Events-only filter. It never touches the tunnels or sessions sections,
+    /// and it never triggers a session read.
+    @State private var filter = ActivityFilter()
+    @State private var filtering = false
+    @State private var expanded: Set<String> = []
 
     private var rows: [ReviewStore.Activity] {
-        newestFirst ? review.activity : review.activity.reversed()
+        // The filter applies to events only: a gap row is not an event and is
+        // always shown, because hiding a hole in the stream is the one thing a
+        // filter must not do.
+        let filtered = review.activity.filter { item in
+            guard filter.isEmpty else {
+                switch item {
+                case .gap: return true
+                case .event(let event): return filter.matches(event)
+                }
+            }
+            return true
+        }
+        return newestFirst ? filtered : filtered.reversed()
+    }
+
+    private var sources: [String] {
+        Array(Set(review.activity.compactMap { item -> String? in
+            guard case .event(let event) = item else { return nil }
+            return event.data?.source
+        })).sorted()
+    }
+
+    private var kinds: [String] {
+        Array(Set(review.activity.compactMap { item -> String? in
+            guard case .event(let event) = item else { return nil }
+            return event.eventType
+        })).sorted()
     }
 
     var body: some View {
@@ -33,13 +67,16 @@ struct ActivityView: View {
                 Picker("", selection: $section) {
                     Text("事件").tag(TunnelSection.events)
                     Text("隧道").tag(TunnelSection.tunnels)
+                    Text("会话").tag(TunnelSection.sessions)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .padding(.horizontal, 12).padding(.bottom, 6)
                 .accessibilityIdentifier("activity-section")
             }
-            if section == .tunnels, let workspace {
+            if section == .sessions, let workspace {
+                SessionsView(workspace: workspace, layout: layout)
+            } else if section == .tunnels, let workspace {
                 // The tunnels section owns its own toolbar and fold entry; it
                 // reuses the `activity` region rather than adding an 18th one.
                 TunnelsView(workspace: workspace, layout: layout)
@@ -58,6 +95,16 @@ struct ActivityView: View {
                 }
                 .buttonStyle(.borderless).font(.caption)
                 .accessibilityIdentifier("activity-order")
+                Button {
+                    filtering.toggle()
+                } label: {
+                    Image(systemName: filter.isEmpty
+                          ? "line.3.horizontal.decrease.circle"
+                          : "line.3.horizontal.decrease.circle.fill")
+                }
+                .buttonStyle(.borderless).font(.caption)
+                .help(filter.isEmpty ? "筛选事件" : "筛选生效中：\(filter.summary)")
+                .accessibilityIdentifier("activity-filter-toggle")
                 Spacer()
                 RegionFoldButton(region: .activity, shown: true) { layout.set(.activity, shown: false) }
             }
@@ -69,6 +116,7 @@ struct ActivityView: View {
             }
             .padding(.horizontal, 12).padding(.bottom, 2)
         }
+        if filtering && layout.shown(.activity) { filterBar }
         Divider()
         if review.activity.isEmpty {
             ContentUnavailableView("暂无活动", systemImage: "list.bullet",
@@ -77,8 +125,13 @@ struct ActivityView: View {
         } else {
             List(rows) { row in
                 switch row {
-                case let .gap(_, date):
-                    Label("\(date.formatted(date: .omitted, time: .standard)) · 事件流曾中断，请在审计中补查。",
+                case let .gap(_, date, skipped):
+                    // A counted gap and an inferred one are different facts: the
+                    // daemon either said how many events it dropped, or the
+                    // stream broke and nobody knows. Never invent a count.
+                    Label(skipped.map {
+                        "\(date.formatted(date: .omitted, time: .standard)) · 事件流中断，服务端丢弃了 \($0) 个事件，已触发状态补查。"
+                    } ?? "\(date.formatted(date: .omitted, time: .standard)) · 事件流曾中断，漏收数量未知，请在审计中补查。",
                           systemImage: "wifi.slash")
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("activity-gap")
@@ -88,11 +141,57 @@ struct ActivityView: View {
             }
             .listStyle(.inset)
             .accessibilityIdentifier("activity-list")
+            .overlay {
+                if rows.isEmpty && !review.activity.isEmpty {
+                    Text("没有匹配的事件。清除筛选可看到全部 \(review.activity.count) 项。")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .padding()
+                        .accessibilityIdentifier("activity-no-match")
+                }
+            }
         }
+    }
+
+    @ViewBuilder private var filterBar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                TextField("搜索事件、主机、命令或原因", text: $filter.search)
+                    .textFieldStyle(.roundedBorder).font(.caption)
+                    .accessibilityIdentifier("activity-search")
+                if !filter.isEmpty {
+                    Button("清除") { filter = ActivityFilter() }
+                        .buttonStyle(.link).font(.caption)
+                        .accessibilityIdentifier("activity-filter-clear")
+                }
+            }
+            HStack(spacing: 6) {
+                Picker("", selection: $filter.source) {
+                    Text("全部来源").tag("")
+                    ForEach(sources, id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden().font(.caption)
+                .accessibilityIdentifier("activity-filter-source")
+                Picker("", selection: $filter.kind) {
+                    Text("全部类型").tag("")
+                    ForEach(kinds, id: \.self) { Text(ReviewLabels.event($0)).tag($0) }
+                }
+                .labelsHidden().font(.caption)
+                .accessibilityIdentifier("activity-filter-kind")
+                Toggle("仅需关注", isOn: $filter.attentionOnly)
+                    .toggleStyle(.checkbox).font(.caption)
+                    .accessibilityIdentifier("activity-filter-attention")
+            }
+            Text("\(filter.summary) · 匹配 \(rows.count) / 共 \(review.activity.count)")
+                .font(.caption2).foregroundStyle(.secondary)
+                .accessibilityIdentifier("activity-filter-summary")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.quinary)
     }
 
     private func eventRow(_ event: DaemonEvent) -> some View {
         let detail = event.data
+        let isExpanded = expanded.contains(event.id)
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(ReviewLabels.event(event.eventType)).fontWeight(.medium)
@@ -116,8 +215,40 @@ struct ActivityView: View {
                 if let limit = detail?.limit { Text("限制 \(limit)") }
             }.font(.caption).foregroundStyle(.secondary)
             if let reason = detail?.reason { Text(reason).font(.caption).textSelection(.enabled) }
+            if isExpanded {
+                // Only fields the daemon actually sent; a missing one says so
+                // rather than showing an empty row that looks like a zero.
+                VStack(alignment: .leading, spacing: 2) {
+                    detailRow("事件 ID", event.id)
+                    detailRow("类型", event.eventType)
+                    detailRow("时间", event.timestamp ?? "未提供")
+                    detailRow("主机", detail?.host ?? "未提供")
+                    detailRow("来源", detail?.source ?? "未提供")
+                    detailRow("会话", detail?.id ?? "未提供")
+                    detailRow("状态", detail?.status.map(ReviewLabels.decision) ?? "未提供")
+                    detailRow("变更编号", detail?.commandPreview == nil ? "未提供" : (detail?.id ?? "未提供"))
+                    detailRow("原因", detail?.reason ?? "未提供")
+                    detailRow("需关注", ActivityAttention.needsAttention(event) ? "是" : "否")
+                }
+                .padding(.top, 3)
+                .accessibilityIdentifier("activity-detail")
+            }
+            Button(isExpanded ? "收起详情" : "详情") {
+                if isExpanded { expanded.remove(event.id) } else { expanded.insert(event.id) }
+            }
+            .buttonStyle(.link).font(.caption2)
+            .accessibilityIdentifier("activity-detail-toggle")
         }
         .padding(.vertical, 5)
         .accessibilityIdentifier("activity-\(event.eventType)")
+    }
+
+    private func detailRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(label).font(.caption2).foregroundStyle(.tertiary)
+                .frame(width: 64, alignment: .leading)
+            Text(value).font(.caption2).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

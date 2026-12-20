@@ -13,12 +13,15 @@ struct AuditPrefill: Identifiable, Equatable {
 final class ReviewStore {
     enum Activity: Identifiable {
         case event(DaemonEvent)
-        case gap(UUID, Date)
+        /// A hole in the stream. `skipped` is the daemon's own count when it
+        /// said how many events it dropped; nil when the gap was inferred from
+        /// a reconnect or a silence, where no count exists.
+        case gap(UUID, Date, skipped: Int?)
 
         var id: String {
             switch self {
             case .event(let event): event.id
-            case .gap(let id, _): id.uuidString
+            case .gap(let id, _, _): id.uuidString
             }
         }
     }
@@ -36,6 +39,13 @@ final class ReviewStore {
     @ObservationIgnored private var decided = [String: String]()
 
     func record(_ event: DaemonEvent) -> Bool {
+        // The daemon's "events were dropped" control frame is not an event: it
+        // is the only place the count of lost events exists, so it becomes a
+        // gap record rather than a feed row of its own kind.
+        if event.isLaggedNotice {
+            prepend(.gap(UUID(), .now, skipped: event.skipped))
+            return true
+        }
         guard recentEvents.insert(event.id) else { return false }
         // These are metadata for the terminal stream, frequently emitted
         // per chunk. The user-facing feed tracks lifecycle and decisions.
@@ -45,7 +55,9 @@ final class ReviewStore {
         return true
     }
 
-    func markGap() { prepend(.gap(UUID(), .now)) }
+    /// A gap with no count: the stream broke or went silent, so how much was
+    /// missed is unknown. Kept distinct from the counted case on purpose.
+    func markGap() { prepend(.gap(UUID(), .now, skipped: nil)) }
 
     private func prepend(_ item: Activity) {
         activity.insert(item, at: 0)

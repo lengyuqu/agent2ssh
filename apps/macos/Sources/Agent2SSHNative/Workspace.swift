@@ -34,6 +34,18 @@ final class Workspace {
     let credentials = CredentialStore()
     let snippets = SnippetStore()
     let tunnels = TunnelStore()
+    /// Daemon-owned persistent PTY sessions and resident shells. Its own store
+    /// because their identity and lifetime are the daemon's, not this app's:
+    /// nothing here is derived from a host alias.
+    let sessions = SessionStore()
+    /// System notifications for approvals and anomalies. Off until the user
+    /// turns them on; nothing here can decide an approval.
+    let notifier = SystemNotifier()
+    /// The broadcast sheet's state. One instance so the toolbar and the system
+    /// menu open the same sheet with the same target set.
+    let broadcast = BroadcastModel()
+    /// Set while the broadcast sheet is up, so the view can present it.
+    var broadcastPresented = false
     var authenticating: Bool { tabs.sessions.contains { $0.isOpening } || !openingConnections.isEmpty }
     private var openingConnections = Set<String>()
     var approvals: [Approval] { review.pending }
@@ -238,6 +250,15 @@ final class Workspace {
         } else {
             tunnels.reset()
         }
+        // Sessions bind by instance only. `/health` declares no capability for
+        // them, and inventing one (or borrowing the SFTP marker) would hide a
+        // working route on a daemon that simply never advertised it. The store
+        // degrades from the actual responses instead.
+        if let daemon, let revision {
+            sessions.bind(daemon, revision: revision)
+        } else {
+            sessions.reset()
+        }
         available = true
         status = "daemon \(health.version) · 本地 HTTP 身份未绑定"
         refresh()
@@ -245,6 +266,15 @@ final class Workspace {
 
     func accept(_ event: DaemonEvent) {
         guard review.record(event) else { return }
+        // Notifications are a nudge, never a trigger: this only posts, it never
+        // reads a session, refreshes output or decides anything.
+        switch event.eventType {
+        case "approval_requested", "anomaly_detected", "event_bus_lagged", "gate_changed":
+            let revision = hostRevision
+            Task { [notifier] in await notifier.notifyActivity(event, revision: revision) }
+        default:
+            break
+        }
         switch event.eventType {
         case "stream_connected":
             eventStreamOnline = true
@@ -403,6 +433,59 @@ final class Workspace {
     }
 
     func refreshApprovals() { refresh([.approvals]) }
+
+    /// The daemon's current approvals, read fresh for a batch step.
+    ///
+    /// Deliberately a direct read rather than the cached list: a batch must
+    /// decide against what is pending *now*, and a cached snapshot is exactly
+    /// what let a stale plan act on an already-decided request.
+    func approvalSnapshot() async -> Result<[Approval], any Error> {
+        guard available, let daemon, let revision else {
+            return .failure(DaemonError(message: "本地服务不可用。"))
+        }
+        do {
+            let rows = try await daemon.get([Approval].self, "/approvals", revision: revision)
+            guard revision == self.revision else {
+                return .failure(DaemonError(message: "daemon 实例已变化，已停止。"))
+            }
+            return .success(rows)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// One rejection, awaited. The batch needs the real result before deciding
+    /// whether to continue, so this cannot reuse the fire-and-forget `respond`.
+    func rejectApproval(_ id: String) async -> Result<Void, any Error> {
+        guard available, let daemon, let revision else {
+            return .failure(DaemonError(message: "本地服务不可用。"))
+        }
+        guard !decisions.contains(id), !checkingApprovals.contains(id) else {
+            return .failure(DaemonError(message: "该审批正在处理中。"))
+        }
+        guard let request = review.pending.first(where: { $0.id == id }),
+              let expiresAt = request.expiresAt, expiresAt > .now else {
+            return .failure(DaemonError(message: "该审批已过期或不在待办中。"))
+        }
+        decisions.insert(id)
+        defer { decisions.remove(id) }
+        do {
+            let result = try await daemon.post(
+                Acknowledgment.self,
+                "/approvals/\(DaemonSettings.pathSegment(id))/reject",
+                revision: revision)
+            try Self.acknowledge(result)
+            review.markDecided(id, status: "rejected")
+            refresh([.approvals])
+            if auditRequested { queryAudit(review.auditQuery) }
+            return .success(())
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            uncertainApprovals.insert(id)
+            return .failure(error)
+        } catch {
+            return .failure(error)
+        }
+    }
 
     /// A short, user-facing explanation for an action the window could not
     /// complete. It never replaces an error, and it clears on the next action.
@@ -566,6 +649,38 @@ final class Workspace {
             self.execution.launch(host: session.host, command: text)
         }
         session.start(on: daemon, revision: revision, capabilities: hostCapabilities)
+    }
+
+    /// The panes a broadcast may target: every live terminal this client opened,
+    /// across all tabs and splits, that actually holds a daemon `terminal_id`.
+    ///
+    /// A pane that is still opening, or one whose socket closed, has no id the
+    /// daemon could resolve, so it is not offered. Two panes on one host are two
+    /// entries because their `terminal_id`s differ.
+    func broadcastCandidates() -> [BroadcastCandidate] {
+        guard let revision else { return [] }
+        return tabs.sessions.compactMap { session in
+            guard !session.isClosed, let id = session.terminalId, !id.isEmpty else { return nil }
+            let tab = tabs.tabs.first { $0.sessions.contains { $0 === session } }
+            return BroadcastCandidate(
+                terminalId: id, host: session.host, address: session.address,
+                tabTitle: tab?.title ?? session.title,
+                paneNumber: session.number, revision: revision)
+        }
+    }
+
+    /// Open the broadcast sheet with the panes connected right now.
+    func openBroadcast() {
+        guard let daemon, let revision else { return }
+        let candidates = broadcastCandidates()
+        broadcast.bind(daemon, revision: revision)
+        broadcast.present(candidates: candidates, revision: revision)
+        broadcastPresented = true
+    }
+
+    func closeBroadcast() {
+        broadcastPresented = false
+        broadcast.reset()
     }
 
     func selectTerminal(_ session: TerminalSession) {

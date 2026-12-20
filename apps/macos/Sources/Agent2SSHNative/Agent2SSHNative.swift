@@ -119,6 +119,13 @@ struct MainWindow: View {
             case let .fingerprint(host): HostFingerprintSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
             }
         }
+        // One broadcast sheet for every entry point: the terminal toolbar's "…"
+        // menu and the macOS menu bar both call `openBroadcast`, so the two
+        // cannot drift into different target sets.
+        .sheet(isPresented: Binding(get: { workspace.broadcastPresented },
+                                    set: { if !$0 { workspace.closeBroadcast() } })) {
+            BroadcastSheet(workspace: workspace, model: workspace.broadcast)
+        }
         // One sheet for every "新建隧道" entry point: the host row's menu, the
         // activity page and the system menu all set `openTunnelEditor`.
         .sheet(item: Binding(get: { workspace.openTunnelEditor },
@@ -287,7 +294,9 @@ struct MainWindow: View {
             showSnippets: {
                 NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
             },
-            openExecution: { workspace.execution.launch() }
+            openExecution: { workspace.execution.launch() },
+            openBroadcast: { workspace.openBroadcast() },
+            canBroadcast: workspace.broadcastCandidates().count >= 2
         )
     }
 
