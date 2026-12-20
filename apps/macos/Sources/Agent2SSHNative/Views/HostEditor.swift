@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum HostAction: Identifiable {
-    case create, edit(Host), delete(Host), importConfig, fingerprint(Host)
+    case create, edit(Host), delete(Host), importConfig, importNetcatty, fingerprint(Host)
 
     var id: String {
         switch self {
@@ -11,6 +11,7 @@ enum HostAction: Identifiable {
         case let .edit(host): "edit-\(host.name)"
         case let .delete(host): "delete-\(host.name)"
         case .importConfig: "import"
+        case .importNetcatty: "import-netcatty"
         case let .fingerprint(host): "fingerprint-\(host.name)"
         }
     }
