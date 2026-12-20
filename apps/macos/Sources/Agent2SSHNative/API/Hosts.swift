@@ -32,7 +32,18 @@ struct Host: Codable, Identifiable, Equatable, Sendable {
         return (user.map { "\($0)@" } ?? "") + "\(address):\(port ?? 22)"
     }
 
-    var canDeleteOverHTTP: Bool { name != "import" && canUsePath }
+    /// Aliases the daemon's router already owns. `DELETE /hosts/<name>` never
+    /// reaches a host handler for these — it is answered by the route that owns
+    /// the path, so the client must not address them at all.
+    ///
+    /// `import-netcatty` was the one this guard used to miss: `/hosts/import`
+    /// and `/hosts/import-netcatty` are separate POST routes, and a DELETE to
+    /// either answers 405. Listing only `import` left the second one looking
+    /// deletable, which is why the earlier acceptance run passed: its probe
+    /// tested `import` alone.
+    static let reservedAliases: Set<String> = ["import", "import-netcatty"]
+
+    var canDeleteOverHTTP: Bool { !Self.reservedAliases.contains(name) && canUsePath }
     var canUsePath: Bool { name != "." && name != ".." }
 
     func changesConnection(from original: Host) -> Bool {

@@ -30,8 +30,21 @@ import Testing
     #expect(roundTrip.tags == ["one, two", "three"])
     #expect(DaemonSettings.pathSegment(host.name) == "a%2Fb%20%2B%23")
     #expect(host.canDeleteOverHTTP)
-    #expect(!Host(name: "import", host: "test").canDeleteOverHTTP)
+    // Every alias the daemon's router already owns. The earlier guard listed
+    // only `import`, and the acceptance run that "confirmed" it tested only
+    // that one — `import-netcatty` is a separate POST route and a DELETE to it
+    // answers 405, so it must be excluded too.
+    for reserved in ["import", "import-netcatty", ".", ".."] {
+        #expect(!Host(name: reserved, host: "test").canDeleteOverHTTP,
+                "\(reserved) 与服务路径冲突，不得通过 HTTP 删除")
+    }
     #expect(!Host(name: "..", host: "test").canUsePath)
+    // Ordinary aliases, including the ones whose path encoding is interesting,
+    // stay deletable.
+    for ordinary in ["prod-db", "中文 主机", "a+b", "with space", "a.b"] {
+        #expect(Host(name: ordinary, host: "test").canDeleteOverHTTP,
+                "\(ordinary) 是普通别名，应可删除")
+    }
 
     draft.passwordChange = .replace
     draft.password = " "

@@ -13,6 +13,19 @@ struct HostSidebar: View {
     /// leaves search, and never writes the `hosts` preference.
     @State private var searchRevealed = false
 
+    /// Batch selection mode. While it is on, a click toggles a host instead of
+    /// browsing it and a double click does not connect — the two ways a
+    /// multi-select list otherwise misfires.
+    @State private var selecting = false
+    /// The aliases the user ticked. A stable identity set, never indices: the
+    /// list re-sorts and re-filters underneath it.
+    @State private var selection = Set<String>()
+    /// The anchor for Shift-click ranges, also by alias.
+    @State private var anchor: String?
+    /// The hosts the confirmation was built from, so an external edit between
+    /// planning and confirming can be detected instead of deleting blind.
+    @State private var batchPlan: HostBatchPlan?
+
     private var hostsShown: Bool { layout.shown(.hosts) || searchRevealed }
 
     private var directory: HostDirectory {
@@ -27,13 +40,35 @@ struct HostSidebar: View {
                 Text(results.matches.count.formatted()).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if hostsShown {
-                    if workspace.canImportHosts {
-                        Button("导入 SSH 配置", systemImage: "square.and.arrow.down") { action = .importConfig }
-                            .help("导入 SSH 配置").accessibilityIdentifier("host-import")
+                    if workspace.canImportHosts || workspace.canImportNetcatty {
+                        // One import menu rather than two buttons: the two
+                        // importers are independent capabilities and each entry
+                        // appears only when its own is present.
+                        Menu {
+                            if workspace.canImportHosts {
+                                Button("SSH 配置…") { action = .importConfig }
+                            }
+                            if workspace.canImportNetcatty {
+                                Button("Netcatty 备份…") { action = .importNetcatty }
+                                    .accessibilityIdentifier("host-import-netcatty")
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.down")
+                        }
+                        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+                        .help("导入主机").accessibilityIdentifier("host-import")
                     }
                     if workspace.canWriteHosts {
                         Button("新增主机", systemImage: "plus") { action = .create }
                             .help("新增主机").accessibilityIdentifier("host-create")
+                        // Batch selection is an explicit mode, never a modifier
+                        // the user has to discover.
+                        Button(selecting ? "完成选择" : "选择主机",
+                               systemImage: selecting ? "checkmark.circle.fill" : "checklist") {
+                            toggleSelecting()
+                        }
+                        .help(selecting ? "退出多选" : "选择多台主机以批量操作")
+                        .accessibilityIdentifier("host-select-toggle")
                     }
                 }
                 RegionFoldButton(region: .hosts, shown: hostsShown) { layout.toggle(.hosts) }
@@ -65,7 +100,13 @@ struct HostSidebar: View {
                 .disabled(!workspace.available || workspace.connectionRequests.contains(connection.host))
                 .padding(10)
             }
-            if let selected = workspace.selected, let host = results.matches.first(where: { $0.name == selected }) {
+            // The batch bar replaces the single-host actions while picking: two
+            // action panels at once would make "which host does this apply to"
+            // ambiguous, which is the whole question a batch has to answer.
+            if selecting {
+                Divider()
+                batchBar(results)
+            } else if let selected = workspace.selected, let host = results.matches.first(where: { $0.name == selected }) {
                 Divider()
                 hostActions(host)
             }
@@ -80,6 +121,16 @@ struct HostSidebar: View {
             if !focused { searchRevealed = false }
         }
         .onChange(of: workspace.hostRevision) { search = "" }
+        .sheet(item: $batchPlan) { plan in
+            HostBatchDeleteSheet(workspace: workspace, plan: plan, revision: workspace.hostRevision) {
+                // Leaving the sheet always exits selection: the ticks described
+                // hosts that may no longer exist.
+                batchPlan = nil
+                selecting = false
+                selection.removeAll()
+                anchor = nil
+            }
+        }
     }
 
     private func searchField(_ results: HostDirectory) -> some View {
@@ -133,10 +184,19 @@ struct HostSidebar: View {
                             .padding(.horizontal, 8).padding(.top, 6)
                         if !layout.profile.foldedGroups.contains(section.id) {
                             ForEach(section.hosts) { host in
-                                hostRow(host)
+                                hostRow(host, in: section.hosts)
                                     .id(host.name)
-                                    .onTapGesture(count: 2) { open(host.name, false) }
-                                    .onTapGesture { workspace.selected = host.name }
+                                    // In selection mode a double click must not
+                                    // connect: the user is picking hosts, and a
+                                    // stray connect is the misfire this mode
+                                    // exists to prevent.
+                                    .onTapGesture(count: 2) {
+                                        if selecting { toggle(host) } else { open(host.name, false) }
+                                    }
+                                    .onTapGesture {
+                                        if selecting { toggle(host, in: section.hosts) }
+                                        else { workspace.selected = host.name }
+                                    }
                                     .padding(.horizontal, 8)
                             }
                         }
@@ -173,16 +233,26 @@ struct HostSidebar: View {
         .accessibilityIdentifier("group-\(section.id)")
     }
 
-    private func hostRow(_ host: Host) -> some View {
+    private func hostRow(_ host: Host, in section: [Host]) -> some View {
         let sessions = workspace.tabs.live.filter { $0.matches(host) }
         let current = sessions.contains { $0 === workspace.terminal }
         let retained = workspace.connections.first { $0.host == host.name }
         let selected = workspace.selected == host.name
+        let ticked = selecting && selection.contains(host.name)
         return HStack(spacing: 8) {
-            // The dot means "has a live terminal", never "this row is selected".
-            Image(systemName: current ? "terminal.fill" : "server.rack")
-                .frame(width: 16)
-                .foregroundStyle(current ? Color.accentColor : .secondary)
+            // In selection mode the leading glyph becomes the checkbox, so the
+            // row reads as "picked / not picked" rather than "has a terminal".
+            if selecting {
+                Image(systemName: ticked ? "checkmark.square.fill" : "square")
+                    .frame(width: 16)
+                    .foregroundStyle(ticked ? Color.accentColor : .secondary)
+                    .accessibilityHidden(true)
+            } else {
+                // The dot means "has a live terminal", never "this row is selected".
+                Image(systemName: current ? "terminal.fill" : "server.rack")
+                    .frame(width: 16)
+                    .foregroundStyle(current ? Color.accentColor : .secondary)
+            }
             VStack(alignment: .leading, spacing: compact ? 0 : 2) {
                 Text(host.name).fontWeight(.medium).lineLimit(1)
                 if !compact {
@@ -203,23 +273,30 @@ struct HostSidebar: View {
                     .help("已为自动化保持 SSH 连接")
             }
             // A discoverable "more" entry, so the row's actions are not
-            // right-click-only.
-            Menu {
-                rowActions(host)
-            } label: {
-                Image(systemName: "ellipsis").font(.caption)
+            // right-click-only. Hidden while picking hosts: the row's whole
+            // surface is the checkbox there, and a nested menu would swallow
+            // the click that is meant to tick it.
+            if !selecting {
+                Menu {
+                    rowActions(host)
+                } label: {
+                    Image(systemName: "ellipsis").font(.caption)
+                }
+                .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+                .opacity(selected ? 1 : 0.55)
+                .help("\(host.name) 的主机操作")
+                .accessibilityLabel("\(host.name) 的主机操作")
+                .accessibilityIdentifier("host-more-\(host.name)")
             }
-            .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-            .opacity(selected ? 1 : 0.55)
-            .help("\(host.name) 的主机操作")
-            .accessibilityLabel("\(host.name) 的主机操作")
-            .accessibilityIdentifier("host-more-\(host.name)")
         }
         .padding(.horizontal, 6).padding(.vertical, compact ? 3 : 4)
         .contentShape(Rectangle())
-        // Selection is a fill plus the row's own text colour, so it stays
-        // readable in light mode and when the window is not key.
-        .background(selected ? Color.accentColor.opacity(0.16) : .clear,
+        // Browsing selection is a fill plus the row's own text colour, so it
+        // stays readable in light mode and when the window is not key. In
+        // selection mode the tick is the state, so the browse fill is dropped to
+        // avoid two competing highlights.
+        .background(selecting ? (ticked ? Color.accentColor.opacity(0.14) : .clear)
+                              : (selected ? Color.accentColor.opacity(0.16) : .clear),
                     in: RoundedRectangle(cornerRadius: 6))
         .overlay(alignment: .leading) {
             if current {
@@ -230,11 +307,19 @@ struct HostSidebar: View {
         // The hint must be applied *after* the children are combined. Applied
         // before, every child inherited it and VoiceOver read the same sentence
         // once per child; a hint on the combined element is read once.
-        .accessibilityLabel(rowLabel(host, sessions: sessions.count, retained: retained))
-        .accessibilityHint("双击打开终端，右键查看更多操作")
-        .help("\(host.name) · \(host.address)\n双击打开终端，右键查看更多操作")
+        .accessibilityLabel(selecting
+                            ? "\(rowLabel(host, sessions: sessions.count, retained: retained))，\(ticked ? "已选择" : "未选择")"
+                            : rowLabel(host, sessions: sessions.count, retained: retained))
+        .accessibilityHint(selecting ? "点按切换选择；Shift 点按选择一段连续主机" : "双击打开终端，右键查看更多操作")
+        .help(selecting ? "\(host.name) · 点按选择，Shift 点按连续选择"
+                        : "\(host.name) · \(host.address)\n双击打开终端，右键查看更多操作")
         .contextMenu { rowActions(host) }
-        .accessibilityAction(.default) { workspace.selected = host.name }
+        // The default accessibility action must follow the mode, or a VoiceOver
+        // user pressing a row in selection mode would browse instead of tick —
+        // the mouse gesture and the AX action would disagree.
+        .accessibilityAction(.default) {
+            if selecting { toggle(host) } else { workspace.selected = host.name }
+        }
         .accessibilityAction(named: Text("打开终端")) { open(host.name, false) }
     }
 
@@ -298,6 +383,89 @@ struct HostSidebar: View {
         if workspace.canWriteHosts {
             Button("删除主机…", role: .destructive) { action = .delete(host) }
         }
+    }
+
+    // MARK: Batch selection
+
+    /// Enters or leaves batch selection. Leaving always clears the ticks, so the
+    /// next entry starts from nothing rather than from a stale set the user
+    /// cannot see.
+    private func toggleSelecting() {
+        selecting.toggle()
+        if !selecting { selection.removeAll(); anchor = nil }
+        searchFocused = false
+    }
+
+    /// Ticks or unticks one host. `Shift` extends from the anchor through the
+    /// hosts currently *rendered* in that section — extending through hidden
+    /// rows would select hosts the user cannot see.
+    private func toggle(_ host: Host, in section: [Host]? = nil) {
+        let shift = NSEvent.modifierFlags.contains(.shift)
+        if shift, let anchor, let section,
+           let from = section.firstIndex(where: { $0.name == anchor }),
+           let to = section.firstIndex(where: { $0.name == host.name }) {
+            let range = from <= to ? from...to : to...from
+            selection.formUnion(section[range].map(\.name))
+        } else {
+            if selection.contains(host.name) { selection.remove(host.name) } else { selection.insert(host.name) }
+        }
+        anchor = host.name
+    }
+
+    /// The aliases the list is actually showing: matches minus folded groups.
+    private func visibleNames(_ results: HostDirectory) -> Set<String> {
+        Set(results.sections
+            .filter { !layout.profile.foldedGroups.contains($0.id) }
+            .flatMap { $0.hosts.map(\.name) })
+    }
+
+    private func selectAll(_ results: HostDirectory) {
+        // "All" means all *matching* hosts, including ones in folded groups:
+        // the filter is the user's stated scope, folding is just a view state.
+        selection.formUnion(results.matches.map(\.name))
+        anchor = results.matches.last?.name
+    }
+
+    /// The batch action bar. It exists only while picking, and it says how many
+    /// are ticked and how many of those the current filter hides — a filtered
+    /// batch that silently deletes more than the list shows is the failure this
+    /// line prevents.
+    private func batchBar(_ results: HostDirectory) -> some View {
+        let visible = visibleNames(results)
+        let hidden = selection.subtracting(visible)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("已选 \(selection.count) 台").font(.callout.weight(.medium))
+                    .accessibilityIdentifier("host-batch-count")
+                Spacer()
+                Button("全选") { selectAll(results) }
+                    .disabled(results.matches.isEmpty)
+                    .accessibilityIdentifier("host-batch-all")
+                Button("清空") { selection.removeAll(); anchor = nil }
+                    .disabled(selection.isEmpty)
+                    .accessibilityIdentifier("host-batch-clear")
+            }
+            .buttonStyle(.borderless).font(.callout)
+            if !hidden.isEmpty {
+                // Naming the hidden ones is what makes a filtered batch honest.
+                Text("其中 \(hidden.count) 台被当前筛选隐藏：\(hidden.sorted().joined(separator: "、"))")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("host-batch-hidden")
+            }
+            HStack(spacing: 6) {
+                Button("删除所选（\(selection.count)）…", role: .destructive) {
+                    batchPlan = workspace.planBatchDelete(selected: selection, visible: visible)
+                }
+                .buttonStyle(.borderedProminent).tint(.red)
+                .disabled(selection.isEmpty || !workspace.canWriteHosts)
+                .accessibilityIdentifier("host-batch-delete")
+                Spacer()
+                Button("取消") { toggleSelecting() }
+                    .accessibilityIdentifier("host-batch-cancel")
+            }
+        }
+        .padding(12)
     }
 
     private func hostActions(_ host: Host) -> some View {

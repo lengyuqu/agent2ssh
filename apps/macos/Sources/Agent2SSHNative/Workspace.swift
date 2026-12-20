@@ -704,6 +704,301 @@ final class Workspace {
         }
     }
 
+    /// Hosts with a retained connection that is connected or reconnecting.
+    /// A batch delete refuses these: the daemon may answer 200 anyway, which
+    /// would leave a live connection attached to a host that no longer exists.
+    var retainedHosts: Set<String> {
+        Set(connections.filter { $0.connected || $0.reconnecting }.map(\.host))
+    }
+
+    /// Plans a batch delete from the **complete** host list.
+    ///
+    /// `visible` only decides how many selected hosts the current filter hides;
+    /// every protection rule reads `hosts`, so a jump reference held by a host
+    /// the filter is hiding still blocks the deletion.
+    func planBatchDelete(selected: Set<String>, visible: Set<String>,
+                         changed: Set<String> = []) -> HostBatchPlan {
+        HostBatchPlanner.plan(selected: selected, hosts: hosts, visible: visible,
+                              retained: retainedHosts, connecting: connectionRequests,
+                              canWrite: canWriteHosts, changed: changed)
+    }
+
+    /// The facts a deletion decision depends on, read fresh from the daemon.
+    ///
+    /// Deliberately does **not** write through to `hosts` / `connections`: this
+    /// is a check, not a refresh, and a background refresh racing it must not
+    /// be able to feed the check stale or half-updated state.
+    private func snapshotForDeletion(from daemon: Daemon, revision: UUID) async throws
+        -> HostBatchSnapshot {
+        async let hostList = daemon.get([Host].self, "/hosts", revision: revision)
+        async let connectionList = daemon.get([Connection].self, "/connections", revision: revision)
+        let (readHosts, readConnections) = try await (hostList, connectionList)
+        guard revision == self.revision else { throw Self.bindingChangedForDeletion }
+        return HostBatchSnapshot(
+            revision: revision,
+            hosts: readHosts.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },
+            retained: Set(readConnections.filter { $0.connected || $0.reconnecting }.map(\.host)),
+            connecting: connectionRequests,
+            canWrite: canWriteHosts)
+    }
+
+    private static var bindingChangedForDeletion: DaemonError {
+        DaemonError(message: "本地服务实例已变化，已停止删除。")
+    }
+
+    /// Deletes the planned hosts one at a time.
+    ///
+    /// The plan is a *confirmation*, not a permission slip: before the first
+    /// write — and again before each subsequent one — the host list, the
+    /// connections and the jump references are re-read and compared with the
+    /// snapshot the user confirmed. A host that gained a retained connection, a
+    /// jump reference, an external edit or a changed name is not deleted, and
+    /// the report says which rule stopped it.
+    ///
+    /// No atomic conditional delete exists, so the gap between the last
+    /// re-check and the DELETE itself is still a race; it is narrowed, not
+    /// closed, and the receipt records that.
+    ///
+    /// No atomic batch route exists either, so this never claims the run is a
+    /// transaction. Each host gets its own verdict:
+    ///
+    /// - a 404 is **not** success: it may mean the host was never there, that
+    ///   the config write failed, or that the config was removed but the
+    ///   credentials could not be cleared. The outcome is decided by re-reading
+    ///   the configuration, never by the status code alone;
+    /// - a 409 carries the daemon's own reason (jump reference or locked store);
+    /// - a lost reply is `unknown` and is **not** retried — the host may or may
+    ///   not still exist, so the only honest answer is "re-read and check";
+    /// - a changed daemon instance stops the rest rather than deleting into a
+    ///   configuration this plan never saw.
+    ///
+    /// `progress` fires with `(completed, total)` so the sheet can show
+    /// "正在删除 3 / 8".
+    func deleteHosts(_ plan: HostBatchPlan, revision: UUID?,
+                     progress: (@MainActor (Int, Int) -> Void)? = nil) async -> HostBatchReport {
+        var outcomes: [HostBatchOutcome] = []
+        // Skips are part of the report: the user asked for these hosts and needs
+        // to see why they were not attempted.
+        for skip in plan.skips {
+            outcomes.append(HostBatchOutcome(host: skip.host, result: .skipped(skip.reason)))
+        }
+        let total = plan.targets.count
+        var stoppedEarly = false
+
+        guard canWriteHosts, let daemon, let revision, revision == self.revision else {
+            // Nothing was sent. Say so per host rather than returning silently.
+            for target in plan.targets {
+                outcomes.append(HostBatchOutcome(
+                    host: target.host,
+                    result: .notAttempted("本地服务不可用或未提供主机写入能力")))
+            }
+            return HostBatchReport(outcomes: sorted(outcomes), stoppedEarly: false)
+        }
+
+        // The confirmation's own snapshot. Everything below is compared to it.
+        let confirmed = HostBatchSnapshot(
+            revision: revision, hosts: hosts, retained: retainedHosts,
+            connecting: connectionRequests, canWrite: canWriteHosts)
+
+        for (index, target) in plan.targets.enumerated() {
+            // A daemon restart or re-bind mid-run invalidates the plan: the
+            // remaining names may now mean different hosts.
+            guard self.revision == revision else {
+                stoppedEarly = true
+                for rest in plan.targets[index...] {
+                    outcomes.append(HostBatchOutcome(
+                        host: rest.host, result: .notAttempted("本地服务实例已变化")))
+                }
+                break
+            }
+
+            // Re-read before every write. A read failure is not "probably
+            // fine": without the current facts the deletion cannot be justified.
+            let current: HostBatchSnapshot
+            do {
+                current = try await snapshotForDeletion(from: daemon, revision: revision)
+            } catch let error as DaemonError {
+                for rest in plan.targets[index...] {
+                    outcomes.append(HostBatchOutcome(
+                        host: rest.host,
+                        result: .notAttempted("无法读取当前主机与连接状态，已停止删除：\(error.message)")))
+                }
+                stoppedEarly = true
+                break
+            } catch {
+                for rest in plan.targets[index...] {
+                    outcomes.append(HostBatchOutcome(
+                        host: rest.host,
+                        result: .notAttempted("无法读取当前主机与连接状态，已停止删除。")))
+                }
+                stoppedEarly = true
+                break
+            }
+
+            // The confirmed host definition is the thing the user saw.
+            let expected = confirmed.host(target.host.name) ?? target.host
+            if let reason = current.revalidation(for: expected) {
+                outcomes.append(HostBatchOutcome(host: target.host, result: .skipped(reason)))
+                progress?(index + 1, total)
+                continue
+            }
+
+            let result = await deleteOne(target.host, daemon: daemon, revision: revision)
+            outcomes.append(HostBatchOutcome(host: target.host, result: result))
+            progress?(index + 1, total)
+            if case .unknown = result {
+                // The rest are not attempted: a lost reply means the daemon's
+                // state is not what this plan assumed, and continuing would
+                // delete into an unknown configuration.
+                for rest in plan.targets[(index + 1)...] {
+                    outcomes.append(HostBatchOutcome(
+                        host: rest.host,
+                        result: .notAttempted("上一台的结果待确认，已停止后续删除")))
+                }
+                break
+            }
+        }
+        return HostBatchReport(outcomes: sorted(outcomes), stoppedEarly: stoppedEarly)
+    }
+
+    /// What a deletion really did, decided by re-reading the configuration.
+    ///
+    /// The status code alone cannot answer this. A 404 is produced by at least
+    /// three different situations on the daemon side: the host was never there,
+    /// the config write failed, or the config was removed and the credential
+    /// cleanup failed afterwards. The first is "nothing to do", the third is a
+    /// partial success that still leaves a credential on disk. Only a re-read
+    /// separates them, and even then the credential side cannot be verified
+    /// from the client — so that case is reported as partial, not as success.
+    private enum DeletionState: Equatable {
+        /// The host is gone from the configuration.
+        case removed
+        /// The host is still in the configuration.
+        case present
+        /// The configuration could not be read, so nothing can be concluded.
+        case unreadable(String)
+    }
+
+    private func deletionState(of name: String, daemon: Daemon, revision: UUID) async
+        -> DeletionState {
+        do {
+            let current = try await daemon.get([Host].self, "/hosts", revision: revision)
+            guard revision == self.revision else {
+                return .unreadable("本地服务实例已变化")
+            }
+            return current.contains { $0.name == name } ? .present : .removed
+        } catch {
+            return .unreadable(error.localizedDescription)
+        }
+    }
+
+    /// One host, one DELETE. Never retried.
+    private func deleteOne(_ host: Host, daemon: Daemon, revision: UUID) async
+        -> HostBatchOutcome.Result {
+        do {
+            _ = try await daemon.mutate(EmptyResponse.self,
+                                        "/hosts/\(DaemonSettings.pathSegment(host.name))",
+                                        method: "DELETE", revision: revision)
+            // A 2xx is a success, but the sheet's own list is only corrected
+            // once the configuration agrees — a 200 with the host still listed
+            // would otherwise be reported as deleted.
+            let state = await deletionState(of: host.name, daemon: daemon, revision: revision)
+            if case .present = state {
+                return .failed("服务返回成功，但主机仍在配置中。请刷新核对。", status: nil)
+            }
+            forget(host.name, revision: revision)
+            return .deleted
+        } catch let error as DaemonError {
+            switch error.kind {
+            case .resultUnknown:
+                // The write may have landed. Re-read and let the configuration
+                // decide, rather than guessing from the lost reply.
+                let state = await deletionState(of: host.name, daemon: daemon, revision: revision)
+                switch state {
+                case .removed:
+                    forget(host.name, revision: revision)
+                    return .deleted
+                case .present:
+                    return .unknown(error.message)
+                case .unreadable(let reason):
+                    return .unknown("\(error.message)（回查失败：\(reason)）")
+                }
+            case .response:
+                // A 404 is ambiguous: never there, config write failed, or the
+                // config was removed and the credentials could not be cleared.
+                // Only the configuration can tell which.
+                if error.status == 404 {
+                    return await classifyNotFound(host, error: error, daemon: daemon, revision: revision)
+                }
+                return .failed(error.message, status: error.status)
+            case .diagnostic:
+                return .failed(error.message, status: error.status)
+            }
+        } catch {
+            return .failed(error.localizedDescription, status: nil)
+        }
+    }
+
+    /// Decide what a 404 from `DELETE /hosts/{name}` actually means.
+    private func classifyNotFound(_ host: Host, error: DaemonError, daemon: Daemon,
+                                  revision: UUID) async -> HostBatchOutcome.Result {
+        switch await deletionState(of: host.name, daemon: daemon, revision: revision) {
+        case .present:
+            // Still configured: the delete did not take effect.
+            return .failed(error.message, status: 404)
+        case .unreadable(let reason):
+            return .unknown("\(error.message)（回查失败：\(reason)）")
+        case .removed:
+            // Gone from the configuration. The daemon's own wording tells us
+            // whether that is all that happened; it says so explicitly when the
+            // credential cleanup failed, and matching that would be guessing.
+            // Treat every 404-that-removed-the-host as partial unless the daemon
+            // confirms a clean removal, because the client cannot see whether a
+            // credential was left behind.
+            forget(host.name, revision: revision)
+            let text = error.message.lowercased()
+            let cleanRemoval = !text.contains("could not be deleted")
+                && !text.contains("credential")
+                && !text.contains("password")
+                && !text.contains("passphrase")
+            if cleanRemoval {
+                // The host is gone and the daemon reported nothing about
+                // credentials. Report it as removed; the daemon's contract for
+                // a clean removal is a 200, so reaching here means the reply
+                // was still a 404 — which is itself worth surfacing.
+                return .failed("\(error.message)（主机已从配置移除，但服务返回 404；请刷新核对凭据是否残留）",
+                               status: 404)
+            }
+            return .partial("主机已从配置移除，但凭据可能仍保留在凭据库中：\(error.message)")
+        }
+    }
+
+    /// Drops a host from the local view once the configuration agrees it is gone.
+    private func forget(_ name: String, revision: UUID) {
+        guard self.revision == revision else { return }
+        hosts.removeAll { $0.name == name }
+        if selected == name { selected = nil }
+    }
+
+    /// Execution order for the report: attempted hosts in plan order, then the
+    /// skipped ones, so the summary reads as "what happened" before "what did not".
+    private func sorted(_ outcomes: [HostBatchOutcome]) -> [HostBatchOutcome] {
+        let attempted = outcomes.filter { if case .skipped = $0.result { false } else { true } }
+        let skipped = outcomes.filter { if case .skipped = $0.result { true } else { false } }
+        return attempted + skipped
+    }
+
+    /// Re-reads what a batch deletion can have changed. Called once when the
+    /// sheet closes, rather than per host, so a long batch is one refresh.
+    ///
+    /// It reads hosts, groups and connections: a deleted host may have been the
+    /// last member of a group, and its retained connection (if any) is no longer
+    /// attributable to a profile.
+    func refreshHostsAfterBatch() {
+        if let host = selected, !hosts.contains(where: { $0.name == host }) { selected = nil }
+        refresh([.hosts, .connections, .groups])
+    }
+
     func deleteHost(_ host: Host, revision: UUID?) async throws {
         guard host.canDeleteOverHTTP else { throw DaemonError(message: "该别名不能通过此窗口删除，请使用 CLI 或现有桌面版。") }
         let (daemon, revision) = try managementService(canWriteHosts, revision: revision)
@@ -733,6 +1028,44 @@ final class Workspace {
             _ = try? await readHosts(from: daemon, revision: revision)
             return added
         } catch let error as DaemonError where error.kind == .resultUnknown {
+            _ = try? await readHosts(from: daemon, revision: revision)
+            throw error
+        }
+    }
+
+    /// Whether this daemon can import a Netcatty backup.
+    ///
+    /// Deliberately its own capability check: `netcatty.import` and
+    /// `hosts.import_path` are independent, so an old daemon that still imports
+    /// `~/.ssh/config` must not gain or lose that entry because of this one.
+    var canImportNetcatty: Bool { available && hostCapabilities.contains("netcatty.import") }
+
+    /// Runs the daemon's Netcatty importer.
+    ///
+    /// `dryRun` is always sent explicitly — omitting it lets the daemon default
+    /// to a real write — and the request is never retried: a lost reply on a
+    /// write means the import may have landed, so the caller re-reads and says so
+    /// rather than sending it again.
+    func importNetcatty(_ request: NetcattyImportRequest,
+                        revision: UUID?) async throws -> NetcattyImportReport {
+        guard canImportNetcatty else {
+            throw DaemonError(message: "此 daemon 不提供 Netcatty 导入。")
+        }
+        let (daemon, revision) = try managementService(true, revision: revision)
+        defer { refresh([.hosts, .groups]) }
+        do {
+            let report = try await daemon.post(NetcattyImportReport.self, "/hosts/import-netcatty",
+                                               body: request, revision: revision, timeout: 60)
+            if !request.dryRun {
+                // A real import can add hosts, groups, keys and snippets; the
+                // management views read all four, so they are re-read together.
+                _ = try? await readHosts(from: daemon, revision: revision)
+                snippets.reload()
+                refresh([.hosts, .groups])
+            }
+            return report
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            // The write may have reached the daemon. Re-read and report unknown.
             _ = try? await readHosts(from: daemon, revision: revision)
             throw error
         }
