@@ -99,6 +99,16 @@ public sealed partial class MainWindow
             }
             ready.Add(host);
         }
+        // A jump host whose dependents are all being deleted too is removable, but only after
+        // them: the daemon refuses while any reference is still in the config. Ordering the batch
+        // dependents-first is what makes the plan the confirmation promised actually executable.
+        ready.Sort((left, right) =>
+        {
+            bool leftIsJump = all.Any(other => other.JumpHost == left.Name && other.Name != left.Name);
+            bool rightIsJump = all.Any(other => other.JumpHost == right.Name && other.Name != right.Name);
+            if (leftIsJump != rightIsJump) return leftIsJump ? 1 : -1;
+            return string.CompareOrdinal(left.Name, right.Name);
+        });
         return (ready, skipped);
     }
 

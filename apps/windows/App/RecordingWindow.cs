@@ -1,0 +1,135 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.Graphics;
+
+namespace Agent2SSHNative;
+
+/// <summary>
+/// PW20 / F66. One replay window per recording, rendered by the same Ghostty VT the live terminal
+/// uses, so a replay goes through the identical parser instead of a second renderer.
+///
+/// Playback is a timer that feeds the frames whose offset has passed. Seeking backwards rebuilds
+/// the screen from zero, because a VT cannot be rewound; seeking forwards replays the frames in
+/// between. Nothing here talks to the daemon beyond the one fetch that loaded the recording.
+/// </summary>
+public sealed partial class RecordingWindow : Window
+{
+    private readonly List<CastFrame> frames;
+    private readonly VtSession vt;
+    private readonly TerminalSurface surface = new();
+    private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    private double position;
+    private double lastFed;
+    private bool playing, closed;
+
+    internal RecordingWindow(RecordingInfo info, string body)
+    {
+        InitializeComponent();
+        Title = $"回放 · {info.Host}";
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(TitleRegion);
+        AppWindow.TitleBar.ButtonForegroundColor = Colors.White;
+        AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.PreferredMinimumWidth = 640;
+            presenter.PreferredMinimumHeight = 400;
+        }
+        AppWindow.ResizeClient(new SizeInt32(900, 600));
+
+        var (width, height, parsed) = CastModel.Parse(body);
+        frames = parsed;
+        int columns = Math.Clamp(width > 0 ? width : 100, 20, 400);
+        int rows = Math.Clamp(height > 0 ? height : 30, 5, 200);
+        vt = new VtSession((ushort)columns, (ushort)rows);
+        vt.Resize((ushort)columns, (ushort)rows, 9, 18);
+        surface.Frame = vt.Frame(true);
+        Host.Children.Add(surface);
+
+        RecordingLabel.Text = $"{info.Host} · {info.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
+        Metadata.Text = $"{RecordingInfo.FormatDuration(info.DurationSeconds)} · {info.Width}×{info.Height} · " +
+            $"{ForwardMetrics(info.SizeBytes)} · {frames.Count} 帧";
+        TotalLabel.Text = RecordingInfo.FormatDuration(CastModel.Total(frames));
+        Scrubber.Maximum = Math.Max(0.1, CastModel.Total(frames));
+        Scrubber.Value = 0;
+        AutomationProperties.SetHelpText(Metadata, Metadata.Text);
+        if (frames.Count == 0) Status.Text = "这条录制没有可回放的输出帧";
+
+        clock.Tick += (_, _) => Advance();
+        PlayPause.Click += (_, _) => TogglePlay();
+        Scrubber.ValueChanged += (_, args) => Seek(args.NewValue);
+        Closed += (_, _) => { closed = true; clock.Stop(); vt.Dispose(); surface.Dispose(); };
+    }
+
+    private static string ForwardMetrics(long bytes) => ForwardStatus.Bytes(bytes);
+
+    /// <summary>Feeds one tick's worth of frames.</summary>
+    private void Advance()
+    {
+        if (closed || !playing) return;
+        position += clock.Interval.TotalSeconds;
+        double total = CastModel.Total(frames);
+        if (position >= total)
+        {
+            position = total;
+            playing = false;
+            PlayPause.Content = "播放";
+            Status.Text = "回放结束";
+        }
+        FeedTo(position);
+        UpdatePosition();
+    }
+
+    private void FeedTo(double target)
+    {
+        if (target < lastFed)
+        {
+            // A VT cannot rewind: rebuild the screen from the beginning for a backward seek.
+            vt.Feed("\u001b[2J\u001b[H"u8);
+            lastFed = 0;
+        }
+        string chunk = CastModel.Between(frames, lastFed, target);
+        if (chunk.Length > 0) vt.Feed(System.Text.Encoding.UTF8.GetBytes(chunk));
+        lastFed = target;
+        surface.Frame = vt.Frame(true);
+        surface.Preview.Invalidate();
+    }
+
+    private void Seek(double target)
+    {
+        if (closed) return;
+        double total = CastModel.Total(frames);
+        position = Math.Clamp(target, 0, total);
+        FeedTo(position);
+        UpdatePosition();
+    }
+
+    private void TogglePlay()
+    {
+        if (frames.Count == 0) return;
+        if (!playing && position >= CastModel.Total(frames))
+        {
+            // Replaying a finished recording starts over rather than doing nothing.
+            Seek(0);
+        }
+        playing = !playing;
+        PlayPause.Content = playing ? "暂停" : "播放";
+        Status.Text = playing ? "回放中" : "已暂停";
+        if (playing) clock.Start(); else clock.Stop();
+    }
+
+    private void UpdatePosition()
+    {
+        if (Math.Abs(Scrubber.Value - position) > 0.001) Scrubber.Value = position;
+        PositionLabel.Text = $"{RecordingInfo.FormatDuration(position)} / {RecordingInfo.FormatDuration(CastModel.Total(frames))}";
+    }
+
+    private void CloseWindow(object sender, RoutedEventArgs e) => Close();
+}

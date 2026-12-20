@@ -81,7 +81,7 @@ info:
     broken file.
 
     A request body is read one of three ways, and the three fail differently.
-    `Json<T>` — 48 handlers — rejects a body with no `application/json` content
+    `Json<T>` — 52 handlers — rejects a body with no `application/json` content
     type as 415, a body that parses but does not fit the schema as 422, and a
     body that is not JSON at all as 400, all before the handler runs.
     `axum::body::Bytes` hands the raw bytes to the handler, which parses them
@@ -1228,7 +1228,515 @@ components:
         top_hosts:         { type: array, items: { $ref: "#/components/schemas/HostExecutionCount" } }
         hourly_breakdown:  { type: array, items: { $ref: "#/components/schemas/HourlyBucket" } }
 
+    ApprovalPosture:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [ask, auto, full]
+
+    LocalEnvironmentEntry:
+      type: object
+      required: [id, base, description, env_count, source, valid, problem]
+      properties:
+        id: { type: string }
+        base: { type: string }
+        description: { type: string }
+        env_count: { type: integer }
+        source: { type: string, enum: [builtin, user] }
+        valid: { type: boolean }
+        problem: { type: string, nullable: true }
+
+    McpIntegrationStatus:
+      type: object
+      required: [id, name, detected, configured, needs_rebind, config_path, backup_path]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        detected: { type: boolean }
+        configured: { type: boolean }
+        needs_rebind: { type: boolean }
+        config_path: { type: string }
+        backup_path: { type: string, nullable: true }
+
+    McpIntegrationAction:
+      type: object
+      properties:
+        action:
+          type: string
+          enum: [configure, rebind]
+          default: configure
+
+    SkillIntegrationStatus:
+      type: object
+      required: [harness_id, name, detected, installed_version, bundled_version, updatable, install_path]
+      properties:
+        harness_id: { type: string }
+        name: { type: string }
+        detected: { type: boolean }
+        installed_version: { type: string, nullable: true }
+        bundled_version: { type: string }
+        updatable: { type: boolean }
+        install_path: { type: string, nullable: true }
+
+    SkillInstallRequest:
+      type: object
+      required: [harness_id]
+      properties:
+        harness_id: { type: string }
+
+    CliPathRouteStatus:
+      type: object
+      required: [installed, path_entry, shell_config_path, needs_restart, backup_path]
+      properties:
+        installed: { type: boolean }
+        path_entry: { type: string }
+        shell_config_path: { type: string }
+        needs_restart: { type: boolean }
+        backup_path: { type: string, nullable: true }
 paths:
+  /approval/mode:
+    get:
+      summary: Read the workspace approval posture
+      description: Requires the unrestricted admin token. Returns the posture agent surfaces (daemon, MCP, CLI) use when deciding whether a command needs an approval card. The desktop human-click path never consults it.
+      responses:
+        "200":
+          description: The current posture.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalPosture" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    put:
+      summary: Change the workspace approval posture
+      description: Requires the unrestricted admin token. The new posture applies to new requests immediately and is persisted in the same file the desktop commands read, so a daemon restart keeps it. `blocked` risk commands are still refused under every posture.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApprovalPosture" }
+      responses:
+        "200":
+          description: The posture as persisted and read back.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalPosture" }
+        "400":
+          description: The mode was not one of ask, auto or full.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The approval policy file could not be written.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /playbooks/{name}:
+    delete:
+      summary: Delete a playbook by name
+      description: >-
+        Requires the unrestricted admin token. Deleting a name that does not exist is not an error; the response carries `deleted: false`.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Whether a playbook was removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: { type: boolean }
+        "400":
+          description: The playbook name was empty.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The playbook store could not be read or written.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /local-environments:
+    get:
+      summary: List local execution environments
+      description: >-
+        Requires the unrestricted admin token. Lists the built-in environments, valid user-defined `local:<id>` definitions from `environments.toml`, and invalid definitions as disabled rows with `valid: false` and a `problem` reason. Variable values are never included. The file is re-read when its mtime or length changes.
+      responses:
+        "200":
+          description: Built-in and user-defined environments.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [environments]
+                properties:
+                  environments:
+                    type: array
+                    items: { $ref: "#/components/schemas/LocalEnvironmentEntry" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /integrations/mcp:
+    get:
+      summary: List MCP client integration status
+      description: Requires the unrestricted admin token. Returns one row per known agent client with its detection state, whether agent2ssh is registered, whether that registration is stale, the config file path that would be written, and the backup path when one exists.
+      responses:
+        "200":
+          description: One status row per known MCP client.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/McpIntegrationStatus" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The client list could not be assembled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /integrations/mcp/{agentId}:
+    post:
+      summary: Register or rebind agent2ssh in one MCP client
+      description: Requires the unrestricted admin token. `configure` is a no-op when the client already points at the current binary with a valid binding key, so repeated calls leave the file byte-identical. `rebind` always regenerates the binding key and rewrites the entry. The original file is backed up beside itself before the first write and its path is returned as `backup_path`. The client is not restarted.
+      parameters:
+        - name: agentId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/McpIntegrationAction" }
+      responses:
+        "200":
+          description: The client status after the operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpIntegrationStatus" }
+        "400":
+          description: The client is not detected on this machine, the action is unknown, or its config file could not be parsed or written.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No known MCP client has that id.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The agent2ssh-mcp binary could not be located or a local step failed before the config was written.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      summary: Remove agent2ssh from one MCP client
+      description: Requires the unrestricted admin token. Restores the exact pre-install bytes when the daemon backup exists; otherwise removes only the agent2ssh entry and keeps every other key. The client is not restarted.
+      parameters:
+        - name: agentId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The client status after the operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpIntegrationStatus" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No known MCP client has that id.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The backup could not be read or the config file could not be restored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /integrations/skills:
+    get:
+      summary: List Agent Skill harness status
+      description: Requires the unrestricted admin token. Returns one row per harness that has a skill directory, with its detection state, installed version, bundled version, whether an update is available, and the install directory when installed.
+      responses:
+        "200":
+          description: One status row per skill harness.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/SkillIntegrationStatus" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The harness list could not be assembled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /integrations/skills/install:
+    post:
+      summary: Install or update the bundled Agent Skill for one harness
+      description: Requires the unrestricted admin token. Writes the complete bundled set including `references/`, replacing an older or incomplete install and leaving identical files untouched. A failure halfway restores the previous files.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SkillInstallRequest" }
+      responses:
+        "200":
+          description: The harness status after installation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SkillIntegrationStatus" }
+        "400":
+          description: The harness id was empty.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No known skill harness has that id.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: A skill file could not be written or the previous files could not be restored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /integrations/skills/{harnessId}:
+    delete:
+      summary: Uninstall the bundled Agent Skill from one harness
+      description: Requires the unrestricted admin token. Removes only the files the bundle installs; user-added files in the skill directory are kept.
+      parameters:
+        - name: harnessId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The harness status after uninstall.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SkillIntegrationStatus" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No known skill harness has that id.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: An installed skill file could not be removed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /cli/path:
+    get:
+      summary: Read CLI PATH installation status
+      description: Requires the unrestricted admin token. On macOS and Linux the managed target is the shell profile selected from `$SHELL`; on Windows it is the user Path value under HKCU. `path_entry` is the directory that is added to PATH.
+      responses:
+        "200":
+          description: Current CLI PATH status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CliPathRouteStatus" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The CLI binaries could not be located or the shell profile could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    post:
+      summary: Add the CLI directory to the user shell configuration
+      description: Requires the unrestricted admin token. Idempotent, backs the original file up before the first write, and replaces the file atomically so a failed write leaves the original untouched.
+      responses:
+        "200":
+          description: CLI PATH status after installation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CliPathRouteStatus" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The CLI binaries could not be located, the profile is read-only, or the write failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      summary: Remove the CLI directory from the user shell configuration
+      description: Requires the unrestricted admin token. Removes only the agent2ssh lines and restores the original bytes when the backup is present.
+      responses:
+        "200":
+          description: CLI PATH status after removal.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CliPathRouteStatus" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The CLI binaries could not be located or the profile could not be updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
 
   /health:
     get:
@@ -2466,9 +2974,32 @@ paths:
   /hosts/{name}:
     delete:
       summary: Remove a host profile
-      description: >-
-        The alias import collides with the fixed import path. Manage that alias
-        through the desktop app or CLI.
+      description: |
+        Removes one host and the encrypted credentials it owned.
+
+        The credentials are decided **before** the configuration is written, so
+        the reply describes one of three states rather than a guess:
+
+        - `200` — the host is gone and nothing it owned is left behind;
+        - `404` — there is no host profile with this alias. This is the only
+          meaning of 404 on this route, and the body says `code: host_missing`;
+        - `409` — the deletion was refused **before anything was written**,
+          because another host uses this one as a jump host
+          (`code: host_referenced`) or because the credential store is locked and
+          this host still owns credentials (`code: host_credentials_locked`).
+          Unlock the store and retry.
+
+        Every other failure is a `5xx` (`code: host_removal_failed`), because a
+        write that did not happen is not a missing host. Previously every
+        non-conflict error — including a failed config write and a failed
+        credential cleanup — was reported as 404, which a client could not
+        distinguish from "the host was never there".
+
+        Error bodies carry a machine-readable `code`; clients match on that and
+        never on the message text.
+
+        The alias `import` collides with the fixed import route; manage that
+        alias through the desktop app or CLI.
       parameters:
         - name: name
           in: path
@@ -2476,6 +3007,7 @@ paths:
           schema: { type: string }
       responses:
         "200":
+          description: The host was removed and its credentials were cleared (or it had none).
           content:
             application/json:
               schema:
@@ -2494,17 +3026,26 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "404":
           description: >-
-            No host profile named this — or the config could not be written.
-            The remove operation lets the write lock, `load_config` and
-            `save_config_unlocked` fail through the same `?` chain the "not found"
-            error takes, and `remove_host` maps the whole chain onto 404. So a
-            read-only config directory answers 404 while the host is still there.
-            Retrying is safe; treating 404 as "it is gone" is not.
+            No host profile named this. `code: host_missing`. Nothing was
+            written. This is the only situation that answers 404 — a failed
+            write answers 5xx.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: The host is referenced as a jump host, or its saved credentials require an unlocked store.
+          description: >-
+            Refused before any write. `code: host_referenced` when another host
+            uses this one as a jump host; `code: host_credentials_locked` when
+            the credential store is locked and this host still owns credentials.
+            Unlock and retry — the configuration is unchanged.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: >-
+            The removal failed for an environmental reason (config read, write
+            lock or save). `code: host_removal_failed`. The host may or may not
+            still exist; re-read the host list before retrying.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -5858,6 +6399,50 @@ paths:
 
         "500":
           description: The playbook store could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    post:
+      summary: Create or replace a playbook
+      description: Requires the unrestricted admin token. Same name overwrites the existing playbook. The body has the same shape as an element of `GET /playbooks`. An invalid definition is refused with 400 and leaves `playbooks.toml` untouched.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Playbook" }
+      responses:
+        "200":
+          description: The saved playbook after validation and normalization.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Playbook" }
+        "400":
+          description: The playbook failed validation (missing name, no steps, and so on).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The playbook store could not be written.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

@@ -1,0 +1,58 @@
+<Window x:Class="Agent2SSHNative.RecordingWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="回放">
+    <Grid Background="#0E131C" x:Name="Root">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="40"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid x:Name="TitleRegion" Grid.Row="0" Background="Transparent" Margin="12,0,150,0" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="&#xE768;" FontFamily="Segoe MDL2 Assets" Foreground="#72E3C0" FontSize="14"
+                       VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="1" x:Name="RecordingLabel" FontWeight="SemiBold" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="RecordingLabel"/>
+        </Grid>
+        <Grid Grid.Row="1" Margin="14,0,14,8" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="Metadata" FontSize="12" Foreground="#8A99B0" VerticalAlignment="Center"
+                       TextWrapping="Wrap" AutomationProperties.AutomationId="RecordingMetadata"/>
+            <TextBlock Grid.Column="1" x:Name="Status" FontSize="12" Foreground="#F0B67F" VerticalAlignment="Center"
+                       AutomationProperties.AutomationId="RecordingStatus" AutomationProperties.LiveSetting="Polite"/>
+        </Grid>
+        <Border Grid.Row="2" Margin="14,0" Background="#0B1018" BorderBrush="#2B3545" BorderThickness="1"
+                CornerRadius="4">
+            <Grid x:Name="Host"/>
+        </Border>
+        <Grid Grid.Row="3" Margin="14,8,14,12" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name="PlayPause" Content="播放" Width="76"
+                    AutomationProperties.AutomationId="RecordingPlayPause"
+                    AutomationProperties.Name="播放或暂停回放"/>
+            <Slider Grid.Column="1" x:Name="Scrubber" Minimum="0" Maximum="1" StepFrequency="0.1"
+                    VerticalAlignment="Center" AutomationProperties.AutomationId="RecordingScrubber"
+                    AutomationProperties.Name="回放进度"/>
+            <TextBlock Grid.Column="2" x:Name="PositionLabel" FontFamily="Cascadia Mono" FontSize="12"
+                       VerticalAlignment="Center" Foreground="#B1C1D8"
+                       AutomationProperties.AutomationId="RecordingPosition"/>
+            <TextBlock Grid.Column="3" x:Name="TotalLabel" FontFamily="Cascadia Mono" FontSize="12"
+                       VerticalAlignment="Center" Foreground="#8A99B0" Visibility="Collapsed"/>
+            <Button Grid.Column="3" Content="关闭" Click="CloseWindow" VerticalAlignment="Center"
+                    AutomationProperties.AutomationId="RecordingClose"/>
+        </Grid>
+    </Grid>
+</Window>

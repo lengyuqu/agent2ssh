@@ -565,7 +565,7 @@ final class Workspace {
             guard let self, let session, !session.isClosed else { return }
             self.execution.launch(host: session.host, command: text)
         }
-        session.start(on: daemon, revision: revision)
+        session.start(on: daemon, revision: revision, capabilities: hostCapabilities)
     }
 
     func selectTerminal(_ session: TerminalSession) {

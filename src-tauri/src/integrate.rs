@@ -112,6 +112,64 @@ pub struct McpAgentUninstallResult {
     pub message: String,
 }
 
+/// Write a user configuration file by atomic replacement.
+///
+/// The temporary file sits beside the destination, keeps the destination's
+/// permissions when it existed, and only a successful write is renamed into
+/// place; a failed write removes the temporary file and leaves the previous
+/// configuration untouched.
+fn write_config_atomic(path: &Path, content: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config".to_string());
+    let tmp = path.with_file_name(format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let outcome = (|| -> Result<()> {
+        std::fs::write(&tmp, content)?;
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let _ = std::fs::set_permissions(&tmp, metadata.permissions());
+        }
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if outcome.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    outcome
+}
+
+/// Failure of an integration operation, classified the way the daemon contract
+/// answers it: an unknown client/harness is 404, a client that is not detected
+/// or a configuration that cannot be written is 400, and an unexpected local
+/// failure is 500.
+#[derive(Debug)]
+pub enum IntegrationError {
+    Unknown(String),
+    NotDetected(String),
+    Invalid(String),
+    Internal(String),
+}
+
+impl std::fmt::Display for IntegrationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unknown(message)
+            | Self::NotDetected(message)
+            | Self::Invalid(message)
+            | Self::Internal(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for IntegrationError {}
+
 fn home_path(relative: &str) -> PathBuf {
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -701,11 +759,8 @@ fn configure_json(path: &Path, command: &str, source: &str, binding_key: &str) -
         .ok_or_else(|| anyhow!("mcpServers.agent2ssh.env must be a JSON object"))?;
     env.insert("AGENT2SSH_SOURCE".into(), serde_json::json!(source));
     env.insert(MCP_BINDING_KEY_ENV.into(), serde_json::json!(binding_key));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let raw = serde_json::to_string_pretty(&value)?;
-    std::fs::write(path, format!("{raw}\n"))?;
+    write_config_atomic(path, format!("{raw}\n").as_bytes())?;
     Ok(())
 }
 
@@ -727,7 +782,7 @@ fn uninstall_json(path: &Path) -> Result<bool> {
     let removed = servers.remove("agent2ssh").is_some();
     if removed {
         let raw = serde_json::to_string_pretty(&value)?;
-        std::fs::write(path, format!("{raw}\n"))?;
+        write_config_atomic(path, format!("{raw}\n").as_bytes())?;
     }
     Ok(removed)
 }
@@ -767,11 +822,8 @@ fn configure_toml(path: &Path, command: &str, source: &str, binding_key: &str) -
         MCP_BINDING_KEY_ENV.into(),
         toml::Value::String(binding_key.to_string()),
     );
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let raw = toml::to_string_pretty(&value)?;
-    std::fs::write(path, raw)?;
+    write_config_atomic(path, raw.as_bytes())?;
     Ok(())
 }
 
@@ -793,7 +845,7 @@ fn uninstall_toml(path: &Path) -> Result<bool> {
     let removed = servers.remove("agent2ssh").is_some();
     if removed {
         let raw = toml::to_string_pretty(&value)?;
-        std::fs::write(path, raw)?;
+        write_config_atomic(path, raw.as_bytes())?;
     }
     Ok(removed)
 }
@@ -909,6 +961,241 @@ pub fn uninstall_mcp_client(client_id: &str) -> Result<McpAgentUninstallResult> 
     })
 }
 
+// ── Daemon contract: MCP client integration (PA06) ─────────────────────────
+
+/// One MCP client as the daemon contract exposes it (PA06). The field names
+/// are the contract; clients deserialize them directly.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpIntegrationStatus {
+    pub id: String,
+    pub name: String,
+    pub detected: bool,
+    pub configured: bool,
+    pub needs_rebind: bool,
+    pub config_path: String,
+    pub backup_path: Option<String>,
+}
+
+/// Stable backup name beside the client config. Unlike the timestamped
+/// `backup_config` copies kept by the desktop flow, this one is created once,
+/// before the first write, so uninstall can restore the exact original bytes
+/// without choosing among several backups.
+fn integration_backup_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config".to_string());
+    path.with_file_name(format!("{name}.agent2ssh.bak"))
+}
+
+fn existing_integration_backup(path: &Path) -> Option<PathBuf> {
+    let backup = integration_backup_path(path);
+    backup.is_file().then_some(backup)
+}
+
+fn ensure_integration_backup(path: &Path) -> Result<Option<PathBuf>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let backup = integration_backup_path(path);
+    if !backup.is_file() {
+        let bytes = std::fs::read(path)?;
+        write_config_atomic(&backup, &bytes)?;
+    }
+    Ok(Some(backup))
+}
+
+fn integration_command_matches(current: Option<&str>, recommended: Option<&str>) -> bool {
+    match (current, recommended) {
+        (Some(current), Some(recommended)) => current == recommended,
+        // An unresolvable recommended path is not evidence the installed
+        // command is stale.
+        (_, None) => true,
+        (None, Some(_)) => false,
+    }
+}
+
+fn mcp_integration_status(
+    candidate: &McpClientCandidate,
+    recommended: Option<&str>,
+) -> McpIntegrationStatus {
+    let detected = client_detected(candidate);
+    let backup_path =
+        existing_integration_backup(&candidate.config_path).map(|path| path.display().to_string());
+    let (configured, needs_rebind) = match mcp_configured(candidate) {
+        Ok((has_command, command, source, binding_key)) => {
+            if !has_command {
+                (false, false)
+            } else {
+                let binding_ok = match (source.as_deref(), binding_key.as_deref()) {
+                    (Some(source), Some(key)) => {
+                        mcp_binding_key_is_valid(source, key).unwrap_or(false)
+                    }
+                    _ => false,
+                };
+                let command_ok = integration_command_matches(command.as_deref(), recommended);
+                (true, !binding_ok || !command_ok)
+            }
+        }
+        Err(_) => (false, false),
+    };
+    McpIntegrationStatus {
+        id: candidate.id.to_string(),
+        name: candidate.name.to_string(),
+        detected,
+        configured,
+        needs_rebind,
+        config_path: candidate.config_path.display().to_string(),
+        backup_path,
+    }
+}
+
+/// Every MCP client and whether agent2ssh is registered in it.
+pub fn list_mcp_integrations() -> Result<Vec<McpIntegrationStatus>, IntegrationError> {
+    let recommended = resolve_mcp_binary_path()
+        .ok()
+        .map(|path| path.display().to_string());
+    Ok(mcp_client_candidates()
+        .iter()
+        .map(|candidate| mcp_integration_status(candidate, recommended.as_deref()))
+        .collect())
+}
+
+/// Register (or rebind) agent2ssh in one client's MCP configuration.
+///
+/// `rebind` regenerates the binding key even when the existing entry is
+/// healthy; a plain configure is a no-op when the entry already points at the
+/// current binary with a valid key, which is what makes repeated calls leave
+/// the file byte-identical.
+pub fn configure_mcp_integration(
+    client_id: &str,
+    rebind: bool,
+) -> Result<McpIntegrationStatus, IntegrationError> {
+    let candidate =
+        find_candidate(client_id).map_err(|error| IntegrationError::Unknown(error.to_string()))?;
+    if !client_detected(&candidate) {
+        return Err(IntegrationError::NotDetected(format!(
+            "{} ({}) is not detected on this machine; install it before configuring its MCP server",
+            candidate.name, candidate.id
+        )));
+    }
+    let command = resolve_mcp_binary_path()
+        .map_err(|error| {
+            IntegrationError::Internal(format!("cannot locate agent2ssh-mcp: {error}"))
+        })?
+        .display()
+        .to_string();
+    let current = mcp_integration_status(&candidate, Some(&command));
+    if !rebind && current.configured && !current.needs_rebind {
+        return Ok(current);
+    }
+    let backup_existed = existing_integration_backup(&candidate.config_path).is_some();
+    let binding_key = create_mcp_binding_key(candidate.source).map_err(|error| {
+        IntegrationError::Internal(format!("failed to create MCP binding key: {error}"))
+    })?;
+    ensure_integration_backup(&candidate.config_path).map_err(|error| {
+        IntegrationError::Internal(format!(
+            "failed to back up {}: {error}",
+            candidate.config_path.display()
+        ))
+    })?;
+    let written = match candidate.format {
+        McpConfigFormat::Json => configure_json(
+            &candidate.config_path,
+            &command,
+            candidate.source,
+            &binding_key,
+        ),
+        McpConfigFormat::Toml => configure_toml(
+            &candidate.config_path,
+            &command,
+            candidate.source,
+            &binding_key,
+        ),
+    };
+    if let Err(error) = written {
+        // configure_* replaces atomically, so the previous file is still in
+        // place; drop a backup this call created so a failed attempt leaves no
+        // trace of itself.
+        if !backup_existed {
+            let _ = std::fs::remove_file(integration_backup_path(&candidate.config_path));
+        }
+        return Err(IntegrationError::Invalid(format!(
+            "failed to write {}: {error}",
+            candidate.config_path.display()
+        )));
+    }
+    Ok(mcp_integration_status(&candidate, Some(&command)))
+}
+
+/// Remove agent2ssh from one client's MCP configuration, restoring the exact
+/// pre-install bytes when the daemon's backup is present.
+pub fn uninstall_mcp_integration(
+    client_id: &str,
+) -> Result<McpIntegrationStatus, IntegrationError> {
+    let candidate =
+        find_candidate(client_id).map_err(|error| IntegrationError::Unknown(error.to_string()))?;
+    if let Some(backup) = existing_integration_backup(&candidate.config_path) {
+        let bytes = std::fs::read(&backup).map_err(|error| {
+            IntegrationError::Internal(format!(
+                "failed to read backup {}: {error}",
+                backup.display()
+            ))
+        })?;
+        write_config_atomic(&candidate.config_path, &bytes).map_err(|error| {
+            IntegrationError::Internal(format!(
+                "failed to restore {}: {error}",
+                candidate.config_path.display()
+            ))
+        })?;
+        let _ = std::fs::remove_file(&backup);
+    } else if candidate.config_path.is_file() {
+        let removed = match candidate.format {
+            McpConfigFormat::Json => uninstall_json(&candidate.config_path),
+            McpConfigFormat::Toml => uninstall_toml(&candidate.config_path),
+        }
+        .map_err(|error| {
+            IntegrationError::Invalid(format!(
+                "failed to update {}: {error}",
+                candidate.config_path.display()
+            ))
+        })?;
+        if removed {
+            remove_config_if_empty(&candidate.config_path);
+        }
+    }
+    let recommended = resolve_mcp_binary_path()
+        .ok()
+        .map(|path| path.display().to_string());
+    Ok(mcp_integration_status(&candidate, recommended.as_deref()))
+}
+
+/// Delete a config this install created when nothing but empty containers (or
+/// nothing at all) is left in it.
+fn remove_config_if_empty(path: &Path) {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&raw) {
+        let empty = map
+            .values()
+            .all(|value| value.as_object().is_some_and(|inner| inner.is_empty()));
+        if empty {
+            let _ = std::fs::remove_file(path);
+        }
+        return;
+    }
+    if let Ok(toml::Value::Table(table)) = toml::from_str::<toml::Value>(&raw) {
+        let empty = table.values().all(|value| match value {
+            toml::Value::Table(inner) => inner.is_empty(),
+            _ => false,
+        });
+        if empty {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 // ── Agent Skill install / update / uninstall ────────────────────────────────
 
 #[derive(Debug, Clone, Serialize)]
@@ -985,14 +1272,40 @@ pub fn agent_skill_status() -> Result<AgentSkillStatus> {
 pub fn install_agent_skill_at(dir: &Path) -> Result<AgentSkillStatus> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("failed to create skill directory {}", dir.display()))?;
-    for (relative, content) in EMBEDDED_SKILL_FILES {
-        let path = dir.join(relative);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create {}", parent.display()))?;
+    // Remember what each target held before this install so a failure halfway
+    // through restores the previous state instead of leaving a mixed set.
+    let mut previous: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
+    let result = (|| -> Result<()> {
+        for (relative, content) in EMBEDDED_SKILL_FILES {
+            let path = dir.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("failed to create {}", parent.display()))?;
+            }
+            let before = std::fs::read(&path).ok();
+            if before.as_deref() == Some(content.as_bytes()) {
+                // Already the bundled bytes: leave the file untouched so a
+                // repeated install changes nothing on disk.
+                continue;
+            }
+            previous.push((path.clone(), before));
+            write_config_atomic(&path, content.as_bytes())
+                .with_context(|| format!("failed to write {}", path.display()))?;
         }
-        std::fs::write(&path, content)
-            .with_context(|| format!("failed to write {}", path.display()))?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        for (path, before) in previous.into_iter().rev() {
+            match before {
+                Some(bytes) => {
+                    let _ = write_config_atomic(&path, &bytes);
+                }
+                None => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+        return Err(error);
     }
     Ok(agent_skill_status_at(dir))
 }
@@ -1116,6 +1429,77 @@ pub fn uninstall_skill_harness(harness_id: &str) -> Result<SkillHarnessStatus> {
     let harness = find_skill_harness(harness_id)?;
     uninstall_agent_skill_at(&harness.dir)?;
     Ok(skill_harness_status(&harness))
+}
+
+// ── Daemon contract: Agent Skill harnesses (PA07) ───────────────────────────
+
+/// One skill harness as the daemon contract exposes it (PA07).
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillIntegrationStatus {
+    pub harness_id: String,
+    pub name: String,
+    pub detected: bool,
+    pub installed_version: Option<String>,
+    pub bundled_version: String,
+    pub updatable: bool,
+    pub install_path: Option<String>,
+}
+
+fn skill_integration_status_from(status: &SkillHarnessStatus) -> SkillIntegrationStatus {
+    SkillIntegrationStatus {
+        harness_id: status.id.clone(),
+        name: status.name.clone(),
+        detected: status.detected,
+        installed_version: status.installed_version.clone(),
+        bundled_version: embedded_skill_version().unwrap_or_default(),
+        updatable: status.update_available,
+        install_path: status.installed.then(|| status.dir.clone()),
+    }
+}
+
+pub fn list_skill_integrations() -> Result<Vec<SkillIntegrationStatus>, IntegrationError> {
+    let statuses =
+        list_skill_harnesses().map_err(|error| IntegrationError::Internal(error.to_string()))?;
+    Ok(statuses.iter().map(skill_integration_status_from).collect())
+}
+
+fn ensure_skill_harness(harness_id: &str) -> Result<(), IntegrationError> {
+    let harnesses = skill_harnesses();
+    if harnesses.iter().any(|harness| harness.id == harness_id) {
+        return Ok(());
+    }
+    let known = harnesses
+        .iter()
+        .map(|harness| harness.id)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(IntegrationError::Unknown(format!(
+        "unknown skill harness '{harness_id}' (known: {known})"
+    )))
+}
+
+pub fn install_skill_integration(
+    harness_id: &str,
+) -> Result<SkillIntegrationStatus, IntegrationError> {
+    ensure_skill_harness(harness_id)?;
+    let status = install_skill_harness(harness_id).map_err(|error| {
+        IntegrationError::Internal(format!(
+            "failed to install skill for '{harness_id}': {error}"
+        ))
+    })?;
+    Ok(skill_integration_status_from(&status))
+}
+
+pub fn uninstall_skill_integration(
+    harness_id: &str,
+) -> Result<SkillIntegrationStatus, IntegrationError> {
+    ensure_skill_harness(harness_id)?;
+    let status = uninstall_skill_harness(harness_id).map_err(|error| {
+        IntegrationError::Internal(format!(
+            "failed to uninstall skill for '{harness_id}': {error}"
+        ))
+    })?;
+    Ok(skill_integration_status_from(&status))
 }
 
 #[cfg(test)]

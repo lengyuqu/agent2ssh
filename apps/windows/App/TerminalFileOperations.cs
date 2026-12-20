@@ -201,6 +201,12 @@ public sealed partial class MainWindow
                 job.ResumableLocal = WindowsTerminalFiles.Join(false, plan.Local, only.Name);
                 job.ResumableRemote = WindowsTerminalFiles.Join(true, plan.Remote, only.Name);
                 job.ResumableReplace = plan.Replacements.Contains(only.Name);
+                // The partial is named after this id; reusing it is what makes the retry a
+                // continuation instead of a fresh transfer.
+                job.ResumableTransferId = job.TransferId;
+                // Keep the continue action available after this job is disposed.
+                files.Pending = new ResumableTransfer(plan.Upload, only.Name, job.ResumableLocal!,
+                    job.ResumableRemote!, job.ResumableReplace, job.ResumableTransferId);
                 detail += " · 可继续传输";
             }
             ReportFileStatus(tab, $"{action}已完成 {job.Completed}/{plan.Entries.Length} 项 · {detail}");
@@ -223,40 +229,42 @@ public sealed partial class MainWindow
     /// PW07: retries the one file the failed job left resumable. The plan, the paths and the
     /// replace flag are the captured ones, so a later selection cannot redirect the retry.
     /// </summary>
+    /// <summary>
+    /// WR01/WR02: continues the one file a failed transfer left resumable. The paths, the replace
+    /// flag and — critically — the original transfer id are the captured ones, because the daemon
+    /// names the partial after that id and rejects a different one.
+    /// </summary>
     private async void ResumeFileTransfer(object sender, RoutedEventArgs e)
     {
-        if (currentPane is not { } tab || tab.Files.Working || tab.Files.Transfer is not { CanResume: true } previous)
-            return;
+        if (currentPane is not { } tab || tab.Files.Working || tab.Files.Pending is not { } pending) return;
         if (FileApi(tab) is not { } api) { ReportFileStatus(tab, "等待 SSH 终端连接"); return; }
         if (!tab.Source.Supports("sftp.terminal.resume"))
         {
             ReportFileStatus(tab, "当前 daemon 未声明断点续传能力");
             return;
         }
-        var entry = previous.Plan.Entries.FirstOrDefault(item => item.Name == previous.ResumableFile);
-        if (entry == null || previous.ResumableLocal == null || previous.ResumableRemote == null)
-        {
-            ReportFileStatus(tab, "无法确定继续传输的目标，请重新开始");
-            return;
-        }
-        bool upload = previous.Plan.Upload;
-        string local = previous.ResumableLocal, remote = previous.ResumableRemote;
-        bool replace = previous.ResumableReplace;
-        var plan = new FileTransferPlan(upload, previous.Plan.Local, previous.Plan.Remote, [entry],
-            replace ? new HashSet<string>(StringComparer.Ordinal) { entry.Name } : []);
-        // The old job is spent: its cancellation source fired when it failed.
-        previous.Dispose();
-        tab.Files.Transfer = null;
+        var files = tab.Files;
+        var entry = new TerminalFileEntry(Path.GetFileName(pending.Remote), "regular", null, null);
+        var plan = new FileTransferPlan(pending.Upload, files.Local.Path, files.Remote.Path, [entry],
+            pending.Replace ? new HashSet<string>(StringComparer.Ordinal) { entry.Name } : []);
+        files.Pending = null;
         using var job = new FileTransferJob(plan);
-        tab.Files.Transfer = job;
-        tab.Files.Working = true;
-        string label = $"继续{(upload ? "上传" : "下载")} · {entry.Name}";
+        files.Transfer = job;
+        files.Working = true;
+        string label = $"继续{(pending.Upload ? "上传" : "下载")} · {entry.Name}";
         SyncFiles();
         ReportFileStatus(tab, label);
         try
         {
-            await TransferStep(tab, job, false, label, () => CopyFile(tab, api, job, local, remote, replace, label, resume: true));
-            ReportFileStatus(tab, $"{(upload ? "上传" : "下载")}已完成 · {entry.Name}（已续传）");
+            await TransferStep(tab, job, false, label,
+                () => CopyFile(tab, api, job, pending.Local, pending.Remote, pending.Replace, label,
+                    pending.TransferId));
+            // Say what actually happened: the offset the daemon resumed from, or that this ran
+            // as a full transfer because the partial could not be used.
+            string detail = job.ResumedFrom is { } offset
+                ? $"（从 {ForwardStatus.Bytes((long)offset)} 继续）"
+                : "（无法续传，已完整传输）";
+            ReportFileStatus(tab, $"{(pending.Upload ? "上传" : "下载")}已完成 · {entry.Name}{detail}");
         }
         catch (Exception ex)
         {
@@ -264,12 +272,12 @@ public sealed partial class MainWindow
         }
         finally
         {
-            tab.Files.Transfer = null;
-            tab.Files.Working = false;
-            if (!tab.Files.Closed)
+            files.Transfer = null;
+            files.Working = false;
+            if (!files.Closed)
             {
-                _ = ReadFiles(tab, tab.Files.Local, tab.Files.Local.Path);
-                if (FileApi(tab) != null) _ = ReadFiles(tab, tab.Files.Remote, tab.Files.Remote.Path);
+                _ = ReadFiles(tab, files.Local, files.Local.Path);
+                if (FileApi(tab) != null) _ = ReadFiles(tab, files.Remote, files.Remote.Path);
             }
             SyncFiles();
         }
@@ -333,18 +341,32 @@ public sealed partial class MainWindow
         return items;
     }
 
+    /// <summary>
+    /// Copies one file. Every transfer runs in resume mode, because that is the only mode where
+    /// the daemon keeps its partial after an interruption — a one-shot transfer deletes its
+    /// staging file, so a later continue would have nothing to continue from. The id is captured
+    /// by the job so a retry can present the same one: the daemon names the partial after it and
+    /// rejects a different id, which is what silently restarted transfers from byte 0 before.
+    /// </summary>
     private async Task CopyFile(TerminalPane tab, TerminalFileApi api, FileTransferJob job,
-        string local, string remote, bool replace, string label, bool resume = false)
+        string local, string remote, bool replace, string label, Guid? resumeId = null)
     {
-        var id = Guid.NewGuid();
+        var id = resumeId ?? Guid.NewGuid();
+        job.TransferId = id;
+        job.ResumedFrom = null;
         // HTTP stays alive to report the actual outcome. Cancelling a transfer
         // means asking the daemon to cancel this ID, not aborting the response.
-        // PA03: `resume` continues from the daemon's partial for this destination.
         var copy = api.Run(new(job.Plan.Upload ? "upload" : "download", remote, LocalPath: local,
-            TransferId: id, Replace: replace, Resume: resume ? true : null), CancellationToken.None);
+            TransferId: id, Replace: replace, Resume: true), CancellationToken.None);
         using var stopPolling = new CancellationTokenSource();
         var poll = PollFileProgress(tab, api, job, label, id, stopPolling.Token);
-        try { await copy; }
+        try
+        {
+            var result = await copy;
+            // Only a non-zero offset is a continuation; reporting zero as "resumed" would claim
+            // something the daemon did not do.
+            job.ResumedFrom = result.ResumedFrom is > 0 ? result.ResumedFrom : null;
+        }
         finally
         {
             stopPolling.Cancel();

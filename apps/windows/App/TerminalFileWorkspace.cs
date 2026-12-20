@@ -27,6 +27,13 @@ internal sealed class TerminalFileWorkspace
     internal string? Status;
     internal FileTransferJob? Transfer;
 
+    /// <summary>
+    /// The file a failed transfer left resumable. It outlives the job that produced it, because
+    /// the job is disposed when the transfer ends while the continue action has to remain
+    /// available afterwards.
+    /// </summary>
+    internal ResumableTransfer? Pending { get; set; }
+
     internal TerminalFileBrowser Browser(bool remote) => remote ? Remote : Local;
 
     internal void Close()
@@ -37,6 +44,10 @@ internal sealed class TerminalFileWorkspace
         Transfer?.Stop.Cancel();
     }
 }
+
+/// <summary>Everything a continue needs, captured when the transfer failed.</summary>
+internal sealed record ResumableTransfer(bool Upload, string File, string Local, string Remote,
+    bool Replace, Guid? TransferId);
 
 internal sealed record FileTransferPlan(bool Upload, string Local, string Remote,
     TerminalFileEntry[] Entries, HashSet<string> Replacements);
@@ -60,6 +71,19 @@ internal sealed class FileTransferJob(FileTransferPlan plan) : IDisposable
     internal string? ResumableLocal { get; set; }
     internal string? ResumableRemote { get; set; }
     internal bool ResumableReplace { get; set; }
+
+    /// <summary>
+    /// The transfer id the daemon used for the partial. The daemon names the partial and its
+    /// metadata after this id and rejects a retry that presents a different one, so a continue
+    /// has to reuse it — a fresh id would silently restart from byte 0.
+    /// </summary>
+    internal Guid? ResumableTransferId { get; set; }
+
+    /// <summary>The id of the transfer currently running, so a failed one can be continued.</summary>
+    internal Guid? TransferId { get; set; }
+
+    /// <summary>The offset the daemon reported for the last transfer; null when it started at 0.</summary>
+    internal ulong? ResumedFrom { get; set; }
 
     internal bool CanResume => ResumableFile != null;
 

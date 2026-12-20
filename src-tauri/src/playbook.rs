@@ -119,6 +119,13 @@ fn save_playbooks(playbooks: &[Playbook]) -> Result<()> {
     write_private_text(&path, &raw).map_err(|e| anyhow!("failed to write {}: {e}", path.display()))
 }
 
+/// Validate and normalize one playbook without writing it. The daemon calls
+/// this first so a malformed definition is answered with 400 and never reaches
+/// the store.
+pub fn validate_playbook(playbook: Playbook) -> Result<Playbook> {
+    normalize_playbook(playbook)
+}
+
 fn normalize_playbook(mut playbook: Playbook) -> Result<Playbook> {
     playbook.name = playbook.name.trim().to_string();
     playbook.description = playbook.description.trim().to_string();
@@ -155,6 +162,7 @@ fn normalize_playbook(mut playbook: Playbook) -> Result<Playbook> {
 /// Create or update one playbook in ~/.agent2ssh/playbooks.toml.
 pub fn save_playbook_core(playbook: Playbook) -> Result<Playbook> {
     let playbook = normalize_playbook(playbook)?;
+    let _guard = crate::store::lock_config_file(".playbooks.lock")?;
     let mut playbooks = load_playbooks()?;
     if let Some(existing) = playbooks.iter_mut().find(|item| item.name == playbook.name) {
         *existing = playbook.clone();
@@ -172,6 +180,7 @@ pub fn delete_playbook_core(name: &str) -> Result<bool> {
     if name.is_empty() {
         return Err(anyhow!("playbook name is required"));
     }
+    let _guard = crate::store::lock_config_file(".playbooks.lock")?;
     let mut playbooks = load_playbooks()?;
     let before = playbooks.len();
     playbooks.retain(|item| item.name != name);

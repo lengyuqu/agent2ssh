@@ -20,6 +20,9 @@ public sealed partial class MainWindow
     private const int KeyPaneIndex = 1;
     private const int ProxyPaneIndex = 3;
     private const int SnippetPaneIndex = 5;
+    private const int RecordingPaneIndex = 6;
+    private const int DiagnosticsPaneIndex = 7;
+    private const int HelpPaneIndex = 8;
 
     private HostGroup[] hostGroups = [];
     private AuthPrompt[] authPrompts = [];
@@ -48,10 +51,17 @@ public sealed partial class MainWindow
 
     private void ManagementTabChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!ReferenceEquals(e.OriginalSource, ManagementTabs)) return;
+        // The Pivot reports the changed item as the source, not the Pivot itself, so comparing
+        // against ManagementTabs would drop every selection change and no page would load.
+        if (sender is not Pivot) return;
         // Paint the newly selected page before the read returns, so its empty state and its
         // controls are readable immediately instead of after a round trip.
         if (ManagementTabs.SelectedIndex == SnippetPaneIndex) PaintSnippets();
+        // The newly selected page is painted from its own Loaded handler too, so a Pivot that
+        // creates its content lazily still shows state before the read returns.
+        if (ManagementTabs.SelectedIndex == RecordingPaneIndex) PaintRecordings();
+        if (ManagementTabs.SelectedIndex == DiagnosticsPaneIndex) PaintDiagnostics();
+        if (ManagementTabs.SelectedIndex == HelpPaneIndex) PaintHelp();
         if (ManagementPage.Visibility == Visibility.Visible && client is { } source) _ = LoadManagement(source);
     }
 
@@ -80,7 +90,7 @@ public sealed partial class MainWindow
     {
         if (review is not { } connection || connection.Client != source || closed) return;
         int request = ++managementRead;
-        int tab = ManagementTabs.SelectedIndex;
+        var page = ManagementTabs.SelectedItem as PivotItem;
         var ct = connection.Token;
         if (!directoryOnly) ManagementStatus.Text = "正在读取…";
         try
@@ -96,7 +106,7 @@ public sealed partial class MainWindow
                 RebuildList();
             }
             if (directoryOnly) return;
-            await LoadManagementTab(connection, request, tab, ct);
+            await LoadManagementTab(connection, request, page, ct);
             if (IsCurrentReview(connection) && request == managementRead)
                 ManagementStatus.Text = $"daemon {source.Pid}";
         }
@@ -113,29 +123,45 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task LoadManagementTab(ReviewConnection connection, int request, int tab, CancellationToken ct)
+    private async Task LoadManagementTab(ReviewConnection connection, int request, PivotItem? page, CancellationToken ct)
     {
         var source = connection.Client;
-        if (tab == CredentialPaneIndex && source.Supports("secrets.unlock"))
+        if (ReferenceEquals(page, CredentialsPane) && source.Supports("secrets.unlock"))
         {
             var status = await source.Credentials(ct);
             if (!IsCurrentReview(connection) || request != managementRead) return;
             credentials = status;
             await ReadPrompts(connection);
         }
-        else if (tab == KeyPaneIndex && source.Supports("keys.manage"))
+        else if (ReferenceEquals(page, KeysPane) && source.Supports("keys.manage"))
         {
             var keys = await source.Keys(ct);
             if (!IsCurrentReview(connection) || request != managementRead) return;
             SetItems(KeyList, keys, (KeyList.SelectedItem as ManagedKey)?.Name, item => item.Name);
         }
-        else if (tab == ProxyPaneIndex && source.Supports("proxies.write"))
+        else if (ReferenceEquals(page, ProxyPane) && source.Supports("proxies.write"))
         {
             var proxies = await source.Proxies(ct);
             if (!IsCurrentReview(connection) || request != managementRead) return;
             SetItems(ProxyList, proxies, (ProxyList.SelectedItem as HostProxy)?.Id, item => item.Id);
         }
-        else if (tab == SnippetPaneIndex)
+        else if (ReferenceEquals(page, RecordingPane))
+        {
+            await LoadRecordings(source);
+            if (!IsCurrentReview(connection) || request != managementRead) return;
+            PaintRecordings();
+        }
+        else if (ReferenceEquals(page, DiagnosticsPane))
+        {
+            await LoadDiagnostics(source);
+            if (!IsCurrentReview(connection) || request != managementRead) return;
+            PaintDiagnostics();
+        }
+        else if (ReferenceEquals(page, HelpPane))
+        {
+            PaintHelp();
+        }
+        else if (ReferenceEquals(page, SnippetPane))
         {
             await LoadSnippets(source, ct);
             if (!IsCurrentReview(connection) || request != managementRead) return;
