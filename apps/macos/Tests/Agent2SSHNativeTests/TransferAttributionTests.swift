@@ -2,10 +2,19 @@ import Foundation
 import Testing
 @testable import Agent2SSHNative
 
+private func file(_ name: String, direction: FileSide = .local, state: TransferFile.State = .waiting,
+                  resumeCapable: Bool = true, resumedFrom: UInt64? = nil) -> TransferFile {
+    TransferFile(id: UUID(), direction: direction,
+                 source: "/Users/me/\(name)", destination: "/srv/\(name)", fileName: name,
+                 resumeCapable: resumeCapable, replace: false,
+                 revision: UUID(), terminal: UUID(), knownSize: 1_024, state: state,
+                 resumedFrom: resumedFrom)
+}
+
 @MainActor @Test func aTransferSummaryIsFrozenAtStartAndNamesItsOrigin() {
     let task = TransferTask(
         id: UUID(), direction: .local, host: "api-dev", fileName: "server.ts",
-        destination: "/srv/api", itemCount: 1, state: .running, bytes: nil, total: nil
+        destination: "/srv/api", itemCount: 1, files: [file("server.ts", state: .transferring)]
     )
     // The wording the footer and the menu show: direction, file and target.
     #expect(task.summary == "上传 server.ts → api-dev")
@@ -13,10 +22,64 @@ import Testing
     #expect(task.isRunning)
     let download = TransferTask(
         id: UUID(), direction: .remote, host: "worker-dev", fileName: "app.log",
-        destination: "/Users/me", itemCount: 1, state: .finished, bytes: nil, total: nil
+        destination: "/Users/me", itemCount: 1, files: [file("app.log", direction: .remote, state: .done)]
     )
     #expect(download.summary == "下载 app.log → worker-dev")
     #expect(!download.isRunning)
+    #expect(download.state == .finished)
+}
+
+/// The batch's own state is derived from its files, so the summary can never
+/// claim something the rows underneath contradict.
+@MainActor @Test func batchStateIsDerivedFromItsFilesAndNeverInventsSuccess() {
+    let done = TransferTask(id: UUID(), direction: .local, host: "h", fileName: "a",
+                            destination: "/d", itemCount: 2,
+                            files: [file("a", state: .done), file("b", state: .done)])
+    #expect(done.state == .finished)
+
+    let interrupted = TransferTask(id: UUID(), direction: .local, host: "h", fileName: "a",
+                                   destination: "/d", itemCount: 2,
+                                   files: [file("a", state: .done), file("b", state: .resumable)])
+    #expect(interrupted.state == .resumable)
+    #expect(interrupted.completedCount == 1)
+    #expect(interrupted.resumableCount == 1)
+    // A batch with a resumable file is not "finished", and its label says so.
+    #expect(interrupted.stateLabel == "可继续 1 项")
+
+    let refused = TransferTask(id: UUID(), direction: .local, host: "h", fileName: "a",
+                               destination: "/d", itemCount: 1,
+                               files: [file("a", state: .restartRequired)])
+    #expect(refused.state == .restartRequired)
+    #expect(refused.stateLabel == "需重新开始")
+
+    // An unknown outcome outranks a resumable one: nothing may look settled.
+    let unknown = TransferTask(id: UUID(), direction: .local, host: "h", fileName: "a",
+                               destination: "/d", itemCount: 2,
+                               files: [file("a", state: .unconfirmed), file("b", state: .resumable)])
+    #expect(unknown.state == .unconfirmed)
+    #expect(unknown.stateLabel == "结果待确认")
+
+    let cancelling = TransferTask(id: UUID(), direction: .local, host: "h", fileName: "a",
+                                  destination: "/d", itemCount: 1,
+                                  files: [file("a", state: .cancelling)])
+    #expect(cancelling.state == .cancelling)
+    #expect(cancelling.isRunning, "正在取消仍占用这条连接，不能当作已结束")
+}
+
+/// "Continue" is only offered for a record the daemon will actually resume.
+@MainActor @Test func continueIsOfferedOnlyForResumableRecords() {
+    #expect(file("a", state: .resumable).canContinue)
+    #expect(file("a", state: .cancelled).canContinue)
+    #expect(file("a", state: .failed).canContinue)
+    // A daemon without the capability never yields a resumable record, because
+    // resume=true was never sent.
+    #expect(!file("a", state: .resumable, resumeCapable: false).canContinue)
+    // Neither does a cancel still in flight, nor an unknown outcome.
+    #expect(!file("a", state: .cancelling).canContinue)
+    #expect(!file("a", state: .unconfirmed).canContinue)
+    #expect(!file("a", state: .resuming).canContinue)
+    #expect(!file("a", state: .restartRequired).canContinue)
+    #expect(!file("a", state: .done).canContinue)
 }
 
 @MainActor @Test func aRunningTaskCannotBeDismissedAndFoldingNeverCancels() {

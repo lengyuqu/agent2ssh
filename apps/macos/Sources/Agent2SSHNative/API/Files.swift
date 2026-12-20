@@ -20,7 +20,7 @@ struct FileListing: Decodable, Sendable {
 }
 
 struct FileRequest: Encodable, Sendable {
-    enum Operation: String, Encodable, Sendable { case list, mkdir, rename, remove, upload, download }
+    enum Operation: String, Encodable, Sendable { case list, mkdir, rename, remove, upload, download, read }
 
     let operation: Operation
     let path: String
@@ -30,22 +30,67 @@ struct FileRequest: Encodable, Sendable {
     var localPath: String? = nil
     var transferId: UUID? = nil
     var replace: Bool? = nil
+    /// Only ever set when the daemon declared `sftp.terminal.resume`. An older
+    /// daemon ignores an unknown field, so sending it unconditionally would be
+    /// silently read as "full copy" — which is the exact failure this flag
+    /// exists to prevent.
+    var resume: Bool? = nil
+    /// Read only. Omitted means the daemon's own 1 MiB default. The encoder
+    /// maps this to `max_bytes`, which the daemon accepts as an alias for
+    /// `maxBytes`.
+    var maxBytes: UInt64? = nil
 }
 
 struct FileResult: Decodable, Sendable {
     let ok: Bool
+    /// Bytes copied by *this* request. A resumed copy reports only the new
+    /// bytes, so the file on disk after success is `resumedFrom + bytes`.
     let bytes: UInt64?
+    /// The offset a resumed copy continued from; zero or absent otherwise.
+    let resumedFrom: UInt64?
 }
 
 struct FileProgress: Decodable, Sendable {
+    /// Bytes staged so far, already including any resumed offset. It must never
+    /// be added to `resumedFrom` a second time.
     let bytes: UInt64
     let total: UInt64?
+    let resumedFrom: UInt64?
+}
+
+/// The daemon's answer to `operation: read`. `content` exists only when the
+/// file was complete within the limit, valid UTF-8 and free of NUL bytes —
+/// so a missing `content` is a fact to report, never an empty file.
+struct FileReadResult: Decodable, Sendable {
+    let ok: Bool
+    let size: UInt64?
+    let truncated: Bool
+    let binary: Bool
+    let content: String?
+
+    private enum CodingKeys: String, CodingKey { case ok, size, truncated, binary, content }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        size = try container.decodeIfPresent(UInt64.self, forKey: .size)
+        truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        binary = try container.decodeIfPresent(Bool.self, forKey: .binary) ?? false
+        content = try container.decodeIfPresent(String.self, forKey: .content)
+    }
 }
 
 struct TerminalFileAPI: Sendable {
     let daemon: Daemon
     let revision: UUID
     let terminal: UUID
+    /// The capabilities of the daemon instance this attachment belongs to. They
+    /// travel with the API rather than being read from a live `Workspace`, so a
+    /// request is always gated by the instance that will answer it.
+    let capabilities: Set<String>
+
+    var supportsPreview: Bool { capabilities.contains("sftp.terminal.read") }
+    var supportsResume: Bool { capabilities.contains("sftp.terminal.resume") }
 
     private var route: String { "/sftp/terminal/\(terminal.uuidString)" }
     private func transferRoute(_ id: UUID) -> String { "\(route)/transfers/\(id.uuidString)" }
@@ -59,6 +104,17 @@ struct TerminalFileAPI: Sendable {
         let result = try await daemon.post(FileResult.self, route, body: request, revision: revision,
                                            timeout: request.transferId == nil ? 900 : 3_600)
         guard result.ok else { throw DaemonError(message: "daemon 未确认文件操作。", kind: .resultUnknown) }
+        return result
+    }
+
+    /// Read-only preview on this terminal's own SFTP attachment. Nothing is
+    /// written and no second SSH connection is opened.
+    func read(_ path: String, maxBytes: UInt64) async throws -> FileReadResult {
+        let result = try await daemon.post(
+            FileReadResult.self, route,
+            body: FileRequest(operation: .read, path: path, maxBytes: maxBytes),
+            revision: revision, timeout: 900)
+        guard result.ok else { throw DaemonError(message: "daemon 未确认预览请求。", kind: .resultUnknown) }
         return result
     }
 

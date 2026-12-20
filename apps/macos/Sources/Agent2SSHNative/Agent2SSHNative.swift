@@ -115,6 +115,7 @@ struct MainWindow: View {
             case let .edit(host): HostEditor(workspace: workspace, original: host)
             case let .delete(host): HostDeleteSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
             case .importConfig: HostImportSheet(workspace: workspace, revision: workspace.hostRevision)
+            case .importNetcatty: NetcattyImportSheet(workspace: workspace, revision: workspace.hostRevision)
             case let .fingerprint(host): HostFingerprintSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
             }
         }
@@ -560,6 +561,8 @@ struct MainWindow: View {
 
 struct SettingsView: View {
     let workspace: Workspace
+    /// Presents the Netcatty sheet from the import tab.
+    @State private var netcattyOpen = false
 
     private var needsManagementUpdate: Bool {
         workspace.available && ![
@@ -611,9 +614,33 @@ struct SettingsView: View {
                     .id("trust-\(workspace.hostRevision?.uuidString ?? "")")
                     .tabItem { Label("SSH 信任", systemImage: "checkmark.shield") }
             }
+            // Only when this daemon declares `netcatty.import`. An old daemon
+            // keeps the OpenSSH import above and simply does not gain this tab.
+            if workspace.canImportNetcatty {
+                Form {
+                    Section {
+                        Text("从 Netcatty 的备份文件导入主机、分组、密钥、命令片段与跳板关系。备份由本地服务解密，先预览，确认后才写入。")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("选择 Netcatty 备份…") { netcattyOpen = true }
+                            .accessibilityIdentifier("settings-netcatty-open")
+                        Text("已存在的主机、密钥和片段不会覆盖。转发规则不会自动创建，导入结果里会列出需要重建的命令。")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let message = workspace.actionError {
+                        Text(message).font(.caption).foregroundStyle(.red)
+                    }
+                }
+                .padding(20)
+                .sheet(isPresented: $netcattyOpen) {
+                    NetcattyImportSheet(workspace: workspace, revision: workspace.hostRevision)
+                }
+                .tabItem { Label("导入", systemImage: "square.and.arrow.down.on.square") }
+            }
         }
         .frame(width: 590, height: workspace.canManageKeys || workspace.canWriteGroups || workspace.canWriteProxies
-               || workspace.canImportTrust || workspace.canForgetSystemTrust ? 475 : 240)
+               || workspace.canImportTrust || workspace.canForgetSystemTrust
+               || workspace.canImportNetcatty ? 475 : 240)
     }
 }
 

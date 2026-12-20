@@ -1,0 +1,286 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Settings → 导入 → Netcatty 备份.
+///
+/// One sheet, staged: pick a file, set options, preview, confirm, import, read
+/// the result. The stages exist because the daemon's importer writes when
+/// `dryRun` is false and defaults to a write when the field is missing — so a
+/// preview is the only thing standing between a click and a real import.
+///
+/// The client never decodes a backup. Electron's `safeStorage` vault, the key
+/// material and the conflict rules are all the daemon's; this view only carries
+/// a path and three options and shows the report it gets back.
+struct NetcattyImportSheet: View {
+    let workspace: Workspace
+    let revision: UUID?
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var stage: NetcattyImportStage = .choosing
+    @State private var path = ""
+    @State private var service = ""
+    @State private var skipCredentials = false
+    @State private var choosing = false
+    @State private var message: String?
+    /// Set when the daemon refuses because the credential store is locked, so
+    /// the sheet can offer an unlock and a re-preview instead of a dead end.
+    @State private var locked = false
+    /// The options the visible preview was built from. Any change to the current
+    /// inputs invalidates the preview rather than silently importing new content.
+    @State private var previewed: NetcattyImportOptions?
+    /// The unlock sheet, when the daemon refused for a locked store.
+    @State private var unlock: UnlockIntent?
+
+    private var options: NetcattyImportOptions {
+        NetcattyImportOptions(path: path.trimmingCharacters(in: .whitespacesAndNewlines),
+                              service: service.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                  ? nil : service.trimmingCharacters(in: .whitespacesAndNewlines),
+                              skipCredentials: skipCredentials)
+    }
+
+    /// Whether the preview on screen still describes what a confirm would send.
+    private var previewIsCurrent: Bool {
+        stage.hasPlan && previewed == options
+    }
+
+    private var canPreview: Bool {
+        !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && path.hasPrefix("/") && !stage.isBusy
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("导入 Netcatty 备份").font(.title2.bold())
+            Text("由本地服务读取并解密备份，本窗口不解析备份内容。先预览，确认后才写入。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Divider()
+            fileSection
+            optionsSection
+            Divider()
+            stageSection
+            if let message { HostOperationMessage(text: message) }
+            footer
+        }
+        .padding(20).frame(width: 620)
+        .interactiveDismissDisabled(stage.isBusy)
+        .sheet(item: $unlock) { intent in
+            SecretEntrySheet(title: intent.title, detail: "导入含密码的备份需要先解锁凭据库。",
+                             fieldLabel: "主密码",
+                             confirmation: intent == .initialize, submitLabel: intent.title) {
+                workspace.credentials.unlock(intent, password: $0)
+            }
+            .onDisappear {
+                // Whatever happened, the previous plan was made under the old
+                // store state: require a fresh preview before any write.
+                previewed = nil
+                if case .previewed = stage { stage = .options }
+                message = "凭据库状态可能已变化，请重新预览后再确认导入。"
+            }
+        }
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
+            guard case let .success(url) = result else { return }
+            // The daemon reads the path, so it must be a plain filesystem path it
+            // can open; a security-scoped URL's path is what it can use.
+            path = url.path
+            previewed = nil
+            stage = .options
+            message = nil
+        }
+    }
+
+    // MARK: Sections
+
+    private var fileSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("备份文件") {
+                Text(path.isEmpty ? "尚未选择" : path)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .lineLimit(2).truncationMode(.middle)
+            }
+            .accessibilityIdentifier("netcatty-path")
+            HStack {
+                Button("选择备份文件…") { choosing = true }
+                    .disabled(stage.isBusy)
+                    .accessibilityIdentifier("netcatty-pick")
+                if !path.isEmpty {
+                    Button("清除") { path = ""; previewed = nil; stage = .choosing; message = nil }
+                        .disabled(stage.isBusy)
+                }
+                Spacer()
+            }
+        }
+    }
+
+    private var optionsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("服务名").font(.caption.weight(.medium)).frame(width: 78, alignment: .leading)
+                TextField("可选，例如 default", text: $service)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 200)
+                    .disabled(stage.isBusy)
+                    .onChange(of: service) { _, _ in invalidatePreview() }
+                    .accessibilityIdentifier("netcatty-service")
+                Spacer()
+            }
+            Toggle("跳过凭据（密码与备份引用的密钥都不导入）", isOn: $skipCredentials)
+                .disabled(stage.isBusy)
+                .onChange(of: skipCredentials) { _, _ in invalidatePreview() }
+                .accessibilityIdentifier("netcatty-skip-credentials")
+            Text("不跳过时，含密码的备份需要凭据库已解锁；锁定状态下正式导入会被拒绝。")
+                .font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var stageSection: some View {
+        switch stage {
+        case .choosing, .options:
+            EmptyView()
+        case .previewing:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在预览…").foregroundStyle(.secondary)
+            }
+        case .importing:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在导入…").foregroundStyle(.secondary)
+            }
+        case let .previewed(report):
+            reportBody(report, preview: true)
+        case let .imported(report):
+            reportBody(report, preview: false)
+        }
+    }
+
+    private func reportBody(_ report: NetcattyImportReport, preview: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(report.headline).font(.callout.weight(.semibold))
+                .accessibilityIdentifier(preview ? "netcatty-preview-headline" : "netcatty-result-headline")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(report.detailLines.enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if report.detailLines.isEmpty {
+                        Text("备份中没有可导入的内容。").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(maxHeight: 210)
+            .accessibilityIdentifier(preview ? "netcatty-preview-detail" : "netcatty-result-detail")
+            if preview {
+                Text("预览不写入任何内容。确认后按上述选项正式导入；导入完成后会刷新主机、分组、密钥与命令片段。")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            if locked {
+                Button("解锁凭据库…") { requestUnlock() }
+                    .accessibilityIdentifier("netcatty-unlock")
+            }
+            Spacer()
+            Button(stage.isBusy ? "请稍候" : "关闭", role: .cancel) { dismiss() }
+                .disabled(stage.isBusy)
+                .accessibilityIdentifier("netcatty-cancel")
+            if case .imported = stage {
+                Button("完成") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("netcatty-done")
+            } else {
+                Button("预览") { preview() }
+                    .disabled(!canPreview)
+                    .accessibilityIdentifier("netcatty-preview")
+                Button("确认导入") { confirm() }
+                    .keyboardShortcut(.defaultAction)
+                    // Only a current preview may write: a changed path, service
+                    // or option means the plan on screen is no longer what would
+                    // be imported.
+                    .disabled(!previewIsCurrent || stage.isBusy)
+                    .accessibilityIdentifier("netcatty-confirm")
+            }
+        }
+    }
+
+    // MARK: Actions
+
+    /// Any change to the inputs drops the plan: confirming afterwards would
+    /// import something the user never saw.
+    private func invalidatePreview() {
+        previewed = nil
+        if case .previewed = stage { stage = .options }
+    }
+
+    private func preview() {
+        let request = options.request
+        stage = .previewing
+        message = nil
+        locked = false
+        Task {
+            do {
+                let report = try await workspace.importNetcatty(request, revision: revision)
+                previewed = options
+                stage = .previewed(report)
+            } catch {
+                stage = .options
+                previewed = nil
+                message = error.localizedDescription
+                locked = (error as? DaemonError)?.status == 409
+            }
+        }
+    }
+
+    private func confirm() {
+        // The guard is repeated here rather than trusted from the button's
+        // `disabled`: a stale dialog or a keyboard shortcut can still call this.
+        guard previewIsCurrent, previewed == options else {
+            message = "预览已过期，请重新预览后再确认。"
+            stage = .options
+            return
+        }
+        let request = options.confirmRequest
+        stage = .importing
+        message = nil
+        locked = false
+        Task {
+            do {
+                let report = try await workspace.importNetcatty(request, revision: revision)
+                stage = .imported(report)
+            } catch {
+                stage = .previewed(NetcattyImportReport.empty)
+                // Re-preview is required: a failed import may have written part
+                // of the backup, so the old plan is no longer the truth.
+                previewed = nil
+                stage = .options
+                message = error.localizedDescription
+                locked = (error as? DaemonError)?.status == 409
+            }
+        }
+    }
+
+    /// Opens the same master-password sheet the host editor uses. After it
+    /// succeeds the user must preview again: the store's state is one of the
+    /// inputs the previous plan was built under.
+    private func requestUnlock() {
+        unlock = workspace.credentials.status?.initialized == true ? .unlock : .initialize
+    }
+}
+
+extension NetcattyImportReport {
+    /// A placeholder for the failure path, so `stage` can be reset without a
+    /// second optional. Never shown: the stage moves to `.options` instead.
+    static let empty = NetcattyImportReport(
+        dryRun: true, hostsPlanned: 0, hostsImported: [], hostsSkippedExisting: [],
+        hostsRenamed: [], keysWritten: [], keysSkippedExisting: [], passwordsSealed: 0,
+        groupsCreated: [], snippetsImported: [], snippetsSkippedExisting: [],
+        jumpHostsLinked: 0, warnings: [], forwardsNotImported: [])
+}
