@@ -73,6 +73,18 @@ internal sealed partial class DaemonClient
     internal Task SetGate(bool pause, string? reason, CancellationToken ct) =>
         Write(pause ? "gate/pause" : "gate/resume", JsonContent.Create(new { source = "native", reason }), ct);
 
+    /// <summary>
+    /// PW11: the operator's approval posture. `ask` shows a card for what the policy flags,
+    /// `auto` lets the risk engine pass low and medium on its own, `full` raises no cards at all.
+    /// `blocked` rules still refuse in every posture — "full" is not "no oversight".
+    /// </summary>
+    internal Task<ApprovalMode> ReadApprovalMode(CancellationToken ct) =>
+        ReadReview<ApprovalMode>("approval/mode", ct);
+
+    /// <summary>Sets the posture and returns what the daemon actually persisted.</summary>
+    internal Task<ApprovalMode> SetApprovalMode(string mode, CancellationToken ct) =>
+        Manage<ApprovalMode>(HttpMethod.Put, "approval/mode", new { mode }, ct);
+
     private async Task<T> ReadReview<T>(string path, CancellationToken ct) =>
         await http.GetFromJsonAsync<T>(path, ReviewJson, ct).ConfigureAwait(false) ??
         throw new InvalidDataException($"空响应 {path}");

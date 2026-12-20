@@ -4,7 +4,7 @@
 param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture,
       [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
       [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture, [switch]$SwitchFixture,
-      [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$LargeFixture, [switch]$BroadcastFixture, [switch]$SessionFixture, [string]$SwitchOutput)
+      [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$LargeFixture, [switch]$BroadcastFixture, [switch]$BroadcastUiFixture, [switch]$SessionFixture, [switch]$RecordingFixture, [switch]$DiagnosticsFixture, [switch]$PostureFixture, [switch]$PlaybookFixture, [switch]$LocalEnvFixture, [switch]$AgentFixture, [switch]$SpeedFixture, [switch]$ApprovalPathFixture, [string]$SwitchOutput)
 
 $ErrorActionPreference = 'Stop'
 $path = (Resolve-Path -LiteralPath "$Package/Agent2SSHNative.exe").Path
@@ -647,6 +647,15 @@ if ($WorkspaceFixture) { . "$PSScriptRoot/workspace-view.ps1" }
 if ($ResumeFixture) { . "$PSScriptRoot/sftp-view.ps1"; . "$PSScriptRoot/review-resume-accept.ps1" }
 if ($LargeFixture) { . "$PSScriptRoot/review-large-download.ps1" }
 if ($BroadcastFixture) { . "$PSScriptRoot/review-broadcast-accept.ps1" }
+if ($BroadcastUiFixture) { . "$PSScriptRoot/sftp-view.ps1"; . "$PSScriptRoot/review-broadcast-ui.ps1" }
+if ($RecordingFixture) { . "$PSScriptRoot/review-recording-accept.ps1" }
+if ($DiagnosticsFixture) { . "$PSScriptRoot/review-diagnostics-accept.ps1" }
+if ($PostureFixture) { . "$PSScriptRoot/review-approval-posture.ps1" }
+if ($PlaybookFixture) { . "$PSScriptRoot/review-playbooks-accept.ps1" }
+if ($LocalEnvFixture) { . "$PSScriptRoot/review-local-env-accept.ps1" }
+if ($AgentFixture) { . "$PSScriptRoot/review-agent-integration.ps1" }
+if ($SpeedFixture) { . "$PSScriptRoot/review-replay-speed.ps1" }
+if ($ApprovalPathFixture) { . "$PSScriptRoot/review-broadcast-approval.ps1" }
 if ($SessionFixture) { . "$PSScriptRoot/review-session-accept.ps1" }
 if ($P1Fixture) {
     # The file panel helpers live with the SFTP view; the P1 cards reuse them.
@@ -696,6 +705,15 @@ try {
     if ($SplitFixture) { Test-SplitView; return }
     if ($WorkspaceFixture) { Test-WorkspaceView; return }
     if ($SessionFixture) { Test-SessionSemantics; return }
+    if ($ApprovalPathFixture) { Test-BroadcastApprovalPaths; return }
+    if ($SpeedFixture) { Test-ReplaySpeed; return }
+    if ($AgentFixture) { Test-AgentIntegration; return }
+    if ($LocalEnvFixture) { Test-LocalEnvironments; return }
+    if ($PlaybookFixture) { Test-PlaybooksWindow; return }
+    if ($PostureFixture) { Test-ApprovalPosture; return }
+    if ($DiagnosticsFixture) { Test-DiagnosticsLifecycle; return }
+    if ($RecordingFixture) { Test-RecordingReplay; return }
+    if ($BroadcastUiFixture) { Test-BroadcastDialogUi; return }
     if ($BroadcastFixture) { Test-BroadcastByTerminalId; return }
     if ($LargeFixture) { Test-LargeDownload; return }
     if ($ResumeFixture) { Test-ResumeNonZero; return }

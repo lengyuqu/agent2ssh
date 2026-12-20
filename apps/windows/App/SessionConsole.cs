@@ -30,6 +30,7 @@ public sealed partial class MainWindow
     private bool sessionBusy, sessionsUnavailable;
     private string? sessionNotice;
     private int sessionRead;
+    private int residentRead;
     private DispatcherTimer? sessionClock;
 
     private bool SessionCapable => client != null && !sessionsUnavailable;
@@ -118,15 +119,19 @@ public sealed partial class MainWindow
     private async Task ReadResidentDetail(ResidentSummary summary)
     {
         if (client is not { } source) return;
+        int generation = ++residentRead;
         try
         {
             var detail = await source.ResidentDetail(summary.Id, CancellationToken.None);
-            if (closed || client != source) return;
+            // A slow reply must not overwrite a session the user has since selected, nor one from
+            // a daemon this window no longer talks to.
+            if (closed || client != source || generation != residentRead) return;
+            if (ResidentList.SelectedItem is not ResidentSummary current || current.Id != detail.Id) return;
             residentTail = detail;
         }
         catch (Exception ex)
         {
-            if (!closed) sessionNotice = $"读取常驻输出失败 · {ex.Message}";
+            if (!closed && generation == residentRead) sessionNotice = $"读取常驻输出失败 · {ex.Message}";
         }
         PaintSessions();
     }

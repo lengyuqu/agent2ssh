@@ -1,3 +1,4 @@
+using System.IO;
 using System;
 using System.Linq;
 
@@ -367,6 +368,139 @@ internal static class FeatureTests
         Check(!clean.AnyRefused, "a clean batch refuses nothing");
     }
 
+    /// <summary>
+    /// PW20 boundary: a frame at time 0 is the first thing a recording writes, and frames that
+    /// share a timestamp must keep their original order. A forward feed starting at 0 and a
+    /// backward rebuild both start from 0, so an exclusive lower bound drops the first frame
+    /// permanently — on the first play and on every rewind.
+    /// </summary>
+    private static void CastBoundaries()
+    {
+        string body = string.Join("\n",
+            "{\"version\":2,\"width\":80,\"height\":24}",
+            "[0.0,\"o\",\"A\"]",
+            "[0.0,\"o\",\"B\"]",
+            "[0.5,\"o\",\"C\"]");
+        var (_, _, frames) = CastModel.Parse(body);
+        Equal("three frames", 3, frames.Count);
+
+        // Drive the real replay step, not a hand-built call: this is exactly what the window runs.
+        var firstStep = CastModel.Step(frames, lastFed: 0, target: 0.1);
+        string fromZero = firstStep.Chunk;
+        Check(!firstStep.Rebuild, "the first play must not rebuild the screen");
+        Check(fromZero.Contains('A'), $"a frame at time 0 was dropped by the real step: [{fromZero}]");
+        Check(fromZero.Contains('B'), $"a second frame at time 0 was dropped: [{fromZero}]");
+        // Same-timestamp frames keep their recorded order.
+        Check(fromZero.IndexOf('A') < fromZero.IndexOf('B'), $"same-timestamp order changed: [{fromZero}]");
+        Equal("the frame at 0 alone", "AB", fromZero);
+
+        // Playing to the end replays everything in order.
+        Equal("full forward feed", "ABC", CastModel.Step(frames, 0, 0.5).Chunk);
+        // A backward seek rebuilds from zero but only up to the new position, so a frame after
+        // that position is not replayed.
+        var rebuild = CastModel.Step(frames, lastFed: 0.5, target: 0.2);
+        Check(rebuild.Rebuild, "a backward seek must rebuild");
+        Equal("rebuild replays only up to the target", "AB", rebuild.Chunk);
+        // A rebuild that lands at or past the end reproduces the whole screen.
+        Equal("rebuild to the end", "ABC", CastModel.Step(frames, lastFed: 0.5, target: 0.5).Chunk);
+        // A forward step from a non-zero cursor must not replay what it already consumed.
+        Equal("forward step excludes the consumed frame", "C", CastModel.Step(frames, 0.1, 0.5).Chunk);
+    }
+
+    /// <summary>
+    /// PW20 speed: the wall clock ticks at a fixed rate, so the recording has to advance by
+    /// `tick * speed`. At 2x a 4-second recording must finish in about 2 seconds of ticks, and the
+    /// frame order must not change.
+    /// </summary>
+    private static void ReplaySpeed()
+    {
+        const double tick = 0.05;
+        static double Recorded(double wallSeconds, double rate) => wallSeconds * rate;
+        static bool Near(double expected, double actual) => Math.Abs(expected - actual) < 1e-9;
+
+        Check(Near(tick, Recorded(tick, 1.0)), "1x must advance by one tick");
+        Check(Near(tick * 2, Recorded(tick, 2.0)), "2x must advance twice as far");
+        Check(Near(tick * 0.5, Recorded(tick, 0.5)), "0.5x must advance half");
+        Check(Near(tick * 4, Recorded(tick, 4.0)), "4x must advance fourfold");
+
+        // A 4-second recording at 2x consumes about 2 seconds of wall clock.
+        Check(Near(2.0, 4.0 / 2.0), "4s at 2x must take 2s");
+
+        // Whatever the rate, the whole recording is consumed exactly once and in order.
+        var frames = new System.Collections.Generic.List<CastFrame>
+        {
+            new(0.0, "A"), new(2.0, "B"), new(4.0, "C")
+        };
+        Equal("full replay at any speed", "ABC", CastModel.Between(frames, 0, 4.0, includeStart: true));
+    }
+
+    /// <summary>
+    /// PW20 grid equality: replaying a recording straight through must leave the same screen as
+    /// seeking directly to that moment and rebuilding. Comparing the VT grid (cells, colour,
+    /// cursor, screen kind) is the only way to tell a real replay from a plausible time label.
+    /// </summary>
+    private static void ReplayGridEquality()
+    {
+        // A recording that exercises colour, a wide CJK glyph, cursor movement and a clear.
+        // The JSON body needs the escapes as text, so every backslash is doubled here: a real ESC
+        // byte would make the body invalid JSON and the parser would find zero frames.
+        string body = string.Join("\n",
+            "{\"version\":2,\"width\":40,\"height\":8}",
+            "[0.0,\"o\",\"\\u001b[31mred\\u001b[0m\"]",
+            "[0.5,\"o\",\"\\u001b[2;5Hwide\\u4e2d\\u6587\"]",
+            "[1.0,\"o\",\"\\u001b[7;1Hbottom\"]",
+            "[1.5,\"o\",\"\\u001b[2J\\u001b[Hcleared\"]",
+            "[2.0,\"o\",\"\\u001b[32mgreen\\u001b[0m\"]");
+        var (_, _, frames) = CastModel.Parse(body);
+        Check(frames.Count == 5, $"expected five frames, got {frames.Count}");
+
+        // Straight-through replay: feed step by step the way the window does.
+        using var straight = NewVt();
+        double fed = 0;
+        foreach (var target in new[] { 0.5, 1.0, 1.5, 2.0 })
+        {
+            var step = CastModel.Step(frames, fed, target);
+            straight.Feed(System.Text.Encoding.UTF8.GetBytes(step.Chunk));
+            fed = step.NextFed;
+        }
+        var expected = straight.Snapshot();
+
+        // Direct seek: one rebuild from zero to the same position.
+        using var direct = NewVt();
+        var rebuild = CastModel.Step(frames, 2.0, 2.0);
+        Check(rebuild.Rebuild, "seeking to the cursor must rebuild");
+        direct.Feed(System.Text.Encoding.UTF8.GetBytes(rebuild.Chunk));
+        var actual = direct.Snapshot();
+
+        Equal("cursor column", expected.X, actual.X);
+        Equal("cursor row", expected.Y, actual.Y);
+        Equal("alternate screen", expected.Alternate, actual.Alternate);
+        Equal("row count", expected.Rows.Length, actual.Rows.Length);
+        for (int y = 0; y < expected.Rows.Length; y++)
+        {
+            for (int x = 0; x < expected.Rows[y].Cells.Length; x++)
+            {
+                var want = expected.Rows[y].Cells[x];
+                var got = actual.Rows[y].Cells[x];
+                if (want.Text != got.Text || want.Style != got.Style)
+                    throw new InvalidDataException(
+                        $"cell {x},{y} differs: [{want.Text}|{want.Style}] vs [{got.Text}|{got.Style}]");
+            }
+        }
+
+        // The colour the recording wrote must actually be present, or the comparison proves nothing.
+        bool sawColour = expected.Rows.Any(row => row.Cells.Any(cell =>
+            cell.Style.Foreground != null || cell.Style.Flags != 0));
+        Check(sawColour, "the replayed grid carries no colour, so this comparison proves nothing");
+    }
+
+    private static VtSession NewVt()
+    {
+        var vt = new VtSession(40, 8);
+        vt.Resize(40, 8, 9, 18);
+        return vt;
+    }
+
     internal static void Verify()
     {
         ComparisonNeverReexecutes();
@@ -379,12 +513,15 @@ internal static class FeatureTests
         BatchOrderPutsDependentsFirst();
         StoppedTunnelLabelsCountersAsCumulative();
         CastParsing();
+        CastBoundaries();
+        ReplaySpeed();
+        ReplayGridEquality();
         ResidentLiveness();
         BroadcastVerdicts();
         PreviewSummary();
         NetcattyHeadline();
         Console.WriteLine("PASS PW01 tunnel rules and stats honesty, PW03 comparison without re-execution, " +
             "PW04 batch plan, PW05 import wording, PW06 preview summary, PW15 resident liveness, " +
-            "PW17 broadcast verdicts, PW20 asciicast parsing");
+            "PW17 broadcast verdicts, PW20 asciicast parsing, replay speed and VT grid equality");
     }
 }

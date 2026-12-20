@@ -39,19 +39,24 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <Button x:Name="PlayPause" Content="播放" Width="76"
                     AutomationProperties.AutomationId="RecordingPlayPause"
                     AutomationProperties.Name="播放或暂停回放"/>
-            <Slider Grid.Column="1" x:Name="Scrubber" Minimum="0" Maximum="1" StepFrequency="0.1"
+            <ComboBox Grid.Column="1" x:Name="SpeedPicker" MinWidth="78" VerticalAlignment="Center"
+                      SelectedIndex="1" SelectionChanged="SpeedChanged"
+                      AutomationProperties.AutomationId="RecordingSpeed"
+                      AutomationProperties.Name="回放倍速"/>
+            <Slider Grid.Column="2" x:Name="Scrubber" Minimum="0" Maximum="1" StepFrequency="0.1"
                     VerticalAlignment="Center" AutomationProperties.AutomationId="RecordingScrubber"
                     AutomationProperties.Name="回放进度"/>
-            <TextBlock Grid.Column="2" x:Name="PositionLabel" FontFamily="Cascadia Mono" FontSize="12"
+            <TextBlock Grid.Column="3" x:Name="PositionLabel" FontFamily="Cascadia Mono" FontSize="12"
                        VerticalAlignment="Center" Foreground="#B1C1D8"
                        AutomationProperties.AutomationId="RecordingPosition"/>
-            <TextBlock Grid.Column="3" x:Name="TotalLabel" FontFamily="Cascadia Mono" FontSize="12"
+            <TextBlock Grid.Column="4" x:Name="TotalLabel" FontFamily="Cascadia Mono" FontSize="12"
                        VerticalAlignment="Center" Foreground="#8A99B0" Visibility="Collapsed"/>
-            <Button Grid.Column="3" Content="关闭" Click="CloseWindow" VerticalAlignment="Center"
+            <Button Grid.Column="4" Content="关闭" Click="CloseWindow" VerticalAlignment="Center"
                     AutomationProperties.AutomationId="RecordingClose"/>
         </Grid>
     </Grid>

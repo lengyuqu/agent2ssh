@@ -46,6 +46,7 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
@@ -59,13 +60,17 @@
                         <ComboBox x:Name="SingleTarget" Grid.Column="1" Header="SSH 主机" MinWidth="240"
                                   SelectionChanged="TargetChanged" AutomationProperties.Name="单机目标主机"/>
                         <ComboBox x:Name="LocalTarget" Grid.Column="2" Header="本机环境" MinWidth="150"
+                                  AutomationProperties.AutomationId="LocalTarget"
                                   AutomationProperties.Name="本机环境"/>
                         <Button Grid.Column="3" Content="读取策略" Click="LoadPolicy" VerticalAlignment="Bottom"
                                 AutomationProperties.AutomationId="LoadPolicy"/>
                     </Grid>
-                    <TextBlock Grid.Row="1" x:Name="PolicyText" FontSize="12" Foreground="#8A99B0"
+                    <TextBlock Grid.Row="1" x:Name="LocalEnvironmentNote" FontSize="11" Foreground="#8A99B0"
+                               TextWrapping="Wrap" Margin="0,2,0,0"
+                               AutomationProperties.AutomationId="LocalEnvironmentNote"/>
+                    <TextBlock Grid.Row="2" x:Name="PolicyText" FontSize="12" Foreground="#8A99B0"
                                AutomationProperties.AutomationId="PolicyText"/>
-                    <Expander Grid.Row="2" Header="高级（标准输入、超时、输出上限、force）">
+                    <Expander Grid.Row="3" Header="高级（标准输入、超时、输出上限、force）">
                         <StackPanel Spacing="8" Margin="0,6,0,0">
                             <TextBox x:Name="StdinBox" Header="标准输入（可选）" AcceptsReturn="True" TextWrapping="Wrap"
                                      Height="64" AutomationProperties.Name="标准输入"/>

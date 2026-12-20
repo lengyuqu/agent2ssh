@@ -68,8 +68,16 @@ public sealed partial class MainWindow
         var confirm = new Button { Content = "确认广播", IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Left };
         AutomationProperties.SetAutomationId(confirm, "BroadcastConfirm");
         // Any edit invalidates the preview: the confirmed command must be the previewed one.
+        BroadcastResult? plan = null;
+        BroadcastChoice[] plannedTargets = [];
+        string plannedCommand = "";
+        // Every edit bumps the generation, so a preview that was in flight when the user changed
+        // the command or the targets cannot come back and re-enable the confirmation button.
+        int generation = 0;
         void Invalidate()
         {
+            generation++;
+            plan = null;
             confirm.IsEnabled = false;
             preview.Text = "";
             notice.Text = "命令或目标已变更，请重新预览";
@@ -79,9 +87,6 @@ public sealed partial class MainWindow
         var previewButton = new Button { Content = "预览风险", HorizontalAlignment = HorizontalAlignment.Left };
         AutomationProperties.SetAutomationId(previewButton, "BroadcastPreviewButton");
 
-        BroadcastResult? plan = null;
-        BroadcastChoice[] plannedTargets = [];
-        string plannedCommand = "";
         previewButton.Click += async (_, _) =>
         {
             try
@@ -89,25 +94,37 @@ public sealed partial class MainWindow
                 var chosen = selected.SelectedItems.OfType<BroadcastChoice>().ToArray();
                 string text = command.Text;
                 ValidateBroadcast(text, chosen);
+                int issued = ++generation;
                 previewButton.IsEnabled = false;
-                plan = await source.PreviewBroadcast(text,
+                var answer = await source.PreviewBroadcast(text,
                     chosen.Select(item => new BroadcastTarget(item.TerminalId, item.Host)).ToArray(),
                     CancellationToken.None);
-                if (closed) return;
+                // Discard an answer the user has already invalidated by editing the command or
+                // the target set while this request was in flight.
+                if (closed || issued != generation) return;
+                plan = answer;
                 plannedTargets = chosen;
                 plannedCommand = text;
-                preview.Text = DescribePreview(plan);
-                notice.Text = plan.Targets.Any(item => !item.Authorized)
-                    ? "有目标未通过预检，正式广播时会被拒绝（零发送）"
-                    : plan.RequiresApproval ? "整批需要审批，确认后会等待审批结果" : "可以广播";
-                confirm.IsEnabled = true;
+                preview.Text = DescribePreview(answer);
+                // all_or_nothing means one refused target sends nothing anywhere. Sending that
+                // batch would be a guaranteed no-op, so the confirmation stays disabled and the
+                // user is told which target has to be fixed or removed first.
+                var refused = answer.Targets.Where(item => !item.Authorized).ToArray();
+                notice.Text = refused.Length > 0
+                    ? $"有 {refused.Length} 个目标未通过预检（{string.Join("、", refused.Select(item => item.Host))}），"
+                      + "整批会被拒绝且不会向任何终端发送。请取消勾选这些目标或修正后再预览。"
+                    : answer.RequiresApproval ? "整批需要审批，确认后会等待审批结果" : "可以广播";
+                confirm.IsEnabled = refused.Length == 0;
             }
             catch (Exception error) { notice.Text = error.Message; }
             finally { previewButton.IsEnabled = true; }
         };
+        // A second click while the first send is in flight would deliver the command twice.
+        bool sending = false;
         confirm.Click += async (_, _) =>
         {
-            if (plan == null) return;
+            if (plan == null || sending) return;
+            sending = true;
             try
             {
                 // Re-check the identity of what is about to be sent against what was previewed.
@@ -127,8 +144,26 @@ public sealed partial class MainWindow
                     ? $"已入队 {result.Sent} 个终端（入队不等于远端执行完成）"
                     : "没有任何终端收到命令";
                 HostManagementNotice.Text = notice.Text;
+                // The preview is spent: sending again would need a fresh preview, so the
+                // confirmation stays disabled until the user previews once more.
+                plan = null;
+                generation++;
             }
-            catch (Exception error) { notice.Text = error.Message; confirm.IsEnabled = true; }
+            catch (Exception error)
+            {
+                notice.Text = error.Message;
+                // A reply that never arrived is indeterminate: the batch may already be in
+                // flight, so this does not re-enable the button. Re-preview to send again.
+                if (error is System.Net.Http.HttpRequestException { StatusCode: null }
+                    or OperationCanceledException)
+                {
+                    notice.Text += " · 结果未确认，请重新预览后再决定是否重发";
+                    plan = null;
+                    generation++;
+                }
+                else confirm.IsEnabled = true;
+            }
+            finally { sending = false; }
         };
 
         broadcastBusy = true;

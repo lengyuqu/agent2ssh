@@ -119,6 +119,8 @@ public sealed partial class MainWindow
         client?.Dispose();
         client = null;
         inventory = null;
+        // A posture belongs to the daemon that reported it; a new instance starts fresh.
+        ResetApprovalMode();
         RebuildList();
         ReviewConnectionStatus.Text = "原 daemon 实例或认证已失效，正在重新发现…";
         _ = DiscoverHosts(allowStart: false);
@@ -291,6 +293,8 @@ public sealed partial class MainWindow
 
     private async Task ReadReview(ReviewConnection connection)
     {
+        // PW11: the posture is part of the approval surface, so it is refreshed with it.
+        if (connection == review) _ = LoadApprovalMode(connection.Client);
         connection.Requested++;
         if (connection.Reading) return;
         connection.Reading = true;

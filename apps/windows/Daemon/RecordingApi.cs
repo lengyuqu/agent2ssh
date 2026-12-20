@@ -101,11 +101,38 @@ internal static class CastModel
     /// forward jump replays everything in between; a backward jump needs the screen rebuilt from
     /// the start, which the caller does by clearing and replaying from zero.
     /// </summary>
-    internal static string Between(List<CastFrame> frames, double from, double to) =>
-        string.Concat(frames.Where(frame => frame.Time > from && frame.Time <= to + 0.0001)
+    /// <summary>
+    /// The frames in (from, to], plus the frame at exactly `from` when `includeStart` is set.
+    /// A recording's first frame usually sits at time 0, and both the first play and every
+    /// backward rebuild start feeding from 0 — so that boundary frame has to be included there,
+    /// while a normal forward step must not replay the frame it already consumed.
+    /// </summary>
+    internal static string Between(List<CastFrame> frames, double from, double to, bool includeStart = false) =>
+        string.Concat(frames
+            .Where(frame => (includeStart ? frame.Time >= from - 0.0001 : frame.Time > from + 0.0001)
+                            && frame.Time <= to + 0.0001)
             .Select(frame => frame.Data));
 
     internal static double Total(List<CastFrame> frames) => frames.Count == 0 ? 0 : frames[^1].Time;
+
+    /// <summary>One feed of a replay: whether to rebuild first, the bytes to write, and the new cursor.</summary>
+    internal sealed record FeedStep(bool Rebuild, string Chunk, double NextFed);
+
+    /// <summary>
+    /// The decision the replay window makes for one step, kept here so a test can drive the real
+    /// path instead of a hand-built call. A backward seek rebuilds from zero, and both the first
+    /// play and that rebuild start at zero — so the frame at time 0 must be included there, while
+    /// a normal forward step must not replay the frame it already consumed.
+    /// </summary>
+    internal static FeedStep Step(List<CastFrame> frames, double lastFed, double target)
+    {
+        // A target at or before the cursor means the screen has to be rebuilt: a VT cannot
+        // rewind, and landing exactly on the cursor still means "show me this moment again".
+        bool rebuild = target <= lastFed;
+        double from = rebuild ? 0 : lastFed;
+        string chunk = Between(frames, from, target, includeStart: rebuild || lastFed == 0);
+        return new FeedStep(rebuild, chunk, target);
+    }
 }
 
 /// <summary>
@@ -139,4 +166,11 @@ internal sealed partial class DaemonClient
 
     internal Task<RecordingContent> Recording(Guid id, CancellationToken ct) =>
         ReadReview<RecordingContent>($"recordings/{id:D}", ct);
+
+    /// <summary>
+    /// Deletes one recording. The route requires the literal `confirm=delete`, which is its own
+    /// guard against an accidental call — so this is only reached from a confirmed action.
+    /// </summary>
+    internal Task<RecordingInfo> DeleteRecording(Guid id, CancellationToken ct) =>
+        Manage<RecordingInfo>(HttpMethod.Delete, $"recordings/{id:D}?confirm=delete", null, ct);
 }
