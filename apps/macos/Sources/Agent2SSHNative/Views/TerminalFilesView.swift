@@ -9,6 +9,12 @@ struct TerminalFilesView: View {
     @State private var deleting: DeleteAction?
     @State private var replacing: FileTransferPlan?
     @State private var newName = ""
+    /// Which side's list last took keyboard focus. Space only previews while a
+    /// list holds focus, so the terminal, a path box, the filter field and an
+    /// input method's composition all keep their own space bar.
+    @State private var focusedSide: FileSide?
+    @State private var restarting: TransferFile?
+    @State private var listFocus = FileListFocusRegistry()
 
     private struct NameAction: Identifiable {
         let side: FileSide
@@ -66,12 +72,41 @@ struct TerminalFilesView: View {
             }
         }
         .background(.background)
+        // The overlay sits above the lists so the selection and scroll offset
+        // underneath survive an open/close cycle untouched.
+        .overlay {
+            if let request = files.preview.request {
+                ZStack(alignment: .top) {
+                    Rectangle().fill(.black.opacity(0.06))
+                        .onTapGesture { closePreview() }
+                    FilePreviewView(request: request, content: files.preview.content,
+                                    loading: files.preview.loading, detail: files.preview.detail,
+                                    close: { _ = closePreview() })
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.background)
+                        .padding(6)
+                }
+                .transition(.opacity)
+                .accessibilityIdentifier("file-preview-overlay")
+            }
+        }
+        .background {
+            FilePanelKeyMonitor(
+                registry: listFocus,
+                preview: { side in openPreview(side) },
+                closePreview: { closePreview() },
+                onSideChange: { side in
+                    guard side != focusedSide else { return }
+                    focusedSide = side
+                })
+                .frame(width: 0, height: 0)
+        }
         .task(id: remoteEnabled) {
             if remoteEnabled || !files.local.hasListing { files.loadInitial() }
         }
     }
 
-    private var hasPrompt: Bool { naming != nil || deleting != nil || replacing != nil }
+    private var hasPrompt: Bool { naming != nil || deleting != nil || replacing != nil || restarting != nil }
 
     /// The full file bar: the read-only binding header plus the panel actions.
     private var fileBar: some View {
@@ -141,6 +176,17 @@ struct TerminalFilesView: View {
                 let paths = action.entries.map { FilePath.join(action.directory, $0.name) }
                 let directories = Set(action.entries.filter(\.isDirectory).map { FilePath.join(action.directory, $0.name) })
                 files.remove(action.side, paths: paths, directories: directories, recursive: action.hasDirectory)
+            }
+        } else if let file = restarting {
+            // Restarting is a real decision: it abandons the offset the daemon
+            // still holds and copies from zero. The partial is not deleted —
+            // there is no cleanup contract, so it keeps occupying space.
+            confirmation(title: "重新开始这一项？",
+                         detail: "\(file.label) · \(file.fileName) · 将使用新的 transfer_id 从头复制。之前的部分文件仍占用空间，不会被删除。",
+                         button: "重新开始", id: "file-confirm-restart",
+                         enabled: remoteEnabled, cancel: { restarting = nil }) {
+                restarting = nil
+                files.restartFile(file.id)
             }
         }
     }
@@ -260,6 +306,10 @@ struct TerminalFilesView: View {
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: true))
                 .accessibilityIdentifier("file-\(side.rawValue)-list")
+                // Registers the real table so the space bar can ask "does this
+                // list have the keyboard" instead of guessing.
+                .background(FileListFocusProbe(side: side, registry: listFocus)
+                    .frame(width: 0, height: 0))
                 .overlay {
                     if browser.loading && !browser.hasListing {
                         ProgressView().controlSize(.small)
@@ -393,12 +443,20 @@ struct TerminalFilesView: View {
         .accessibilityIdentifier("file-\(side.rawValue)-entry-\(entry.name)")
         .onTapGesture(count: 2) {
             guard enabled else { return }
+            // A directory still enters itself. A regular file now opens the
+            // read-only preview instead of handing the file to another app:
+            // preview must work the same way on both sides.
             if entry.isDirectory { files.navigate(side, path) }
-            else if side == .local && entry.kind == .regular { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+            else { openPreview(side, entry: entry) }
         }
         .contextMenu {
             if entry.isDirectory {
                 Button("打开目录") { files.navigate(side, path) }.disabled(!enabled)
+            }
+            if entry.kind == .regular {
+                Button("预览", systemImage: "doc.text.magnifyingglass") { openPreview(side, entry: entry) }
+                    .disabled(!enabled || (side == .remote && !remoteEnabled))
+                    .accessibilityIdentifier("file-\(side.rawValue)-preview-\(entry.name)")
             }
             Button(side == .local ? "上传到远端" : "下载到本机") { prepareTransfer(side, entries: [entry]) }
                 .disabled(!remoteEnabled || !browser.settled || !files.browser(side.other).settled || !entry.transferable || hasPrompt || files.running)
@@ -462,21 +520,9 @@ struct TerminalFilesView: View {
             .buttonStyle(.plain)
             .help("\(task.summary)\n目标 \(task.destination)")
             .accessibilityIdentifier("queue-target")
-            if task.isRunning {
-                if let bytes = task.bytes, let total = task.total, total > 0 {
-                    ProgressView(value: Double(min(bytes, total)), total: Double(total))
-                        .frame(width: 80)
-                    Text("\(Self.bytes(bytes)) / \(Self.bytes(total))")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                } else {
-                    ProgressView().controlSize(.mini)
-                }
-            } else {
-                Text(Self.taskState(task.state))
-                    .font(.caption)
-                    .foregroundStyle(task.state == .failed ? .orange : .secondary)
-            }
+            progressOrState(task)
             Spacer(minLength: 4)
+            resumeControls(task)
             if files.transferring {
                 Button(files.stopping ? "正在取消…" : "取消") { files.cancelTransfer() }
                     .buttonStyle(.borderless).font(.caption)
@@ -496,12 +542,81 @@ struct TerminalFilesView: View {
         .accessibilityIdentifier("queue-bar")
     }
 
-    private static func taskState(_ state: TransferTask.State) -> String {
-        switch state {
-        case .running: "进行中"
-        case .finished: "已完成"
-        case .failed: "已失败"
-        case .cancelled: "已取消"
+    /// Progress shows the offset the daemon resumed from alongside the byte
+    /// count, so a continue is visibly a continue and never looks like a copy
+    /// that restarted at zero.
+    @ViewBuilder private func progressOrState(_ task: TransferTask) -> some View {
+        let file = task.progressFile
+        if task.isRunning {
+            if let bytes = file?.bytes, let total = file?.total, total > 0 {
+                ProgressView(value: Double(min(bytes, total)), total: Double(total))
+                    .frame(width: 80)
+                Text("\(Self.bytes(bytes)) / \(Self.bytes(total))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("queue-bytes")
+                if let offset = file?.resumedFrom, offset > 0 {
+                    Text("自 \(Self.bytes(offset)) 继续")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("queue-resumed-from")
+                }
+            } else {
+                ProgressView().controlSize(.mini)
+            }
+        } else {
+            Text(task.stateLabel)
+                .font(.caption)
+                .foregroundStyle(task.state == .failed || task.state == .restartRequired
+                                 ? .orange : .secondary)
+                .accessibilityIdentifier("queue-state")
+            if let offset = file?.resumedFrom, offset > 0 {
+                Text("自 \(Self.bytes(offset)) 继续")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("queue-resumed-from")
+            }
+        }
+    }
+
+    /// Continue / restart / explain. Only offered for a record that really can
+    /// be continued, and never while something is already running on this pane.
+    @ViewBuilder private func resumeControls(_ task: TransferTask) -> some View {
+        if let file = task.files.first(where: \.canContinue), !files.transferring {
+            Button(task.resumableCount > 1 ? "继续传输 \(task.resumableCount) 项" : "继续传输") {
+                files.continueResumable()
+            }
+            .buttonStyle(.borderless).font(.caption)
+            .help("用原来的 transfer_id 从已写入的位置继续，不重新复制已完成的字节")
+            .accessibilityIdentifier("file-continue-transfer")
+            if let reason = file.reason {
+                Image(systemName: "info.circle").font(.caption).foregroundStyle(.secondary)
+                    .help(reason)
+                    .accessibilityLabel("失败原因")
+            }
+        } else if task.state == .restartRequired, let file = task.files.first(where: { $0.state == .restartRequired }) {
+            Button("重新开始") { restarting = file }
+                .buttonStyle(.borderless).font(.caption)
+                .help("使用新的 transfer_id 从头复制。之前的部分文件会保留在磁盘上。")
+                .accessibilityIdentifier("file-restart-transfer")
+            Image(systemName: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                .help(file.reason ?? "daemon 拒绝继续这个部分文件。")
+                .accessibilityLabel("需要重新开始")
+                .accessibilityIdentifier("file-restart-reason")
+        } else if task.state == .unconfirmed {
+            Button("刷新核对") { files.navigate(task.direction.other, files.browser(task.direction.other).path) }
+                .buttonStyle(.borderless).font(.caption)
+                .help("上一次请求的结果未知。先刷新目录核对目标，不会自动重发。")
+                .accessibilityIdentifier("file-verify-transfer")
+        }
+    }
+
+    /// The folded strip's continue entry. A separate helper so the bar itself
+    /// stays a short, readable row — the cancel and fold controls must remain
+    /// easy to see and to audit.
+    @ViewBuilder private func foldedResumeButton(_ task: TransferTask) -> some View {
+        if !files.transferring, task.resumableCount > 0 {
+            Button("继续") { files.continueResumable() }
+                .buttonStyle(.borderless).font(.caption2)
+                .help("用原来的 transfer_id 继续传输")
+                .accessibilityIdentifier("file-continue-transfer-folded")
         }
     }
 
@@ -519,13 +634,15 @@ struct TerminalFilesView: View {
             .buttonStyle(.plain)
             .help("\(task.summary)\n目标 \(task.destination)")
             .accessibilityIdentifier("queue-target-folded")
-            if task.isRunning, let bytes = task.bytes, let total = task.total, total > 0 {
+            if task.isRunning, let file = task.progressFile,
+               let bytes = file.bytes, let total = file.total, total > 0 {
                 Text("\(Int((Double(min(bytes, total)) / Double(total) * 100).rounded()))%")
                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             } else {
-                Text(Self.taskState(task.state)).font(.caption2).foregroundStyle(.secondary)
+                Text(task.stateLabel).font(.caption2).foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
+            foldedResumeButton(task)
             if files.transferring {
                 Button(files.stopping ? "正在取消…" : "取消") { files.cancelTransfer() }
                     .buttonStyle(.borderless).font(.caption2)
@@ -603,6 +720,47 @@ struct TerminalFilesView: View {
     private func name(_ side: FileSide, browser: FileBrowser, entry: FileEntry? = nil) {
         newName = entry?.name ?? ""
         naming = NameAction(side: side, directory: browser.path, entry: entry)
+    }
+
+    // MARK: - Preview
+
+    /// Opens a read-only preview for one row. A directory still enters itself on
+    /// double-click; only a regular file is ever previewed.
+    private func openPreview(_ side: FileSide, entry: FileEntry) {
+        guard side == .local || remoteEnabled else { return }
+        guard entry.kind == .regular else {
+            files.note(entry.isDirectory ? "目录不能预览；双击进入" : "只能预览普通文件")
+            return
+        }
+        files.previewFile(side, entry: entry)
+    }
+
+    /// Space previews whatever the focused list has selected. With no single
+    /// regular file selected the keystroke is consumed and explained, rather
+    /// than silently doing nothing.
+    private func openPreview(_ side: FileSide) {
+        guard side == .local || remoteEnabled else { return }
+        let browser = files.browser(side)
+        guard browser.hasListing else { return }
+        guard let entry = browser.selectedFile else {
+            files.note(browser.selected.isEmpty ? "先选中一个普通文件再按空格预览" : "一次只能预览一个普通文件")
+            return
+        }
+        files.previewFile(side, entry: entry)
+    }
+
+    /// Esc closes the preview and hands focus back to the list it came from, so
+    /// the row and its scroll position are exactly where they were.
+    @discardableResult
+    private func closePreview() -> Bool {
+        guard files.preview.isPresented else { return false }
+        let side = files.preview.request?.side
+        files.preview.close()
+        if let side, let window = session.view.window {
+            window.makeFirstResponder(nil)
+            _ = side
+        }
+        return true
     }
 
     private func confirmName(_ action: NameAction) {
