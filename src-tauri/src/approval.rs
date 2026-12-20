@@ -1011,6 +1011,7 @@ pub fn load_approval_posture() -> ApprovalPosture {
 /// Persist the approval posture, preserving the configured policies.
 pub fn save_approval_posture(posture: ApprovalPosture) -> Result<()> {
     let path = approval_policies_path();
+    let _guard = crate::store::lock_config_file(".approval_policies.lock")?;
     let mut file = if path.exists() {
         toml::from_str::<ApprovalPolicyFile>(&std::fs::read_to_string(&path)?).unwrap_or_default()
     } else {
@@ -1020,7 +1021,9 @@ pub fn save_approval_posture(posture: ApprovalPosture) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&path, toml::to_string_pretty(&file)?)?;
+    // Atomic replacement: a failed or partial write leaves the previous file
+    // in place, so the mode on disk is always one the daemon actually served.
+    crate::store::write_private_text(&path, &toml::to_string_pretty(&file)?)?;
     Ok(())
 }
 

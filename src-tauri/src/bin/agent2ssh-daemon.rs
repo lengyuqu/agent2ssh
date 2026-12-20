@@ -1,7 +1,8 @@
 use agent2ssh::approval::ApprovalRequest as ApprovalRequestType;
 use agent2ssh::approval::{
     approval_action_url, build_approval_context_with_effective_risk, check_approval_required,
-    list_approval_policies, save_approval_policies, ApprovalPolicy,
+    list_approval_policies, load_approval_posture, save_approval_policies, save_approval_posture,
+    ApprovalPolicy, ApprovalPosture,
 };
 use agent2ssh::approval::{
     approval_approve_rewritten, approval_list, approval_request_with_context,
@@ -46,7 +47,8 @@ use agent2ssh::notify::{
     WebhookEvent,
 };
 use agent2ssh::playbook::{
-    dry_run_playbook, list_playbooks_core, run_playbook_core_with_source_and_approved_steps,
+    delete_playbook_core, dry_run_playbook, list_playbooks_core,
+    run_playbook_core_with_source_and_approved_steps, save_playbook_core, validate_playbook,
     Playbook, PlaybookDryRun, PlaybookRunResult,
 };
 use agent2ssh::redaction::{
@@ -1469,7 +1471,9 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "netcatty.import", "sftp.terminal.read", "sftp.terminal.resume"],
+                         "secrets.change-password", "forwards.stats", "netcatty.import", "sftp.terminal.read", "sftp.terminal.resume",
+                         "playbooks.write", "integrations.mcp", "integrations.skills", "cli.path",
+                         "approval.mode", "local-environments.list"],
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
         // a PID read from *a* config dir, and the listener that answers may
@@ -7184,15 +7188,41 @@ async fn main() -> anyhow::Result<()> {
         .route("/approvals/{id}/reject", post(approval_reject))
         .route("/approval/{id}/respond", post(approval_respond_generic))
         .route("/approval/policies", get(list_policies).put(put_policies))
+        .route(
+            "/approval/mode",
+            get(approval_mode_get).put(approval_mode_put),
+        )
         .route("/approval/check", post(approval_check))
         .route("/risk/check", post(risk_check))
         .route("/exec/preview", post(exec_preview))
         .route("/connections", get(connection_status))
         .route("/connections/{host}/connect", post(ssh_connect))
         .route("/connections/{host}/disconnect", post(ssh_disconnect))
-        .route("/playbooks", get(list_playbooks))
+        .route("/playbooks", get(list_playbooks).post(playbook_save))
         .route("/playbooks/run", post(run_playbook))
+        .route("/playbooks/{name}", delete(playbook_delete))
         .route("/playbooks/{name}/dry-run", post(dry_run_playbook_handler))
+        .route("/local-environments", get(local_environments_list))
+        .route("/integrations/mcp", get(mcp_integrations_list))
+        .route(
+            "/integrations/mcp/{agentId}",
+            post(mcp_integration_configure).delete(mcp_integration_uninstall),
+        )
+        .route("/integrations/skills", get(skill_integrations_list))
+        .route(
+            "/integrations/skills/install",
+            post(skill_integration_install),
+        )
+        .route(
+            "/integrations/skills/{harnessId}",
+            delete(skill_integration_uninstall),
+        )
+        .route(
+            "/cli/path",
+            get(cli_path_get)
+                .post(cli_path_install)
+                .delete(cli_path_remove),
+        )
         .route("/daemons", get(list_daemons))
         .route("/daemons/view", get(daemons_view))
         .route("/daemons/{alias}/exec", post(proxy_exec))
@@ -7291,6 +7321,267 @@ async fn main() -> anyhow::Result<()> {
         Some(serde_json::json!({ "pid": std::process::id(), "pid_file_removed": pid_removed })),
     );
     Ok(())
+}
+
+// ── Native contract routes (PA04 / PA06 / PA07 / PA08 / PA09 / PA13) ────────
+
+/// Map an integration failure to the status the contract promises: unknown
+/// client/harness is 404, an undetected client or invalid config is 400, and
+/// an unexpected local failure is 500 with the message still readable.
+fn integration_err(error: agent2ssh::integrate::IntegrationError) -> (StatusCode, Json<ErrorBody>) {
+    use agent2ssh::integrate::IntegrationError as Error;
+    match error {
+        Error::Unknown(message) => err(StatusCode::NOT_FOUND, message),
+        Error::NotDetected(message) | Error::Invalid(message) => {
+            err(StatusCode::BAD_REQUEST, message)
+        }
+        Error::Internal(message) => err(StatusCode::INTERNAL_SERVER_ERROR, message),
+    }
+}
+
+// PA09 · Agent approval posture
+
+#[derive(Debug, Deserialize)]
+struct ApprovalModeBody {
+    mode: String,
+}
+
+async fn approval_mode_get(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    Ok(Json(serde_json::json!({
+        "mode": load_approval_posture().as_str(),
+    })))
+}
+
+async fn approval_mode_put(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<ApprovalModeBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let posture = ApprovalPosture::parse(&body.mode).ok_or_else(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "unknown approval mode '{}'; expected ask, auto or full",
+                body.mode
+            ),
+        )
+    })?;
+    save_approval_posture(posture).map_err(|error| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to save approval mode: {error}"),
+        )
+    })?;
+    // Read back what was persisted rather than echoing the request: the
+    // response is the value the next authorization will actually consult.
+    Ok(Json(serde_json::json!({
+        "mode": load_approval_posture().as_str(),
+    })))
+}
+
+// PA04 · Playbook write / delete
+
+async fn playbook_save(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(playbook): Json<Playbook>,
+) -> Result<Json<Playbook>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let normalized = validate_playbook(playbook).map_err(|error| {
+        err(
+            StatusCode::BAD_REQUEST,
+            format!("invalid playbook: {error}"),
+        )
+    })?;
+    let saved = save_playbook_core(normalized).map_err(|error| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to save playbook: {error}"),
+        )
+    })?;
+    Ok(Json(saved))
+}
+
+async fn playbook_delete(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    if name.trim().is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "playbook name is required"));
+    }
+    let deleted = delete_playbook_core(&name).map_err(|error| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to delete playbook: {error}"),
+        )
+    })?;
+    Ok(Json(serde_json::json!({ "deleted": deleted })))
+}
+
+// PA13 · Local execution environments
+
+async fn local_environments_list(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    Ok(Json(serde_json::json!({
+        "environments": agent2ssh::local_environments::list_environment_entries(),
+    })))
+}
+
+// PA06 · MCP client integration
+
+#[derive(Debug, Deserialize)]
+struct McpIntegrationActionBody {
+    #[serde(default)]
+    action: Option<String>,
+}
+
+async fn mcp_integrations_list(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<Vec<agent2ssh::integrate::McpIntegrationStatus>>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::integrate::list_mcp_integrations()
+        .map(Json)
+        .map_err(integration_err)
+}
+
+async fn mcp_integration_configure(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(agent_id): Path<String>,
+    Json(body): Json<McpIntegrationActionBody>,
+) -> Result<Json<agent2ssh::integrate::McpIntegrationStatus>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let action = body
+        .action
+        .as_deref()
+        .unwrap_or("configure")
+        .trim()
+        .to_ascii_lowercase();
+    let rebind = match action.as_str() {
+        "configure" => false,
+        "rebind" => true,
+        other => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                format!("unknown action '{other}'; expected configure or rebind"),
+            ))
+        }
+    };
+    agent2ssh::integrate::configure_mcp_integration(&agent_id, rebind)
+        .map(Json)
+        .map_err(integration_err)
+}
+
+async fn mcp_integration_uninstall(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(agent_id): Path<String>,
+) -> Result<Json<agent2ssh::integrate::McpIntegrationStatus>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::integrate::uninstall_mcp_integration(&agent_id)
+        .map(Json)
+        .map_err(integration_err)
+}
+
+// PA07 · Agent Skill harnesses
+
+#[derive(Debug, Deserialize)]
+struct SkillInstallBody {
+    #[serde(alias = "harnessId")]
+    harness_id: String,
+}
+
+async fn skill_integrations_list(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<Vec<agent2ssh::integrate::SkillIntegrationStatus>>, (StatusCode, Json<ErrorBody>)>
+{
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::integrate::list_skill_integrations()
+        .map(Json)
+        .map_err(integration_err)
+}
+
+async fn skill_integration_install(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<SkillInstallBody>,
+) -> Result<Json<agent2ssh::integrate::SkillIntegrationStatus>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    if body.harness_id.trim().is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "harness_id is required"));
+    }
+    agent2ssh::integrate::install_skill_integration(body.harness_id.trim())
+        .map(Json)
+        .map_err(integration_err)
+}
+
+async fn skill_integration_uninstall(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(harness_id): Path<String>,
+) -> Result<Json<agent2ssh::integrate::SkillIntegrationStatus>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::integrate::uninstall_skill_integration(&harness_id)
+        .map(Json)
+        .map_err(integration_err)
+}
+
+// PA08 · CLI PATH
+
+async fn cli_path_get(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<agent2ssh::cli_path::CliPathRouteStatus>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::cli_path::cli_path_status_route()
+        .map(Json)
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))
+}
+
+async fn cli_path_install(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<agent2ssh::cli_path::CliPathRouteStatus>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::cli_path::install_cli_path_route()
+        .map(Json)
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))
+}
+
+async fn cli_path_remove(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<agent2ssh::cli_path::CliPathRouteStatus>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::cli_path::remove_cli_path_route()
+        .map(Json)
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 #[cfg(test)]

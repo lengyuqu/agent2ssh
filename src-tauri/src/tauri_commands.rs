@@ -83,10 +83,9 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::app_state::app_state;
-#[cfg(not(windows))]
-use crate::shell_profile::{build_shell_profile_line, SHELL_PROFILE_SENTINEL};
 
 mod mcp_agent_config;
+pub use crate::cli_path::CliPathStatus;
 pub use mcp_agent_config::{
     agent_skill_status, configure_mcp_agent, install_agent_skill, install_skill_harness,
     list_mcp_agent_configs, list_skill_harnesses, uninstall_agent_skill, uninstall_mcp_agent,
@@ -115,20 +114,6 @@ pub struct DaemonControlResult {
     pub diagnosis: Option<crate::daemon_control::DaemonStatusReport>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CliPathStatus {
-    pub cli_dir: String,
-    pub cli_path: String,
-    pub mcp_path: String,
-    pub cli_exists: bool,
-    pub mcp_exists: bool,
-    pub in_process_path: bool,
-    pub in_user_path: bool,
-    pub installed: bool,
-    pub message: String,
-}
-
 fn bundled_daemon_binary_path() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe
@@ -142,172 +127,6 @@ fn bundled_daemon_binary_path() -> Result<PathBuf, String> {
         "daemon sidecar not found at {}",
         candidate.display()
     ))
-}
-
-fn bundled_cli_dir() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe
-        .parent()
-        .ok_or_else(|| "failed to resolve current executable directory".to_string())?;
-    let cli = dir.join(format!("agent2ssh{}", std::env::consts::EXE_SUFFIX));
-    let mcp = dir.join(format!("agent2ssh-mcp{}", std::env::consts::EXE_SUFFIX));
-    if cli.exists() || mcp.exists() {
-        return Ok(dir.to_path_buf());
-    }
-    Err(format!(
-        "agent2ssh CLI binaries not found near {}",
-        exe.display()
-    ))
-}
-
-fn normalize_path_segment(path: &Path) -> String {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    path.to_string_lossy()
-        .trim()
-        .trim_end_matches(['\\', '/'])
-        .to_ascii_lowercase()
-}
-
-/// PATH entry separator: `;` on Windows, `:` everywhere else.
-///
-/// `shell_profile.rs` writes POSIX profiles with `:`, so splitting on `;` made
-/// `path_contains_dir` treat the whole Unix PATH as a single segment and always
-/// report `false`.
-const PATH_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
-
-fn path_contains_dir(raw_path: &str, dir: &Path) -> bool {
-    let expected = normalize_path_segment(dir);
-    raw_path
-        .split(PATH_SEPARATOR)
-        .map(str::trim)
-        .filter(|segment| !segment.is_empty())
-        .any(|segment| normalize_path_segment(Path::new(segment)) == expected)
-}
-
-fn current_process_path_contains(dir: &Path) -> bool {
-    std::env::var("PATH")
-        .map(|path| path_contains_dir(&path, dir))
-        .unwrap_or(false)
-}
-
-#[cfg(windows)]
-fn read_user_path_value() -> Result<String, String> {
-    let output = crate::win_proc::no_window(Command::new("reg.exe"))
-        .args(["query", "HKCU\\Environment", "/v", "Path"])
-        .output()
-        .map_err(|e| format!("failed to query user PATH: {e}"))?;
-    if !output.status.success() {
-        return Ok(String::new());
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines() {
-        let trimmed = line.trim_start();
-        if !trimmed
-            .get(..4)
-            .map(|prefix| prefix.eq_ignore_ascii_case("Path"))
-            .unwrap_or(false)
-        {
-            continue;
-        }
-        let mut parts = trimmed
-            .splitn(3, char::is_whitespace)
-            .filter(|part| !part.is_empty());
-        let _name = parts.next();
-        let value_type = parts.next();
-        let value = parts.next();
-        if matches!(value_type, Some("REG_SZ") | Some("REG_EXPAND_SZ")) {
-            return Ok(value.unwrap_or_default().trim().to_string());
-        }
-    }
-    Ok(String::new())
-}
-
-#[cfg(not(windows))]
-fn read_user_path_value() -> Result<String, String> {
-    // B51: On Linux/macOS, the "user PATH" is assembled from shell profile files.
-    // We read the current process PATH as a baseline, which reflects the
-    // effective PATH after all profile scripts have run.
-    Ok(std::env::var("PATH").unwrap_or_default())
-}
-
-#[cfg(windows)]
-fn write_user_path_value(path_value: &str) -> Result<(), String> {
-    let status = crate::win_proc::no_window(Command::new("reg.exe"))
-        .args([
-            "add",
-            "HKCU\\Environment",
-            "/v",
-            "Path",
-            "/t",
-            "REG_EXPAND_SZ",
-            "/d",
-            path_value,
-            "/f",
-        ])
-        .status()
-        .map_err(|e| format!("failed to write user PATH: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("reg.exe failed to write user PATH: {status}"))
-    }
-}
-
-/// Windows-only: the user PATH is a single registry string, so it is rewritten
-/// wholesale. Non-Windows goes through the shell-profile helpers instead.
-#[cfg(windows)]
-fn append_user_path_dir(path_value: &str, dir: &Path) -> String {
-    let dir = dir.to_string_lossy();
-    let trimmed = path_value.trim().trim_end_matches(';');
-    if trimmed.is_empty() {
-        dir.to_string()
-    } else {
-        format!("{trimmed};{dir}")
-    }
-}
-
-/// Windows-only counterpart of [`append_user_path_dir`].
-#[cfg(windows)]
-fn remove_user_path_dir(path_value: &str, dir: &Path) -> String {
-    let expected = normalize_path_segment(dir);
-    path_value
-        .split(';')
-        .map(str::trim)
-        .filter(|segment| !segment.is_empty())
-        .filter(|segment| normalize_path_segment(Path::new(segment)) != expected)
-        .collect::<Vec<_>>()
-        .join(";")
-}
-
-fn cli_path_status_with_message(message: String) -> Result<CliPathStatus, String> {
-    let cli_dir = bundled_cli_dir()?;
-    let cli_path = cli_dir.join(format!("agent2ssh{}", std::env::consts::EXE_SUFFIX));
-    let mcp_path = cli_dir.join(format!("agent2ssh-mcp{}", std::env::consts::EXE_SUFFIX));
-    let user_path = read_user_path_value()?;
-    let in_user_path = path_contains_dir(&user_path, &cli_dir);
-    let in_process_path = current_process_path_contains(&cli_dir);
-    let cli_exists = cli_path.exists();
-    let mcp_exists = mcp_path.exists();
-
-    // B51: On non-Windows, also check if the shell profile has the entry,
-    // since the process PATH may not reflect newly added profile lines.
-    #[cfg(not(windows))]
-    let installed =
-        cli_exists && mcp_exists && (in_user_path || in_process_path || shell_profile_has_entry());
-    #[cfg(windows)]
-    let installed = cli_exists && mcp_exists && in_user_path;
-
-    Ok(CliPathStatus {
-        cli_dir: cli_dir.display().to_string(),
-        cli_path: cli_path.display().to_string(),
-        mcp_path: mcp_path.display().to_string(),
-        cli_exists,
-        mcp_exists,
-        in_process_path,
-        in_user_path,
-        installed,
-        message,
-    })
 }
 
 // ── Host management ──────────────────────────────────────────────────────────
@@ -2382,183 +2201,17 @@ pub fn delete_recording(id: String, confirmed: bool) -> Result<RecordingInfo, St
 
 #[tauri::command]
 pub fn get_cli_path_status() -> Result<CliPathStatus, String> {
-    cli_path_status_with_message("CLI PATH status loaded.".to_string())
-}
-
-// ── B51: Cross-platform CLI install (Linux/macOS shell profile) ─────────────
-// On Windows, PATH is managed via the registry (HKCU\Environment\Path).
-// On Linux/macOS, we modify the user's shell profile to add/remove an
-// `export PATH=...` line tagged with a sentinel comment.
-
-#[cfg(not(windows))]
-fn detect_shell_profiles() -> Vec<std::path::PathBuf> {
-    use std::path::PathBuf;
-    let home = std::env::var("HOME").unwrap_or_default();
-    if home.is_empty() {
-        return Vec::new();
-    }
-    let home = PathBuf::from(home);
-
-    let mut profiles = Vec::new();
-
-    // Bash: ~/.bashrc (Linux), ~/.bash_profile (macOS login shell)
-    profiles.push(home.join(".bashrc"));
-    profiles.push(home.join(".bash_profile"));
-
-    // Zsh: ~/.zshrc (most common on macOS)
-    profiles.push(home.join(".zshrc"));
-
-    // Fish: ~/.config/fish/config.fish
-    let fish_config = home.join(".config").join("fish").join("config.fish");
-    profiles.push(fish_config);
-
-    // Filter to only existing files
-    profiles.into_iter().filter(|p| p.exists()).collect()
-}
-
-#[cfg(not(windows))]
-fn append_shell_profile_entry(dir: &Path) -> Result<usize, String> {
-    let profiles = detect_shell_profiles();
-    if profiles.is_empty() {
-        return Err(
-            "No shell profile files found (~/.bashrc, ~/.zshrc, ~/.config/fish/config.fish). \
-             Please add the CLI directory to your PATH manually."
-                .to_string(),
-        );
-    }
-    let mut modified = 0;
-    for profile in &profiles {
-        let content = std::fs::read_to_string(profile)
-            .map_err(|e| format!("failed to read {}: {e}", profile.display()))?;
-
-        // Check if already present
-        if content.lines().any(|l| l.contains(SHELL_PROFILE_SENTINEL)) {
-            continue;
-        }
-
-        let line = build_shell_profile_line(profile, dir);
-
-        // Append the PATH export line
-        let new_content = if content.is_empty() || content.ends_with('\n') {
-            format!("{content}{line}\n")
-        } else {
-            format!("{content}\n{line}\n")
-        };
-
-        std::fs::write(profile, new_content)
-            .map_err(|e| format!("failed to write {}: {e}", profile.display()))?;
-        modified += 1;
-    }
-    Ok(modified)
-}
-
-#[cfg(not(windows))]
-fn remove_shell_profile_entry(_dir: &Path) -> Result<usize, String> {
-    let profiles = detect_shell_profiles();
-    if profiles.is_empty() {
-        return Err("No shell profile files found.".to_string());
-    }
-    let mut modified = 0;
-    for profile in &profiles {
-        let content = std::fs::read_to_string(profile)
-            .map_err(|e| format!("failed to read {}: {e}", profile.display()))?;
-
-        // Remove lines containing the sentinel
-        let new_content: String = content
-            .lines()
-            .filter(|line| !line.contains(SHELL_PROFILE_SENTINEL))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        // Add trailing newline if we have content
-        let new_content = if new_content.is_empty() {
-            new_content
-        } else {
-            format!("{new_content}\n")
-        };
-
-        if new_content != content {
-            std::fs::write(profile, new_content)
-                .map_err(|e| format!("failed to write {}: {e}", profile.display()))?;
-            modified += 1;
-        }
-    }
-    Ok(modified)
-}
-
-#[cfg(not(windows))]
-fn shell_profile_has_entry() -> bool {
-    let profiles = detect_shell_profiles();
-    profiles.iter().any(|profile| {
-        std::fs::read_to_string(profile)
-            .map(|content| content.contains(SHELL_PROFILE_SENTINEL))
-            .unwrap_or(false)
-    })
+    crate::cli_path::get_cli_path_status()
 }
 
 #[tauri::command]
 pub fn install_cli_to_path() -> Result<CliPathStatus, String> {
-    let cli_dir = bundled_cli_dir()?;
-
-    #[cfg(windows)]
-    {
-        let user_path = read_user_path_value()?;
-        if path_contains_dir(&user_path, &cli_dir) {
-            return cli_path_status_with_message(
-                "Agent2SSH CLI is already in user PATH.".to_string(),
-            );
-        }
-        let next_path = append_user_path_dir(&user_path, &cli_dir);
-        write_user_path_value(&next_path)?;
-    }
-
-    #[cfg(not(windows))]
-    {
-        if shell_profile_has_entry() {
-            return cli_path_status_with_message(
-                "Agent2SSH CLI is already in shell profile PATH.".to_string(),
-            );
-        }
-        let modified = append_shell_profile_entry(&cli_dir)?;
-        if modified == 0 {
-            return Err("Failed to modify any shell profile files.".to_string());
-        }
-    }
-
-    cli_path_status_with_message(
-        "Agent2SSH CLI added to PATH. Restart terminals or Codex sessions to pick it up."
-            .to_string(),
-    )
+    crate::cli_path::install_cli_to_path()
 }
 
 #[tauri::command]
 pub fn remove_cli_from_path() -> Result<CliPathStatus, String> {
-    let cli_dir = bundled_cli_dir()?;
-
-    #[cfg(windows)]
-    {
-        let user_path = read_user_path_value()?;
-        if !path_contains_dir(&user_path, &cli_dir) {
-            return cli_path_status_with_message("Agent2SSH CLI is not in user PATH.".to_string());
-        }
-        let next_path = remove_user_path_dir(&user_path, &cli_dir);
-        write_user_path_value(&next_path)?;
-    }
-
-    #[cfg(not(windows))]
-    {
-        if !shell_profile_has_entry() {
-            return cli_path_status_with_message(
-                "Agent2SSH CLI is not in shell profile PATH.".to_string(),
-            );
-        }
-        let _ = remove_shell_profile_entry(&cli_dir)?;
-    }
-
-    cli_path_status_with_message(
-        "Agent2SSH CLI removed from PATH. Restart terminals or Codex sessions to pick it up."
-            .to_string(),
-    )
+    crate::cli_path::remove_cli_from_path()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

@@ -2,6 +2,7 @@ pub mod anomaly;
 pub mod app_state;
 pub mod approval;
 pub mod backup_crypto;
+pub mod cli_path;
 pub mod config_cache;
 pub mod config_pair;
 pub mod config_repair;
