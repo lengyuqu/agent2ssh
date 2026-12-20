@@ -277,6 +277,9 @@ public sealed partial class MainWindow
             view.Renderer.Draw(sender, args.DrawingSession, image, fontSize,
                 (float)(size.CellWidth / dpiScale), (float)(size.CellHeight / dpiScale),
                 selected ? selection : null, selected && focused, selected ? preedit : "");
+            // Keep the IME host on the cursor, so a Chinese candidate window opens where the
+            // caret is instead of at a fixed corner of the terminal.
+            if (selected) PositionInput();
             if (selected) Status.Text = pane == null ? $"Ghostty VT {version}   ·   回读成功   #{generation}" : $"Ghostty VT {version}";
         }
         catch (Exception ex) when (!sender.Device.IsDeviceLost(ex.HResult))

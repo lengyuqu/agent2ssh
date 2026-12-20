@@ -67,7 +67,20 @@ public sealed partial class MainWindow : Window
         Root.Loaded += (_, _) =>
         {
             double scale = Root.XamlRoot.RasterizationScale;
-            AppWindow.ResizeClient(new SizeInt32((int)(970 * scale), (int)(690 * scale)));
+            // ResizeClient takes physical pixels, so the logical size is scaled up. On a small or
+            // high-DPI display that can exceed the work area, which would open the window partly
+            // off-screen — clamp to what the display actually offers.
+            var area = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(
+                AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Primary);
+            int width = (int)(970 * scale);
+            int height = (int)(690 * scale);
+            if (area != null)
+            {
+                var work = area.WorkArea;
+                width = Math.Min(width, (int)(work.Width * 0.92));
+                height = Math.Min(height, (int)(work.Height * 0.92));
+            }
+            AppWindow.ResizeClient(new SizeInt32(width, height));
             Root.XamlRoot.Changed += RootChanged;
             TerminalPage.SizeChanged += (_, _) => SizeFilePanel();
             Root.DispatcherQueue.TryEnqueue(() =>
