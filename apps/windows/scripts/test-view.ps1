@@ -673,6 +673,13 @@ $layoutState = Join-Path ([IO.Directory]::CreateTempSubdirectory('Agent2SSH-Layo
 $layoutStart = [Diagnostics.ProcessStartInfo]::new($path)
 $layoutStart.UseShellExecute = $false
 $layoutStart.Environment['AGENT2SSH_LAYOUT_DIR'] = $layoutState
+# Pin the user home for the whole run: the daemon resolves client config paths through
+# `dirs::home_dir()`, which reads USERPROFILE on Windows. Without this an integration test
+# would write into the real user profile.
+if ($env:AGENT2SSH_CONFIG_DIR) {
+    $layoutStart.Environment['HOME'] = $env:AGENT2SSH_CONFIG_DIR
+    $layoutStart.Environment['USERPROFILE'] = $env:AGENT2SSH_CONFIG_DIR
+}
 $app=[Diagnostics.Process]::Start($layoutStart)
 $viewFailed = $false
 try {

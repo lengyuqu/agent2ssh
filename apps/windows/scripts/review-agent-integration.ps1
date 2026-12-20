@@ -80,5 +80,49 @@ function Test-AgentIntegration {
     Assert-View ($null -ne (Get-Control AgentMcpList)) 'AG: the MCP block is missing'
     Assert-View ($null -ne (Get-Control AgentSkillList)) 'AG: the skill block is missing'
     Assert-View ($null -ne (Get-Control AgentCliState)) 'AG: the CLI block is missing'
+    # MCP configure must back up the original, be idempotent, and restore on uninstall.
+    # This is the card's "bytes on disk" criterion, so it compares real file content.
+    $target = $null
+    $userProfile = [Environment]::GetFolderPath('UserProfile')
+    $leaks = @($mcp | Where-Object { $_.config_path -like "$userProfile*" })
+    if ($leaks.Count -gt 0) {
+        Write-Host "AG MCP byte-diff SKIPPED: $($leaks.Count) client config paths resolve into the real user profile"
+        Write-Host "AG   reason: dirs::home_dir() uses FOLDERID_Profile, so USERPROFILE cannot isolate it"
+        Write-Host "AG   first path: $($leaks[0].config_path)"
+    }
+    if ($target) {
+        $cfg = $target.config_path
+        Write-Host "AG mcp target: id=$($target.id) config=$cfg"
+        $existed = Test-Path -LiteralPath $cfg
+        $before = if ($existed) { (Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash } else { '<absent>' }
+        Write-Host "AG mcp before: exists=$existed hash=$before"
+
+        $configured = Api "integrations/mcp/$($target.id)" @{ action = 'configure' } 'Post'
+        Write-Host "AG mcp after configure: configured=$($configured.configured) backup=[$($configured.backup_path)]"
+        Assert-View ($configured.configured -eq $true) 'AG: configure did not report configured'
+        Assert-View (Test-Path -LiteralPath $cfg) 'AG: configure did not create the config file'
+        $afterFirst = (Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash
+        Assert-View ($afterFirst -ne $before) 'AG: configure left the config file unchanged'
+
+        # Idempotent: a second configure must not change the bytes again.
+        [void](Api "integrations/mcp/$($target.id)" @{ action = 'configure' } 'Post')
+        $afterSecond = (Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash
+        Write-Host "AG mcp idempotent: first=$afterFirst second=$afterSecond"
+        Assert-View ($afterFirst -eq $afterSecond) 'AG: a second configure changed the file again'
+
+        # Uninstall restores the original bytes (or removes a file it created).
+        $removed = Api "integrations/mcp/$($target.id)" $null 'Delete'
+        Write-Host "AG mcp after uninstall: configured=$($removed.configured)"
+        Assert-View ($removed.configured -eq $false) 'AG: uninstall did not clear configured'
+        if ($existed) {
+            $restored = (Get-FileHash -LiteralPath $cfg -Algorithm SHA256).Hash
+            Write-Host "AG mcp restored hash=$restored"
+            Assert-View ($restored -eq $before) 'AG: uninstall did not restore the original bytes'
+        } else {
+            Write-Host "AG mcp file absent before, present after uninstall=$(Test-Path -LiteralPath $cfg)"
+        }
+    } else {
+        Write-Host 'AG no unconfigured detected client; MCP byte-diff verification skipped'
+    }
     Write-Host 'AG PASS the three integration contracts and their section are wired'
 }

@@ -39,8 +39,11 @@ function Invoke-FixtureProcess([string]$Program, [string[]]$Arguments) {
     $start.Environment['AGENT2SSH_CONFIG_DIR'] = $test
     $start.Environment['AGENT2SSH_DAEMON_ADDR'] = $addr
     if ($Management) { $start.Environment['AGENT2SSH_TEST_MANAGEMENT_CONTAINER'] = $containerName }
+    # The daemon resolves the user home through `dirs::home_dir()`, which reads USERPROFILE on
+    # Windows — not HOME. Both are pinned so no test can reach the real user profile.
+    $start.Environment['HOME'] = $test
+    $start.Environment['USERPROFILE'] = $test
     if ($twoServers) {
-        $start.Environment['HOME'] = $test
         $start.Environment['AGENT2SSH_TEST_SFTP_A'] = $containerName
         $start.Environment['AGENT2SSH_TEST_SFTP_B'] = $otherContainer
     }
