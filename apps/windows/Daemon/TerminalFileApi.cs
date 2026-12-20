@@ -46,7 +46,10 @@ internal sealed record TerminalFileResult(bool Ok, ulong? Bytes,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Content = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ulong? Size = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Truncated = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Encoding = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Encoding = null,
+    // PA03: the offset the daemon actually resumed from. Zero means the transfer started at the
+    // beginning, so it must never be reported as a continuation.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ulong? ResumedFrom = null);
 internal sealed record TerminalFileProgress(ulong Bytes, ulong? Total);
 
 internal sealed class TerminalFileRateLimitException(int seconds, string message)
@@ -73,10 +76,11 @@ internal sealed class TerminalFileApi(DaemonClient daemon, Guid terminal)
         daemon.TerminalFiles<TerminalFilePreview>(Route,
             new TerminalFileRequest("read", path, MaxBytes: maxBytes), ct, readOnly: true);
 
-    internal async Task Run(TerminalFileRequest request, CancellationToken ct)
+    internal async Task<TerminalFileResult> Run(TerminalFileRequest request, CancellationToken ct)
     {
         var result = await daemon.TerminalFiles<TerminalFileResult>(Route, request, ct).ConfigureAwait(false);
         if (!result.Ok) throw new ManagementResultUnknownException(new InvalidDataException("daemon 未确认文件操作"));
+        return result;
     }
 
     internal Task<TerminalFileProgress> Progress(Guid id, CancellationToken ct) =>

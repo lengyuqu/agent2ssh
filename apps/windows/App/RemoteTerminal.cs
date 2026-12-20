@@ -51,6 +51,8 @@ public sealed partial class MainWindow
 
     private void ShowActivity(object sender, RoutedEventArgs e)
     {
+        PopulateActivityFilters();
+        PopulateAuditFilters();
         ReviewTabs.SelectedIndex = ActivityPaneIndex;
         Page(ActivityPage);
         UpdateActivity();

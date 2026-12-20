@@ -20,7 +20,15 @@ try {
               '--target-dir', "$root/.build/rust", '--no-default-features')
     cargo @rust --bin agent2ssh
     cargo @rust --features daemon --bin agent2ssh-daemon
-    dotnet publish $project -c Release --no-restore -o $out
+    # Stamp the build with the commit it came from. Without this the assembly carries only the
+    # csproj version, so a package built from an older tree looks identical to a current one —
+    # which is exactly how a delivered package once reported the wrong base commit.
+    $commit = (git rev-parse HEAD).Trim()
+    $dirty = [bool](git status --porcelain)
+    $buildVersion = if ($dirty) { "0.6.0-w10+$commit.dirty" } else { "0.6.0-w10+$commit" }
+    dotnet publish $project -c Release --no-restore -o $out `
+        -p:Version="$buildVersion" -p:InformationalVersion="$buildVersion"
+    if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
 
     $tools = New-Item -ItemType Directory -Path "$out/tools"
     $licenses = New-Item -ItemType Directory -Path "$out/licenses"
@@ -48,8 +56,8 @@ try {
     if ($dllHash -ne (Get-FileHash "$vt/bin/ghostty-vt.dll").Hash) { throw 'Published Ghostty DLL mismatch' }
     [ordered]@{
         phase = 'W10'
-        baseCommit = (git rev-parse HEAD)
-        workingTreeModified = [bool](git status --porcelain)
+        baseCommit = $commit
+        workingTreeModified = $dirty
         architecture = 'win-x64'
         dotnetSdk = (dotnet --version)
         dotnetRuntime = $runtime

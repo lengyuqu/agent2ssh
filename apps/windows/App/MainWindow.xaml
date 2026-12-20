@@ -344,6 +344,9 @@
                 <Button x:Name="SnippetButton" Click="OpenSnippetMenu" Content="片段"
                         ToolTipService.ToolTip="插入命令片段（不回车）"
                         AutomationProperties.Name="命令片段"/>
+                <Button x:Name="BroadcastButton" Click="OpenBroadcast" Content="广播"
+                        ToolTipService.ToolTip="向多个已连接终端广播一条命令"
+                        AutomationProperties.Name="终端广播"/>
                 <Button x:Name="ExecuteButton" Click="ShowExecutionForSelectedHost" Content="执行"
                         ToolTipService.ToolTip="打开执行工作台（单机/批量/对比/Ping）"
                         AutomationProperties.Name="执行命令"/>
@@ -539,20 +542,55 @@
                 </Grid>
                 <Pivot Grid.Row="1" x:Name="ReviewTabs" Margin="12,0" SelectionChanged="ReviewTabChanged">
                     <PivotItem x:Name="ActivityPane" Header="活动">
-                        <ScrollViewer>
-                            <StackPanel Margin="12,4,12,20" Spacing="12">
+                        <Grid Margin="12,4,12,12" RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <!-- PW09: filtering the event list never hides the attention badge:
+                                 a filtered-out request is still counted in the rail. -->
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="ActivityFilter" PlaceholderText="筛选事件：主机、来源、类型"
+                                         TextChanged="ActivityFilterChanged"
+                                         AutomationProperties.AutomationId="ActivityFilter"
+                                         AutomationProperties.Name="筛选活动事件"/>
+                                <ComboBox Grid.Column="1" x:Name="ActivitySourceFilter" MinWidth="130"
+                                          PlaceholderText="全部来源" SelectionChanged="ActivityFilterChanged"
+                                          AutomationProperties.AutomationId="ActivitySourceFilter"
+                                          AutomationProperties.Name="按来源筛选活动"/>
+                                <ComboBox Grid.Column="2" x:Name="ActivityTypeFilter" MinWidth="150"
+                                          PlaceholderText="全部类型" SelectionChanged="ActivityFilterChanged"
+                                          AutomationProperties.AutomationId="ActivityTypeFilter"
+                                          AutomationProperties.Name="按类型筛选活动"/>
+                                <CheckBox Grid.Column="3" x:Name="ActivityAttentionOnly" Content="需关注"
+                                          Click="ActivityFilterChanged"
+                                          AutomationProperties.AutomationId="ActivityAttentionOnly"
+                                          AutomationProperties.Name="仅显示需关注事件"/>
+                            </Grid>
+                            <ScrollViewer Grid.Row="1">
+                                <StackPanel Margin="0,4,0,8" Spacing="12">
                                 <TextBlock Text="当前终端" FontSize="19" FontWeight="SemiBold"/>
                                 <TextBlock x:Name="SessionInfo" FontFamily="Cascadia Mono" IsTextSelectionEnabled="True" TextWrapping="Wrap"/>
                                 <TextBlock Text="连接记录" FontSize="16" FontWeight="SemiBold"/>
                                 <TextBlock x:Name="SessionHistory" TextWrapping="Wrap" Foreground="#AFC0D4"/>
                                 <TextBlock Text="daemon 事件" FontSize="19" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="ActivityFilterSummary" FontSize="12" Foreground="#8A99B0"
+                                           TextWrapping="Wrap" AutomationProperties.AutomationId="ActivityFilterSummary"/>
                                 <TextBlock x:Name="DaemonActivity" Text="暂无事件" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-                            </StackPanel>
-                        </ScrollViewer>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
                     </PivotItem>
                     <PivotItem x:Name="AuditPane" Header="审计">
                         <Grid Margin="12,4,12,12" RowSpacing="8" ColumnSpacing="10">
                             <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
@@ -561,16 +599,71 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <Grid x:Name="AuditFilterRow" ColumnSpacing="10">
+                            <!-- PW10: filters and charts share the records the window fetched; the
+                                 host box keeps its established automation name. -->
+                            <Grid x:Name="AuditFilterRow" ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBox x:Name="AuditHost" PlaceholderText="全部主机" AutomationProperties.Name="按主机别名筛选审计"/>
-                                <Button Grid.Column="1" x:Name="AuditRefresh" Content="查询最近 50 条" Click="RefreshAudit"/>
+                                <ComboBox Grid.Column="1" x:Name="AuditSource" SelectionChanged="AuditFilterChanged" MinWidth="120" PlaceholderText="全部来源"
+                                          AutomationProperties.AutomationId="AuditSource" AutomationProperties.Name="按来源筛选审计"/>
+                                <ComboBox Grid.Column="2" x:Name="AuditDecision" SelectionChanged="AuditFilterChanged" MinWidth="130" PlaceholderText="全部决定"
+                                          AutomationProperties.AutomationId="AuditDecision" AutomationProperties.Name="按决定筛选审计"/>
+                                <ComboBox Grid.Column="3" x:Name="AuditWindow" SelectionChanged="AuditFilterChanged" MinWidth="110" PlaceholderText="全部时间"
+                                          AutomationProperties.AutomationId="AuditWindow" AutomationProperties.Name="按时间筛选审计"/>
+                                <TextBox Grid.Column="4" x:Name="AuditSearch" TextChanged="AuditFilterChanged" MinWidth="150" PlaceholderText="搜索命令或原因"
+                                         AutomationProperties.AutomationId="AuditSearch" AutomationProperties.Name="搜索审计内容"/>
+                                <Button Grid.Column="5" x:Name="AuditRefresh" Content="查询最近 50 条" Click="RefreshAudit"/>
                             </Grid>
                             <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="AuditStatus" Foreground="#B9C7D9" TextWrapping="Wrap"/>
-                            <ScrollViewer Grid.Row="2" Grid.ColumnSpan="2">
+                            <Expander Grid.Row="2" Grid.ColumnSpan="2" x:Name="AuditChartsExpander" Header="统计图表"
+                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                      AutomationProperties.AutomationId="AuditChartsExpander">
+                                <StackPanel Spacing="6" Margin="0,4,0,0">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="趋势" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
+                                        <ComboBox x:Name="AuditChartRange" MinWidth="100" SelectionChanged="AuditChartRangeChanged"
+                                                  AutomationProperties.AutomationId="AuditChartRange"
+                                                  AutomationProperties.Name="图表时间范围"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="AuditChartScope" FontSize="11" Foreground="#8A99B0"
+                                               TextWrapping="Wrap" AutomationProperties.AutomationId="AuditChartScope"/>
+                                    <TextBlock x:Name="AuditChartTrend" FontFamily="Cascadia Mono" FontSize="11"
+                                               TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                               AutomationProperties.AutomationId="AuditChartTrend"/>
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="风险分布" FontSize="12" Foreground="#A4B4CD"/>
+                                            <TextBlock x:Name="AuditChartRisk" FontFamily="Cascadia Mono" FontSize="11"
+                                                       TextWrapping="Wrap" AutomationProperties.AutomationId="AuditChartRisk"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Spacing="2">
+                                            <TextBlock Text="来源分布" FontSize="12" Foreground="#A4B4CD"/>
+                                            <TextBlock x:Name="AuditChartSource" FontFamily="Cascadia Mono" FontSize="11"
+                                                       TextWrapping="Wrap" AutomationProperties.AutomationId="AuditChartSource"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" Spacing="2">
+                                            <TextBlock Text="决定分布" FontSize="12" Foreground="#A4B4CD"/>
+                                            <TextBlock x:Name="AuditChartDecision" FontFamily="Cascadia Mono" FontSize="11"
+                                                       TextWrapping="Wrap" AutomationProperties.AutomationId="AuditChartDecision"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock x:Name="AuditChartHostHour" FontFamily="Cascadia Mono" FontSize="11"
+                                               TextWrapping="Wrap" AutomationProperties.AutomationId="AuditChartHostHour"/>
+                                </StackPanel>
+                            </Expander>
+                            <ScrollViewer Grid.Row="3" Grid.ColumnSpan="2">
                                 <StackPanel x:Name="AuditRows" Spacing="8"/>
                             </ScrollViewer>
                         </Grid>
@@ -629,6 +722,62 @@
                                        AutomationProperties.AutomationId="TunnelDetail"/>
                         </Grid>
                     </PivotItem>
+                    <!-- PW15: both session kinds are daemon-owned, so this section observes and
+                         closes; it never writes into a session from here. -->
+                    <PivotItem x:Name="SessionPane" Header="会话" Loaded="SessionPaneLoaded">
+                        <Grid Margin="12,4,12,12" RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="SessionStatus" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                           VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"
+                                           AutomationProperties.AutomationId="SessionStatus"/>
+                                <Button Grid.Column="1" x:Name="SessionRefresh" Content="刷新" Click="RefreshSessions"
+                                        AutomationProperties.AutomationId="SessionRefresh"/>
+                                <Button Grid.Column="2" x:Name="SessionReadOnce" Content="读取一次…" Click="ReadPtyOnce"
+                                        IsEnabled="False" AutomationProperties.AutomationId="SessionReadOnce"
+                                        ToolTipService.ToolTip="读取并取走缓冲输出，其他客户端将看不到这些内容"/>
+                                <Button Grid.Column="3" x:Name="SessionClose" Content="关闭会话…" Click="CloseDaemonSession"
+                                        IsEnabled="False" AutomationProperties.AutomationId="SessionClose"/>
+                            </Grid>
+                            <Grid Grid.Row="1" ColumnSpacing="10" MaxHeight="180">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="持久 PTY 会话" FontSize="12" Foreground="#A4B4CD"/>
+                                    <ListView x:Name="SessionList" SelectionMode="Single" MaxHeight="150"
+                                              SelectionChanged="SessionSelectionChanged"
+                                              AutomationProperties.Name="持久 PTY 会话列表"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="4">
+                                    <TextBlock Text="常驻 shell" FontSize="12" Foreground="#A4B4CD"/>
+                                    <ListView x:Name="ResidentList" SelectionMode="Single" MaxHeight="150"
+                                              SelectionChanged="ResidentSelectionChanged"
+                                              AutomationProperties.Name="常驻 shell 列表"/>
+                                </StackPanel>
+                            </Grid>
+                            <ScrollViewer Grid.Row="2">
+                                <TextBlock x:Name="SessionTail" FontFamily="Cascadia Mono" FontSize="12"
+                                           TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                           AutomationProperties.AutomationId="SessionTail"/>
+                            </ScrollViewer>
+                            <Button Grid.Row="3" x:Name="ResidentClose" Content="关闭常驻 shell…"
+                                    Click="CloseResidentSession" IsEnabled="False"
+                                    HorizontalAlignment="Left" AutomationProperties.AutomationId="ResidentClose"/>
+                        </Grid>
+                    </PivotItem>
                 </Pivot>
             </Grid>
 
@@ -671,7 +820,7 @@
                             </StackPanel>
                         </ScrollViewer>
                     </PivotItem>
-                    <PivotItem Header="SSH 密钥">
+                    <PivotItem x:Name="KeysPane" Header="SSH 密钥">
                         <Grid Margin="12,4,12,12" RowSpacing="8">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
@@ -704,7 +853,7 @@
                                       SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="主机分组"/>
                         </Grid>
                     </PivotItem>
-                    <PivotItem Header="代理">
+                    <PivotItem x:Name="ProxyPane" Header="代理">
                         <Grid Margin="12,4,12,12" RowSpacing="8">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
@@ -787,6 +936,134 @@
                             </Grid>
                         </Grid>
                     </PivotItem>
+                    <!-- PW20: recording is opt-in, and the page says why. -->
+                    <PivotItem x:Name="RecordingPane" Header="终端录制" Loaded="RecordingPaneLoaded">
+                        <Grid Margin="12,4,12,12" RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ToggleSwitch x:Name="RecordingToggle" OnContent="录制开启" OffContent="录制关闭"
+                                              Toggled="ToggleRecording" AutomationProperties.AutomationId="RecordingToggle"
+                                              AutomationProperties.Name="终端录制开关"/>
+                                <TextBlock Grid.Column="1" x:Name="RecordingStatus" VerticalAlignment="Center"
+                                           Foreground="#B9C7D9" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="RecordingStatus"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                                <Button Grid.Column="2" x:Name="RecordingRefresh" Content="刷新" Click="RefreshRecordings"
+                                        AutomationProperties.AutomationId="RecordingRefresh"/>
+                                <Button Grid.Column="3" x:Name="RecordingReplay" Content="回放…" Click="ReplayRecording"
+                                        IsEnabled="False" AutomationProperties.AutomationId="RecordingReplay"/>
+                            </Grid>
+                            <TextBlock Grid.Row="1" x:Name="RecordingHint" FontSize="12" Foreground="#8A99B0"
+                                       TextWrapping="Wrap" AutomationProperties.AutomationId="RecordingHint"/>
+                            <ListView Grid.Row="2" x:Name="RecordingList" SelectionMode="Single"
+                                      SelectionChanged="RecordingSelectionChanged"
+                                      AutomationProperties.Name="终端录制列表"/>
+                            <TextBlock Grid.Row="3" x:Name="RecordingDetail" FontFamily="Cascadia Mono" FontSize="12"
+                                       Foreground="#BAC9DB" TextWrapping="Wrap"
+                                       AutomationProperties.AutomationId="RecordingDetail"/>
+                        </Grid>
+                    </PivotItem>
+                    <PivotItem x:Name="DiagnosticsPane" Header="诊断" Loaded="DiagnosticsPaneLoaded">
+                        <Grid Margin="12,4,12,12" RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="DiagnosticsVersion" Text="诊断信息读取中" FontWeight="SemiBold" VerticalAlignment="Center"
+                                           AutomationProperties.AutomationId="DiagnosticsVersion"/>
+                                <Button Grid.Column="1" x:Name="DiagnosticsRefresh" Content="刷新" Click="RefreshDiagnostics"
+                                        AutomationProperties.AutomationId="DiagnosticsRefresh"/>
+                                <Button Grid.Column="2" x:Name="DiagnosticsExport" Content="导出日志…" Click="ExportDiagnostics"
+                                        AutomationProperties.AutomationId="DiagnosticsExport"/>
+                                <Button Grid.Column="3" x:Name="DiagnosticsClear" Content="清空日志…" Click="ClearDiagnostics"
+                                        AutomationProperties.AutomationId="DiagnosticsClear"/>
+                                <Button Grid.Column="4" x:Name="DiagnosticsConsole" Content="Web 控制台" Click="OpenConsole"
+                                        AutomationProperties.AutomationId="DiagnosticsConsole"/>
+                                <Button Grid.Column="5" x:Name="DiagnosticsRediscover" Content="重新发现"
+                                        Click="RediscoverDiagnostics" AutomationProperties.AutomationId="DiagnosticsRediscover"/>
+                            </Grid>
+                            <StackPanel Grid.Row="1" Spacing="2">
+                                <TextBlock x:Name="DiagnosticsEndpoint" FontSize="12" Foreground="#B9C7D9"
+                                           TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsEndpoint"/>
+                                <TextBlock x:Name="DiagnosticsConfig" FontSize="12" Foreground="#B9C7D9"
+                                           TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsConfig"/>
+                                <TextBlock x:Name="DiagnosticsState" FontSize="12" Foreground="#B9C7D9"
+                                           TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsState"/>
+                                <TextBlock x:Name="DiagnosticsCapabilities" FontSize="11" Foreground="#8A99B0"
+                                           TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsCapabilities"/>
+                            </StackPanel>
+                            <TextBlock Grid.Row="2" x:Name="DiagnosticsNotice" FontSize="12" Foreground="#F0B67F"
+                                       TextWrapping="Wrap" Visibility="Collapsed"
+                                       AutomationProperties.AutomationId="DiagnosticsNotice"
+                                       AutomationProperties.LiveSetting="Polite"/>
+                            <Grid Grid.Row="3" RowSpacing="4">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="本地诊断日志（尾部）" FontSize="12" Foreground="#A4B4CD"/>
+                                    <Button Grid.Column="1" x:Name="StartDaemonButton" Content="启动本地服务"
+                                            Click="StartDaemon" AutomationProperties.AutomationId="StartDaemon"
+                                            ToolTipService.ToolTip="只启动，不提供停止或重启：daemon 可能服务其他客户端"/>
+                                </Grid>
+                                <TextBox Grid.Row="1" x:Name="DiagnosticsLog" IsReadOnly="True" AcceptsReturn="True"
+                                         TextWrapping="NoWrap" FontFamily="Cascadia Mono" FontSize="11"
+                                         AutomationProperties.AutomationId="DiagnosticsLog"
+                                         AutomationProperties.Name="诊断日志"/>
+                            </Grid>
+                            <TextBlock Grid.Row="4" x:Name="DiagnosticsLogPath" FontSize="11" Foreground="#6A7892"
+                                       TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="DiagnosticsLogPath"/>
+                        </Grid>
+                    </PivotItem>
+                    <PivotItem x:Name="HelpPane" Header="帮助" Loaded="HelpPaneLoaded">
+                        <ScrollViewer>
+                            <StackPanel Margin="12,4,12,20" Spacing="12">
+                                <TextBlock x:Name="HelpVersion" FontSize="17" FontWeight="SemiBold"
+                                           AutomationProperties.AutomationId="HelpVersion"/>
+                                <TextBlock Text="开始使用" FontSize="14" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="HelpChecklist" FontFamily="Cascadia Mono" FontSize="12"
+                                           TextWrapping="Wrap" AutomationProperties.AutomationId="HelpChecklist"/>
+                                <TextBlock Text="常用操作" FontSize="14" FontWeight="SemiBold"/>
+                                <TextBlock FontSize="12" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                           Text="Ctrl+Shift+H 主机侧栏　Ctrl+Shift+T 新标签　Ctrl+Shift+D/E 分屏　Ctrl+Shift+F 文件　Ctrl+Shift+L 布局　Ctrl+Shift+1/2/3 标准/紧凑/专注　F11 全屏　F6 切换焦点"/>
+                                <TextBlock Text="安全说明" FontSize="14" FontWeight="SemiBold"/>
+                                <TextBlock FontSize="12" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                           Text="所有执行、文件与隧道操作都经过本地 daemon 的授权：风险分类、执行开关、限流与审批。审批必须在审批侧栏里明确决定，提醒条不会替你决定。终端录制默认关闭，因为输出可能包含敏感内容。"/>
+                                <TextBlock Text="本地服务" FontSize="14" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="HelpDaemon" FontSize="12" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="HelpDaemon"/>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </PivotItem>
                 </Pivot>
             </Grid>
 
@@ -794,6 +1071,7 @@
             <Grid Grid.Column="1" x:Name="ReviewSidebar" Width="360" Background="#121822"
                   BorderThickness="1,0,0,0" BorderBrush="#2B3545" Visibility="Collapsed">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
@@ -813,7 +1091,27 @@
                      existing review tests read once approvals moved out of the activity page. -->
                 <TextBlock Grid.Row="1" x:Name="ReviewConnectionStatus" Margin="14,0,14,8" Text="尚未连接本地 daemon"
                            TextWrapping="Wrap" Foreground="#B9C7D9" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
-                <ScrollViewer Grid.Row="2">
+                <!-- PW08: filtering only narrows what is visible; the heading keeps the real
+                     pending count so a filter can never make a request look handled. -->
+                <StackPanel Grid.Row="2" Margin="14,0,14,8" Spacing="6" x:Name="ApprovalFilterRow">
+                    <TextBox x:Name="ApprovalFilter" PlaceholderText="筛选主机或命令"
+                             TextChanged="ApprovalFilterChanged"
+                             AutomationProperties.AutomationId="ApprovalFilter"
+                             AutomationProperties.Name="筛选待审批"/>
+                    <Grid ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ApprovalFilterSummary" FontSize="11" Foreground="#8A99B0"
+                                   TextWrapping="Wrap" VerticalAlignment="Center"
+                                   AutomationProperties.AutomationId="ApprovalFilterSummary"/>
+                        <Button Grid.Column="1" x:Name="RejectVisible" Content="拒绝全部…" Click="RejectVisibleApprovals"
+                                IsEnabled="False" AutomationProperties.AutomationId="RejectVisible"
+                                ToolTipService.ToolTip="拒绝当前筛选可见的全部待审批，需确认"/>
+                    </Grid>
+                </StackPanel>
+                <ScrollViewer Grid.Row="3">
                     <StackPanel Margin="14,0,14,20" Spacing="12">
                         <Grid x:Name="GateBar" Background="#1D2330" CornerRadius="8" Padding="12" ColumnSpacing="10" RowSpacing="8">
                             <Grid.ColumnDefinitions>
@@ -950,6 +1248,37 @@
                 <TextBlock x:Name="Service" Foreground="#A4B4CD" FontSize="11" TextWrapping="Wrap"/>
             </StackPanel>
         </Grid>
+
+        <!-- PW09: the attention strip. It appears over the status bar and takes no focus, so a
+             notification can never pull the caret out of the terminal. -->
+        <Border Grid.Row="6" Grid.Column="2" x:Name="AttentionBar" Visibility="Collapsed"
+                Background="#2A2118" BorderThickness="0,1,0,0" BorderBrush="#6B5330"
+                Padding="14,6" Canvas.ZIndex="3" AutomationProperties.AutomationId="AttentionBar">
+            <Grid ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <FontIcon Glyph="&#xE7BA;" FontSize="13" Foreground="#F0B67F" VerticalAlignment="Center"/>
+                <StackPanel Grid.Column="1" Spacing="1">
+                    <TextBlock x:Name="AttentionTitle" FontSize="12" FontWeight="SemiBold" Foreground="#F0B67F"
+                               AutomationProperties.AutomationId="AttentionTitle"/>
+                    <TextBlock x:Name="AttentionDetail" FontSize="11" Foreground="#B9A98A" TextWrapping="Wrap"
+                               AutomationProperties.AutomationId="AttentionDetail"/>
+                </StackPanel>
+                <Button Grid.Column="2" x:Name="AttentionOpen" Content="查看审批" Click="OpenAttention"
+                        Padding="8,2" AutomationProperties.AutomationId="AttentionOpen"/>
+                <Button Grid.Column="3" x:Name="AttentionActivity" Content="活动" Click="OpenAttentionActivity"
+                        Padding="8,2" AutomationProperties.AutomationId="AttentionActivityOpen"/>
+                <Button Grid.Column="4" x:Name="AttentionDismiss" Click="DismissAttention" Padding="6,2"
+                        AutomationProperties.Name="关闭提醒" ToolTipService.ToolTip="关闭提醒">
+                    <FontIcon Glyph="&#xE711;" FontSize="11"/>
+                </Button>
+            </Grid>
+        </Border>
 
         <!-- queue: input bytes plus the in-flight transfer summary. -->
         <Grid Grid.Row="5" Grid.Column="2" x:Name="QueueStrip" Padding="20,0" ColumnSpacing="16"

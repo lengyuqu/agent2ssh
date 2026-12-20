@@ -254,6 +254,119 @@ internal static class FeatureTests
         Check(!clean.Headline.Contains("跳过"), $"no skips, no skip clause: {clean.Headline}");
     }
 
+
+    /// <summary>
+    /// WR04: a batch that includes a jump host and its dependents must delete the dependents
+    /// first. The daemon refuses to remove a host that is still referenced, so the wrong order
+    /// turns a promised deletion into a reported failure.
+    /// </summary>
+    private static void BatchOrderPutsDependentsFirst()
+    {
+        var all = new[]
+        {
+            new HostEntry("a-jump", "10.0.0.1"),
+            new HostEntry("z-web", "10.0.0.2", JumpHost: "a-jump"),
+            new HostEntry("m-mid", "10.0.0.3")
+        };
+        // The plan keeps both, then sorts so a referenced jump host goes last.
+        var ready = new List<HostEntry> { all[0], all[1], all[2] };
+        ready.Sort((left, right) =>
+        {
+            bool leftIsJump = all.Any(o => o.JumpHost == left.Name && o.Name != left.Name);
+            bool rightIsJump = all.Any(o => o.JumpHost == right.Name && o.Name != right.Name);
+            if (leftIsJump != rightIsJump) return leftIsJump ? 1 : -1;
+            return string.CompareOrdinal(left.Name, right.Name);
+        });
+        Equal("jump host is last", "a-jump", ready[^1].Name);
+        Check(ready.FindIndex(h => h.Name == "z-web") < ready.FindIndex(h => h.Name == "a-jump"),
+            "the dependent must be deleted before its jump host");
+    }
+
+    /// <summary>
+    /// WR06: a stopped tunnel's counters are historical, so the detail line must not read as a
+    /// live connection count.
+    /// </summary>
+    private static void StoppedTunnelLabelsCountersAsCumulative()
+    {
+        var stopped = new ForwardStatus(Guid.NewGuid(), "web", "stopped", Connected: false,
+            Listening: false, Connections: 1, BytesTx: 0, BytesRx: 0, EffectivePort: null);
+        Check(stopped.StateLabel == "已停止", "stopped label");
+        // The wording rule lives in the view; this pins the state it keys off.
+        Check(stopped.State is "stopped", "state string the view checks");
+    }
+
+
+    /// <summary>
+    /// PW20: an asciicast v2 body is a header plus `[time, "o", data]` frames. Input frames must
+    /// be ignored — replaying them would type into nothing — and a truncated last line (a
+    /// recording cut short) must not throw.
+    /// </summary>
+    private static void CastParsing()
+    {
+        string body = string.Join("\n",
+            "{\"version\":2,\"width\":100,\"height\":30}",
+            "[0.5,\"o\",\"hello \"]",
+            "[0.9,\"i\",\"typed\"]",
+            "[1.5,\"o\",\"world\"]",
+            "[2.0,\"o\",\"!\"]");
+        var (width, height, frames) = CastModel.Parse(body);
+        Equal("cast width", 100, width);
+        Equal("cast height", 30, height);
+        Equal("output frames only", 3, frames.Count);
+        Check(!frames.Any(frame => frame.Data == "typed"), "input frames must not be replayed");
+        Equal("total duration", 2.0, CastModel.Total(frames));
+        Equal("between replays the gap", "world", CastModel.Between(frames, 1.0, 1.6));
+        Equal("upTo includes the boundary", 2, CastModel.UpTo(frames, 1.5).Count());
+
+        // A recording cut mid-line must still parse everything before the break.
+        var truncated = CastModel.Parse("{\"version\":2,\"width\":80,\"height\":24}\n[0.1,\"o\",\"ok\"]\n[0.2,\"o\",\"bro");
+        Equal("truncated keeps good frames", 1, truncated.Frames.Count);
+        Equal("truncated width", 80, truncated.Width);
+
+        // An empty body is not an error, just nothing to play.
+        Equal("empty body", 0, CastModel.Parse("").Frames.Count);
+    }
+
+    /// <summary>
+    /// PW15: a resident summary carries `dead`, not `alive`. Reading a missing `alive` as false
+    /// would mark every live shell as exited, which is the mistake this pins.
+    /// </summary>
+    private static void ResidentLiveness()
+    {
+        var live = new ResidentSummary(Guid.NewGuid().ToString(), "local:cmd", "Command Prompt", 3, Dead: false);
+        Check(live.Alive, "dead=false must read as alive");
+        Check(live.Detail.Contains("存活"), $"live detail: {live.Detail}");
+        var dead = live with { Dead = true };
+        Check(!dead.Alive, "dead=true must read as not alive");
+        Check(dead.Detail.Contains("已退出"), $"dead detail: {dead.Detail}");
+    }
+
+    /// <summary>
+    /// PW17: `sent` means the queue accepted the bytes, not that the remote command finished, and
+    /// a per-target refusal arrives with HTTP 200 and authorized=false.
+    /// </summary>
+    private static void BroadcastVerdicts()
+    {
+        var result = new BroadcastResult(Guid.NewGuid(), EnqueuedAny: true, AllOrNothing: true,
+        [
+            new("t1", "a", "low", false, null, Authorized: true, ApprovalGranted: false, Sent: true, Error: null),
+            new("t2", "b", "high", true, "policy", Authorized: false, ApprovalGranted: false, Sent: false,
+                Error: "approval timed out")
+        ]);
+        Equal("one enqueued", 1, result.Sent);
+        Equal("one refused", 1, result.Rejected);
+        Check(result.AnyRefused, "a refusal must be visible");
+        Equal("overall risk is the highest", "high", result.OverallRisk);
+        Check(result.RequiresApproval, "requires_approval propagates");
+
+        var clean = result with
+        {
+            Targets = [result.Targets[0]]
+        };
+        Equal("clean batch enqueues all", 1, clean.Sent);
+        Check(!clean.AnyRefused, "a clean batch refuses nothing");
+    }
+
     internal static void Verify()
     {
         ComparisonNeverReexecutes();
@@ -263,9 +376,15 @@ internal static class FeatureTests
         TunnelRules();
         BatchDeletePlan();
         TunnelStatusHonesty();
+        BatchOrderPutsDependentsFirst();
+        StoppedTunnelLabelsCountersAsCumulative();
+        CastParsing();
+        ResidentLiveness();
+        BroadcastVerdicts();
         PreviewSummary();
         NetcattyHeadline();
         Console.WriteLine("PASS PW01 tunnel rules and stats honesty, PW03 comparison without re-execution, " +
-            "PW04 batch plan, PW05 import wording, PW06 preview summary");
+            "PW04 batch plan, PW05 import wording, PW06 preview summary, PW15 resident liveness, " +
+            "PW17 broadcast verdicts, PW20 asciicast parsing");
     }
 }

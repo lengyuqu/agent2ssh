@@ -4,14 +4,14 @@ param([Parameter(Mandatory)][string]$Package, [switch]$Window, [switch]$ViewOnly
       [switch]$Review, [switch]$Container, [switch]$Lifecycle, [string]$TauriExecutable,
       [ValidateRange(1,20)][int]$LifecycleRounds=20, [switch]$Management, [string]$ManagementPython='python.exe',
       [switch]$Tabs, [switch]$SftpTabs, [switch]$Splits, [switch]$Workspace, [switch]$Switch,
-      [switch]$P1, [string]$SwitchOutput, [string]$P1Output)
+      [switch]$P1, [switch]$Resume, [switch]$Large, [switch]$Broadcast, [switch]$Session, [string]$SwitchOutput, [string]$P1Output)
 
 $ErrorActionPreference = 'Stop'
 $pkg = (Resolve-Path -LiteralPath $Package).Path
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 if ($Management -and !$Container) { throw '-Management uses the isolated rotatable OpenSSH container' }
 if ($Switch -and !$Container) { throw '-Switch uses two isolated OpenSSH containers' }
-$twoServers = $SftpTabs -or $Splits -or $Workspace -or $Switch -or $P1
+$twoServers = $SftpTabs -or $Splits -or $Workspace -or $Switch -or $P1 -or $Resume -or $Large -or $Broadcast -or $Session
 if ($twoServers -and !$Container) { throw '-SftpTabs, -Splits and -Workspace use two isolated OpenSSH containers' }
 if ($Lifecycle) {
     if (!$TauriExecutable) { throw '-Lifecycle requires a Tauri Release executable for the handoff check' }
@@ -161,7 +161,7 @@ ttl_secs = 15
     } elseif ($Tabs -or $twoServers) {
         # The P1 cards open and close several terminals across six feature checks, so that run
         # gets a higher session ceiling than the tab-focused suites.
-        $maxSessions = if ($P1) { 8 } else { 3 }
+        $maxSessions = if ($P1 -or $Broadcast -or $Session) { 8 } else { 3 }
         @"
 default_source_max_sessions = $maxSessions
 default_source_per_minute = 120
@@ -169,7 +169,7 @@ default_host_per_minute = 120
 default_tag_per_minute = 120
 "@ | Set-Content "$test/execution_limits.toml"
         if ($P1 -and $P1Output) { $env:AGENT2SSH_TEST_P1_SCREENSHOT = $P1Output }
-        $mode = if ($Switch) { '-SwitchFixture' } elseif ($P1) { '-P1Fixture' } elseif ($Workspace) { '-WorkspaceFixture' } elseif ($Splits) { '-SplitFixture' } elseif ($SftpTabs) { '-SftpFixture' } else { '-TabsFixture' }
+        $mode = if ($Switch) { '-SwitchFixture' } elseif ($Broadcast) { '-BroadcastFixture' } elseif ($Session) { '-SessionFixture' } elseif ($Large) { '-LargeFixture' } elseif ($Resume) { '-ResumeFixture' } elseif ($P1) { '-P1Fixture' } elseif ($Workspace) { '-WorkspaceFixture' } elseif ($Splits) { '-SplitFixture' } elseif ($SftpTabs) { '-SftpFixture' } else { '-TabsFixture' }
         $viewArgs = @('-NoProfile','-File',"$PSScriptRoot/test-view.ps1",'-Package',$pkg,$mode)
         if ($Switch -and $SwitchOutput) { $viewArgs += @('-SwitchOutput', $SwitchOutput) }
         $result = Invoke-FixtureProcess 'pwsh' $viewArgs
@@ -202,6 +202,16 @@ default_tag_per_minute = 120
             throw 'Tauri handoff did not preserve the shared daemon'
         }
     } elseif ($Review) {
+        # WR07: this suite drives approvals against a daemon on a non-default port. The app only
+        # starts a daemon it can reach through its own discovery, which does not cover a pinned
+        # AGENT2SSH_DAEMON_ADDR, so the fixture has to start one first — without it the window
+        # reports "daemon 状态 stale" and every approval assertion waits out its timeout.
+        $started = Invoke-FixtureProcess $cli @('daemon','start')
+        if ($started -ne 0) { throw 'Could not start the shared fixture daemon' }
+        for ($i = 0; $i -lt 40; $i++) {
+            try { if ((Invoke-RestMethod "http://$addr/health" -NoProxy -TimeoutSec 2).ok) { break } } catch { }
+            Start-Sleep -Milliseconds 250
+        }
         $result = Invoke-FixtureProcess 'pwsh' @('-NoProfile','-File',"$PSScriptRoot/test-view.ps1",'-Package',$pkg,'-ReviewFixture')
         if ($result -eq 0 -and !(Invoke-RestMethod "http://$addr/health" -NoProxy -TimeoutSec 3).ok) {
             throw 'Shared daemon stopped when the console closed'

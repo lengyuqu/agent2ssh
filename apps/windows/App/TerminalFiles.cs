@@ -170,8 +170,7 @@ public sealed partial class MainWindow
         FileCancel.IsEnabled = files.Transfer is { Stop.IsCancellationRequested: false };
         // PW07: the continue button exists only when the daemon can resume and the failed job left
         // a resumable file; an older daemon hides it instead of failing on click.
-        bool resumable = files.Transfer is { CanResume: true } && tab.Source.Supports("sftp.terminal.resume") &&
-            !files.Working;
+        bool resumable = files.Pending != null && tab.Source.Supports("sftp.terminal.resume") && !files.Working;
         FileResume.Visibility = resumable ? Visibility.Visible : Visibility.Collapsed;
         InsertRemotePath.IsEnabled = connected && files.Remote.Settled && remoteCount == 1;
         // PW06: preview needs one regular file and, for the remote side, the daemon capability.
