@@ -41,6 +41,13 @@ final class FileBrowser {
 
     var selected: [FileEntry] { visible.filter { selection.contains($0.id) } }
 
+    /// The single selected regular file, when exactly one row is selected. Used
+    /// by the preview entry points so "preview" always means one known file.
+    var selectedFile: FileEntry? {
+        let chosen = selected
+        return chosen.count == 1 && chosen[0].kind == .regular ? chosen[0] : nil
+    }
+
     func load(_ destination: String, back: Bool = false,
               using read: @escaping @MainActor (String) async throws -> FileListing) {
         reading?.cancel()
@@ -89,28 +96,171 @@ struct FileTransferPlan: Sendable {
     var label: String { direction == .local ? "上传" : "下载" }
 }
 
-/// The immutable facts about one transfer, frozen when it is started. A task
-/// stays bound to the pane, connection and paths it began with, so switching
-/// panes or tabs never redirects an in-flight copy.
-struct TransferTask: Identifiable, Sendable {
+/// One file inside a batch, and the only thing that owns a `transfer_id`.
+///
+/// The batch has its own identity; a file must never borrow it. Everything a
+/// retry needs is frozen here at creation — the daemon instance, the terminal
+/// attachment, the direction, both paths and the overwrite decision — so
+/// "continue" can never be reconstructed from whatever the panel happens to be
+/// browsing when the user clicks.
+struct TransferFile: Identifiable, Sendable {
+    /// The daemon `transfer_id`. A continue reuses it; a restart replaces it.
+    let id: UUID
+    let direction: FileSide
+    /// Absolute source path on the side the bytes come from.
+    let source: String
+    /// Absolute destination path on the side they go to.
+    let destination: String
+    let fileName: String
+    /// Whether the daemon declared `sftp.terminal.resume` when this record was
+    /// created. Only then may `resume: true` be sent, and only then can the
+    /// record ever become resumable.
+    let resumeCapable: Bool
+    /// The overwrite decision taken at start time, kept so a continue never
+    /// silently changes it.
+    let replace: Bool
+    /// The daemon instance and terminal attachment this copy belongs to.
+    let revision: UUID
+    let terminal: UUID
+    /// The source size the listing reported, when it did. Used to answer
+    /// "obviously too large" without any I/O and to describe progress.
+    let knownSize: UInt64?
+
+    var state: State = .waiting
+    /// The offset this attempt continued from, straight from the daemon.
+    var resumedFrom: UInt64?
+    /// Progress bytes as the daemon reports them: already offset-inclusive.
+    var bytes: UInt64?
+    var total: UInt64?
+    /// The daemon's own wording for a refusal, kept verbatim so a
+    /// `resume_rejected:` reason is never flattened into generic text.
+    var reason: String?
+
     enum State: String, Sendable {
-        case running, finished, failed, cancelled
+        case waiting, transferring, cancelling, cancelled, failed
+        /// Interrupted with a partial the daemon will accept a continue for.
+        case resumable
+        case resuming
+        /// The daemon refused the partial; only a new transfer id can proceed.
+        case restartRequired
+        /// The reply never arrived. Nothing is retried until the user looks.
+        case unconfirmed
+        case done
     }
 
+    var label: String { direction == .local ? "上传" : "下载" }
+
+    /// Whether the user may press "继续传输" right now. Deliberately narrow:
+    /// a cancel in flight, an unknown outcome and a refusal all fail it.
+    var canContinue: Bool {
+        resumeCapable && (state == .resumable || state == .cancelled || state == .failed)
+    }
+
+    /// Whether a continue is meaningful at all for this record's kind.
+    var canRestart: Bool {
+        state == .restartRequired || state == .failed || state == .cancelled || state == .resumable
+    }
+}
+
+/// The immutable facts about one batch, frozen when it is started. A task
+/// stays bound to the pane, connection and paths it began with, so switching
+/// panes or tabs never redirects an in-flight copy.
+/// Turns a failed attempt into exactly one state. Pure, so every rule is
+/// pinned without a daemon — and so there is exactly one place that can decide
+/// "this is resumable", rather than several that might disagree.
+enum TransferFailure {
+    /// `stopping` is true while this pane is cancelling its own work.
+    static func classify(_ error: any Error, resumeCapable: Bool, stopping: Bool) -> TransferFile.State {
+        guard let daemon = error as? DaemonError else {
+            return resumeCapable ? .resumable : .failed
+        }
+        // The write may have landed. Nothing is retried automatically, and it
+        // is not "failed" either — the offset on disk is unknown.
+        if daemon.kind == .resultUnknown { return .unconfirmed }
+        switch daemon.status {
+        case 409:
+            let lowered = daemon.message.lowercased()
+            if lowered.contains("resume_rejected") { return .restartRequired }
+            // The attachment is busy with this very transfer. Not a reason to
+            // fork a new id; waiting is.
+            if lowered.contains("active") || lowered.contains("in progress") { return .resumable }
+            // A destination conflict: a new id cannot fix it either, so the
+            // user has to decide.
+            return .restartRequired
+        case 410:
+            return .cancelled
+        case 400:
+            // A rejected request never moved bytes; the partial (if any) is
+            // still whatever it was, so a resume-capable record can continue.
+            return resumeCapable ? .resumable : .failed
+        default:
+            break
+        }
+        if stopping { return .cancelled }
+        return resumeCapable ? .resumable : .failed
+    }
+}
+
+struct TransferTask: Identifiable, Sendable {
     let id: UUID
     let direction: FileSide
     let host: String
     let fileName: String
     let destination: String
     let itemCount: Int
-    var state: State
-    var bytes: UInt64?
-    var total: UInt64?
+    var files: [TransferFile]
+
+    /// The record currently being copied, if any.
+    var activeFileID: UUID?
+    /// Set when the batch stopped before every file was attempted.
+    var stoppedEarly = false
+
+    /// The batch's own roll-up state, derived from its files so the summary can
+    /// never disagree with the rows under it.
+    var state: State {
+        if files.contains(where: { $0.state == .transferring || $0.state == .resuming }) { return .running }
+        if files.contains(where: { $0.state == .cancelling }) { return .cancelling }
+        if files.contains(where: { $0.state == .unconfirmed }) { return .unconfirmed }
+        if files.contains(where: { $0.state == .restartRequired }) { return .restartRequired }
+        if files.contains(where: { $0.canContinue }) { return .resumable }
+        if files.contains(where: { $0.state == .failed }) { return .failed }
+        if files.contains(where: { $0.state == .cancelled }) { return .cancelled }
+        return .finished
+    }
+
+    enum State: String, Sendable {
+        case running, cancelling, cancelled, failed, resumable, restartRequired, unconfirmed, finished
+    }
 
     var label: String { direction == .local ? "上传" : "下载" }
     /// "上传 server.ts → api-dev" — the shape the footer and the menu show.
     var summary: String { "\(label) \(fileName) → \(host)" }
-    var isRunning: Bool { state == .running }
+    var isRunning: Bool { state == .running || state == .cancelling }
+    var completedCount: Int { files.filter { $0.state == .done }.count }
+    var resumableCount: Int { files.filter(\.canContinue).count }
+
+    /// The file whose progress the strip should show: the active one, else the
+    /// last one that ran.
+    var progressFile: TransferFile? {
+        if let activeFileID, let file = files.first(where: { $0.id == activeFileID }) { return file }
+        return files.last { $0.state == .done || $0.state == .failed || $0.state == .cancelled }
+    }
+
+    /// Where the batch really stands, in one sentence a person can act on.
+    var stateLabel: String {
+        switch state {
+        case .running:
+            let position = min(completedCount + 1, max(1, files.count))
+            return files.count == 1 ? "进行中" : "进行中 \(position)/\(files.count)"
+        case .cancelling: return "正在取消…"
+        case .cancelled: return "已取消"
+        case .failed: return "已失败"
+        case .resumable: return "可继续 \(resumableCount) 项"
+        case .restartRequired: return "需重新开始"
+        case .unconfirmed: return "结果待确认"
+        case .finished: return "已完成"
+        }
+    }
 }
 
 @MainActor @Observable
@@ -128,6 +278,11 @@ final class TerminalFiles {
     /// The transfer this pane is running or last ran. Kept after completion so
     /// the summary can explain what happened, not just disappear.
     private(set) var task: TransferTask?
+    /// Whether the bound daemon declared `sftp.terminal.resume`. Never inferred
+    /// from a version string: an older daemon ignores the field.
+    private(set) var canResume = false
+    private(set) var canPreview = false
+    let preview = FilePreviewModel()
     @ObservationIgnored private var api: TerminalFileAPI?
     @ObservationIgnored private var transferID: UUID?
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -137,6 +292,8 @@ final class TerminalFiles {
     func bind(_ api: TerminalFileAPI) {
         self.api = api
         connected = true
+        canResume = api.supportsResume
+        canPreview = api.supportsPreview
     }
 
     func disconnect() {
@@ -145,6 +302,8 @@ final class TerminalFiles {
         local.cancelRead()
         remote.cancelRead()
         rateWait?.cancel()
+        // The preview rode on this attachment; it cannot outlive it.
+        preview.invalidate()
         // The daemon cancels unpublished transfers when the owning socket
         // closes. Keep the response task alive so it can report the outcome.
         if transferring { stopping = true }
@@ -213,12 +372,20 @@ final class TerminalFiles {
                                 destination: target.path, entries: selected, replacing: replacing)
     }
 
+    /// A plain status line with no work behind it, for a refused gesture such
+    /// as "that row cannot be previewed".
+    func note(_ message: String) {
+        status = message
+        failed = false
+    }
+
     func report(_ error: any Error) {
         status = error.localizedDescription
-        failed = true
-        if task?.state == .running {
-            task?.state = stopping ? .cancelled : .failed
-        }
+        // The file's own state was already decided where the failure happened;
+        // only an attempt that never reached that point is classified here.
+        if transferring { markActiveStopped(error: error) }
+        // A cancel the user asked for is not a failure of the batch.
+        failed = task.map { $0.state == .failed || $0.state == .restartRequired } ?? true
     }
 
     /// Drops a finished task from the summary. A running one is left alone:
@@ -233,11 +400,23 @@ final class TerminalFiles {
         transferring = true
         let taskID = UUID()
         let names = plan.entries.map(\.name)
+        // Every file gets its own record up front, so the ids the batch will
+        // use are fixed before the first byte moves and a continue can always
+        // find the record it belongs to.
+        let files = plan.entries.map { entry in
+            TransferFile(
+                id: UUID(), direction: plan.direction,
+                source: FilePath.join(plan.source, entry.name),
+                destination: FilePath.join(plan.destination, entry.name),
+                fileName: entry.name, resumeCapable: api.supportsResume,
+                replace: plan.replacing.contains(entry.id),
+                revision: api.revision, terminal: api.terminal,
+                knownSize: entry.kind == .regular ? entry.size : nil)
+        }
         task = TransferTask(
             id: taskID, direction: plan.direction, host: host,
             fileName: names.count == 1 ? names[0] : "\(names[0]) 等 \(names.count) 项",
-            destination: plan.destination, itemCount: plan.entries.count,
-            state: .running, bytes: nil, total: nil
+            destination: plan.destination, itemCount: plan.entries.count, files: files
         )
         start { [weak self] in
             guard let self else { return }
@@ -246,34 +425,62 @@ final class TerminalFiles {
                 stopping = false
                 progress = nil
                 transferID = nil
-                if task?.id == taskID, task?.state == .running { task?.state = .finished }
             }
             var count = 0
             do {
                 for (offset, entry) in plan.entries.enumerated() {
                     try requireTransfer()
                     status = "\(plan.label) \(offset + 1)/\(plan.entries.count) · \(entry.name)"
-                    let source = FilePath.join(plan.source, entry.name)
-                    let destination = FilePath.join(plan.destination, entry.name)
                     if entry.isDirectory {
-                        let items = try await directoryPlan(plan.direction, source, api: api)
+                        let items = try await directoryPlan(plan.direction,
+                                                            FilePath.join(plan.source, entry.name), api: api)
                         for (index, item) in items.enumerated() {
                             try requireTransfer()
-                            let from = item.relative.isEmpty ? source : FilePath.join(source, item.relative)
-                            let to = item.relative.isEmpty ? destination : FilePath.join(destination, item.relative)
+                            let from = item.relative.isEmpty
+                                ? FilePath.join(plan.source, entry.name)
+                                : FilePath.join(FilePath.join(plan.source, entry.name), item.relative)
+                            let to = item.relative.isEmpty
+                                ? FilePath.join(plan.destination, entry.name)
+                                : FilePath.join(FilePath.join(plan.destination, entry.name), item.relative)
                             status = "\(plan.label) \(offset + 1)/\(plan.entries.count) · \(index + 1)/\(items.count) · \(item.relative.isEmpty ? entry.name : item.relative)"
-                            try await transferStep {
-                                if item.directory {
+                            if item.directory {
+                                try await transferStep {
                                     try await Self.apply(plan.direction.other, FileRequest(operation: .mkdir, path: to), api)
-                                } else {
-                                    try await copy(plan.direction, source: from, destination: to, replace: false, api: api)
                                 }
+                            } else {
+                                // A file discovered inside a directory gets its
+                                // own record and its own transfer id, registered
+                                // here so a later continue can find it.
+                                let childID = record(direction: plan.direction, source: from,
+                                                     destination: to,
+                                                     fileName: item.relative.isEmpty ? entry.name : item.relative,
+                                                     replace: false, resumeCapable: api.supportsResume,
+                                                     api: api, knownSize: nil)
+                                try await copyFile(direction: plan.direction, from: from, to: to,
+                                                   fileName: item.relative.isEmpty ? entry.name : item.relative,
+                                                   replace: false, resumeCapable: api.supportsResume,
+                                                   api: api, reuse: childID)
                             }
                         }
                     } else {
                         try await transferStep(allowsWait: plan.entries.count > 1) {
-                            try await copy(plan.direction, source: source, destination: destination,
-                                           replace: plan.replacing.contains(entry.id), api: api)
+                            // The record created above owns the id; the copy uses
+                            // it rather than minting another, or a continue would
+                            // ask for a partial never written under that name.
+                            let recordID = record(direction: plan.direction,
+                                                  source: FilePath.join(plan.source, entry.name),
+                                                  destination: FilePath.join(plan.destination, entry.name),
+                                                  fileName: entry.name,
+                                                  replace: plan.replacing.contains(entry.id),
+                                                  resumeCapable: api.supportsResume,
+                                                  api: api, knownSize: entry.size)
+                            try await copyFile(direction: plan.direction,
+                                               from: FilePath.join(plan.source, entry.name),
+                                               to: FilePath.join(plan.destination, entry.name),
+                                               fileName: entry.name,
+                                               replace: plan.replacing.contains(entry.id),
+                                               resumeCapable: api.supportsResume, api: api,
+                                               reuse: recordID)
                         }
                     }
                     count += 1
@@ -285,10 +492,149 @@ final class TerminalFiles {
         }
     }
 
+    /// Continue one interrupted file. The record's own id, paths, direction,
+    /// overwrite decision, daemon revision and terminal are reused verbatim —
+    /// nothing is re-derived from the panel's current location.
+    func continueFile(_ fileID: UUID) {
+        guard let api, connected, !running, var current = task,
+              let index = current.files.firstIndex(where: { $0.id == fileID }),
+              current.files[index].canContinue else { return }
+        let record = current.files[index]
+        // The attachment must still be the one this file started on. A
+        // same-named new terminal is a different terminal.
+        guard record.revision == api.revision, record.terminal == api.terminal else {
+            current.files[index].state = .restartRequired
+            current.files[index].reason = "原终端连接已失效，无法在这条连接上继续。请重新开始。"
+            task = current
+            return
+        }
+        current.files[index].state = .resuming
+        current.files[index].reason = nil
+        current.activeFileID = record.id
+        task = current
+        transferring = true
+        failed = false
+        status = "继续\(record.label) \(record.fileName)"
+        start { [weak self] in
+            guard let self else { return }
+            defer {
+                transferring = false
+                stopping = false
+                progress = nil
+                transferID = nil
+            }
+            try await self.copyFile(direction: record.direction,
+                                    from: record.source, to: record.destination,
+                                    fileName: record.fileName, replace: record.replace,
+                                    resumeCapable: record.resumeCapable, api: api,
+                                    reuse: record.id)
+            if let index = self.task?.files.firstIndex(where: { $0.id == record.id }) {
+                self.status = "\(record.label)完成 · \(record.fileName)"
+                self.task?.files[index].state = .done
+            }
+        }
+    }
+
+    /// Continue every file that can be continued, in order. Files already done
+    /// are never copied again, and one failure stops the run rather than
+    /// hiding it behind the next file's success.
+    func continueResumable() {
+        guard let api, connected, !running, let current = task else { return }
+        let pending = current.files.filter(\.canContinue)
+        guard !pending.isEmpty else { return }
+        transferring = true
+        failed = false
+        status = "继续\(pending[0].label) \(pending.count) 项"
+        start { [weak self] in
+            guard let self else { return }
+            defer {
+                transferring = false
+                stopping = false
+                progress = nil
+                transferID = nil
+            }
+            for record in pending {
+                guard var current = self.task,
+                      let index = current.files.firstIndex(where: { $0.id == record.id }) else { return }
+                // Re-checked here, not trusted from the button: the pane or the
+                // daemon can change between the click and this loop.
+                guard current.files[index].canContinue,
+                      record.revision == api.revision, record.terminal == api.terminal else {
+                    current.files[index].state = .restartRequired
+                    current.files[index].reason = "原终端连接已失效，无法在这条连接上继续。请重新开始。"
+                    self.task = current
+                    continue
+                }
+                current.files[index].state = .resuming
+                current.files[index].reason = nil
+                current.activeFileID = record.id
+                self.task = current
+                try await self.copyFile(direction: record.direction, from: record.source,
+                                        to: record.destination, fileName: record.fileName,
+                                        replace: record.replace, resumeCapable: record.resumeCapable,
+                                        api: api, reuse: record.id)
+                if let index = self.task?.files.firstIndex(where: { $0.id == record.id }) {
+                    self.task?.files[index].state = .done
+                }
+            }
+            self.status = "\(current.label)继续完成 · \(pending.count) 项"
+        }
+    }
+
+    /// Start this file over with a brand-new transfer id. The old partial stays
+    /// where it is: the daemon owns it and no cleanup route exists, so the
+    /// client must not guess.
+    func restartFile(_ fileID: UUID) {
+        guard let api, connected, !running, var current = task,
+              let index = current.files.firstIndex(where: { $0.id == fileID }),
+              current.files[index].canRestart else { return }
+        let record = current.files[index]
+        guard record.revision == api.revision, record.terminal == api.terminal else {
+            current.files[index].state = .restartRequired
+            current.files[index].reason = "原终端连接已失效。请关闭此摘要并重新发起传输。"
+            task = current
+            return
+        }
+        let replacement = TransferFile(
+            id: UUID(), direction: record.direction, source: record.source,
+            destination: record.destination, fileName: record.fileName,
+            resumeCapable: record.resumeCapable, replace: record.replace,
+            revision: record.revision, terminal: record.terminal, knownSize: record.knownSize)
+        current.files[index] = replacement
+        current.activeFileID = replacement.id
+        task = current
+        transferring = true
+        failed = false
+        status = "重新开始\(replacement.label) \(replacement.fileName)"
+        start { [weak self] in
+            guard let self else { return }
+            defer {
+                transferring = false
+                stopping = false
+                progress = nil
+                transferID = nil
+            }
+            try await self.copyFile(direction: replacement.direction,
+                                    from: replacement.source, to: replacement.destination,
+                                    fileName: replacement.fileName, replace: replacement.replace,
+                                    resumeCapable: replacement.resumeCapable, api: api,
+                                    reuse: replacement.id)
+            if let index = self.task?.files.firstIndex(where: { $0.id == replacement.id }) {
+                self.status = "\(replacement.label)完成 · \(replacement.fileName)"
+                self.task?.files[index].state = .done
+            }
+        }
+    }
+
     func cancelTransfer() {
         guard transferring, !stopping else { return }
         stopping = true
         rateWait?.cancel()
+        if var current = task, let active = current.activeFileID,
+           let index = current.files.firstIndex(where: { $0.id == active }) {
+            current.files[index].state = .cancelling
+            task = current
+        }
         guard let api, let id = transferID else { return }
         Task {
             do {
@@ -302,6 +648,86 @@ final class TerminalFiles {
             }
         }
     }
+
+    // MARK: - Preview
+
+    /// Opens a read-only preview for one regular file. Returns the request it
+    /// created, or nil when there is nothing to preview.
+    ///
+    /// A local preview needs no daemon and no connection, so it stays available
+    /// when the terminal is down or the daemon is old. A remote one needs both
+    /// the capability and a live attachment.
+    @discardableResult
+    func previewFile(_ side: FileSide, entry: FileEntry) -> FilePreviewRequest? {
+        guard let request = makePreviewRequest(side, entry,
+                                               revision: api?.revision ?? UUID(),
+                                               terminal: side == .remote ? api?.terminal : nil)
+        else { return nil }
+        let capabilities = api?.capabilities ?? []
+        switch FilePreviewPlanner.plan(
+            side: side, path: request.path, size: entry.size, kind: entry.kind,
+            capabilities: capabilities, attachmentBusy: transferring) {
+        case .metadataOnly(let content):
+            preview.present(request, content: content)
+        case .unavailable(let failure):
+            preview.present(request, content: .unreadable(failure))
+        case .local(let path):
+            openLocal(request, path: path)
+        case .remote(let path):
+            guard let api else {
+                preview.present(request, content: .unreadable(.disconnected))
+                return request
+            }
+            preview.present(request) {
+                let result = try await api.read(path, maxBytes: FilePreviewPlanner.byteLimit)
+                return RemotePreviewInterpretation.interpret(result)
+            }
+        }
+        return request
+    }
+
+    /// Preview by absolute path, for a local file whose row is not in a listing
+    /// (the "in Finder" style entry points still go through the same gates).
+    @discardableResult
+    func previewLocal(path: String, name: String, size: UInt64?) -> FilePreviewRequest? {
+        guard let request = makePreviewRequest(.local, path: path, name: name, size: size,
+                                              modified: nil, revision: UUID(), terminal: nil)
+        else { return nil }
+        if let size, size > FilePreviewPlanner.byteLimit {
+            preview.present(request, content: .truncated(size: size))
+        } else {
+            openLocal(request, path: path)
+        }
+        return request
+    }
+
+    private func makePreviewRequest(_ side: FileSide, _ entry: FileEntry,
+                                    revision: UUID, terminal: UUID?) -> FilePreviewRequest? {
+        makePreviewRequest(side, path: FilePath.join(browser(side).path, entry.name),
+                           name: entry.name, size: entry.size, modified: entry.modifiedUnix,
+                           revision: revision, terminal: terminal)
+    }
+
+    private func makePreviewRequest(_ side: FileSide, path: String, name: String, size: UInt64?,
+                                    modified: Double?, revision: UUID,
+                                    terminal: UUID?) -> FilePreviewRequest? {
+        // The path must be the confirmed one the listing shows, not an
+        // uncommitted draft in the path box.
+        guard FilePath.shellQuoted(path) != nil else { return nil }
+        return FilePreviewRequest(id: UUID(), side: side, path: path, name: name,
+                                  listedSize: size, listedModified: modified,
+                                  revision: revision, terminal: terminal)
+    }
+
+    private func openLocal(_ request: FilePreviewRequest, path: String? = nil) {
+        let target = path ?? request.path
+        let limit = FilePreviewPlanner.byteLimit
+        preview.present(request) {
+            try await Task.detached { LocalPreviewReader.read(path: target, limit: limit) }.value
+        }
+    }
+
+    // MARK: - Internals
 
     private func start(_ operation: @escaping @MainActor () async throws -> Void) {
         guard !running else { return }
@@ -356,21 +782,62 @@ final class TerminalFiles {
         }
     }
 
-    private func copy(_ side: FileSide, source: String, destination: String,
-                      replace: Bool, api: TerminalFileAPI) async throws {
-        let id = UUID()
+    /// The record that owns one file's transfer id, created on first use.
+    ///
+    /// This is the only place a batch mints an id, so the id the summary froze
+    /// is always the id the daemon sees — and the id a continue must reuse.
+    private func record(direction: FileSide, source: String, destination: String,
+                        fileName: String, replace: Bool, resumeCapable: Bool,
+                        api: TerminalFileAPI, knownSize: UInt64?) -> UUID {
+        guard var current = task else { return UUID() }
+        if let existing = current.files.first(where: { $0.fileName == fileName }) { return existing.id }
+        let created = TransferFile(
+            id: UUID(), direction: direction, source: source, destination: destination,
+            fileName: fileName, resumeCapable: resumeCapable, replace: replace,
+            revision: api.revision, terminal: api.terminal, knownSize: knownSize)
+        current.files.append(created)
+        task = current
+        return created.id
+    }
+
+    /// Copies one file. `reuse` is the record id to use — an existing one for a
+    /// continue, a fresh one otherwise. `resumeCapable` decides whether the
+    /// first request already carries `resume: true`.
+    private func copyFile(direction: FileSide, from source: String, to destination: String,
+                          fileName: String, replace: Bool, resumeCapable: Bool,
+                          api: TerminalFileAPI, reuse: UUID? = nil) async throws {
+        let id = reuse ?? UUID()
+        let upload = direction == .local
         transferID = id
         progress = nil
+        if var current = task {
+            if let index = current.files.firstIndex(where: { $0.id == id }) {
+                current.files[index].state = .transferring
+                current.files[index].reason = nil
+                current.files[index].bytes = nil
+                current.files[index].total = nil
+                task = current
+            }
+            if current.activeFileID != id {
+                current.activeFileID = id
+                task = current
+            }
+        }
         let poll = Task { [weak self] in
             var sentCancel = false
             while !Task.isCancelled {
                 if let progress = try? await api.progress(id), let self, transferID == id, !Task.isCancelled {
                     self.progress = progress
-                    if self.task?.state == .running {
-                        self.task?.bytes = progress.bytes
-                        self.task?.total = progress.total
+                    if var current = self.task,
+                       let index = current.files.firstIndex(where: { $0.id == id }) {
+                        // `bytes` already includes the resumed offset. It is
+                        // stored as-is and never added to `resumedFrom` again.
+                        current.files[index].bytes = progress.bytes
+                        current.files[index].total = progress.total
+                        current.files[index].resumedFrom = progress.resumedFrom
+                        self.task = current
                     }
-                    if stopping && !sentCancel {
+                    if self.stopping && !sentCancel {
                         sentCancel = true
                         try? await api.cancel(id)
                     }
@@ -383,11 +850,64 @@ final class TerminalFiles {
             transferID = nil
             progress = nil
         }
-        let upload = side == .local
-        _ = try await api.run(FileRequest(operation: upload ? .upload : .download,
-                                         path: upload ? destination : source,
-                                         localPath: upload ? source : destination,
-                                         transferId: id, replace: replace))
+        var request = FileRequest(operation: upload ? .upload : .download,
+                                  path: upload ? destination : source,
+                                  localPath: upload ? source : destination,
+                                  transferId: id, replace: replace)
+        // A resume-capable copy says so from its very first request: only that
+        // makes the daemon keep an owned partial for a later continue.
+        if resumeCapable { request.resume = true }
+        do {
+            let result = try await api.run(request)
+            if var current = task, let index = current.files.firstIndex(where: { $0.id == id }) {
+                current.files[index].state = .done
+                current.files[index].resumedFrom = result.resumedFrom ?? current.files[index].resumedFrom
+                // The terminal `bytes` counts only this request's copy, so the
+                // file on disk is `resumedFrom + bytes`.
+                current.files[index].bytes = (result.resumedFrom ?? 0) + (result.bytes ?? 0)
+                current.files[index].total = current.files[index].bytes
+                task = current
+            }
+        } catch let error as DaemonError {
+            recordFailure(error, id: id, fileName: fileName)
+            throw error
+        } catch {
+            recordFailure(error, id: id, fileName: fileName)
+            throw error
+        }
+    }
+
+    /// Records the outcome of a failed attempt using the one classifier, so a
+    /// refusal, an interruption and an unknown reply can never be confused.
+    private func recordFailure(_ error: any Error, id: UUID, fileName: String) {
+        guard var current = task, let index = current.files.firstIndex(where: { $0.id == id }) else { return }
+        current.files[index].reason = (error as? DaemonError)?.message ?? error.localizedDescription
+        current.files[index].state = TransferFailure.classify(
+            error, resumeCapable: current.files[index].resumeCapable, stopping: stopping)
+        task = current
+    }
+
+    /// Test seams: the state machine is exercised without a daemon or a socket.
+    func seedForTest(task: TransferTask) { self.task = task }
+
+    /// Marks one record resumable, for a fixture that constructs the partial
+    /// and sidecar by hand instead of interrupting a real copy.
+    func markResumableForTest(id: UUID) {
+        guard var current = task, let index = current.files.firstIndex(where: { $0.id == id })
+        else { return }
+        current.files[index].state = .resumable
+        task = current
+    }
+    func recordFailureForTest(_ error: any Error, id: UUID) { recordFailure(error, id: id, fileName: "") }
+
+    private func markActiveStopped(error: any Error) {
+        guard let current = task, let active = current.activeFileID,
+              let index = current.files.firstIndex(where: { $0.id == active }) else { return }
+        // Already terminal (cancelled, refused, unknown): re-classifying would
+        // let a later wrapper overwrite the real reason.
+        guard current.files[index].state == .transferring || current.files[index].state == .resuming
+        else { return }
+        recordFailure(error, id: active, fileName: "")
     }
 
     private struct CopyItem {
