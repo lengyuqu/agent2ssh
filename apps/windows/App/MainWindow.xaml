@@ -800,7 +800,15 @@
                                VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
                     <Button Grid.Column="1" x:Name="ManagementRefresh" Content="刷新" Click="RefreshManagement"/>
                 </Grid>
-                <Pivot Grid.Row="1" x:Name="ManagementTabs" Margin="12,0" SelectionChanged="ManagementTabChanged">
+                <!-- Nine sections do not fit a 970px window, so the header strip scrolls instead of
+                     clipping the tail sections off the right edge. -->
+                <Pivot Grid.Row="1" x:Name="ManagementTabs" Margin="12,0" SelectionChanged="ManagementTabChanged"
+                       IsHeaderItemsCarouselEnabled="False">
+                    <Pivot.HeaderTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding}" FontSize="13" TextTrimming="CharacterEllipsis" MaxWidth="130"/>
+                        </DataTemplate>
+                    </Pivot.HeaderTemplate>
                     <PivotItem x:Name="CredentialsPane" Header="凭据">
                         <ScrollViewer>
                             <StackPanel Margin="12,4,12,20" Spacing="14">
