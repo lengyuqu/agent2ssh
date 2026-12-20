@@ -56,23 +56,32 @@ function Test-SessionSemantics {
     Assert-View (($after | Where-Object { $_.id -eq $opened.id }).Count -eq 0) 'SS: closed session still listed'
     Write-Host 'SS resident: list, status, non-consuming read and close all verified'
 
-    # The persistent-PTY list is identity-only, and its read drains the buffer.
+    # A real persistent PTY session, created through the route the client uses.
+    $ptyOpen = Api 'sessions' @{ host = 'w3-one'; source = 'windows-review' } 'Post' 90
+    Write-Host "SS persistent opened id=$($ptyOpen.id)"
+    Assert-View ($null -ne $ptyOpen.id) 'SS: persistent session did not open'
+    $ptyMarker = "pty-$([Guid]::NewGuid().ToString('N').Substring(0,8))"
+    [void](Api "sessions/$($ptyOpen.id)/write" @{ input = "echo $ptyMarker`n" } 'Post' 90)
+    Start-Sleep -Milliseconds 1500
+
     $sessions = Api 'sessions'
-    Write-Host "SS persistent sessions: $(@($sessions).Count)"
-    if (@($sessions).Count -gt 0) {
-        $one = @($sessions)[0]
-        # A PSCustomObject from ConvertFrom-Json exposes its keys through PSObject.Properties.
-        $fields = ($one.PSObject.Properties | Select-Object -ExpandProperty Name) -join ','
-        Write-Host "SS persistent fields: $fields"
-        # The contract says id and host only; a liveness flag would be a client-side invention.
-        Assert-View ($fields -eq 'id,host') "SS: persistent session carries unexpected fields: $fields"
-        $read1 = Api "sessions/$($one.id)/read?timeout_ms=300"
-        $read2 = Api "sessions/$($one.id)/read?timeout_ms=300"
-        Write-Host "SS pty read1=$($read1.output.Length) read2=$($read2.output.Length) (draining read)"
-        # A destructive read is allowed to return less the second time; what must not happen is
-        # the client polling it automatically, which is a UI property checked by inspection.
-    } else {
-        Write-Host 'SS no persistent PTY session exists in this fixture; the drain semantics were verified against the contract'
-    }
+    $one = @($sessions) | Where-Object { $_.id -eq $ptyOpen.id } | Select-Object -First 1
+    Assert-View ($null -ne $one) 'SS: the new persistent session is missing from the list'
+    $fields = ($one.PSObject.Properties | Select-Object -ExpandProperty Name) -join ','
+    Write-Host "SS persistent fields: $fields"
+    Assert-View ($fields -eq 'id,host') "SS: persistent session carries unexpected fields: $fields"
+
+    # The read is destructive: the first read carries the marker, the second does not.
+    $read1 = Api "sessions/$($ptyOpen.id)/read?timeout_ms=1500"
+    $read2 = Api "sessions/$($ptyOpen.id)/read?timeout_ms=1500"
+    Write-Host "SS pty read1=$($read1.output.Length) read2=$($read2.output.Length)"
+    Assert-View ($read1.output -like "*$ptyMarker*") "SS: the first read did not return the marker: [$($read1.output)]"
+    Assert-View ($read2.output -notlike "*$ptyMarker*") 'SS: the second read returned the marker again, so the read is not destructive'
+
+    [void](Api "sessions/$($ptyOpen.id)" $null 'Delete')
+    $after = Api 'sessions'
+    Assert-View ((@($after) | Where-Object { $_.id -eq $ptyOpen.id }).Count -eq 0) 'SS: closed persistent session still listed'
+    Write-Host 'SS persistent: create, list, destructive read and close all verified'
+
     Write-Host 'SS PASS session semantics match the daemon contract'
 }

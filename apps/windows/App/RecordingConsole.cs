@@ -83,6 +83,7 @@ public sealed partial class MainWindow
         RecordingToggle.IsEnabled = ready;
         RecordingToggle.IsOn = recordingConfig?.Enabled == true;
         RecordingReplay.IsEnabled = ready && RecordingList.SelectedItem is RecordingInfo;
+        RecordingDelete.IsEnabled = ready && RecordingList.SelectedItem is RecordingInfo;
         RecordingRefresh.IsEnabled = client != null && !recordingBusy;
         RecordingStatus.Text = recordingNotice ?? (recordingsUnavailable ? "当前 daemon 没有录制接口" :
             recordingConfig == null ? "读取录制设置…" :
@@ -153,5 +154,32 @@ public sealed partial class MainWindow
         ManagementTabs.SelectedIndex = RecordingPaneIndex;
         if (client is { } source) _ = LoadManagement(source);
         else if (finding == null) _ = DiscoverHosts();
+    }
+
+    /// <summary>
+    /// Deletes a recording after an explicit confirmation. The daemon's route takes a literal
+    /// `confirm=delete`, so an unconfirmed call cannot remove a file by accident.
+    /// </summary>
+    private async void DeleteRecording(object sender, RoutedEventArgs e)
+    {
+        if (client is not { } source || recordingBusy || RecordingList.SelectedItem is not RecordingInfo chosen) return;
+        recordingBusy = true;
+        PaintRecordings();
+        try
+        {
+            await ConfirmManagement($"删除录制 {chosen.Host}？", "删除",
+                chosen.Detail + Environment.NewLine + "录制文件会被删除，无法恢复。",
+                async () =>
+                {
+                    await source.DeleteRecording(chosen.Id, CancellationToken.None);
+                    recordingNotice = $"已删除 {chosen.Host} 的录制";
+                    recordings = await source.Recordings(CancellationToken.None);
+                }, CancellationToken.None);
+        }
+        finally
+        {
+            recordingBusy = false;
+            if (!closed) PaintRecordings();
+        }
     }
 }

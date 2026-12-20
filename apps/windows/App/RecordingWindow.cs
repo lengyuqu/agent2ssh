@@ -27,6 +27,7 @@ public sealed partial class RecordingWindow : Window
     private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromMilliseconds(50) };
     private double position;
     private double lastFed;
+    private double speed = 1;
     private bool playing, closed;
 
     internal RecordingWindow(RecordingInfo info, string body)
@@ -62,6 +63,9 @@ public sealed partial class RecordingWindow : Window
         AutomationProperties.SetHelpText(Metadata, Metadata.Text);
         if (frames.Count == 0) Status.Text = "这条录制没有可回放的输出帧";
 
+        // The speeds the task card asks for. 1x is selected by default in the XAML.
+        SpeedPicker.ItemsSource = new[] { "0.5x", "1x", "1.5x", "2x", "4x" };
+        SpeedPicker.SelectedIndex = 1;
         clock.Tick += (_, _) => Advance();
         PlayPause.Click += (_, _) => TogglePlay();
         Scrubber.ValueChanged += (_, args) => Seek(args.NewValue);
@@ -74,7 +78,9 @@ public sealed partial class RecordingWindow : Window
     private void Advance()
     {
         if (closed || !playing) return;
-        position += clock.Interval.TotalSeconds;
+        // The tick is wall-clock; the recording advances by the playback rate, so a 2x replay
+        // consumes twice the recorded time per tick without changing the frame order.
+        position += clock.Interval.TotalSeconds * speed;
         double total = CastModel.Total(frames);
         if (position >= total)
         {
@@ -89,15 +95,10 @@ public sealed partial class RecordingWindow : Window
 
     private void FeedTo(double target)
     {
-        if (target < lastFed)
-        {
-            // A VT cannot rewind: rebuild the screen from the beginning for a backward seek.
-            vt.Feed("\u001b[2J\u001b[H"u8);
-            lastFed = 0;
-        }
-        string chunk = CastModel.Between(frames, lastFed, target);
-        if (chunk.Length > 0) vt.Feed(System.Text.Encoding.UTF8.GetBytes(chunk));
-        lastFed = target;
+        var step = CastModel.Step(frames, lastFed, target);
+        if (step.Rebuild) vt.Feed("\u001b[2J\u001b[H"u8);
+        if (step.Chunk.Length > 0) vt.Feed(System.Text.Encoding.UTF8.GetBytes(step.Chunk));
+        lastFed = step.NextFed;
         surface.Frame = vt.Frame(true);
         surface.Preview.Invalidate();
     }
@@ -109,6 +110,24 @@ public sealed partial class RecordingWindow : Window
         position = Math.Clamp(target, 0, total);
         FeedTo(position);
         UpdatePosition();
+    }
+
+    /// <summary>
+    /// Changes the replay rate. The position is untouched, so switching mid-replay continues from
+    /// the same frame at the new speed rather than jumping.
+    /// </summary>
+    private void SpeedChanged(object sender, SelectionChangedEventArgs e)
+    {
+        speed = SpeedPicker.SelectedIndex switch
+        {
+            0 => 0.5,
+            2 => 1.5,
+            3 => 2.0,
+            4 => 4.0,
+            _ => 1.0
+        };
+        if (closed) return;
+        Status.Text = playing ? $"回放中 · {speed}x" : $"已暂停 · {speed}x";
     }
 
     private void TogglePlay()

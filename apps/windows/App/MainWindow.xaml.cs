@@ -90,6 +90,10 @@ public sealed partial class MainWindow : Window
             closed = true;
             finding?.Cancel();
             redraw.Stop();
+            // Child windows are independent top-level windows, so they have to be closed here or
+            // the process outlives the window that launched them.
+            PlaybooksWindow.CloseIfOpen();
+            ExecutionWindow.CloseIfOpen();
             StopReview();
             foreach (var tab in Panes.ToArray()) _ = ReleasePane(tab);
             tabs.Clear();

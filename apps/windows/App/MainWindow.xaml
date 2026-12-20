@@ -347,6 +347,11 @@
                 <Button x:Name="BroadcastButton" Click="OpenBroadcast" Content="广播"
                         ToolTipService.ToolTip="向多个已连接终端广播一条命令"
                         AutomationProperties.Name="终端广播"/>
+                <!-- PW14: playbooks live in their own window, so this is a launcher, not a page. -->
+                <Button x:Name="PlaybooksButton" Click="OpenPlaybooks" Content="Playbook"
+                        ToolTipService.ToolTip="管理并运行 Playbook"
+                        AutomationProperties.AutomationId="PlaybooksButton"
+                        AutomationProperties.Name="Playbook 管理"/>
                 <Button x:Name="ExecuteButton" Click="ShowExecutionForSelectedHost" Content="执行"
                         ToolTipService.ToolTip="打开执行工作台（单机/批量/对比/Ping）"
                         AutomationProperties.Name="执行命令"/>
@@ -952,6 +957,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <ToggleSwitch x:Name="RecordingToggle" OnContent="录制开启" OffContent="录制关闭"
                                               Toggled="ToggleRecording" AutomationProperties.AutomationId="RecordingToggle"
@@ -964,6 +970,8 @@
                                         AutomationProperties.AutomationId="RecordingRefresh"/>
                                 <Button Grid.Column="3" x:Name="RecordingReplay" Content="回放…" Click="ReplayRecording"
                                         IsEnabled="False" AutomationProperties.AutomationId="RecordingReplay"/>
+                                <Button Grid.Column="4" x:Name="RecordingDelete" Content="删除…" Click="DeleteRecording"
+                                        IsEnabled="False" AutomationProperties.AutomationId="RecordingDelete"/>
                             </Grid>
                             <TextBlock Grid.Row="1" x:Name="RecordingHint" FontSize="12" Foreground="#8A99B0"
                                        TextWrapping="Wrap" AutomationProperties.AutomationId="RecordingHint"/>
@@ -1064,6 +1072,65 @@
                             </StackPanel>
                         </ScrollViewer>
                     </PivotItem>
+                    <PivotItem x:Name="AgentPane" Header="Agent 集成" Loaded="AgentPaneLoaded">
+                        <ScrollViewer>
+                            <StackPanel Margin="12,4,12,20" Spacing="12">
+                                <TextBlock x:Name="AgentStatus" FontSize="12" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="AgentStatus"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                                <StackPanel x:Name="AgentMcpBlock" Spacing="6">
+                                    <TextBlock Text="MCP 客户端" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="把 agent2ssh 注册进本机 AI 客户端。写入前会备份，重复配置不会重复写入。"
+                                               FontSize="11" Foreground="#8A99B0" TextWrapping="Wrap"/>
+                                    <ListView x:Name="AgentMcpList" SelectionMode="Single" MaxHeight="140"
+                                              SelectionChanged="AgentMcpSelectionChanged"
+                                              AutomationProperties.AutomationId="AgentMcpList"
+                                              AutomationProperties.Name="MCP 客户端列表"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Button x:Name="AgentMcpInstall" Content="配置…" Click="InstallMcp"
+                                                IsEnabled="False" AutomationProperties.AutomationId="AgentMcpInstall"/>
+                                        <Button x:Name="AgentMcpRemove" Content="移除…" Click="RemoveMcp"
+                                                IsEnabled="False" AutomationProperties.AutomationId="AgentMcpRemove"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="AgentMcpDetail" FontFamily="Cascadia Mono" FontSize="11"
+                                               Foreground="#BAC9DB" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="AgentMcpDetail"/>
+                                </StackPanel>
+                                <StackPanel x:Name="AgentSkillBlock" Spacing="6">
+                                    <TextBlock Text="Agent Skill" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="安装 agent2ssh skill 到各 harness。安装包含 SKILL.md 与全部 references。"
+                                               FontSize="11" Foreground="#8A99B0" TextWrapping="Wrap"/>
+                                    <ListView x:Name="AgentSkillList" SelectionMode="Single" MaxHeight="140"
+                                              SelectionChanged="AgentSkillSelectionChanged"
+                                              AutomationProperties.AutomationId="AgentSkillList"
+                                              AutomationProperties.Name="Agent Skill harness 列表"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Button x:Name="AgentSkillInstall" Content="安装 / 更新" Click="InstallSkill"
+                                                IsEnabled="False" AutomationProperties.AutomationId="AgentSkillInstall"/>
+                                        <Button x:Name="AgentSkillRemove" Content="卸载…" Click="RemoveSkill"
+                                                IsEnabled="False" AutomationProperties.AutomationId="AgentSkillRemove"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="AgentSkillDetail" FontFamily="Cascadia Mono" FontSize="11"
+                                               Foreground="#BAC9DB" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="AgentSkillDetail"/>
+                                </StackPanel>
+                                <StackPanel x:Name="AgentCliBlock" Spacing="6">
+                                    <TextBlock Text="CLI 路径" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="AgentCliState" FontSize="12" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="AgentCliState"/>
+                                    <TextBlock x:Name="AgentCliPath" FontFamily="Cascadia Mono" FontSize="11"
+                                               Foreground="#8A99B0" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="AgentCliPath"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Button x:Name="AgentCliInstall" Content="加入 PATH…" Click="InstallCli"
+                                                IsEnabled="False" AutomationProperties.AutomationId="AgentCliInstall"/>
+                                        <Button x:Name="AgentCliRemove" Content="从 PATH 移除…" Click="RemoveCli"
+                                                IsEnabled="False" AutomationProperties.AutomationId="AgentCliRemove"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </PivotItem>
                 </Pivot>
             </Grid>
 
@@ -1071,6 +1138,7 @@
             <Grid Grid.Column="1" x:Name="ReviewSidebar" Width="360" Background="#121822"
                   BorderThickness="1,0,0,0" BorderBrush="#2B3545" Visibility="Collapsed">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -1091,9 +1159,36 @@
                      existing review tests read once approvals moved out of the activity page. -->
                 <TextBlock Grid.Row="1" x:Name="ReviewConnectionStatus" Margin="14,0,14,8" Text="尚未连接本地 daemon"
                            TextWrapping="Wrap" Foreground="#B9C7D9" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
+                <!-- PW11: the approval posture. The full posture raises no cards, so it needs a
+                     standing warning — the operator must never wonder why nothing asks. -->
+                <StackPanel Grid.Row="2" Margin="14,0,14,8" Spacing="4" x:Name="ApprovalModeRow">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="审批姿态" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
+                        <ComboBox Grid.Column="1" x:Name="ApprovalModePicker" HorizontalAlignment="Stretch"
+                                  SelectionChanged="ApprovalModeChanged"
+                                  AutomationProperties.AutomationId="ApprovalModePicker"
+                                  AutomationProperties.Name="审批姿态"/>
+                    </Grid>
+                    <TextBlock x:Name="ApprovalModeDetail" FontSize="11" Foreground="#8A99B0" TextWrapping="Wrap"
+                               AutomationProperties.AutomationId="ApprovalModeDetail"/>
+                    <Border x:Name="ApprovalModeWarning" Visibility="Collapsed" Background="#2A2118"
+                            BorderBrush="#6B5330" BorderThickness="1" CornerRadius="4" Padding="8,5"
+                            AutomationProperties.AutomationId="ApprovalModeWarning">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE7BA;" FontSize="12" Foreground="#F0B67F" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="ApprovalModeWarningText" Text="全部放行：不再弹出审批卡，禁止规则仍生效"
+                                       FontSize="11" Foreground="#F0B67F" TextWrapping="Wrap" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="ApprovalModeWarningText"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
                 <!-- PW08: filtering only narrows what is visible; the heading keeps the real
                      pending count so a filter can never make a request look handled. -->
-                <StackPanel Grid.Row="2" Margin="14,0,14,8" Spacing="6" x:Name="ApprovalFilterRow">
+                <StackPanel Grid.Row="3" Margin="14,0,14,8" Spacing="6" x:Name="ApprovalFilterRow">
                     <TextBox x:Name="ApprovalFilter" PlaceholderText="筛选主机或命令"
                              TextChanged="ApprovalFilterChanged"
                              AutomationProperties.AutomationId="ApprovalFilter"
@@ -1111,7 +1206,7 @@
                                 ToolTipService.ToolTip="拒绝当前筛选可见的全部待审批，需确认"/>
                     </Grid>
                 </StackPanel>
-                <ScrollViewer Grid.Row="3">
+                <ScrollViewer Grid.Row="4">
                     <StackPanel Margin="14,0,14,20" Spacing="12">
                         <Grid x:Name="GateBar" Background="#1D2330" CornerRadius="8" Padding="12" ColumnSpacing="10" RowSpacing="8">
                             <Grid.ColumnDefinitions>

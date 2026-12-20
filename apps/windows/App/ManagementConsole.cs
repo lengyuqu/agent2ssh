@@ -23,6 +23,7 @@ public sealed partial class MainWindow
     private const int RecordingPaneIndex = 6;
     private const int DiagnosticsPaneIndex = 7;
     private const int HelpPaneIndex = 8;
+    private const int AgentPaneIndex = 9;
 
     private HostGroup[] hostGroups = [];
     private AuthPrompt[] authPrompts = [];
@@ -156,6 +157,12 @@ public sealed partial class MainWindow
             await LoadDiagnostics(source);
             if (!IsCurrentReview(connection) || request != managementRead) return;
             PaintDiagnostics();
+        }
+        else if (ReferenceEquals(page, AgentPane))
+        {
+            await LoadAgentIntegration(source);
+            if (!IsCurrentReview(connection) || request != managementRead) return;
+            PaintAgentIntegration();
         }
         else if (ReferenceEquals(page, HelpPane))
         {

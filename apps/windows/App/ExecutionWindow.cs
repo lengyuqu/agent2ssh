@@ -27,6 +27,9 @@ public sealed partial class ExecutionWindow : Window
 
     internal static ExecutionWindow? Open { get; private set; }
 
+    /// <summary>Closes the window if open; the main window calls this so the process can exit.</summary>
+    internal static void CloseIfOpen() => Open?.Close();
+
     /// <summary>Opens the singleton, or brings the existing one forward and points it at a host.</summary>
     internal static ExecutionWindow Show(DaemonClient client, HostEntry[] hosts, string? host)
     {
@@ -75,11 +78,44 @@ public sealed partial class ExecutionWindow : Window
         var names = hosts.Select(item => item.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
         SingleTarget.ItemsSource = names;
         BatchTargets.ItemsSource = names;
+        // PW16: the daemon owns the environment catalog, so the picker starts from the static
+        // fallback and is replaced by the real list as soon as it arrives.
         LocalTarget.ItemsSource = ExecutionModel.LocalTargets;
         LocalTarget.SelectedItem = ExecutionModel.LocalTargets[0];
+        _ = LoadLocalEnvironments();
         BatchTags.Text = string.Join(", ", hosts.SelectMany(item => item.Tags ?? [])
             .Distinct(StringComparer.Ordinal).OrderBy(tag => tag, StringComparer.Ordinal));
         PingTargets.ItemsSource = names;
+    }
+
+    /// <summary>
+    /// Loads the real environment catalog: built-ins plus the custom `local:<id>` definitions,
+    /// including ones that failed validation. An invalid definition is shown but cannot be picked,
+    /// because sending a command to an environment that will not resolve is worse than hiding it.
+    /// </summary>
+    private async Task LoadLocalEnvironments()
+    {
+        if (!client.Supports("local-environments.list")) return;
+        try
+        {
+            var environments = await client.LocalEnvironments(CancellationToken.None);
+            if (closed || environments.Length == 0) return;
+            string? keep = (LocalTarget.SelectedItem as LocalEnvironment)?.Id
+                ?? LocalTarget.SelectedItem as string;
+            LocalTarget.ItemsSource = environments;
+            var usable = environments.FirstOrDefault(item => item.Valid && item.Id == keep)
+                ?? environments.FirstOrDefault(item => item.Valid);
+            LocalTarget.SelectedItem = usable;
+            LocalEnvironmentNote.Text = environments.Any(item => !item.Valid)
+                ? $"{environments.Count(item => !item.Valid)} 个自定义环境定义无效，已禁用（悬停查看原因）"
+                : $"{environments.Count(item => item.Builtin)} 个内置 · " +
+                  $"{environments.Count(item => !item.Builtin)} 个自定义";
+            AutomationProperties.SetHelpText(LocalEnvironmentNote, LocalEnvironmentNote.Text);
+        }
+        catch (Exception)
+        {
+            // A failure leaves the static fallback in place; the picker stays usable.
+        }
     }
 
     private void Preselect(string? host)
@@ -172,7 +208,7 @@ public sealed partial class ExecutionWindow : Window
             else
             {
                 string host = LocalMode.IsChecked == true
-                    ? (LocalTarget.SelectedItem as string ?? "local")
+                    ? (LocalTarget.SelectedItem as LocalEnvironment)?.Id ?? LocalTarget.SelectedItem as string ?? "local"
                     : (SingleTarget.SelectedItem as string ?? "");
                 if (host.Length == 0) { RiskBadge.Text = "未选择目标"; return; }
                 var check = await client.CheckRisk(command, ExecutionModel.IsLocal(host) ? null : host,
@@ -214,7 +250,7 @@ public sealed partial class ExecutionWindow : Window
         string command = CommandInput.Text;
         if (command.Trim().Length == 0) { ResultStatus.Text = "请输入命令"; return; }
         bool local = LocalMode.IsChecked == true;
-        string host = local ? (LocalTarget.SelectedItem as string ?? "local")
+        string host = local ? (LocalTarget.SelectedItem as LocalEnvironment)?.Id ?? LocalTarget.SelectedItem as string ?? "local"
             : (SingleTarget.SelectedItem as string ?? "");
         if (host.Length == 0) { ResultStatus.Text = "请选择目标"; return; }
         var request = new ExecRequest(host, command, ForceToggle.IsChecked == true,
