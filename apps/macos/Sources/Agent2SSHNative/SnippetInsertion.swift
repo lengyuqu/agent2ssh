@@ -131,6 +131,18 @@ enum SnippetInsertionOutcome: Equatable, Sendable {
     /// The snippet had nothing insertable (empty, or only line terminators).
     case emptySnippet
 
+    /// A confirmed audit insertion whose frozen target stopped being valid.
+    ///
+    /// Carried as its own case rather than mapped onto `targetChanged` so the
+    /// notice can name the actual reason — "the shell reconnected" and "the pane
+    /// was closed" both mean "nothing was sent", but only one of them suggests
+    /// reopening the terminal.
+    case auditTargetInvalid(AuditInsertionPlan.Invalidity)
+
+    init(auditInvalidity: AuditInsertionPlan.Invalidity) {
+        self = .auditTargetInvalid(auditInvalidity)
+    }
+
     var isSuccess: Bool { self == .inserted }
     /// True when nothing was sent, so the notice can say so without hedging.
     var sentNothing: Bool { self != .inserted }
@@ -150,6 +162,7 @@ enum SnippetInsertionOutcome: Equatable, Sendable {
             "片段未插入：终端拒绝了这次粘贴，通常是远端未启用括号粘贴（bracketed paste）导致多行文本被拒。片段内容仍保留，可复制后逐行粘贴，或在远端启用该模式。"
         case .queueRejected: "终端输入队列已满，片段没有发送。请先核对远端输入行。"
         case .emptySnippet: "这个片段没有可插入的内容。"
+        case .auditTargetInvalid(let reason): reason.message
         }
     }
 
@@ -165,6 +178,16 @@ enum SnippetInsertionOutcome: Equatable, Sendable {
         case .notFocused: .notFocused
         case .inputComposing: .inputComposing
         case .refusedByTerminal: .refusedByTerminal
+        case .auditTargetInvalid(let reason):
+            switch reason {
+            case .composing: .inputComposing
+            case .notFocused: .notFocused
+            case .notConnected: .notConnected
+            case .pageHidden: .pageHidden
+            case .paneGone, .paneClosed, .hostChanged, .terminalReplaced,
+                 .instanceChanged, .superseded:
+                .targetChanged
+            }
         }
     }
 }

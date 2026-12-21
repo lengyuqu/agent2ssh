@@ -54,6 +54,11 @@ final class TerminalSession: Identifiable {
     private var phase = Phase.opening
     var isOpening: Bool { phase == .opening }
     var isClosed: Bool { phase == .closed }
+    /// Whether this pane's SSH channel is up and taking input.
+    ///
+    /// Exposed rather than left private because a *frozen* delivery target has to
+    /// judge its own connection state without asking "which pane is active now".
+    var isAttached: Bool { phase == .attached }
 
     @ObservationIgnored private var network: URLSession?
     @ObservationIgnored private var socket: URLSessionWebSocketTask?

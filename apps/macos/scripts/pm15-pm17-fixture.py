@@ -21,11 +21,16 @@ import getpass
 import json
 import os
 from pathlib import Path
+import re
+import select
 import shutil
+import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -71,12 +76,156 @@ def wait_daemon(process, base_url, profile):
     raise RuntimeError("Fixture daemon did not become ready")
 
 
+class BroadcastProxyServer(socketserver.ThreadingTCPServer):
+    """Loopback HTTP/WebSocket proxy used only by the live Swift suite.
+
+    It forwards to the real daemon, logs each JSON request (including the raw
+    write body so the client's appended line ending can be asserted), can hold
+    one preview response for deterministic race testing, and can drop selected
+    replies after the daemon has processed them to exercise unknown outcomes.
+    """
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, root, upstream_port):
+        super().__init__(("127.0.0.1", 0), BroadcastProxyHandler)
+        self.root = Path(root)
+        self.upstream_port = upstream_port
+        self.port = self.server_address[1]
+        self.lock = threading.Lock()
+        self.log_path = self.root / "proxy-requests.jsonl"
+
+    def record(self, method, path, body):
+        entry = {"method": method, "path": path}
+        if body is not None:
+            entry["body"] = body.decode("utf-8", "replace")
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        with self.lock:
+            with self.log_path.open("a", encoding="utf-8") as handle:
+                handle.write(line)
+                handle.flush()
+
+
+class BroadcastProxyHandler(socketserver.StreamRequestHandler):
+    server: BroadcastProxyServer
+
+    def handle(self):
+        self.connection.settimeout(60)
+        first = self.rfile.readline(65536)
+        if not first:
+            return
+        parts = first.split()
+        if len(parts) < 2:
+            return
+        method, path = parts[0].decode("latin1"), parts[1].decode("latin1")
+        headers = []
+        size = 0
+        upgrade = False
+        while True:
+            line = self.rfile.readline(65536)
+            if line in (b"\r\n", b"\n", b""):
+                break
+            headers.append(line)
+            name, _, value = line.partition(b":")
+            lower = name.lower()
+            if lower == b"content-length":
+                size = int(value.strip() or b"0")
+            if lower == b"upgrade" and value.strip().lower() == b"websocket":
+                upgrade = True
+        body = self.rfile.read(size) if size else b""
+        root = self.server.root
+        stream = path.startswith("/events/stream") or (path.startswith("/terminal") and upgrade)
+        if not stream:
+            self.server.record(method, path, body if method in ("POST", "PUT", "PATCH") else None)
+        upstream = socket.create_connection(("127.0.0.1", self.server.upstream_port), timeout=60)
+        try:
+            if stream:
+                upstream.sendall(first + b"".join(headers) + b"\r\n" + body)
+                self._tunnel(upstream)
+                return
+            filtered = [line for line in headers
+                        if line.partition(b":")[0].strip().lower()
+                        not in (b"connection", b"proxy-connection")]
+            upstream.sendall(first + b"".join(filtered) + b"Connection: close\r\n\r\n" + body)
+            response = bytearray()
+            while True:
+                chunk = upstream.recv(65536)
+                if not chunk:
+                    break
+                response.extend(chunk)
+            if method == "POST" and path == "/terminal/broadcast/preview":
+                if self._consume(root / "proxy-hold-next-preview"):
+                    (root / "proxy-preview-held").write_text(f"{time.time()}\n")
+                    deadline = time.time() + 60
+                    release = root / "proxy-release-preview"
+                    while not release.exists() and time.time() < deadline:
+                        time.sleep(0.02)
+                    if release.exists():
+                        release.unlink()
+                    (root / "proxy-preview-released").write_text(f"{time.time()}\n")
+            if method == "POST" and path == "/terminal/broadcast":
+                if self._consume(root / "proxy-drop-next-run-reply"):
+                    (root / "proxy-run-reply-dropped").write_text(f"{time.time()}\n")
+                    return
+            if method == "GET" and re.fullmatch(r"/sessions/[^/]+/read(?:\?.*)?", path):
+                if self._consume(root / "proxy-drop-next-read-reply"):
+                    (root / "proxy-read-reply-dropped").write_text(f"{time.time()}\n")
+                    return
+            head, separator, payload = bytes(response).partition(b"\r\n\r\n")
+            if separator:
+                lines = head.split(b"\r\n")
+                kept = [line for line in lines[1:]
+                        if not line.lower().startswith(b"connection:")]
+                response = b"\r\n".join([lines[0], *kept, b"Connection: close"]) + separator + payload
+            self.connection.sendall(response)
+        finally:
+            try:
+                upstream.close()
+            except OSError:
+                pass
+
+    def _consume(self, path: Path) -> bool:
+        try:
+            path.unlink()
+            return True
+        except FileNotFoundError:
+            return False
+
+    def _tunnel(self, upstream):
+        sockets = [self.connection, upstream]
+        while True:
+            try:
+                readable, _, _ = select.select(sockets, [], [], 60)
+            except (OSError, ValueError):
+                return
+            if not readable:
+                continue
+            for sock in readable:
+                try:
+                    data = sock.recv(65536)
+                except OSError:
+                    return
+                if not data:
+                    return
+                target = upstream if sock is self.connection else self.connection
+                try:
+                    target.sendall(data)
+                except OSError:
+                    return
+
+
 class Fixture:
     def __init__(self, app, root=None):
         self.app = Path(app).resolve()
         self.root = Path(root or tempfile.mkdtemp(prefix="a2s-p2-", dir="/private/tmp"))
         if not self.root.name.startswith("a2s-p2-"):
             sys.exit("The fixture root must start with 'a2s-p2-'")
+        self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            self.root.chmod(0o700)
+        except OSError:
+            pass
 
     def __enter__(self):
         root = self.root
@@ -101,6 +250,7 @@ class Fixture:
 
         # 两个回环 sshd，用于 A 与 B 两个目标。
         hosts = []
+        self.sshd_processes = []
         log = (root / "sshd.log").open("wb")
         for suffix in ("a", "b"):
             directory = root / suffix
@@ -142,12 +292,34 @@ ForceCommand {shell}
             process = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(config)],
                                        env=env, stdout=log, stderr=log, start_new_session=True)
             wait_sshd(process, port, root / "sshd.log")
+            self.sshd_processes.append(process)
             hosts.append({"name": suffix, "host": "127.0.0.1", "port": port,
                           "user": user, "key_path": str(root / "client")})
 
         (profile / "hosts.json").write_text(json.dumps({"schema_version": 1, "hosts": hosts}))
         (profile / "execution_limits.toml").write_text(
             "default_source_per_minute = 400\ndefault_host_per_minute = 400\n")
+        (profile / "approval_policies.toml").write_text("""[[policies]]
+name = "PM17 approve wait"
+hosts = ["a", "b"]
+command_pattern = "*A2S_PM17_APPROVE*"
+requires_approval = true
+ttl_secs = 20
+
+[[policies]]
+name = "PM17 reject"
+hosts = ["a", "b"]
+command_pattern = "*A2S_PM17_REJECT*"
+requires_approval = true
+ttl_secs = 20
+
+[[policies]]
+name = "PM17 timeout"
+hosts = ["a", "b"]
+command_pattern = "*A2S_PM17_TIMEOUT*"
+requires_approval = true
+ttl_secs = 2
+""")
 
         with reserve_port() as daemon_socket:
             self.addr = f"127.0.0.1:{daemon_socket.getsockname()[1]}"
@@ -165,15 +337,43 @@ ForceCommand {shell}
         self.health = wait_daemon(self.daemon, f"http://{self.addr}", profile)
         self.token = (profile / "daemon.token").read_text().strip()
         self.sshd_log = log
+        self.proxy_server = BroadcastProxyServer(root, int(self.addr.rsplit(":", 1)[1]))
+        threading.Thread(target=self.proxy_server.serve_forever, daemon=True).start()
+        self.proxy_addr = f"127.0.0.1:{self.proxy_server.port}"
         return self
 
+    def live_env(self, evidence=None, render=None):
+        env = dict(self.env)
+        # The Swift live suite talks to the daemon *through* the recording proxy.
+        env["AGENT2SSH_DAEMON_ADDR"] = self.proxy_addr
+        env["AGENT2SSH_PM1517_ROOT"] = str(self.root)
+        if evidence:
+            env["AGENT2SSH_PM1517_EVIDENCE"] = str(evidence.resolve())
+        if render:
+            env["AGENT2SSH_PM1517_RENDER"] = str(render.resolve())
+        return env
+
     def __exit__(self, *exc):
+        proxy = getattr(self, "proxy_server", None)
+        if proxy is not None:
+            proxy.shutdown()
+            proxy.server_close()
         if self.daemon.poll() is None:
             self.daemon.terminate()
             try:
                 self.daemon.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.daemon.kill()
+        for process in getattr(self, "sshd_processes", []):
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except (ProcessLookupError, PermissionError):
+                    process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
         self.daemon_log.close()
         self.sshd_log.close()
         return False
@@ -464,15 +664,32 @@ def render(app, out):
         return result.returncode
 
 
+def run_live(app, root, evidence, render_dir):
+    """Drive the real Swift models + real daemon + real sshd through the proxy."""
+    with Fixture(app, root) as fx:
+        print(f"Fixture {fx.root}")
+        print(f"Daemon {fx.addr}  proxy {fx.proxy_addr}")
+        env = fx.live_env(evidence, render_dir)
+        command = ["swift", "test", "--package-path", str(PROJECT),
+                   "--disable-automatic-resolution", "--filter", "PM15PM17LiveTests"]
+        print("Running " + " ".join(command), flush=True)
+        return subprocess.run(command, env=env, cwd=str(PROJECT)).returncode
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", default=str(DEFAULT_APP))
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--render", type=Path, help="渲染真实窗口截图到该目录")
+    parser.add_argument("--live", action="store_true",
+                        help="运行真实 Swift 客户端模型专项 (PM15PM17LiveTests)")
+    parser.add_argument("--scratch", help="隔离夹具根目录（名字以 a2s-p2- 开头）")
     args = parser.parse_args()
     app = Path(args.app).resolve()
     if not app.exists():
         sys.exit(f"App not found: {app}")
+    if args.live:
+        sys.exit(run_live(app, args.scratch, args.evidence, args.render))
     if args.render:
         sys.exit(render(app, args.render))
     run(app, args.evidence)

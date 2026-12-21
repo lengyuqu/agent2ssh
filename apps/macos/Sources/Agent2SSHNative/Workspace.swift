@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 
@@ -43,9 +44,17 @@ final class Workspace {
     let notifier = SystemNotifier()
     /// The broadcast sheet's state. One instance so the toolbar and the system
     /// menu open the same sheet with the same target set.
-    let broadcast = BroadcastModel()
+    let broadcast: BroadcastModel
     /// Set while the broadcast sheet is up, so the view can present it.
     var broadcastPresented = false
+    /// A tapped notification asking a panel to reveal one record.
+    ///
+    /// Set by the window's `locate(route)`, consumed by the panel that can show
+    /// it. It carries an id, never an action: the receiving view only scrolls and
+    /// highlights.
+    var locateRequest: LocateRequest?
+    /// What happened to the last locate request, so the window can say so.
+    private(set) var locateNotice: String?
     var authenticating: Bool { tabs.sessions.contains { $0.isOpening } || !openingConnections.isEmpty }
     private var openingConnections = Set<String>()
     var approvals: [Approval] { review.pending }
@@ -83,8 +92,9 @@ final class Workspace {
 
     private enum Section: CaseIterable { case approvals, gate, hosts, connections, groups }
 
-    init(daemon: Daemon? = nil) {
+    init(daemon: Daemon? = nil, broadcast: BroadcastModel = BroadcastModel()) {
         self.daemon = daemon
+        self.broadcast = broadcast
         execution.attach(self)
     }
 
@@ -114,7 +124,10 @@ final class Workspace {
     func stop() {
         lifecycle?.cancel()
         periodicTask?.cancel()
+        laggedTask?.cancel()
+        laggedTask = nil
         invalidateInFlight()
+        broadcast.shutdown()
         tabs.endAll()
         snippets.reset()
         tunnels.reset()
@@ -212,6 +225,10 @@ final class Workspace {
                 invalidateInFlight()
                 tabs.endAll()
                 review.reset()
+                // Notification identifiers are per instance: the same approval
+                // id in a new daemon is a different request, so the dedup and
+                // route memory must not survive the restart.
+                notifier.resetDelivery()
                 uncertainApprovals.removeAll()
                 hosts.removeAll()
                 hostGroups.removeAll()
@@ -256,8 +273,13 @@ final class Workspace {
         // degrades from the actual responses instead.
         if let daemon, let revision {
             sessions.bind(daemon, revision: revision)
+            // The broadcast sheet is bound to the same instance as the live
+            // terminals: a daemon change invalidates any preview at once while
+            // keeping an in-flight run so its unknown result can be reported.
+            broadcast.bind(daemon, revision: revision)
         } else {
             sessions.reset()
+            broadcast.daemonRevisionChanged(nil)
         }
         available = true
         status = "daemon \(health.version) · 本地 HTTP 身份未绑定"
@@ -268,8 +290,13 @@ final class Workspace {
         guard review.record(event) else { return }
         // Notifications are a nudge, never a trigger: this only posts, it never
         // reads a session, refreshes output or decides anything.
+        //
+        // `approval_requested` goes through the same call as everything else;
+        // the notifier is what knows that its `data.id` is an approval request
+        // rather than an event id, and routes on that.
         switch event.eventType {
-        case "approval_requested", "anomaly_detected", "event_bus_lagged", "gate_changed":
+        case "approval_requested", "approval_responded", "anomaly_detected",
+             "event_bus_lagged", "gate_changed":
             let revision = hostRevision
             Task { [notifier] in await notifier.notifyActivity(event, revision: revision) }
         default:
@@ -284,8 +311,43 @@ final class Workspace {
             refresh([.approvals])
         case "gate_changed":
             refresh([.gate])
+        case "event_bus_lagged":
+            // The gap is already recorded by `review.record`, and its count is
+            // the only fact the frame carries. What is missing is *state*: the
+            // events that were dropped may have been the ones that would have
+            // told us about a new approval, a settled one, or a gate change.
+            // So the snapshot is re-read rather than the frames re-requested —
+            // a补查 is a read, never a replay of writes.
+            noteLaggedGap(event)
         default:
             break
+        }
+    }
+
+    /// How many lagged notices are waiting to be coalesced.
+    @ObservationIgnored private var laggedPending = 0
+    @ObservationIgnored private var laggedTask: Task<Void, Never>?
+    /// A burst of lagged frames is one event of interest, not N: the daemon's
+    /// broadcaster lags in batches, so the补查 runs once after the burst settles
+    /// instead of once per frame. No new subscription is opened — this reuses
+    /// the snapshot path the periodic refresh already owns.
+    private func noteLaggedGap(_ event: DaemonEvent) {
+        laggedPending += 1
+        // The gap record already carries the count; the补查 note is about what
+        // the user is told happened next.
+        actionNotice = "事件流出现缺口（丢弃 \(event.skipped.map(String.init) ?? "数量未知") 个事件），已重新读取待办与执行开关状态。"
+        guard laggedTask == nil else { return }
+        laggedTask = Task { [weak self] in
+            // A short settle window: a burst of lagged frames arrives within a
+            // few milliseconds, and one refresh covers all of them.
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, !Task.isCancelled else { return }
+            self.laggedTask = nil
+            self.laggedPending = 0
+            // Only state that a dropped event could have changed. Hosts and
+            // connections are not affected by an event-bus gap and re-reading
+            // them would be traffic for nothing.
+            self.refresh([.approvals, .gate])
         }
     }
 
@@ -434,31 +496,51 @@ final class Workspace {
 
     func refreshApprovals() { refresh([.approvals]) }
 
-    /// The daemon's current approvals, read fresh for a batch step.
+    /// The daemon's current approvals, read fresh for a batch step, carrying the
+    /// instance they came from.
     ///
     /// Deliberately a direct read rather than the cached list: a batch must
     /// decide against what is pending *now*, and a cached snapshot is exactly
-    /// what let a stale plan act on an already-decided request.
-    func approvalSnapshot() async -> Result<[Approval], any Error> {
+    /// what let a stale plan act on an already-decided request. The revision is
+    /// returned alongside the rows so the caller compares it against the frozen
+    /// plan instead of trusting whichever instance answered.
+    func approvalSnapshot() async -> Result<ApprovalSnapshot, any Error> {
         guard available, let daemon, let revision else {
             return .failure(DaemonError(message: "本地服务不可用。"))
         }
         do {
             let rows = try await daemon.get([Approval].self, "/approvals", revision: revision)
-            guard revision == self.revision else {
-                return .failure(DaemonError(message: "daemon 实例已变化，已停止。"))
-            }
-            return .success(rows)
+            // Read again after the await: the stream can have moved the
+            // workspace to another instance while the request was in flight,
+            // and then these rows belong to the old one.
+            return .success(ApprovalSnapshot(revision: self.revision, rows: rows))
         } catch {
             return .failure(error)
         }
     }
 
-    /// One rejection, awaited. The batch needs the real result before deciding
-    /// whether to continue, so this cannot reuse the fire-and-forget `respond`.
-    func rejectApproval(_ id: String) async -> Result<Void, any Error> {
+    /// One rejection, awaited, bound to the instance the plan was confirmed
+    /// against. The batch needs the real result before deciding whether to
+    /// continue, so this cannot reuse the fire-and-forget `respond`.
+    ///
+    /// `revision` is the frozen one. Passing it in (rather than reading the
+    /// workspace's current one) is what makes "the instance changed" detectable:
+    /// if the two differ, the frozen ids no longer mean what the user saw and
+    /// nothing is sent.
+    ///
+    /// The eligibility checks are the single-card path's own, shared through
+    /// `ApprovalEligibility`, so a request whose reply was lost, one already
+    /// being decided here, and one another client settled are all refused the
+    /// same way a batch step refuses them.
+    func rejectApproval(_ id: String, revision frozen: UUID) async -> Result<Void, any Error> {
         guard available, let daemon, let revision else {
             return .failure(DaemonError(message: "本地服务不可用。"))
+        }
+        guard revision == frozen else {
+            return .failure(ApprovalInstanceChanged())
+        }
+        guard !uncertainApprovals.contains(id) else {
+            return .failure(DaemonError(message: "上次结果待确认，请先核对再决定。"))
         }
         guard !decisions.contains(id), !checkingApprovals.contains(id) else {
             return .failure(DaemonError(message: "该审批正在处理中。"))
@@ -474,6 +556,13 @@ final class Workspace {
                 Acknowledgment.self,
                 "/approvals/\(DaemonSettings.pathSegment(id))/reject",
                 revision: revision)
+            // Checked again after the write's reply: an instance change during
+            // the POST means this client cannot claim what the result means.
+            guard revision == self.revision else {
+                uncertainApprovals.insert(id)
+                return .failure(ApprovalInstanceChanged(
+                    "daemon 实例在提交期间变化，拒绝结果待确认。"))
+            }
             try Self.acknowledge(result)
             review.markDecided(id, status: "rejected")
             refresh([.approvals])
@@ -492,6 +581,17 @@ final class Workspace {
     func noteAction(_ message: String) {
         actionError = nil
         actionNotice = message
+    }
+
+    /// Report the result of a locate request.
+    ///
+    /// A successful reveal says nothing — the scroll and the highlight are the
+    /// feedback. A failure explains itself, because "nothing happened" and "the
+    /// record is gone" look identical otherwise.
+    func finishLocate(_ outcome: LocateRequest.Outcome) {
+        locateRequest = nil
+        locateNotice = outcome.message
+        if let message = outcome.message { noteAction(message) }
     }
 
     /// The single insertion entry point. Every surface calls this and nothing
@@ -529,6 +629,116 @@ final class Workspace {
     func cancelSnippet() {
         pendingSnippet = nil
         noteAction(SnippetInsertionOutcome.cancelled.message)
+    }
+
+    // MARK: - Audit insertion (a frozen target, not "whatever is active now")
+
+    /// The generation of the newest confirmed audit insertion.
+    ///
+    /// A second confirmation bumps this, so a slower first delivery can tell it
+    /// has been superseded instead of landing after the newer one.
+    private(set) var auditInsertionGeneration = 0
+    /// The plan waiting for the terminal page and focus, if any.
+    private(set) var pendingAuditInsertion: AuditInsertionPlan?
+
+    /// Freeze a confirmed audit insertion. Nothing is sent here.
+    ///
+    /// Returns the plan the caller should carry; the pane identity, terminal id,
+    /// host, instance and text are all captured now and never re-derived.
+    func beginAuditInsertion(pane: TerminalSession, command: String,
+                             entryId: String) -> AuditInsertionPlan {
+        auditInsertionGeneration += 1
+        let plan = AuditInsertionPlan(
+            paneId: pane.id, terminalId: pane.terminalId, host: pane.host,
+            revision: hostRevision, command: command, entryId: entryId,
+            paneTitle: pane.title, generation: auditInsertionGeneration)
+        pendingAuditInsertion = plan
+        return plan
+    }
+
+    /// Drop a plan without sending anything.
+    func cancelAuditInsertion(reason: String? = nil) {
+        pendingAuditInsertion = nil
+        if let reason { noteAction(reason) }
+    }
+
+    /// Why a frozen plan can no longer be delivered, checked against live state.
+    ///
+    /// Deliberately does *not* look at `tabs.current`: the whole defect was
+    /// judging the target by what happened to be active. The frozen pane is
+    /// resolved by identity and judged on its own state.
+    func auditInsertionInvalidity(_ plan: AuditInsertionPlan,
+                                  generation: Int) -> AuditInsertionPlan.Invalidity? {
+        // A newer confirmation wins outright; the older one is not retried.
+        guard generation == auditInsertionGeneration else { return .superseded }
+        guard let session = tabs.sessions.first(where: { $0.id == plan.paneId }) else {
+            return .paneGone
+        }
+        if session.isClosed { return .paneClosed }
+        if session.host != plan.host { return .hostChanged(session.host) }
+        // A reconnect under the same host is a different shell: the confirmed
+        // session is gone even though the pane object survived.
+        if let frozen = plan.terminalId, session.terminalId != frozen {
+            return .terminalReplaced
+        }
+        if let revision = plan.revision, revision != hostRevision { return .instanceChanged }
+        if !tabs.displayed { return .pageHidden }
+        if !session.isAttached || !session.visible { return .notConnected }
+        if session.view.isComposing { return .composing }
+        if !session.view.holdsFirstResponder || !NSApp.isActive { return .notFocused }
+        return nil
+    }
+
+    /// Deliver a frozen plan, if the frozen target is still the right one.
+    ///
+    /// The text goes through the same `TerminalSession.insertSnippet` call as
+    /// every other snippet entry point, so Ghostty's paste protection, the input
+    /// queue limit and the no-trailing-newline rule all still apply. A refusal
+    /// is reported, never retried into another pane.
+    @discardableResult
+    func deliverAuditInsertion(_ plan: AuditInsertionPlan) -> SnippetInsertionOutcome {
+        if let invalid = auditInsertionInvalidity(plan, generation: plan.generation) {
+            pendingAuditInsertion = nil
+            return record(.init(auditInvalidity: invalid), plan: plan)
+        }
+        guard let session = tabs.sessions.first(where: { $0.id == plan.paneId }) else {
+            pendingAuditInsertion = nil
+            return record(.targetClosed, plan: plan)
+        }
+        guard let insertion = plan.insertion else {
+            pendingAuditInsertion = nil
+            return record(.emptySnippet, plan: plan)
+        }
+        // A multi-line command parks for confirmation, exactly as it does from
+        // the toolbar — but the parked plan carries the frozen pane, so the
+        // dialog cannot deliver it anywhere else.
+        if insertion.needsPreview {
+            pendingSnippet = SnippetPlan(
+                snippet: Snippet(name: "审计命令", command: plan.command, description: nil),
+                insertion: insertion, entryPoint: .other,
+                target: plan.paneId, host: plan.host,
+                composing: session.view.isComposing)
+            pendingAuditInsertion = nil
+            return .cancelled
+        }
+        let outcome = session.insertSnippet(insertion, pageDisplayed: tabs.displayed)
+        pendingAuditInsertion = nil
+        return record(outcome, plan: plan)
+    }
+
+    /// One notice per audit insertion, from one place.
+    @discardableResult
+    private func record(_ outcome: SnippetInsertionOutcome,
+                        plan: AuditInsertionPlan) -> SnippetInsertionOutcome {
+        switch outcome {
+        case .inserted:
+            noteAction("已插入到「\(plan.paneTitle)」的输入行，未回车执行。")
+        case .cancelled:
+            noteAction("命令包含换行，已停在确认框；确认后仍不会自动回车。")
+        default:
+            noteAction("插入未完成：\(outcome.message)")
+        }
+        return outcome
     }
 
     /// Builds the plan for a snippet, whichever entry point asked for it.
@@ -670,17 +880,64 @@ final class Workspace {
     }
 
     /// Open the broadcast sheet with the panes connected right now.
+    ///
+    /// The live target set is read from the authoritative workspace every time
+    /// the model asks, so closing a pane, a reconnect with a new terminal id or
+    /// a daemon instance change invalidates the frozen preview immediately.
     func openBroadcast() {
         guard let daemon, let revision else { return }
-        let candidates = broadcastCandidates()
+        broadcast.setLiveProvider { [weak self] in
+            guard let self, let revision = self.hostRevision else {
+                return BroadcastLiveState(candidates: [], revision: nil)
+            }
+            return BroadcastLiveState(candidates: self.broadcastCandidates(),
+                                      revision: revision)
+        }
         broadcast.bind(daemon, revision: revision)
-        broadcast.present(candidates: candidates, revision: revision)
+        let live = broadcastCandidates()
+        // Re-opening while a run is in flight (or its result awaits review)
+        // must not discard the background task or its result; only refresh
+        // the candidate list. A fresh open seeds a new selection.
+        if broadcast.hasRunState {
+            broadcast.syncLive(candidates: live, revision: revision)
+        } else {
+            broadcast.present(candidates: live, revision: revision)
+        }
         broadcastPresented = true
     }
 
-    func closeBroadcast() {
+    /// Confirm the frozen preview and hide the sheet while the run continues.
+    ///
+    /// Dismissing the confirmation layer is what keeps the main window and its
+    /// approval sidebar reachable during an approval wait. The submitted body
+    /// was frozen by the model before this call; failure leaves the sheet up
+    /// with the stale-preview message and sends nothing.
+    @discardableResult
+    func confirmBroadcast(expectedGeneration: UInt64? = nil) -> Bool {
+        guard broadcast.startSubmit(expectedGeneration: expectedGeneration) else { return false }
         broadcastPresented = false
+        return true
+    }
+
+    func closeBroadcast() {
+        // The sheet binding also reports false when `confirmBroadcast` hides
+        // the sheet programmatically; only an actually presented sheet may
+        // reset state. Otherwise a fast background result would be cleared by
+        // that late binding callback before the banner could show it.
+        guard broadcastPresented else { return }
+        broadcastPresented = false
+        // A run in flight survives closing the UI: the approval sidebar must
+        // stay usable and the eventual result must still be visible. Any other
+        // state is dismissed normally.
+        if broadcast.phase == .submitting { return }
         broadcast.reset()
+    }
+
+    /// Keep the sheet's candidate list and frozen-preview validity in step with
+    /// terminal lifecycle changes made through the workspace.
+    private func broadcastLiveDidChange() {
+        guard broadcastPresented || broadcast.hasRunState else { return }
+        broadcast.syncLive(candidates: broadcastCandidates(), revision: hostRevision)
     }
 
     func selectTerminal(_ session: TerminalSession) {
@@ -702,12 +959,14 @@ final class Workspace {
         let active = session === terminal
         tabs.remove(session)
         if active { selected = terminal.flatMap { pane in hosts.first(where: pane.matches)?.name } ?? selected }
+        broadcastLiveDidChange()
     }
 
     func removeTab(_ tab: TerminalTab) {
         let active = tab === tabs.currentTab
         tabs.remove(tab)
         if active, let terminal { selected = hosts.first(where: terminal.matches)?.name }
+        broadcastLiveDidChange()
     }
 
     private static func acknowledge(_ response: Acknowledgment) throws {

@@ -7,6 +7,11 @@ struct AuditView: View {
     /// cleared, so returning to the page later keeps the user's own filters.
     var prefill: AuditPrefill?
     var consumePrefill: () -> Void = {}
+    /// Leaves the audit page for the terminal, optionally on a specific pane.
+    /// Owned by the window: the page cannot un-hide itself, and removing the
+    /// visibility guard instead would deliver text into a pane nobody is looking
+    /// at.
+    var goToTerminal: (() -> Void)?
     @State private var draft = AuditQuery()
     @State private var result = ""
     @State private var startEnabled = false
@@ -20,6 +25,22 @@ struct AuditView: View {
     @State private var chartsExpanded = false
     @State private var chartRange = AuditStatistics.Range.day
     @State private var copyNotice: String?
+    /// The insertion the user has confirmed and which is waiting for the terminal
+    /// page to be on screen. Frozen: the pane, its identity and the exact text.
+    @State private var pendingInsertion: AuditInsertion?
+
+    /// A confirmed insertion, frozen at the moment the user agreed.
+    ///
+    /// The pane object is the identity, not the host: two panes on one host are
+    /// two different targets, and a pane that reconnected is a new session.
+    struct AuditInsertion: Identifiable, Equatable {
+        let id = UUID()
+        let paneId: UUID
+        let paneTitle: String
+        let host: String
+        let command: String
+        let entryId: String
+    }
 
     var body: some View {
         let review = workspace.review
@@ -73,6 +94,9 @@ struct AuditView: View {
                 .listStyle(.inset).accessibilityIdentifier("audit-list")
                 if let entry = rows.first(where: { $0.id == selected }) {
                     Divider()
+                    if let insertion = pendingInsertion {
+                        insertionConfirm(insertion)
+                    }
                     detail(entry)
                 }
             }
@@ -312,50 +336,245 @@ struct AuditView: View {
 
     // MARK: - Detail actions
 
-    /// Copy only. Copying never runs anything.
+    /// Copy only. Copying never runs anything, and it never rewrites the command.
     private func copyCommand(_ entry: AuditEntry) {
+        guard let text = AuditReplay.of(entry).copyText else {
+            copyNotice = AuditReplay.of(entry).refusal
+            return
+        }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(entry.command, forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
         copyNotice = "已复制命令，未执行。"
     }
 
-    /// Insert into the terminal through the existing snippet path, which owns
-    /// the preview, focus, input-method and paste-refusal rules. No newline is
-    /// appended, so nothing runs until the user presses Return.
+    /// Ask to insert this record's command into the terminal.
+    ///
+    /// The audit page cannot deliver anything itself: while it is showing, the
+    /// terminal page is hidden (`tabs.displayed == false`), and the delivery
+    /// guard that refuses hidden pages is the same guard that stops text landing
+    /// in a pane nobody is looking at. Removing it to make this button work would
+    /// trade one bug for a worse one. So the flow is:
+    ///
+    /// 1. refuse records that are not a replayable command;
+    /// 2. show the exact text and the exact target, and wait for a confirmation;
+    /// 3. freeze the pane's identity;
+    /// 4. go back to the terminal page;
+    /// 5. deliver through the existing snippet path, which re-checks
+    ///    visibility, focus, connection and the input method, and never appends
+    ///    a line terminator.
     private func insertIntoTerminal(_ entry: AuditEntry) {
+        let replay = AuditReplay.of(entry)
+        guard let text = replay.insertableText else {
+            copyNotice = replay.refusal
+            return
+        }
         guard let session = workspace.terminal, !session.isClosed else {
             copyNotice = "没有可用的终端。请先打开一个终端再插入。"
             return
         }
-        // A multi-line command cannot be inserted safely: it would send submit
-        // sequences the user never confirmed, so only a single line goes
-        // through. Anything else is left to copy or prefill.
-        let lineBreaks = entry.command.filter { $0 == "\n" || $0 == "\r" }.count
-        switch session.insertSnippet(.init(text: entry.command,
-                                          needsPreview: lineBreaks > 0,
-                                          lineBreaks: lineBreaks),
-                                     pageDisplayed: workspace.tabs.displayed) {
-        case .inserted:
-            copyNotice = "已插入到「\(session.title)」的输入行，未回车。"
-        case .cancelled:
-            copyNotice = "已取消插入，未发送任何字节。"
-        default:
-            copyNotice = "插入未完成（\(session.isClosed ? "终端已关闭" : "需要终端聚焦且已连接")）。"
+        pendingInsertion = AuditInsertion(paneId: session.id, paneTitle: session.title,
+                                         host: session.host, command: text,
+                                         entryId: entry.id)
+    }
+
+    /// The confirmation for a pending insertion. It names the command and the
+    /// target in full, because "insert into the terminal" is not enough to know
+    /// which shell receives it.
+    private func insertionConfirm(_ insertion: AuditInsertion) -> some View {
+        let replay = pendingReplay
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("把这条命令插入终端？").font(.callout.weight(.semibold))
+            Text("目标  \(insertion.paneTitle)（\(insertion.host)）")
+                .font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("audit-insert-target")
+            Text(insertion.command)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("audit-insert-command")
+            if replay?.needsPreview == true {
+                Text("命令包含 \(replay?.lineBreaks ?? 0) 处换行：插入后每一行都会留在远端输入行，由你自己按回车执行。本次不会自动回车。")
+                    .font(.caption2).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("插入后不会自动回车；确认目标无误再按回车执行。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Spacer()
+                // Cancel is the default: escape does nothing at all.
+                Button("取消") { pendingInsertion = nil }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("audit-insert-cancel")
+                Button("切回终端并插入") {
+                    let frozen = insertion
+                    pendingInsertion = nil
+                    deliver(frozen)
+                }
+                .accessibilityIdentifier("audit-insert-confirm")
+            }
         }
+        .padding(10)
+        .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityIdentifier("audit-insert-confirm-panel")
+    }
+
+    private var pendingReplay: AuditReplay? {
+        guard let insertion = pendingInsertion,
+              let entry = workspace.review.audit.first(where: { $0.id == insertion.entryId })
+        else { return nil }
+        return AuditReplay.of(entry)
+    }
+
+    /// Deliver a frozen insertion after switching back to the terminal.
+    ///
+    /// The confirmed target is frozen into an `AuditInsertionPlan` **before** the
+    /// page switch, and every later step compares against that plan. This is the
+    /// fix for the retest's second finding: the old code waited a fixed 80 ms and
+    /// then called `Workspace.insertSnippet`, which builds its plan from
+    /// `tabs.current` — so a user who selected another pane in the meantime had
+    /// the already-confirmed insertion re-bound to that pane.
+    ///
+    /// The wait is bounded and cancellable rather than a sleep: it polls the real
+    /// conditions (page shown, pane attached, pane focused, no IME composition)
+    /// and gives up with a reason. Nothing is ever delivered to a pane other than
+    /// the frozen one.
+    private func deliver(_ insertion: AuditInsertion) {
+        guard let session = workspace.tabs.sessions.first(where: { $0.id == insertion.paneId }),
+              !session.isClosed else {
+            copyNotice = "原来的目标窗格已关闭。已取消插入，没有发送任何内容。"
+            return
+        }
+        guard session.host == insertion.host else {
+            copyNotice = "目标窗格已改为连接「\(session.host)」，与记录中的「\(insertion.host)」不一致。已取消插入。"
+            return
+        }
+        // Freeze first: pane identity, daemon terminal id, instance, and the exact
+        // text are captured now and are what the delivery will be judged against.
+        let plan = workspace.beginAuditInsertion(pane: session, command: insertion.command,
+                                                 entryId: insertion.entryId)
+        // Selecting the frozen pane is not a rebind: it is the target the user
+        // confirmed. If it is gone from the tab tree the check above caught it.
+        workspace.selectTerminal(session)
+        goToTerminal?()
+        // A bounded, cancellable wait for the *real* conditions. Not a longer
+        // sleep: the loop stops as soon as the target is ready, and it aborts with
+        // the reason when the target can no longer be the confirmed one.
+        Task { @MainActor in
+            let ready = await waitForFrozenTarget(plan)
+            guard let ready else { return }
+            if ready != .ready {
+                workspace.cancelAuditInsertion()
+                copyNotice = "插入未完成：\(ready.message)"
+                return
+            }
+            let outcome = workspace.deliverAuditInsertion(plan)
+            switch outcome {
+            case .inserted:
+                copyNotice = "已插入到「\(insertion.paneTitle)」的输入行，未回车。"
+            case .cancelled:
+                copyNotice = "命令包含换行，已停在片段确认框；确认后仍不会自动回车。"
+            default:
+                copyNotice = "插入未完成：\(outcome.message)"
+            }
+        }
+    }
+
+    /// The result of waiting for a frozen target to become deliverable.
+    enum WaitResult: Equatable {
+        case ready
+        case invalid(AuditInsertionPlan.Invalidity)
+
+        var message: String {
+            switch self {
+            case .ready: ""
+            case .invalid(let reason): reason.message
+            }
+        }
+    }
+
+    /// Poll until the frozen target is deliverable, or until it cannot be.
+    ///
+    /// The budget is deliberately short (about 1.5 s) and the poll interval is
+    /// short too: the point is to react to the real state, not to outlast a race.
+    /// Returns nil when the task was cancelled (the view went away).
+    private func waitForFrozenTarget(_ plan: AuditInsertionPlan) async -> WaitResult? {
+        let deadline = ContinuousClock.now + .milliseconds(1_500)
+        while ContinuousClock.now < deadline {
+            if Task.isCancelled { return nil }
+            if let invalid = workspace.auditInsertionInvalidity(plan,
+                                                               generation: plan.generation) {
+                // "Not ready yet" and "no longer valid" are different: a pane that
+                // has not attached yet may still attach, but a pane that is gone
+                // or superseded never becomes valid again.
+                switch invalid {
+                case .pageHidden, .notConnected, .notFocused, .composing:
+                    break
+                default:
+                    return .invalid(invalid)
+                }
+            } else {
+                return .ready
+            }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        // Out of budget: report whatever is still wrong rather than sending blind.
+        if let invalid = workspace.auditInsertionInvalidity(plan,
+                                                           generation: plan.generation) {
+            return .invalid(invalid)
+        }
+        return .ready
     }
 
     /// Prefill the execution workbench. This never runs: the draft lands in the
     /// window's command field and the user still has to submit it.
-    private func openInExecution(_ entry: AuditEntry) {
-        workspace.execution.launch(host: entry.host, command: entry.command)
-        copyNotice = "已预填到执行窗口，未执行。"
+    ///
+    /// The target is mapped from the record's own host, never inherited from
+    /// whatever the workbench happened to have selected. A record whose host
+    /// cannot be mapped asks the user to choose.
+    ///
+    /// The **typed** target is passed through, not its `hostName`: `SingleTarget`
+    /// spells `local` as `hostName == nil`, so going through the string form turned
+    /// a definite "run this on this machine" into "no target specified" and let the
+    /// workbench keep the unrelated SSH host. The mapping's unmapped case is passed
+    /// too, so "host was deleted" and "this is a named local environment" stay
+    /// distinguishable all the way to the confirmation.
+    /// Not private: the button and the regression test must call the *same*
+    /// method. An earlier round tested `model.launchPreselect` instead and passed
+    /// while this path was broken, so the entry point is deliberately reachable.
+    func openInExecution(_ entry: AuditEntry) {
+        guard let text = AuditReplay.of(entry).insertableText else {
+            copyNotice = AuditReplay.of(entry).refusal
+            return
+        }
+        let mapping = AuditTargetMapping.of(host: entry.host, hosts: workspace.hosts)
+        workspace.execution.launch(target: mapping.target, unmapped: mapping.reason,
+                                   refusal: mapping.refusal, command: text)
+        if let refusal = mapping.refusal {
+            copyNotice = refusal
+        } else if mapping.target == .local {
+            copyNotice = "已预填到执行窗口，目标为本机（local），未执行。"
+        } else {
+            copyNotice = "已预填到执行窗口，目标「\(entry.host)」，未执行。"
+        }
     }
 
     private func detail(_ entry: AuditEntry) -> some View {
-        ScrollView {
+        let replay = AuditReplay.of(entry)
+        return ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 Text(entry.command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                if let original = entry.originalCommand { Text("原始命令  \(original)") }
+                // The rewrite and the request are two different commands. Both
+                // are shown, labelled, so neither is mistaken for the other.
+                if let original = entry.originalCommand {
+                    Text("原始命令（请求时）  \(original)")
+                        .accessibilityIdentifier("audit-original-command")
+                }
+                if entry.decision == "approved_rewritten" {
+                    Text("这条记录执行的是改写后的命令，上方「原始命令」是当时请求的文本。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("audit-rewritten-note")
+                }
                 if let reason = entry.reason { Text("原因  \(reason)") }
                 if let change = entry.changeId { Text("变更编号  \(change)") }
                 if let decidedBy = entry.decidedBy { Text("决策来源  \(decidedBy)") }
@@ -374,13 +593,22 @@ struct AuditView: View {
                     // drafts. None of the three calls an exec route.
                     Button("复制命令") { copyCommand(entry) }
                         .accessibilityIdentifier("audit-copy-command")
+                        .disabled(replay.copyText == nil)
                     Button("插入终端…") { insertIntoTerminal(entry) }
+                        .disabled(!replay.isReplayable)
+                        .help(replay.refusal ?? "切回终端，按冻结的窗格插入，不自动回车")
                         .accessibilityIdentifier("audit-insert-terminal")
                     Button("在执行窗口打开…") { openInExecution(entry) }
+                        .disabled(!replay.isReplayable)
                         .accessibilityIdentifier("audit-open-execution")
                     Spacer()
                 }
                 .buttonStyle(.borderless).font(.caption)
+                if let refusal = replay.refusal {
+                    Text(refusal).font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("audit-replay-refusal")
+                }
                 if let copyNotice {
                     Text(copyNotice).font(.caption2).foregroundStyle(.secondary)
                         .textSelection(.enabled)

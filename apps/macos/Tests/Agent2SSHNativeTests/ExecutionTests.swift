@@ -844,14 +844,24 @@ struct ExecutionTests {
         let model = ExecutionModel(service: service, hosts: [host("a"), host("b")],
                                    groups: [], previewDebounce: .milliseconds(10))
         model.setSingleCommand("用户草稿")
+        // A target-only prefill has no command to lose, so it applies at once.
         model.launchPreselect(host: "b", command: nil)
         #expect(model.mode == .single)
         #expect(model.singleTarget == .host("b"))
         #expect(model.singleCommand == "用户草稿")
         #expect(model.singleRun == nil)
+        // A command that would replace the unsent draft is parked for an answer.
+        // Applying it without one is the defect the P2 acceptance recorded: the
+        // draft disappeared with no way to get it back.
         model.launchPreselect(host: nil, command: "  终端选中文本  ")
         #expect(model.singleTarget == .host("b"))
+        #expect(model.singleCommand == "用户草稿", "未确认前不得覆盖草稿")
+        let parked = try #require(model.pendingPrefill)
+        #expect(parked.needsConfirmation)
+        #expect(parked.command == "  终端选中文本  ", "预填文本按原样保留，不做裁剪")
+        model.applyPrefill(parked)
         #expect(model.singleCommand == "  终端选中文本  ")
+        #expect(model.singleTarget == .host("b"), "仅预填命令时不得改变目标")
         #expect(model.singleRun == nil)
         try await Task.sleep(for: .milliseconds(40))
         #expect(service.singleRequests.isEmpty && service.batchRequests.isEmpty,

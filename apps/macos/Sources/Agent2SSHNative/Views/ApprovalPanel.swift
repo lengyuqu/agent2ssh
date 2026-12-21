@@ -15,6 +15,29 @@ struct ApprovalPanel: View {
     @State private var filtering = false
     @State private var batchPlan: ApprovalBatchPlan?
     @State private var batch = ApprovalBatchModel()
+    /// Which view of the decided records is showing. "最近" is the old
+    /// most-recent-25 list; "今日" is the whole of today's intake. Both are
+    /// read-only history — neither can decide anything.
+    @State private var historyScope = HistoryScope.recent
+    /// The card a tapped notification asked for, highlighted until the user acts.
+    @State private var revealed: String?
+    /// The filter that was in force before a reveal had to lift it, so it can be
+    /// put back. Never written to preferences.
+    @State private var filterBeforeReveal: ApprovalFilter?
+    /// Whether the filter bar was open before a reveal changed it.
+    @State private var filteringBeforeReveal: Bool?
+
+    enum HistoryScope: String, CaseIterable, Identifiable {
+        case recent
+        case today
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .recent: "最近处理"
+            case .today: "今日"
+            }
+        }
+    }
 
     /// What the filter lets through. The badge keeps using
     /// `workspace.approvals.count`, so a filter can never make the window claim
@@ -74,8 +97,9 @@ struct ApprovalPanel: View {
                     .padding(12)
                     .accessibilityIdentifier("approval-snapshot")
             }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
                     if workspace.approvals.isEmpty {
                         Text(workspace.review.approvalTime == nil ? "正在等待审批列表…" : "没有待审批的请求")
                             .foregroundStyle(.secondary)
@@ -83,6 +107,8 @@ struct ApprovalPanel: View {
                     }
                     ForEach(filtered) { request in
                         card(request, status: "pending")
+                            .id(request.id)
+                            .background(revealHighlight(request.id))
                     }
                     if !workspace.approvals.isEmpty && filtered.isEmpty {
                         Text("没有匹配的待审批请求。清除筛选可看到全部 \(workspace.approvals.count) 项。")
@@ -90,15 +116,15 @@ struct ApprovalPanel: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier("approval-no-match")
                     }
-                    if !workspace.review.resolved.isEmpty {
-                        DisclosureGroup("最近处理", isExpanded: $resolvedExpanded) {
-                            ForEach(workspace.review.resolved.prefix(25)) { request in
-                                card(request, status: workspace.review.status(of: request))
-                                    .padding(.top, 7)
-                            }
-                        }.accessibilityIdentifier("resolved-approvals")
+                    history
+                    }.padding(11)
+                }
+                .onChange(of: revealed) { _, id in
+                    guard let id else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(id, anchor: .center)
                     }
-                }.padding(11)
+                }
             }
             // A container: applied to a plain scroll view the id propagates to
             // every card and control inside it.
@@ -106,9 +132,150 @@ struct ApprovalPanel: View {
             .accessibilityIdentifier("approvals")
         }
         .frame(maxHeight: .infinity)
+        .onChange(of: workspace.locateRequest, initial: true) { _, request in
+            guard let request else { return }
+            reveal(request)
+        }
+    }
+
+    /// The highlight behind a revealed card. Deliberately restrained: a border and
+    /// a tint, not a colour change that could be mistaken for a decision.
+    @ViewBuilder private func revealHighlight(_ id: String) -> some View {
+        if revealed == id {
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 2)
+                .accessibilityIdentifier("approval-revealed-\(id)")
+        }
+    }
+
+    /// Make one request visible, or report why it cannot be.
+    ///
+    /// The four things that can hide it are all handled, in the order that keeps
+    /// the user's own settings intact: a filter that excludes it is lifted (and
+    /// restored after), the decided-history disclosure is opened when the target
+    /// is a decided row, and the list scrolls to the card. A request that is no
+    /// longer pending is reported as gone rather than matched to a lookalike.
+    private func reveal(_ request: LocateRequest) {
+        guard let id = request.approvalID else {
+            workspace.finishLocate(.notVisible)
+            return
+        }
+        guard request.revision == nil || request.revision == workspace.hostRevision else {
+            workspace.finishLocate(.staleInstance)
+            return
+        }
+        let pendingMatch = workspace.approvals.contains { $0.id == id }
+        let decidedMatch = workspace.review.resolved.contains { $0.id == id }
+        guard pendingMatch || decidedMatch else {
+            workspace.finishLocate(.gone)
+            return
+        }
+        var clearedFilter = false
+        if pendingMatch {
+            // A filter is display-only, so lifting it for one reveal is not a
+            // preference change — but it is still the user's setting, so it is
+            // remembered and put back.
+            if !filter.matches(workspace.approvals.first { $0.id == id }!) {
+                filterBeforeReveal = filter
+                filteringBeforeReveal = filtering
+                filter = ApprovalFilter()
+                filtering = true
+                clearedFilter = true
+            }
+        } else {
+            // A decided row lives under the disclosure; open it so the card exists
+            // on screen at all.
+            resolvedExpanded = true
+            historyScope = .recent
+        }
+        revealed = id
+        workspace.finishLocate(clearedFilter ? .revealedAfterClearingFilter : .revealed)
+        // The highlight is a glance, not a mode: it fades so the card is not left
+        // looking selected.
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.5))
+            if revealed == id { revealed = nil }
+            // Put the user's filter back, but only if this reveal was what changed
+            // it — the user may have edited it in the meantime.
+            if let previous = filterBeforeReveal, filter == ApprovalFilter() {
+                filter = previous
+                if let wasOpen = filteringBeforeReveal { filtering = wasOpen }
+            }
+            filterBeforeReveal = nil
+            filteringBeforeReveal = nil
+        }
     }
 
     // MARK: - Filter
+
+    /// Decided history. Two scopes because they answer different questions and
+    /// only one of them can be honest about a day: the "最近" list is whatever
+    /// the snapshot holds, newest first, while "今日" counts the whole of today's
+    /// intake with its own scope stated. Neither is a decision-time statistic —
+    /// the contract has no general decision timestamp, so neither claims one.
+    @ViewBuilder private var history: some View {
+        let digest = workspace.review.digest()
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Picker("", selection: $historyScope) {
+                    ForEach(HistoryScope.allCases) { scope in
+                        Text(scope == .today && digest.decidedCount > 0
+                             ? "\(scope.title)（\(digest.decidedCount)）" : scope.title)
+                            .tag(scope)
+                    }
+                }
+                .pickerStyle(.segmented).labelsHidden().font(.caption)
+                .frame(maxWidth: 210)
+                .accessibilityIdentifier("approval-history-scope")
+                Spacer(minLength: 0)
+                if historyScope == .recent, !workspace.review.resolved.isEmpty {
+                    Text("最近 \(min(25, workspace.review.resolved.count)) 条")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("approval-history-count")
+                }
+            }
+            switch historyScope {
+            case .recent:
+                if workspace.review.resolved.isEmpty {
+                    Text("还没有已处理的审批。").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    DisclosureGroup("最近处理", isExpanded: $resolvedExpanded) {
+                        ForEach(workspace.review.resolved.prefix(25)) { request in
+                            card(request, status: workspace.review.status(of: request))
+                                .padding(.top, 7)
+                        }
+                    }.accessibilityIdentifier("resolved-approvals")
+                }
+            case .today:
+                Text(digest.title).font(.caption.weight(.semibold))
+                    .accessibilityIdentifier("approval-today-title")
+                Text(digest.note)
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("approval-today-note")
+                if digest.decided.isEmpty {
+                    Text("今日还没有已处理的审批。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("approval-today-empty")
+                } else {
+                    // Every decided row of the day, not a prefix: the count in
+                    // the heading and the rows below it must be the same set.
+                    ForEach(digest.decided) { request in
+                        card(request, status: request.status)
+                            .padding(.top, 7)
+                    }
+                    .accessibilityIdentifier("approval-today-rows")
+                }
+                if !digest.pending.isEmpty {
+                    Text("今日收到、仍在待办 \(digest.pending.count) 项。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("approval-today-pending")
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("approval-history")
+    }
 
     private var filterBar: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -231,12 +398,14 @@ struct ApprovalPanel: View {
 
     /// Run one frozen plan. The snapshot is re-read before **each** id, so a
     /// request decided elsewhere in the meantime is skipped rather than
-    /// double-decided.
+    /// double-decided. The plan's own revision is handed to the write, so a
+    /// plan confirmed against an instance that has since been replaced stops
+    /// before sending anything.
     private func runBatch(_ plan: ApprovalBatchPlan) async {
         await batch.run(plan) {
             await workspace.approvalSnapshot()
         } reject: { id in
-            await workspace.rejectApproval(id)
+            await workspace.rejectApproval(id, revision: plan.revision)
         }
     }
 

@@ -583,22 +583,158 @@ final class ExecutionModel {
 
     // MARK: Launch preselect
 
-    func launchPreselect(host: String?, command: String?) {
-        mode = .single
-        if let host, hosts.contains(where: { $0.name == host }) {
-            if singleTarget != .host(host) {
-                singleTarget = .host(host)
-                if singleRun?.phase.isActive != true { singleRun = nil }
-                singleFormError = nil
-            }
-        } else if case .host(let current) = singleTarget, !hosts.contains(where: { $0.name == current }) {
-            singleTarget = hosts.first.map { .host($0.name) } ?? .local
+    /// A prefill from another surface (the audit page, a terminal selection)
+    /// that has **not** been applied yet.
+    ///
+    /// It exists as a value rather than as a direct write because of the
+    /// acceptance finding: prefilling used to overwrite an unsent draft silently
+    /// and leave an unrelated SSH target in place. A prefill that would discard a
+    /// draft has to be shown to the user and confirmed; cancelling must leave the
+    /// original command and target exactly as they were.
+    struct Prefill: Equatable, Sendable {
+        /// The target the source named, or nil when it could not be mapped and
+        /// the user has to pick. Nil is *not* "the caller did not say": that case
+        /// has `reason == nil` and `target == nil` only when the source is
+        /// target-less, and it never means "keep whatever is selected".
+        let target: SingleTarget?
+        let command: String
+        /// Which unmapped case this is, when `target` is nil. Typed rather than a
+        /// string so the workbench can tell "host was deleted" from "this is a
+        /// named local environment" instead of treating both as a bare nil.
+        let unmapped: AuditTargetMapping.UnmappedReason?
+        /// Why the target could not be mapped, when it could not.
+        let refusal: String?
+        /// True when applying this would replace a draft the user has not sent.
+        let replacesDraft: Bool
+
+        var needsConfirmation: Bool { replacesDraft }
+
+        /// Whether this prefill can move the target at all.
+        var hasTarget: Bool { target != nil }
+
+        /// True when applying this prefill would change the target away from what
+        /// is selected now. A target change is a decision in its own right even
+        /// when the command text is identical, so it needs an answer.
+        func changesTarget(from current: SingleTarget) -> Bool {
+            guard let target else { return false }
+            return target != current
         }
-        if let command, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            singleCommand = command
+    }
+
+    /// The prefill waiting for the user's answer, if any. The window presents it.
+    private(set) var pendingPrefill: Prefill?
+
+    /// Ask to prefill the workbench. Never applies anything by itself: the caller
+    /// confirms through `applyPrefill` or dismisses through `cancelPrefill`.
+    ///
+    /// - Parameters:
+    ///   - target: the mapped target, or nil when the source could not be mapped.
+    ///   - command: the command to draft. Empty means "target only".
+    ///   - refusal: the explanation for an unmappable target.
+    @discardableResult
+    func requestPrefill(target: SingleTarget?, command: String?,
+                        unmapped: AuditTargetMapping.UnmappedReason? = nil,
+                        refusal: String? = nil) -> Prefill {
+        mode = .single
+        // Kept verbatim. A terminal selection and an audit record both carry text
+        // the user may have deliberately padded, and rewriting it here would put
+        // a different command in the field than the one that was asked for. Only
+        // emptiness is decided on the trimmed form.
+        let text = command ?? ""
+        let hasDraft = !singleCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isEmpty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // There is nothing to protect in an empty workbench: a fresh window has no
+        // draft and no target the user chose, so a prefill applies directly.
+        //
+        // Once a draft exists, *either* half changing is a decision the user has
+        // to make. Replacing the text is the obvious one; moving the target is the
+        // one that bit us — a command the user meant for this machine being left
+        // aimed at a remote host, or vice versa, even with identical text.
+        // A target-only prefill (no command) moves nothing, so there is nothing
+        // to protect: it applies directly, which is what "just point the window at
+        // this host" means. The guard is about a *command* landing on a target the
+        // user did not confirm.
+        let textReplaced = text != singleCommand
+        let targetChanged = target.map { $0 != singleTarget } ?? false
+        let wouldReplace = hasDraft && !isEmpty && (textReplaced || targetChanged)
+        let prefill = Prefill(target: target, command: text, unmapped: unmapped,
+                              refusal: refusal,
+                              replacesDraft: wouldReplace)
+        pendingPrefill = prefill
+        // Nothing is written until the user answers. A target-only prefill with no
+        // draft to protect is the one case with nothing to confirm, and the window
+        // applies it immediately through `applyPrefill`.
+        return prefill
+    }
+
+    /// Apply a prefill. The only place `singleCommand` / `singleTarget` are
+    /// written from another surface, so "did the user agree" is answerable.
+    func applyPrefill(_ prefill: Prefill) {
+        pendingPrefill = nil
+        // The target and the command are one operation: applying half of them is
+        // what produced "a local command still aimed at poc". An unmappable
+        // target therefore applies neither — the draft is left alone and the
+        // reason is shown.
+        if prefill.target == nil, prefill.unmapped != nil {
+            singleFormError = prefill.refusal
+            return
+        }
+        if let target = prefill.target, singleTarget != target {
+            singleTarget = target
+            if singleRun?.phase.isActive != true { singleRun = nil }
             singleFormError = nil
         }
+        if !prefill.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            singleCommand = prefill.command
+            singleFormError = nil
+        }
+        if let refusal = prefill.refusal {
+            // The target is left as the user had it — not the first host, not the
+            // currently selected SSH host, not `local` — and the reason is shown.
+            singleFormError = refusal
+        }
         schedulePreview()
+    }
+
+    /// Dismiss a prefill. Zero writes: the draft and the target are untouched.
+    func cancelPrefill() {
+        pendingPrefill = nil
+    }
+
+    /// The old signature, kept for callers whose source is a terminal selection
+    /// or the broadcast sheet: those carry a target that is already resolved and
+    /// no refusal, and they must still never discard a draft silently.
+    ///
+    /// Returns the prefill it parked, so a caller that wants to apply it can.
+    @discardableResult
+    func launchPreselect(host: String?, command: String?) -> Prefill {
+        mode = .single
+        // The same mapping the audit page uses, so "local", a named local
+        // environment and a missing alias mean the same thing from every surface.
+        let mapping = host.map { AuditTargetMapping.of(host: $0, hosts: hosts) }
+        let prefill = requestPrefill(target: mapping?.target, command: command,
+                                     unmapped: mapping?.reason,
+                                     refusal: mapping?.refusal)
+        // A prefill with nothing to protect applies at once: there is no draft to
+        // lose and no target to change behind the user's back.
+        if !prefill.needsConfirmation { applyPrefill(prefill) }
+        return prefill
+    }
+
+    /// A prefill that names a target directly, for callers that have already
+    /// resolved it to a type (the audit page). Kept separate from
+    /// `launchPreselect(host:command:)` because that one has to re-derive the
+    /// target from a string, and re-deriving a `.local` back into a string is
+    /// where the target type was lost in the first place.
+    @discardableResult
+    func launchPrefill(target: SingleTarget?, command: String?,
+                       unmapped: AuditTargetMapping.UnmappedReason? = nil,
+                       refusal: String? = nil) -> Prefill {
+        mode = .single
+        let prefill = requestPrefill(target: target, command: command,
+                                     unmapped: unmapped, refusal: refusal)
+        if !prefill.needsConfirmation { applyPrefill(prefill) }
+        return prefill
     }
 
     // MARK: Preview
@@ -1166,25 +1302,50 @@ final class ExecutionCoordinator {
 
     func launch(host: String? = nil, command: String? = nil) {
         guard let workspace else { return }
+        // A string host has to be re-derived, which is fine for callers that only
+        // ever had a string (a terminal selection). A caller that already knows
+        // the target *type* uses `launch(target:command:)` instead, so `.local`
+        // never passes through `hostName` and comes back as "unspecified".
+        let mapping = host.map { AuditTargetMapping.of(host: $0, hosts: workspace.hosts) }
+        launch(target: mapping?.target, unmapped: mapping?.reason,
+               refusal: mapping?.refusal, command: command,
+               named: host != nil || command != nil)
+    }
+
+    /// Open the workbench with a target that is already typed.
+    ///
+    /// `named == false` means "no source asked for anything": a fresh window,
+    /// which defaults to `local`. That default is a real choice, not a guess, and
+    /// it is the only case where the target is not taken from the caller.
+    func launch(target: SingleTarget?, unmapped: AuditTargetMapping.UnmappedReason? = nil,
+                refusal: String? = nil, command: String? = nil, named: Bool = true) {
+        guard let workspace else { return }
         if model == nil {
             let created = ExecutionModel(service: workspace, hosts: workspace.hosts,
                                          groups: workspace.hostGroups)
-            if let initial = host ?? workspace.selected,
-               workspace.hosts.contains(where: { $0.name == initial }) {
-                created.setSingleTarget(.host(initial))
-            } else if let first = workspace.hosts.first {
-                created.setSingleTarget(.host(first.name))
+            // The first-open path used to guess: the selected host, else the first
+            // host, else local. A guessed target is exactly what put a local audit
+            // command on an SSH host, so the target now comes only from what the
+            // caller actually named. A fresh window with no source is `local`,
+            // which is the one target that is a real default rather than a guess.
+            if named {
+                created.setSingleTarget(.local)
+                created.launchPrefill(target: target, command: command,
+                                      unmapped: unmapped, refusal: refusal)
             } else {
                 created.setSingleTarget(.local)
-            }
-            if let command, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                created.setSingleCommand(command)
+                if let command, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    created.setSingleCommand(command)
+                }
             }
             model = created
         } else if let model {
             model.sync(hosts: workspace.hosts, groups: workspace.hostGroups)
-            if host != nil || command != nil {
-                model.launchPreselect(host: host, command: command)
+            if named {
+                // Routed through the same confirmation path as a first open, so a
+                // draft cannot be replaced without an answer on either route.
+                model.launchPrefill(target: target, command: command,
+                                    unmapped: unmapped, refusal: refusal)
             }
         }
         showWindow()

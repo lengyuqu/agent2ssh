@@ -171,3 +171,139 @@ import Testing
         #expect(detail.environment == "local:sh")
     }
 }
+
+/// PM15 regression guards for the confirmed read prompt, write authorization
+/// scope, and the exact one-line wire input.
+@Suite @MainActor struct SessionFlowSafetyTests {
+    private func boundStore(_ revision: UUID) -> SessionStore {
+        let store = SessionStore()
+        store.bind(Daemon(settings: try! DaemonSettings()), revision: revision)
+        return store
+    }
+
+    @Test func wireInputAddsExactlyOneLineEndingAndNeverTrims() {
+        let line = "echo FIVE_'SENTINEL'"
+        let input = SessionStore.wireInput(for: line)
+        #expect(input == line + "\n")
+        #expect(input.unicodeScalars.filter { $0 == "\n" }.count == 1)
+        #expect(!input.unicodeScalars.contains("\r"))
+        #expect(input.hasPrefix(line), "命令不得被修剪")
+        #expect(SessionStore.wireInput(for: "  echo spaced  ") == "  echo spaced  \n")
+    }
+
+    @Test func readPromptFreezesIdentityAndClearsWithoutReading() {
+        let revision = UUID()
+        let store = boundStore(revision)
+        #expect(store.reads.isEmpty)
+        #expect(store.reading == nil)
+        #expect(store.readPrompt == nil)
+
+        #expect(store.requestRead("session-1", host: "alpha"))
+        #expect(store.readPrompt?.sessionId == "session-1")
+        #expect(store.readPrompt?.host == "alpha")
+        #expect(store.readPrompt?.revision == revision)
+        #expect(!store.requestRead("session-2", host: "beta"), "确认框打开时重复点击不得排队或替换")
+
+        // Cancel is the default and never starts a request.
+        store.cancelReadPrompt()
+        #expect(store.readPrompt == nil)
+        #expect(!store.confirmReadPrompt())
+        #expect(store.reading == nil)
+        #expect(store.reads.isEmpty)
+
+        // Changing the selected row clears the unconfirmed prompt.
+        #expect(store.requestRead("session-1", host: "alpha"))
+        store.select("session-2")
+        #expect(store.readPrompt == nil)
+        #expect(!store.confirmReadPrompt())
+
+        // Leaving the segment clears it too.
+        #expect(store.requestRead("session-2", host: "beta"))
+        store.clearSessionInteraction()
+        #expect(store.readPrompt == nil)
+        #expect(!store.confirmReadPrompt())
+
+        // A daemon revision change clears it and write authorization.
+        store.enableWrite("session-2")
+        #expect(store.requestRead("session-2", host: "beta"))
+        store.bind(Daemon(settings: try! DaemonSettings()), revision: UUID())
+        #expect(store.readPrompt == nil)
+        #expect(store.writeEnabled == nil)
+        #expect(!store.confirmReadPrompt())
+        #expect(store.reads.isEmpty)
+        #expect(store.reading == nil)
+    }
+
+    @Test func unboundStoreCannotCreateAPromptOrWrite() async {
+        let store = SessionStore()
+        #expect(!store.requestRead("s1", host: "alpha"))
+        #expect(store.readPrompt == nil)
+        store.enableWrite("s1")
+        let outcome = await store.write("s1", line: "echo hi")
+        guard case .failure(.instanceChanged) = outcome else {
+            Issue.record("未绑定 daemon 的写入必须是实例变化失败，实际 \(outcome)")
+            return
+        }
+    }
+
+    @Test func writeAuthorizationIsScopedAndClearedByInteractionChanges() async {
+        let revision = UUID()
+        let store = boundStore(revision)
+        #expect(store.writeEnabled == nil)
+        store.enableWrite("s1")
+        #expect(store.writeEnabled == "s1")
+        store.select("s1")
+        #expect(store.writeEnabled == nil, "选中行时建立会话作用域并清除既有授权")
+        store.enableWrite("s1")
+        store.select("s2")
+        #expect(store.writeEnabled == nil, "切换行必须关闭写入授权")
+        store.enableWrite("s2")
+        store.clearSessionInteraction()
+        #expect(store.writeEnabled == nil, "切换分段或离开页面必须关闭写入授权")
+        store.enableWrite("s2")
+        store.disableWrite()
+        #expect(store.writeEnabled == nil)
+        store.enableWrite("s2")
+        store.bind(Daemon(settings: try! DaemonSettings()), revision: UUID())
+        #expect(store.writeEnabled == nil, "服务换代必须关闭写入授权")
+    }
+
+    @Test func writeValidationRefusesBlankMultilineAndControlBeforeNetwork() async {
+        let store = boundStore(UUID())
+        store.enableWrite("s1")
+        for bad in ["", "   ", "\t", "echo a\necho b", "echo a\r", "echo a\u{2028}b", "echo \u{07}"] {
+            let outcome = await store.write("s1", line: bad)
+            guard case .failure = outcome else {
+                Issue.record("应拒绝 \(bad.debugDescription)")
+                continue
+            }
+        }
+        // A valid line on the dummy bound daemon would try the network; only
+        // the pure validation/refusal paths are exercised with this fixture.
+    }
+
+    @Test func resultUnknownIsItsOwnFailureAndNotRetryableText() {
+        let error = DaemonError(message: "socket closed", kind: .resultUnknown)
+        #expect(SessionFailure.classify(error) == .resultUnknown)
+        #expect(SessionFailure.resultUnknown.text.contains("不会自动重试"))
+        #expect(SessionWriteOutcome(sessionId: "s1", failure: .resultUnknown,
+                                    interactionEpoch: 1).resultUnknown)
+        #expect(!SessionWriteOutcome(sessionId: "s1", failure: nil,
+                                     interactionEpoch: 1).resultUnknown)
+    }
+}
+
+@Suite struct SessionWireShapeTests {
+    @Test func theWriteBodyForAPersistentPTYCarriesOneAppendedNewline() throws {
+        let line = "echo FIVE_'SENTINEL'"
+        let body = SessionWriteBody(input: SessionStore.wireInput(for: line))
+        let encoder = JSONEncoder()
+        let object = try #require(
+            try JSONSerialization.jsonObject(with: encoder.encode(body)) as? [String: Any])
+        let input = try #require(object["input"] as? String)
+        #expect(input == "echo FIVE_'SENTINEL'\n")
+        #expect(input.unicodeScalars.filter { $0 == "\n" }.count == 1)
+        #expect(object.keys.count == 1)
+        #expect(object["command"] == nil)
+    }
+}

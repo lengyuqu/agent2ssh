@@ -146,8 +146,12 @@ import UserNotifications
         await notifier.requestAuthorizationForTest(granted: true)
         var count = 0
         notifier.attachForTest { _ in count += 1 }
-        await notifier.notifyActivity(event("anomaly_detected"), revision: UUID())
-        await notifier.notifyActivity(event("anomaly_detected"), revision: UUID())
+        // One instance: a replay is the same daemon re-sending the same frame.
+        // A different instance makes the same id a different object, which is
+        // asserted separately in PM09NotificationRouteTests.
+        let instance = UUID()
+        await notifier.notifyActivity(event("anomaly_detected"), revision: instance)
+        await notifier.notifyActivity(event("anomaly_detected"), revision: instance)
         #expect(count == 1, "重复帧不得重复通知")
     }
 

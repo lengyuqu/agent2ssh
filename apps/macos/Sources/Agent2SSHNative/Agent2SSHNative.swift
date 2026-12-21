@@ -26,6 +26,13 @@ struct Agent2SSHNativeApp: App {
 final class AppLifecycle: NSObject, NSApplicationDelegate {
     let workspace = Workspace()
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Bind the notification centre's delegate before anything can post. The
+        // notifier stays off — this only makes the delegate reachable, so a tap
+        // on a banner is delivered to this app instead of being dropped.
+        workspace.notifier.attach()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) { workspace.stop() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -109,6 +116,13 @@ struct MainWindow: View {
             .background(sizeReader)
             .onAppear { if let injectedLayout { layout = injectedLayout } }
             .focusedSceneValue(\.consoleActions, actions)
+            .overlay(alignment: .top) {
+                // While a confirmed broadcast waits for approval the sheet is
+                // dismissed so this window (and its approval sidebar) stays
+                // usable; the compact banner re-opens the progress/result.
+                BroadcastStatusBanner(workspace: workspace, model: workspace.broadcast)
+                    .padding(.top, 52)
+            }
         .sheet(item: $hostAction) { item in
             switch item {
             case .create: HostEditor(workspace: workspace, original: nil)
@@ -150,6 +164,24 @@ struct MainWindow: View {
         } message: { plan in
             Text(plan.previewText)
         }
+        // The execution workbench's draft is not replaced behind the user's
+        // back. A prefill that would discard an unsent command asks first, and
+        // cancelling leaves both the command and the target exactly as they were.
+        .confirmationDialog(
+            "用这条命令替换未提交的草稿？",
+            isPresented: Binding(get: { workspace.execution.model?.pendingPrefill?.needsConfirmation == true },
+                                 set: { if !$0 { workspace.execution.model?.cancelPrefill() } }),
+            presenting: workspace.execution.model?.pendingPrefill) { prefill in
+            Button("替换草稿") { workspace.execution.model?.applyPrefill(prefill) }
+            Button("保留原草稿", role: .cancel) { workspace.execution.model?.cancelPrefill() }
+        } message: { prefill in
+            // The target is named in full, including when it could not be
+            // mapped: "a local command on poc" is exactly the confusion this
+            // dialog exists to prevent, so the two halves are never summarised
+            // into one line.
+            Text(Self.prefillMessage(prefill,
+                                     current: workspace.execution.model?.singleTarget))
+        }
         .onChange(of: workspace.hostRevision) { _, _ in hostAction = nil }
         // A per-pane header exception belongs to that pane's lifetime. Pruning
         // from the live pane set covers every path that destroys a pane —
@@ -171,6 +203,15 @@ struct MainWindow: View {
         }
         .onChange(of: workspace.approvals.isEmpty) { _, empty in
             if empty { autoOpened = false }
+        }
+        // A tapped notification is navigation and nothing else. The route is
+        // consumed once, and the record it names is re-read from the *current*
+        // daemon instance before the window points at it: a banner from a
+        // previous instance names an id that now belongs to something else.
+        .onChange(of: workspace.notifier.pendingRoute, initial: true) { _, route in
+            guard let route else { return }
+            _ = workspace.notifier.takeRoute()
+            locate(route)
         }
         .task(id: promptPollingRevision) {
             if promptPollingRevision != nil { await workspace.credentials.pollPrompts() }
@@ -426,7 +467,8 @@ struct MainWindow: View {
                                                        layout: layout, workspace: workspace), .activity)
                 case .audit: pagePanel(AuditView(workspace: workspace, layout: layout,
                                                  prefill: auditPrefill,
-                                                 consumePrefill: { auditPrefill = nil }), .audit)
+                                                 consumePrefill: { auditPrefill = nil },
+                                                 goToTerminal: returnToTerminal), .audit)
                 case .credentials: pagePanel(CredentialsView(workspace: workspace, layout: layout), .creds)
                 }
             }
@@ -473,6 +515,86 @@ struct MainWindow: View {
     private func openAudit(_ host: String, _ source: String?) {
         auditPrefill = AuditPrefill(host: host, source: source)
         page = .audit
+    }
+
+    /// The confirmation body for a pending prefill.
+    ///
+    /// Names the new command, the target it will run on, and — when they differ —
+    /// the target it replaces. An unmappable target says so and says nothing will
+    /// be applied, because "replace the draft with a command aimed nowhere" is not
+    /// an offer worth making.
+    static func prefillMessage(_ prefill: ExecutionModel.Prefill,
+                               current: SingleTarget?) -> String {
+        if let refusal = prefill.refusal, prefill.target == nil {
+            return "这条记录无法确定执行目标：\n\(refusal)\n\n草稿和目标都会保持不变，也不会执行任何命令。"
+        }
+        var lines = ["新命令：", prefill.command, ""]
+        lines.append("执行目标：\(prefill.target?.title ?? "需要重新选择")")
+        if let current, let target = prefill.target, current != target {
+            lines.append("（当前目标是「\(current.title)」，确认后才会切换）")
+        }
+        lines.append("")
+        lines.append("原草稿会保留到这次确认之前，取消不会改变任何内容，也不会执行任何命令。")
+        return lines.joined(separator: "\n")
+    }
+
+    /// Navigate to what a tapped notification pointed at.
+    ///
+    /// Three rules, all of them the point of routing on identifiers rather than
+    /// on payloads:
+    ///
+    /// 1. **Nothing is decided or executed.** There is no `respond`, no
+    ///    `rejectApproval` and no exec route anywhere below — only `page`,
+    ///    `select`, and the audit query.
+    /// 2. **The instance is verified first.** A route from another daemon
+    ///    instance names an id that now belongs to a different object, so it is
+    ///    reported instead of located.
+    /// 3. **The object is re-read, not remembered.** An approval is located by
+    ///    looking it up in the current pending set; a request that has since been
+    ///    decided, expired, or dropped from the list is reported as gone rather
+    ///    than matched to a lookalike.
+    private func locate(_ route: SystemNotifier.Route) {
+        switch route.kind {
+        case .approval:
+            guard route.revision == nil || route.revision == workspace.hostRevision else {
+                workspace.noteAction("这条通知来自上一个 daemon 实例，对应审批已无法确认。请刷新待办后重试。")
+                return
+            }
+            // Pending *or* already decided: a decided request is still a real
+            // record the user may want to look at, and the panel can show it under
+            // its history. Only a request the client no longer holds at all is
+            // "gone".
+            let known = workspace.approvals.contains { $0.id == route.id }
+                || workspace.review.resolved.contains { $0.id == route.id }
+            guard known else {
+                workspace.noteAction("这条通知对应的审批已不在待办中（可能已被处理或过期）。")
+                return
+            }
+            // The approval sidebar is the only place a request can be shown, so
+            // opening it is the whole navigation. It is a display decision for
+            // this width, never a preference write.
+            if approvalDocked {
+                layout.set(.review, shown: true)
+                overlayDismissed = false
+            } else {
+                overlayDismissed = false
+                autoOpened = true
+            }
+            // Opening the panel is not locating. The request id goes with it, so
+            // the panel can lift a filter, open the history disclosure and scroll
+            // to the card — without this the tap only ever showed the top of the
+            // list.
+            workspace.locateRequest = LocateRequest(target: .approval(route.id),
+                                                    revision: route.revision)
+        case .activity:
+            guard route.revision == nil || route.revision == workspace.hostRevision else {
+                workspace.noteAction("这条通知来自上一个 daemon 实例，对应事件已无法定位。")
+                return
+            }
+            page = .activity
+            workspace.locateRequest = LocateRequest(target: .event(route.id),
+                                                    revision: route.revision)
+        }
     }
 
     /// A management page keeps the terminal alive underneath; the page toolbar
@@ -572,6 +694,9 @@ struct SettingsView: View {
     let workspace: Workspace
     /// Presents the Netcatty sheet from the import tab.
     @State private var netcattyOpen = false
+    /// Mirrors the notifier's switch so the toggle has a binding, and so a
+    /// refused permission snaps back instead of looking enabled.
+    @State private var notificationsOn = false
 
     private var needsManagementUpdate: Bool {
         workspace.available && ![
@@ -588,6 +713,7 @@ struct SettingsView: View {
             Form {
                 LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
                 LabeledContent("本地 daemon", value: workspace.status)
+                notificationSettings
                 if needsManagementUpdate {
                     Label("使用缺少的管理功能前，请手动更新 daemon。重启 daemon 会中断活动终端、保持连接和转发，待审批请求也需先处理。",
                           systemImage: "info.circle")
@@ -650,6 +776,44 @@ struct SettingsView: View {
         .frame(width: 590, height: workspace.canManageKeys || workspace.canWriteGroups || workspace.canWriteProxies
                || workspace.canImportTrust || workspace.canForgetSystemTrust
                || workspace.canImportNetcatty ? 475 : 240)
+    }
+
+    /// The only place notifications are turned on.
+    ///
+    /// Off by default, and the system prompt is only reached from this switch —
+    /// launching the app never asks. A refusal is explained here and the switch
+    /// stays off, because the system will not prompt twice: the user has to
+    /// allow it in System Settings and then come back.
+    @ViewBuilder private var notificationSettings: some View {
+        Section {
+            Toggle("用 macOS 通知提示新的审批与异常", isOn: $notificationsOn)
+                .accessibilityIdentifier("settings-notifications-toggle")
+                .onChange(of: notificationsOn) { _, on in
+                    guard on != workspace.notifier.enabled else { return }
+                    Task {
+                        await workspace.notifier.setEnabled(on)
+                        // A refusal must not leave the switch looking on.
+                        notificationsOn = workspace.notifier.enabled
+                    }
+                }
+                .onAppear { notificationsOn = workspace.notifier.enabled }
+            if let reason = workspace.notifier.refusalReason {
+                Text(reason)
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("settings-notifications-refusal")
+            } else {
+                Text("通知只提示「有新的审批」或「出现异常」，正文不含命令或凭据，也没有批准、拒绝或执行按钮。点按只会打开对应页面，不会做出任何决定。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !workspace.notifier.isAttached {
+                Text("当前会话没有可用的通知中心，无法投递系统通知；窗口内的待办与异常提示不受影响。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("settings-notifications-unavailable")
+            }
+        }
     }
 }
 

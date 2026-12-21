@@ -130,6 +130,8 @@ import Testing
     // Resting past the delay shows it.
     controller.enter(.leading)
     #expect(controller.phase == .pending)
+    // Let the controller’s MainActor task arm its clock before timing the reveal.
+    await Task.yield()
     try await Task.sleep(for: PeekTiming.revealDelay + .milliseconds(80))
     #expect(controller.isShown, "停留超过 \(PeekTiming.revealDelay) 应显示")
 
@@ -155,6 +157,8 @@ import Testing
 @MainActor @Test func mf03PinningEndsThePeekInsteadOfLeavingItPending() async throws {
     let controller = PeekController()
     controller.enter(.trailing)
+    // Let the controller’s MainActor task arm its clock before timing the reveal.
+    await Task.yield()
     try await Task.sleep(for: PeekTiming.revealDelay + .milliseconds(80))
     #expect(controller.isShown)
     controller.pinned()
@@ -175,6 +179,8 @@ import Testing
     // A different edge replaces the pending one instead of racing it.
     controller.enter(.top)
     #expect(controller.edge == .top)
+    // Let the controller’s MainActor task arm its clock before timing the reveal.
+    await Task.yield()
     try await Task.sleep(for: PeekTiming.revealDelay + .milliseconds(80))
     #expect(controller.edge == .top && controller.isShown)
     controller.hide()

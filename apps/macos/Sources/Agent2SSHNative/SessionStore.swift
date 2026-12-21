@@ -8,8 +8,8 @@ import Observation
 ///
 /// - `GET /sessions/{id}/read` **consumes** the shared output buffer. Reading is
 ///   therefore never automatic: no page open, no selection, no timer, no SSE
-///   nudge and no retry after a lost reply may call it. Only an explicit
-///   "读取一次" does, once per click.
+///   nudge and no retry after a lost reply may call it. Only an explicit,
+///   confirmed "读取一次" does, once per confirmation.
 /// - `GET /resident-sessions/{id}` consumes nothing, so a visible detail may be
 ///   polled — but it is a rolling snapshot, so the new value **replaces** what
 ///   was shown rather than being appended to it.
@@ -33,9 +33,21 @@ final class SessionStore {
     /// The session whose read is in flight. A second click while this is set is
     /// ignored rather than queued — two reads would consume twice.
     private(set) var reading: String?
-    /// The session whose write permission is on. Cleared whenever the selection
-    /// or the daemon instance changes.
+    /// The session whose write permission is on. Cleared whenever the selection,
+    /// the session surface or the daemon instance changes.
     private(set) var writeEnabled: String?
+    /// The session whose write request is in flight. A second submit while this
+    /// is set is refused instead of queued.
+    private(set) var writing: String?
+    /// The persistent session the user is presently looking at, when the
+    /// session surface reports it. Used to drop authorizations and unconfirmed
+    /// prompts when the row changes.
+    private(set) var selectedSessionId: String?
+    /// A confirmed-readable prompt waiting for the user's explicit decision.
+    /// It carries the exact session ID and daemon revision captured when the
+    /// "读取一次" button was pressed; cancelling or leaving clears it without a
+    /// request.
+    private(set) var readPrompt: SessionReadPrompt?
 
     // MARK: Resident shells
 
@@ -64,6 +76,16 @@ final class SessionStore {
     @ObservationIgnored private var revision: UUID?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var listTask: Task<Void, Never>?
+    /// The revision the current write permission was granted under.
+    @ObservationIgnored private var writeAuthorizationRevision: UUID?
+    /// Identity of the authorization; a late write reply cannot clear state
+    /// belonging to a newer authorization or a newer session.
+    @ObservationIgnored private var writeToken: UUID?
+    /// Bumped whenever the session surface's interaction context changes
+    /// (selection, segment, leaving, closing, revision). A late write reply
+    /// carries the epoch it started in so it cannot clear a new session's input.
+    @ObservationIgnored private(set) var interactionEpoch: UInt64 = 0
+    @ObservationIgnored private var promptGeneration: UInt64 = 0
     /// How often a visible resident detail is refreshed. The route consumes
     /// nothing, so this is safe; it is still a poll, so it stops the moment the
     /// detail is closed.
@@ -101,6 +123,11 @@ final class SessionStore {
         reads = [:]
         reading = nil
         writeEnabled = nil
+        writing = nil
+        selectedSessionId = nil
+        readPrompt = nil
+        writeAuthorizationRevision = nil
+        writeToken = nil
         resident = []
         residentLoaded = false
         residentLoading = false
@@ -112,6 +139,8 @@ final class SessionStore {
         busy = false
         readGeneration = UUID()
         detailGeneration = UUID()
+        promptGeneration &+= 1
+        interactionEpoch &+= 1
     }
 
     // MARK: - Lists
@@ -131,6 +160,16 @@ final class SessionStore {
                 persistent = sessions
                 persistentLoaded = true
                 persistentError = nil
+                // A vanished row must not keep a stale authorization or an
+                // unconfirmed consuming-read prompt alive.
+                if let selected = selectedSessionId,
+                   !sessions.contains(where: { $0.id == selected }) {
+                    select(nil)
+                }
+                if let prompt = readPrompt,
+                   !sessions.contains(where: { $0.id == prompt.sessionId }) {
+                    readPrompt = nil
+                }
             } catch {
                 guard !Task.isCancelled, self.revision == revision else { return }
                 persistentError = SessionFailure.classify(error)
@@ -143,6 +182,10 @@ final class SessionStore {
                 resident = shells
                 residentLoaded = true
                 residentError = nil
+                if let detail = residentDetail,
+                   !shells.contains(where: { $0.id == detail.id }) {
+                    closeDetail()
+                }
             } catch {
                 guard !Task.isCancelled, self.revision == revision else { return }
                 residentError = SessionFailure.classify(error)
@@ -156,74 +199,153 @@ final class SessionStore {
         reads[id] = nil
     }
 
+    // MARK: - Interaction scope
+
+    /// Tell the store which persistent row the user is viewing. Changing rows
+    /// clears every unconfirmed consuming-read prompt and write authorization.
+    func select(_ id: String?) {
+        guard selectedSessionId != id else { return }
+        selectedSessionId = id
+        readPrompt = nil
+        clearWriteAuthorization()
+        interactionEpoch &+= 1
+    }
+
+    /// Called when the session segment is switched or the view disappears:
+    /// unconfirmed reads, write permission and easy-to-misdeliver drafts must
+    /// not survive into another surface.
+    func clearSessionInteraction() {
+        readPrompt = nil
+        clearWriteAuthorization()
+        interactionEpoch &+= 1
+    }
+
     // MARK: - The consuming read
+
+    /// The exact bytes the client sends for one confirmed line on the
+    /// persistent PTY route: the line itself plus exactly one `\n`. The daemon
+    /// writes raw bytes to its embedded SSH PTY and does not add a terminator,
+    /// unlike `/terminal/broadcast` (server-side carriage return) and snippet
+    /// insertion (no terminator at all).
+    nonisolated static func wireInput(for line: String) -> String {
+        line + "\n"
+    }
+
+    /// Ask for a consuming read confirmation. No request is made until
+    /// `confirmReadPrompt()` is called with the captured session and revision.
+    @discardableResult
+    func requestRead(_ id: String, host: String) -> Bool {
+        guard daemon != nil, let revision, reading == nil, readPrompt == nil,
+              !id.isEmpty else { return false }
+        promptGeneration &+= 1
+        readPrompt = SessionReadPrompt(sessionId: id, host: host,
+                                       revision: revision, token: promptGeneration)
+        return true
+    }
+
+    /// Cancel the unconfirmed read prompt. Always zero requests.
+    func cancelReadPrompt() {
+        readPrompt = nil
+    }
+
+    /// Confirm the prompt exactly once. The frozen revision is re-checked; if
+    /// the instance changed, no request is sent and the failure is surfaced.
+    @discardableResult
+    func confirmReadPrompt() -> Bool {
+        guard let prompt = readPrompt else { return false }
+        readPrompt = nil
+        return readOnce(prompt.sessionId, frozenRevision: prompt.revision)
+    }
 
     /// Read the buffer once. This is the only path to `GET /sessions/{id}/read`.
     ///
     /// Called only from an explicit user action. Nothing in this class schedules
     /// it: not `load`, not a selection change, not a timer, not an event.
-    func readOnce(_ id: String) {
-        guard let daemon, let revision, reading == nil else { return }
+    @discardableResult
+    func readOnce(_ id: String, frozenRevision: UUID? = nil) -> Bool {
+        guard let daemon, let revision, reading == nil else { return false }
+        if let frozenRevision, frozenRevision != revision {
+            reads[id] = SessionReadResult(output: "", bytes: 0, at: Date(),
+                                          failure: .instanceChanged, consumedUnknown: false)
+            return false
+        }
         let generation = UUID()
         readGeneration = generation
         reading = id
         Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await daemon.get(SessionRead.self,
-                                                  "/sessions/\(id)/read",
-                                                  revision: revision)
+                let result = try await daemon.getConsuming(SessionRead.self,
+                                                           "/sessions/\(id)/read",
+                                                           revision: revision)
                 guard self.readGeneration == generation, self.revision == revision else { return }
                 reads[id] = SessionReadResult(output: result.output,
                                               bytes: result.output.utf8.count,
                                               at: Date())
-                reading = nil
+                if reading == id { reading = nil }
             } catch {
                 guard self.readGeneration == generation, self.revision == revision else { return }
                 let failure = SessionFailure.classify(error)
-                if failure == .instanceChanged {
-                    // The daemon changed: the buffer this read would have
-                    // consumed belongs to an instance that is gone.
-                    reads[id] = SessionReadResult(output: "", bytes: 0, at: Date(),
-                                                  failure: failure, consumedUnknown: false)
-                } else if failure == .gone || failure == .routeMissing {
-                    reads[id] = SessionReadResult(output: "", bytes: 0, at: Date(),
-                                                  failure: failure, consumedUnknown: false)
-                } else {
+                let uncertain: Bool
+                switch failure {
+                case .gone, .routeMissing, .notPermitted, .gatePaused, .limited, .instanceChanged:
+                    // The daemon answered with a refusal or the instance is
+                    // gone; this request did not take the shared buffer.
+                    uncertain = false
+                case .resultUnknown, .failed:
                     // A transport failure may still have consumed the buffer.
                     // Saying so is the honest answer; retrying would consume
                     // again, so the user decides.
-                    reads[id] = SessionReadResult(output: "", bytes: 0, at: Date(),
-                                                  failure: failure, consumedUnknown: true)
+                    uncertain = true
                 }
-                reading = nil
+                reads[id] = SessionReadResult(output: "", bytes: 0, at: Date(),
+                                              failure: failure, consumedUnknown: uncertain)
+                if reading == id { reading = nil }
             }
         }
+        return true
     }
 
     // MARK: - Write
 
-    /// Turn write permission on for exactly one session.
+    /// Turn write permission on for exactly one session, bound to the current
+    /// daemon revision.
     ///
     /// Off by default and per-session on purpose: a write lands in a shell other
     /// clients may be sharing, so the permission is a decision about one target,
     /// not a mode.
-    func enableWrite(_ id: String) { writeEnabled = id }
-    func disableWrite() { writeEnabled = nil }
+    func enableWrite(_ id: String) {
+        clearWriteAuthorization()
+        writeEnabled = id
+        writeAuthorizationRevision = revision
+        interactionEpoch &+= 1
+    }
 
-    /// Submit one line to a session.
-    ///
-    /// The daemon appends the line ending itself; this method never does. It
-    /// also rejects anything that is not a single line, because a newline here
-    /// would be a second command the user did not confirm.
+    func disableWrite() {
+        clearWriteAuthorization()
+        interactionEpoch &+= 1
+    }
+
+    private func clearWriteAuthorization() {
+        writeEnabled = nil
+        writeAuthorizationRevision = nil
+        writeToken = nil
+    }
+
+    /// Submit one clean line with exactly one line ending, as the persistent
+    /// PTY protocol requires. Broadcast appends its own carriage return
+    /// server-side and snippets are only inserted; this is the only path that
+    /// adds `\n` for a persistent session.
     func write(_ id: String, line: String) async -> Result<Void, SessionFailure> {
         // Permission first: if this session is not the one the user authorized,
         // the answer is "not permitted" regardless of the connection state.
         guard writeEnabled == id else { return .failure(.notPermitted) }
-        guard let daemon, let revision else { return .failure(.instanceChanged) }
+        guard !id.isEmpty else { return .failure(.notPermitted) }
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return .failure(.failed("请输入一行命令。")) }
-        guard !line.contains("\n"), !line.contains("\r") else {
+        guard !line.unicodeScalars.contains(where: {
+            CharacterSet.newlines.contains($0)
+        }) else {
             return .failure(.failed("一次只能提交一行，不能包含换行。"))
         }
         guard !line.unicodeScalars.contains(where: {
@@ -231,18 +353,57 @@ final class SessionStore {
         }) else {
             return .failure(.failed("命令不能包含控制字符。"))
         }
+        guard let daemon, let revision else { return .failure(.instanceChanged) }
+        guard writeAuthorizationRevision == revision else {
+            clearWriteAuthorization()
+            return .failure(.instanceChanged)
+        }
+        guard writing == nil else {
+            return .failure(.failed("上一次写入仍在处理中，请稍候。"))
+        }
+        let token = UUID()
+        writing = id
+        writeToken = token
+        // Exactly one line terminator for the daemon's raw-byte PTY write.
+        // The command itself is not trimmed.
+        let input = Self.wireInput(for: line)
         do {
             let ack = try await daemon.post(SessionWriteAck.self,
                                             "/sessions/\(id)/write",
-                                            body: SessionWriteBody(input: line),
+                                            body: SessionWriteBody(input: input),
                                             revision: revision)
+            if writeToken == token {
+                writing = nil
+                writeToken = nil
+            }
             guard ack.ok else {
                 return .failure(.failed("本地服务未确认写入。"))
             }
             return .success(())
         } catch {
+            if writeToken == token {
+                writing = nil
+                writeToken = nil
+            }
             return .failure(SessionFailure.classify(error))
         }
+    }
+
+    /// Submit the pending line for the currently authorized session and carry
+    /// the interaction epoch so the view can discard a late result after a
+    /// switch without touching the new session's draft.
+    func writeCurrent(_ line: String) async -> SessionWriteOutcome? {
+        guard let id = writeEnabled else { return nil }
+        let epoch = interactionEpoch
+        let outcome = await write(id, line: line)
+        let failure: SessionFailure?
+        switch outcome {
+        case .success:
+            failure = nil
+        case .failure(let error):
+            failure = error
+        }
+        return SessionWriteOutcome(sessionId: id, failure: failure, interactionEpoch: epoch)
     }
 
     // MARK: - Resident detail (non-consuming)
@@ -286,7 +447,10 @@ final class SessionStore {
                         residentDetailStale = true
                         residentDetailError = failure
                     }
-                    if failure == .gone || failure == .routeMissing { break }
+                    if failure == .gone || failure == .routeMissing {
+                        residentPolling = false
+                        break
+                    }
                 }
                 residentPolling = false
                 do {
@@ -294,6 +458,7 @@ final class SessionStore {
                 } catch {
                     return
                 }
+                guard !Task.isCancelled else { return }
                 residentPolling = true
             }
         }
@@ -332,7 +497,12 @@ final class SessionStore {
             guard self.revision == revision else { return .failure(.instanceChanged) }
             persistent.removeAll { $0.id == id }
             reads[id] = nil
-            if writeEnabled == id { writeEnabled = nil }
+            if writeEnabled == id { clearWriteAuthorization() }
+            if readPrompt?.sessionId == id { readPrompt = nil }
+            if selectedSessionId == id {
+                selectedSessionId = nil
+                interactionEpoch &+= 1
+            }
             if residentDetail?.id == id { closeDetail() }
             return .success(())
         } catch {
@@ -358,6 +528,28 @@ final class SessionStore {
 
     /// Re-read one list after a close, without touching any output.
     func refreshAfterClose() { load() }
+}
+
+/// One unconfirmed consuming read, frozen to the session and daemon revision
+/// that existed when the user pressed "读取一次".
+struct SessionReadPrompt: Equatable, Identifiable, Sendable {
+    let sessionId: String
+    let host: String
+    let revision: UUID
+    let token: UInt64
+
+    var id: String { sessionId }
+}
+
+/// The result of one explicit write, tied to the interaction epoch so a late
+/// reply cannot clear a different session's input.
+struct SessionWriteOutcome: Equatable, Sendable {
+    let sessionId: String
+    let failure: SessionFailure?
+    let interactionEpoch: UInt64
+
+    var accepted: Bool { failure == nil }
+    var resultUnknown: Bool { failure == .resultUnknown }
 }
 
 /// The outcome of one explicit read.

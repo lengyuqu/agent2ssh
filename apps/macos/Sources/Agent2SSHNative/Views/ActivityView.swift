@@ -24,6 +24,12 @@ struct ActivityView: View {
     @State private var filter = ActivityFilter()
     @State private var filtering = false
     @State private var expanded: Set<String> = []
+    /// The event a tapped notification asked for, highlighted until the user acts.
+    @State private var revealed: String?
+    /// The filter in force before a reveal had to lift it, restored afterwards.
+    @State private var filterBeforeReveal: ActivityFilter?
+    @State private var filteringBeforeReveal: Bool?
+    @State private var sectionBeforeReveal: TunnelSection?
 
     private var rows: [ReviewStore.Activity] {
         // The filter applies to events only: a gap row is not an event and is
@@ -85,6 +91,72 @@ struct ActivityView: View {
             }
         }
         .background(.background)
+        .onChange(of: workspace?.locateRequest, initial: true) { _, request in
+            guard let request else { return }
+            reveal(request)
+        }
+    }
+
+    /// Make one event visible, or report why it cannot be.
+    ///
+    /// A tapped notification can arrive while the page is on the tunnels or
+    /// sessions segment, while the events region is folded, while a filter hides
+    /// the row, and while the row's details are collapsed. All four are handled,
+    /// and the ones that are the user's own settings (segment, filter, fold) are
+    /// remembered and restored — a notification must not permanently re-arrange
+    /// the page.
+    private func reveal(_ request: LocateRequest) {
+        guard let workspace else { return }
+        guard let id = request.eventID else {
+            workspace.finishLocate(.notVisible)
+            return
+        }
+        guard request.revision == nil || request.revision == workspace.hostRevision else {
+            workspace.finishLocate(.staleInstance)
+            return
+        }
+        guard let event = review.activity.compactMap({ item -> DaemonEvent? in
+            guard case .event(let event) = item, event.id == id else { return nil }
+            return event
+        }).first else {
+            // A gap row has no event id, and an evicted event is simply gone.
+            workspace.finishLocate(.gone)
+            return
+        }
+        var clearedFilter = false
+        // The event is only reachable on the events segment, and only when the
+        // region is unfolded.
+        if section != .events {
+            sectionBeforeReveal = section
+            section = .events
+        }
+        if !layout.shown(.activity) { layout.set(.activity, shown: true) }
+        if !filter.matches(event) {
+            filterBeforeReveal = filter
+            filteringBeforeReveal = filtering
+            filter = ActivityFilter()
+            filtering = true
+            clearedFilter = true
+        }
+        // A revealed row shows its details: the notification was about this event,
+        // and a one-line row is not enough to recognise it.
+        expanded.insert(id)
+        revealed = id
+        workspace.finishLocate(clearedFilter ? .revealedAfterClearingFilter : .revealed)
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.5))
+            if revealed == id { revealed = nil }
+            if let previous = filterBeforeReveal, filter == ActivityFilter() {
+                filter = previous
+                if let wasOpen = filteringBeforeReveal { filtering = wasOpen }
+            }
+            filterBeforeReveal = nil
+            filteringBeforeReveal = nil
+            if let previous = sectionBeforeReveal {
+                section = previous
+                sectionBeforeReveal = nil
+            }
+        }
     }
 
     @ViewBuilder private var eventsSection: some View {
@@ -123,24 +195,36 @@ struct ActivityView: View {
                                    description: Text("连接后收到的服务事件会显示在这里。"))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List(rows) { row in
-                switch row {
-                case let .gap(_, date, skipped):
-                    // A counted gap and an inferred one are different facts: the
-                    // daemon either said how many events it dropped, or the
-                    // stream broke and nobody knows. Never invent a count.
-                    Label(skipped.map {
-                        "\(date.formatted(date: .omitted, time: .standard)) · 事件流中断，服务端丢弃了 \($0) 个事件，已触发状态补查。"
-                    } ?? "\(date.formatted(date: .omitted, time: .standard)) · 事件流曾中断，漏收数量未知，请在审计中补查。",
-                          systemImage: "wifi.slash")
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("activity-gap")
-                case let .event(event):
-                    eventRow(event)
+            ScrollViewReader { proxy in
+                List(rows) { row in
+                    switch row {
+                    case let .gap(_, date, skipped):
+                        // A counted gap and an inferred one are different facts: the
+                        // daemon either said how many events it dropped, or the
+                        // stream broke and nobody knows. Never invent a count.
+                        Label(skipped.map {
+                            "\(date.formatted(date: .omitted, time: .standard)) · 事件流中断，服务端丢弃了 \($0) 个事件，已触发状态补查。"
+                        } ?? "\(date.formatted(date: .omitted, time: .standard)) · 事件流曾中断，漏收数量未知，请在审计中补查。",
+                              systemImage: "wifi.slash")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("activity-gap")
+                    case let .event(event):
+                        eventRow(event)
+                            .id(event.id)
+                            .listRowBackground(
+                                revealed == event.id
+                                    ? Color.accentColor.opacity(0.16) : Color.clear)
+                    }
+                }
+                .listStyle(.inset)
+                .accessibilityIdentifier("activity-list")
+                .onChange(of: revealed) { _, id in
+                    guard let id else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(id, anchor: .center)
+                    }
                 }
             }
-            .listStyle(.inset)
-            .accessibilityIdentifier("activity-list")
             .overlay {
                 if rows.isEmpty && !review.activity.isEmpty {
                     Text("没有匹配的事件。清除筛选可看到全部 \(review.activity.count) 项。")

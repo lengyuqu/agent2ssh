@@ -89,6 +89,9 @@ enum SessionFailure: Error, Equatable, Sendable {
     case limited(String)
     /// The daemon instance changed under the request.
     case instanceChanged
+    /// The request may have reached the daemon but no definitive reply came
+    /// back. Retrying could execute or consume twice, so it is never automatic.
+    case resultUnknown
     /// Anything else, with the daemon's own wording.
     case failed(String)
 
@@ -106,6 +109,8 @@ enum SessionFailure: Error, Equatable, Sendable {
             "已达执行限额：\(reason)"
         case .instanceChanged:
             "本地服务实例已变化，请重新加载会话列表。"
+        case .resultUnknown:
+            "结果未知：请求可能已送达本地服务；为避免重复执行不会自动重试，请先刷新核对状态或审计。"
         case .failed(let message):
             message
         }
@@ -117,6 +122,7 @@ enum SessionFailure: Error, Equatable, Sendable {
         guard let daemon = error as? DaemonError else {
             return .failed(error.localizedDescription)
         }
+        if daemon.kind == .resultUnknown { return .resultUnknown }
         switch daemon.status {
         case 404 where daemon.kind == .response:
             // `DELETE /sessions/{id}` and the read both use 400 for "no such

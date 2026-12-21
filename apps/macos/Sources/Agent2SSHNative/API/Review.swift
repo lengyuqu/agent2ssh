@@ -15,9 +15,9 @@ enum APITime {
     static func string(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
 }
 
-struct Approval: Decodable, Identifiable {
-    struct Context: Decodable {
-        struct RiskDetails: Decodable {
+struct Approval: Decodable, Identifiable, Equatable {
+    struct Context: Decodable, Equatable {
+        struct RiskDetails: Decodable, Equatable {
             let matchedPolicy: String?
             let riskUnclassified: Bool?
         }
@@ -36,8 +36,31 @@ struct Approval: Decodable, Identifiable {
     let status: String
     let context: Context?
     let rewrittenCommand: String?
+    /// Set when an already-approved request was withdrawn. It is the only
+    /// decision timestamp the contract carries, and only for that one status.
+    let revokedAt: String?
 
     var expiresAt: Date? { APITime.date(requestedAt)?.addingTimeInterval(Double(ttlSecs)) }
+
+    /// When the request was raised, as a date. Nil when the daemon sent a
+    /// timestamp this client cannot parse — a row with no usable time is never
+    /// placed in a day bucket by guesswork.
+    var requestedDate: Date? { APITime.date(requestedAt) }
+
+    /// The command that actually ran, when an approval rewrote it. Kept
+    /// separate from `command` so a decision list never shows the rewritten
+    /// text as if it were what was requested.
+    var effectiveCommand: String { rewrittenCommand ?? command }
+
+    /// The same row with a status this client knows better than the snapshot
+    /// does. Used only to render a decision that was just acknowledged: the
+    /// daemon's next snapshot still wins, and nothing here is ever sent.
+    func withStatus(_ status: String) -> Approval {
+        Approval(id: id, host: host, command: command, riskLevel: riskLevel,
+                 requestedAt: requestedAt, ttlSecs: ttlSecs, status: status,
+                 context: context, rewrittenCommand: rewrittenCommand,
+                 revokedAt: revokedAt)
+    }
 }
 
 struct Gate: Decodable {

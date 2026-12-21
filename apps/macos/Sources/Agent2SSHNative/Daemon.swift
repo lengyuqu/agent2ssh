@@ -365,6 +365,38 @@ actor Daemon {
 
     private static var bindingChanged: DaemonError { DaemonError(message: "daemon 实例已变化，请刷新。") }
 
+    /// A consuming GET that must be sent at most once.
+    ///
+    /// `GET /sessions/{id}/read` consumes the session's shared output buffer.
+    /// `URLSession` retries idempotent GETs when a connection drops before the
+    /// reply, which would silently read a second time. This path uses a single
+    /// loopback request and reports a lost reply as an unknown outcome; no 401
+    /// retry and no transport retry are performed here. The caller (the session
+    /// store) handles the result and never re-reads automatically.
+    func getConsuming<T: Decodable & Sendable>(
+        _ type: T.Type, _ path: String, revision: UUID? = nil
+    ) async throws -> T {
+        let expected = revision ?? credentials?.health.revision
+        try requireRevision(expected)
+        guard let token = credentials?.token else {
+            throw DaemonError(message: "Waiting for the daemon.")
+        }
+        let baseURL = settings.baseURL
+        let trace = UUID().uuidString
+        let raw = try await Task.detached(priority: .userInitiated) {
+            try SingleShotHTTP.get(baseURL: baseURL, path: path, token: token, traceId: trace)
+        }.value
+        try requireRevision(expected)
+        guard let url = URL(string: baseURL.absoluteString + path),
+              let response = HTTPURLResponse(url: url, statusCode: raw.status,
+                                             httpVersion: "HTTP/1.1",
+                                             headerFields: raw.headers) else {
+            throw DaemonError(message: "读取回复格式无效，结果未知。", kind: .resultUnknown)
+        }
+        try Self.check(response, data: raw.body, traceId: trace)
+        return try Self.decode(type, from: raw.body)
+    }
+
     private func requireRevision(_ revision: UUID?) throws {
         guard let revision, revision == credentials?.health.revision else { throw Self.bindingChanged }
     }

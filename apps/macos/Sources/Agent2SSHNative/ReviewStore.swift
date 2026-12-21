@@ -88,6 +88,25 @@ final class ReviewStore {
         approvals.filter { status(of: $0) != "pending" }
     }
 
+    /// Today's intake, split into settled and still waiting.
+    ///
+    /// The list below the pending cards used to show only the most recent 25
+    /// decided rows, which cannot answer "how much did today bring". This is the
+    /// whole snapshot grouped by `requested_at` — the only time the contract
+    /// carries — with its own scope stated, and it is computed from every row
+    /// the daemon returned rather than from a truncated display list.
+    func digest(now: Date = .now, calendar: Calendar = .current) -> ApprovalDayDigest {
+        // `status(of:)` folds in a decision this client already acknowledged,
+        // so a row the snapshot still calls pending but which was just decided
+        // here counts as processed — the same view the cards show.
+        let effective = approvals.map { row -> Approval in
+            let status = status(of: row)
+            guard status != row.status else { return row }
+            return row.withStatus(status)
+        }
+        return ApprovalDayDigest.of(effective, now: now, calendar: calendar)
+    }
+
     func reset() {
         approvals.removeAll()
         approvalTime = nil

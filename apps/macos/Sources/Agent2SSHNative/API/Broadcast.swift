@@ -6,7 +6,7 @@ import Foundation
 /// handshake returned — plus the alias that connection was actually opened
 /// with. Two panes on the same host are two different targets, and a pane that
 /// reconnects is a *new* `terminal_id`, not the old one re-used.
-struct BroadcastTarget: Codable, Equatable, Identifiable, Sendable {
+struct BroadcastTarget: Codable, Equatable, Hashable, Identifiable, Sendable {
     let terminalId: String
     let host: String
 
@@ -59,6 +59,156 @@ struct BroadcastResponse: Decodable, Equatable, Sendable {
     let targets: [BroadcastVerdict]
 }
 
+/// Byte-exact identity for values that the daemon compares as Rust `String`s.
+///
+/// Swift's `String ==` applies Unicode canonical equivalence, which would treat
+/// NFC and NFD spellings as the same command even though the daemon receives
+/// different UTF-8 bytes. A broadcast must compare the actual bytes.
+enum BroadcastBytes {
+    static func equal(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.utf8.elementsEqual(rhs.utf8)
+    }
+
+    static func key(_ value: String) -> [UInt8] {
+        Array(value.utf8)
+    }
+}
+
+/// A structural fault in a preview or run response.
+///
+/// A response that fails any of these cannot be trusted to authorize a run or
+/// to describe what happened: a missing or extra target, a duplicated target,
+/// a mismatched host, a missing authorization field, or a preview that claims
+/// to have sent input or already obtained approval are all rejected.
+enum BroadcastResponseIssue: Equatable, Sendable, CustomStringConvertible {
+    case invalidBroadcastId
+    case allOrNothingNotSet
+    case previewEnqueued
+    case targetCount(expected: Int, actual: Int)
+    case missingTarget(terminalId: String)
+    case extraTarget(terminalId: String)
+    case duplicateTarget(terminalId: String)
+    case hostMismatch(terminalId: String, expected: String, actual: String)
+    case missingAuthorization(terminalId: String)
+    case missingApprovalRequirement(terminalId: String)
+    case previewClaimedApproval(terminalId: String)
+    case previewClaimedSent(terminalId: String)
+    case reusedPreviewBroadcastId
+
+    var description: String {
+        switch self {
+        case .invalidBroadcastId:
+            "广播 ID 缺失或格式无效"
+        case .allOrNothingNotSet:
+            "响应未确认全有或全无授权"
+        case .previewEnqueued:
+            "预览响应声称已入队"
+        case let .targetCount(expected, actual):
+            "目标数量不匹配（请求 \(expected) 个，响应 \(actual) 个）"
+        case let .missingTarget(id):
+            "响应缺少目标 \(String(id.prefix(8)))"
+        case let .extraTarget(id):
+            "响应包含未请求的目标 \(String(id.prefix(8)))"
+        case let .duplicateTarget(id):
+            "响应重复列出目标 \(String(id.prefix(8)))"
+        case let .hostMismatch(id, expected, actual):
+            "目标 \(String(id.prefix(8))) 主机不匹配（期望 \(expected)，响应 \(actual)）"
+        case let .missingAuthorization(id):
+            "目标 \(String(id.prefix(8))) 缺少授权状态"
+        case let .missingApprovalRequirement(id):
+            "目标 \(String(id.prefix(8))) 缺少审批要求"
+        case let .previewClaimedApproval(id):
+            "预览响应把目标 \(String(id.prefix(8))) 标成已批准"
+        case let .previewClaimedSent(id):
+            "预览响应把目标 \(String(id.prefix(8))) 标成已发送"
+        case .reusedPreviewBroadcastId:
+            "正式广播复用了预览的广播 ID"
+        }
+    }
+}
+
+extension BroadcastResponse {
+    /// Exact one-to-one check of the response against the frozen request.
+    ///
+    /// Order is not significant, but every requested `terminal_id` must appear
+    /// once with exactly the requested `host`, and nothing else may appear.
+    /// `authorized` and `requires_approval` are mandatory because absence is
+    /// not a permission grant.
+    func correspondenceIssues(expected: [BroadcastTarget],
+                              preview: Bool,
+                              previewBroadcastId: String? = nil) -> [BroadcastResponseIssue] {
+        var issues: [BroadcastResponseIssue] = []
+        if UUID(uuidString: broadcastId) == nil {
+            issues.append(.invalidBroadcastId)
+        }
+        if previewBroadcastId.map({ BroadcastBytes.equal($0, broadcastId) }) == true {
+            issues.append(.reusedPreviewBroadcastId)
+        }
+        if !allOrNothing {
+            issues.append(.allOrNothingNotSet)
+        }
+        if preview && enqueuedAny {
+            issues.append(.previewEnqueued)
+        }
+        if targets.count != expected.count {
+            issues.append(.targetCount(expected: expected.count, actual: targets.count))
+        }
+        var expectedByID: [[UInt8]: BroadcastTarget] = [:]
+        for target in expected {
+            expectedByID[BroadcastBytes.key(target.terminalId)] = target
+        }
+        var seen = Set<[UInt8]>()
+        for verdict in targets {
+            let key = BroadcastBytes.key(verdict.terminalId)
+            guard seen.insert(key).inserted else {
+                issues.append(.duplicateTarget(terminalId: verdict.terminalId))
+                continue
+            }
+            guard let want = expectedByID[key] else {
+                issues.append(.extraTarget(terminalId: verdict.terminalId))
+                continue
+            }
+            if !BroadcastBytes.equal(verdict.host, want.host) {
+                issues.append(.hostMismatch(terminalId: verdict.terminalId,
+                                            expected: want.host, actual: verdict.host))
+            }
+            if verdict.authorized == nil {
+                issues.append(.missingAuthorization(terminalId: verdict.terminalId))
+            }
+            if verdict.requiresApproval == nil {
+                issues.append(.missingApprovalRequirement(terminalId: verdict.terminalId))
+            }
+            if preview && verdict.approvalGranted == true {
+                issues.append(.previewClaimedApproval(terminalId: verdict.terminalId))
+            }
+            if preview && verdict.sent == true {
+                issues.append(.previewClaimedSent(terminalId: verdict.terminalId))
+            }
+        }
+        for target in expected where !seen.contains(BroadcastBytes.key(target.terminalId)) {
+            issues.append(.missingTarget(terminalId: target.terminalId))
+        }
+        return issues
+    }
+
+    /// A preview may proceed only when every target passed preflight and none
+    /// is refused. `requires_approval: true` is allowed — it means the run will
+    /// ask for approval, not that approval has already been granted.
+    var isSubmitEligiblePreview: Bool {
+        !targets.isEmpty && targets.allSatisfy { verdict in
+            verdict.authorized == true
+                && (verdict.error ?? "").isEmpty
+                && verdict.sent != true
+        }
+    }
+
+    var refusedTargets: [BroadcastVerdict] {
+        targets.filter { verdict in
+            verdict.authorized == false || !(verdict.error ?? "").isEmpty
+        }
+    }
+}
+
 /// What the client refuses before a request is ever built.
 ///
 /// These mirror the daemon's own 400 conditions so the user gets the reason in
@@ -71,7 +221,9 @@ enum BroadcastValidation: Equatable, Sendable {
     case tooFewTargets(Int)
     case tooManyTargets(Int)
     case duplicateTargets
+    case emptyTarget
     case staleTargets([String])
+    case hostMismatch([String])
 
     var text: String {
         switch self {
@@ -81,7 +233,10 @@ enum BroadcastValidation: Equatable, Sendable {
         case .tooFewTargets(let count): "至少选择 2 个终端，当前 \(count) 个。"
         case .tooManyTargets(let count): "最多 32 个终端，当前 \(count) 个。请缩小范围。"
         case .duplicateTargets: "同一个终端只能出现一次。"
+        case .emptyTarget: "目标终端缺少有效 ID。请重新选择。"
         case .staleTargets(let hosts): "这些终端已断开：\(hosts.joined(separator: "、"))。请重新选择。"
+        case .hostMismatch(let ids):
+            "这些终端的主机与当前连接不一致：\(ids.joined(separator: "、"))。请重新选择。"
         }
     }
 
@@ -91,16 +246,65 @@ enum BroadcastValidation: Equatable, Sendable {
     /// trimming would change what the user asked to run.
     static func check(command: String, targets: [BroadcastTarget],
                       live: Set<String>) -> BroadcastValidation? {
-        if command.isEmpty { return .emptyCommand }
-        if command.contains("\n") || command.contains("\r") { return .multiline }
+        checkCommandAndTargets(command: command, targets: targets,
+                               liveIDs: Set(live.map(BroadcastBytes.key)),
+                               liveHosts: nil)
+    }
+
+    /// Stricter form used by the live sheet: every target must still exist
+    /// with exactly the host its live candidate carries.
+    static func check(command: String, targets: [BroadcastTarget],
+                      liveTargets: [BroadcastTarget]) -> BroadcastValidation? {
+        var liveHosts: [[UInt8]: String] = [:]
+        for target in liveTargets {
+            liveHosts[BroadcastBytes.key(target.terminalId)] = target.host
+        }
+        return checkCommandAndTargets(command: command, targets: targets,
+                                      liveIDs: Set(liveHosts.keys),
+                                      liveHosts: liveHosts)
+    }
+
+    private static func checkCommandAndTargets(command: String, targets: [BroadcastTarget],
+                                               liveIDs: Set<[UInt8]>?,
+                                               liveHosts: [[UInt8]: String]?) -> BroadcastValidation? {
+        if command.isEmpty || command.unicodeScalars.allSatisfy({
+            CharacterSet.whitespacesAndNewlines.contains($0)
+        }) {
+            return .emptyCommand
+        }
+        if command.contains(where: { $0.isNewline }) {
+            return .multiline
+        }
         if command.unicodeScalars.contains(where: {
             CharacterSet.controlCharacters.contains($0)
-        }) { return .controlCharacters }
+        }) {
+            return .controlCharacters
+        }
         if targets.count < 2 { return .tooFewTargets(targets.count) }
         if targets.count > 32 { return .tooManyTargets(targets.count) }
-        if Set(targets.map(\.terminalId)).count != targets.count { return .duplicateTargets }
-        let stale = targets.filter { !live.contains($0.terminalId) }
-        if !stale.isEmpty { return .staleTargets(stale.map(\.host)) }
+        var seen = Set<[UInt8]>()
+        for target in targets {
+            if target.terminalId.isEmpty { return .emptyTarget }
+            guard seen.insert(BroadcastBytes.key(target.terminalId)).inserted else {
+                return .duplicateTargets
+            }
+        }
+        if let liveIDs {
+            let stale = targets.filter { !liveIDs.contains(BroadcastBytes.key($0.terminalId)) }
+            if !stale.isEmpty { return .staleTargets(stale.map(\.host)) }
+        }
+        if let liveHosts {
+            var mismatched: [String] = []
+            for target in targets {
+                guard let host = liveHosts[BroadcastBytes.key(target.terminalId)] else {
+                    continue
+                }
+                if !BroadcastBytes.equal(host, target.host) {
+                    mismatched.append(target.host)
+                }
+            }
+            if !mismatched.isEmpty { return .hostMismatch(mismatched) }
+        }
         return nil
     }
 }

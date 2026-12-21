@@ -4,14 +4,21 @@ import SwiftUI
 /// the system menu. Modal by design: this is a multi-target, irreversible action.
 ///
 /// It deliberately does **not** replace the current input target, does not send
-/// anything to the local terminal, and does not block the approval sidebar —
-/// while a run waits for an approver, the sheet stays open but the main window's
-/// approval controls remain usable, because the sheet is not application-modal.
+/// anything to the local terminal, and does not stay in the way while a run
+/// waits for approval. Confirming a preview freezes the command and target set,
+/// hides the sheet, and hands the run to the model so the main window's
+/// approval sidebar remains reachable; a compact status banner re-opens the
+/// sheet to show progress and the per-target result. Closing the sheet never
+/// cancels an in-flight run and never sends a second request.
 struct BroadcastSheet: View {
     let workspace: Workspace
     @Bindable var model: BroadcastModel
-    @Environment(\.dismiss) private var dismiss
     @State private var confirming = false
+    @State private var confirmationSnapshot: BroadcastPreviewSnapshot?
+
+    private var editable: Bool {
+        model.phase == .selecting || model.phase == .previewed || model.phase == .previewing
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -31,7 +38,12 @@ struct BroadcastSheet: View {
         }
         .padding(16)
         .frame(minWidth: 620, minHeight: 520)
-        .onDisappear { model.reset() }
+        .onChange(of: workspace.broadcastCandidates(), initial: true) { _, live in
+            // Closing a pane, a reconnect with a new terminal_id, a newly
+            // opened pane or a daemon instance change reaches the model
+            // immediately, not only after the next submit attempt.
+            model.syncLive(candidates: live, revision: workspace.hostRevision)
+        }
     }
 
     private var header: some View {
@@ -70,8 +82,10 @@ struct BroadcastSheet: View {
                 HStack(spacing: 8) {
                     Button("全选") { model.selected = model.liveIDs }
                         .buttonStyle(.link).font(.caption)
+                        .disabled(!editable)
                     Button("全不选") { model.selected = [] }
                         .buttonStyle(.link).font(.caption)
+                        .disabled(!editable)
                     if model.selected.count < 2 {
                         Text("至少需要 2 个终端").font(.caption2).foregroundStyle(.orange)
                     }
@@ -100,6 +114,7 @@ struct BroadcastSheet: View {
             }
         }
         .toggleStyle(.checkbox)
+        .disabled(!editable)
         .accessibilityIdentifier("broadcast-target-\(candidate.terminalId)")
     }
 
@@ -110,10 +125,11 @@ struct BroadcastSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.callout, design: .monospaced))
                 .onChange(of: model.command) { _, _ in
-                    // Editing invalidates the preview: the run would otherwise
-                    // send a command the user never previewed.
+                    // Editing also invalidates from the model's own didSet;
+                    // this keeps the UI path explicit for the preview state.
                     model.invalidatePreview()
                 }
+                .disabled(!editable)
                 .accessibilityIdentifier("broadcast-command")
             Text("不接受换行、制表符和控制字符；不会自动修剪命令。")
                 .font(.caption2).foregroundStyle(.tertiary)
@@ -121,7 +137,15 @@ struct BroadcastSheet: View {
     }
 
     @ViewBuilder private var previewSection: some View {
-        if model.phase == .previewing {
+        if model.phase == .submitting {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text("正在提交广播…等待本地服务授权或审批。关闭本面板不会取消任务，可在主窗口审批侧栏处理审批请求。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityIdentifier("broadcast-submitting")
+        } else if model.phase == .previewing {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
                 Text("正在预览…").font(.caption).foregroundStyle(.secondary)
@@ -148,10 +172,17 @@ struct BroadcastSheet: View {
                 ForEach(preview.targets) { verdict in
                     verdictRow(verdict, ran: false)
                 }
+                if let status = model.previewStatusText {
+                    Text(status)
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("broadcast-preview-status")
+                }
                 Text("预览只说明「目前还没有拒绝」，不代表一定成功；限流等拒绝只会在正式提交时出现。")
                     .font(.caption2).foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("broadcast-preview")
         }
         if let result = model.result {
@@ -166,7 +197,13 @@ struct BroadcastSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("broadcast-caveat")
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("broadcast-result")
+        }
+        if model.phase == .finished && model.replyLost {
+            Label(model.summary, systemImage: "questionmark.circle")
+                .font(.caption).foregroundStyle(.orange)
+                .accessibilityIdentifier("broadcast-unknown")
         }
         if let error = model.submitError {
             Label(error, systemImage: model.replyLost ? "questionmark.circle" : "exclamationmark.triangle")
@@ -204,32 +241,94 @@ struct BroadcastSheet: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Button("关闭") { dismiss() }
+            Button("关闭") { workspace.closeBroadcast() }
                 .accessibilityIdentifier("broadcast-close")
             Spacer()
             Button("预览") {
                 Task { await model.previewNow() }
             }
-            .disabled(model.phase == .previewing || model.currentValidation() != nil)
+            .disabled(model.phase == .previewing || model.phase == .submitting
+                      || model.phase == .finished || model.currentValidation() != nil)
             .accessibilityIdentifier("broadcast-preview-button")
-            Button("广播…") { confirming = true }
-                .buttonStyle(.borderedProminent)
-                .disabled(!model.canSubmit)
-                .accessibilityIdentifier("broadcast-submit")
+            Button("广播…") {
+                guard let snapshot = model.confirmableSnapshot, model.canSubmit else { return }
+                confirmationSnapshot = snapshot
+                confirming = true
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!model.canSubmit)
+            .accessibilityIdentifier("broadcast-submit")
         }
-        .confirmationDialog("确认向 \(model.selected.count) 个终端广播？",
-                            isPresented: $confirming, titleVisibility: .visible) {
-            Button("发送到 \(model.selected.count) 个终端", role: .destructive) {
-                Task { await model.submit() }
+        .confirmationDialog(
+            "确认向 \(confirmationSnapshot?.targets.count ?? 0) 个终端广播？",
+            isPresented: $confirming,
+            titleVisibility: .visible,
+            presenting: confirmationSnapshot
+        ) { snapshot in
+            Button("发送到 \(snapshot.targets.count) 个终端", role: .destructive) {
+                let generation = snapshot.generation
+                confirmationSnapshot = nil
+                _ = workspace.confirmBroadcast(expectedGeneration: generation)
             }
             .accessibilityIdentifier("broadcast-confirm")
-            Button("取消", role: .cancel) {}
+            Button("取消", role: .cancel) { confirmationSnapshot = nil }
                 .accessibilityIdentifier("broadcast-cancel")
-        } message: {
-            Text("命令：\(model.command)\n\n目标：\n"
-                 + model.chosen.map { "· \($0.label)（\($0.host)）" }.joined(separator: "\n")
+        } message: { snapshot in
+            Text("命令：\(snapshot.command)\n\n目标：\n"
+                 + snapshot.targets.map { target in
+                     "· \(target.host)（\(String(target.terminalId.prefix(8)))）"
+                 }.joined(separator: "\n")
                  + "\n\n本地服务会在每个终端末尾追加一次回车，命令可能立即执行。"
-                 + "\n远端可能已有未提交的半行或正在运行的程序。")
+                 + "\n远端可能已有未提交的半行或正在运行的程序。"
+                 + "\n\n确认绑定预览时的命令快照；若目标或服务实例已变化，将拒绝发送并要求重新预览。")
         }
+    }
+}
+
+/// Non-modal status for a broadcast whose sheet was closed to let the user
+/// reach the approval sidebar. It never sends anything; it only re-opens the
+/// sheet that shows the in-flight state or the per-target result.
+struct BroadcastStatusBanner: View {
+    let workspace: Workspace
+    let model: BroadcastModel
+
+    var body: some View {
+        if model.hasRunState && !workspace.broadcastPresented {
+            HStack(spacing: 8) {
+                if model.phase == .submitting {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: model.replyLost || model.responseInvalid
+                          ? "questionmark.circle" : "checkmark.circle")
+                        .foregroundStyle(model.replyLost || model.responseInvalid
+                                         ? Color.orange : Color.green)
+                }
+                Text(label)
+                    .font(.caption)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+                Spacer(minLength: 8)
+                Button("查看") { workspace.openBroadcast() }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .accessibilityIdentifier("broadcast-banner-open")
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator))
+            .shadow(radius: 6, y: 2)
+            .padding(.horizontal, 16)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("broadcast-banner")
+        }
+    }
+
+    private var label: String {
+        if model.phase == .submitting {
+            return "广播进行中：正在等待本地服务授权或审批。关闭面板不会取消；请在审批侧栏处理请求。"
+        }
+        if model.replyLost || model.responseInvalid {
+            return "广播结果待确认：不会自动重发，请回查审计并核对各终端。"
+        }
+        return "广播结果：\(model.summary)"
     }
 }

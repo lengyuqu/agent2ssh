@@ -100,13 +100,14 @@ import Testing
     /// The core guarantee: one POST per id, and the count matches the plan.
     @Test func eachIDIsRejectedExactlyOnce() async {
         let model = ApprovalBatchModel()
+        let frozen = UUID()
         let plan = model.plan(filtered: [request("a"), request("b", host: "beta")],
-                              revision: UUID())
-        // A snapshot that keeps both pending.
+                              revision: frozen)
+        // A snapshot that keeps both pending, from the plan's own instance.
         let pending = [request("a"), request("b", host: "beta")]
         let log = Log()
         await model.run(plan,
-                        snapshot: { .success(pending) },
+                        snapshot: { .success(ApprovalSnapshot(revision: frozen, rows: pending)) },
                         reject: { id in log.append(id); return .success(()) })
         #expect(log.ids == ["a", "b"], "每个 ID 恰好一次，顺序与计划一致")
         #expect(model.rejected.count == 2)
@@ -117,11 +118,14 @@ import Testing
     /// double-decided — and never counted as this batch's success.
     @Test func aRequestDecidedElsewhereIsSkipped() async {
         let model = ApprovalBatchModel()
-        let plan = model.plan(filtered: [request("a"), request("b")], revision: UUID())
+        let frozen = UUID()
+        let plan = model.plan(filtered: [request("a"), request("b")], revision: frozen)
         let log = Log()
         // `a` was decided by someone else before the batch reached it.
         await model.run(plan,
-                        snapshot: { .success([self.request("a", status: "rejected"), self.request("b")]) },
+                        snapshot: { .success(ApprovalSnapshot(
+                            revision: frozen,
+                            rows: [self.request("a", status: "rejected"), self.request("b")])) },
                         reject: { id in log.append(id); return .success(()) })
         #expect(log.ids == ["b"], "他端已决的 ID 不得再 POST")
         #expect(model.rejected.count == 1)
@@ -132,9 +136,10 @@ import Testing
     /// A request that vanished from the snapshot is skipped.
     @Test func aVanishedRequestIsSkipped() async {
         let model = ApprovalBatchModel()
-        let plan = model.plan(filtered: [request("a")], revision: UUID())
+        let frozen = UUID()
+        let plan = model.plan(filtered: [request("a")], revision: frozen)
         let log = Log()
-        await model.run(plan, snapshot: { .success([]) },
+        await model.run(plan, snapshot: { .success(ApprovalSnapshot(revision: frozen, rows: [])) },
                         reject: { id in log.append(id); return .success(()) })
         #expect(log.ids.isEmpty, "快照里没有它就不该发请求")
         #expect(model.outcomes.first?.result == .noLongerPending)
@@ -144,12 +149,13 @@ import Testing
     /// nothing is retried.
     @Test func anUnknownReplyStopsTheRunWithoutRetrying() async {
         let model = ApprovalBatchModel()
+        let frozen = UUID()
         let plan = model.plan(filtered: [request("a"), request("b"), request("c")],
-                              revision: UUID())
+                              revision: frozen)
         let log = Log()
         let pending = [request("a"), request("b"), request("c")]
         await model.run(plan,
-                        snapshot: { .success(pending) },
+                        snapshot: { .success(ApprovalSnapshot(revision: frozen, rows: pending)) },
                         reject: { id in
                             log.append(id)
                             return id == "a"
@@ -166,7 +172,8 @@ import Testing
     /// justified.
     @Test func aFailedSnapshotStopsBeforeAnyWrite() async {
         let model = ApprovalBatchModel()
-        let plan = model.plan(filtered: [request("a"), request("b")], revision: UUID())
+        let frozen = UUID()
+        let plan = model.plan(filtered: [request("a"), request("b")], revision: frozen)
         let log = Log()
         await model.run(plan,
                         snapshot: { .failure(DaemonError(message: "offline")) },
@@ -179,10 +186,11 @@ import Testing
     /// A per-request failure does not stop the rest, and is reported as failed.
     @Test func aRefusalDoesNotStopTheOthers() async {
         let model = ApprovalBatchModel()
-        let plan = model.plan(filtered: [request("a"), request("b")], revision: UUID())
+        let frozen = UUID()
+        let plan = model.plan(filtered: [request("a"), request("b")], revision: frozen)
         let pending = [request("a"), request("b")]
         await model.run(plan,
-                        snapshot: { .success(pending) },
+                        snapshot: { .success(ApprovalSnapshot(revision: frozen, rows: pending)) },
                         reject: { id in
                             id == "a" ? .failure(DaemonError(message: "conflict", status: 409, kind: .response))
                                       : .success(())
@@ -194,8 +202,11 @@ import Testing
     /// The summary never claims atomicity.
     @Test func theSummaryNeverClaimsAtomicity() async {
         let model = ApprovalBatchModel()
-        let plan = model.plan(filtered: [request("a")], revision: UUID())
-        await model.run(plan, snapshot: { .success([self.request("a")]) },
+        let frozen = UUID()
+        let plan = model.plan(filtered: [request("a")], revision: frozen)
+        await model.run(plan,
+                        snapshot: { .success(ApprovalSnapshot(revision: frozen,
+                                                             rows: [self.request("a")])) },
                         reject: { _ in .success(()) })
         let summary = try! #require(model.report)
         #expect(!summary.contains("全部成功"))

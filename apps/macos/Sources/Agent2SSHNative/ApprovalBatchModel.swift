@@ -1,6 +1,17 @@
 import Foundation
 import Observation
 
+/// The daemon answering is not the one the plan was confirmed against.
+///
+/// A distinct type rather than a message match: a batch must tell this apart
+/// from "this one request failed", because an instance change invalidates every
+/// remaining frozen id while a single refusal does not.
+struct ApprovalInstanceChanged: LocalizedError {
+    let message: String
+    init(_ message: String = "daemon 实例已变化，已停止，未提交任何拒绝。") { self.message = message }
+    var errorDescription: String? { message }
+}
+
 /// The approval sidebar's filter. Display-only: it never changes the pending
 /// count the window badge shows, and it never widens what a batch acts on.
 struct ApprovalFilter: Equatable, Sendable {
@@ -68,6 +79,59 @@ struct ApprovalBatchOutcome: Identifiable, Equatable, Sendable {
     var result: Result
 }
 
+/// Where one frozen id stands right now.
+///
+/// One definition, used by the batch loop and by the single-card path, so the
+/// two cannot disagree about what "may be decided" means. The review's finding
+/// was exactly that drift: the batch had its own idea of eligibility and the
+/// single path had none, so a request whose reply had been lost could be
+/// decided a second time.
+enum ApprovalEligibility: Equatable, Sendable {
+    case ready
+    /// The daemon now reports a status that is not pending.
+    case notPending(String)
+    /// The fresh snapshot does not list it at all.
+    case missing
+    /// Its expiry has passed.
+    case expired
+    /// It carries no expiry, so "still valid" cannot be established. A decision
+    /// is not sent on a request whose validity cannot be checked.
+    case expiryUnknown
+    /// This client is already deciding it.
+    case busy
+    /// A previous attempt's outcome is unknown. It must be re-read from the
+    /// daemon before anything else is sent for this id.
+    case uncertain
+
+    var isReady: Bool { self == .ready }
+
+    var message: String {
+        switch self {
+        case .ready: "可以提交"
+        case .notPending(let status): "他端已处理（\(ReviewLabels.decision(status))）"
+        case .missing: "已不在待办"
+        case .expired: "已过期"
+        case .expiryUnknown: "有效期未知，未提交"
+        case .busy: "本客户端正在处理"
+        case .uncertain: "上次结果待确认，需先核对"
+        }
+    }
+
+    /// Decide one frozen id against the daemon's current rows plus this client's
+    /// own in-flight sets.
+    static func of(_ target: ApprovalBatchTarget, in rows: [Approval],
+                   busy: Set<String> = [], uncertain: Set<String> = [],
+                   now: Date = .now) -> ApprovalEligibility {
+        if uncertain.contains(target.id) { return .uncertain }
+        if busy.contains(target.id) { return .busy }
+        guard let row = rows.first(where: { $0.id == target.id }) else { return .missing }
+        if row.status != "pending" { return .notPending(row.status) }
+        guard let expiresAt = row.expiresAt else { return .expiryUnknown }
+        if expiresAt <= now { return .expired }
+        return .ready
+    }
+}
+
 /// The batch-refusal plan, frozen when the user opens the confirmation.
 ///
 /// Freezing is the point: the set the user saw is the set that is acted on.
@@ -76,6 +140,9 @@ struct ApprovalBatchOutcome: Identifiable, Equatable, Sendable {
 /// write — never against the cached list it was frozen from.
 struct ApprovalBatchPlan: Identifiable, Equatable, Sendable {
     let id = UUID()
+    /// The daemon instance the user confirmed against. Every read and every
+    /// write in the run is bound to it: ids are only meaningful inside one
+    /// instance, so a plan from a previous one must never act on this one.
     let revision: UUID
     let requests: [ApprovalBatchTarget]
 
@@ -94,6 +161,18 @@ struct ApprovalBatchTarget: Identifiable, Equatable, Sendable {
     let expiresAt: Date?
 }
 
+/// The daemon's current rows plus the instance they belong to.
+///
+/// The revision is carried with the rows rather than read separately: a batch
+/// step must decide on facts from one instance, and a separate read could
+/// straddle a restart and mix two.
+struct ApprovalSnapshot: Sendable {
+    /// Nil when the daemon could not say which instance answered. A run treats
+    /// that as "cannot verify" and stops rather than assuming it is the same.
+    let revision: UUID?
+    let rows: [Approval]
+}
+
 /// Batch refusal: one POST per id, serial, each preceded by a fresh check.
 ///
 /// What this deliberately cannot do: approve. There is no `approve` path here
@@ -106,12 +185,20 @@ final class ApprovalBatchModel {
     private(set) var report: String?
 
     /// Freeze the plan from what the user is looking at.
+    ///
+    /// Two things happen here and nowhere else: the ids are frozen (so a request
+    /// arriving while the dialog is open is not in the plan) and they are
+    /// de-duplicated (so a repeated row cannot become two POSTs).
     func plan(filtered: [Approval], revision: UUID) -> ApprovalBatchPlan {
+        var seen = Set<String>()
         let targets = filtered.compactMap { request -> ApprovalBatchTarget? in
             // Only requests this client may act on: pending, unexpired, and not
             // already in flight or uncertain.
             guard request.status == "pending" else { return nil }
-            if let expiresAt = request.expiresAt, expiresAt <= .now { return nil }
+            // An expiry that cannot be established is not a green light: the
+            // run has to be able to say "still valid" before it writes.
+            guard let expiresAt = request.expiresAt, expiresAt > .now else { return nil }
+            guard seen.insert(request.id).inserted else { return nil }
             return ApprovalBatchTarget(
                 id: request.id, host: request.host,
                 source: request.context?.source,
@@ -121,14 +208,21 @@ final class ApprovalBatchModel {
     }
 
     /// Run the plan. `snapshot` is called before **each** id and must return the
-    /// daemon's current pending set; `reject` performs exactly one POST.
+    /// daemon's current rows *together with the instance they came from*;
+    /// `reject` performs exactly one POST for the id it is given.
     ///
     /// The two are injected so this can be tested without a daemon, and so the
     /// ordering (re-check, then write, then record) is a property of this type
     /// rather than of the view.
+    ///
+    /// The plan's frozen `revision` is the load-bearing part: the run stops the
+    /// moment a snapshot reports a different instance, because the frozen ids
+    /// only mean something inside the instance the user confirmed against. It
+    /// does **not** adopt the new revision — a stale plan is abandoned, not
+    /// re-pointed at whatever answered.
     func run(
         _ plan: ApprovalBatchPlan,
-        snapshot: @escaping @MainActor () async -> Result<[Approval], any Error>,
+        snapshot: @escaping @MainActor () async -> Result<ApprovalSnapshot, any Error>,
         reject: @escaping @MainActor (String) async -> Result<Void, any Error>
     ) async {
         guard !running, !plan.isEmpty else { return }
@@ -138,12 +232,22 @@ final class ApprovalBatchModel {
         report = nil
         defer { running = false }
 
+        // One POST per id, whatever the plan happens to contain. A duplicate in
+        // the plan is a defect, but it must not become a second decision.
+        var attempted = Set<String>()
+
         runLoop: for (index, target) in plan.requests.enumerated() {
+            if attempted.contains(target.id) {
+                outcomes.append(ApprovalBatchOutcome(
+                    id: target.id, host: target.host, command: target.command,
+                    result: .notAttempted("同一个审批 ID 在计划中重复出现，只处理一次")))
+                continue
+            }
             // The instance must not have changed under the plan: those ids may
             // mean different requests now.
-            let current: [Approval]
+            let current: ApprovalSnapshot
             switch await snapshot() {
-            case .success(let rows): current = rows
+            case .success(let value): current = value
             case .failure(let error):
                 // Without the current facts nothing can be justified.
                 stoppedEarly = true
@@ -151,24 +255,42 @@ final class ApprovalBatchModel {
                        reason: "无法读取当前审批状态，已停止：\(error.localizedDescription)")
                 break runLoop
             }
-            guard let row = current.first(where: { $0.id == target.id }) else {
+            // A different instance answers with different ids. Stop before any
+            // write; the remaining ids are reported as not attempted.
+            guard current.revision == plan.revision else {
+                stoppedEarly = true
+                append(remaining: plan.requests[index...],
+                       reason: current.revision == nil
+                           ? "无法确认服务实例，已停止，未提交任何拒绝"
+                           : "daemon 实例已变化，已停止，未提交任何拒绝")
+                break runLoop
+            }
+            // Re-checked against the snapshot just read, never the cached list.
+            switch ApprovalEligibility.of(target, in: current.rows) {
+            case .ready:
+                break
+            case .notPending(let status):
+                outcomes.append(ApprovalBatchOutcome(
+                    id: target.id, host: target.host, command: target.command,
+                    result: .alreadyDecided(status)))
+                continue
+            case .missing:
                 outcomes.append(ApprovalBatchOutcome(id: target.id, host: target.host,
                                                      command: target.command,
                                                      result: .noLongerPending))
                 continue
-            }
-            if row.status != "pending" {
-                outcomes.append(ApprovalBatchOutcome(
-                    id: target.id, host: target.host, command: target.command,
-                    result: .alreadyDecided(row.status)))
-                continue
-            }
-            if let expiresAt = row.expiresAt, expiresAt <= .now {
+            case .expired:
                 outcomes.append(ApprovalBatchOutcome(id: target.id, host: target.host,
                                                      command: target.command, result: .expired))
                 continue
+            case .expiryUnknown, .busy, .uncertain:
+                outcomes.append(ApprovalBatchOutcome(
+                    id: target.id, host: target.host, command: target.command,
+                    result: .notAttempted(ApprovalEligibility.of(target, in: current.rows).message)))
+                continue
             }
             // One POST for this id, now.
+            attempted.insert(target.id)
             switch await reject(target.id) {
             case .success:
                 outcomes.append(ApprovalBatchOutcome(id: target.id, host: target.host,
@@ -184,6 +306,19 @@ final class ApprovalBatchModel {
                     stoppedEarly = true
                     append(remaining: plan.requests[(index + 1)...],
                            reason: "上一项结果待确认，已停止后续拒绝")
+                    break runLoop
+                }
+                // A refusal because the instance moved is not a per-request
+                // failure: the POST may have landed on the old instance, so this
+                // id's outcome is unknown, and nothing further may be sent under
+                // this plan.
+                if let changed = error as? ApprovalInstanceChanged {
+                    outcomes.append(ApprovalBatchOutcome(
+                        id: target.id, host: target.host, command: target.command,
+                        result: .unknown(changed.message)))
+                    stoppedEarly = true
+                    append(remaining: plan.requests[(index + 1)...],
+                           reason: changed.message)
                     break runLoop
                 }
                 outcomes.append(ApprovalBatchOutcome(
@@ -240,4 +375,77 @@ final class ApprovalBatchModel {
         report = nil
         stoppedEarly = false
     }
+}
+
+/// The decision list's "today" grouping.
+///
+/// The contract carries one time per request — `requested_at`, the moment it was
+/// raised — and no general decision timestamp. `revoked_at` exists but only for
+/// the `revoked` status. So the honest heading is **"今日收到且已处理"**: the
+/// requests that arrived today and are no longer pending. It is not "decided
+/// today", because a request raised yesterday and settled this morning belongs to
+/// yesterday's intake, and claiming otherwise would invent a decision time the
+/// daemon never sent.
+///
+/// Day boundaries are the local calendar's, and the range is stated with the
+/// bucket so the wording cannot be read as "the last 24 hours".
+struct ApprovalDayDigest: Sendable {
+    let day: Date
+    let calendar: Calendar
+    let decided: [Approval]
+    let pending: [Approval]
+    /// Rows whose `requested_at` could not be parsed. Counted, never bucketed.
+    let undated: Int
+
+    var decidedCount: Int { decided.count }
+
+    /// Splits a snapshot into "arrived today" and everything else.
+    ///
+    /// `rows` is the daemon's whole held set, so a request raised before today
+    /// and still pending is *not* in the today bucket — it is not today's intake
+    /// — but it also is not lost: `olderPending` keeps it visible.
+    static func of(_ rows: [Approval], now: Date = .now,
+                   calendar: Calendar = .current) -> ApprovalDayDigest {
+        let start = calendar.startOfDay(for: now)
+        var decided: [Approval] = []
+        var pending: [Approval] = []
+        var undated = 0
+        for row in rows {
+            guard let date = row.requestedDate else {
+                undated += 1
+                continue
+            }
+            // A request stamped in the future (clock skew between hosts) is not
+            // today's intake either: it cannot be placed without guessing.
+            guard date >= start, date <= now else { continue }
+            if row.status == "pending" { pending.append(row) } else { decided.append(row) }
+        }
+        return ApprovalDayDigest(day: start, calendar: calendar,
+                                 decided: decided.sorted { $0.requestedAt > $1.requestedAt },
+                                 pending: pending, undated: undated)
+    }
+
+    /// The heading, with its own scope spelled out.
+    var title: String {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = "M月d日"
+        let zone = calendar.timeZone.abbreviation(for: day) ?? calendar.timeZone.identifier
+        return "今日收到且已处理（\(formatter.string(from: day))，\(zone)）"
+    }
+
+    /// Why the count is what it is. Shown with the list so "今日" is never
+    /// mistaken for a decision-time statistic.
+    var note: String {
+        var text = "按申请时间归入今日：已处理 \(decidedCount) 项、仍待办 \(pending.count) 项。"
+        text += "daemon 未提供通用的决定时间，因此这里统计的是今日收到并已处理的请求，不是今日做出的决定。"
+        if undated > 0 { text += "另有 \(undated) 条申请时间无法解析，未计入。" }
+        return text
+    }
+
+    /// True when the daemon's answer is too short to be the whole day. The
+    /// approvals route has no pagination, so a truncated list is a fact about
+    /// what was loaded, and the count must say so rather than read as complete.
+    func isTruncated(loaded: Int, capacity: Int) -> Bool { loaded >= capacity }
 }
