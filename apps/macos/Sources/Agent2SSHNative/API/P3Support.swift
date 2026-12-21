@@ -98,20 +98,20 @@ enum P3RequestFailure: Error, Equatable, Sendable {
     func message(context: String, locked: String? = nil) -> String {
         switch self {
         case .offline:
-            return "daemon 未连接或本地服务不可用，\(context)未发送。"
+            return L("daemon 未连接或本地服务不可用，\(context)未发送。")
         case .unauthorized:
-            return "当前令牌没有管理权限（需要不受限的管理员令牌），\(context)被拒绝。"
+            return L("当前令牌没有管理权限（需要不受限的管理员令牌），\(context)被拒绝。")
         case .unsupported:
-            return "当前 daemon 不支持该接口（可能需要更新 daemon），\(context)未发送。"
+            return L("当前 daemon 不支持该接口（可能需要更新 daemon），\(context)未发送。")
         case .conflict(let detail):
             if let locked { return locked }
-            return "请求冲突：\(detail)"
+            return L("请求冲突：\(detail)")
         case .invalid(let detail):
-            return "请求被拒绝：\(detail)"
+            return L("请求被拒绝：\(detail)")
         case .remote(let detail):
             return detail
         case .resultUnknown(let detail):
-            return "结果待确认：\(detail) 请求可能已送达本地服务；为避免重复执行不会自动重发，请刷新核对。"
+            return L("结果待确认：\(detail) 请求可能已送达本地服务；为避免重复执行不会自动重发，请刷新核对。")
         case .failed(let detail):
             return detail
         }
@@ -164,11 +164,11 @@ enum P3SectionState: Equatable, Sendable {
         case .unknown, .ready:
             return nil
         case .unsupported:
-            return "当前 daemon 没有\(subject)接口（可能是旧版本），该区块已隐藏。更新 daemon 后可用。"
+            return L("当前 daemon 没有\(subject)接口（可能是旧版本），该区块已隐藏。更新 daemon 后可用。")
         case .unauthorized:
-            return "当前令牌无权使用\(subject)：需要不受限的管理员令牌。"
+            return L("当前令牌无权使用\(subject)：需要不受限的管理员令牌。")
         case .offline:
-            return "daemon 未连接，暂时无法读取\(subject)。"
+            return L("daemon 未连接，暂时无法读取\(subject)。")
         case .failed(let detail):
             return detail
         }
@@ -178,13 +178,13 @@ enum P3SectionState: Equatable, Sendable {
         let failure = P3RequestFailure.classify(error)
         switch failure {
         case .unsupported:
-            return (.unsupported, "当前 daemon 没有\(subject)接口（可能是旧版本），该区块已隐藏。更新 daemon 后可用。")
+            return (.unsupported, L("当前 daemon 没有\(subject)接口（可能是旧版本），该区块已隐藏。更新 daemon 后可用。"))
         case .unauthorized:
-            return (.unauthorized(failure.daemonMessage), "当前令牌无权使用\(subject)：需要不受限的管理员令牌。")
+            return (.unauthorized(failure.daemonMessage), L("当前令牌无权使用\(subject)：需要不受限的管理员令牌。"))
         case .offline:
-            return (.offline, "daemon 未连接，暂时无法读取\(subject)。")
+            return (.offline, L("daemon 未连接，暂时无法读取\(subject)。"))
         default:
-            return (.failed(failure.daemonMessage), "读取\(subject)失败：\(failure.daemonMessage)")
+            return (.failed(failure.daemonMessage), L("读取\(subject)失败：\(failure.daemonMessage)"))
         }
     }
 }

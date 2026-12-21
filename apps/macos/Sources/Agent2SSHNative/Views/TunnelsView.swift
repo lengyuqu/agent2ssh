@@ -33,27 +33,27 @@ struct TunnelsView: View {
         .sheet(item: $editor) { draft in
             TunnelEditor(workspace: workspace, draft: draft) { editor = nil }
         }
-        .confirmationDialog("删除隧道「\(deletion?.rule.label ?? "")」？",
+        .confirmationDialog(L("删除隧道「\(deletion?.rule.label ?? "")」？"),
                             isPresented: Binding(get: { deletion != nil },
                                                  set: { if !$0 { deletion = nil } }),
                             presenting: deletion) { tunnel in
-            Button("删除", role: .destructive) {
+            Button(L("删除"), role: .destructive) {
                 let id = tunnel.id
                 deletion = nil
                 store.delete(id)
             }
-            Button("取消", role: .cancel) { deletion = nil }
+            Button(L("取消"), role: .cancel) { deletion = nil }
         } message: { tunnel in
-            Text(describe(tunnel) + "\n\n删除后该端口立即释放，正在经它传输的连接会中断。")
+            Text(describe(tunnel) + L("\n\n删除后该端口立即释放，正在经它传输的连接会中断。"))
         }
     }
 
     private var header: some View {
         HStack(spacing: 8) {
-            Label("隧道", systemImage: "arrow.left.arrow.right").font(.headline)
+            Label(L("隧道"), systemImage: "arrow.left.arrow.right").font(.headline)
             Text(store.rules.count.formatted()).font(.caption).foregroundStyle(.secondary)
             if store.runningCount > 0 {
-                Label("\(store.runningCount) 个监听中", systemImage: "bolt.horizontal.fill")
+                Label(L("\(store.runningCount) 个监听中"), systemImage: "bolt.horizontal.fill")
                     .font(.caption).foregroundStyle(.green)
                     .accessibilityIdentifier("tunnel-running-count")
             }
@@ -70,13 +70,13 @@ struct TunnelsView: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Button("新建隧道…") { editor = TunnelEditorDraft(host: workspace.selected ?? workspace.hosts.first?.name ?? "") }
+            Button(L("新建隧道…")) { editor = TunnelEditorDraft(host: workspace.selected ?? workspace.hosts.first?.name ?? "") }
                 .disabled(!canManage || workspace.hosts.isEmpty)
                 .accessibilityIdentifier("tunnel-new")
-            Button("刷新", systemImage: "arrow.clockwise") { store.reload() }
+            Button(L("刷新"), systemImage: "arrow.clockwise") { store.reload() }
                 .labelStyle(.iconOnly)
                 .disabled(store.loading)
-                .help("重新读取规则与统计")
+                .help(L("重新读取规则与统计"))
                 .accessibilityIdentifier("tunnel-refresh")
             if store.capability == .live, let total = totalSummary {
                 Text(total).font(.caption).foregroundStyle(.secondary)
@@ -93,7 +93,7 @@ struct TunnelsView: View {
     /// other toolbars use.
     private var foldedToolbar: some View {
         HStack(spacing: 6) {
-            Text(store.rules.isEmpty ? "无隧道" : "\(store.rules.count) 条隧道")
+            Text(store.rules.isEmpty ? L("无隧道") : L("\(store.rules.count) 条隧道"))
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
             RegionFoldButton(region: .activity, shown: false) { layout.set(.activity, shown: true) }
@@ -107,7 +107,7 @@ struct TunnelsView: View {
     private var totalSummary: String? {
         guard store.hasRules else { return nil }
         let bytes = ByteCountFormatter.string(fromByteCount: store.totalBytes, countStyle: .binary)
-        return "连接 \(store.totalConnections.formatted()) · 流量 \(bytes)"
+        return L("连接 \(store.totalConnections.formatted()) · 流量 \(bytes)")
     }
 
     @ViewBuilder private var content: some View {
@@ -129,7 +129,7 @@ struct TunnelsView: View {
             Image(systemName: "exclamationmark.triangle").font(.title3).foregroundStyle(.orange)
             Text(message).font(.callout).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center).padding(.horizontal, 16)
-            Button("重试") { store.reload() }.buttonStyle(.link).font(.caption)
+            Button(L("重试")) { store.reload() }.buttonStyle(.link).font(.caption)
                 .accessibilityIdentifier("tunnel-retry")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -138,11 +138,11 @@ struct TunnelsView: View {
 
     private var emptyState: some View {
         ContentUnavailableView {
-            Label("还没有隧道", systemImage: "arrow.left.arrow.right")
+            Label(L("还没有隧道"), systemImage: "arrow.left.arrow.right")
         } description: {
-            Text("隧道把本机端口转发到远端，或把远端端口转发回本机。规则由本地服务保存，重启服务后不会自动重建。")
+            Text(L("隧道把本机端口转发到远端，或把远端端口转发回本机。规则由本地服务保存，重启服务后不会自动重建。"))
         } actions: {
-            Button("新建隧道…") { editor = TunnelEditorDraft(host: workspace.selected ?? workspace.hosts.first?.name ?? "") }
+            Button(L("新建隧道…")) { editor = TunnelEditorDraft(host: workspace.selected ?? workspace.hosts.first?.name ?? "") }
                 .disabled(!canManage || workspace.hosts.isEmpty)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -173,8 +173,8 @@ struct TunnelsView: View {
                 Label(report.outcome.title, systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(report.outcome == .originalLost ? .red : .orange)
                 Spacer()
-                Button("刷新") { store.reload() }.buttonStyle(.link).font(.caption)
-                Button("知道了") { store.dismissEditReport() }.buttonStyle(.link).font(.caption)
+                Button(L("刷新")) { store.reload() }.buttonStyle(.link).font(.caption)
+                Button(L("知道了")) { store.dismissEditReport() }.buttonStyle(.link).font(.caption)
                     .accessibilityIdentifier("tunnel-edit-report-dismiss")
             }
             Text(report.detail)
@@ -190,10 +190,10 @@ struct TunnelsView: View {
 
     private var uncertainBanner: some View {
         HStack(spacing: 8) {
-            Label("上一步的结果待确认，已重新读取真实状态。", systemImage: "questionmark.circle")
+            Label(L("上一步的结果待确认，已重新读取真实状态。"), systemImage: "questionmark.circle")
                 .font(.callout).foregroundStyle(.orange)
             Spacer()
-            Button("刷新") { store.reload() }.buttonStyle(.link).font(.caption)
+            Button(L("刷新")) { store.reload() }.buttonStyle(.link).font(.caption)
                 .accessibilityIdentifier("tunnel-recheck")
         }
         .accessibilityIdentifier("tunnel-uncertain")
@@ -234,7 +234,7 @@ struct TunnelsView: View {
     private func stateBadge(_ tunnel: Tunnel) -> some View {
         let (text, color): (String, Color) = {
             guard let stats = tunnel.stats else {
-                return (tunnel.statsAvailable ? "读取中" : "状态未知", .secondary)
+                return (tunnel.statsAvailable ? L("读取中") : L("状态未知"), .secondary)
             }
             return (stats.state.title, stats.state.isFailure ? .orange
                     : (stats.state == .active ? .green : .secondary))
@@ -255,20 +255,20 @@ struct TunnelsView: View {
                 .foregroundStyle(tunnel.listeningPort == nil ? .secondary : .primary)
                 .accessibilityIdentifier("tunnel-binding-\(tunnel.id.uuidString)")
             if let connections = tunnel.connections {
-                Text("连接 \(connections.formatted())").font(.caption).foregroundStyle(.secondary)
-                    .help("累计接受的连接数，停止后保留")
+                Text(L("连接 \(connections.formatted())")).font(.caption).foregroundStyle(.secondary)
+                    .help(L("累计接受的连接数，停止后保留"))
                     .accessibilityIdentifier("tunnel-connections-\(tunnel.id.uuidString)")
             }
             if let tx = tunnel.bytesTx, let rx = tunnel.bytesRx {
                 Text("↑ \(bytes(tx))  ↓ \(bytes(rx))")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    .help("↑ 客户端→目标  ↓ 目标→客户端，均为累计值")
+                    .help(L("↑ 客户端→目标  ↓ 目标→客户端，均为累计值"))
                     .accessibilityIdentifier("tunnel-bytes-\(tunnel.id.uuidString)")
             }
             if tunnel.stats == nil && tunnel.statsAvailable {
-                Text("统计尚未返回").font(.caption2).foregroundStyle(.tertiary)
+                Text(L("统计尚未返回")).font(.caption2).foregroundStyle(.tertiary)
             } else if !tunnel.statsAvailable {
-                Text("统计不可用").font(.caption2).foregroundStyle(.tertiary)
+                Text(L("统计不可用")).font(.caption2).foregroundStyle(.tertiary)
                     .accessibilityIdentifier("tunnel-stats-unknown-\(tunnel.id.uuidString)")
             }
             Spacer(minLength: 0)
@@ -278,25 +278,25 @@ struct TunnelsView: View {
     @ViewBuilder private func controls(_ tunnel: Tunnel, busy: Bool) -> some View {
         HStack(spacing: 6) {
             if tunnel.isRunning {
-                Button("停止") { store.setRunning(tunnel.id, false) }
+                Button(L("停止")) { store.setRunning(tunnel.id, false) }
                     .accessibilityIdentifier("tunnel-stop-\(tunnel.id.uuidString)")
             } else {
-                Button("启动") { store.setRunning(tunnel.id, true) }
+                Button(L("启动")) { store.setRunning(tunnel.id, true) }
                     .accessibilityIdentifier("tunnel-start-\(tunnel.id.uuidString)")
             }
             Menu {
-                Button("编辑…") { editor = TunnelEditorDraft(tunnel: tunnel) }
+                Button(L("编辑…")) { editor = TunnelEditorDraft(tunnel: tunnel) }
                     .accessibilityIdentifier("tunnel-edit-\(tunnel.id.uuidString)")
-                Button("复制为新隧道…") { editor = TunnelEditorDraft(copying: tunnel) }
+                Button(L("复制为新隧道…")) { editor = TunnelEditorDraft(copying: tunnel) }
                     .accessibilityIdentifier("tunnel-copy-\(tunnel.id.uuidString)")
                 Divider()
-                Button("删除…", role: .destructive) { deletion = tunnel }
+                Button(L("删除…"), role: .destructive) { deletion = tunnel }
                     .accessibilityIdentifier("tunnel-delete-\(tunnel.id.uuidString)")
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
             .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-            .accessibilityLabel("更多隧道操作")
+            .accessibilityLabel(L("更多隧道操作"))
             .accessibilityIdentifier("tunnel-more-\(tunnel.id.uuidString)")
         }
         .buttonStyle(.borderless).font(.caption)
@@ -305,9 +305,9 @@ struct TunnelsView: View {
 
     private func describe(_ tunnel: Tunnel) -> String {
         let rule = tunnel.rule
-        let via = rule.via.map { " · 经 \($0)" } ?? ""
+        let via = rule.via.map { L(" · 经 \($0)") } ?? ""
         return "\(rule.direction.title) · \(rule.host)\(via)\n"
-            + "\(rule.direction == .local ? "本机" : "远端") :\(rule.bindPort == 0 ? "自动" : String(rule.bindPort))"
+            + "\(rule.direction == .local ? L("本机") : L("远端")) :\(rule.bindPort == 0 ? L("自动") : String(rule.bindPort))"
             + " → \(rule.targetHost):\(rule.targetPort)"
     }
 

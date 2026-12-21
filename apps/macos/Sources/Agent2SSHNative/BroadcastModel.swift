@@ -19,7 +19,7 @@ struct BroadcastCandidate: Identifiable, Equatable, Sendable {
 
     /// What the sheet shows for this pane. Two panes on one host must read
     /// differently, so the pane number is always present.
-    var label: String { "\(tabTitle) · 窗格 \(paneNumber)" }
+    var label: String { L("\(tabTitle) · 窗格 \(paneNumber)") }
 }
 
 /// The live set a broadcast may target, read from the authoritative source.
@@ -383,7 +383,7 @@ final class BroadcastModel {
         guard daemon != nil, let revision, transport != nil else { return }
         guard phase != .submitting && phase != .finished else { return }
         guard let live = currentLive(), live.revision == revision else {
-            previewError = "本地服务实例已变化，请关闭后重新打开广播。"
+            previewError = L("本地服务实例已变化，请关闭后重新打开广播。")
             invalidatePreview()
             return
         }
@@ -429,13 +429,13 @@ final class BroadcastModel {
                   let liveNow = currentLive(), liveNow.revision == revision,
                   snapshotMatchesCurrent(snapshot, live: liveNow) else {
                 if previewGeneration == generation, phase == .previewing {
-                    previewQuestioned("目标或连接状态已变化，预览已失效，请重新预览。")
+                    previewQuestioned(L("目标或连接状态已变化，预览已失效，请重新预览。"))
                 }
                 return
             }
             let issues = response.correspondenceIssues(expected: snapshot.targets, preview: true)
             guard issues.isEmpty else {
-                previewQuestioned("预览响应无效：\(issues[0].description)。请重新预览。")
+                previewQuestioned(L("预览响应无效：\(issues[0].description)。请重新预览。"))
                 return
             }
             activePreview = ActivePreview(snapshot: snapshot, response: response)
@@ -489,12 +489,12 @@ final class BroadcastModel {
         guard !submitting, daemon != nil, revision != nil, transport != nil else { return nil }
         guard phase == .previewed, let active = activePreview else { return nil }
         if let expectedGeneration, active.snapshot.generation != expectedGeneration {
-            submitError = "确认已过期（预览已更新），请重新预览后再提交。"
+            submitError = L("确认已过期（预览已更新），请重新预览后再提交。")
             invalidatePreview()
             return nil
         }
         guard canSubmit else {
-            submitError = "预览或目标已失效，请重新预览后再提交。"
+            submitError = L("预览或目标已失效，请重新预览后再提交。")
             invalidatePreview()
             return nil
         }
@@ -539,7 +539,7 @@ final class BroadcastModel {
             result = nil
             replyLost = true
             responseInvalid = true
-            submitError = "广播响应与已确认的目标不匹配：\(issues[0].description)。发送结果待确认，不会自动重发；请回查审计。"
+            submitError = L("广播响应与已确认的目标不匹配：\(issues[0].description)。发送结果待确认，不会自动重发；请回查审计。")
             phase = .finished
             activePreview = nil
             clearSubmitTask(token: plan.token)
@@ -551,7 +551,7 @@ final class BroadcastModel {
             guard runGeneration == plan.token else { return nil }
             submitting = false
             activeSubmission = nil
-            submitError = "广播请求被拒绝：\(error.message)"
+            submitError = L("广播请求被拒绝：\(error.message)")
             phase = activePreview != nil ? .previewed : .selecting
             clearSubmitTask(token: plan.token)
             return nil
@@ -565,7 +565,7 @@ final class BroadcastModel {
             replyLost = true
             responseInvalid = false
             let detail = (error as? DaemonError)?.message ?? error.localizedDescription
-            submitError = "提交结果未知：\(detail)。请求可能已送达本地服务；为避免重复执行，不会自动重发。请回查审计并核对各终端状态。"
+            submitError = L("提交结果未知：\(detail)。请求可能已送达本地服务；为避免重复执行，不会自动重发。请回查审计并核对各终端状态。")
             phase = .finished
             activePreview = nil
             clearSubmitTask(token: plan.token)
@@ -644,16 +644,16 @@ final class BroadcastModel {
     /// terminal's input queue, and the remote shell may not have run anything.
     static func outcomeText(_ verdict: BroadcastVerdict, ran: Bool) -> String {
         if let error = verdict.error, !error.isEmpty { return error }
-        if verdict.authorized == false { return "未授权" }
+        if verdict.authorized == false { return L("未授权") }
         if ran {
-            if verdict.sent == true { return "已入队" }
-            if verdict.approvalGranted == true { return "已批准，未入队" }
-            return "未入队"
+            if verdict.sent == true { return L("已入队") }
+            if verdict.approvalGranted == true { return L("已批准，未入队") }
+            return L("未入队")
         }
         // Preview: authorized only means nothing has refused it yet.
-        if verdict.requiresApproval == true { return "需要审批" }
-        if verdict.authorized == true { return "预览通过" }
-        return "未通过"
+        if verdict.requiresApproval == true { return L("需要审批") }
+        if verdict.authorized == true { return L("预览通过") }
+        return L("未通过")
     }
 
     /// A one-line preview status that keeps "allowed to ask for approval" and
@@ -663,28 +663,28 @@ final class BroadcastModel {
         let response = active.response
         if !active.response.correspondenceIssues(expected: active.snapshot.targets,
                                                  preview: true).isEmpty {
-            return "预览响应无效，请重新预览。"
+            return L("预览响应无效，请重新预览。")
         }
         let refused = response.refusedTargets.count
         if refused > 0 {
-            return "预览有 \(refused) 个目标未通过；全有或全无授权下不会发送。请修正后重新预览。"
+            return L("预览有 \(refused) 个目标未通过；全有或全无授权下不会发送。请修正后重新预览。")
         }
         let approval = response.targets.filter { $0.requiresApproval == true }.count
         let direct = response.targets.count - approval
         if approval > 0 && direct > 0 {
-            return "\(direct) 个目标预览通过；\(approval) 个需要审批（尚未批准，提交时由服务端决定）。"
+            return L("\(direct) 个目标预览通过；\(approval) 个需要审批（尚未批准，提交时由服务端决定）。")
         }
         if approval > 0 {
-            return "\(approval) 个目标需要审批（尚未批准，提交后等待审批决定）。"
+            return L("\(approval) 个目标需要审批（尚未批准，提交后等待审批决定）。")
         }
-        return "\(direct) 个目标预览通过（提交时仍由服务端授权）。"
+        return L("\(direct) 个目标预览通过（提交时仍由服务端授权）。")
     }
 
     /// A one-line summary that never claims execution.
     var summary: String {
         guard let result else {
-            if phase == .submitting { return "广播进行中：等待本地服务授权或审批…" }
-            if replyLost { return "广播结果待确认（不会自动重发）" }
+            if phase == .submitting { return L("广播进行中：等待本地服务授权或审批…") }
+            if replyLost { return L("广播结果待确认（不会自动重发）") }
             return ""
         }
         let total = result.targets.count
@@ -693,22 +693,22 @@ final class BroadcastModel {
         let notEnqueued = total - enqueued
         var parts: [String] = []
         if total > 0 && enqueued == total {
-            parts.append("全部已入队 \(enqueued)/\(total) 个终端（不代表远端已执行）")
+            parts.append(L("全部已入队 \(enqueued)/\(total) 个终端（不代表远端已执行）"))
         } else if enqueued == 0 {
-            parts.append("未入队任何终端 0/\(total)")
+            parts.append(L("未入队任何终端 0/\(total)"))
         } else {
-            parts.append("部分投递：已入队 \(enqueued)/\(total) 个终端（不代表远端已执行）")
+            parts.append(L("部分投递：已入队 \(enqueued)/\(total) 个终端（不代表远端已执行）"))
         }
         if notEnqueued > 0 {
             if denied > 0 {
-                parts.append("明确未通过 \(denied) 个")
+                parts.append(L("明确未通过 \(denied) 个"))
             }
             let notDelivered = notEnqueued - denied
             if notDelivered > 0 {
-                parts.append("未入队 \(notDelivered) 个")
+                parts.append(L("未入队 \(notDelivered) 个"))
             }
         }
-        parts.append("广播 ID \(String(result.broadcastId.prefix(8)))")
+        parts.append(L("广播 ID \(String(result.broadcastId.prefix(8)))"))
         return parts.joined(separator: " · ")
     }
 }

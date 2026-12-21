@@ -92,9 +92,9 @@ final class ContainerStore {
     var autoRuntimeTitle: String {
         if let selectedRuntime,
            let info = runtimes.first(where: { $0.runtime == selectedRuntime }) {
-            return "自动（\(info.displayName)）"
+            return L("自动（\(info.displayName)）")
         }
-        return "自动"
+        return L("自动")
     }
 
     var activeRuntimeTitle: String {
@@ -193,7 +193,7 @@ final class ContainerStore {
             await loadContainers(force: force)
         } catch {
             guard current == epoch else { return }
-            let classified = P3SectionState.classify(error, subject: "容器发现")
+            let classified = P3SectionState.classify(error, subject: L("容器发现"))
             if state != .ready { state = classified.state }
             runtimesError = classified.message
         }
@@ -236,20 +236,20 @@ final class ContainerStore {
     private static func listFailureMessage(_ failure: P3RequestFailure) -> String {
         switch failure {
         case .offline:
-            return "daemon 未连接，无法读取容器列表。"
+            return L("daemon 未连接，无法读取容器列表。")
         case .unauthorized:
-            return "当前令牌无权读取容器列表：需要不受限的管理员令牌。"
+            return L("当前令牌无权读取容器列表：需要不受限的管理员令牌。")
         case .unsupported:
-            return "当前 daemon 不支持容器发现接口。"
+            return L("当前 daemon 不支持容器发现接口。")
         case .invalid(let detail):
             if detail.lowercased().contains("timed out") {
-                return "容器运行时探测超时：\(detail)"
+                return L("容器运行时探测超时：\(detail)")
             }
-            return "容器列表读取失败：\(detail)"
+            return L("容器列表读取失败：\(detail)")
         case .resultUnknown(let detail):
-            return "读取容器列表时连接中断：\(detail)"
+            return L("读取容器列表时连接中断：\(detail)")
         case .conflict(let detail), .remote(let detail), .failed(let detail):
-            return "容器列表读取失败：\(detail)"
+            return L("容器列表读取失败：\(detail)")
         }
     }
 
@@ -258,11 +258,11 @@ final class ContainerStore {
     func beginStartService(_ runtime: ContainerRuntimeInfo) {
         guard supported, bound, state == .ready, busy == nil, pendingStart == nil else { return }
         guard let current = runtimes.first(where: { $0.runtime == runtime.runtime }) else {
-            actionError = "该运行时已不在当前列表中，请刷新后再试。"
+            actionError = L("该运行时已不在当前列表中，请刷新后再试。")
             return
         }
         guard current.canStartService else {
-            actionError = "该运行时没有可启动的后台服务，或服务已在运行。"
+            actionError = L("该运行时没有可启动的后台服务，或服务已在运行。")
             return
         }
         pendingStart = ContainerStartPlan(runtime: current, epoch: epoch)
@@ -277,23 +277,23 @@ final class ContainerStore {
         guard busy == nil, let plan = pendingStart else { return false }
         pendingStart = nil
         guard plan.epoch == epoch else {
-            actionError = "daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。"
+            actionError = L("daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。")
             return false
         }
         guard supported, bound, state == .ready, let service else {
-            actionError = "当前没有可用的容器发现接口，未发送请求。"
+            actionError = L("当前没有可用的容器发现接口，未发送请求。")
             return false
         }
         guard let current = runtimes.first(where: { $0.runtime == plan.runtime.runtime }) else {
-            actionError = "运行时已不在当前列表中，旧确认已失效，未发送请求。"
+            actionError = L("运行时已不在当前列表中，旧确认已失效，未发送请求。")
             return false
         }
         guard current.canStartService else {
-            actionError = "服务状态已变化（可能已在运行），旧确认已失效，未发送请求。请刷新后重新选择。"
+            actionError = L("服务状态已变化（可能已在运行），旧确认已失效，未发送请求。请刷新后重新选择。")
             return false
         }
         guard current.startCommand == plan.runtime.startCommand else {
-            actionError = "启动命令已变化，旧确认已失效，未发送请求。请刷新后重新选择。"
+            actionError = L("启动命令已变化，旧确认已失效，未发送请求。请刷新后重新选择。")
             return false
         }
         let startedEpoch = epoch
@@ -306,20 +306,20 @@ final class ContainerStore {
             let result = try await service.startContainerService(runtime: current.runtime)
             guard startedEpoch == epoch else { return true }
             notice = result.started
-                ? "已启动 \(result.displayName) 服务。不会自动启动任何容器。"
-                : "\(result.displayName) 服务已在运行，未重复启动。"
+                ? L("已启动 \(result.displayName) 服务。不会自动启动任何容器。")
+                : L("\(result.displayName) 服务已在运行，未重复启动。")
             await loadRuntimes(force: true)
             return true
         } catch {
             guard startedEpoch == epoch else { return true }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
-                actionError = "启动服务结果待确认：已重新读取运行时状态供核对，未自动重发。"
+                actionError = L("启动服务结果待确认：已重新读取运行时状态供核对，未自动重发。")
                 await loadRuntimes(force: true)
             } else if failure.isPermission {
-                actionError = "当前令牌无权启动容器服务：需要不受限的管理员令牌。"
+                actionError = L("当前令牌无权启动容器服务：需要不受限的管理员令牌。")
             } else {
-                actionError = "启动 \(name) 服务失败：\(failure.daemonMessage)"
+                actionError = L("启动 \(name) 服务失败：\(failure.daemonMessage)")
                 await loadRuntimes(force: true)
             }
             return true

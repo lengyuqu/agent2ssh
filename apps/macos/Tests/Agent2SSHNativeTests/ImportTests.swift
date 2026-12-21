@@ -181,9 +181,9 @@ struct ImportTests {
         let sheet = try repairSource("Views/NetcattyImportSheet.swift")
         // 409 is the daemon's locked-store answer, and it is read as such.
         #expect(sheet.contains("(error as? DaemonError)?.status == 409"))
-        #expect(sheet.contains("Button(\"解锁凭据库…\")"))
+        #expect(sheet.contains("Button(L(\"解锁凭据库…\"))"))
         // After the unlock sheet closes, the plan is dropped rather than reused.
-        #expect(sheet.contains("message = \"凭据库状态可能已变化，请重新预览后再确认导入。\""))
+        #expect(sheet.contains("message = L(\"凭据库状态可能已变化，请重新预览后再确认导入。\")"))
         // And the write is never retried automatically.
         #expect(!sheet.contains("retry"))
     }

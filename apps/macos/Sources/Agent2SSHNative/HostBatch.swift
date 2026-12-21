@@ -43,13 +43,13 @@ struct HostBatchSkip: Identifiable, Equatable, Sendable {
         var text: String {
             switch self {
             case .referencedBy(let names):
-                "被跳板引用 · \(names.joined(separator: "、"))"
-            case .retained: "正在保持连接，请先断开"
-            case .connecting: "正在连接，请等待或取消"
-            case .routeConflict: "别名与服务路径冲突，只能通过 CLI 删除"
-            case .notWritable: "本地服务未提供主机写入能力"
-            case .missing: "已不在主机列表中"
-            case .changed: "配置已被外部修改，需重新核对"
+                L("被跳板引用 · \(names.joined(separator: L("、")))")
+            case .retained: L("正在保持连接，请先断开")
+            case .connecting: L("正在连接，请等待或取消")
+            case .routeConflict: L("别名与服务路径冲突，只能通过 CLI 删除")
+            case .notWritable: L("本地服务未提供主机写入能力")
+            case .missing: L("已不在主机列表中")
+            case .changed: L("配置已被外部修改，需重新核对")
             }
         }
     }
@@ -79,10 +79,10 @@ struct HostBatchPlan: Identifiable, Equatable, Sendable {
 
     /// One line for the confirmation header.
     var summary: String {
-        if targets.isEmpty && skips.isEmpty { return "没有选择任何主机。" }
-        if targets.isEmpty { return "所选 \(skips.count) 台主机都不能删除。" }
-        if skips.isEmpty { return "将删除 \(targets.count) 台主机。" }
-        return "将删除 \(targets.count) 台主机，跳过 \(skips.count) 台。"
+        if targets.isEmpty && skips.isEmpty { return L("没有选择任何主机。") }
+        if targets.isEmpty { return L("所选 \(skips.count) 台主机都不能删除。") }
+        if skips.isEmpty { return L("将删除 \(targets.count) 台主机。") }
+        return L("将删除 \(targets.count) 台主机，跳过 \(skips.count) 台。")
     }
 }
 
@@ -251,16 +251,16 @@ struct HostBatchReport: Equatable, Sendable {
     /// The one sentence the sheet shows when it finishes. It never claims the
     /// batch was atomic, and it never reports a lost reply as a failure.
     var summary: String {
-        var parts = ["已删除 \(deleted.count) 台"]
-        if !skipped.isEmpty { parts.append("跳过 \(skipped.count) 台") }
-        if !partial.isEmpty { parts.append("部分完成 \(partial.count) 台") }
-        if !failed.isEmpty { parts.append("失败 \(failed.count) 台") }
-        if !unknown.isEmpty { parts.append("结果待确认 \(unknown.count) 台") }
-        if !notAttempted.isEmpty { parts.append("未执行 \(notAttempted.count) 台") }
+        var parts = [L("已删除 \(deleted.count) 台")]
+        if !skipped.isEmpty { parts.append(L("跳过 \(skipped.count) 台")) }
+        if !partial.isEmpty { parts.append(L("部分完成 \(partial.count) 台")) }
+        if !failed.isEmpty { parts.append(L("失败 \(failed.count) 台")) }
+        if !unknown.isEmpty { parts.append(L("结果待确认 \(unknown.count) 台")) }
+        if !notAttempted.isEmpty { parts.append(L("未执行 \(notAttempted.count) 台")) }
         let line = parts.joined(separator: " · ")
-        if stoppedEarly { return line + "。本地服务实例已变化，剩余主机未执行。" }
-        if !unknown.isEmpty { return line + "。待确认的主机请刷新后核对，未自动重试。" }
-        return line + "。"
+        if stoppedEarly { return line + L("。本地服务实例已变化，剩余主机未执行。") }
+        if !unknown.isEmpty { return line + L("。待确认的主机请刷新后核对，未自动重试。") }
+        return line + L("。")
     }
 
     /// Per-host detail lines, one per outcome, in execution order.
@@ -268,17 +268,17 @@ struct HostBatchReport: Equatable, Sendable {
         outcomes.map { outcome in
             switch outcome.result {
             case .deleted:
-                "✓ \(outcome.host.name) — 已删除"
+                L("✓ \(outcome.host.name) — 已删除")
             case .skipped(let reason):
-                "· \(outcome.host.name) — 跳过：\(reason.text)"
+                L("· \(outcome.host.name) — 跳过：\(reason.text)")
             case .failed(let message, let status):
-                "✗ \(outcome.host.name) — 失败\(status.map { "（HTTP \($0)）" } ?? "")：\(message)"
+                L("✗ \(outcome.host.name) — 失败\(status.map { L("（HTTP \($0)）") } ?? "")：\(message)")
             case .unknown(let message):
-                "? \(outcome.host.name) — 结果待确认：\(message)"
+                L("? \(outcome.host.name) — 结果待确认：\(message)")
             case .partial(let message):
-                "△ \(outcome.host.name) — 部分完成：\(message)"
+                L("△ \(outcome.host.name) — 部分完成：\(message)")
             case .notAttempted(let message):
-                "— \(outcome.host.name) — 未执行：\(message)"
+                L("— \(outcome.host.name) — 未执行：\(message)")
             }
         }.joined(separator: "\n")
     }

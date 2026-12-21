@@ -548,7 +548,7 @@ import Testing
     #expect(activity.contains("activity-section"))
     // System menu, so focus mode can still reach it.
     let commands = try repairSource("Views/ConsoleCommands.swift")
-    #expect(commands.contains("CommandMenu(\"隧道\")"))
+    #expect(commands.contains("CommandMenu(L(\"隧道\"))"))
     #expect(commands.contains("新建隧道…"))
     #expect(commands.contains("隧道列表"))
     // No new top-level page and no 18th layout region.

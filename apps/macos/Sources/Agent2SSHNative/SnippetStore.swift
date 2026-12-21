@@ -107,7 +107,7 @@ final class SnippetStore {
             return
         }
         guard let daemon, let revision else {
-            completion?(.failure(DaemonError(message: "本地服务不可用，无法保存片段。")))
+            completion?(.failure(DaemonError(message: L("本地服务不可用，无法保存片段。"))))
             return
         }
         error = nil
@@ -138,7 +138,7 @@ final class SnippetStore {
 
     func delete(_ name: String, completion: (@MainActor (Result<Bool, any Error>) -> Void)? = nil) {
         guard let daemon, let revision else {
-            completion?(.failure(DaemonError(message: "本地服务不可用，无法删除片段。")))
+            completion?(.failure(DaemonError(message: L("本地服务不可用，无法删除片段。"))))
             return
         }
         let path = "/snippets/\(DaemonSettings.pathSegment(name))"
@@ -189,14 +189,14 @@ enum SnippetTarget {
 
         var message: String {
             switch self {
-            case .noTerminal: "没有活动终端，无法插入片段。"
-            case .pageHidden: "回到终端页后才能插入片段。"
-            case .notConnected: "当前终端尚未连接，无法插入片段。"
-            case .notFocused: "请先点击终端正文，让键盘输入指向它。"
-            case .targetChanged: "插入前目标窗格已切换。已取消，没有发送任何内容；请重新选择片段。"
-            case .inputComposing: "输入法正在组合文字，先完成或取消组合再插入片段。"
+            case .noTerminal: L("没有活动终端，无法插入片段。")
+            case .pageHidden: L("回到终端页后才能插入片段。")
+            case .notConnected: L("当前终端尚未连接，无法插入片段。")
+            case .notFocused: L("请先点击终端正文，让键盘输入指向它。")
+            case .targetChanged: L("插入前目标窗格已切换。已取消，没有发送任何内容；请重新选择片段。")
+            case .inputComposing: L("输入法正在组合文字，先完成或取消组合再插入片段。")
             case .refusedByTerminal:
-                "片段未插入：终端拒绝了这次粘贴，通常是远端未启用括号粘贴（bracketed paste）导致多行文本被拒。片段内容仍保留，可复制后逐行粘贴，或在远端启用该模式。"
+                L("片段未插入：终端拒绝了这次粘贴，通常是远端未启用括号粘贴（bracketed paste）导致多行文本被拒。片段内容仍保留，可复制后逐行粘贴，或在远端启用该模式。")
             }
         }
     }

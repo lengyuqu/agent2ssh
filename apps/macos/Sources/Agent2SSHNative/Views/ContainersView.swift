@@ -19,26 +19,26 @@ struct ContainersView: View {
         VStack(alignment: .leading, spacing: 0) {
             switch store.state {
             case .unknown:
-                ProgressView("正在读取容器运行时…")
+                ProgressView(L("正在读取容器运行时…"))
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityIdentifier("containers-loading-initial")
             case .unsupported:
-                stateMessage(store.state.message(subject: "容器发现") ?? "当前 daemon 不支持容器发现。",
+                stateMessage(store.state.message(subject: L("容器发现")) ?? L("当前 daemon 不支持容器发现。"),
                              identifier: "containers-unsupported")
             case .unauthorized:
-                stateMessage(store.state.message(subject: "容器发现") ?? "当前令牌无权读取容器。",
+                stateMessage(store.state.message(subject: L("容器发现")) ?? L("当前令牌无权读取容器。"),
                              identifier: "containers-unauthorized")
             case .offline:
                 VStack(spacing: 8) {
-                    stateMessage("daemon 未连接，暂时无法读取容器信息。", identifier: "containers-offline")
-                    Button("重试") { Task { await store.refresh() } }
+                    stateMessage(L("daemon 未连接，暂时无法读取容器信息。"), identifier: "containers-offline")
+                    Button(L("重试")) { Task { await store.refresh() } }
                         .accessibilityIdentifier("containers-retry")
                 }
             case .failed(let detail):
                 VStack(spacing: 8) {
-                    stateMessage("读取容器信息失败：\(detail)", identifier: "containers-failed")
-                    Button("重试") { Task { await store.refresh() } }
+                    stateMessage(L("读取容器信息失败：\(detail)"), identifier: "containers-failed")
+                    Button(L("重试")) { Task { await store.refresh() } }
                         .accessibilityIdentifier("containers-retry")
                 }
             case .ready:
@@ -50,18 +50,18 @@ struct ContainersView: View {
             await store.loadIfNeeded()
         }
         .confirmationDialog(
-            store.pendingStart.map { "启动 \($0.runtime.displayName) 服务？" } ?? "启动容器服务？",
+            store.pendingStart.map { L("启动 \($0.runtime.displayName) 服务？") } ?? L("启动容器服务？"),
             isPresented: Binding(
                 get: { store.pendingStart != nil },
                 set: { if !$0 { store.cancelStart() } }),
             presenting: store.pendingStart
         ) { plan in
-            Button("启动服务") { Task { await store.confirmStart() } }
+            Button(L("启动服务")) { Task { await store.confirmStart() } }
                 .accessibilityIdentifier("containers-start-confirm")
-            Button("取消", role: .cancel) { store.cancelStart() }
+            Button(L("取消"), role: .cancel) { store.cancelStart() }
                 .accessibilityIdentifier("containers-start-cancel")
         } message: { plan in
-            Text("将在 daemon 所在主机启动 \(plan.runtime.displayName) 服务。\n\n启动命令：\(plan.runtime.startCommand ?? "—")\n\n不会自动启动、停止或修改任何容器；刷新页面也不会自动启动服务。")
+            Text(L("将在 daemon 所在主机启动 \(plan.runtime.displayName) 服务。\n\n启动命令：\(plan.runtime.startCommand ?? "—")\n\n不会自动启动、停止或修改任何容器；刷新页面也不会自动启动服务。"))
         }
     }
 
@@ -94,7 +94,7 @@ struct ContainersView: View {
     private var toolbar: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Picker("运行时", selection: Binding(
+                Picker(L("运行时"), selection: Binding(
                     get: { store.runtimeFilter },
                     set: { store.runtimeFilter = $0 })) {
                     Text(store.autoRuntimeTitle).tag("auto")
@@ -105,7 +105,7 @@ struct ContainersView: View {
                 .labelsHidden()
                 .frame(maxWidth: 190)
                 .accessibilityIdentifier("containers-runtime")
-                Toggle("包含已停止", isOn: Binding(
+                Toggle(L("包含已停止"), isOn: Binding(
                     get: { store.includeStopped },
                     set: { store.includeStopped = $0 }))
                     .toggleStyle(.checkbox)
@@ -119,20 +119,20 @@ struct ContainersView: View {
                 Button {
                     Task { await store.refresh() }
                 } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
+                    Label(L("刷新"), systemImage: "arrow.clockwise")
                 }
                 .disabled(store.runtimesLoading || store.containersLoading || store.busy != nil)
-                .help("重新读取容器运行时与容器列表（不会启动服务或容器）")
+                .help(L("重新读取容器运行时与容器列表（不会启动服务或容器）"))
                 .accessibilityIdentifier("containers-refresh")
             }
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索容器名称、ID、镜像、状态或命名空间", text: Binding(
+                TextField(L("搜索容器名称、ID、镜像、状态或命名空间"), text: Binding(
                     get: { store.searchText }, set: { store.searchText = $0 }))
                     .textFieldStyle(.plain)
                     .accessibilityIdentifier("containers-search")
                 if !store.searchText.isEmpty {
-                    Button("清除搜索", systemImage: "xmark.circle.fill") { store.searchText = "" }
+                    Button(L("清除搜索"), systemImage: "xmark.circle.fill") { store.searchText = "" }
                         .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
                 }
             }
@@ -156,16 +156,16 @@ struct ContainersView: View {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("重试") { Task { await store.refresh() } }
+                Button(L("重试")) { Task { await store.refresh() } }
                     .font(.caption)
             }
             .accessibilityIdentifier("containers-runtimes-error")
         }
         if store.hasNoRuntime {
             VStack(alignment: .leading, spacing: 4) {
-                Label("当前设备没有可用的容器运行时", systemImage: "shippingbox")
+                Label(L("当前设备没有可用的容器运行时"), systemImage: "shippingbox")
                     .font(.callout.weight(.medium))
-                Text(store.runtimesReason ?? "没有检测到 Docker、Apple container 或 Kubernetes 等运行时。")
+                Text(store.runtimesReason ?? L("没有检测到 Docker、Apple container 或 Kubernetes 等运行时。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -192,7 +192,7 @@ struct ContainersView: View {
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(.quaternary, in: Capsule())
                     if runtime.selected {
-                        Text("默认").font(.caption2).foregroundStyle(.secondary)
+                        Text(L("默认")).font(.caption2).foregroundStyle(.secondary)
                     }
                 }
                 if let binary = runtime.binary, !binary.isEmpty {
@@ -203,21 +203,21 @@ struct ContainersView: View {
                     Text(reason).font(.caption2).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if runtime.available && runtime.serviceRunning == false {
-                    Text("已安装但后台服务未启动。点击右侧按钮后才会启动该服务。")
+                    Text(L("已安装但后台服务未启动。点击右侧按钮后才会启动该服务。"))
                         .font(.caption2).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let command = runtime.startCommand, !command.isEmpty {
-                    Text("启动命令：\(command)")
+                    Text(L("启动命令：\(command)"))
                         .font(.caption2).foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
             }
             Spacer(minLength: 6)
             if runtime.canStartService {
-                Button("启动服务…") { store.beginStartService(runtime) }
+                Button(L("启动服务…")) { store.beginStartService(runtime) }
                     .disabled(store.busy != nil)
-                    .help("启动 \(runtime.displayName) 后台服务（需确认，不会启动或修改容器）")
+                    .help(L("启动 \(runtime.displayName) 后台服务（需确认，不会启动或修改容器）"))
                     .accessibilityIdentifier("containers-start-service-\(runtime.runtime)")
             } else if store.busy == .start(runtime.runtime) {
                 ProgressView().controlSize(.small)
@@ -233,14 +233,14 @@ struct ContainersView: View {
     @ViewBuilder private var listSection: some View {
         if let error = store.containersError {
             VStack(alignment: .leading, spacing: 6) {
-                Label("无法读取容器列表", systemImage: "exclamationmark.triangle.fill")
+                Label(L("无法读取容器列表"), systemImage: "exclamationmark.triangle.fill")
                     .font(.callout.weight(.medium)).foregroundStyle(.orange)
                 Text(error)
                     .font(.caption).foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("containers-error")
-                Button("重试") { Task { await store.loadContainers(force: true) } }
+                Button(L("重试")) { Task { await store.loadContainers(force: true) } }
                     .font(.caption)
                     .accessibilityIdentifier("containers-list-retry")
             }
@@ -250,12 +250,12 @@ struct ContainersView: View {
         } else if store.containersLoading && !store.containersLoaded {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text("正在读取容器列表…").font(.caption).foregroundStyle(.secondary)
+                Text(L("正在读取容器列表…")).font(.caption).foregroundStyle(.secondary)
             }
             .accessibilityIdentifier("containers-loading")
         } else if store.containers.isEmpty, let reason = store.containersReason {
             VStack(alignment: .leading, spacing: 4) {
-                Label("暂时无法发现容器", systemImage: "exclamationmark.circle")
+                Label(L("暂时无法发现容器"), systemImage: "exclamationmark.circle")
                     .font(.callout.weight(.medium))
                 Text(reason)
                     .font(.caption).foregroundStyle(.secondary)
@@ -268,10 +268,10 @@ struct ContainersView: View {
             .accessibilityIdentifier("containers-reason")
         } else if store.containersLoaded && store.containers.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                Text("没有容器").font(.callout.weight(.medium))
+                Text(L("没有容器")).font(.callout.weight(.medium))
                 Text(store.includeStopped
-                     ? "当前运行时的容器列表为空。"
-                     : "当前没有运行中的容器。打开「包含已停止」可查看已停止的容器。")
+                     ? L("当前运行时的容器列表为空。")
+                     : L("当前没有运行中的容器。打开「包含已停止」可查看已停止的容器。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -279,19 +279,19 @@ struct ContainersView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("containers-empty")
         } else if store.filteredContainers.isEmpty && !store.containers.isEmpty {
-            Text("没有匹配的容器。清除搜索可看到全部 \(store.containers.count) 个容器。")
+            Text(L("没有匹配的容器。清除搜索可看到全部 \(store.containers.count) 个容器。"))
                 .font(.caption).foregroundStyle(.secondary)
                 .padding(.vertical, 6)
                 .accessibilityIdentifier("containers-no-match")
         } else {
             HStack {
-                Text("容器").font(.headline)
+                Text(L("容器")).font(.headline)
                 Text(store.searchText.isEmpty
                      ? "\(store.containers.count)"
                      : "\(store.filteredContainers.count) / \(store.containers.count)")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Text("运行时：\(store.activeRuntimeTitle)")
+                Text(L("运行时：\(store.activeRuntimeTitle)"))
                     .font(.caption2).foregroundStyle(.secondary)
             }
             ForEach(store.filteredContainers) { target in
@@ -310,19 +310,19 @@ struct ContainersView: View {
                     .background(target.isStopped ? Color.secondary.opacity(0.2) : Color.green.opacity(0.18),
                                 in: Capsule())
                 Spacer()
-                Button(copiedID == target.id ? "已复制" : "复制 exec 命令",
+                Button(copiedID == target.id ? L("已复制") : L("复制 exec 命令"),
                        systemImage: copiedID == target.id ? "checkmark" : "doc.on.doc") {
                     copyExecCommand(target)
                 }
-                .help("复制 exec 命令到剪贴板；仅复制文本，不会执行")
+                .help(L("复制 exec 命令到剪贴板；仅复制文本，不会执行"))
                 .accessibilityIdentifier("containers-copy-\(target.id)")
             }
-            Text("ID：\(target.containerId) · 镜像：\(target.image)")
+            Text(L("ID：\(target.containerId) · 镜像：\(target.image)"))
                 .font(.caption).foregroundStyle(.secondary)
                 .lineLimit(2)
                 .textSelection(.enabled)
-            Text("运行时：\(target.platform) · 上下文：\(target.context)"
-                 + (target.namespace.map { " · 命名空间：\($0)" } ?? ""))
+            Text(L("运行时：\(target.platform) · 上下文：\(target.context)")
+                 + (target.namespace.map { L(" · 命名空间：\($0)") } ?? ""))
                 .font(.caption2).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.middle)
             Text(target.execCommand)
@@ -332,7 +332,7 @@ struct ContainersView: View {
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 4))
-            Text("仅复制命令；客户端不会自动执行，也不提供在系统终端中打开的入口。")
+            Text(L("仅复制命令；客户端不会自动执行，也不提供在系统终端中打开的入口。"))
                 .font(.caption2).foregroundStyle(.tertiary)
         }
         .padding(8)
@@ -349,10 +349,10 @@ struct ContainersView: View {
         let ok = pasteboard.setString(command, forType: .string)
         if ok {
             copiedID = target.id
-            copiedMessage = "已复制 \(target.containerName) 的 exec 命令（仅复制，未执行）：\n\(command)"
+            copiedMessage = L("已复制 \(target.containerName) 的 exec 命令（仅复制，未执行）：\n\(command)")
         } else {
             copiedID = nil
-            copiedMessage = "复制 exec 命令失败：无法写入系统剪贴板。"
+            copiedMessage = L("复制 exec 命令失败：无法写入系统剪贴板。")
         }
     }
 }

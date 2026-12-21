@@ -81,13 +81,13 @@ enum TunnelEditStep: String, Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .readingState: "读取原规则"
-        case .stoppingOriginal: "停止原规则"
-        case .creatingReplacement: "创建新规则"
-        case .verifyingReplacement: "核对新规则"
-        case .removingOriginal: "移除原规则"
-        case .restoringOriginal: "恢复原规则"
-        case .preservingStoppedState: "保持原规则的停止状态"
+        case .readingState: L("读取原规则")
+        case .stoppingOriginal: L("停止原规则")
+        case .creatingReplacement: L("创建新规则")
+        case .verifyingReplacement: L("核对新规则")
+        case .removingOriginal: L("移除原规则")
+        case .restoringOriginal: L("恢复原规则")
+        case .preservingStoppedState: L("保持原规则的停止状态")
         }
     }
 }
@@ -119,12 +119,12 @@ struct TunnelEditReport: Equatable, Sendable {
 
         var title: String {
             switch self {
-            case .replaced: "隧道已替换"
-            case .replacedOriginalRemains: "新规则已建立，但旧规则仍在"
-            case .originalKept: "编辑未完成，原规则保留"
-            case .originalLost: "旧规则已移除，新规则未建立"
-            case .originalMissing: "要编辑的隧道已不存在"
-            case .unresolved: "编辑结果待确认"
+            case .replaced: L("隧道已替换")
+            case .replacedOriginalRemains: L("新规则已建立，但旧规则仍在")
+            case .originalKept: L("编辑未完成，原规则保留")
+            case .originalLost: L("旧规则已移除，新规则未建立")
+            case .originalMissing: L("要编辑的隧道已不存在")
+            case .unresolved: L("编辑结果待确认")
             }
         }
     }
@@ -170,18 +170,18 @@ struct TunnelEditReport: Equatable, Sendable {
         switch outcome {
         case .replaced:
             return keptStopped
-                ? "已替换隧道「\(original.label)」，并按原状态保持停止。"
-                : "已替换隧道「\(original.label)」，新规则已在监听。"
+                ? L("已替换隧道「\(original.label)」，并按原状态保持停止。")
+                : L("已替换隧道「\(original.label)」，新规则已在监听。")
         case .replacedOriginalRemains:
-            return "新规则已建立并监听，但旧规则「\(original.label)」未能移除：现在两条规则同时存在。"
+            return L("新规则已建立并监听，但旧规则「\(original.label)」未能移除：现在两条规则同时存在。")
         case .originalKept:
-            return "编辑未完成（\(failedStep?.title ?? "未知步骤")失败），原规则保留。"
+            return L("编辑未完成（\(failedStep?.title ?? L("未知步骤"))失败），原规则保留。")
         case .originalLost:
-            return "旧规则「\(original.label)」已移除，但新规则未能建立：该端口当前没有隧道。"
+            return L("旧规则「\(original.label)」已移除，但新规则未能建立：该端口当前没有隧道。")
         case .originalMissing:
-            return "要编辑的隧道已不在列表中，没有做任何修改。"
+            return L("要编辑的隧道已不在列表中，没有做任何修改。")
         case .unresolved:
-            return "无法确认编辑结果。已重新读取列表，请核对后再操作。"
+            return L("无法确认编辑结果。已重新读取列表，请核对后再操作。")
         }
     }
 
@@ -191,33 +191,33 @@ struct TunnelEditReport: Equatable, Sendable {
     /// could not be read says so.
     var detail: String {
         var lines = [summary]
-        lines.append("原规则：\(Self.describe(original))")
+        lines.append(L("原规则：\(Self.describe(original))"))
         if let originalWasRunning {
-            lines.append("编辑前状态：\(originalWasRunning ? "运行中" : "已停止")")
+            lines.append(L("编辑前状态：\(originalWasRunning ? L("运行中") : L("已停止"))"))
         } else {
-            lines.append("编辑前状态：此 daemon 不提供实时状态，未知")
+            lines.append(L("编辑前状态：此 daemon 不提供实时状态，未知"))
         }
         if let replacement {
             let listening = switch replacementListening {
-            case true: replacementPort.map { "正在监听端口 \($0)" } ?? "正在监听"
-            case false: "未在监听"
-            case nil: "监听状态未知"
+            case true: replacementPort.map { L("正在监听端口 \($0)") } ?? L("正在监听")
+            case false: L("未在监听")
+            case nil: L("监听状态未知")
             }
-            lines.append("新规则：已存在 · \(Self.describe(replacement)) · \(listening)")
+            lines.append(L("新规则：已存在 · \(Self.describe(replacement)) · \(listening)"))
         } else {
-            lines.append("新规则：未创建")
+            lines.append(L("新规则：未创建"))
         }
         if let originalStillListed {
-            lines.append("原规则现在：\(originalStillListed ? "仍在列表中" : "已不在列表中")")
+            lines.append(L("原规则现在：\(originalStillListed ? L("仍在列表中") : L("已不在列表中"))"))
         }
         if let failedStep {
-            lines.append("失败步骤：\(failedStep.title)")
+            lines.append(L("失败步骤：\(failedStep.title)"))
         }
         if let reason {
-            lines.append("原因：\(reason)")
+            lines.append(L("原因：\(reason)"))
         }
         if let recovery {
-            lines.append("可做：\(recovery)")
+            lines.append(L("可做：\(recovery)"))
         }
         return lines.joined(separator: "\n")
     }
@@ -229,31 +229,31 @@ struct TunnelEditReport: Equatable, Sendable {
         case .replaced:
             return nil
         case .replacedOriginalRemains:
-            return "在隧道列表中核对两条规则的端口，删除不再需要的那一条。"
+            return L("在隧道列表中核对两条规则的端口，删除不再需要的那一条。")
         case .originalKept:
             if replacement != nil {
-                return "新规则已存在但不可用：先核对它的端口与目标，再删除它或重新编辑；原规则可照常启停。"
+                return L("新规则已存在但不可用：先核对它的端口与目标，再删除它或重新编辑；原规则可照常启停。")
             }
             if stoppedOriginal, originalWasRunning == true, !restoredOriginal {
-                return "原规则已停止且未能自动恢复运行，可在列表中点「启动」重试。"
+                return L("原规则已停止且未能自动恢复运行，可在列表中点「启动」重试。")
             }
             if stoppedOriginal {
-                return "原规则已恢复运行，未被替换。可修正输入后重试，或放弃编辑。"
+                return L("原规则已恢复运行，未被替换。可修正输入后重试，或放弃编辑。")
             }
-            return "原规则未被停止，仍在按原状态运行。可修正输入后重试，或放弃编辑。"
+            return L("原规则未被停止，仍在按原状态运行。可修正输入后重试，或放弃编辑。")
         case .originalLost:
-            return "原规则已不存在。可修正输入后用「新建隧道」重建，或改回原配置再创建。"
+            return L("原规则已不存在。可修正输入后用「新建隧道」重建，或改回原配置再创建。")
         case .originalMissing:
-            return "刷新列表后重新选择要编辑的隧道。"
+            return L("刷新列表后重新选择要编辑的隧道。")
         case .unresolved:
-            return "先点「刷新」核对规则列表与端口占用，确认后再决定是否重试；不要直接重复提交。"
+            return L("先点「刷新」核对规则列表与端口占用，确认后再决定是否重试；不要直接重复提交。")
         }
     }
 
     static func describe(_ rule: ForwardRule) -> String {
-        let via = rule.via.map { " · 经 \($0)" } ?? ""
-        let binding = rule.bindPort == 0 ? "自动" : String(rule.bindPort)
-        let side = rule.direction == .local ? "本机" : "远端"
+        let via = rule.via.map { L(" · 经 \($0)") } ?? ""
+        let binding = rule.bindPort == 0 ? L("自动") : String(rule.bindPort)
+        let side = rule.direction == .local ? L("本机") : L("远端")
         return "\(rule.direction.title) · \(rule.host)\(via) · \(side) :\(binding) → \(rule.targetHost):\(rule.targetPort)"
     }
 }

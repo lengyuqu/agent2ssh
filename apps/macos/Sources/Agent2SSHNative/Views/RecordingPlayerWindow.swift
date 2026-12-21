@@ -15,10 +15,15 @@ final class ReplayTerminalView: NSView {
     private(set) var dimensions: (cols: Int, rows: Int)
     private var frameData: TerminalFrame?
 
-    private let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-    private let boldFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .bold)
-    private let cellWidth: CGFloat = 8
-    private let cellHeight: CGFloat = 18
+    /// Replay uses the same live appearance preferences as the terminal, but
+    /// only for local drawing: it never creates an SSH connection or sends PTY
+    /// requests. Font size and palette changes never alter recorded content.
+    private var metrics = TerminalMetrics(size: AppearanceLimits.defaultFontSize)
+    private var palette = TerminalPalette.dark
+    private var font: NSFont { metrics.regular }
+    private var boldFont: NSFont { metrics.bold }
+    private var cellWidth: CGFloat { metrics.cellWidth }
+    private var cellHeight: CGFloat { metrics.cellHeight }
     private let inset: CGFloat = 8
 
     init(cols: Int, rows: Int) {
@@ -31,11 +36,37 @@ final class ReplayTerminalView: NSView {
         clipsToBounds = true
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("录制回放终端（只读）")
+        setAccessibilityLabel(L("录制回放终端（只读）"))
         setAccessibilityIdentifier("recording-replay-terminal")
+        NotificationCenter.default.addObserver(self, selector: #selector(appearanceDidChange),
+            name: .appearancePreferencesChanged, object: nil)
+        applyAppearance()
     }
 
     required init?(coder: NSCoder) { nil }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func appearanceDidChange() { applyAppearance() }
+
+    private func applyAppearance() {
+        let nextMetrics = TerminalMetrics(size: AppearancePreferences.shared.terminalFontSize)
+        let nextPalette = AppearancePreferences.shared.palette()
+        let metricsChanged = nextMetrics != metrics
+        let paletteChanged = nextPalette != palette
+        metrics = nextMetrics
+        palette = nextPalette
+        if paletteChanged {
+            terminal.setColors(background: nextPalette.ghosttyBackground,
+                               foreground: nextPalette.ghosttyForeground)
+        }
+        if metricsChanged {
+            terminal.resize(cols: UInt16(clamping: dimensions.cols), rows: UInt16(clamping: dimensions.rows),
+                            cellWidth: UInt32(cellWidth), cellHeight: UInt32(cellHeight))
+        }
+        frameData = nil
+        needsDisplay = true
+    }
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
@@ -101,8 +132,8 @@ final class ReplayTerminalView: NSView {
         defer { NSGraphicsContext.restoreGraphicsState() }
         bounds.clip()
         let frame = snapshot()
-        let defaultBackground = NSColor(terminalRGB: frame.background)
-        let defaultForeground = NSColor(terminalRGB: frame.foreground)
+        let defaultBackground = palette.backgroundNSColor
+        let defaultForeground = palette.foregroundNSColor
         defaultBackground.setFill()
         damage.fill()
 
@@ -121,9 +152,12 @@ final class ReplayTerminalView: NSView {
             }
             for (x, cell) in row.enumerated() where !cell.text.isEmpty && cell.style & (1 << 5) == 0 {
                 let inverse = cell.style & (1 << 4) != 0
-                var foreground = inverse
+                let cellBackground = inverse ? cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
+                    : cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
+                let rawForeground = inverse
                     ? cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
                     : cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
+                var foreground = palette.adjustedForeground(rawForeground, against: cellBackground)
                 if cell.style & (1 << 2) != 0 { foreground = foreground.withAlphaComponent(0.6) }
                 var face = cell.style & 1 != 0 ? boldFont : font
                 if cell.style & (1 << 1) != 0 {
@@ -154,7 +188,7 @@ final class ReplayTerminalView: NSView {
 
         if frame.cursorInViewport && frame.cursorVisible {
             let cursor = box(x: frame.cursorX, y: frame.cursorY)
-            let color = frame.cursorColor.map(NSColor.init(terminalRGB:)) ?? defaultForeground
+            let color = palette.cursorNSColor
             color.withAlphaComponent(0.7).setStroke()
             NSBezierPath(rect: cursor.insetBy(dx: 0.5, dy: 0.5)).stroke()
         }
@@ -209,7 +243,7 @@ struct RecordingPlayerView: View {
             Image(systemName: "film")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.info.map { "录制回放 · \($0.host)" } ?? "录制回放")
+                Text(model.info.map { L("录制回放 · \($0.host)") } ?? L("录制回放"))
                     .font(.headline)
                 if let info = model.info {
                     Text("\(info.id) · \(info.createdDisplay) · \(info.durationDisplay) · \(info.sizeDisplay) · \(info.dimensionDisplay)")
@@ -218,7 +252,7 @@ struct RecordingPlayerView: View {
                 }
             }
             Spacer()
-            Text("只读回放 · 不建立 SSH 连接")
+            Text(L("只读回放 · 不建立 SSH 连接"))
                 .font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("recording-player-readonly")
         }
@@ -231,14 +265,14 @@ struct RecordingPlayerView: View {
         case .idle, .loading:
             VStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("正在读取录制…").font(.caption).foregroundStyle(.secondary)
+                Text(L("正在读取录制…")).font(.caption).foregroundStyle(.secondary)
             }
             .accessibilityIdentifier("recording-player-loading")
         case .failed(let message):
             VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.largeTitle).foregroundStyle(.orange)
-                Text("无法回放此录制").font(.headline)
+                Text(L("无法回放此录制")).font(.headline)
                 Text(message)
                     .font(.callout).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -253,7 +287,7 @@ struct RecordingPlayerView: View {
             if let recording = model.recording, recording.events.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "rectangle.dashed").font(.largeTitle).foregroundStyle(.secondary)
-                    Text("该录制没有终端输出。").font(.callout).foregroundStyle(.secondary)
+                    Text(L("该录制没有终端输出。")).font(.callout).foregroundStyle(.secondary)
                         .accessibilityIdentifier("recording-player-empty")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -270,7 +304,7 @@ struct RecordingPlayerView: View {
                 Button {
                     model.togglePlay()
                 } label: {
-                    Label(model.isPlaying ? "暂停" : "播放",
+                    Label(model.isPlaying ? L("暂停") : L("播放"),
                           systemImage: model.isPlaying ? "pause.fill" : "play.fill")
                         .frame(minWidth: 56)
                 }
@@ -281,7 +315,7 @@ struct RecordingPlayerView: View {
                 Button {
                     model.restart()
                 } label: {
-                    Label("重新播放", systemImage: "arrow.counterclockwise")
+                    Label(L("重新播放"), systemImage: "arrow.counterclockwise")
                 }
                 .disabled(model.phase != .ready || (model.recording?.events.isEmpty == true))
                 .accessibilityIdentifier("recording-restart")
@@ -298,8 +332,8 @@ struct RecordingPlayerView: View {
                     .accessibilityIdentifier("recording-time")
             }
             HStack(spacing: 8) {
-                Text("倍速").font(.caption).foregroundStyle(.secondary)
-                Picker("倍速", selection: Binding(
+                Text(L("倍速")).font(.caption).foregroundStyle(.secondary)
+                Picker(L("倍速"), selection: Binding(
                     get: { model.rate }, set: { model.setRate($0) })) {
                     ForEach(RecordingPlayerModel.Rate.allCases) { rate in
                         Text(rate.title).tag(rate)
@@ -311,7 +345,7 @@ struct RecordingPlayerView: View {
                 .accessibilityIdentifier("recording-rate")
                 Spacer()
                 if model.finished {
-                    Text("已播放结束").font(.caption).foregroundStyle(.secondary)
+                    Text(L("已播放结束")).font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("recording-finished")
                 }
             }
@@ -326,13 +360,16 @@ struct RecordingPlayerView: View {
 @MainActor
 final class RecordingPlayerWindowController: NSWindowController, NSWindowDelegate {
     var onClose: (() -> Void)?
+    var titleHost: String? {
+        didSet { updateTitle() }
+    }
 
     init(model: RecordingPlayerModel) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 920, height: 600),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
-        window.title = "录制回放 — Agent2SSH"
+        window.title = L("录制回放 — Agent2SSH")
         window.minSize = NSSize(width: 640, height: 420)
         window.isReleasedWhenClosed = false
         window.center()
@@ -341,9 +378,23 @@ final class RecordingPlayerWindowController: NSWindowController, NSWindowDelegat
         window.contentView = host
         super.init(window: window)
         window.delegate = self
+        NotificationCenter.default.addObserver(self, selector: #selector(appearanceChanged),
+                                               name: .appearancePreferencesChanged, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func appearanceChanged() { updateTitle() }
+
+    private func updateTitle() {
+        if let titleHost {
+            window?.title = L("录制回放 — \(titleHost)")
+        } else {
+            window?.title = L("录制回放 — Agent2SSH")
+        }
+    }
 
     func windowWillClose(_ notification: Notification) {
         onClose?()
@@ -371,7 +422,7 @@ final class RecordingPlayerCoordinator {
     func launch(_ info: RecordingInfo) {
         guard let workspace else { return }
         if let model, let controller {
-            controller.window?.title = "录制回放 — \(info.host)"
+            controller.titleHost = info.host
             controller.showWindow(nil)
             controller.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -382,6 +433,7 @@ final class RecordingPlayerCoordinator {
         self.model = model
         let controller = RecordingPlayerWindowController(model: model)
         self.controller = controller
+        controller.titleHost = info.host
         controller.onClose = { [weak self, weak controller] in
             guard let self, let controller, self.controller === controller else { return }
             model.shutdown()

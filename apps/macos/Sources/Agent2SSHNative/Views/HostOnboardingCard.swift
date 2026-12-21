@@ -12,33 +12,33 @@ struct HostOnboardingCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("开始使用 Agent2SSH", systemImage: "sparkles")
+            Label(L("开始使用 Agent2SSH"), systemImage: "sparkles")
                 .font(.callout.weight(.semibold))
-            Text("配置一台主机后即可打开终端、管理文件和运行剧本。也可以先导入已有配置或生成 SSH 密钥。")
+            Text(L("配置一台主机后即可打开终端、管理文件和运行剧本。也可以先导入已有配置或生成 SSH 密钥。"))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 5) {
                 Button {
                     action = .create
                 } label: {
-                    Label("新增主机", systemImage: "plus.circle")
+                    Label(L("新增主机"), systemImage: "plus.circle")
                 }
                 .disabled(!workspace.canWriteHosts)
-                .help(workspace.canWriteHosts ? "在主机栏新增一台 SSH 主机" : "当前 daemon 不支持写入主机；更新 daemon 后可用")
+                .help(workspace.canWriteHosts ? L("在主机栏新增一台 SSH 主机") : L("当前 daemon 不支持写入主机；更新 daemon 后可用"))
                 .accessibilityIdentifier("onboarding-add-host")
 
                 if workspace.canImportHosts {
                     Button {
                         action = .importConfig
                     } label: {
-                        Label("导入 SSH 配置", systemImage: "square.and.arrow.down")
+                        Label(L("导入 SSH 配置"), systemImage: "square.and.arrow.down")
                     }
                     .accessibilityIdentifier("onboarding-import-ssh")
                 } else if workspace.canImportNetcatty {
                     Button {
                         action = .importNetcatty
                     } label: {
-                        Label("导入 Netcatty 备份", systemImage: "square.and.arrow.down")
+                        Label(L("导入 Netcatty 备份"), systemImage: "square.and.arrow.down")
                     }
                     .accessibilityIdentifier("onboarding-import-ssh")
                 }
@@ -46,23 +46,23 @@ struct HostOnboardingCard: View {
                 Button {
                     workspace.openSettings(.keys)
                 } label: {
-                    Label("生成密钥", systemImage: "key")
+                    Label(L("生成密钥"), systemImage: "key")
                 }
                 .disabled(!workspace.canManageKeys)
-                .help(workspace.canManageKeys ? "打开设置中的 SSH 密钥页生成受管密钥" : "当前 daemon 不支持受管密钥；请在较新版本中生成密钥")
+                .help(workspace.canManageKeys ? L("打开设置中的 SSH 密钥页生成受管密钥") : L("当前 daemon 不支持受管密钥；请在较新版本中生成密钥"))
                 .accessibilityIdentifier("onboarding-generate-key")
 
                 Button {
                     workspace.openSettings(.diagnostics)
                 } label: {
-                    Label("打开设置", systemImage: "gearshape")
+                    Label(L("打开设置"), systemImage: "gearshape")
                 }
                 .accessibilityIdentifier("onboarding-open-settings")
             }
             .buttonStyle(.link)
             .font(.caption)
             if !workspace.canWriteHosts && !workspace.canImportHosts && !workspace.canImportNetcatty {
-                Text("当前 daemon 缺少主机写入与导入能力；更新 daemon 后可从主机栏新增或导入主机。")
+                Text(L("当前 daemon 缺少主机写入与导入能力；更新 daemon 后可从主机栏新增或导入主机。"))
                     .font(.caption2).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("onboarding-capability-note")

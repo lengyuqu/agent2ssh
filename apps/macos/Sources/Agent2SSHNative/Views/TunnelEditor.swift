@@ -53,9 +53,9 @@ struct TunnelEditor: View {
         guard draft.isEditing, let request, let old = store.rules.first(where: { $0.id == draft.replacing })
         else { return nil }
         if old.bindPort == request.bindPort, old.direction == request.direction {
-            return "新规则需要原规则正在使用的端口，因此会先停止旧规则再创建。现有连接会中断；新规则建立失败时会重新启动旧规则。"
+            return L("新规则需要原规则正在使用的端口，因此会先停止旧规则再创建。现有连接会中断；新规则建立失败时会重新启动旧规则。")
         }
-        return "新规则会先建立并确认在监听，然后才移除旧规则。旧规则监听的端口随后释放。"
+        return L("新规则会先建立并确认在监听，然后才移除旧规则。旧规则监听的端口随后释放。")
     }
 
     var body: some View {
@@ -63,7 +63,7 @@ struct TunnelEditor: View {
             Text(title).font(.headline)
             fields
             if let conflict {
-                Label("\(conflict.host) 已有一条\(conflict.direction.short)规则占用端口 \(conflict.bindPort)。",
+                Label(L("\(conflict.host) 已有一条\(conflict.direction.short)规则占用端口 \(conflict.bindPort)。"),
                       systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange)
                     .accessibilityIdentifier("tunnel-conflict")
@@ -79,14 +79,14 @@ struct TunnelEditor: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("tunnel-error")
             }
-            Text("绑定端口填 0 表示由服务分配，实际端口显示在隧道列表里。跳板只对这条隧道生效。")
+            Text(L("绑定端口填 0 表示由服务分配，实际端口显示在隧道列表里。跳板只对这条隧道生效。"))
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("取消", role: .cancel) { dismiss() }
+                Button(L("取消"), role: .cancel) { dismiss() }
                     .accessibilityIdentifier("tunnel-cancel")
-                Button(draft.isEditing ? "替换" : "创建") { attemptSave() }
+                Button(draft.isEditing ? L("替换") : L("创建")) { attemptSave() }
                     .buttonStyle(.borderedProminent)
                     // The condition reads the fields directly rather than
                     // through a helper: a helper called from `disabled` is not
@@ -99,23 +99,23 @@ struct TunnelEditor: View {
         }
         .padding(18)
         .frame(width: 460)
-        .confirmationDialog("替换这条隧道？", isPresented: $confirmingEdit) {
-            Button("替换", role: .destructive) { save() }
-            Button("取消", role: .cancel) {}
+        .confirmationDialog(L("替换这条隧道？"), isPresented: $confirmingEdit) {
+            Button(L("替换"), role: .destructive) { save() }
+            Button(L("取消"), role: .cancel) {}
         } message: {
-            Text("会先建立并确认新规则，再移除旧规则。若新规则需要旧规则正在使用的端口，旧规则会先停止；新规则失败时旧规则会被重新启动。")
+            Text(L("会先建立并确认新规则，再移除旧规则。若新规则需要旧规则正在使用的端口，旧规则会先停止；新规则失败时旧规则会被重新启动。"))
         }
     }
 
     private var title: String {
-        if draft.isEditing { return "编辑隧道" }
-        return "新建隧道"
+        if draft.isEditing { return L("编辑隧道") }
+        return L("新建隧道")
     }
 
     private var fields: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Text("主机").font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
+                Text(L("主机")).font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
                 Picker("", selection: $host) {
                     ForEach(workspace.hosts) { item in
                         Text(item.name).tag(item.name)
@@ -125,10 +125,10 @@ struct TunnelEditor: View {
                 .accessibilityIdentifier("tunnel-host")
             }
             HStack(spacing: 10) {
-                Text("方向").font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
+                Text(L("方向")).font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
                 Picker("", selection: $direction) {
                     ForEach(ForwardRule.Direction.allCases, id: \.self) { item in
-                        Text("\(item.title)（\(item.flag)）").tag(item)
+                        Text(L("\(item.title)（\(item.flag)）")).tag(item)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -139,34 +139,34 @@ struct TunnelEditor: View {
                 .font(.caption2).foregroundStyle(.secondary)
                 .padding(.leading, 76)
             HStack(spacing: 10) {
-                Text("绑定端口").font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
-                TextField("0 = 自动分配", text: $bindPort)
+                Text(L("绑定端口")).font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
+                TextField(L("0 = 自动分配"), text: $bindPort)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .frame(width: 130)
                     .accessibilityIdentifier("tunnel-bind-port")
                 if bindPort.trimmingCharacters(in: .whitespaces) == "0" || bindPort.isEmpty {
-                    Text("自动分配").font(.caption2).foregroundStyle(.secondary)
+                    Text(L("自动分配")).font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
             }
             HStack(spacing: 10) {
-                Text("目标").font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
-                TextField(direction == .local ? "远端目标主机" : "本机目标主机", text: $targetHost)
+                Text(L("目标")).font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
+                TextField(direction == .local ? L("远端目标主机") : L("本机目标主机"), text: $targetHost)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .accessibilityIdentifier("tunnel-target-host")
                 Text(":").foregroundStyle(.secondary)
-                TextField("端口", text: $targetPort)
+                TextField(L("端口"), text: $targetPort)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .frame(width: 78)
                     .accessibilityIdentifier("tunnel-target-port")
             }
             HStack(spacing: 10) {
-                Text("跳板").font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
+                Text(L("跳板")).font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
                 Picker("", selection: $via) {
-                    Text("不使用").tag("")
+                    Text(L("不使用")).tag("")
                     ForEach(workspace.hosts.filter { $0.name != host }) { item in
                         Text(item.name).tag(item.name)
                     }
@@ -187,7 +187,7 @@ struct TunnelEditor: View {
     }
 
     private func validate() -> String? {
-        guard let request else { return "请填写有效的目标端口。" }
+        guard let request else { return L("请填写有效的目标端口。") }
         return TunnelDraft.validate(request)
     }
 
@@ -201,7 +201,7 @@ struct TunnelEditor: View {
 
     private func save() {
         guard let request else {
-            error = "请填写有效的目标端口。"
+            error = L("请填写有效的目标端口。")
             return
         }
         error = nil

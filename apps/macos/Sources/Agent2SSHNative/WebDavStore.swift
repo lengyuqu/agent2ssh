@@ -26,33 +26,33 @@ struct WebDavConfirmation: Identifiable, Equatable, Sendable {
 
     private var destination: String {
         guard let target else { return "" }
-        let account = target.username.isEmpty ? "匿名" : target.username
-        return "服务器：\(target.url)\n账号：\(account)\n远端路径：\(target.remotePath)\n\n"
+        let account = target.username.isEmpty ? L("匿名") : target.username
+        return L("服务器：\(target.url)\n账号：\(account)\n远端路径：\(target.remotePath)\n\n")
     }
 
     var title: String {
         switch kind {
-        case .push: return "上传并覆盖远端备份？"
-        case .restoreRemote: return "恢复云端配置？"
-        case .restoreDownload: return "用下载的备份恢复本地配置？"
+        case .push: return L("上传并覆盖远端备份？")
+        case .restoreRemote: return L("恢复云端配置？")
+        case .restoreDownload: return L("用下载的备份恢复本地配置？")
         }
     }
 
     var message: String {
         switch kind {
         case .push:
-            return destination + "将把当前本地便携配置加密后上传，覆盖远端已有备份。\n\n不会修改本地配置。上传失败时远端备份可能保持原样或只写入了一部分，状态区会显示最近结果。"
+            return destination + L("将把当前本地便携配置加密后上传，覆盖远端已有备份。\n\n不会修改本地配置。上传失败时远端备份可能保持原样或只写入了一部分，状态区会显示最近结果。")
         case .restoreRemote:
-            return destination + "将下载并解密上面的远端备份，用它覆盖当前本地便携配置（主机、分组、代理、规则、策略、剧本等），并移除备份中不存在的便携配置文件。\n\n恢复前 daemon 会自动创建 pre-cloud-restore 快照，可用它撤销这次恢复。SSH 私钥、known_hosts 与终端录制不在备份范围内，不受影响。"
+            return destination + L("将下载并解密上面的远端备份，用它覆盖当前本地便携配置（主机、分组、代理、规则、策略、剧本等），并移除备份中不存在的便携配置文件。\n\n恢复前 daemon 会自动创建 pre-cloud-restore 快照，可用它撤销这次恢复。SSH 私钥、known_hosts 与终端录制不在备份范围内，不受影响。")
         case .restoreDownload(let download):
-            return "将用已下载并验证的备份副本（\(download.id)，\(download.fileCount) 个文件）覆盖当前本地便携配置，并移除备份中不存在的便携配置文件。\n\n恢复前 daemon 会自动创建 pre-cloud-restore 快照，可用它撤销这次恢复。SSH 私钥、known_hosts 与终端录制不在备份范围内，不受影响。"
+            return L("将用已下载并验证的备份副本（\(download.id)，\(download.fileCount) 个文件）覆盖当前本地便携配置，并移除备份中不存在的便携配置文件。\n\n恢复前 daemon 会自动创建 pre-cloud-restore 快照，可用它撤销这次恢复。SSH 私钥、known_hosts 与终端录制不在备份范围内，不受影响。")
         }
     }
 
     var confirmTitle: String {
         switch kind {
-        case .push: return "上传备份"
-        case .restoreRemote, .restoreDownload: return "恢复配置"
+        case .push: return L("上传备份")
+        case .restoreRemote, .restoreDownload: return L("恢复配置")
         }
     }
 }
@@ -120,7 +120,7 @@ final class WebDavStore {
 
     private func checkRemoteCapability() -> Bool {
         guard canConfirmRemoteTarget else {
-            actionError = "当前服务无法校验 WebDAV 目标，请升级后再上传或恢复云端配置。"
+            actionError = L("当前服务无法校验 WebDAV 目标，请升级后再上传或恢复云端配置。")
             return false
         }
         return true
@@ -248,7 +248,7 @@ final class WebDavStore {
             if !formDirty { applyToDraft(view) }
         } catch {
             guard current == epoch else { return }
-            loadError = P3RequestFailure.classify(error).message(context: "读取 WebDAV 配置")
+            loadError = P3RequestFailure.classify(error).message(context: L("读取 WebDAV 配置"))
         }
     }
 
@@ -281,29 +281,29 @@ final class WebDavStore {
                   let host = components.host, !host.isEmpty,
                   components.user == nil, components.password == nil,
                   components.query == nil, components.fragment == nil else {
-                actionError = "WebDAV URL 必须是 http/https 地址，且不能包含用户名、密码、查询串或片段。"
+                actionError = L("WebDAV URL 必须是 http/https 地址，且不能包含用户名、密码、查询串或片段。")
                 return false
             }
         }
         let pathText = draftRemotePath.trimmingCharacters(in: .whitespacesAndNewlines)
         if draftEnabled && (urlText.isEmpty || pathText.isEmpty) {
-            actionError = "启用 WebDAV 同步前必须填写 URL 与远端路径。"
+            actionError = L("启用 WebDAV 同步前必须填写 URL 与远端路径。")
             return false
         }
         if draftClearPassword && !draftPassword.isEmpty {
-            actionError = "不能同时替换并清除 WebDAV 密码。"
+            actionError = L("不能同时替换并清除 WebDAV 密码。")
             return false
         }
         if draftClearSyncPassword && !draftSyncPassword.isEmpty {
-            actionError = "不能同时替换并清除同步加密口令。"
+            actionError = L("不能同时替换并清除同步加密口令。")
             return false
         }
         if draftEnabled && !hasSavedSyncPassword && draftSyncPassword.isEmpty {
-            actionError = "启用同步前需要填写同步加密口令（留空保留只适用于已保存的口令）。"
+            actionError = L("启用同步前需要填写同步加密口令（留空保留只适用于已保存的口令）。")
             return false
         }
         if draftEnabled && hasSavedSyncPassword && draftClearSyncPassword && draftSyncPassword.isEmpty {
-            actionError = "已启用同步时不能清除同步加密口令；请先关闭启用开关并保存。"
+            actionError = L("已启用同步时不能清除同步加密口令；请先关闭启用开关并保存。")
             return false
         }
 
@@ -323,19 +323,19 @@ final class WebDavStore {
             config = saved
             status = saved.status
             applyToDraft(saved)
-            actionNotice = "WebDAV 配置已保存。密码与加密口令不会回显；留空保存表示保持原值。"
+            actionNotice = L("WebDAV 配置已保存。密码与加密口令不会回显；留空保存表示保持原值。")
             return true
         } catch {
             guard current == epoch else { return true }
             let failure = P3RequestFailure.classify(error)
             actionError = failure.message(
-                context: "保存 WebDAV 配置",
-                locked: "凭据库已锁定：未保存任何更改。请先在「凭据」页解锁凭据库，然后重试。")
+                context: L("保存 WebDAV 配置"),
+                locked: L("凭据库已锁定：未保存任何更改。请先在「凭据」页解锁凭据库，然后重试。"))
             if failure.isUnknown {
                 // The write may have landed. Re-read the stored config; the
                 // dirty draft is kept because it was never confirmed saved.
                 await loadConfig(force: true)
-                actionNotice = "保存结果待确认：已重新读取服务端配置供核对，未自动重发。"
+                actionNotice = L("保存结果待确认：已重新读取服务端配置供核对，未自动重发。")
             }
             return false
         }
@@ -349,26 +349,26 @@ final class WebDavStore {
         actionError = nil
         defer { finish(current, .testing) }
         if formDirty {
-            actionError = "有未保存的修改。请先保存配置，再测试连接（测试使用已保存的配置）。"
+            actionError = L("有未保存的修改。请先保存配置，再测试连接（测试使用已保存的配置）。")
             return
         }
         guard config != nil else {
-            actionError = "尚未读取到 WebDAV 配置，请先刷新。"
+            actionError = L("尚未读取到 WebDAV 配置，请先刷新。")
             return
         }
         do {
             let result = try await service.test()
             guard current == epoch else { return }
             status = result
-            actionNotice = "连接测试成功。\(result.syncSummary)"
+            actionNotice = L("连接测试成功。\(result.syncSummary)")
             await loadConfig(force: true)
         } catch {
             guard current == epoch else { return }
             let failure = P3RequestFailure.classify(error)
             actionError = failure.isUnknown
-                ? "测试结果待确认：请求可能已送达，未自动重发。已重新读取状态供核对。"
-                : failure.message(context: "测试连接",
-                                  locked: "凭据库已锁定：无法读取已保存的 WebDAV 密码。请先解锁凭据库后重试。")
+                ? L("测试结果待确认：请求可能已送达，未自动重发。已重新读取状态供核对。")
+                : failure.message(context: L("测试连接"),
+                                  locked: L("凭据库已锁定：无法读取已保存的 WebDAV 密码。请先解锁凭据库后重试。"))
             await loadConfig(force: true)
         }
     }
@@ -377,15 +377,15 @@ final class WebDavStore {
         guard supportsWebDAV, bound, busy == nil, pendingConfirmation == nil, let config else { return }
         guard checkRemoteCapability() else { return }
         if formDirty {
-            actionError = "有未保存的修改。请先保存配置，再上传备份。"
+            actionError = L("有未保存的修改。请先保存配置，再上传备份。")
             return
         }
         guard config.enabled else {
-            actionError = "WebDAV 同步未启用，请先启用并保存配置。"
+            actionError = L("WebDAV 同步未启用，请先启用并保存配置。")
             return
         }
         guard config.configured else {
-            actionError = "WebDAV 配置不完整，请检查 URL 与远端路径。"
+            actionError = L("WebDAV 配置不完整，请检查 URL 与远端路径。")
             return
         }
         pendingConfirmation = WebDavConfirmation(
@@ -398,11 +398,11 @@ final class WebDavStore {
         actionError = nil
         defer { finish(current, .pulling) }
         if formDirty {
-            actionError = "有未保存的修改。请先保存配置，再下载备份。"
+            actionError = L("有未保存的修改。请先保存配置，再下载备份。")
             return
         }
         guard let config, config.configured else {
-            actionError = "WebDAV 配置不完整，请先保存 URL 与远端路径。"
+            actionError = L("WebDAV 配置不完整，请先保存 URL 与远端路径。")
             return
         }
         do {
@@ -410,15 +410,15 @@ final class WebDavStore {
             guard current == epoch else { return }
             lastPull = result
             if !downloads.contains(where: { $0.id == result.id }) { downloads.insert(result, at: 0) }
-            actionNotice = "已下载并验证备份：\(result.fileCount) 个文件，\(P3Bytes.human(Int64(result.bytes)))，副本 \(result.id)。本地配置未被修改；如需应用请使用「恢复」。"
+            actionNotice = L("已下载并验证备份：\(result.fileCount) 个文件，\(P3Bytes.human(Int64(result.bytes)))，副本 \(result.id)。本地配置未被修改；如需应用请使用「恢复」。")
             await loadConfig(force: true)
         } catch {
             guard current == epoch else { return }
             let failure = P3RequestFailure.classify(error)
             actionError = failure.isUnknown
-                ? "下载结果待确认：请求可能已送达，未自动重发。已重新读取状态供核对。"
-                : failure.message(context: "下载备份",
-                                  locked: "凭据库已锁定：无法使用同步加密口令下载备份。请先解锁凭据库后重试。")
+                ? L("下载结果待确认：请求可能已送达，未自动重发。已重新读取状态供核对。")
+                : failure.message(context: L("下载备份"),
+                                  locked: L("凭据库已锁定：无法使用同步加密口令下载备份。请先解锁凭据库后重试。"))
             await loadConfig(force: true)
         }
     }
@@ -427,11 +427,11 @@ final class WebDavStore {
         guard supportsWebDAV, bound, busy == nil, pendingConfirmation == nil, let config else { return }
         guard checkRemoteCapability() else { return }
         if formDirty {
-            actionError = "有未保存的修改。请先保存配置，再恢复云端配置。"
+            actionError = L("有未保存的修改。请先保存配置，再恢复云端配置。")
             return
         }
         guard config.configured else {
-            actionError = "WebDAV 配置不完整，请先保存 URL 与远端路径。"
+            actionError = L("WebDAV 配置不完整，请先保存 URL 与远端路径。")
             return
         }
         pendingConfirmation = WebDavConfirmation(
@@ -441,11 +441,11 @@ final class WebDavStore {
     func beginRestoreDownload(_ download: DesktopWebDavPullResult) {
         guard supportsWebDAV, bound, busy == nil, pendingConfirmation == nil else { return }
         guard downloads.contains(where: { $0.id == download.id }) else {
-            actionError = "该下载副本已不在当前列表中，请重新下载。"
+            actionError = L("该下载副本已不在当前列表中，请重新下载。")
             return
         }
         if formDirty {
-            actionError = "有未保存的修改。请先保存配置（或重新加载），再恢复配置。"
+            actionError = L("有未保存的修改。请先保存配置（或重新加载），再恢复配置。")
             return
         }
         pendingConfirmation = WebDavConfirmation(
@@ -463,22 +463,22 @@ final class WebDavStore {
         guard let plan = pendingConfirmation else { return false }
         pendingConfirmation = nil
         guard plan.epoch == epoch else {
-            actionError = "daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。"
+            actionError = L("daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。")
             return false
         }
         guard supportsWebDAV, let service else {
-            actionError = "daemon 未连接或不支持 WebDAV 同步，未发送请求。"
+            actionError = L("daemon 未连接或不支持 WebDAV 同步，未发送请求。")
             return false
         }
         guard !formDirty else {
-            actionError = "配置有未保存的修改，旧确认已失效，未发送请求。请先保存后再操作。"
+            actionError = L("配置有未保存的修改，旧确认已失效，未发送请求。请先保存后再操作。")
             return false
         }
         switch plan.kind {
         case .push, .restoreRemote:
             guard checkRemoteCapability() else { return false }
             guard let target = plan.target, let config, target == DesktopWebDavTarget(config) else {
-                actionError = "WebDAV 目标已变化，未发送请求。请核对后重新确认。"
+                actionError = L("WebDAV 目标已变化，未发送请求。请核对后重新确认。")
                 return false
             }
             if plan.kind == .push {
@@ -489,7 +489,7 @@ final class WebDavStore {
             return true
         case .restoreDownload(let download):
             guard downloads.contains(where: { $0.id == download.id }) else {
-                actionError = "下载副本已不在当前列表中，旧确认已失效，未发送请求。"
+                actionError = L("下载副本已不在当前列表中，旧确认已失效，未发送请求。")
                 return false
             }
             await performRestore(downloadId: download.id, target: nil, service: service)
@@ -507,21 +507,21 @@ final class WebDavStore {
             guard current == epoch else { return }
             status = result
             let remote = result.lastRemotePath ?? config?.remotePath ?? ""
-            let size = result.lastUploadedBytes.map { P3Bytes.human(Int64($0)) } ?? "大小未知"
-            actionNotice = "已上传加密备份到 \(remote)（密文 \(size)）。"
+            let size = result.lastUploadedBytes.map { P3Bytes.human(Int64($0)) } ?? L("大小未知")
+            actionNotice = L("已上传加密备份到 \(remote)（密文 \(size)）。")
             await loadConfig(force: true)
         } catch {
             guard current == epoch else { return }
             if (error as? DaemonError)?.status == 412 {
-                actionError = "WebDAV 目标已变化，本次操作已取消。请核对最新配置后重新确认。"
+                actionError = L("WebDAV 目标已变化，本次操作已取消。请核对最新配置后重新确认。")
                 await loadConfig(force: true)
                 return
             }
             let failure = P3RequestFailure.classify(error)
             actionError = failure.isUnknown
-                ? "上传结果待确认：请求可能已送达，未自动重发。已重新读取状态供核对。"
-                : failure.message(context: "上传备份",
-                                  locked: "凭据库已锁定：无法读取同步加密口令。请先解锁凭据库后重试。")
+                ? L("上传结果待确认：请求可能已送达，未自动重发。已重新读取状态供核对。")
+                : failure.message(context: L("上传备份"),
+                                  locked: L("凭据库已锁定：无法读取同步加密口令。请先解锁凭据库后重试。"))
             await loadConfig(force: true)
         }
     }
@@ -535,24 +535,24 @@ final class WebDavStore {
             let result = try await service.restore(downloadId: downloadId, expected: target)
             guard current == epoch else { return }
             lastRestore = result
-            actionNotice = "已恢复\(result.sourceTitle)中的 \(result.fileCount) 个文件。恢复前自动快照：\(result.backupId)，可在「本地快照」中恢复它以撤销。配置已重新读取。"
+            actionNotice = L("已恢复\(result.sourceTitle)中的 \(result.fileCount) 个文件。恢复前自动快照：\(result.backupId)，可在「本地快照」中恢复它以撤销。配置已重新读取。")
             onConfigChanged?()
             await loadConfig(force: true)
         } catch {
             guard current == epoch else { return }
             if (error as? DaemonError)?.status == 412 {
-                actionError = "WebDAV 目标已变化，本次操作已取消。请核对最新配置后重新确认。"
+                actionError = L("WebDAV 目标已变化，本次操作已取消。请核对最新配置后重新确认。")
                 await loadConfig(force: true)
                 return
             }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
-                actionError = "恢复结果待确认：请求可能已写入本地配置，未自动重发。已重新读取配置状态供核对。"
+                actionError = L("恢复结果待确认：请求可能已写入本地配置，未自动重发。已重新读取配置状态供核对。")
                 onConfigChanged?()
             } else {
                 actionError = failure.message(
-                    context: "恢复云端配置",
-                    locked: "凭据库已锁定：无法解密云端备份，未修改本地配置。请先解锁凭据库后重试。")
+                    context: L("恢复云端配置"),
+                    locked: L("凭据库已锁定：无法解密云端备份，未修改本地配置。请先解锁凭据库后重试。"))
             }
             await loadConfig(force: true)
         }

@@ -244,7 +244,7 @@ final class TunnelStore {
     func create(_ request: ForwardAddRequest, via: String?,
                 completion: (@MainActor (Result<ForwardRule, any Error>) -> Void)? = nil) {
         guard let daemon, let revision else {
-            completion?(.failure(DaemonError(message: "本地服务不可用，无法创建隧道。")))
+            completion?(.failure(DaemonError(message: L("本地服务不可用，无法创建隧道。"))))
             return
         }
         if let invalid = TunnelDraft.validate(request) {
@@ -283,7 +283,7 @@ final class TunnelStore {
     func setRunning(_ id: UUID, _ running: Bool,
                     completion: (@MainActor (Result<Void, any Error>) -> Void)? = nil) {
         guard let daemon, let revision else {
-            completion?(.failure(DaemonError(message: "本地服务不可用。")))
+            completion?(.failure(DaemonError(message: L("本地服务不可用。"))))
             return
         }
         busy.insert(id)
@@ -313,7 +313,7 @@ final class TunnelStore {
 
     func delete(_ id: UUID, completion: (@MainActor (Result<Void, any Error>) -> Void)? = nil) {
         guard let daemon, let revision else {
-            completion?(.failure(DaemonError(message: "本地服务不可用。")))
+            completion?(.failure(DaemonError(message: L("本地服务不可用。"))))
             return
         }
         deleting.insert(id)
@@ -371,7 +371,7 @@ final class TunnelStore {
     func replace(_ id: UUID, with request: ForwardAddRequest, via: String?,
                  completion: (@MainActor (Result<TunnelEditReport, any Error>) -> Void)? = nil) {
         guard let daemon, let revision else {
-            completion?(.failure(DaemonError(message: "本地服务不可用。")))
+            completion?(.failure(DaemonError(message: L("本地服务不可用。"))))
             return
         }
         if let invalid = TunnelDraft.validate(request) {
@@ -478,7 +478,7 @@ final class TunnelStore {
             return TunnelEditReport(outcome: .unresolved, original: cached ?? synthesized,
                                     originalWasRunning: nil, replacement: nil,
                                     replacementListening: nil, replacementPort: nil,
-                                    failedStep: .readingState, reason: "daemon 实例已变化，请刷新。",
+                                    failedStep: .readingState, reason: L("daemon 实例已变化，请刷新。"),
                                     uncertain: true, keptStopped: false, restoredOriginal: false,
                                     stoppedOriginal: false, originalStillListed: nil)
         }
@@ -545,7 +545,7 @@ final class TunnelStore {
                 if let after { apply(after) }
                 if stopped(original, in: after) != true {
                     return make(.originalKept, step: .stoppingOriginal,
-                                reason: "停止原规则的结果未知：\(failure.localizedDescription)",
+                                reason: L("停止原规则的结果未知：\(failure.localizedDescription)"),
                                 uncertain: true,
                                 stillListed: after.map { snapshot in
                                     snapshot.rules.contains { $0.id == id }
@@ -580,7 +580,7 @@ final class TunnelStore {
                 // shows exactly one matching rule that did not exist before.
                 guard let after = try? await readSnapshot(daemon, revision: revision) else {
                     return make(.unresolved, step: .creatingReplacement,
-                                reason: "创建结果未知，且无法重新读取规则列表：\(failure.localizedDescription)",
+                                reason: L("创建结果未知，且无法重新读取规则列表：\(failure.localizedDescription)"),
                                 uncertain: true)
                 }
                 apply(after)
@@ -595,12 +595,12 @@ final class TunnelStore {
                     // not start the original: a retry could create a duplicate
                     // and the original may already be the only working rule.
                     return make(.unresolved, step: .creatingReplacement,
-                                reason: "创建请求的回复丢失，重新读取后未见新规则，也未确认原规则状态。请核对后再操作：\(failure.localizedDescription)",
+                                reason: L("创建请求的回复丢失，重新读取后未见新规则，也未确认原规则状态。请核对后再操作：\(failure.localizedDescription)"),
                                 uncertain: true,
                                 stillListed: after.rules.contains { $0.id == id })
                 }
                 return make(.unresolved, step: .creatingReplacement,
-                            reason: "创建请求的回复丢失，重新读取后有 \(claims.count) 条规则符合请求，无法确定归属。请核对后再操作。",
+                            reason: L("创建请求的回复丢失，重新读取后有 \(claims.count) 条规则符合请求，无法确定归属。请核对后再操作。"),
                             uncertain: true,
                             stillListed: after.rules.contains { $0.id == id })
             case .ok:
@@ -608,7 +608,7 @@ final class TunnelStore {
             }
         }
         guard let replacement = created else {
-            return make(.unresolved, step: .creatingReplacement, reason: "创建未返回规则。",
+            return make(.unresolved, step: .creatingReplacement, reason: L("创建未返回规则。"),
                         uncertain: true)
         }
 
@@ -621,7 +621,7 @@ final class TunnelStore {
             let restored = await restore(original, plan: plan, wasRunning: wasRunning,
                                          daemon: daemon, revision: revision)
             return make(.originalKept, step: .verifyingReplacement,
-                        reason: "新规则创建成功但回读时不在列表中。",
+                        reason: L("新规则创建成功但回读时不在列表中。"),
                         uncertain: verify == nil, restored: restored,
                         stillListed: verify.map { snapshot in
                             snapshot.rules.contains { $0.id == id }
@@ -637,7 +637,7 @@ final class TunnelStore {
                                          daemon: daemon, revision: revision)
             return make(.originalKept, replacement: replacement, listening: false,
                         step: .verifyingReplacement,
-                        reason: "新规则已创建，但状态是「\(entry.state.title)」，未在监听。",
+                        reason: L("新规则已创建，但状态是「\(entry.state.title)」，未在监听。"),
                         restored: restored,
                         stillListed: verify.rules.contains { $0.id == id })
         }
@@ -670,7 +670,7 @@ final class TunnelStore {
                             listening: undone ? nil : true,
                             port: undone ? nil : replacementPort,
                             step: .preservingStoppedState,
-                            reason: "无法停止新规则以保持原规则的停止状态，已\(undone ? "撤销新规则" : "保留新规则")：\(error.localizedDescription)",
+                            reason: L("无法停止新规则以保持原规则的停止状态，已\(undone ? L("撤销新规则") : L("保留新规则"))：\(error.localizedDescription)"),
                             stillListed: after.map { snapshot in
                                 snapshot.rules.contains { $0.id == id }
                             })
@@ -705,7 +705,7 @@ final class TunnelStore {
                 return make(.replacedOriginalRemains, replacement: finalReplacement ?? replacement,
                             listening: finalListening, port: finalPort,
                             step: .removingOriginal,
-                            reason: "删除旧规则返回成功，但回读时它仍在列表中。",
+                            reason: L("删除旧规则返回成功，但回读时它仍在列表中。"),
                             keptStopped: keptStopped, stillListed: true)
             }
             return make(.replaced, replacement: finalReplacement ?? replacement,
@@ -721,14 +721,14 @@ final class TunnelStore {
                 return make(.unresolved, replacement: finalReplacement ?? replacement,
                             listening: finalListening, port: finalPort,
                             step: .removingOriginal,
-                            reason: "删除旧规则的回复丢失，且无法重新读取列表：\(failure.localizedDescription)",
+                            reason: L("删除旧规则的回复丢失，且无法重新读取列表：\(failure.localizedDescription)"),
                             uncertain: true, keptStopped: keptStopped)
             }
             // The re-read is what decides: gone means replaced, present means two.
             return stillListed
                 ? make(.replacedOriginalRemains, replacement: finalReplacement ?? replacement,
                        listening: finalListening, port: finalPort, step: .removingOriginal,
-                       reason: "删除旧规则的回复丢失，重新读取后旧规则仍在。",
+                       reason: L("删除旧规则的回复丢失，重新读取后旧规则仍在。"),
                        uncertain: true, keptStopped: keptStopped, stillListed: true)
                 : make(.replaced, replacement: finalReplacement ?? replacement,
                        listening: finalListening, port: finalPort,
@@ -764,7 +764,7 @@ final class TunnelStore {
             failures.removeValue(forKey: tunnel.id)
         }
         if !report.succeeded, let step = report.failedStep {
-            failures[report.original.id] = "编辑未完成：\(step.title)失败"
+            failures[report.original.id] = L("编辑未完成：\(step.title)失败")
         }
     }
 

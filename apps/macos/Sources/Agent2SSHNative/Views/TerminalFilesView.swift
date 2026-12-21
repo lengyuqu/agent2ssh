@@ -111,17 +111,17 @@ struct TerminalFilesView: View {
     /// The full file bar: the read-only binding header plus the panel actions.
     private var fileBar: some View {
         HStack(spacing: 8) {
-            Label("文件", systemImage: "folder").font(.headline)
+            Label(L("文件"), systemImage: "folder").font(.headline)
             Text(session.title).foregroundStyle(.secondary).lineLimit(1)
-            Label("跟随当前窗格", systemImage: "link")
+            Label(L("跟随当前窗格"), systemImage: "link")
                 .font(.caption).foregroundStyle(.tertiary).labelStyle(.titleAndIcon)
-                .help("文件面板始终跟随当前活动终端的 SSH 连接")
+                .help(L("文件面板始终跟随当前活动终端的 SSH 连接"))
             Spacer()
-            Button("返回终端", systemImage: "arrow.up.left") { session.focus() }
+            Button(L("返回终端"), systemImage: "arrow.up.left") { session.focus() }
                 .labelStyle(.iconOnly)
-                .help("将焦点移回终端")
+                .help(L("将焦点移回终端"))
                 .accessibilityIdentifier("focus-terminal")
-            Button("收起文件", systemImage: "xmark", action: close)
+            Button(L("收起文件"), systemImage: "xmark", action: close)
                 .labelStyle(.iconOnly)
                 .accessibilityIdentifier("close-files")
             RegionFoldButton(region: .filebar, shown: true) { layout.set(.filebar, shown: false) }
@@ -135,9 +135,9 @@ struct TerminalFilesView: View {
     private var foldedFileBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "folder").font(.caption).foregroundStyle(.secondary)
-            Text("文件 · \(session.title)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(L("文件 · \(session.title)")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Spacer()
-            Button("收起文件", systemImage: "xmark", action: close)
+            Button(L("收起文件"), systemImage: "xmark", action: close)
                 .labelStyle(.iconOnly)
                 .accessibilityIdentifier("close-files")
             RegionFoldButton(region: .filebar, shown: false) { layout.set(.filebar, shown: true) }
@@ -149,28 +149,28 @@ struct TerminalFilesView: View {
     @ViewBuilder private var prompt: some View {
         if let action = naming {
             HStack(spacing: 8) {
-                Text(action.entry == nil ? "新建目录" : "重命名").fontWeight(.semibold)
-                TextField("名称", text: $newName)
+                Text(action.entry == nil ? L("新建目录") : L("重命名")).fontWeight(.semibold)
+                TextField(L("名称"), text: $newName)
                     .accessibilityIdentifier("file-name-input")
                 Spacer()
-                Button("取消") { naming = nil }.accessibilityIdentifier("file-prompt-cancel")
-                Button("确定") { confirmName(action) }
+                Button(L("取消")) { naming = nil }.accessibilityIdentifier("file-prompt-cancel")
+                Button(L("确定")) { confirmName(action) }
                     .buttonStyle(.borderedProminent)
                     .disabled(!FilePath.validName(newName) || (action.side == .remote && !remoteEnabled))
                     .accessibilityIdentifier("file-name-commit")
             }.padding(8)
         } else if let plan = replacing {
-            let names = plan.entries.filter { plan.replacing.contains($0.id) }.map(\.name).joined(separator: "、")
-            confirmation(title: "覆盖目标文件？", detail: "\(plan.direction.other.title) · \(plan.destination) · \(names)",
-                         button: "覆盖", id: "file-confirm-replace", enabled: remoteEnabled,
+            let names = plan.entries.filter { plan.replacing.contains($0.id) }.map(\.name).joined(separator: L("、"))
+            confirmation(title: L("覆盖目标文件？"), detail: "\(plan.direction.other.title) · \(plan.destination) · \(names)",
+                         button: L("覆盖"), id: "file-confirm-replace", enabled: remoteEnabled,
                          cancel: { replacing = nil }) {
                 replacing = nil
                 files.transfer(plan, host: session.host)
             }
         } else if let action = deleting {
-            let names = action.entries.map(\.name).joined(separator: "、")
-            confirmation(title: "永久删除？", detail: "\(action.side.title) · \(action.directory) · \(names)",
-                         button: action.hasDirectory ? "删除目录及内容" : "删除", id: "file-confirm-delete",
+            let names = action.entries.map(\.name).joined(separator: L("、"))
+            confirmation(title: L("永久删除？"), detail: "\(action.side.title) · \(action.directory) · \(names)",
+                         button: action.hasDirectory ? L("删除目录及内容") : L("删除"), id: "file-confirm-delete",
                          enabled: action.side == .local || remoteEnabled, cancel: { deleting = nil }) {
                 deleting = nil
                 let paths = action.entries.map { FilePath.join(action.directory, $0.name) }
@@ -181,9 +181,9 @@ struct TerminalFilesView: View {
             // Restarting is a real decision: it abandons the offset the daemon
             // still holds and copies from zero. The partial is not deleted —
             // there is no cleanup contract, so it keeps occupying space.
-            confirmation(title: "重新开始这一项？",
-                         detail: "\(file.label) · \(file.fileName) · 将使用新的 transfer_id 从头复制。之前的部分文件仍占用空间，不会被删除。",
-                         button: "重新开始", id: "file-confirm-restart",
+            confirmation(title: L("重新开始这一项？"),
+                         detail: L("\(file.label) · \(file.fileName) · 将使用新的 transfer_id 从头复制。之前的部分文件仍占用空间，不会被删除。"),
+                         button: L("重新开始"), id: "file-confirm-restart",
                          enabled: remoteEnabled, cancel: { restarting = nil }) {
                 restarting = nil
                 files.restartFile(file.id)
@@ -200,7 +200,7 @@ struct TerminalFilesView: View {
                 Text(detail).font(.caption).lineLimit(2).help(detail)
             }
             Spacer()
-            Button("取消", action: cancel).accessibilityIdentifier("file-prompt-cancel")
+            Button(L("取消"), action: cancel).accessibilityIdentifier("file-prompt-cancel")
             Button(button, role: .destructive, action: confirm)
                 .buttonStyle(.bordered).tint(.red).disabled(!enabled).accessibilityIdentifier(id)
         }
@@ -226,17 +226,17 @@ struct TerminalFilesView: View {
                 Text(side.title).font(.subheadline.weight(.semibold))
                 Spacer()
                 if side == .remote {
-                    Button("终端目录", systemImage: "scope") {
+                    Button(L("终端目录"), systemImage: "scope") {
                         if let cwd = session.cwd { files.navigate(.remote, cwd) }
                     }.disabled(session.cwd == nil || !sideEnabled)
-                        .help(session.cwd.map { "打开终端报告的目录 \($0)" } ?? "远端 Shell 尚未报告工作目录")
+                        .help(session.cwd.map { L("打开终端报告的目录 \($0)") } ?? L("远端 Shell 尚未报告工作目录"))
                         .accessibilityIdentifier("file-terminal-directory")
                 } else {
-                    Button("选目录", systemImage: "folder.badge.gearshape") { chooseLocalFolder() }
-                        .help("用 Finder 选取本机目录")
+                    Button(L("选目录"), systemImage: "folder.badge.gearshape") { chooseLocalFolder() }
+                        .help(L("用 Finder 选取本机目录"))
                         .accessibilityIdentifier("file-local-choose")
                 }
-                TextField("筛选名称", text: $browser.filter)
+                TextField(L("筛选名称"), text: $browser.filter)
                     .textFieldStyle(.roundedBorder)
                     .font(.caption)
                     .frame(minWidth: 50, idealWidth: 100, maxWidth: 115)
@@ -246,21 +246,21 @@ struct TerminalFilesView: View {
             .buttonStyle(.borderless)
             .padding(.horizontal, 8).padding(.vertical, 4)
             HStack(spacing: 6) {
-                Button("后退", systemImage: "chevron.left") {
+                Button(L("后退"), systemImage: "chevron.left") {
                     if let previous = browser.history.last { files.navigate(side, previous, back: true) }
                 }.disabled(browser.history.isEmpty || !sideEnabled)
-                Button("上一级", systemImage: "arrow.up") {
+                Button(L("上一级"), systemImage: "arrow.up") {
                     files.navigate(side, FilePath.parent(browser.path))
                 }.disabled(browser.path == "/" || !browser.hasListing || !sideEnabled)
                     .accessibilityIdentifier("file-\(side.rawValue)-up")
-                TextField(side == .local ? "本机绝对路径" : "远端绝对路径", text: $browser.draft)
+                TextField(side == .local ? L("本机绝对路径") : L("远端绝对路径"), text: $browser.draft)
                     .font(.system(.caption, design: .monospaced))
                     .accessibilityIdentifier("file-\(side.rawValue)-path")
                     .onSubmit { if !hasPrompt { files.navigate(side, browser.draft) } }
                     .disabled(!sideEnabled || hasPrompt)
-                Button("前往目录", systemImage: "arrow.right") { files.navigate(side, browser.draft) }
+                Button(L("前往目录"), systemImage: "arrow.right") { files.navigate(side, browser.draft) }
                     .disabled(!sideEnabled || hasPrompt).accessibilityIdentifier("file-\(side.rawValue)-go")
-                Button("刷新", systemImage: "arrow.clockwise") { files.navigate(side, browser.path) }
+                Button(L("刷新"), systemImage: "arrow.clockwise") { files.navigate(side, browser.path) }
                     .disabled(!sideEnabled)
                     .accessibilityIdentifier("file-\(side.rawValue)-refresh")
                 actions(side, browser: browser, enabled: sideEnabled && browser.settled)
@@ -286,7 +286,7 @@ struct TerminalFilesView: View {
             }
             Divider()
             if side == .remote && !sideEnabled && !browser.hasListing {
-                Text(session.isClosed ? "SSH 已断开" : "等待终端连接")
+                Text(session.isClosed ? L("SSH 已断开") : L("等待终端连接"))
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !browser.hasListing, let error = browser.error {
                 // A side that never got a listing shows why, instead of an
@@ -330,15 +330,15 @@ struct TerminalFilesView: View {
                 .font(.title3)
                 .foregroundStyle(side == .remote && !remoteEnabled ? Color.secondary : .orange)
             Text(side == .remote && !remoteEnabled
-                 ? (session.isClosed ? "SSH 已断开，无法浏览远端文件。" : "等待终端连接后浏览远端文件。")
-                 : (policy ?? "无法读取此目录"))
+                 ? (session.isClosed ? L("SSH 已断开，无法浏览远端文件。") : L("等待终端连接后浏览远端文件。"))
+                 : (policy ?? L("无法读取此目录")))
                 .font(.callout).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12)
                 .accessibilityIdentifier("file-\(side.rawValue)-unavailable-text")
             if side == .remote && remoteEnabled && policy == nil {
-                Button("重试") { files.navigate(side, browser.path) }
+                Button(L("重试")) { files.navigate(side, browser.path) }
                     .buttonStyle(.link).font(.caption)
                     .accessibilityIdentifier("file-\(side.rawValue)-retry")
             }
@@ -352,10 +352,10 @@ struct TerminalFilesView: View {
         VStack(spacing: 6) {
             Image(systemName: browser.filter.isEmpty ? "folder" : "line.3.horizontal.decrease.circle")
                 .font(.title3).foregroundStyle(.tertiary)
-            Text(browser.filter.isEmpty ? "空目录" : "没有匹配的项目")
+            Text(browser.filter.isEmpty ? L("空目录") : L("没有匹配的项目"))
                 .font(.callout).foregroundStyle(.secondary)
             if !browser.filter.isEmpty {
-                Button("清除筛选") { browser.filter = "" }.buttonStyle(.link).font(.caption)
+                Button(L("清除筛选")) { browser.filter = "" }.buttonStyle(.link).font(.caption)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -376,32 +376,32 @@ struct TerminalFilesView: View {
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
-        .help("\(side.title)工具栏已收起，路径仍为 \(browser.path)")
+        .help(L("\(side.title)工具栏已收起，路径仍为 \(browser.path)"))
     }
 
     private func actions(_ side: FileSide, browser: FileBrowser, enabled: Bool) -> some View {
         Menu {
-            Button("新建目录…", systemImage: "folder.badge.plus") { name(side, browser: browser) }
+            Button(L("新建目录…"), systemImage: "folder.badge.plus") { name(side, browser: browser) }
                 .disabled(!enabled || !browser.hasListing || hasPrompt || files.running)
                 .accessibilityIdentifier("file-\(side.rawValue)-mkdir")
-            Button("重命名…", systemImage: "pencil") { name(side, browser: browser, entry: browser.selected.first) }
+            Button(L("重命名…"), systemImage: "pencil") { name(side, browser: browser, entry: browser.selected.first) }
                 .disabled(!enabled || browser.selected.count != 1 || hasPrompt || files.running)
                 .accessibilityIdentifier("file-\(side.rawValue)-rename")
-            Button("删除…", systemImage: "trash", role: .destructive) { delete(side, browser: browser, entries: browser.selected) }
+            Button(L("删除…"), systemImage: "trash", role: .destructive) { delete(side, browser: browser, entries: browser.selected) }
                 .disabled(!enabled || browser.selected.isEmpty || hasPrompt || files.running)
                 .accessibilityIdentifier("file-\(side.rawValue)-delete")
             if side == .remote {
-                Button("插入路径到终端", systemImage: "terminal") {
+                Button(L("插入路径到终端"), systemImage: "terminal") {
                     if let entry = browser.selected.first { session.insertRemotePath(FilePath.join(browser.path, entry.name)) }
                 }.disabled(!enabled || browser.selected.count != 1)
             }
             Divider()
-            Toggle("显示隐藏文件", isOn: Binding(get: { browser.showHidden }, set: { browser.showHidden = $0 }))
+            Toggle(L("显示隐藏文件"), isOn: Binding(get: { browser.showHidden }, set: { browser.showHidden = $0 }))
         } label: {
             Image(systemName: "ellipsis.circle")
         }
         .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-        .accessibilityLabel("\(side.title)文件操作")
+        .accessibilityLabel(L("\(side.title)文件操作"))
         .accessibilityIdentifier("file-\(side.rawValue)-actions")
     }
 
@@ -451,25 +451,25 @@ struct TerminalFilesView: View {
         }
         .contextMenu {
             if entry.isDirectory {
-                Button("打开目录") { files.navigate(side, path) }.disabled(!enabled)
+                Button(L("打开目录")) { files.navigate(side, path) }.disabled(!enabled)
             }
             if entry.kind == .regular {
-                Button("预览", systemImage: "doc.text.magnifyingglass") { openPreview(side, entry: entry) }
+                Button(L("预览"), systemImage: "doc.text.magnifyingglass") { openPreview(side, entry: entry) }
                     .disabled(!enabled || (side == .remote && !remoteEnabled))
                     .accessibilityIdentifier("file-\(side.rawValue)-preview-\(entry.name)")
             }
-            Button(side == .local ? "上传到远端" : "下载到本机") { prepareTransfer(side, entries: [entry]) }
+            Button(side == .local ? L("上传到远端") : L("下载到本机")) { prepareTransfer(side, entries: [entry]) }
                 .disabled(!remoteEnabled || !browser.settled || !files.browser(side.other).settled || !entry.transferable || hasPrompt || files.running)
             if side == .remote {
-                Button("插入路径到终端") { session.insertRemotePath(path) }
+                Button(L("插入路径到终端")) { session.insertRemotePath(path) }
                     .disabled(!enabled || FilePath.shellQuoted(path) == nil)
             } else {
-                Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+                Button(L("在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
             }
             Divider()
-            Button("重命名…") { name(side, browser: browser, entry: entry) }
+            Button(L("重命名…")) { name(side, browser: browser, entry: entry) }
                 .disabled(!enabled || !browser.settled || hasPrompt || files.running)
-            Button("删除…", role: .destructive) { delete(side, browser: browser, entries: [entry]) }
+            Button(L("删除…"), role: .destructive) { delete(side, browser: browser, entries: [entry]) }
                 .disabled(!enabled || !browser.settled || hasPrompt || files.running)
         }
     }
@@ -478,16 +478,16 @@ struct TerminalFilesView: View {
     /// narrow file area never shows a heading with nothing under it.
     private func columnHeader(_ side: FileSide, columns: FileColumnBudget) -> some View {
         HStack(spacing: 6) {
-            Text("名称")
+            Text(L("名称"))
             Spacer(minLength: 4)
             if columns.showsSize {
-                Text("大小").frame(width: 62, alignment: .trailing)
+                Text(L("大小")).frame(width: 62, alignment: .trailing)
             }
             if columns.showsType {
-                Text("类型").frame(width: 62, alignment: .leading)
+                Text(L("类型")).frame(width: 62, alignment: .leading)
             }
             if columns.showsModified {
-                Text("修改时间").frame(width: 108, alignment: .trailing)
+                Text(L("修改时间")).frame(width: 108, alignment: .trailing)
             }
         }
         .font(.caption2).foregroundStyle(.tertiary)
@@ -499,7 +499,7 @@ struct TerminalFilesView: View {
     }
 
     private func transferButton(_ side: FileSide) -> some View {
-        Button(side == .local ? "上传" : "下载", systemImage: side == .local ? "square.and.arrow.up" : "square.and.arrow.down") {
+        Button(side == .local ? L("上传") : L("下载"), systemImage: side == .local ? "square.and.arrow.up" : "square.and.arrow.down") {
             prepareTransfer(side)
         }
         .disabled(!remoteEnabled || hasPrompt || files.running || files.browser(side).selected.isEmpty || !files.browser(side).settled || !files.browser(side.other).settled)
@@ -518,13 +518,13 @@ struct TerminalFilesView: View {
                 Text(task.summary).font(.caption).lineLimit(1).truncationMode(.middle)
             }
             .buttonStyle(.plain)
-            .help("\(task.summary)\n目标 \(task.destination)")
+            .help(L("\(task.summary)\n目标 \(task.destination)"))
             .accessibilityIdentifier("queue-target")
             progressOrState(task)
             Spacer(minLength: 4)
             resumeControls(task)
             if files.transferring {
-                Button(files.stopping ? "正在取消…" : "取消") { files.cancelTransfer() }
+                Button(files.stopping ? L("正在取消…") : L("取消")) { files.cancelTransfer() }
                     .buttonStyle(.borderless).font(.caption)
                     .disabled(files.stopping)
                     .accessibilityIdentifier("file-cancel-transfer")
@@ -533,7 +533,7 @@ struct TerminalFilesView: View {
                     Image(systemName: "xmark").font(.system(size: 9))
                 }
                 .buttonStyle(.plain).foregroundStyle(.secondary)
-                .accessibilityLabel("清除这条传输摘要")
+                .accessibilityLabel(L("清除这条传输摘要"))
                 .accessibilityIdentifier("queue-dismiss")
             }
             RegionFoldButton(region: .queue, shown: true) { layout.set(.queue, shown: false) }
@@ -555,7 +555,7 @@ struct TerminalFilesView: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     .accessibilityIdentifier("queue-bytes")
                 if let offset = file?.resumedFrom, offset > 0 {
-                    Text("自 \(Self.bytes(offset)) 继续")
+                    Text(L("自 \(Self.bytes(offset)) 继续"))
                         .font(.caption2).foregroundStyle(.secondary)
                         .accessibilityIdentifier("queue-resumed-from")
                 }
@@ -569,7 +569,7 @@ struct TerminalFilesView: View {
                                  ? .orange : .secondary)
                 .accessibilityIdentifier("queue-state")
             if let offset = file?.resumedFrom, offset > 0 {
-                Text("自 \(Self.bytes(offset)) 继续")
+                Text(L("自 \(Self.bytes(offset)) 继续"))
                     .font(.caption2).foregroundStyle(.secondary)
                     .accessibilityIdentifier("queue-resumed-from")
             }
@@ -580,30 +580,30 @@ struct TerminalFilesView: View {
     /// be continued, and never while something is already running on this pane.
     @ViewBuilder private func resumeControls(_ task: TransferTask) -> some View {
         if let file = task.files.first(where: \.canContinue), !files.transferring {
-            Button(task.resumableCount > 1 ? "继续传输 \(task.resumableCount) 项" : "继续传输") {
+            Button(task.resumableCount > 1 ? L("继续传输 \(task.resumableCount) 项") : L("继续传输")) {
                 files.continueResumable()
             }
             .buttonStyle(.borderless).font(.caption)
-            .help("用原来的 transfer_id 从已写入的位置继续，不重新复制已完成的字节")
+            .help(L("用原来的 transfer_id 从已写入的位置继续，不重新复制已完成的字节"))
             .accessibilityIdentifier("file-continue-transfer")
             if let reason = file.reason {
                 Image(systemName: "info.circle").font(.caption).foregroundStyle(.secondary)
                     .help(reason)
-                    .accessibilityLabel("失败原因")
+                    .accessibilityLabel(L("失败原因"))
             }
         } else if task.state == .restartRequired, let file = task.files.first(where: { $0.state == .restartRequired }) {
-            Button("重新开始") { restarting = file }
+            Button(L("重新开始")) { restarting = file }
                 .buttonStyle(.borderless).font(.caption)
-                .help("使用新的 transfer_id 从头复制。之前的部分文件会保留在磁盘上。")
+                .help(L("使用新的 transfer_id 从头复制。之前的部分文件会保留在磁盘上。"))
                 .accessibilityIdentifier("file-restart-transfer")
             Image(systemName: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
-                .help(file.reason ?? "daemon 拒绝继续这个部分文件。")
-                .accessibilityLabel("需要重新开始")
+                .help(file.reason ?? L("daemon 拒绝继续这个部分文件。"))
+                .accessibilityLabel(L("需要重新开始"))
                 .accessibilityIdentifier("file-restart-reason")
         } else if task.state == .unconfirmed {
-            Button("刷新核对") { files.navigate(task.direction.other, files.browser(task.direction.other).path) }
+            Button(L("刷新核对")) { files.navigate(task.direction.other, files.browser(task.direction.other).path) }
                 .buttonStyle(.borderless).font(.caption)
-                .help("上一次请求的结果未知。先刷新目录核对目标，不会自动重发。")
+                .help(L("上一次请求的结果未知。先刷新目录核对目标，不会自动重发。"))
                 .accessibilityIdentifier("file-verify-transfer")
         }
     }
@@ -613,9 +613,9 @@ struct TerminalFilesView: View {
     /// easy to see and to audit.
     @ViewBuilder private func foldedResumeButton(_ task: TransferTask) -> some View {
         if !files.transferring, task.resumableCount > 0 {
-            Button("继续") { files.continueResumable() }
+            Button(L("继续")) { files.continueResumable() }
                 .buttonStyle(.borderless).font(.caption2)
-                .help("用原来的 transfer_id 继续传输")
+                .help(L("用原来的 transfer_id 继续传输"))
                 .accessibilityIdentifier("file-continue-transfer-folded")
         }
     }
@@ -632,7 +632,7 @@ struct TerminalFilesView: View {
                 Text(task.summary).font(.caption).lineLimit(1).truncationMode(.middle)
             }
             .buttonStyle(.plain)
-            .help("\(task.summary)\n目标 \(task.destination)")
+            .help(L("\(task.summary)\n目标 \(task.destination)"))
             .accessibilityIdentifier("queue-target-folded")
             if task.isRunning, let file = task.progressFile,
                let bytes = file.bytes, let total = file.total, total > 0 {
@@ -644,7 +644,7 @@ struct TerminalFilesView: View {
             Spacer(minLength: 4)
             foldedResumeButton(task)
             if files.transferring {
-                Button(files.stopping ? "正在取消…" : "取消") { files.cancelTransfer() }
+                Button(files.stopping ? L("正在取消…") : L("取消")) { files.cancelTransfer() }
                     .buttonStyle(.borderless).font(.caption2)
                     .disabled(files.stopping)
                     .accessibilityIdentifier("file-cancel-transfer-folded")
@@ -677,7 +677,7 @@ struct TerminalFilesView: View {
                 .accessibilityIdentifier("file-status")
             Spacer()
             if files.transferring {
-                Button(files.stopping ? "正在取消…" : "取消传输") { files.cancelTransfer() }
+                Button(files.stopping ? L("正在取消…") : L("取消传输")) { files.cancelTransfer() }
                     .disabled(files.stopping).accessibilityIdentifier("file-cancel-transfer")
             }
         }
@@ -699,14 +699,14 @@ struct TerminalFilesView: View {
     private static func kind(_ entry: FileEntry) -> String {
         switch entry.kind {
         case .directory:
-            return "文件夹"
+            return L("文件夹")
         case .symlink:
-            return "链接"
+            return L("链接")
         case .other:
-            return "其他"
+            return L("其他")
         case .regular:
             let suffix = (entry.name as NSString).pathExtension
-            return suffix.isEmpty ? "文件" : "\(suffix.uppercased()) 文件"
+            return suffix.isEmpty ? L("文件") : L("\(suffix.uppercased()) 文件")
         }
     }
 
@@ -729,7 +729,7 @@ struct TerminalFilesView: View {
     private func openPreview(_ side: FileSide, entry: FileEntry) {
         guard side == .local || remoteEnabled else { return }
         guard entry.kind == .regular else {
-            files.note(entry.isDirectory ? "目录不能预览；双击进入" : "只能预览普通文件")
+            files.note(entry.isDirectory ? L("目录不能预览；双击进入") : L("只能预览普通文件"))
             return
         }
         files.previewFile(side, entry: entry)
@@ -743,7 +743,7 @@ struct TerminalFilesView: View {
         let browser = files.browser(side)
         guard browser.hasListing else { return }
         guard let entry = browser.selectedFile else {
-            files.note(browser.selected.isEmpty ? "先选中一个普通文件再按空格预览" : "一次只能预览一个普通文件")
+            files.note(browser.selected.isEmpty ? L("先选中一个普通文件再按空格预览") : L("一次只能预览一个普通文件"))
             return
         }
         files.previewFile(side, entry: entry)
@@ -770,9 +770,9 @@ struct TerminalFilesView: View {
         if let entry = action.entry {
             guard !entry.name.utf8.elementsEqual(newName.utf8) else { return }
             files.change(action.side, FileRequest(operation: .rename, path: FilePath.join(action.directory, entry.name), to: path),
-                         label: "已重命名为 \(newName)")
+                         label: L("已重命名为 \(newName)"))
         } else {
-            files.change(action.side, FileRequest(operation: .mkdir, path: path), label: "已创建目录 \(newName)")
+            files.change(action.side, FileRequest(operation: .mkdir, path: path), label: L("已创建目录 \(newName)"))
         }
     }
 

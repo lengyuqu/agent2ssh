@@ -67,7 +67,7 @@ struct TerminalPage: View {
                     // a live resize never reaches the store.
                     layout.setHeight((current - value.translation.height) / max(1, mainHeight))
                 })
-            .help("拖动调整文件面板高度")
+            .help(L("拖动调整文件面板高度"))
     }
 
     private func sessionNotice(_ session: TerminalSession) -> some View {
@@ -75,22 +75,22 @@ struct TerminalPage: View {
             Image(systemName: session.error == nil ? "terminal" : "exclamationmark.triangle.fill")
                 .foregroundStyle(session.error == nil ? Color.secondary : .orange)
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.error ?? "SSH 连接已结束，仍可查看输出。")
+                Text(session.error ?? L("SSH 连接已结束，仍可查看输出。"))
                     .textSelection(.enabled)
                     .accessibilityIdentifier("terminal-error")
                 if !session.isClosed {
-                    Text("请核对远端输入行。如需清除残留输入，可按 Control-C。")
+                    Text(L("请核对远端输入行。如需清除残留输入，可按 Control-C。"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer()
             if session.isClosed {
                 if workspace.hosts.contains(where: session.matches) {
-                    Button("重新连接") { workspace.openTerminal(for: session.host, reopening: session) }
+                    Button(L("重新连接")) { workspace.openTerminal(for: session.host, reopening: session) }
                         .disabled(!workspace.available)
                         .accessibilityIdentifier("reopen-terminal")
                 } else {
-                    Button("选择主机", action: search)
+                    Button(L("选择主机"), action: search)
                 }
             }
         }
@@ -115,49 +115,49 @@ struct TerminalPage: View {
                 Text(welcomeTitle(selected)).font(.title2.weight(.semibold)).lineLimit(2)
                 if !workspace.available {
                     Text(workspace.status).textSelection(.enabled).accessibilityIdentifier("welcome-status")
-                    Text(workspace.discovering ? "正在连接本地服务，尚未读取主机列表。"
-                         : "请确认本地 daemon 已启动，或先打开诊断。")
+                    Text(workspace.discovering ? L("正在连接本地服务，尚未读取主机列表。")
+                         : L("请确认本地 daemon 已启动，或先打开诊断。"))
                         .font(.callout).foregroundStyle(.secondary)
                 } else if let selected {
                     Text(selected.address).monospaced().textSelection(.enabled).foregroundStyle(.secondary)
                 } else if workspace.hosts.isEmpty {
-                    Text(workspace.canWriteHosts ? "填写 SSH 连接信息，或从已有配置导入。"
-                         : "当前 daemon 不支持写入主机，请在现有桌面版中添加。")
+                    Text(workspace.canWriteHosts ? L("填写 SSH 连接信息，或从已有配置导入。")
+                         : L("当前 daemon 不支持写入主机，请在现有桌面版中添加。"))
                         .accessibilityIdentifier("welcome-empty-detail")
                 } else {
-                    Text("双击左侧主机，或搜索后按回车连接。").foregroundStyle(.secondary)
+                    Text(L("双击左侧主机，或搜索后按回车连接。")).foregroundStyle(.secondary)
                 }
             }
             HStack(spacing: 10) {
                 if !workspace.available {
                     if workspace.discovering { ProgressView().controlSize(.small) }
                     else {
-                        Button("重试") { workspace.retry() }
+                        Button(L("重试")) { workspace.retry() }
                             .accessibilityIdentifier("welcome-retry")
                     }
                 } else if let selected {
-                    Button("打开终端", systemImage: "terminal") { open(selected.name, false) }
+                    Button(L("打开终端"), systemImage: "terminal") { open(selected.name, false) }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("welcome-connect")
                 } else if !workspace.hosts.isEmpty {
-                    Button("搜索主机  ⌘F", systemImage: "magnifyingglass", action: search)
+                    Button(L("搜索主机  ⌘F"), systemImage: "magnifyingglass", action: search)
                         .buttonStyle(.borderedProminent)
                 }
                 if workspace.available && selected == nil {
                     if workspace.canWriteHosts {
-                        Button("新增主机", systemImage: "plus") { action = .create }
+                        Button(L("新增主机"), systemImage: "plus") { action = .create }
                             .accessibilityIdentifier("welcome-create")
                     }
                     if workspace.canImportHosts && workspace.hosts.isEmpty {
-                        Button("导入 SSH 配置") { action = .importConfig }
+                        Button(L("导入 SSH 配置")) { action = .importConfig }
                             .accessibilityIdentifier("welcome-import")
                     }
                 }
             }.controlSize(.large)
             if workspace.available && !workspace.hosts.isEmpty {
                 HStack(spacing: 18) {
-                    hint("⌘T", "新建标签页")
-                    hint("⌘1–9", "切换标签页")
+                    hint("⌘T", L("新建标签页"))
+                    hint("⌘1–9", L("切换标签页"))
                 }.padding(.top, 8)
             }
         }
@@ -173,10 +173,10 @@ struct TerminalPage: View {
 
     private func welcomeTitle(_ selected: Host?) -> String {
         if !workspace.available {
-            return workspace.discovering ? "正在连接本地服务" : "本地服务不可用"
+            return workspace.discovering ? L("正在连接本地服务") : L("本地服务不可用")
         }
         if let selected { return selected.name }
-        return workspace.hosts.isEmpty ? "添加第一台主机" : "连接到主机"
+        return workspace.hosts.isEmpty ? L("添加第一台主机") : L("连接到主机")
     }
 
     private func hint(_ key: String, _ text: String) -> some View {
@@ -242,26 +242,26 @@ private struct TerminalTabBar: View {
 
     private var tools: some View {
         HStack(spacing: 4) {
-            Button("新建标签页", systemImage: "plus", action: newTab)
+            Button(L("新建标签页"), systemImage: "plus", action: newTab)
                 .disabled(!workspace.available)
-                .help("为 \(workspace.terminal?.host ?? "当前主机") 新建终端标签页  ⌘T")
+                .help(L("为 \(workspace.terminal?.host ?? L("当前主机")) 新建终端标签页  ⌘T"))
                 .accessibilityIdentifier("new-terminal-tab")
             splitMenu
             SnippetMenu(workspace: workspace, pageDisplayed: workspace.tabs.displayed)
             filesButton
             Menu {
-                Button("命名当前标签页…") { renaming = workspace.tabs.currentTab }
+                Button(L("命名当前标签页…")) { renaming = workspace.tabs.currentTab }
                     .accessibilityIdentifier("rename-current-tab")
                 Divider()
                 // PM17: one command to several already-connected terminals.
                 // A sheet, not a resident toolbar, and not a keyboard mode.
-                Button("广播到已连接终端…", systemImage: "antenna.radiowaves.left.and.right") {
+                Button(L("广播到已连接终端…"), systemImage: "antenna.radiowaves.left.and.right") {
                     workspace.openBroadcast()
                 }
                 .disabled(workspace.broadcastCandidates().count < 2)
                 .help(workspace.broadcastCandidates().count < 2
-                      ? "至少需要两个已连接的终端"
-                      : "向多个已连接的终端各发送一条命令")
+                      ? L("至少需要两个已连接的终端")
+                      : L("向多个已连接的终端各发送一条命令"))
                 .accessibilityIdentifier("open-broadcast")
                 Divider()
                 ForEach(workspace.tabs.tabs) { tab in
@@ -276,7 +276,7 @@ private struct TerminalTabBar: View {
                 Image(systemName: "chevron.down")
             }
             .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-            .help("全部终端标签页")
+            .help(L("全部终端标签页"))
             .accessibilityIdentifier("terminal-list")
         }
         .buttonStyle(.plain).labelStyle(.iconOnly)
@@ -285,12 +285,12 @@ private struct TerminalTabBar: View {
 
     private var filesButton: some View {
         let open = layout.visible(.files)
-        return Button(open ? "收起文件" : "打开文件", systemImage: open ? "folder.fill" : "folder") {
+        return Button(open ? L("收起文件") : L("打开文件"), systemImage: open ? "folder.fill" : "folder") {
             layout.set(.files, shown: !layout.shown(.files))
             if !layout.shown(.files) { workspace.terminal?.focus() }
         }
         .disabled(!layout.shown(.files) && !(workspace.supportsTerminalFiles && workspace.terminal?.canUseFiles == true))
-        .help(workspace.supportsTerminalFiles ? "当前终端的文件  ⌘⇧F" : "当前 daemon 不提供终端文件管理")
+        .help(workspace.supportsTerminalFiles ? L("当前终端的文件  ⌘⇧F") : L("当前 daemon 不提供终端文件管理"))
         .keyboardShortcut("f", modifiers: [.command, .shift])
         .accessibilityIdentifier("toggle-terminal-files")
     }
@@ -299,7 +299,7 @@ private struct TerminalTabBar: View {
         let selected = workspace.selected.flatMap { name in workspace.hosts.first { $0.name == name } }
         return Menu {
             ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
-                Button("\(direction.title)：当前格 \(workspace.terminal?.title ?? "")", systemImage: direction.icon) {
+                Button(L("\(direction.title)：当前格 \(workspace.terminal?.title ?? "")"), systemImage: direction.icon) {
                     workspace.splitTerminal(direction)
                 }
                 .disabled(!workspace.canSplit(direction))
@@ -307,7 +307,7 @@ private struct TerminalTabBar: View {
             if let selected, workspace.terminal?.matches(selected) != true {
                 Divider()
                 ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
-                    Button("\(direction.title)：\(selected.name)", systemImage: direction.icon) {
+                    Button(L("\(direction.title)：\(selected.name)"), systemImage: direction.icon) {
                         workspace.splitTerminal(direction, host: selected.name)
                     }
                     .disabled(!workspace.canSplit(direction, host: selected.name))
@@ -315,11 +315,11 @@ private struct TerminalTabBar: View {
             }
         } label: {
             Image(systemName: "rectangle.split.2x1")
-                .accessibilityLabel("终端分屏")
+                .accessibilityLabel(L("终端分屏"))
         }
         .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
         .help(TerminalSplitDirection.allCases.allSatisfy(workspace.tabs.canSplit)
-              ? "终端分屏  ⌘D / ⌘⇧D" : "空间不足时可放大窗口或收起侧栏、文件面板")
+              ? L("终端分屏  ⌘D / ⌘⇧D") : L("空间不足时可放大窗口或收起侧栏、文件面板"))
         .accessibilityIdentifier("terminal-split-menu")
     }
 
@@ -345,15 +345,15 @@ private struct TerminalTabBar: View {
                     if sessions.count > 1 {
                         Text(sessions.count.formatted()).font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
-                            .accessibilityLabel("\(sessions.count) 个终端")
+                            .accessibilityLabel(L("\(sessions.count) 个终端"))
                     }
                     if transferring > 0 {
                         Image(systemName: "arrow.up.arrow.down").font(.caption2)
-                            .accessibilityLabel("\(transferring) 个文件传输")
+                            .accessibilityLabel(L("\(transferring) 个文件传输"))
                     }
                     if sessions.contains(where: \.hasNewOutput) {
                         Image(systemName: "circle.fill").font(.system(size: 5)).foregroundStyle(.blue)
-                            .accessibilityLabel("后台有新输出")
+                            .accessibilityLabel(L("后台有新输出"))
                     }
                 }
                 .frame(minWidth: 66, maxWidth: 168, minHeight: density.tabHeight - 6, alignment: .leading)
@@ -369,9 +369,9 @@ private struct TerminalTabBar: View {
                     .frame(width: 19, height: 22).contentShape(Rectangle())
             }
             .foregroundStyle(.secondary)
-            .accessibilityLabel("关闭 \(tab.title)")
+            .accessibilityLabel(L("关闭 \(tab.title)"))
             .accessibilityIdentifier(active ? "close-terminal" : "close-tab-\(tab.id)")
-            .help("关闭 \(tab.title)")
+            .help(L("关闭 \(tab.title)"))
         }
         .padding(.leading, 10).padding(.trailing, 4)
         .background(active ? Color(red: 0.055, green: 0.067, blue: 0.086) : Color.white.opacity(0.055),
@@ -382,11 +382,11 @@ private struct TerminalTabBar: View {
         .help("\(tab.address) · \(tab.active.status)")
         .contextMenu {
             if workspace.hosts.contains(where: tab.active.matches) {
-                Button("为 \(tab.active.host) 新建标签页") { workspace.openTerminal(for: tab.active.host, newTab: true) }
+                Button(L("为 \(tab.active.host) 新建标签页")) { workspace.openTerminal(for: tab.active.host, newTab: true) }
             }
-            Button("命名标签页…") { renaming = tab }
+            Button(L("命名标签页…")) { renaming = tab }
             Divider()
-            Button("关闭此标签页") { workspace.requestCloseTab(tab) }
+            Button(L("关闭此标签页")) { workspace.requestCloseTab(tab) }
         }
     }
 }
@@ -403,17 +403,17 @@ private struct TabTitleEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("命名标签页").font(.headline)
+            Text(L("命名标签页")).font(.headline)
             Text("\(tab.defaultTitle)  ·  \(tab.address)")
                 .font(.callout).foregroundStyle(.secondary)
-            TextField("查看日志", text: $draft)
+            TextField(L("查看日志"), text: $draft)
                 .accessibilityIdentifier("tab-nickname")
-            Text("仅在此标签页显示，留空可恢复默认名称。")
+            Text(L("仅在此标签页显示，留空可恢复默认名称。"))
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                Button("取消", role: .cancel) { dismiss() }
-                Button("完成") {
+                Button(L("取消"), role: .cancel) { dismiss() }
+                Button(L("完成")) {
                     tab.nickname = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                     dismiss()
                 }

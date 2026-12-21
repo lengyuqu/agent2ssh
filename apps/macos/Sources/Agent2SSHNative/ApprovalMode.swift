@@ -33,18 +33,18 @@ enum ApprovalMode: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .ask: "询问"
-        case .auto: "自动"
-        case .full: "完全放行审批"
+        case .ask: L("询问")
+        case .auto: L("自动")
+        case .full: L("完全放行审批")
         }
     }
 
     /// One line, in the user's language, that matches what the daemon does.
     var summary: String {
         switch self {
-        case .ask: "命中审批策略或高风险时请求人工确认。"
-        case .auto: "低、中风险自动放行；高风险仍需人工确认。"
-        case .full: "跳过适用的审批卡片。已阻止的规则、执行门禁、限额和审计照常生效。"
+        case .ask: L("命中审批策略或高风险时请求人工确认。")
+        case .auto: L("低、中风险自动放行；高风险仍需人工确认。")
+        case .full: L("跳过适用的审批卡片。已阻止的规则、执行门禁、限额和审计照常生效。")
         }
     }
 
@@ -53,11 +53,11 @@ enum ApprovalMode: String, CaseIterable, Identifiable, Sendable {
     var detail: String {
         switch self {
         case .ask:
-            "按审批策略与风险等级判断：命中策略的请求、以及未加 force 的高风险命令会请求人工确认。不是所有命令都会弹卡。"
+            L("按审批策略与风险等级判断：命中策略的请求、以及未加 force 的高风险命令会请求人工确认。不是所有命令都会弹卡。")
         case .auto:
-            "由现有风险规则决定：低风险与中风险自动放行，高风险仍然请求人工确认。被阻止的命令在任何模式下都不会执行。"
+            L("由现有风险规则决定：低风险与中风险自动放行，高风险仍然请求人工确认。被阻止的命令在任何模式下都不会执行。")
         case .full:
-            "跳过适用的审批请求，因此不会再出现审批卡片。但被阻止的命令、执行门禁暂停、执行限额和审计记录依然生效——这是「不再询问」，不是「取消全部限制」。切换模式也不会替你处理已经存在的审批请求。"
+            L("跳过适用的审批请求，因此不会再出现审批卡片。但被阻止的命令、执行门禁暂停、执行限额和审计记录依然生效——这是「不再询问」，不是「取消全部限制」。切换模式也不会替你处理已经存在的审批请求。")
         }
     }
 
@@ -106,8 +106,8 @@ struct ApprovalModeState: Equatable, Sendable {
     /// What to show. An unknown mode is never presented as a known one.
     var displayTitle: String {
         if let mode { return mode.title }
-        if let unknownMode { return "未知模式（\(unknownMode)）" }
-        return "状态未知"
+        if let unknownMode { return L("未知模式（\(unknownMode)）") }
+        return L("状态未知")
     }
 
     /// Whether the risky badge should be shown. Only a *known* `full` counts: an
@@ -165,7 +165,7 @@ final class ApprovalModeConfirmationModel {
     func instanceDidChange() {
         if pending != nil {
             pending = nil
-            notice = "daemon 实例已变化，之前未确认的「完全放行审批」切换已失效，请重新读取状态后再次选择。"
+            notice = L("daemon 实例已变化，之前未确认的「完全放行审批」切换已失效，请重新读取状态后再次选择。")
         }
     }
 

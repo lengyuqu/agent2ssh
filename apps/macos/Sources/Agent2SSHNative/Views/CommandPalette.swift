@@ -1,0 +1,325 @@
+import AppKit
+import SwiftUI
+
+/// ⌘⇧P — the global command palette. It only navigates, selects existing
+/// objects and pre-fills existing surfaces; it has no action that approves,
+/// rejects, deletes, resets config or runs a command by itself.
+struct CommandPalette: View {
+    let workspace: Workspace
+    let onChoose: (PaletteDestination) -> Void
+    let onClose: () -> Void
+
+    @State private var state: PaletteState
+    @State private var notice: String?
+    @State private var paletteWindow: NSWindow?
+    @State private var keyMonitor: Any?
+    @FocusState private var searchFocused: Bool
+
+    init(workspace: Workspace, initialQuery: String = "",
+         onChoose: @escaping (PaletteDestination) -> Void = { _ in },
+         onClose: @escaping () -> Void = {}) {
+        self.workspace = workspace
+        self.onChoose = onChoose
+        self.onClose = onClose
+        _state = State(initialValue: PaletteState(query: initialQuery, openedRevision: workspace.hostRevision))
+    }
+
+    private var commands: [PaletteCommand] {
+        if PaletteSearch.isMCPQuery(state.query) {
+            return PaletteModel.mcpCommands(query: state.query)
+        }
+        return PaletteSearch.filter(PaletteModel.commands(for: workspace), query: state.query)
+    }
+
+    private func grouped(_ results: [PaletteCommand]) -> [(PaletteGroup, [PaletteCommand])] {
+        return PaletteGroup.allCases.compactMap { group in
+            let rows = results.filter { $0.group == group }
+            return rows.isEmpty ? nil : (group, rows)
+        }
+    }
+
+    var body: some View {
+        let results = commands
+        let groups = grouped(results)
+        ZStack(alignment: .top) {
+            Color.black.opacity(0.18)
+                .ignoresSafeArea()
+                .onTapGesture { onClose() }
+                .accessibilityHidden(true)
+            VStack(spacing: 0) {
+                searchField
+                Divider()
+                if groups.isEmpty {
+                    emptyState
+                } else {
+                    resultList(groups)
+                }
+                Divider()
+                footer
+            }
+            .frame(width: 620)
+            .frame(maxHeight: 460)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.14)))
+            .shadow(color: .black.opacity(0.28), radius: 22, x: 0, y: 10)
+            .padding(.top, 72)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("command-palette")
+        }
+        .background(WindowAccessor { window in
+            if paletteWindow !== window { paletteWindow = window }
+        })
+        .onAppear {
+            syncSelection()
+            installKeyMonitor()
+            DispatchQueue.main.async { searchFocused = true }
+        }
+        .onDisappear { removeKeyMonitor() }
+        .onChange(of: workspace.hostRevision) { _, revision in
+            state.syncRevision(revision)
+            syncSelection()
+        }
+        .onChange(of: results) { _, _ in
+            syncSelection()
+        }
+        .onChange(of: state.query) { _, _ in
+            notice = nil
+            syncSelection()
+        }
+    }
+
+    private func syncSelection() {
+        let results = commands
+        state.refresh(results: results)
+    }
+
+    // MARK: Search field
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: PaletteSearch.isMCPQuery(state.query) ? "puzzlepiece.extension" : "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField(L("搜索页面、主机、动作、设置或片段，输入 > 查找 MCP 工具"), text: $state.query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .focused($searchFocused)
+                .accessibilityIdentifier("palette-search")
+            if !state.query.isEmpty {
+                Button { state.query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help(L("清空搜索")).accessibilityLabel(L("清空搜索"))
+                    .accessibilityIdentifier("palette-clear")
+            }
+            Text(PaletteSearch.isMCPQuery(state.query) ? L("MCP 工具名") : "⌘⇧P")
+                .font(.caption2).foregroundStyle(.tertiary)
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+    }
+
+    // MARK: Results
+
+    private func resultList(_ groups: [(PaletteGroup, [PaletteCommand])]) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1, pinnedViews: []) {
+                    ForEach(groups, id: \.0) { group, rows in
+                        Text(group.title)
+                            .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 3)
+                            .accessibilityIdentifier("palette-group-\(group.rawValue)")
+                        ForEach(rows) { command in
+                            row(command)
+                                .id(command.id)
+                        }
+                    }
+                }
+                .padding(.bottom, 6)
+            }
+            .frame(maxHeight: 360)
+            .onChange(of: state.selectedID) { _, id in
+                guard let id else { return }
+                withAnimation(.easeInOut(duration: 0.12)) { proxy.scrollTo(id, anchor: .center) }
+            }
+            .accessibilityIdentifier("palette-results")
+        }
+    }
+
+    private func row(_ command: PaletteCommand) -> some View {
+        let selected = state.selectedID == command.id
+        return Button {
+            choose(command)
+        } label: {
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: command.systemImage)
+                    .font(.system(size: 13))
+                    .frame(width: 20)
+                    .foregroundStyle(command.isEnabled ? Color.accentColor : Color.secondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(command.title)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(command.isEnabled ? Color.primary : Color.secondary)
+                        .lineLimit(1)
+                    Text(command.detail)
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(2).multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if case .disabled(let reason) = command.availability {
+                        Text(L("不可用：\(reason)"))
+                            .font(.caption2).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 6)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(command.group.title).font(.caption2).foregroundStyle(.tertiary)
+                    if let shortcut = command.shortcut {
+                        Text(shortcut).font(.caption2.monospaced())
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 3))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.accentColor.opacity(0.16) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6))
+            .padding(.horizontal, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(rowLabel(command))
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityIdentifier("palette-row-\(command.id)")
+    }
+
+    private func rowLabel(_ command: PaletteCommand) -> String {
+        var parts = [command.title, command.group.title, command.detail]
+        if let shortcut = command.shortcut { parts.append(shortcut) }
+        if case .disabled(let reason) = command.availability { parts.append(L("不可用：\(reason)")) }
+        return parts.joined(separator: L("，"))
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 6) {
+            Image(systemName: PaletteSearch.isMCPQuery(state.query) ? "puzzlepiece.extension" : "magnifyingglass")
+                .font(.title3).foregroundStyle(.secondary)
+            if PaletteSearch.isMCPQuery(state.query) {
+                Text(L("没有匹配的 MCP 工具名")).font(.callout)
+                Text(L("输入 > 后跟工具名片段，例如 >ssh_exec、>resident_session。MCP 工具只映射到已有原生界面，不会在面板中执行。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(L("没有匹配的动作或主机")).font(.callout)
+                Text(state.query.isEmpty ? L("当前没有可用动作。") : L("尝试更短的关键词，或输入 > 查找 MCP 工具对应的原生功能。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 24).padding(.vertical, 26)
+        .frame(maxWidth: .infinity)
+        .accessibilityIdentifier("palette-empty")
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            if let notice {
+                Text(notice).font(.caption2).foregroundStyle(.orange).lineLimit(1)
+                    .accessibilityIdentifier("palette-notice")
+            } else {
+                Text(L("↑↓ 选择 · ↵ 确认 · Esc 清空/关闭 · 输入 > 查找 MCP 工具名"))
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Text(L("\(commands.count) 项")).font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
+                .accessibilityIdentifier("palette-count")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 7)
+        .background(Color.primary.opacity(0.025))
+    }
+
+    // MARK: Key handling
+
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.window === paletteWindow else { return event }
+            return handleKey(event) ? nil : event
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+    }
+
+    /// Returns true when the event was consumed. During IME composition the
+    /// event always passes through so the input method can commit or cancel.
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard let key = PaletteEventRouter.paletteKey(forKeyCode: event.keyCode) else { return false }
+        let editor = event.window?.firstResponder as? NSTextView
+        let composing = editor?.hasMarkedText() == true
+        if !composing, state.openedRevision != workspace.hostRevision {
+            state.syncRevision(workspace.hostRevision)
+            return true
+        }
+        let results = commands
+        let decision = PaletteKeyPolicy.decide(key, isComposing: composing, query: state.query,
+                                               hasSelection: state.selectedID != nil,
+                                               resultCount: results.count)
+        switch decision {
+        case .handledByIME, .passThrough:
+            return false
+        case .move(let delta):
+            state.move(delta, results: results)
+            notice = nil
+            return true
+        case .execute:
+            guard let selected = state.selected(in: results) else { return true }
+            choose(selected)
+            return true
+        case .clearQuery:
+            state.query = ""
+            notice = nil
+            return true
+        case .close:
+            onClose()
+            return true
+        }
+    }
+
+    private func choose(_ command: PaletteCommand) {
+        guard state.openedRevision == workspace.hostRevision,
+              commands.contains(command) else {
+            state.syncRevision(workspace.hostRevision)
+            syncSelection()
+            return
+        }
+        guard command.isEnabled else {
+            notice = command.availability.reason ?? L("该动作当前不可用")
+            return
+        }
+        onChoose(command.destination)
+    }
+}
+
+/// Reports the hosting window once the view is in the hierarchy, so the local
+/// key monitor only consumes keys sent to the palette's own window.
+private struct WindowAccessor: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { [weak view] in onWindow(view?.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { [weak nsView] in onWindow(nsView?.window) }
+    }
+}

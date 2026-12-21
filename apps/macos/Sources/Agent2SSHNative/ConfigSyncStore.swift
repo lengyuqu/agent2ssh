@@ -43,15 +43,15 @@ struct ConfigSyncConfirmation: Identifiable, Equatable, Sendable {
     var title: String {
         switch kind {
         case .restore:
-            return "恢复配置快照？"
+            return L("恢复配置快照？")
         case .undoRestore:
-            return "撤销这次恢复？"
+            return L("撤销这次恢复？")
         case .delete:
-            return "删除配置快照？"
+            return L("删除配置快照？")
         case .applyTemplate:
-            return "应用配置模板？"
+            return L("应用配置模板？")
         case .sshExport:
-            return "导出 SSH 配置 include 文件？"
+            return L("导出 SSH 配置 include 文件？")
         }
     }
 
@@ -59,29 +59,29 @@ struct ConfigSyncConfirmation: Identifiable, Equatable, Sendable {
         switch kind {
         case .restore:
             guard let snapshot else { return "" }
-            return "将用快照「\(snapshot.displayLabel)」（\(snapshot.id)）覆盖当前便携配置（主机、分组、代理、审批与风险规则、剧本、策略与执行限额等），并移除快照中不存在的便携配置文件。\n\n恢复前 daemon 会自动创建 pre-restore 快照，可用它撤销这次恢复。SSH 私钥、known_hosts 与终端录制不受影响。"
+            return L("将用快照「\(snapshot.displayLabel)」（\(snapshot.id)）覆盖当前便携配置（主机、分组、代理、审批与风险规则、剧本、策略与执行限额等），并移除快照中不存在的便携配置文件。\n\n恢复前 daemon 会自动创建 pre-restore 快照，可用它撤销这次恢复。SSH 私钥、known_hosts 与终端录制不受影响。")
         case .undoRestore:
             guard let snapshot else { return "" }
-            return "将用自动快照「\(snapshot.displayLabel)」（\(snapshot.id)）回写恢复前的配置，相当于撤销刚才的恢复。\n\n撤销本身也会再次确认；当前配置会变成该快照的内容。"
+            return L("将用自动快照「\(snapshot.displayLabel)」（\(snapshot.id)）回写恢复前的配置，相当于撤销刚才的恢复。\n\n撤销本身也会再次确认；当前配置会变成该快照的内容。")
         case .delete:
             guard let snapshot else { return "" }
-            return "删除快照「\(snapshot.displayLabel)」（\(snapshot.id)）？\n\n删除后无法再用它恢复配置，其他快照不受影响，当前生效配置不会被修改。此操作不可撤销。"
+            return L("删除快照「\(snapshot.displayLabel)」（\(snapshot.id)）？\n\n删除后无法再用它恢复配置，其他快照不受影响，当前生效配置不会被修改。此操作不可撤销。")
         case .applyTemplate:
             guard let template else { return "" }
-            let files = template.files.isEmpty ? "模板列出的文件" : template.files.joined(separator: "、")
-            return "应用模板「\(template.name)」？\n\n将覆盖：\(files)。\n应用前 daemon 会自动创建 pre-template 快照用于撤销。policy.toml 立即生效；execution_limits.toml 需重启 daemon 后才生效。"
+            let files = template.files.isEmpty ? L("模板列出的文件") : template.files.joined(separator: L("、"))
+            return L("应用模板「\(template.name)」？\n\n将覆盖：\(files)。\n应用前 daemon 会自动创建 pre-template 快照用于撤销。policy.toml 立即生效；execution_limits.toml 需重启 daemon 后才生效。")
         case .sshExport:
-            return "将把 Agent2SSH 主机写入 SSH 配置 include 文件（默认 ~/.ssh/config.d/agent2ssh.conf，具体路径以 daemon 返回为准）。\n\n按当前策略为每台主机生成 Host 段并替换该 include 文件；不会直接覆盖 ~/.ssh/config 主文件。确认后才会写入。"
+            return L("将把 Agent2SSH 主机写入 SSH 配置 include 文件（默认 ~/.ssh/config.d/agent2ssh.conf，具体路径以 daemon 返回为准）。\n\n按当前策略为每台主机生成 Host 段并替换该 include 文件；不会直接覆盖 ~/.ssh/config 主文件。确认后才会写入。")
         }
     }
 
     var confirmTitle: String {
         switch kind {
-        case .restore: return "恢复快照"
-        case .undoRestore: return "撤销恢复"
-        case .delete: return "删除快照"
-        case .applyTemplate: return "应用模板"
-        case .sshExport: return "导出 include"
+        case .restore: return L("恢复快照")
+        case .undoRestore: return L("撤销恢复")
+        case .delete: return L("删除快照")
+        case .applyTemplate: return L("应用模板")
+        case .sshExport: return L("导出 include")
         }
     }
 }
@@ -267,11 +267,11 @@ final class ConfigSyncStore {
             if let plan = pendingConfirmation, let snapshot = plan.snapshot,
                !rows.contains(where: { $0.id == snapshot.id }) {
                 pendingConfirmation = nil
-                setError(for: plan, "快照列表已变化（「\(snapshot.displayLabel)」已不存在），旧确认已失效，未发送请求。请重新选择。")
+                setError(for: plan, L("快照列表已变化（「\(snapshot.displayLabel)」已不存在），旧确认已失效，未发送请求。请重新选择。"))
             }
         } catch {
             guard current == epoch else { return }
-            snapshotsError = describe(error, context: "读取快照列表")
+            snapshotsError = describe(error, context: L("读取快照列表"))
         }
     }
 
@@ -290,11 +290,11 @@ final class ConfigSyncStore {
             if let plan = pendingConfirmation, let template = plan.template,
                !rows.contains(where: { $0.id == template.id }) {
                 pendingConfirmation = nil
-                setError(for: plan, "模板列表已变化，旧确认已失效，未发送请求。请重新选择。")
+                setError(for: plan, L("模板列表已变化，旧确认已失效，未发送请求。请重新选择。"))
             }
         } catch {
             guard current == epoch else { return }
-            templatesError = describe(error, context: "读取模板列表")
+            templatesError = describe(error, context: L("读取模板列表"))
         }
     }
 
@@ -310,15 +310,15 @@ final class ConfigSyncStore {
             let created = try await service.createSnapshot(label: label.isEmpty ? nil : label)
             guard current == epoch else { return }
             snapshotLabel = ""
-            snapshotNotice = "已创建快照「\(created.displayLabel)」（\(created.id)），包含 \(created.files.count) 个文件。"
+            snapshotNotice = L("已创建快照「\(created.displayLabel)」（\(created.id)），包含 \(created.files.count) 个文件。")
             await loadSnapshots(force: true)
         } catch {
             guard current == epoch else { return }
             let failure = P3RequestFailure.classify(error)
-            snapshotError = failure.message(context: "创建快照")
+            snapshotError = failure.message(context: L("创建快照"))
             if failure.isUnknown {
                 await loadSnapshots(force: true)
-                snapshotNotice = "创建结果待确认：已重新读取快照列表供核对，未自动重发。"
+                snapshotNotice = L("创建结果待确认：已重新读取快照列表供核对，未自动重发。")
             }
         }
     }
@@ -326,7 +326,7 @@ final class ConfigSyncStore {
     func beginRestore(_ snapshot: ConfigSnapshotInfo, undo: Bool = false) {
         guard supportsSnapshots, bound, busyAction == nil, pendingConfirmation == nil else { return }
         guard snapshots.contains(where: { $0.id == snapshot.id }) else {
-            snapshotError = "快照「\(snapshot.displayLabel)」不在当前列表中，请刷新后再试。"
+            snapshotError = L("快照「\(snapshot.displayLabel)」不在当前列表中，请刷新后再试。")
             return
         }
         pendingConfirmation = ConfigSyncConfirmation(
@@ -337,7 +337,7 @@ final class ConfigSyncStore {
     func beginUndoLastRestore() {
         guard let restore = lastRestore else { return }
         guard snapshots.contains(where: { $0.id == restore.rollbackSnapshot.id }) else {
-            snapshotError = "自动快照「\(restore.rollbackSnapshotId)」尚未出现在列表中，请刷新快照列表后再试。"
+            snapshotError = L("自动快照「\(restore.rollbackSnapshotId)」尚未出现在列表中，请刷新快照列表后再试。")
             return
         }
         beginRestore(restore.rollbackSnapshot, undo: true)
@@ -346,7 +346,7 @@ final class ConfigSyncStore {
     func beginDelete(_ snapshot: ConfigSnapshotInfo) {
         guard supportsSnapshots, bound, busyAction == nil, pendingConfirmation == nil else { return }
         guard snapshots.contains(where: { $0.id == snapshot.id }) else {
-            snapshotError = "快照「\(snapshot.displayLabel)」不在当前列表中，请刷新后再试。"
+            snapshotError = L("快照「\(snapshot.displayLabel)」不在当前列表中，请刷新后再试。")
             return
         }
         pendingConfirmation = ConfigSyncConfirmation(
@@ -358,7 +358,7 @@ final class ConfigSyncStore {
     func beginApplyTemplate(_ template: ConfigTemplateInfo) {
         guard supportsTemplates, bound, busyAction == nil, pendingConfirmation == nil else { return }
         guard templates.contains(where: { $0.id == template.id }) else {
-            templateError = "模板「\(template.name)」不在当前列表中，请刷新后再试。"
+            templateError = L("模板「\(template.name)」不在当前列表中，请刷新后再试。")
             return
         }
         pendingConfirmation = ConfigSyncConfirmation(
@@ -377,18 +377,18 @@ final class ConfigSyncStore {
         guard let plan = pendingConfirmation else { return false }
         pendingConfirmation = nil
         guard plan.epoch == epoch else {
-            setError(for: plan, "daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。")
+            setError(for: plan, L("daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。"))
             return false
         }
         switch plan.kind {
         case .restore, .undoRestore:
             guard let snapshot = plan.snapshot else { return false }
             guard supportsSnapshots, let service else {
-                setError(for: plan, "当前 daemon 不支持本地配置快照，未发送请求。")
+                setError(for: plan, L("当前 daemon 不支持本地配置快照，未发送请求。"))
                 return false
             }
             guard snapshots.contains(where: { $0.id == snapshot.id }) else {
-                setError(for: plan, "快照列表已变化（目标不存在或已被删除），旧确认已失效，未发送请求。请刷新后重新选择。")
+                setError(for: plan, L("快照列表已变化（目标不存在或已被删除），旧确认已失效，未发送请求。请刷新后重新选择。"))
                 return false
             }
             await performRestore(snapshot, undo: plan.kind == .undoRestore, service: service)
@@ -396,11 +396,11 @@ final class ConfigSyncStore {
         case .delete:
             guard let snapshot = plan.snapshot else { return false }
             guard supportsSnapshots, let service else {
-                setError(for: plan, "当前 daemon 不支持本地配置快照，未发送请求。")
+                setError(for: plan, L("当前 daemon 不支持本地配置快照，未发送请求。"))
                 return false
             }
             guard snapshots.contains(where: { $0.id == snapshot.id }) else {
-                setError(for: plan, "快照列表已变化（目标不存在或已被删除），旧确认已失效，未发送请求。请刷新后重新选择。")
+                setError(for: plan, L("快照列表已变化（目标不存在或已被删除），旧确认已失效，未发送请求。请刷新后重新选择。"))
                 return false
             }
             await performDelete(snapshot, service: service)
@@ -408,11 +408,11 @@ final class ConfigSyncStore {
         case .applyTemplate:
             guard let template = plan.template else { return false }
             guard supportsTemplates, let service else {
-                setError(for: plan, "当前 daemon 不支持配置模板，未发送请求。")
+                setError(for: plan, L("当前 daemon 不支持配置模板，未发送请求。"))
                 return false
             }
             guard templates.contains(where: { $0.id == template.id }) else {
-                setError(for: plan, "模板列表已变化，旧确认已失效，未发送请求。请刷新后重新选择。")
+                setError(for: plan, L("模板列表已变化，旧确认已失效，未发送请求。请刷新后重新选择。"))
                 return false
             }
             await performApplyTemplate(template, service: service)
@@ -444,16 +444,16 @@ final class ConfigSyncStore {
             let response = try await service.restoreSnapshot(id: snapshot.id)
             guard current == epoch else { return }
             lastRestore = response
-            let prefix = undo ? "已撤销恢复，当前配置已回退到快照" : "已恢复快照"
-            snapshotNotice = "\(prefix)「\(response.restored.displayLabel)」。已生成自动快照「\(response.rollbackSnapshot.displayLabel)」（\(response.rollbackSnapshotId)），可用「撤销这次恢复」回退。配置已重新读取。"
+            let prefix = undo ? L("已撤销恢复，当前配置已回退到快照") : L("已恢复快照")
+            snapshotNotice = L("\(prefix)「\(response.restored.displayLabel)」。已生成自动快照「\(response.rollbackSnapshot.displayLabel)」（\(response.rollbackSnapshotId)），可用「撤销这次恢复」回退。配置已重新读取。")
             onConfigChanged?()
             await loadSnapshots(force: true)
         } catch {
             guard current == epoch else { return }
             let failure = P3RequestFailure.classify(error)
-            snapshotError = failure.message(context: "恢复快照")
+            snapshotError = failure.message(context: L("恢复快照"))
             if failure.isUnknown {
-                snapshotNotice = "恢复结果待确认：已重新读取快照与配置供核对，未自动重发。"
+                snapshotNotice = L("恢复结果待确认：已重新读取快照与配置供核对，未自动重发。")
                 onConfigChanged?()
                 await loadSnapshots(force: true)
             } else if failure.isUnsupported {
@@ -472,22 +472,22 @@ final class ConfigSyncStore {
             let deleted = try await service.deleteSnapshot(id: snapshot.id)
             guard current == epoch else { return }
             if deleted {
-                snapshotNotice = "已删除快照「\(snapshot.displayLabel)」（\(snapshot.id)）。"
+                snapshotNotice = L("已删除快照「\(snapshot.displayLabel)」（\(snapshot.id)）。")
             } else {
-                snapshotNotice = "快照「\(snapshot.id)」已不存在（可能已被删除），列表已刷新，配置未改变。"
+                snapshotNotice = L("快照「\(snapshot.id)」已不存在（可能已被删除），列表已刷新，配置未改变。")
             }
             if lastRestore?.rollbackSnapshot.id == snapshot.id { lastRestore = nil }
             await loadSnapshots(force: true)
         } catch {
             guard current == epoch else { return }
             let failure = P3RequestFailure.classify(error)
-            snapshotError = failure.message(context: "删除快照")
+            snapshotError = failure.message(context: L("删除快照"))
             if failure.isUnknown {
                 await loadSnapshots(force: true)
                 if snapshots.contains(where: { $0.id == snapshot.id }) {
-                    snapshotNotice = "删除结果待确认：回查列表中仍能找到该快照，未自动重发。请刷新核对。"
+                    snapshotNotice = L("删除结果待确认：回查列表中仍能找到该快照，未自动重发。请刷新核对。")
                 } else {
-                    snapshotNotice = "删除结果待确认：回查列表已找不到该快照。未自动重发。"
+                    snapshotNotice = L("删除结果待确认：回查列表已找不到该快照。未自动重发。")
                 }
             }
         }
@@ -503,17 +503,17 @@ final class ConfigSyncStore {
             let response = try await service.applyTemplate(id: template.id)
             guard current == epoch else { return }
             lastTemplateApply = ConfigTemplateApplyRecord(template: template, response: response)
-            let files = response.appliedFiles.isEmpty ? "（无文件）" : response.appliedFiles.joined(separator: "、")
-            templateNotice = "已应用模板「\(template.name)」：写入 \(files)。自动快照「\(response.rollbackSnapshot.displayLabel)」（\(response.rollbackSnapshotId)）可用于撤销。policy.toml 即时生效；execution_limits.toml 需重启 daemon 后生效。配置与快照已回读。"
+            let files = response.appliedFiles.isEmpty ? L("（无文件）") : response.appliedFiles.joined(separator: L("、"))
+            templateNotice = L("已应用模板「\(template.name)」：写入 \(files)。自动快照「\(response.rollbackSnapshot.displayLabel)」（\(response.rollbackSnapshotId)）可用于撤销。policy.toml 即时生效；execution_limits.toml 需重启 daemon 后生效。配置与快照已回读。")
             onConfigChanged?()
             await loadSnapshots(force: true)
             await loadTemplates(force: true)
         } catch {
             guard current == epoch else { return }
             let failure = P3RequestFailure.classify(error)
-            templateError = failure.message(context: "应用模板")
+            templateError = failure.message(context: L("应用模板"))
             if failure.isUnknown {
-                templateNotice = "模板应用结果待确认：已重新读取配置、模板与快照供核对，未自动重发。"
+                templateNotice = L("模板应用结果待确认：已重新读取配置、模板与快照供核对，未自动重发。")
                 onConfigChanged?()
                 await loadSnapshots(force: true)
                 await loadTemplates(force: true)
@@ -536,31 +536,31 @@ final class ConfigSyncStore {
             try TeamConfigExportSafety.validate(data)
             guard current == epoch else { return nil }
             let count = TeamConfigExportSafety.hostCount(data)
-            transportNotice = "已读取导出内容（\(count) 台主机）。请选择保存位置；导出不包含密码、私钥或 known_hosts。"
+            transportNotice = L("已读取导出内容（\(count) 台主机）。请选择保存位置；导出不包含密码、私钥或 known_hosts。")
             return ConfigExportPayload(data: data, hostCount: count, digest: P3Digest.sha256(data))
         } catch {
             guard current == epoch else { return nil }
             if let unsafe = error as? TeamConfigExportSafety.UnsafeExport {
                 transportError = unsafe.reason
             } else {
-                transportError = describe(error, context: "导出配置")
+                transportError = describe(error, context: L("导出配置"))
             }
             return nil
         }
     }
 
     func noteExportSaved(to url: URL) {
-        transportNotice = "已导出到 \(url.path)（不含密码、私钥及 known_hosts）。"
+        transportNotice = L("已导出到 \(url.path)（不含密码、私钥及 known_hosts）。")
         transportError = nil
     }
 
     func noteExportWriteFailed(_ message: String) {
-        transportError = "写入导出文件失败：\(message)"
+        transportError = L("写入导出文件失败：\(message)")
         transportNotice = nil
     }
 
     func noteExportCancelled() {
-        transportNotice = "已取消保存导出文件，未写入任何文件。"
+        transportNotice = L("已取消保存导出文件，未写入任何文件。")
         transportError = nil
     }
 
@@ -590,7 +590,7 @@ final class ConfigSyncStore {
             importDigest = digest
             importSourceURL = url
             importData = data
-            transportNotice = "已生成导入预览（文件含 \(hostCount) 台主机）。确认后才会写入；取消不会修改配置。"
+            transportNotice = L("已生成导入预览（文件含 \(hostCount) 台主机）。确认后才会写入；取消不会修改配置。")
         } catch {
             guard current == epoch else { return }
             if let unsafe = error as? TeamConfigExportSafety.UnsafeExport {
@@ -598,9 +598,9 @@ final class ConfigSyncStore {
             } else {
                 let failure = P3RequestFailure.classify(error)
                 if failure.isUnknown {
-                    transportError = "读取导入预览时连接中断，未写入任何配置，请重试。"
+                    transportError = L("读取导入预览时连接中断，未写入任何配置，请重试。")
                 } else {
-                    transportError = describe(error, context: "读取导入预览")
+                    transportError = describe(error, context: L("读取导入预览"))
                 }
             }
         }
@@ -613,7 +613,7 @@ final class ConfigSyncStore {
         importDigest = nil
         importSourceURL = nil
         importData = nil
-        transportNotice = "已取消导入预览，未写入任何配置。"
+        transportNotice = L("已取消导入预览，未写入任何配置。")
         transportError = nil
     }
 
@@ -623,7 +623,7 @@ final class ConfigSyncStore {
         guard let url = importSourceURL, let digest = importDigest,
               let frozen = importData, importPreview != nil else { return false }
         guard bound, let service else {
-            transportError = "daemon 未连接，未发送导入请求。"
+            transportError = L("daemon 未连接，未发送导入请求。")
             return false
         }
         // The confirmation must correspond to the bytes that were previewed.
@@ -634,12 +634,12 @@ final class ConfigSyncStore {
             currentData = try Data(contentsOf: url)
         } catch {
             clearImportPreview()
-            transportError = "无法重新读取导入文件：\(error.localizedDescription)。旧预览已作废，未写入任何配置。请重新选择并预览。"
+            transportError = L("无法重新读取导入文件：\(error.localizedDescription)。旧预览已作废，未写入任何配置。请重新选择并预览。")
             return false
         }
         guard P3Digest.sha256(currentData) == digest else {
             clearImportPreview()
-            transportError = "导入文件在预览后发生变化，旧预览已作废，未写入任何配置。请重新选择文件并预览。"
+            transportError = L("导入文件在预览后发生变化，旧预览已作废，未写入任何配置。请重新选择文件并预览。")
             return false
         }
         guard let current = begin(.importConfig) else { return false }
@@ -652,9 +652,9 @@ final class ConfigSyncStore {
             guard current == epoch else { return true }
             importResult = result
             clearImportPreview()
-            let rules = result.riskRulesImported ? "风险规则已导入" : "风险规则未变更"
-            let playbooks = result.playbooksImported ? "剧本已导入" : "剧本未变更"
-            transportNotice = "导入完成：新增 \(result.hostsAdded) 台，覆盖 \(result.hostsUpdated) 台，跳过 \(result.hostsSkipped) 台；\(rules)，\(playbooks)。配置已重新读取。"
+            let rules = result.riskRulesImported ? L("风险规则已导入") : L("风险规则未变更")
+            let playbooks = result.playbooksImported ? L("剧本已导入") : L("剧本未变更")
+            transportNotice = L("导入完成：新增 \(result.hostsAdded) 台，覆盖 \(result.hostsUpdated) 台，跳过 \(result.hostsSkipped) 台；\(rules)，\(playbooks)。配置已重新读取。")
             onConfigChanged?()
         } catch {
             guard current == epoch else { return true }
@@ -662,9 +662,9 @@ final class ConfigSyncStore {
             // cannot be repeated blindly.
             clearImportPreview()
             let failure = P3RequestFailure.classify(error)
-            transportError = failure.message(context: "导入配置")
+            transportError = failure.message(context: L("导入配置"))
             if failure.isUnknown {
-                transportNotice = "导入结果待确认：已重新读取主机与配置状态供核对，未自动重发。如需再次导入请重新选择文件并预览。"
+                transportNotice = L("导入结果待确认：已重新读取主机与配置状态供核对，未自动重发。如需再次导入请重新选择文件并预览。")
                 onConfigChanged?()
             }
         }
@@ -695,7 +695,7 @@ final class ConfigSyncStore {
             sshDiffError = nil
         } catch {
             guard current == epoch else { return }
-            sshDiffError = describe(error, context: "读取 SSH 配置差异")
+            sshDiffError = describe(error, context: L("读取 SSH 配置差异"))
         }
     }
 
@@ -714,14 +714,14 @@ final class ConfigSyncStore {
             let result = try await service.sshSyncExport()
             guard current == epoch else { return }
             lastSshExport = result
-            sshNotice = "已导出 \(result.hostsExported) 台主机到 SSH include 文件：\(result.path)。未改写 ~/.ssh/config 主文件。"
+            sshNotice = L("已导出 \(result.hostsExported) 台主机到 SSH include 文件：\(result.path)。未改写 ~/.ssh/config 主文件。")
             await loadSshSyncDiff(force: true)
         } catch {
             guard current == epoch else { return }
             let failure = P3RequestFailure.classify(error)
-            sshError = failure.message(context: "导出 SSH 配置")
+            sshError = failure.message(context: L("导出 SSH 配置"))
             if failure.isUnknown {
-                sshNotice = "导出结果待确认：未自动重发，请检查目标 include 文件或重新读取差异核对。"
+                sshNotice = L("导出结果待确认：未自动重发，请检查目标 include 文件或重新读取差异核对。")
                 await loadSshSyncDiff(force: true)
             }
         }

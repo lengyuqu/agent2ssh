@@ -11,16 +11,16 @@ struct ForwardRule: Decodable, Identifiable, Sendable, Equatable {
     enum Direction: String, Codable, Sendable, CaseIterable {
         case local, remote
 
-        var title: String { self == .local ? "本地转发" : "远程转发" }
-        var short: String { self == .local ? "本地" : "远程" }
+        var title: String { self == .local ? L("本地转发") : L("远程转发") }
+        var short: String { self == .local ? L("本地") : L("远程") }
 
         /// `-L` / `-R`, the shape people recognise from `ssh`.
         var flag: String { self == .local ? "-L" : "-R" }
 
         var summary: String {
             self == .local
-                ? "本机端口转发到远端目标（-L）"
-                : "远端端口转发回本机目标（-R）"
+                ? L("本机端口转发到远端目标（-L）")
+                : L("远端端口转发回本机目标（-R）")
         }
     }
 
@@ -59,11 +59,11 @@ struct ForwardStats: Decodable, Sendable, Equatable {
 
         var title: String {
             switch self {
-            case .starting: "正在启动"
-            case .active: "运行中"
-            case .stopped: "已停止"
-            case .error: "出错"
-            case .stoppingError: "停止时出错"
+            case .starting: L("正在启动")
+            case .active: L("运行中")
+            case .stopped: L("已停止")
+            case .error: L("出错")
+            case .stoppingError: L("停止时出错")
             }
         }
 
@@ -128,12 +128,12 @@ struct Tunnel: Identifiable, Sendable, Equatable {
     /// so the requested port is never rendered as the live one.
     var bindingSummary: String {
         if let port = listeningPort {
-            return "监听 \(rule.bindPort == 0 ? "自动分配" : "已请求") 端口 \(port)"
+            return L("监听 \(rule.bindPort == 0 ? L("自动分配") : L("已请求")) 端口 \(port)")
         }
         if rule.bindPort == 0 {
-            return stats == nil ? "绑定端口由 daemon 分配（状态未知）" : "绑定端口由 daemon 分配（未监听）"
+            return stats == nil ? L("绑定端口由 daemon 分配（状态未知）") : L("绑定端口由 daemon 分配（未监听）")
         }
-        return "绑定端口 \(rule.bindPort)（未监听）"
+        return L("绑定端口 \(rule.bindPort)（未监听）")
     }
 }
 
@@ -150,17 +150,17 @@ enum TunnelCapability {
 
     var title: String {
         switch self {
-        case .live: "实时统计可用"
-        case .withoutStats: "此 daemon 不提供隧道实时统计"
-        case .unsupported: "此 daemon 不提供隧道接口"
+        case .live: L("实时统计可用")
+        case .withoutStats: L("此 daemon 不提供隧道实时统计")
+        case .unsupported: L("此 daemon 不提供隧道接口")
         }
     }
 
     var detail: String {
         switch self {
         case .live: ""
-        case .withoutStats: "可以查看、启动、停止和删除已有规则；状态、连接数与流量需要更新 daemon 后才会显示。"
-        case .unsupported: "请更新本地服务后再管理隧道。"
+        case .withoutStats: L("可以查看、启动、停止和删除已有规则；状态、连接数与流量需要更新 daemon 后才会显示。")
+        case .unsupported: L("请更新本地服务后再管理隧道。")
         }
     }
 }
@@ -177,16 +177,16 @@ enum TunnelDraft {
     /// next to the offending field.
     static func validate(_ request: ForwardAddRequest) -> String? {
         if request.host.trimmingCharacters(in: .whitespaces).isEmpty {
-            return "请选择隧道所属主机。"
+            return L("请选择隧道所属主机。")
         }
         if request.bindPort != automaticPort, !portRange.contains(request.bindPort) {
-            return "绑定端口需在 1–65535 之间，或留空由服务分配。"
+            return L("绑定端口需在 1–65535 之间，或留空由服务分配。")
         }
         if request.targetHost.trimmingCharacters(in: .whitespaces).isEmpty {
-            return "请填写目标主机。"
+            return L("请填写目标主机。")
         }
         if !portRange.contains(request.targetPort) {
-            return "目标端口需在 1–65535 之间。"
+            return L("目标端口需在 1–65535 之间。")
         }
         return nil
     }

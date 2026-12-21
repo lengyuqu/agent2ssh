@@ -19,11 +19,11 @@ struct ActivityFilter: Equatable, Sendable {
 
     var summary: String {
         var parts: [String] = []
-        if !search.isEmpty { parts.append("搜索「\(search)」") }
-        if !source.isEmpty { parts.append("来源 \(source)") }
+        if !search.isEmpty { parts.append(L("搜索「\(search)」")) }
+        if !source.isEmpty { parts.append(L("来源 \(source)")) }
         if !kind.isEmpty { parts.append(ReviewLabels.event(kind)) }
-        if attentionOnly { parts.append("仅需关注") }
-        return parts.isEmpty ? "未筛选" : parts.joined(separator: " · ")
+        if attentionOnly { parts.append(L("仅需关注")) }
+        return parts.isEmpty ? L("未筛选") : parts.joined(separator: " · ")
     }
 
     func matches(_ event: DaemonEvent) -> Bool {

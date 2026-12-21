@@ -34,34 +34,34 @@ struct RulesConfirmation: Identifiable, Equatable, Sendable {
 
     var title: String {
         switch action {
-        case .resetAlgo: "恢复默认算法偏好？"
-        case .deleteRedact: "删除脱敏规则？"
-        case .resetRedact: "恢复默认脱敏规则？"
-        case .deleteHighlight: "删除终端高亮规则？"
-        case .resetHighlight: "恢复默认终端高亮规则？"
+        case .resetAlgo: L("恢复默认算法偏好？")
+        case .deleteRedact: L("删除脱敏规则？")
+        case .resetRedact: L("恢复默认脱敏规则？")
+        case .deleteHighlight: L("删除终端高亮规则？")
+        case .resetHighlight: L("恢复默认终端高亮规则？")
         }
     }
 
     var message: String {
         switch action {
         case .resetAlgo:
-            "将删除已保存的算法覆盖，改回内置安全默认值。仅影响之后建立的 SSH 连接，不会断开或重协商现有会话。"
+            L("将删除已保存的算法覆盖，改回内置安全默认值。仅影响之后建立的 SSH 连接，不会断开或重协商现有会话。")
         case .deleteRedact(let pattern):
-            "将删除脱敏规则：\n模式：\(pattern)\n\n删除后，这类内容可能不再在审计、日志、Webhook 或剧本结果中被替换。此操作不可撤销（可稍后用「恢复默认规则」恢复内置项）。"
+            L("将删除脱敏规则：\n模式：\(pattern)\n\n删除后，这类内容可能不再在审计、日志、Webhook 或剧本结果中被替换。此操作不可撤销（可稍后用「恢复默认规则」恢复内置项）。")
         case .resetRedact:
-            "将丢弃所有自定义脱敏规则并恢复内置规则集。已保存的审计与日志可能包含按旧规则处理过的内容。"
+            L("将丢弃所有自定义脱敏规则并恢复内置规则集。已保存的审计与日志可能包含按旧规则处理过的内容。")
         case .deleteHighlight(let keyword):
-            "将删除终端高亮规则（模式：\(keyword)）。仅影响客户端终端的显示高亮，不改动远端原始输出与复制内容。"
+            L("将删除终端高亮规则（模式：\(keyword)）。仅影响客户端终端的显示高亮，不改动远端原始输出与复制内容。")
         case .resetHighlight:
-            "将丢弃所有自定义终端高亮规则并恢复内置规则集。仅影响客户端终端显示。"
+            L("将丢弃所有自定义终端高亮规则并恢复内置规则集。仅影响客户端终端显示。")
         }
     }
 
     var confirmTitle: String {
         switch action {
-        case .resetAlgo: "恢复默认"
-        case .deleteRedact, .deleteHighlight: "删除规则"
-        case .resetRedact, .resetHighlight: "恢复默认规则"
+        case .resetAlgo: L("恢复默认")
+        case .deleteRedact, .deleteHighlight: L("删除规则")
+        case .resetRedact, .resetHighlight: L("恢复默认规则")
         }
     }
 
@@ -262,7 +262,7 @@ final class RulesStore {
             }
         } catch {
             guard current == epoch else { return }
-            let classified = P3SectionState.classify(error, subject: "SSH 算法偏好")
+            let classified = P3SectionState.classify(error, subject: L("SSH 算法偏好"))
             if algoState == nil { algoStatus = classified.state }
             algoError = classified.message
         }
@@ -281,7 +281,7 @@ final class RulesStore {
         defer { finish(current, .algoSave) }
         guard algoStatus == .ready, let draft = algoDraft else { return false }
         guard algoDirty else {
-            algoError = "没有需要保存的算法偏好修改。"
+            algoError = L("没有需要保存的算法偏好修改。")
             return false
         }
         do {
@@ -290,16 +290,16 @@ final class RulesStore {
             algoState = response
             algoDraft = response.prefs
             algoDirty = false
-            algoNotice = "算法偏好已保存并已回读：共 \(response.differences.count) 项与默认值不同。修改仅影响之后建立的 SSH 连接，现有会话不会中断或重新协商。"
+            algoNotice = L("算法偏好已保存并已回读：共 \(response.differences.count) 项与默认值不同。修改仅影响之后建立的 SSH 连接，现有会话不会中断或重新协商。")
             return true
         } catch {
             guard current == epoch else { return true }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
                 await loadAlgo(force: true)
-                algoNotice = "保存结果待确认：已重新读取服务端算法偏好供核对，未自动重发；未保存的草稿仍保留。"
+                algoNotice = L("保存结果待确认：已重新读取服务端算法偏好供核对，未自动重发；未保存的草稿仍保留。")
             } else {
-                algoError = failure.message(context: "保存算法偏好")
+                algoError = failure.message(context: L("保存算法偏好"))
             }
             return false
         }
@@ -326,7 +326,7 @@ final class RulesStore {
             redactError = nil
         } catch {
             guard current == epoch else { return }
-            let classified = P3SectionState.classify(error, subject: "脱敏规则")
+            let classified = P3SectionState.classify(error, subject: L("脱敏规则"))
             if redactStatus != .ready { redactStatus = classified.state }
             redactError = classified.message
         }
@@ -362,7 +362,7 @@ final class RulesStore {
     func saveRedactEditor() async -> Bool {
         guard let draft = redactEditor else { return false }
         guard draft.pattern.isEmpty == false else {
-            redactEditorError = "脱敏规则的模式不能为空。"
+            redactEditorError = L("脱敏规则的模式不能为空。")
             return false
         }
         let action: Busy = draft.isNew ? .redactAdd : .redactUpdate(draft.originalPattern ?? draft.pattern)
@@ -386,16 +386,16 @@ final class RulesStore {
             redactLoaded = true
             redactEditor = nil
             redactEditorError = nil
-            redactNotice = "脱敏规则已保存并已回读：当前共 \(rows.count) 条规则。" + (rows.isEmpty ? "规则集为空，敏感内容将不会被脱敏！" : "")
+            redactNotice = L("脱敏规则已保存并已回读：当前共 \(rows.count) 条规则。") + (rows.isEmpty ? L("规则集为空，敏感内容将不会被脱敏！") : "")
             return true
         } catch {
             guard current == epoch else { return true }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
                 await loadRedactRules(force: true)
-                redactEditorError = "保存结果待确认：已重新读取规则列表供核对，未自动重发。请确认后再决定是否再次保存。"
+                redactEditorError = L("保存结果待确认：已重新读取规则列表供核对，未自动重发。请确认后再决定是否再次保存。")
             } else {
-                redactEditorError = failure.message(context: "保存脱敏规则")
+                redactEditorError = failure.message(context: L("保存脱敏规则"))
             }
             return false
         }
@@ -425,7 +425,7 @@ final class RulesStore {
             applyHighlights(rows)
         } catch {
             guard current == epoch else { return }
-            let classified = P3SectionState.classify(error, subject: "终端高亮规则")
+            let classified = P3SectionState.classify(error, subject: L("终端高亮规则"))
             if highlightStatus != .ready { highlightStatus = classified.state }
             highlightError = classified.message
         }
@@ -486,13 +486,13 @@ final class RulesStore {
     /// a bad pattern would otherwise be accepted and silently never highlight.
     func validateHighlightDraft(_ draft: HighlightEditorDraft) -> String? {
         guard !draft.keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return "关键词/正则表达式不能为空。"
+            return L("关键词/正则表达式不能为空。")
         }
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return "规则名称不能为空。" }
-        guard name.count <= 100 else { return "规则名称不能超过 100 个字符。" }
+        guard !name.isEmpty else { return L("规则名称不能为空。") }
+        guard name.count <= 100 else { return L("规则名称不能超过 100 个字符。") }
         guard HighlightColor(hex: draft.color) != nil else {
-            return "颜色必须是 #RRGGBB 格式（例如 #FFD166）。"
+            return L("颜色必须是 #RRGGBB 格式（例如 #FFD166）。")
         }
         if draft.isRegex, let problem = TerminalHighlightMatcher.validatePattern(
             draft.keyword, caseSensitive: draft.isCaseSensitive) {
@@ -530,16 +530,16 @@ final class RulesStore {
             applyHighlights(rows)
             highlightEditor = nil
             highlightEditorError = nil
-            highlightNotice = "高亮规则已保存并已回读：当前共 \(rows.count) 条。规则仅作用于客户端渲染层，不改变远端原始输出与复制内容。"
+            highlightNotice = L("高亮规则已保存并已回读：当前共 \(rows.count) 条。规则仅作用于客户端渲染层，不改变远端原始输出与复制内容。")
             return true
         } catch {
             guard current == epoch else { return true }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
                 await loadHighlightRules(force: true)
-                highlightEditorError = "保存结果待确认：已重新读取规则列表供核对，未自动重发。请确认后再决定是否再次保存。"
+                highlightEditorError = L("保存结果待确认：已重新读取规则列表供核对，未自动重发。请确认后再决定是否再次保存。")
             } else {
-                highlightEditorError = failure.message(context: "保存高亮规则")
+                highlightEditorError = failure.message(context: L("保存高亮规则"))
             }
             return false
         }
@@ -557,15 +557,15 @@ final class RulesStore {
                                                              rule: rule.with(enabled: !rule.enabled))
             guard current == epoch else { return }
             applyHighlights(rows)
-            highlightNotice = "已\(rule.enabled ? "停用" : "启用")规则「\(rule.name)」，并已回读；终端渲染已更新。"
+            highlightNotice = L("已\(rule.enabled ? L("停用") : L("启用"))规则「\(rule.name)」，并已回读；终端渲染已更新。")
         } catch {
             guard current == epoch else { return }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
                 await loadHighlightRules(force: true)
-                highlightNotice = "切换启用状态结果待确认：已重新读取规则列表供核对，未自动重发。"
+                highlightNotice = L("切换启用状态结果待确认：已重新读取规则列表供核对，未自动重发。")
             } else {
-                highlightError = failure.message(context: "切换高亮规则")
+                highlightError = failure.message(context: L("切换高亮规则"))
             }
         }
     }
@@ -606,7 +606,7 @@ final class RulesStore {
             }
         } catch {
             guard current == epoch else { return }
-            let classified = P3SectionState.classify(error, subject: "Webhook 配置")
+            let classified = P3SectionState.classify(error, subject: L("Webhook 配置"))
             if webhookStatus != .ready { webhookStatus = classified.state }
             webhookError = classified.message
         }
@@ -648,12 +648,12 @@ final class RulesStore {
                   let scheme = components.scheme?.lowercased(),
                   scheme == "http" || scheme == "https",
                   let host = components.host, !host.isEmpty else {
-                webhookError = "Webhook URL 必须是 http/https 地址。"
+                webhookError = L("Webhook URL 必须是 http/https 地址。")
                 return false
             }
         }
         if webhookClearSecret && !webhookSecretInput.isEmpty {
-            webhookError = "不能同时替换并清除已保存的 Webhook 密钥。"
+            webhookError = L("不能同时替换并清除已保存的 Webhook 密钥。")
             return false
         }
         let secret: String?
@@ -681,16 +681,16 @@ final class RulesStore {
             webhookSecretInput = ""
             webhookClearSecret = false
             webhookDirty = false
-            webhookNotice = "Webhook 配置已保存并已回读：\(saved.events.count) 个事件，密钥\(webhookSecretConfigured ? "已保存（不回显）" : "未设置")。"
+            webhookNotice = L("Webhook 配置已保存并已回读：\(saved.events.count) 个事件，密钥\(webhookSecretConfigured ? L("已保存（不回显）") : L("未设置"))。")
             return true
         } catch {
             guard current == epoch else { return true }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
                 await loadWebhook(force: true)
-                webhookNotice = "保存结果待确认：已重新读取服务端配置供核对，未自动重发；未保存的草稿仍保留。"
+                webhookNotice = L("保存结果待确认：已重新读取服务端配置供核对，未自动重发；未保存的草稿仍保留。")
             } else {
-                webhookError = failure.message(context: "保存 Webhook 配置")
+                webhookError = failure.message(context: L("保存 Webhook 配置"))
             }
             return false
         }
@@ -712,41 +712,41 @@ final class RulesStore {
         guard busy == nil, let plan = pendingConfirmation else { return false }
         pendingConfirmation = nil
         guard plan.epoch == epoch else {
-            setError(for: plan.action, "daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。")
+            setError(for: plan.action, L("daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。"))
             return false
         }
         guard bound, let service else {
-            setError(for: plan.action, "daemon 未连接，未发送请求。")
+            setError(for: plan.action, L("daemon 未连接，未发送请求。"))
             return false
         }
         switch plan.action {
         case .resetAlgo:
             guard algoStatus == .ready else {
-                setError(for: plan.action, "当前无法使用 SSH 算法偏好接口，未发送请求。")
+                setError(for: plan.action, L("当前无法使用 SSH 算法偏好接口，未发送请求。"))
                 return false
             }
             return await performResetAlgo(service: service)
         case .deleteRedact(let pattern):
             guard redactRules.contains(where: { $0.pattern == pattern }) else {
-                setError(for: plan.action, "脱敏规则列表已变化（目标不存在），旧确认已失效，未发送请求。请刷新后再试。")
+                setError(for: plan.action, L("脱敏规则列表已变化（目标不存在），旧确认已失效，未发送请求。请刷新后再试。"))
                 return false
             }
             return await performDeleteRedact(pattern, service: service)
         case .resetRedact:
             guard redactStatus == .ready else {
-                setError(for: plan.action, "当前无法使用脱敏规则接口，未发送请求。")
+                setError(for: plan.action, L("当前无法使用脱敏规则接口，未发送请求。"))
                 return false
             }
             return await performResetRedact(service: service)
         case .deleteHighlight(let keyword):
             guard highlightRules.contains(where: { $0.keyword == keyword }) else {
-                setError(for: plan.action, "高亮规则列表已变化（目标不存在），旧确认已失效，未发送请求。请刷新后再试。")
+                setError(for: plan.action, L("高亮规则列表已变化（目标不存在），旧确认已失效，未发送请求。请刷新后再试。"))
                 return false
             }
             return await performDeleteHighlight(keyword, service: service)
         case .resetHighlight:
             guard highlightStatus == .ready else {
-                setError(for: plan.action, "当前无法使用高亮规则接口，未发送请求。")
+                setError(for: plan.action, L("当前无法使用高亮规则接口，未发送请求。"))
                 return false
             }
             return await performResetHighlight(service: service)
@@ -772,16 +772,16 @@ final class RulesStore {
             algoState = response
             algoDraft = response.prefs
             algoDirty = false
-            algoNotice = "已恢复默认算法偏好并已回读；仅影响之后建立的 SSH 连接，现有会话不受影响。"
+            algoNotice = L("已恢复默认算法偏好并已回读；仅影响之后建立的 SSH 连接，现有会话不受影响。")
             return true
         } catch {
             guard current == epoch else { return true }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
                 await loadAlgo(force: true)
-                algoNotice = "恢复默认结果待确认：已重新读取算法偏好供核对，未自动重发。"
+                algoNotice = L("恢复默认结果待确认：已重新读取算法偏好供核对，未自动重发。")
             } else {
-                algoError = failure.message(context: "恢复默认算法偏好")
+                algoError = failure.message(context: L("恢复默认算法偏好"))
             }
             return true
         }
@@ -798,16 +798,16 @@ final class RulesStore {
             guard current == epoch else { return true }
             redactRules = rows
             redactLoaded = true
-            redactNotice = "已删除脱敏规则并已回读：当前共 \(rows.count) 条规则。" + (rows.isEmpty ? "规则集为空，敏感内容将不会被脱敏！" : "")
+            redactNotice = L("已删除脱敏规则并已回读：当前共 \(rows.count) 条规则。") + (rows.isEmpty ? L("规则集为空，敏感内容将不会被脱敏！") : "")
             return true
         } catch {
             guard current == epoch else { return true }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
                 await loadRedactRules(force: true)
-                redactNotice = "删除结果待确认：已重新读取规则列表供核对，未自动重发。"
+                redactNotice = L("删除结果待确认：已重新读取规则列表供核对，未自动重发。")
             } else {
-                redactError = failure.message(context: "删除脱敏规则")
+                redactError = failure.message(context: L("删除脱敏规则"))
                 if failure.daemonMessage.lowercased().contains("no rule matches")
                     || failure.isUnsupported {
                     await loadRedactRules(force: true)
@@ -827,16 +827,16 @@ final class RulesStore {
             guard current == epoch else { return true }
             redactRules = rows
             redactLoaded = true
-            redactNotice = "已恢复内置脱敏规则并已回读：当前共 \(rows.count) 条规则。"
+            redactNotice = L("已恢复内置脱敏规则并已回读：当前共 \(rows.count) 条规则。")
             return true
         } catch {
             guard current == epoch else { return true }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
                 await loadRedactRules(force: true)
-                redactNotice = "恢复默认结果待确认：已重新读取规则列表供核对，未自动重发。"
+                redactNotice = L("恢复默认结果待确认：已重新读取规则列表供核对，未自动重发。")
             } else {
-                redactError = failure.message(context: "恢复默认脱敏规则")
+                redactError = failure.message(context: L("恢复默认脱敏规则"))
             }
             return true
         }
@@ -852,16 +852,16 @@ final class RulesStore {
             let rows = try await service.deleteHighlightRule(keyword: keyword)
             guard current == epoch else { return true }
             applyHighlights(rows)
-            highlightNotice = "已删除高亮规则并已回读：当前共 \(rows.count) 条规则；终端渲染已更新。"
+            highlightNotice = L("已删除高亮规则并已回读：当前共 \(rows.count) 条规则；终端渲染已更新。")
             return true
         } catch {
             guard current == epoch else { return true }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
                 await loadHighlightRules(force: true)
-                highlightNotice = "删除结果待确认：已重新读取规则列表供核对，未自动重发。"
+                highlightNotice = L("删除结果待确认：已重新读取规则列表供核对，未自动重发。")
             } else {
-                highlightError = failure.message(context: "删除高亮规则")
+                highlightError = failure.message(context: L("删除高亮规则"))
                 if failure.isUnsupported { await loadHighlightRules(force: true) }
             }
             return true
@@ -877,16 +877,16 @@ final class RulesStore {
             let rows = try await service.resetHighlightRules()
             guard current == epoch else { return true }
             applyHighlights(rows)
-            highlightNotice = "已恢复内置高亮规则并已回读：当前共 \(rows.count) 条规则；终端渲染已更新。"
+            highlightNotice = L("已恢复内置高亮规则并已回读：当前共 \(rows.count) 条规则；终端渲染已更新。")
             return true
         } catch {
             guard current == epoch else { return true }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
                 await loadHighlightRules(force: true)
-                highlightNotice = "恢复默认结果待确认：已重新读取规则列表供核对，未自动重发。"
+                highlightNotice = L("恢复默认结果待确认：已重新读取规则列表供核对，未自动重发。")
             } else {
-                highlightError = failure.message(context: "恢复默认高亮规则")
+                highlightError = failure.message(context: L("恢复默认高亮规则"))
             }
             return true
         }

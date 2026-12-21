@@ -113,18 +113,18 @@ private struct TerminalSplitPane: View {
                 }
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel(active ? "\(session.title)，活动分屏" : "聚焦 \(session.title)")
+            .accessibilityLabel(active ? L("\(session.title)，活动分屏") : L("聚焦 \(session.title)"))
             .accessibilityIdentifier("focus-pane-\(session.host)-\(session.number)")
             .accessibilityAddTraits(active ? [.isSelected] : [])
             .help("\(session.address) · \(session.status)")
             if session.files.transferring {
                 Image(systemName: "arrow.up.arrow.down").font(.caption2)
-                    .accessibilityLabel("正在传输文件")
+                    .accessibilityLabel(L("正在传输文件"))
             }
             if session.isOpening {
                 ProgressView().controlSize(.mini)
             } else if session.isClosed || session.error != nil {
-                Button("终端状态", systemImage: session.error == nil ? "bolt.slash" : "exclamationmark.triangle") {
+                Button(L("终端状态"), systemImage: session.error == nil ? "bolt.slash" : "exclamationmark.triangle") {
                     showStatus = true
                 }
                 .foregroundStyle(session.error == nil ? Color.secondary : .orange)
@@ -132,18 +132,18 @@ private struct TerminalSplitPane: View {
                 .accessibilityIdentifier("status-pane-\(session.host)-\(session.number)")
                 .popover(isPresented: $showStatus) { status }
             } else if session.hasNewOutput {
-                Circle().fill(.blue).frame(width: 5, height: 5).accessibilityLabel("有新输出")
+                Circle().fill(.blue).frame(width: 5, height: 5).accessibilityLabel(L("有新输出"))
             }
             RegionFoldButton(region: .headers, shown: true) {
                 layout.setPaneHeader(session.id, shown: false)
             }
-            .help("收起此格标题（本次会话）")
+            .help(L("收起此格标题（本次会话）"))
             Button { workspace.requestClosePane(session) } label: {
                 Image(systemName: "xmark").frame(width: 18, height: 22).contentShape(Rectangle())
             }
-                .accessibilityLabel("关闭分屏 \(session.title)")
+                .accessibilityLabel(L("关闭分屏 \(session.title)"))
                 .accessibilityIdentifier("close-pane-\(session.host)-\(session.number)")
-                .help("关闭分屏")
+                .help(L("关闭分屏"))
         }
         .font(.system(size: 11))
         .buttonStyle(.plain).labelStyle(.iconOnly)
@@ -155,13 +155,13 @@ private struct TerminalSplitPane: View {
     private var status: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(session.title).font(.headline)
-            Text(session.error ?? "SSH 连接已结束，仍可查看输出。")
+            Text(session.error ?? L("SSH 连接已结束，仍可查看输出。"))
                 .textSelection(.enabled)
             if !session.isClosed {
-                Text("请核对远端输入行。如需清除残留输入，可按 Control-C。")
+                Text(L("请核对远端输入行。如需清除残留输入，可按 Control-C。"))
                     .font(.caption).foregroundStyle(.secondary)
             } else if workspace.hosts.contains(where: session.matches) {
-                Button("重新连接") {
+                Button(L("重新连接")) {
                     showStatus = false
                     workspace.openTerminal(for: session.host, reopening: session)
                 }
@@ -192,9 +192,9 @@ private struct TerminalDivider: View {
                         : value.location.y - layoutOrigin.y - item.frame.midY
                     item.move(to: item.position + position)
                 })
-            .help("拖动调整分屏大小")
+            .help(L("拖动调整分屏大小"))
             .accessibilityElement()
-            .accessibilityLabel(horizontal ? "左右分屏分隔线" : "上下分屏分隔线")
+            .accessibilityLabel(horizontal ? L("左右分屏分隔线") : L("上下分屏分隔线"))
             .accessibilityIdentifier("terminal-divider-\(item.split.direction.rawValue)")
             .accessibilityValue(item.length > 0 ? "\(Int(100 * item.position / item.length))%" : "")
             .accessibilityAdjustableAction { direction in

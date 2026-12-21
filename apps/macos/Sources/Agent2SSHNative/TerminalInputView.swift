@@ -60,10 +60,16 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     private var scrollRemainder: CGFloat = 0
     private var lastScale: CGFloat = 0
 
-    private let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-    private let boldFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .bold)
-    private let cellWidth: CGFloat = 8
-    private let cellHeight: CGFloat = 18
+    /// Font size and color palette follow AppearancePreferences (PM26) and
+    /// are re-applied live without touching the SSH session or PTY contents.
+    private var metrics = TerminalMetrics(size: AppearanceLimits.defaultFontSize)
+    private var palette = TerminalPalette.dark
+    private var lastCellWidth: CGFloat = 0
+    private var lastCellHeight: CGFloat = 0
+    private var font: NSFont { metrics.regular }
+    private var boldFont: NSFont { metrics.bold }
+    private var cellWidth: CGFloat { metrics.cellWidth }
+    private var cellHeight: CGFloat { metrics.cellHeight }
     private let inset: CGFloat = 8
 
     override var isFlipped: Bool { true }
@@ -75,13 +81,41 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         clipsToBounds = true
         setAccessibilityElement(true)
         setAccessibilityRole(.textArea)
-        setAccessibilityLabel("SSH 终端")
+        setAccessibilityLabel(L("SSH 终端"))
         setAccessibilityIdentifier("terminal")
         NotificationCenter.default.addObserver(self, selector: #selector(focusOrSourceChanged),
             name: NSTextInputContext.keyboardSelectionDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appearanceDidChange),
+            name: .appearancePreferencesChanged, object: nil)
+        applyAppearance()
     }
 
     required init?(coder: NSCoder) { nil }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func appearanceDidChange() {
+        applyAppearance()
+    }
+
+    /// Applies the current font size and terminal palette. Changing the size
+    /// recomputes the grid and lets the existing WS resize path notify the
+    /// remote PTY; the SSH connection and shell are untouched.
+    private func applyAppearance() {
+        let nextMetrics = TerminalMetrics(size: AppearancePreferences.shared.terminalFontSize)
+        let nextPalette = AppearancePreferences.shared.palette()
+        let paletteChanged = nextPalette != palette
+        metrics = nextMetrics
+        palette = nextPalette
+        if paletteChanged {
+            terminal.setColors(background: nextPalette.ghosttyBackground,
+                               foreground: nextPalette.ghosttyForeground)
+        }
+        updateSize()
+        refresh()
+    }
 
     func feed(_ data: Data) {
         terminal.feed(data)
@@ -120,8 +154,11 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let rows = UInt16(clamping: Int((bounds.height - 2 * inset) / cellHeight))
         let scale = window?.backingScaleFactor ?? 1
         let dimensions = (Int(cols), Int(rows))
-        guard terminalDimensions != dimensions || lastScale != scale else { return }
+        guard terminalDimensions != dimensions || lastScale != scale
+                || lastCellWidth != cellWidth || lastCellHeight != cellHeight else { return }
         lastScale = scale
+        lastCellWidth = cellWidth
+        lastCellHeight = cellHeight
         terminal.resize(cols: cols, rows: rows, cellWidth: UInt32(cellWidth * scale),
                         cellHeight: UInt32(cellHeight * scale))
         if terminalDimensions != dimensions {
@@ -163,8 +200,8 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         defer { NSGraphicsContext.restoreGraphicsState() }
         bounds.clip()
         let frame = snapshot()
-        let defaultBackground = NSColor(terminalRGB: frame.background)
-        let defaultForeground = NSColor(terminalRGB: frame.foreground)
+        let defaultBackground = palette.backgroundNSColor
+        let defaultForeground = palette.foregroundNSColor
         defaultBackground.setFill()
         damage.fill()
 
@@ -175,7 +212,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             for (x, cell) in row.enumerated() {
                 let inverse = cell.style & (1 << 4) != 0
                 if cell.selected || inverse || cell.background != nil {
-                    let background = cell.selected ? NSColor.selectedTextBackgroundColor
+                    let background = cell.selected ? palette.selectionBackgroundNSColor
                         : inverse ? cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
                         : cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
                     background.setFill()
@@ -195,9 +232,13 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             }
             for (x, cell) in row.enumerated() where !cell.text.isEmpty && cell.style & (1 << 5) == 0 {
                 let inverse = cell.style & (1 << 4) != 0
-                var foreground = cell.selected ? NSColor.selectedTextColor
+                let cellBackground = inverse ? cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
+                    : cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
+                let rawForeground = cell.selected ? palette.selectionForegroundNSColor
                     : inverse ? cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
                     : cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
+                var foreground = cell.selected ? rawForeground
+                    : palette.adjustedForeground(rawForeground, against: cellBackground)
                 if cell.style & (1 << 2) != 0 { foreground = foreground.withAlphaComponent(0.6) }
                 var face = cell.style & 1 != 0 ? boldFont : font
                 if cell.style & (1 << 1) != 0 {
@@ -228,7 +269,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
         let cursor = cursorBox(frame)
         if frame.cursorInViewport && frame.cursorVisible {
-            let color = frame.cursorColor.map(NSColor.init(terminalRGB:)) ?? defaultForeground
+            let color = palette.cursorNSColor
             color.setFill()
             if window?.isKeyWindow == true && window?.firstResponder === self {
                 switch frame.cursorStyle {
@@ -257,7 +298,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             ])
             if preeditSelection.location < overlay.length {
                 let range = NSIntersectionRange(preeditSelection, NSRange(location: 0, length: overlay.length))
-                overlay.addAttribute(.backgroundColor, value: NSColor.selectedTextBackgroundColor, range: range)
+                overlay.addAttribute(.backgroundColor, value: palette.selectionBackgroundNSColor, range: range)
             }
             overlay.draw(at: cursor.origin)
         }
@@ -420,7 +461,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     @objc func copy(_ sender: Any?) {
         guard let text = terminal.copySelection() else { return }
         guard let center = copyCenter else {
-            copyReport?("复制脱敏服务不可用，未写入剪贴板；原有剪贴板内容保持不变。", true)
+            copyReport?(L("复制脱敏服务不可用，未写入剪贴板；原有剪贴板内容保持不变。"), true)
             return
         }
         let source = instanceId
@@ -429,7 +470,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             guard let self else { return }
             switch result {
             case .copied(let original, let redacted):
-                self.copyReport?("已复制脱敏后的文本到剪贴板（原文 \(original) 字节 → 脱敏后 \(redacted) 字节）。", false)
+                self.copyReport?(L("已复制脱敏后的文本到剪贴板（原文 \(original) 字节 → 脱敏后 \(redacted) 字节）。"), false)
             case .superseded:
                 break
             case .failed(let message):
@@ -448,19 +489,19 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let menu = NSMenu()
         let selected = terminal.copySelection()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !selected.isEmpty {
-            let copyItem = NSMenuItem(title: "复制", action: #selector(copy(_:)), keyEquivalent: "")
+            let copyItem = NSMenuItem(title: L("复制"), action: #selector(copy(_:)), keyEquivalent: "")
             copyItem.target = self
             menu.addItem(copyItem)
-            let executeItem = NSMenuItem(title: "在「执行命令」中预填所选文本…",
+            let executeItem = NSMenuItem(title: L("在「执行命令」中预填所选文本…"),
                                          action: #selector(prefillExecution(_:)), keyEquivalent: "")
             executeItem.target = self
             menu.addItem(executeItem)
             menu.addItem(.separator())
         }
-        let pasteItem = NSMenuItem(title: "粘贴", action: #selector(paste(_:)), keyEquivalent: "")
+        let pasteItem = NSMenuItem(title: L("粘贴"), action: #selector(paste(_:)), keyEquivalent: "")
         pasteItem.target = self
         menu.addItem(pasteItem)
-        let selectAllItem = NSMenuItem(title: "全选", action: #selector(selectAll(_:)), keyEquivalent: "")
+        let selectAllItem = NSMenuItem(title: L("全选"), action: #selector(selectAll(_:)), keyEquivalent: "")
         selectAllItem.target = self
         menu.addItem(selectAllItem)
         return menu

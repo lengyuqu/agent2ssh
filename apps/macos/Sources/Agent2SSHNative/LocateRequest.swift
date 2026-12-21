@@ -54,9 +54,9 @@ struct LocateRequest: Equatable, Identifiable, Sendable {
         var message: String? {
             switch self {
             case .revealed, .revealedAfterClearingFilter: nil
-            case .gone: "通知对应的记录已不在列表中（可能已被处理、过期或已被淘汰）。"
-            case .staleInstance: "这条通知来自上一个 daemon 实例，对应记录已无法确认。"
-            case .notVisible: "对应面板当前不可见，请先打开它。"
+            case .gone: L("通知对应的记录已不在列表中（可能已被处理、过期或已被淘汰）。")
+            case .staleInstance: L("这条通知来自上一个 daemon 实例，对应记录已无法确认。")
+            case .notVisible: L("对应面板当前不可见，请先打开它。")
             }
         }
     }

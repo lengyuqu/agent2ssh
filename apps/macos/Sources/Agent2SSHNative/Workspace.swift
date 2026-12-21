@@ -5,6 +5,7 @@ import Observation
 /// Settings window tabs. Kept on the workspace so onboarding and help entries
 /// can open a specific page (for example 生成密钥 → SSH 密钥).
 enum SettingsSection: String, Hashable, Sendable {
+    case appearance
     case diagnostics
     case snippets
     case configSync
@@ -78,6 +79,17 @@ final class Workspace {
     /// system menu bypass the multi-line confirmation.
     var pendingSnippet: SnippetPlan?
     var connections: [Connection] = []
+    /// Cached proxy list for the read-only overview and topology views.
+    /// Read with the other snapshots; an old daemon without `/proxies` leaves
+    /// it empty rather than failing the refresh.
+    private(set) var proxies: [HostProxy] = []
+    private(set) var proxiesLoaded = false
+    /// Activity page segment requested through navigation (palette, overview
+    /// cards). The page still renders the same segments; this only selects one.
+    var activitySection: TunnelSection = .events
+    /// Requests the main window switch to an existing page (palette, sidebar
+    /// menu). The window consumes it immediately; nothing new is navigated to.
+    var mainPageRequest: ConsolePage?
     let review = ReviewStore()
     let credentials = CredentialStore()
     let snippets = SnippetStore()
@@ -162,11 +174,16 @@ final class Workspace {
     /// context menu and any future entry point all focus the same window instead
     /// of opening a second editor over the same playbook.
     @ObservationIgnored let playbooks = PlaybooksCoordinator()
+    /// The single read-only connection topology window (PM24).
+    @ObservationIgnored let topology = TopologyCoordinator()
+    /// Last time the daemon was reachable, so an offline overview can show when
+    /// its last snapshot was taken.
+    private(set) var lastOnlineAt: Date?
     var terminal: TerminalSession? { tabs.current }
     private(set) var available = false
     private(set) var daemonHealth: Health?
     private(set) var eventStreamOnline = false
-    private(set) var status = "正在查找本地 daemon…"
+    private(set) var status = L("正在查找本地 daemon…")
     /// The last successful `/health` this window bound to. Diagnostics shows
     /// its version/PID/config dir even when an old daemon omits capabilities.
     var daemonVersion: String? { available ? daemonHealth?.version : nil }
@@ -212,22 +229,58 @@ final class Workspace {
     @ObservationIgnored private var auditRequested = false
     @ObservationIgnored private var gateAwaitingSnapshot = false
 
-    private enum Section: CaseIterable { case approvals, gate, hosts, connections, groups }
+    private enum Section: CaseIterable { case approvals, gate, hosts, connections, groups, proxies }
 
     init(daemon: Daemon? = nil, broadcast: BroadcastModel = BroadcastModel()) {
         self.daemon = daemon
         self.broadcast = broadcast
         execution.attach(self)
         playbooks.attach(self)
+        topology.attach(self)
         recordingPlayer.attach(self)
         configSync.onConfigChanged = { [weak self] in self?.configDidChange() }
         webdav.onConfigChanged = { [weak self] in self?.configDidChange() }
         rules.onHighlightRulesChanged = { [weak self] in self?.applyHighlightRulesToTerminals() }
         clipboard.redact = { [weak self] text in
             guard let self else {
-                throw DaemonError(message: "本地服务不可用：复制脱敏未执行。", kind: .diagnostic)
+                throw DaemonError(message: L("本地服务不可用：复制脱敏未执行。"), kind: .diagnostic)
             }
             return try await self.redactClipboard(text)
+        }
+    }
+
+    /// Test/render seeding for the read-only overview and topology models.
+    /// Never used by the shipped client: it sets the same fields a real daemon
+    /// refresh would populate, without opening any connection or network call.
+    func seedForTest(hosts: [Host] = [], connections: [Connection] = [], proxies: [HostProxy] = [],
+                     approvals: [Approval] = [], gate: Gate? = nil, online: Bool = true,
+                     hostsLoaded: Bool = true, streamOnline: Bool = false,
+                     version: String = "0.6.0", capabilities: Set<String> = [],
+                     rules: [ForwardRule] = [], stats: [ForwardStats] = [],
+                     tunnelCapability: TunnelCapability = .live) {
+        self.hosts = hosts
+        self.connections = connections
+        self.proxies = proxies
+        self.proxiesLoaded = true
+        review.replaceApprovals(approvals)
+        self.gate = gate
+        hostCapabilities = capabilities
+        self.hostsLoaded = hostsLoaded
+        hostsReadError = nil
+        eventStreamOnline = streamOnline
+        if online {
+            available = true
+            hostRevision = UUID()
+            daemonHealth = Health(ok: true, version: version, pid: 4242,
+                                  configDir: "/tmp/agent2ssh-seed", capabilities: Array(capabilities))
+            lastOnlineAt = .now
+            syncedAt = .now
+        } else {
+            available = false
+            daemonHealth = nil
+        }
+        if !rules.isEmpty || tunnelCapability != .unsupported {
+            tunnels.seedForTest(rules: rules, capability: tunnelCapability, stats: stats)
         }
     }
 
@@ -265,7 +318,7 @@ final class Workspace {
         guard !lifecycleBusy else { return }
         if available {
             refresh()
-            lifecycleNotice = "本地 daemon 已在线（\(daemonVersion ?? "版本未知")，PID \(daemonPID.map(String.init) ?? "—")），已刷新状态。"
+            lifecycleNotice = L("本地 daemon 已在线（\(daemonVersion ?? L("版本未知"))，PID \(daemonPID.map(String.init) ?? "—")），已刷新状态。")
             lifecycleError = nil
             return
         }
@@ -284,10 +337,10 @@ final class Workspace {
             let health = try await daemon.prepare(allowStart: false)
             guard !Task.isCancelled else { return }
             updateDaemon(health)
-            lifecycleNotice = "已发现本地 daemon \(health.version)（PID \(health.pid)），并已刷新状态。"
+            lifecycleNotice = L("已发现本地 daemon \(health.version)（PID \(health.pid)），并已刷新状态。")
             if lifecycle == nil { start() }
         } catch {
-            lifecycleError = "未发现可用的本地 daemon：\(error.localizedDescription)"
+            lifecycleError = L("未发现可用的本地 daemon：\(error.localizedDescription)")
         }
     }
 
@@ -297,7 +350,7 @@ final class Workspace {
     func startLocalDaemon() async {
         guard !lifecycleBusy else { return }
         if available {
-            lifecycleNotice = "本地 daemon 已在线（\(daemonVersion ?? "版本未知")），无需再次启动。"
+            lifecycleNotice = L("本地 daemon 已在线（\(daemonVersion ?? L("版本未知"))），无需再次启动。")
             lifecycleError = nil
             return
         }
@@ -316,10 +369,10 @@ final class Workspace {
             let health = try await daemon.prepare(allowStart: true)
             guard !Task.isCancelled else { return }
             updateDaemon(health)
-            lifecycleNotice = "已启动并连接到本地 daemon \(health.version)（PID \(health.pid)）。"
+            lifecycleNotice = L("已启动并连接到本地 daemon \(health.version)（PID \(health.pid)）。")
             if lifecycle == nil { start() }
         } catch {
-            lifecycleError = "启动本地服务失败：\(error.localizedDescription)"
+            lifecycleError = L("启动本地服务失败：\(error.localizedDescription)")
         }
     }
 
@@ -345,7 +398,7 @@ final class Workspace {
 
     private func run() async {
         discovering = true
-        status = "正在查找本地 daemon…"
+        status = L("正在查找本地 daemon…")
         let daemon: Daemon
         do {
             if let existing = self.daemon {
@@ -377,7 +430,7 @@ final class Workspace {
                         accept(event)
                     }
                 }
-                throw DaemonError(message: "事件流已断开。")
+                throw DaemonError(message: L("事件流已断开。"))
             } catch {
                 guard !Task.isCancelled else { return }
                 if eventStreamOnline { review.markGap() }
@@ -410,7 +463,7 @@ final class Workspace {
     }
 
     private func invalidateInFlight() {
-        if !tasks.isEmpty { actionError = "服务连接已变化。正在处理的操作结果待确认，请刷新核对。" }
+        if !tasks.isEmpty { actionError = L("服务连接已变化。正在处理的操作结果待确认，请刷新核对。") }
         generation = UUID()
         instanceToken = UUID()
         tasks.values.forEach { $0.cancel() }
@@ -460,6 +513,8 @@ final class Workspace {
                 hostGroups.removeAll()
                 selected = nil
                 connections.removeAll()
+                proxies.removeAll()
+                proxiesLoaded = false
                 gate = nil
                 syncedAt = nil
                 actionNotice = nil
@@ -510,8 +565,9 @@ final class Workspace {
             broadcast.daemonRevisionChanged(nil)
         }
         available = true
+        lastOnlineAt = .now
         daemonHealth = health
-        status = "daemon \(health.version) · 本地 HTTP 身份未绑定"
+        status = L("daemon \(health.version) · 本地 HTTP 身份未绑定")
         // Bound *before* the reads below: `supports(_:)` consults `available`, so a
         // caller that checks a capability before this line would see the daemon as
         // ready while the store was still bound to nothing.
@@ -602,7 +658,7 @@ final class Workspace {
         laggedPending += 1
         // The gap record already carries the count; the补查 note is about what
         // the user is told happened next.
-        actionNotice = "事件流出现缺口（丢弃 \(event.skipped.map(String.init) ?? "数量未知") 个事件），已重新读取待办与执行开关状态。"
+        actionNotice = L("事件流出现缺口（丢弃 \(event.skipped.map(String.init) ?? L("数量未知")) 个事件），已重新读取待办与执行开关状态。")
         guard laggedTask == nil else { return }
         laggedTask = Task { [weak self] in
             // A short settle window: a burst of lagged frames arrives within a
@@ -622,6 +678,20 @@ final class Workspace {
         credentials.refresh()
         refresh(Set(Section.allCases))
         if auditRequested { queryAudit(review.auditQuery) }
+    }
+
+    /// Read-only refresh used when the overview segment comes on screen. It
+    /// reuses the existing snapshot sections, the tunnel store and the audit
+    /// query (limit 50) instead of introducing special overview endpoints or
+    /// its own poll loop.
+    func refreshOverview() {
+        credentials.refresh()
+        refresh([.hosts, .connections, .approvals, .gate, .proxies])
+        if tunnels.capability != .unsupported, !tunnels.loaded { tunnels.reload() }
+        if tunnels.capability == .live { tunnels.refreshStats() }
+        if available, review.auditTime == nil, !review.auditLoading {
+            queryAudit(review.auditQuery)
+        }
     }
 
     private func refresh(_ sections: Set<Section>) {
@@ -662,6 +732,23 @@ final class Workspace {
                         let result = try await daemon.get([Connection].self, "/connections", revision: revision)
                         guard generation == self.generation else { return }
                         if !pendingRefresh.contains(section) { connections = result }
+                    case .proxies:
+                        do {
+                            let result = try await daemon.get([HostProxy].self, "/proxies", revision: revision)
+                            guard generation == self.generation else { return }
+                            if !pendingRefresh.contains(section) {
+                                proxies = result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                                proxiesLoaded = true
+                            }
+                        } catch let error as DaemonError where error.status == 404 {
+                            // A daemon predating the proxy route has no proxies
+                            // to show; this is not a refresh failure.
+                            guard generation == self.generation else { return }
+                            proxies = []
+                            proxiesLoaded = true
+                            readErrors.removeValue(forKey: section)
+                            continue
+                        }
                     case .approvals:
                         let result = try await daemon.get([Approval].self, "/approvals", revision: revision)
                         guard generation == self.generation else { return }
@@ -749,7 +836,7 @@ final class Workspace {
     @discardableResult
     func decideApproval(_ id: String, approve: Bool) async throws -> Bool {
         guard available, let daemon, let revision, revision == self.revision else {
-            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+            throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
         let result = try await daemon.post(
             Acknowledgment.self, "/approvals/\(DaemonSettings.pathSegment(id))/\(approve ? "approve" : "reject")",
@@ -773,7 +860,7 @@ final class Workspace {
             self.decisions.remove(id)
             if error == nil {
                 self.review.markDecided(id, status: approve ? "approved" : "rejected")
-                self.actionNotice = approve ? "已提交批准决定，执行结果可在审计中查看。" : "已提交拒绝决定。"
+                self.actionNotice = approve ? L("已提交批准决定，执行结果可在审计中查看。") : L("已提交拒绝决定。")
             } else if (error as? DaemonError)?.kind == .resultUnknown {
                 self.uncertainApprovals.insert(id)
             } else {
@@ -792,7 +879,7 @@ final class Workspace {
     /// its own request cannot rely on a cache filled by an asynchronous stream.
     func approvalsSnapshot() async throws -> [Approval] {
         guard available, let daemon, let revision, revision == self.revision else {
-            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+            throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
         return try await daemon.get([Approval].self, "/approvals", revision: revision)
     }
@@ -807,7 +894,7 @@ final class Workspace {
     /// plan instead of trusting whichever instance answered.
     func approvalSnapshot() async -> Result<ApprovalSnapshot, any Error> {
         guard available, let daemon, let revision else {
-            return .failure(DaemonError(message: "本地服务不可用。"))
+            return .failure(DaemonError(message: L("本地服务不可用。")))
         }
         do {
             let rows = try await daemon.get([Approval].self, "/approvals", revision: revision)
@@ -835,20 +922,20 @@ final class Workspace {
     /// same way a batch step refuses them.
     func rejectApproval(_ id: String, revision frozen: UUID) async -> Result<Void, any Error> {
         guard available, let daemon, let revision else {
-            return .failure(DaemonError(message: "本地服务不可用。"))
+            return .failure(DaemonError(message: L("本地服务不可用。")))
         }
         guard revision == frozen else {
             return .failure(ApprovalInstanceChanged())
         }
         guard !uncertainApprovals.contains(id) else {
-            return .failure(DaemonError(message: "上次结果待确认，请先核对再决定。"))
+            return .failure(DaemonError(message: L("上次结果待确认，请先核对再决定。")))
         }
         guard !decisions.contains(id), !checkingApprovals.contains(id) else {
-            return .failure(DaemonError(message: "该审批正在处理中。"))
+            return .failure(DaemonError(message: L("该审批正在处理中。")))
         }
         guard let request = review.pending.first(where: { $0.id == id }),
               let expiresAt = request.expiresAt, expiresAt > .now else {
-            return .failure(DaemonError(message: "该审批已过期或不在待办中。"))
+            return .failure(DaemonError(message: L("该审批已过期或不在待办中。")))
         }
         decisions.insert(id)
         defer { decisions.remove(id) }
@@ -862,7 +949,7 @@ final class Workspace {
             guard revision == self.revision else {
                 uncertainApprovals.insert(id)
                 return .failure(ApprovalInstanceChanged(
-                    "daemon 实例在提交期间变化，拒绝结果待确认。"))
+                    L("daemon 实例在提交期间变化，拒绝结果待确认。")))
             }
             try Self.acknowledge(result)
             review.markDecided(id, status: "rejected")
@@ -938,19 +1025,19 @@ final class Workspace {
     @discardableResult
     func confirmApprovalMode(_ plan: ApprovalModePlan) async -> ApprovalModePlanOutcome {
         guard plan.requiresConfirmation else {
-            let message = "操作已失效：该切换没有可验证的确认信息，未发送请求。请重新选择模式。"
+            let message = L("操作已失效：该切换没有可验证的确认信息，未发送请求。请重新选择模式。")
             approvalMode.error = message
             noteAction(message)
             return .rejected(message)
         }
         guard available, let revision, supports(.approvalMode) else {
-            let message = "操作已失效：daemon 未连接或当前实例不支持切换审批模式，未发送请求。请刷新后重试。"
+            let message = L("操作已失效：daemon 未连接或当前实例不支持切换审批模式，未发送请求。请刷新后重试。")
             approvalMode.error = message
             noteAction(message)
             return .rejected(message)
         }
         guard plan.revision == revision, plan.generation == generation else {
-            let message = "操作已失效：daemon 实例已变化，切换未发送。请重新读取状态后再次选择。"
+            let message = L("操作已失效：daemon 实例已变化，切换未发送。请重新读取状态后再次选择。")
             approvalMode.error = message
             noteAction(message)
             return .rejected(message)
@@ -958,7 +1045,7 @@ final class Workspace {
         guard approvalMode.mode == plan.fromMode,
               approvalMode.unknownMode == plan.fromUnknownMode,
               !approvalMode.writing else {
-            let message = "审批模式状态已在确认期间变化，旧确认已失效，未发送请求。请重新读取后再选择。"
+            let message = L("审批模式状态已在确认期间变化，旧确认已失效，未发送请求。请重新读取后再选择。")
             await refreshApprovalMode()
             approvalMode.error = message
             noteAction(message)
@@ -966,7 +1053,7 @@ final class Workspace {
         }
         let current = approvalMode.mode ?? .ask
         guard current.requiresConfirmation(to: plan.target) else {
-            let message = "审批模式状态已变化，旧确认已失效，未发送请求。请重新读取后再选择。"
+            let message = L("审批模式状态已变化，旧确认已失效，未发送请求。请重新读取后再选择。")
             await refreshApprovalMode()
             approvalMode.error = message
             noteAction(message)
@@ -989,7 +1076,7 @@ final class Workspace {
     private func applyApprovalMode(_ target: ApprovalMode, frozenRevision: UUID?,
                                    frozenGeneration: UUID?) async -> ApprovalModePlanOutcome {
         guard available, let daemon, let revision, supports(.approvalMode) else {
-            let message = "操作未发送：daemon 未连接或当前实例不支持切换审批模式。"
+            let message = L("操作未发送：daemon 未连接或当前实例不支持切换审批模式。")
             if frozenRevision != nil {
                 approvalMode.error = message
                 noteAction(message)
@@ -998,14 +1085,14 @@ final class Workspace {
         }
         if let frozenRevision, let frozenGeneration {
             guard frozenRevision == revision, frozenGeneration == generation else {
-                let message = "操作已失效：daemon 实例已变化，切换未发送。请重新读取状态后再次选择。"
+                let message = L("操作已失效：daemon 实例已变化，切换未发送。请重新读取状态后再次选择。")
                 approvalMode.error = message
                 noteAction(message)
                 return .rejected(message)
             }
         }
         guard !approvalMode.writing else {
-            let message = "已有审批模式切换正在进行，请稍候。"
+            let message = L("已有审批模式切换正在进行，请稍候。")
             if frozenRevision != nil {
                 approvalMode.error = message
                 noteAction(message)
@@ -1030,7 +1117,7 @@ final class Workspace {
                 ApprovalModeResponse.self, "/approval/mode", method: "PUT",
                 body: ApprovalModeUpdate(mode: target.wireValue), revision: startedRevision)
             guard startedGeneration == generation, startedRevision == self.revision else {
-                return .rejected("切换结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+                return .rejected(L("切换结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。"))
             }
             // The daemon answers with what it persisted, not with what was asked
             // for — so this is already a read-back. A different value than the one
@@ -1043,25 +1130,25 @@ final class Workspace {
                 next.unknownMode = response.mode
             }
             approvalMode = next
-            noteAction("审批模式已切换为「\(next.displayTitle)」。")
+            noteAction(L("审批模式已切换为「\(next.displayTitle)」。"))
             return .applied
         } catch let error as DaemonError where error.kind == .resultUnknown {
             guard startedGeneration == generation, startedRevision == self.revision else {
-                return .rejected("切换结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+                return .rejected(L("切换结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。"))
             }
             // The write may have landed. Never resend; ask the user to re-read.
             approvalMode.uncertain = true
-            let message = "切换结果待确认：\(error.localizedDescription)"
+            let message = L("切换结果待确认：\(error.localizedDescription)")
             approvalMode.error = message
-            noteAction("审批模式切换结果待确认，请刷新核对。未自动重发。")
+            noteAction(L("审批模式切换结果待确认，请刷新核对。未自动重发。"))
             return .unknown(message)
         } catch {
             guard startedGeneration == generation, startedRevision == self.revision else {
-                return .rejected("切换结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+                return .rejected(L("切换结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。"))
             }
             approvalMode.error = error.localizedDescription
             // A failed write leaves the previous value in place and says so.
-            noteAction("审批模式未改变：\(error.localizedDescription)")
+            noteAction(L("审批模式未改变：\(error.localizedDescription)"))
             return .failed(error.localizedDescription)
         }
     }
@@ -1197,7 +1284,7 @@ final class Workspace {
         // dialog cannot deliver it anywhere else.
         if insertion.needsPreview {
             pendingSnippet = SnippetPlan(
-                snippet: Snippet(name: "审计命令", command: plan.command, description: nil),
+                snippet: Snippet(name: L("审计命令"), command: plan.command, description: nil),
                 insertion: insertion, entryPoint: .other,
                 target: plan.paneId, host: plan.host,
                 composing: session.view.isComposing)
@@ -1215,11 +1302,11 @@ final class Workspace {
                         plan: AuditInsertionPlan) -> SnippetInsertionOutcome {
         switch outcome {
         case .inserted:
-            noteAction("已插入到「\(plan.paneTitle)」的输入行，未回车执行。")
+            noteAction(L("已插入到「\(plan.paneTitle)」的输入行，未回车执行。"))
         case .cancelled:
-            noteAction("命令包含换行，已停在确认框；确认后仍不会自动回车。")
+            noteAction(L("命令包含换行，已停在确认框；确认后仍不会自动回车。"))
         default:
-            noteAction("插入未完成：\(outcome.message)")
+            noteAction(L("插入未完成：\(outcome.message)"))
         }
         return outcome
     }
@@ -1276,9 +1363,9 @@ final class Workspace {
                         plan: SnippetPlan) -> SnippetInsertionOutcome {
         switch outcome {
         case .inserted:
-            noteAction("已插入片段「\(plan.snippet.name)」，未回车执行。")
+            noteAction(L("已插入片段「\(plan.snippet.name)」，未回车执行。"))
         default:
-            noteAction("片段「\(plan.snippet.name)」：\(outcome.message)")
+            noteAction(L("片段「\(plan.snippet.name)」：\(outcome.message)"))
         }
         return outcome
     }
@@ -1491,7 +1578,7 @@ final class Workspace {
     }
 
     private static func acknowledge(_ response: Acknowledgment) throws {
-        guard response.ok else { throw DaemonError(message: "daemon 未确认操作。", kind: .resultUnknown) }
+        guard response.ok else { throw DaemonError(message: L("daemon 未确认操作。"), kind: .resultUnknown) }
     }
 
     func hostReferences(_ alias: String) -> [String] {
@@ -1536,15 +1623,15 @@ final class Workspace {
         do {
             let result = try await daemon.mutate(RemovedResponse.self, "/keys/by-name/\(DaemonSettings.pathSegment(name))",
                                                  method: "DELETE", revision: revision)
-            guard result.removed else { throw DaemonError(message: "密钥未删除。") }
+            guard result.removed else { throw DaemonError(message: L("密钥未删除。")) }
         } catch let error as DaemonError where error.kind == .resultUnknown {
             let keys = try? await managedKeys(revision: revision)
             let status = keys.map {
                 $0.contains { $0.name == name }
-                    ? "列表中仍有「\(name)」，请核对公钥。"
-                    : "已重查，列表中没有「\(name)」。"
+                    ? L("列表中仍有「\(name)」，请核对公钥。")
+                    : L("已重查，列表中没有「\(name)」。")
             }
-            throw DaemonError(message: status ?? "暂时无法重查密钥列表。",
+            throw DaemonError(message: status ?? L("暂时无法重查密钥列表。"),
                               status: error.status, traceId: error.traceId, kind: .resultUnknown)
         }
     }
@@ -1566,7 +1653,7 @@ final class Workspace {
 
     private func readHosts(from daemon: Daemon, revision: UUID) async throws -> [Host] {
         let result = try await daemon.get([Host].self, "/hosts", revision: revision)
-        guard revision == self.revision else { throw DaemonError(message: "服务已变化，请刷新。") }
+        guard revision == self.revision else { throw DaemonError(message: L("服务已变化，请刷新。")) }
         hosts = result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         if let selected, !hosts.contains(where: { $0.name == selected }) { self.selected = nil }
         return hosts
@@ -1587,14 +1674,14 @@ final class Workspace {
                 hosts.append(saved)
                 hosts.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 selected = saved.name
-                actionNotice = "已保存主机 \(saved.name)。"
+                actionNotice = L("已保存主机 \(saved.name)。")
             }
         } catch let error as DaemonError where error.kind == .resultUnknown {
             let refreshed = try? await readHosts(from: daemon, revision: revision)
             let names = Set([write.originalName, write.host.profile.name].compactMap { $0 })
             let found = refreshed?.filter { names.contains($0.name) }.map(\.name)
-            let summary = found.map { $0.isEmpty ? "未找到相关别名。" : "已查到 \($0.joined(separator: "、"))。" }
-            throw DaemonError(message: (summary ?? "暂时无法重查主机列表。") + " " + error.message,
+            let summary = found.map { $0.isEmpty ? L("未找到相关别名。") : L("已查到 \($0.joined(separator: L("、")))。") }
+            throw DaemonError(message: (summary ?? L("暂时无法重查主机列表。")) + " " + error.message,
                               status: error.status, traceId: error.traceId, kind: .resultUnknown)
         }
     }
@@ -1638,7 +1725,7 @@ final class Workspace {
     }
 
     private static var bindingChangedForDeletion: DaemonError {
-        DaemonError(message: "本地服务实例已变化，已停止删除。")
+        DaemonError(message: L("本地服务实例已变化，已停止删除。"))
     }
 
     /// Deletes the planned hosts one at a time.
@@ -1685,7 +1772,7 @@ final class Workspace {
             for target in plan.targets {
                 outcomes.append(HostBatchOutcome(
                     host: target.host,
-                    result: .notAttempted("本地服务不可用或未提供主机写入能力")))
+                    result: .notAttempted(L("本地服务不可用或未提供主机写入能力"))))
             }
             return HostBatchReport(outcomes: sorted(outcomes), stoppedEarly: false)
         }
@@ -1702,7 +1789,7 @@ final class Workspace {
                 stoppedEarly = true
                 for rest in plan.targets[index...] {
                     outcomes.append(HostBatchOutcome(
-                        host: rest.host, result: .notAttempted("本地服务实例已变化")))
+                        host: rest.host, result: .notAttempted(L("本地服务实例已变化"))))
                 }
                 break
             }
@@ -1716,7 +1803,7 @@ final class Workspace {
                 for rest in plan.targets[index...] {
                     outcomes.append(HostBatchOutcome(
                         host: rest.host,
-                        result: .notAttempted("无法读取当前主机与连接状态，已停止删除：\(error.message)")))
+                        result: .notAttempted(L("无法读取当前主机与连接状态，已停止删除：\(error.message)"))))
                 }
                 stoppedEarly = true
                 break
@@ -1724,7 +1811,7 @@ final class Workspace {
                 for rest in plan.targets[index...] {
                     outcomes.append(HostBatchOutcome(
                         host: rest.host,
-                        result: .notAttempted("无法读取当前主机与连接状态，已停止删除。")))
+                        result: .notAttempted(L("无法读取当前主机与连接状态，已停止删除。"))))
                 }
                 stoppedEarly = true
                 break
@@ -1748,7 +1835,7 @@ final class Workspace {
                 for rest in plan.targets[(index + 1)...] {
                     outcomes.append(HostBatchOutcome(
                         host: rest.host,
-                        result: .notAttempted("上一台的结果待确认，已停止后续删除")))
+                        result: .notAttempted(L("上一台的结果待确认，已停止后续删除"))))
                 }
                 break
             }
@@ -1779,7 +1866,7 @@ final class Workspace {
         do {
             let current = try await daemon.get([Host].self, "/hosts", revision: revision)
             guard revision == self.revision else {
-                return .unreadable("本地服务实例已变化")
+                return .unreadable(L("本地服务实例已变化"))
             }
             return current.contains { $0.name == name } ? .present : .removed
         } catch {
@@ -1799,7 +1886,7 @@ final class Workspace {
             // would otherwise be reported as deleted.
             let state = await deletionState(of: host.name, daemon: daemon, revision: revision)
             if case .present = state {
-                return .failed("服务返回成功，但主机仍在配置中。请刷新核对。", status: nil)
+                return .failed(L("服务返回成功，但主机仍在配置中。请刷新核对。"), status: nil)
             }
             forget(host.name, revision: revision)
             return .deleted
@@ -1816,7 +1903,7 @@ final class Workspace {
                 case .present:
                     return .unknown(error.message)
                 case .unreadable(let reason):
-                    return .unknown("\(error.message)（回查失败：\(reason)）")
+                    return .unknown(L("\(error.message)（回查失败：\(reason)）"))
                 }
             case .response:
                 // A 404 is ambiguous: never there, config write failed, or the
@@ -1842,7 +1929,7 @@ final class Workspace {
             // Still configured: the delete did not take effect.
             return .failed(error.message, status: 404)
         case .unreadable(let reason):
-            return .unknown("\(error.message)（回查失败：\(reason)）")
+            return .unknown(L("\(error.message)（回查失败：\(reason)）"))
         case .removed:
             // Gone from the configuration. The daemon's own wording tells us
             // whether that is all that happened; it says so explicitly when the
@@ -1861,10 +1948,10 @@ final class Workspace {
                 // credentials. Report it as removed; the daemon's contract for
                 // a clean removal is a 200, so reaching here means the reply
                 // was still a 404 — which is itself worth surfacing.
-                return .failed("\(error.message)（主机已从配置移除，但服务返回 404；请刷新核对凭据是否残留）",
+                return .failed(L("\(error.message)（主机已从配置移除，但服务返回 404；请刷新核对凭据是否残留）"),
                                status: 404)
             }
-            return .partial("主机已从配置移除，但凭据可能仍保留在凭据库中：\(error.message)")
+            return .partial(L("主机已从配置移除，但凭据可能仍保留在凭据库中：\(error.message)"))
         }
     }
 
@@ -1895,7 +1982,7 @@ final class Workspace {
     }
 
     func deleteHost(_ host: Host, revision: UUID?) async throws {
-        guard host.canDeleteOverHTTP else { throw DaemonError(message: "该别名不能通过此窗口删除，请使用 CLI 或现有桌面版。") }
+        guard host.canDeleteOverHTTP else { throw DaemonError(message: L("该别名不能通过此窗口删除，请使用 CLI 或现有桌面版。")) }
         let (daemon, revision) = try managementService(canWriteHosts, revision: revision)
         defer { refresh([.hosts, .connections]) }
         do {
@@ -1904,7 +1991,7 @@ final class Workspace {
             if self.revision == revision {
                 hosts.removeAll { $0.name == host.name }
                 if selected == host.name { selected = nil }
-                actionNotice = "已删除主机 \(host.name)。"
+                actionNotice = L("已删除主机 \(host.name)。")
             }
         } catch let error as DaemonError where error.kind == .resultUnknown {
             _ = try? await readHosts(from: daemon, revision: revision)
@@ -1944,7 +2031,7 @@ final class Workspace {
     func importNetcatty(_ request: NetcattyImportRequest,
                         revision: UUID?) async throws -> NetcattyImportReport {
         guard canImportNetcatty else {
-            throw DaemonError(message: "此 daemon 不提供 Netcatty 导入。")
+            throw DaemonError(message: L("此 daemon 不提供 Netcatty 导入。"))
         }
         let (daemon, revision) = try managementService(true, revision: revision)
         defer { refresh([.hosts, .groups]) }
@@ -1967,7 +2054,7 @@ final class Workspace {
     }
 
     func probeFingerprint(_ host: Host, revision: UUID?) async throws -> HostFingerprint {
-        guard host.canUsePath else { throw DaemonError(message: "此别名无法通过主机路径访问，请使用现有桌面版。") }
+        guard host.canUsePath else { throw DaemonError(message: L("此别名无法通过主机路径访问，请使用现有桌面版。")) }
         let (daemon, revision) = try managementService(canCheckFingerprint, revision: revision)
         return try await daemon.post(HostFingerprint.self, fingerprintPath(host, "fingerprint"),
                                      revision: revision, timeout: 22)
@@ -2007,10 +2094,10 @@ final class Workspace {
             let keys = try? await managedKeys(revision: revision)
             let status = keys.map {
                 $0.contains { $0.name == write.name }
-                    ? "列表中已有「\(write.name)」。请核对其公钥。"
-                    : "当前列表未找到「\(write.name)」。"
+                    ? L("列表中已有「\(write.name)」。请核对其公钥。")
+                    : L("当前列表未找到「\(write.name)」。")
             }
-            throw DaemonError(message: status ?? "暂时无法查询密钥列表。",
+            throw DaemonError(message: status ?? L("暂时无法查询密钥列表。"),
                               status: error.status, traceId: error.traceId, kind: .resultUnknown)
         }
     }
@@ -2042,7 +2129,7 @@ final class Workspace {
 
     private func managementService(_ supported: Bool, revision: UUID?) throws -> (Daemon, UUID) {
         guard supported, let daemon, let revision, revision == self.revision else {
-            throw DaemonError(message: "此操作暂不可用。请刷新本地服务。")
+            throw DaemonError(message: L("此操作暂不可用。请刷新本地服务。"))
         }
         return (daemon, revision)
     }
@@ -2080,7 +2167,7 @@ final class Workspace {
 extension Workspace: ExecutionService {
     private func executionService() throws -> (Daemon, UUID) {
         guard available, let daemon, let revision, revision == self.revision else {
-            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+            throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
         return (daemon, revision)
     }
@@ -2131,7 +2218,7 @@ extension Workspace: ExecutionService {
         guard hostCapabilities.contains("local-environments.list") else {
             localEnvironments = LocalEnvironmentCatalog(
                 rows: [],
-                failure: "当前 daemon 没有 local-environments.list 能力，只能使用默认本机（local）。")
+                failure: L("当前 daemon 没有 local-environments.list 能力，只能使用默认本机（local）。"))
             localEnvironmentsLoaded = true
             return
         }
@@ -2155,7 +2242,7 @@ extension Workspace: ExecutionService {
     private static func describeEnvironmentReadFailure(_ error: any Error) -> String {
         guard let daemonError = error as? DaemonError else { return error.localizedDescription }
         if daemonError.status == 403 {
-            return "当前令牌没有管理权限，读不到本机环境列表。默认本机（local）仍可用。"
+            return L("当前令牌没有管理权限，读不到本机环境列表。默认本机（local）仍可用。")
         }
         return daemonError.localizedDescription
     }
@@ -2172,7 +2259,7 @@ extension Workspace: ExecutionService {
             // environments are reported as unavailable instead of looking empty.
             return LocalEnvironmentCatalog(
                 rows: [],
-                failure: "当前 daemon 没有 local-environments.list 能力，只能使用默认本机（local）。更新 daemon 后可用命名环境。")
+                failure: L("当前 daemon 没有 local-environments.list 能力，只能使用默认本机（local）。更新 daemon 后可用命名环境。"))
         }
         let response = try await daemon.get(LocalEnvironmentsResponse.self, "/local-environments",
                                             revision: revision)
@@ -2217,7 +2304,7 @@ extension Workspace: PlaybookService {
 
     private func playbookService() throws -> (Daemon, UUID) {
         guard available, let daemon, let revision, revision == self.revision else {
-            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+            throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
         return (daemon, revision)
     }
@@ -2271,7 +2358,7 @@ extension Workspace: PlaybookService {
 extension Workspace: ConfigSyncService {
     private func configSyncService() throws -> (Daemon, UUID) {
         guard available, let daemon, let revision, revision == self.revision else {
-            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+            throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
         return (daemon, revision)
     }
@@ -2357,7 +2444,7 @@ extension Workspace: ConfigSyncService {
 extension Workspace: WebDavService {
     private func webDavService() throws -> (Daemon, UUID) {
         guard available, let daemon, let revision, revision == self.revision else {
-            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+            throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
         return (daemon, revision)
     }
@@ -2401,7 +2488,7 @@ extension Workspace: WebDavService {
         let (daemon, revision) = try webDavService()
         // Cloud restores require a frozen destination. Local copies use their download ID.
         guard downloadId != nil || expected != nil else {
-            throw DaemonError(message: "缺少已确认的 WebDAV 目标。", kind: .diagnostic)
+            throw DaemonError(message: L("缺少已确认的 WebDAV 目标。"), kind: .diagnostic)
         }
         return try await daemon.mutateDefinitive(
             DesktopWebDavRestoreResult.self, "/webdav/restore",
@@ -2415,7 +2502,7 @@ extension Workspace: WebDavService {
 extension Workspace: RecordingService {
     private func recordingService() throws -> (Daemon, UUID) {
         guard available, let daemon, let revision, revision == self.revision else {
-            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+            throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
         return (daemon, revision)
     }
@@ -2461,7 +2548,7 @@ extension Workspace: RecordingService {
 extension Workspace: ContainerService {
     private func containerService() throws -> (Daemon, UUID) {
         guard available, let daemon, let revision, revision == self.revision else {
-            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+            throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
         return (daemon, revision)
     }
@@ -2496,7 +2583,7 @@ extension Workspace: ContainerService {
 extension Workspace: RulesService {
     private func rulesService() throws -> (Daemon, UUID) {
         guard available, let daemon, let revision, revision == self.revision else {
-            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+            throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
         return (daemon, revision)
     }

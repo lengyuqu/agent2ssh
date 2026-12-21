@@ -40,7 +40,7 @@ final class TerminalSession: Identifiable {
     private(set) var terminalId: String?
     private(set) var recordingId: String?
     private(set) var fingerprintSha256: String?
-    private(set) var status = "正在打开终端…"
+    private(set) var status = L("正在打开终端…")
     private(set) var hasNewOutput = false
     @ObservationIgnored var visible = true {
         didSet {
@@ -73,7 +73,7 @@ final class TerminalSession: Identifiable {
         self.profile = profile
         self.number = number
         view = TerminalInputView(frame: CGRect(x: 0, y: 0, width: 650, height: 420))
-        view.setAccessibilityLabel("SSH 终端 \(title)")
+        view.setAccessibilityLabel(L("SSH 终端 \(title)"))
         view.sendUserInput = { [weak self] data in
             guard let self, visible else { return }
             enqueue(data)
@@ -81,7 +81,7 @@ final class TerminalSession: Identifiable {
         view.sendTerminalReply = { [weak self] data in self?.enqueue(data) }
         view.resizePTY = { [weak self] cols, rows in self?.sizeChanged(cols: cols, rows: rows) }
         view.pasteRefused = { [weak self] in
-            self?.error = "无法粘贴此文本。多行粘贴需要远端启用括号粘贴模式。"
+            self?.error = L("无法粘贴此文本。多行粘贴需要远端启用括号粘贴模式。")
         }
     }
 
@@ -116,12 +116,12 @@ final class TerminalSession: Identifiable {
                 let handshake = response.flatMap { (400...599).contains($0.statusCode) ? $0.statusCode : nil }
                 if let handshake {
                     let reason = HTTPURLResponse.localizedString(forStatusCode: handshake)
-                    self.error = "终端握手失败（HTTP \(handshake) · \(reason)）。"
+                    self.error = L("终端握手失败（HTTP \(handshake) · \(reason)）。")
                 } else if self.phase != .draining,
                           self.socket?.closeCode == .invalid || self.socket == nil {
                     if self.error == nil {
                         self.error = self.phase == .opening
-                            ? "终端握手失败。\(error.localizedDescription)" : error.localizedDescription
+                            ? L("终端握手失败。\(error.localizedDescription)") : error.localizedDescription
                     }
                 }
                 self.close()
@@ -143,7 +143,7 @@ final class TerminalSession: Identifiable {
         switch control.type {
         case "connected":
             phase = .attached
-            status = "SSH 已连接"
+            status = L("SSH 已连接")
             terminalId = control.terminalId
             if let revision, let id = control.terminalId.flatMap(UUID.init(uuidString:)) {
                 // The capabilities travel with the attachment so a preview or a
@@ -156,11 +156,11 @@ final class TerminalSession: Identifiable {
             let terminal = view.terminalDimensions
             sizeChanged(cols: terminal.cols, rows: terminal.rows)
         case "error":
-            error = control.error ?? "终端错误"
+            error = control.error ?? L("终端错误")
         case "shutdown":
             phase = .draining
             files.disconnect()
-            status = control.message ?? "daemon 正在关闭…"
+            status = control.message ?? L("daemon 正在关闭…")
             pending.removeAll()
             pendingBytes = 0
             nextSize = nil
@@ -235,7 +235,7 @@ final class TerminalSession: Identifiable {
         phase = .closed
         view.cancelPendingCopy()
         files.disconnect()
-        status = "终端已关闭"
+        status = L("终端已关闭")
         receiveTask?.cancel()
         receiveTask = nil
         sendTask?.cancel()
@@ -252,7 +252,7 @@ final class TerminalSession: Identifiable {
     private func enqueue(_ data: Data) {
         guard phase == .attached, !data.isEmpty else { return }
         guard pendingBytes + data.count <= Self.inputQueueLimit else {
-            error = "终端输入队列已满。请先核对远端输入行。"
+            error = L("终端输入队列已满。请先核对远端输入行。")
             return
         }
         pending.append(.data(data))
@@ -291,7 +291,7 @@ final class TerminalSession: Identifiable {
                 }
             } catch {
                 guard !Task.isCancelled, self.phase == .attached else { return }
-                self.error = "本次输入是否送达待确认。\(error.localizedDescription)"
+                self.error = L("本次输入是否送达待确认。\(error.localizedDescription)")
                 self.close()
             }
         }

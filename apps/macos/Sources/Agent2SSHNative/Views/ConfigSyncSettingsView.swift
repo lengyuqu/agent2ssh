@@ -24,10 +24,10 @@ struct ConfigSyncSettingsView: View {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .snapshots: "本地快照"
-            case .templates: "配置模板"
-            case .transport: "导入导出"
-            case .sshSync: "SSH 同步"
+            case .snapshots: L("本地快照")
+            case .templates: L("配置模板")
+            case .transport: L("导入导出")
+            case .sshSync: L("SSH 同步")
             case .webdav: "WebDAV"
             }
         }
@@ -63,7 +63,7 @@ struct ConfigSyncSettingsView: View {
             await workspace.webdav.loadIfNeeded()
         }
         .confirmationDialog(
-            workspace.configSync.pendingConfirmation?.title ?? "确认操作？",
+            workspace.configSync.pendingConfirmation?.title ?? L("确认操作？"),
             isPresented: Binding(
                 get: { workspace.configSync.pendingConfirmation != nil },
                 set: { if !$0 { workspace.configSync.cancelConfirmation() } }),
@@ -73,7 +73,7 @@ struct ConfigSyncSettingsView: View {
                 Task { await workspace.configSync.confirmPending() }
             }
             .accessibilityIdentifier("config-sync-confirm")
-            Button("取消", role: .cancel) {
+            Button(L("取消"), role: .cancel) {
                 workspace.configSync.cancelConfirmation()
             }
             .accessibilityIdentifier("config-sync-confirm-cancel")
@@ -81,7 +81,7 @@ struct ConfigSyncSettingsView: View {
             Text(plan.message)
         }
         .confirmationDialog(
-            workspace.webdav.pendingConfirmation?.title ?? "确认操作？",
+            workspace.webdav.pendingConfirmation?.title ?? L("确认操作？"),
             isPresented: Binding(
                 get: { workspace.webdav.pendingConfirmation != nil },
                 set: { if !$0 { workspace.webdav.cancelConfirmation() } }),
@@ -91,7 +91,7 @@ struct ConfigSyncSettingsView: View {
                 Task { await workspace.webdav.confirmPending() }
             }
             .accessibilityIdentifier("webdav-confirm")
-            Button("取消", role: .cancel) {
+            Button(L("取消"), role: .cancel) {
                 workspace.webdav.cancelConfirmation()
             }
             .accessibilityIdentifier("webdav-confirm-cancel")
@@ -124,7 +124,7 @@ private struct CapabilityNote: View {
     let capability: AgentCapability
 
     var body: some View {
-        Label("当前 daemon 不支持\(capability.sectionTitle)（\(capability.rawValue)），该区块已隐藏。更新 daemon 后可用，其余配置管理功能不受影响。",
+        Label(L("当前 daemon 不支持\(capability.sectionTitle)（\(capability.rawValue)），该区块已隐藏。更新 daemon 后可用，其余配置管理功能不受影响。"),
               systemImage: "info.circle")
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -145,16 +145,16 @@ private struct SnapshotSectionView: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("本地配置快照不依赖 WebDAV。恢复前 daemon 会自动创建 pre-restore 快照；快照保存在配置目录的备份区，不影响 SSH 私钥、known_hosts 与终端录制。")
+                    Text(L("本地配置快照不依赖 WebDAV。恢复前 daemon 会自动创建 pre-restore 快照；快照保存在配置目录的备份区，不影响 SSH 私钥、known_hosts 与终端录制。"))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
-                        TextField("快照名称（可选，留空为 manual）", text: Binding(
+                        TextField(L("快照名称（可选，留空为 manual）"), text: Binding(
                             get: { store.snapshotLabel },
                             set: { store.snapshotLabel = $0 }))
                             .textFieldStyle(.roundedBorder)
                             .accessibilityIdentifier("config-snapshot-label")
-                        Button("创建快照") {
+                        Button(L("创建快照")) {
                             Task { await store.createSnapshot() }
                         }
                         .disabled(store.busyAction != nil)
@@ -162,7 +162,7 @@ private struct SnapshotSectionView: View {
                         Button {
                             Task { await store.loadSnapshots(force: true) }
                         } label: {
-                            Label("刷新", systemImage: "arrow.clockwise")
+                            Label(L("刷新"), systemImage: "arrow.clockwise")
                         }
                         .disabled(store.snapshotsLoading)
                         .accessibilityIdentifier("config-snapshot-refresh")
@@ -177,13 +177,13 @@ private struct SnapshotSectionView: View {
                     if let restore = store.lastRestore {
                         GroupBox {
                             VStack(alignment: .leading, spacing: 6) {
-                                Label("最近一次恢复", systemImage: "arrow.uturn.backward.circle")
+                                Label(L("最近一次恢复"), systemImage: "arrow.uturn.backward.circle")
                                     .font(.callout.weight(.medium))
-                                Text("已恢复快照：\(restore.restored.displayLabel)（\(restore.restored.id)）")
+                                Text(L("已恢复快照：\(restore.restored.displayLabel)（\(restore.restored.id)）"))
                                     .font(.caption)
-                                Text("恢复前自动快照：\(restore.rollbackSnapshot.displayLabel)（\(restore.rollbackSnapshotId)）")
+                                Text(L("恢复前自动快照：\(restore.rollbackSnapshot.displayLabel)（\(restore.rollbackSnapshotId)）"))
                                     .font(.caption).foregroundStyle(.secondary)
-                                Button("撤销这次恢复…") { store.beginUndoLastRestore() }
+                                Button(L("撤销这次恢复…")) { store.beginUndoLastRestore() }
                                     .disabled(store.busyAction != nil)
                                     .accessibilityIdentifier("config-snapshot-undo")
                             }
@@ -193,7 +193,7 @@ private struct SnapshotSectionView: View {
                     }
 
                     if store.snapshotsLoaded && store.snapshots.isEmpty {
-                        Text("还没有配置快照。创建的快照与恢复、应用模板时生成的自动快照会列在这里。")
+                        Text(L("还没有配置快照。创建的快照与恢复、应用模板时生成的自动快照会列在这里。"))
                             .font(.callout).foregroundStyle(.secondary)
                             .padding(.vertical, 8)
                             .accessibilityIdentifier("config-snapshot-empty")
@@ -220,17 +220,17 @@ private struct SnapshotSectionView: View {
                         .accessibilityIdentifier("config-snapshot-auto")
                 }
                 Spacer()
-                Button("恢复…") { store.beginRestore(snapshot) }
+                Button(L("恢复…")) { store.beginRestore(snapshot) }
                     .disabled(store.busyAction != nil)
                     .accessibilityIdentifier("config-snapshot-restore")
-                Button("删除…", role: .destructive) { store.beginDelete(snapshot) }
+                Button(L("删除…"), role: .destructive) { store.beginDelete(snapshot) }
                     .disabled(store.busyAction != nil)
                     .accessibilityIdentifier("config-snapshot-delete")
             }
             Text("\(snapshot.id) · \(snapshot.createdDisplay)")
                 .font(.caption).foregroundStyle(.secondary)
                 .textSelection(.enabled)
-            Text("捕获 \(snapshot.files.count) 个文件：\(snapshot.files.joined(separator: "、"))")
+            Text(L("捕获 \(snapshot.files.count) 个文件：\(snapshot.files.joined(separator: L("、")))"))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -253,14 +253,14 @@ private struct TemplateSectionView: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("模板定义由 daemon 提供（单一来源）；客户端不另存模板内容。应用前会自动创建 pre-template 快照，可恢复该快照撤销。policy.toml 即时生效；execution_limits.toml 需重启 daemon 后生效。")
+                    Text(L("模板定义由 daemon 提供（单一来源）；客户端不另存模板内容。应用前会自动创建 pre-template 快照，可恢复该快照撤销。policy.toml 即时生效；execution_limits.toml 需重启 daemon 后生效。"))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Button {
                             Task { await store.loadTemplates(force: true) }
                         } label: {
-                            Label("刷新模板", systemImage: "arrow.clockwise")
+                            Label(L("刷新模板"), systemImage: "arrow.clockwise")
                         }
                         .disabled(store.templatesLoading)
                         .accessibilityIdentifier("config-template-refresh")
@@ -274,14 +274,14 @@ private struct TemplateSectionView: View {
                     if let applied = store.lastTemplateApply {
                         GroupBox {
                             VStack(alignment: .leading, spacing: 5) {
-                                Label("最近一次模板应用：\(applied.template.name)", systemImage: "checkmark.seal")
+                                Label(L("最近一次模板应用：\(applied.template.name)"), systemImage: "checkmark.seal")
                                     .font(.callout.weight(.medium))
-                                Text("daemon 回报写入：\(applied.response.appliedFiles.joined(separator: "、"))")
+                                Text(L("daemon 回报写入：\(applied.response.appliedFiles.joined(separator: L("、")))"))
                                     .font(.caption)
-                                Text("自动快照：\(applied.response.rollbackSnapshot.displayLabel)（\(applied.response.rollbackSnapshotId)）")
+                                Text(L("自动快照：\(applied.response.rollbackSnapshot.displayLabel)（\(applied.response.rollbackSnapshotId)）"))
                                     .font(.caption).foregroundStyle(.secondary)
                                 if let rollback = store.snapshots.first(where: { $0.id == applied.response.rollbackSnapshotId }) {
-                                    Button("用自动快照撤销模板应用…") {
+                                    Button(L("用自动快照撤销模板应用…")) {
                                         store.beginRestore(rollback, undo: true)
                                     }
                                     .disabled(store.busyAction != nil)
@@ -294,7 +294,7 @@ private struct TemplateSectionView: View {
                     }
 
                     if store.templatesLoaded && store.templates.isEmpty {
-                        Text("daemon 没有返回任何配置模板。")
+                        Text(L("daemon 没有返回任何配置模板。"))
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("config-template-empty")
                     } else {
@@ -307,14 +307,14 @@ private struct TemplateSectionView: View {
                                         .padding(.horizontal, 5).padding(.vertical, 1)
                                         .background(.quaternary, in: Capsule())
                                     Spacer()
-                                    Button("应用模板…") { store.beginApplyTemplate(template) }
+                                    Button(L("应用模板…")) { store.beginApplyTemplate(template) }
                                         .disabled(store.busyAction != nil)
                                         .accessibilityIdentifier("config-template-apply-\(template.id)")
                                 }
                                 Text(template.description)
                                     .font(.caption).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
-                                Text("将覆盖 \(template.files.count) 个文件：\(template.files.joined(separator: "、"))")
+                                Text(L("将覆盖 \(template.files.count) 个文件：\(template.files.joined(separator: L("、")))"))
                                     .font(.caption).foregroundStyle(.orange)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -342,12 +342,12 @@ private struct TransportSectionView: View {
             VStack(alignment: .leading, spacing: 14) {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 6) {
-                        Label("导出团队配置", systemImage: "square.and.arrow.up")
+                        Label(L("导出团队配置"), systemImage: "square.and.arrow.up")
                             .font(.callout.weight(.medium))
-                        Text("导出主机、风险规则与剧本为 JSON 分享包。密码、私钥路径、口令与 known_hosts 不会包含在导出中；保存位置由你选择。")
+                        Text(L("导出主机、风险规则与剧本为 JSON 分享包。密码、私钥路径、口令与 known_hosts 不会包含在导出中；保存位置由你选择。"))
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("导出配置…") {
+                        Button(L("导出配置…")) {
                             Task {
                                 guard let payload = await store.exportConfig() else { return }
                                 saveExport(payload)
@@ -361,12 +361,12 @@ private struct TransportSectionView: View {
 
                 GroupBox {
                     VStack(alignment: .leading, spacing: 6) {
-                        Label("导入团队配置", systemImage: "square.and.arrow.down")
+                        Label(L("导入团队配置"), systemImage: "square.and.arrow.down")
                             .font(.callout.weight(.medium))
-                        Text("先选择 JSON 文件并预览新增、覆盖、跳过与规则变化；确认后才写入。预览后文件内容变化会要求重新预览。")
+                        Text(L("先选择 JSON 文件并预览新增、覆盖、跳过与规则变化；确认后才写入。预览后文件内容变化会要求重新预览。"))
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("选择文件并预览…") {
+                        Button(L("选择文件并预览…")) {
                             chooseImport()
                         }
                         .disabled(store.busyAction != nil)
@@ -393,7 +393,7 @@ private struct TransportSectionView: View {
     @ViewBuilder private func previewView(_ preview: TeamConfigImportPreview) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("导入预览").font(.callout.weight(.semibold))
+                Text(L("导入预览")).font(.callout.weight(.semibold))
                 if let name = store.importSourceName {
                     Text("· \(name)").font(.caption).foregroundStyle(.secondary)
                 }
@@ -404,26 +404,26 @@ private struct TransportSectionView: View {
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
             if let digest = store.importDigest {
-                Text("文件指纹 SHA-256：\(digest.prefix(16))…")
+                Text(L("文件指纹 SHA-256：\(digest.prefix(16))…"))
                     .font(.caption2).foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
-            hostList("新增（\(preview.hostsToAdd.count)）", preview.hostsToAdd,
+            hostList(L("新增（\(preview.hostsToAdd.count)）"), preview.hostsToAdd,
                      identifier: "config-import-add")
-            hostList("覆盖（\(preview.hostsToUpdate.count)）", preview.hostsToUpdate,
+            hostList(L("覆盖（\(preview.hostsToUpdate.count)）"), preview.hostsToUpdate,
                      identifier: "config-import-update")
-            hostList("跳过（\(preview.hostsToSkip.count)）", preview.hostsToSkip,
+            hostList(L("跳过（\(preview.hostsToSkip.count)）"), preview.hostsToSkip,
                      identifier: "config-import-skip")
-            changeRow("风险规则变化", preview.riskRulesChange, identifier: "config-import-risk-change")
-            changeRow("剧本变化", preview.playbooksChange, identifier: "config-import-playbooks-change")
+            changeRow(L("风险规则变化"), preview.riskRulesChange, identifier: "config-import-risk-change")
+            changeRow(L("剧本变化"), preview.playbooksChange, identifier: "config-import-playbooks-change")
             HStack(spacing: 8) {
-                Button("确认导入") {
+                Button(L("确认导入")) {
                     Task { await store.confirmImport() }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(store.busyAction != nil)
                 .accessibilityIdentifier("config-import-confirm")
-                Button("取消预览") { store.cancelImportPreview() }
+                Button(L("取消预览")) { store.cancelImportPreview() }
                     .disabled(store.busyAction != nil)
                     .accessibilityIdentifier("config-import-cancel")
             }
@@ -437,9 +437,9 @@ private struct TransportSectionView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption.weight(.medium))
             if names.isEmpty {
-                Text("无").font(.caption).foregroundStyle(.secondary)
+                Text(L("无")).font(.caption).foregroundStyle(.secondary)
             } else {
-                Text(names.joined(separator: "、"))
+                Text(names.joined(separator: L("、")))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -452,7 +452,7 @@ private struct TransportSectionView: View {
     private func changeRow(_ title: String, _ value: String?, identifier: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption.weight(.medium))
-            Text(value ?? "无变化")
+            Text(value ?? L("无变化"))
                 .font(.caption).foregroundStyle(value == nil ? .secondary : .primary)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
@@ -463,11 +463,11 @@ private struct TransportSectionView: View {
 
     @ViewBuilder private func resultView(_ result: TeamConfigImportResult) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text("导入结果").font(.callout.weight(.semibold))
+            Text(L("导入结果")).font(.callout.weight(.semibold))
                 .accessibilityIdentifier("config-import-result")
-            Text("新增 \(result.hostsAdded) 台 · 覆盖 \(result.hostsUpdated) 台 · 跳过 \(result.hostsSkipped) 台")
+            Text(L("新增 \(result.hostsAdded) 台 · 覆盖 \(result.hostsUpdated) 台 · 跳过 \(result.hostsSkipped) 台"))
                 .font(.caption)
-            Text("风险规则：\(result.riskRulesImported ? "已导入" : "未变更") · 剧本：\(result.playbooksImported ? "已导入" : "未变更")")
+            Text(L("风险规则：\(result.riskRulesImported ? L("已导入") : L("未变更")) · 剧本：\(result.playbooksImported ? L("已导入") : L("未变更"))"))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -477,7 +477,7 @@ private struct TransportSectionView: View {
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.message = "选择 Agent2SSH 团队配置导出文件（JSON）"
+        panel.message = L("选择 Agent2SSH 团队配置导出文件（JSON）")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await store.previewImport(at: url) }
     }
@@ -486,7 +486,7 @@ private struct TransportSectionView: View {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "agent2ssh-team-config.json"
-        panel.message = "保存团队配置导出（不含密码、私钥与 known_hosts）"
+        panel.message = L("保存团队配置导出（不含密码、私钥与 known_hosts）")
         guard panel.runModal() == .OK, let url = panel.url else {
             store.noteExportCancelled()
             return
@@ -509,14 +509,14 @@ private struct SshSyncSectionView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("比较 Agent2SSH 主机与 ~/.ssh/config 的差异。差异视图只读，不会修改任何文件。")
+                    Text(L("比较 Agent2SSH 主机与 ~/.ssh/config 的差异。差异视图只读，不会修改任何文件。"))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button {
                         Task { await store.loadSshSyncDiff(force: true) }
                     } label: {
-                        Label("刷新差异", systemImage: "arrow.clockwise")
+                        Label(L("刷新差异"), systemImage: "arrow.clockwise")
                     }
                     .disabled(store.sshDiffLoading)
                     .accessibilityIdentifier("ssh-sync-refresh")
@@ -530,33 +530,33 @@ private struct SshSyncSectionView: View {
                         .font(.callout.weight(.medium))
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("ssh-sync-summary")
-                    diffSection("仅在 Agent2SSH", diff.onlyInAgent2Ssh, identifier: "ssh-sync-only-agent2ssh")
-                    diffSection("仅在 SSH 配置", diff.onlyInSshConfig, identifier: "ssh-sync-only-ssh")
+                    diffSection(L("仅在 Agent2SSH"), diff.onlyInAgent2Ssh, identifier: "ssh-sync-only-agent2ssh")
+                    diffSection(L("仅在 SSH 配置"), diff.onlyInSshConfig, identifier: "ssh-sync-only-ssh")
                     conflictsSection(diff.conflicts)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("一致（\(diff.matching.count)）").font(.caption.weight(.medium))
-                        Text(diff.matching.isEmpty ? "无" : diff.matching.joined(separator: "、"))
+                        Text(L("一致（\(diff.matching.count)）")).font(.caption.weight(.medium))
+                        Text(diff.matching.isEmpty ? L("无") : diff.matching.joined(separator: L("、")))
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("ssh-sync-matching")
                 } else if store.sshDiffLoaded {
-                    Text("没有可显示的差异数据。").font(.caption).foregroundStyle(.secondary)
+                    Text(L("没有可显示的差异数据。")).font(.caption).foregroundStyle(.secondary)
                 }
 
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("导出 SSH 配置 include 文件", systemImage: "doc.badge.arrow.up")
+                    Label(L("导出 SSH 配置 include 文件"), systemImage: "doc.badge.arrow.up")
                         .font(.callout.weight(.medium))
-                    Text("导出写入 daemon 主机的 ~/.ssh/config.d/agent2ssh.conf（具体路径以返回为准），为每台主机生成 Host 段。不会直接覆盖 ~/.ssh/config 主文件；写入前需要确认。")
+                    Text(L("导出写入 daemon 主机的 ~/.ssh/config.d/agent2ssh.conf（具体路径以返回为准），为每台主机生成 Host 段。不会直接覆盖 ~/.ssh/config 主文件；写入前需要确认。"))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button("导出 include 文件…") { store.beginSshExport() }
+                    Button(L("导出 include 文件…")) { store.beginSshExport() }
                         .disabled(store.busyAction != nil)
                         .accessibilityIdentifier("ssh-sync-export")
                     if let result = store.lastSshExport {
-                        Text("最近导出：\(result.path)（\(result.hostsExported) 台主机）")
+                        Text(L("最近导出：\(result.path)（\(result.hostsExported) 台主机）"))
                             .font(.caption).foregroundStyle(.secondary)
                             .textSelection(.enabled)
                             .accessibilityIdentifier("ssh-sync-last-export")
@@ -569,9 +569,9 @@ private struct SshSyncSectionView: View {
 
     private func diffSection(_ title: String, _ rows: [SshSyncHostDiff], identifier: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text("\(title)（\(rows.count)）").font(.caption.weight(.medium))
+            Text(L("\(title)（\(rows.count)）")).font(.caption.weight(.medium))
             if rows.isEmpty {
-                Text("无").font(.caption).foregroundStyle(.secondary)
+                Text(L("无")).font(.caption).foregroundStyle(.secondary)
             } else {
                 ForEach(rows, id: \.name) { row in
                     HStack(spacing: 6) {
@@ -588,12 +588,12 @@ private struct SshSyncSectionView: View {
 
     private func conflictsSection(_ conflicts: [SshSyncHostConflict]) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text("冲突（\(conflicts.count)）").font(.caption.weight(.medium))
+            Text(L("冲突（\(conflicts.count)）")).font(.caption.weight(.medium))
             if conflicts.isEmpty {
-                Text("无").font(.caption).foregroundStyle(.secondary)
+                Text(L("无")).font(.caption).foregroundStyle(.secondary)
             } else {
                 ForEach(Array(conflicts.enumerated()), id: \.offset) { _, row in
-                    Text("\(row.name) · \(row.field)：Agent2SSH「\(row.agent2sshValue)」/ SSH 配置「\(row.sshConfigValue)」")
+                    Text(L("\(row.name) · \(row.field)：Agent2SSH「\(row.agent2sshValue)」/ SSH 配置「\(row.sshConfigValue)」"))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

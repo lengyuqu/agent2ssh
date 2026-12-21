@@ -42,7 +42,7 @@ struct FilePreviewView: View {
                                                     : Color.accentColor.opacity(0.18),
                                     in: RoundedRectangle(cornerRadius: 4))
                         .accessibilityIdentifier("file-preview-side")
-                    Text("只读")
+                    Text(L("只读"))
                         .font(.caption2).foregroundStyle(.secondary)
                         .accessibilityIdentifier("file-preview-readonly")
                 }
@@ -60,11 +60,11 @@ struct FilePreviewView: View {
     }
 
     private var closeButton: some View {
-        Button("关闭预览", systemImage: "xmark", action: close)
+        Button(L("关闭预览"), systemImage: "xmark", action: close)
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .keyboardShortcut(.cancelAction)
-            .help("关闭预览  Esc")
+            .help(L("关闭预览  Esc"))
             .accessibilityIdentifier("file-preview-close")
     }
 
@@ -91,7 +91,7 @@ struct FilePreviewView: View {
         if loading {
             VStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(request.isLocal ? "正在读取本机文件…" : "正在通过当前 SSH 连接读取…")
+                Text(request.isLocal ? L("正在读取本机文件…") : L("正在通过当前 SSH 连接读取…"))
                     .font(.callout).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -101,20 +101,20 @@ struct FilePreviewView: View {
             case .text(let text):
                 textBody(text)
             case .empty:
-                notice(icon: "doc", title: "空文件",
-                       detail: "这个文件存在，大小为 0 字节。",
+                notice(icon: "doc", title: L("空文件"),
+                       detail: L("这个文件存在，大小为 0 字节。"),
                        identifier: "file-preview-empty")
             case .binary:
-                notice(icon: "doc.badge.gearshape", title: "二进制文件，不显示内容",
-                       detail: "内容包含 NUL 字节或不是 UTF-8 文本。仅显示文件信息。",
+                notice(icon: "doc.badge.gearshape", title: L("二进制文件，不显示内容"),
+                       detail: L("内容包含 NUL 字节或不是 UTF-8 文本。仅显示文件信息。"),
                        identifier: "file-preview-binary")
             case .nonUTF8:
-                notice(icon: "textformat.abc.dottedunderline", title: "不是 UTF-8 文本",
-                       detail: "文件可以读取，但不是 UTF-8 编码。本客户端不做字符集猜测。",
+                notice(icon: "textformat.abc.dottedunderline", title: L("不是 UTF-8 文本"),
+                       detail: L("文件可以读取，但不是 UTF-8 编码。本客户端不做字符集猜测。"),
                        identifier: "file-preview-nonutf8")
             case .truncated(let size):
-                notice(icon: "doc.badge.clock", title: "文件超过预览上限",
-                       detail: "大小 \(size.map(Self.bytes) ?? "未知")，超过 \(Self.bytes(FilePreviewPlanner.byteLimit)) 的预览上限。未传输文件内容。",
+                notice(icon: "doc.badge.clock", title: L("文件超过预览上限"),
+                       detail: L("大小 \(size.map(Self.bytes) ?? L("未知"))，超过 \(Self.bytes(FilePreviewPlanner.byteLimit)) 的预览上限。未传输文件内容。"),
                        identifier: "file-preview-truncated")
             case .unreadable(let failure):
                 notice(icon: "exclamationmark.triangle", title: Self.title(failure),
@@ -123,8 +123,8 @@ struct FilePreviewView: View {
             case nil:
                 // No state and not loading: nothing was ever asked for. It must
                 // not read as an empty file.
-                notice(icon: "questionmark.circle", title: "没有可显示的内容",
-                       detail: "预览请求没有返回正文。", identifier: "file-preview-unavailable")
+                notice(icon: "questionmark.circle", title: L("没有可显示的内容"),
+                       detail: L("预览请求没有返回正文。"), identifier: "file-preview-unavailable")
             }
         }
     }
@@ -170,27 +170,27 @@ struct FilePreviewView: View {
 
     private static func title(_ failure: FilePreviewFailure) -> String {
         switch failure {
-        case .noPermission: "没有读取权限"
-        case .missing: "文件不存在"
-        case .specialFile: "不是普通文件"
-        case .directory: "这是一个目录"
-        case .disconnected: "终端已断开"
-        case .capabilityMissing: "当前服务不支持远端预览"
-        case .busy: "文件连接正忙"
-        case .failed: "无法预览"
+        case .noPermission: L("没有读取权限")
+        case .missing: L("文件不存在")
+        case .specialFile: L("不是普通文件")
+        case .directory: L("这是一个目录")
+        case .disconnected: L("终端已断开")
+        case .capabilityMissing: L("当前服务不支持远端预览")
+        case .busy: L("文件连接正忙")
+        case .failed: L("无法预览")
         }
     }
 
     private static func explanation(_ failure: FilePreviewFailure, detail: String?) -> String {
         switch failure {
-        case .noPermission: "daemon 或本机拒绝读取这个文件。文件内容没有被发送。"
-        case .missing: "路径已不存在——可能已被删除、改名或移动。刷新目录后再试。"
-        case .specialFile: "符号链接、设备、套接字或管道不参与预览。"
-        case .directory: "双击目录会进入它，不会预览。"
-        case .disconnected: "预览使用的是原终端的 SSH 连接。连接结束后需要重新打开终端。"
-        case .capabilityMissing: "这个 daemon 没有声明 sftp.terminal.read。远端预览已关闭，本机文件仍可预览。"
-        case .busy: "当前窗格的文件连接正在进行传输。等它完成后再预览，避免另开连接。"
-        case .failed: detail ?? "读取失败。"
+        case .noPermission: L("daemon 或本机拒绝读取这个文件。文件内容没有被发送。")
+        case .missing: L("路径已不存在——可能已被删除、改名或移动。刷新目录后再试。")
+        case .specialFile: L("符号链接、设备、套接字或管道不参与预览。")
+        case .directory: L("双击目录会进入它，不会预览。")
+        case .disconnected: L("预览使用的是原终端的 SSH 连接。连接结束后需要重新打开终端。")
+        case .capabilityMissing: L("这个 daemon 没有声明 sftp.terminal.read。远端预览已关闭，本机文件仍可预览。")
+        case .busy: L("当前窗格的文件连接正在进行传输。等它完成后再预览，避免另开连接。")
+        case .failed: detail ?? L("读取失败。")
         }
     }
 

@@ -7,9 +7,9 @@ struct HostDraft {
         var id: Self { self }
         var label: String {
             switch self {
-            case .keep: "保留"
-            case .replace: "替换"
-            case .clear: "清除"
+            case .keep: L("保留")
+            case .replace: L("替换")
+            case .clear: L("清除")
             }
         }
 

@@ -26,10 +26,10 @@ struct CredentialsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if !available {
-                    Label("等待本地 daemon", systemImage: "circle.dotted")
+                    Label(L("等待本地 daemon"), systemImage: "circle.dotted")
                 } else if !store.supported {
-                    Label("当前 daemon 版本未声明凭据解锁能力。", systemImage: "info.circle")
-                    Text("可通过现有桌面版或 CLI 管理凭据。")
+                    Label(L("当前 daemon 版本未声明凭据解锁能力。"), systemImage: "info.circle")
+                    Text(L("可通过现有桌面版或 CLI 管理凭据。"))
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     if layout.shown(.creds) { quickBar }
@@ -50,19 +50,19 @@ struct CredentialsView: View {
             switch item {
             case let .unlock(intent):
                 SecretEntrySheet(
-                    title: intent.title, detail: nil, fieldLabel: "主密码",
+                    title: intent.title, detail: nil, fieldLabel: L("主密码"),
                     confirmation: intent == .initialize, submitLabel: intent.title
                 ) { store.unlock(intent, password: $0) }
             case .changePassword:
                 SecretEntrySheet(
-                    title: "更改主密码",
-                    detail: "共享 daemon 和已打开的 SSH 会话会继续运行。请重新加载其他客户端，并保留恢复旧备份需要的原主密码。",
-                    fieldLabel: "新主密码", confirmation: true, submitLabel: "更改主密码"
+                    title: L("更改主密码"),
+                    detail: L("共享 daemon 和已打开的 SSH 会话会继续运行。请重新加载其他客户端，并保留恢复旧备份需要的原主密码。"),
+                    fieldLabel: L("新主密码"), confirmation: true, submitLabel: L("更改主密码")
                 ) { store.changePassword($0) }
             case let .answer(prompt):
                 SecretEntrySheet(
-                    title: "回答 SSH 提示", detail: prompt.promptText, fieldLabel: "一次性应答",
-                    confirmation: false, submitLabel: "发送应答"
+                    title: L("回答 SSH 提示"), detail: prompt.promptText, fieldLabel: L("一次性应答"),
+                    confirmation: false, submitLabel: L("发送应答")
                 ) { store.answer(prompt.nonce, value: $0) }
             }
         }
@@ -93,9 +93,9 @@ struct CredentialsView: View {
     /// fold ever unlocks, submits or moves focus into another request.
     private var quickBar: some View {
         HStack(spacing: 8) {
-            Label("凭据", systemImage: "lock.shield").font(.headline)
+            Label(L("凭据"), systemImage: "lock.shield").font(.headline)
             if !store.pending.isEmpty {
-                Text("\(store.pending.count) 个待应答提示")
+                Text(L("\(store.pending.count) 个待应答提示"))
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("creds-pending-count")
             }
@@ -108,22 +108,22 @@ struct CredentialsView: View {
     private var credentials: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Label(store.status?.label ?? "凭据状态未确认",
+                Label(store.status?.label ?? L("凭据状态未确认"),
                       systemImage: store.status?.ready == true ? "key" : "lock")
                     .font(.headline)
                     .accessibilityIdentifier("credential-status")
                 Spacer()
-                Button("刷新凭据", systemImage: "arrow.clockwise") { store.refresh() }
+                Button(L("刷新凭据"), systemImage: "arrow.clockwise") { store.refresh() }
                     .disabled(store.checkingStatus || store.unlocking)
                     .accessibilityIdentifier("credential-refresh")
             }
             if store.unlocking {
-                ProgressView("正在处理主密码…").controlSize(.small)
+                ProgressView(L("正在处理主密码…")).controlSize(.small)
             } else if let intent = store.status?.intent {
                 Button(intent.title) { editor = .unlock(intent) }
                     .accessibilityIdentifier("credential-open")
             } else if store.canChangePassword, store.status?.canRotate == true {
-                Button("更改主密码…") { editor = .changePassword }
+                Button(L("更改主密码…")) { editor = .changePassword }
                     .accessibilityIdentifier("credential-change-password")
             }
             if let message = store.unlockMessage {
@@ -135,16 +135,16 @@ struct CredentialsView: View {
 
     private var prompts: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("SSH 认证提示").font(.headline)
+            Text(L("SSH 认证提示")).font(.headline)
             if store.promptReadFailed {
-                Text("暂时无法读取提示，正在重新查询。")
+                Text(L("暂时无法读取提示，正在重新查询。"))
                     .foregroundStyle(.secondary)
             } else if store.pending.isEmpty {
-                Text("没有等待应答的 SSH 提示。")
+                Text(L("没有等待应答的 SSH 提示。"))
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("prompts-empty")
             } else {
-                Text("请核对提示内容并手动选择。提示未关联主机，无法辨认来源时请等待该次认证结束。")
+                Text(L("请核对提示内容并手动选择。提示未关联主机，无法辨认来源时请等待该次认证结束。"))
                     .font(.callout).foregroundStyle(.secondary)
                 ForEach(store.pending) { prompt in
                     HStack(alignment: .top, spacing: 8) {
@@ -153,7 +153,7 @@ struct CredentialsView: View {
                             Text(prompt.shortID).font(.caption.monospaced()).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 5)
-                        Button(store.answerStates[prompt.nonce]?.label ?? "回答") { editor = .answer(prompt) }
+                        Button(store.answerStates[prompt.nonce]?.label ?? L("回答")) { editor = .answer(prompt) }
                             .disabled(store.answerStates[prompt.nonce] != nil)
                             .accessibilityIdentifier("prompt-answer-\(prompt.shortID)")
                     }
@@ -181,19 +181,19 @@ private struct PassphraseCacheView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("临时私钥口令").font(.headline)
-            Text("供共享 daemon 的新 SSH 认证使用，重启即清空。主机表单中的持久口令单独保存。")
+            Text(L("临时私钥口令")).font(.headline)
+            Text(L("供共享 daemon 的新 SSH 认证使用，重启即清空。主机表单中的持久口令单独保存。"))
                 .font(.callout).foregroundStyle(.secondary)
-            Text(host.map { "主机：\($0.name)" } ?? "从左侧选中主机后可管理其临时口令。")
+            Text(host.map { L("主机：\($0.name)") } ?? L("从左侧选中主机后可管理其临时口令。"))
                 .accessibilityIdentifier("cache-selected-host")
             HStack {
                 if let host {
-                    Button("记忆口令…") { rememberHost = host }
+                    Button(L("记忆口令…")) { rememberHost = host }
                         .accessibilityIdentifier("cache-remember")
-                    Button("清除这台") { change(.forget(host: host.name), success: "已清除「\(host.name)」的临时口令。") }
+                    Button(L("清除这台")) { change(.forget(host: host.name), success: L("已清除「\(host.name)」的临时口令。")) }
                         .accessibilityIdentifier("cache-forget")
                 }
-                Button("清空临时口令…") { confirmingClear = true }
+                Button(L("清空临时口令…")) { confirmingClear = true }
                     .accessibilityIdentifier("cache-clear")
             }
             .disabled(busy)
@@ -201,18 +201,18 @@ private struct PassphraseCacheView: View {
         }
         .sheet(item: $rememberHost) { host in
             SecretEntrySheet(
-                title: "为「\(host.name)」记忆口令", detail: "请填写其 SSH 私钥的口令。",
-                fieldLabel: "私钥口令", confirmation: false, submitLabel: "记忆口令"
-            ) { change(.remember(host: host.name, value: $0), success: "已记忆「\(host.name)」的临时口令，可尝试新建连接。") }
+                title: L("为「\(host.name)」记忆口令"), detail: L("请填写其 SSH 私钥的口令。"),
+                fieldLabel: L("私钥口令"), confirmation: false, submitLabel: L("记忆口令")
+            ) { change(.remember(host: host.name, value: $0), success: L("已记忆「\(host.name)」的临时口令，可尝试新建连接。")) }
         }
-        .alert("清空共享 daemon 的临时口令？", isPresented: $confirmingClear) {
-            Button("取消", role: .cancel) {}
-            Button("清空", role: .destructive) {
-                change(.clear, success: "已清空 daemon 的临时口令。")
+        .alert(L("清空共享 daemon 的临时口令？"), isPresented: $confirmingClear) {
+            Button(L("取消"), role: .cancel) {}
+            Button(L("清空"), role: .destructive) {
+                change(.clear, success: L("已清空 daemon 的临时口令。"))
             }
             .accessibilityIdentifier("cache-confirm-clear")
         } message: {
-            Text("这会清除所有主机的临时私钥口令，影响使用同一 daemon 的客户端。已有连接继续使用，主机表单中保存的口令仍可用于新的认证。")
+            Text(L("这会清除所有主机的临时私钥口令，影响使用同一 daemon 的客户端。已有连接继续使用，主机表单中保存的口令仍可用于新的认证。"))
         }
     }
 
@@ -229,7 +229,7 @@ private struct PassphraseCacheView: View {
             } catch {
                 guard workspace.hostRevision == revision else { return }
                 if let error = error as? DaemonError, error.kind == .resultUnknown {
-                    message = "结果待确认。缓存中的口令无法查询，可用新连接核对实际认证。"
+                    message = L("结果待确认。缓存中的口令无法查询，可用新连接核对实际认证。")
                 } else {
                     message = error.localizedDescription
                 }
@@ -258,12 +258,12 @@ struct SecretEntrySheet: View {
             if let detail { Text(detail).fixedSize(horizontal: false, vertical: true) }
             SecureEntry(field: primary, label: fieldLabel, identifier: "secret-primary")
             if confirmation {
-                SecureEntry(field: repeated, label: "再次输入主密码", identifier: "secret-confirmation")
+                SecureEntry(field: repeated, label: L("再次输入主密码"), identifier: "secret-confirmation")
             }
             if let validation { Text(validation).foregroundStyle(.orange).font(.callout) }
             HStack {
                 Spacer()
-                Button("取消") {
+                Button(L("取消")) {
                     clearFields()
                     dismiss()
                 }
@@ -284,11 +284,11 @@ struct SecretEntrySheet: View {
         let check = confirmation ? (repeated.currentEditor()?.string ?? repeated.stringValue) : answer
         clearFields()
         guard !answer.isEmpty else {
-            validation = "请输入\(fieldLabel)。"
+            validation = L("请输入\(fieldLabel)。")
             return
         }
         guard answer == check else {
-            validation = "两次输入的主密码不一致。"
+            validation = L("两次输入的主密码不一致。")
             return
         }
         dismiss()

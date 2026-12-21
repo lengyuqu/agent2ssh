@@ -18,7 +18,17 @@ let package = Package(
             url: "https://release.files.ghostty.org/libghostty-vt/1.1.0/ghostty-vt-1.1.0.xcframework.zip",
             checksum: "b5f38b438b152a9814ecb17b97b8303e61a56533613034f4486af4395def236a"
         ),
-        .executableTarget(name: "Agent2SSHNative", dependencies: ["GhosttyVt", "Yams"]),
+        .executableTarget(
+            name: "Agent2SSHNative",
+            dependencies: ["GhosttyVt", "Yams"],
+            // Runtime appearance strings (PM26). Copied as lproj directories by
+            // build-app.sh into Contents/Resources so the packaged app carries
+            // the same tables as `swift test`.
+            resources: [
+                .copy("Resources/en.lproj"),
+                .copy("Resources/zh-Hans.lproj")
+            ]
+        ),
         .testTarget(name: "Agent2SSHNativeTests", dependencies: ["Agent2SSHNative"])
     ]
 )

@@ -14,23 +14,23 @@ enum LayoutRegion: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .nav: "顶部导航"
-        case .foot: "底部状态栏"
-        case .side: "主机侧栏"
-        case .hosts: "主机工具栏"
-        case .tabs: "标签栏"
-        case .tools: "终端工具栏"
-        case .headers: "分屏标题栏"
-        case .files: "文件面板"
-        case .filebar: "文件总工具栏"
-        case .local: "本机工具栏"
-        case .remote: "远端工具栏"
-        case .queue: "传输进度条"
-        case .review: "审批侧栏"
-        case .gate: "审批工具栏"
-        case .activity: "活动工具栏"
-        case .audit: "审计筛选栏"
-        case .creds: "凭据工具栏"
+        case .nav: L("顶部导航")
+        case .foot: L("底部状态栏")
+        case .side: L("主机侧栏")
+        case .hosts: L("主机工具栏")
+        case .tabs: L("标签栏")
+        case .tools: L("终端工具栏")
+        case .headers: L("分屏标题栏")
+        case .files: L("文件面板")
+        case .filebar: L("文件总工具栏")
+        case .local: L("本机工具栏")
+        case .remote: L("远端工具栏")
+        case .queue: L("传输进度条")
+        case .review: L("审批侧栏")
+        case .gate: L("审批工具栏")
+        case .activity: L("活动工具栏")
+        case .audit: L("审计筛选栏")
+        case .creds: L("凭据工具栏")
         }
     }
 
@@ -52,15 +52,15 @@ enum LayoutRegion: String, CaseIterable, Identifiable, Sendable {
     /// Nested inside another region in the palette's own wording.
     var group: String {
         switch self {
-        case .nav, .foot: "窗口"
-        case .side, .hosts: "主机"
-        case .tabs, .tools, .headers: "终端"
-        case .files, .filebar, .local, .remote, .queue: "文件"
-        case .review, .gate, .activity, .audit, .creds: "审阅与管理"
+        case .nav, .foot: L("窗口")
+        case .side, .hosts: L("主机")
+        case .tabs, .tools, .headers: L("终端")
+        case .files, .filebar, .local, .remote, .queue: L("文件")
+        case .review, .gate, .activity, .audit, .creds: L("审阅与管理")
         }
     }
 
-    static let groups = ["窗口", "主机", "终端", "文件", "审阅与管理"]
+    static var groups: [String] { [L("窗口"), L("主机"), L("终端"), L("文件"), L("审阅与管理")] }
 }
 
 enum LayoutMode: String, CaseIterable, Identifiable, Sendable {
@@ -70,9 +70,9 @@ enum LayoutMode: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .standard: "标准"
-        case .compact: "紧凑"
-        case .focus: "专注"
+        case .standard: L("标准")
+        case .compact: L("紧凑")
+        case .focus: L("专注")
         }
     }
 
@@ -86,9 +86,9 @@ enum LayoutMode: String, CaseIterable, Identifiable, Sendable {
 
     var hint: String {
         switch self {
-        case .standard: "全称与图标，完整行高，适合找主机与核对"
-        case .compact: "图标优先，行高变矮，适合小屏与多窗格"
-        case .focus: "默认收起工具栏，只留内容与最小常驻条"
+        case .standard: L("全称与图标，完整行高，适合找主机与核对")
+        case .compact: L("图标优先，行高变矮，适合小屏与多窗格")
+        case .focus: L("默认收起工具栏，只留内容与最小常驻条")
         }
     }
 
@@ -244,7 +244,7 @@ final class UserDefaultsLayoutStorage: LayoutStorage {
     func write(_ data: Data) throws {
         defaults.set(data, forKey: key)
         guard defaults.data(forKey: key) == data else {
-            throw CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: "无法写入布局偏好。"])
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: L("无法写入布局偏好。")])
         }
     }
 }

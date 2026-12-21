@@ -13,17 +13,17 @@ struct ConnectionSettingsView: View {
     @State private var deletion: ChoiceDeletion?
     @State private var message: String?
 
-    private var kind: String { isProxy ? "代理" : "分组" }
+    private var kind: String { isProxy ? L("代理") : L("分组") }
     private var identifier: String { isProxy ? "proxy" : "group" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(isProxy ? "SSH 代理" : "主机分组").font(.headline)
+                Text(isProxy ? L("SSH 代理") : L("主机分组")).font(.headline)
                 Spacer()
-                Button("刷新", systemImage: "arrow.clockwise") { Task { await reload() } }
+                Button(L("刷新"), systemImage: "arrow.clockwise") { Task { await reload() } }
                     .accessibilityIdentifier("\(identifier)-refresh")
-                Button("新增\(kind)…") {
+                Button(L("新增\(kind)…")) {
                     message = nil
                     if isProxy { proxyEditor = ProxyDraft() }
                     else { groupEditor = GroupDraft() }
@@ -34,7 +34,7 @@ struct ConnectionSettingsView: View {
             if let message { Text(message).font(.callout).accessibilityIdentifier("\(identifier)-message") }
             if busy { ProgressView().controlSize(.small) }
             if !busy && loaded && (isProxy ? proxies.isEmpty : groups.isEmpty) {
-                Text("暂无\(kind)。").foregroundStyle(.secondary)
+                Text(L("暂无\(kind)。")).foregroundStyle(.secondary)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -48,7 +48,7 @@ struct ConnectionSettingsView: View {
                     } else {
                         ForEach(groups) { group in
                             row(id: group.id, name: group.name,
-                                detail: "顺序 \(group.sortOrder) · \(group.color)") {
+                                detail: L("顺序 \(group.sortOrder) · \(group.color)")) {
                                 groupEditor = GroupDraft(group: group, isNew: false)
                             }
                         }
@@ -63,7 +63,7 @@ struct ConnectionSettingsView: View {
             GroupSettingsSheet(draft: draft) { group in
                 run {
                     let result = try await workspace.saveGroup(group, revision: revision)
-                    return "已保存分组「\(result.name)」。"
+                    return L("已保存分组「\(result.name)」。")
                 }
             }
         }
@@ -71,28 +71,28 @@ struct ConnectionSettingsView: View {
             ProxySettingsSheet(draft: draft) { proxy in
                 run {
                     let result = try await workspace.saveProxy(proxy, revision: revision)
-                    return "已保存代理「\(result.name)」。"
+                    return L("已保存代理「\(result.name)」。")
                 }
             }
         }
         .sheet(item: $deletion) { confirmation in
             VStack(alignment: .leading, spacing: 12) {
-                Text("删除\(kind)「\(confirmation.name)」？").font(.headline)
-                Text(isProxy ? "以下主机将解除代理绑定。已有连接仍使用原路径。"
-                     : "分组内的主机将移入默认分组。")
-                Text(confirmation.hosts.isEmpty ? "没有引用主机。" :
-                        "\(confirmation.hosts.count) 台主机 · \(confirmation.hosts.joined(separator: "、"))")
+                Text(L("删除\(kind)「\(confirmation.name)」？")).font(.headline)
+                Text(isProxy ? L("以下主机将解除代理绑定。已有连接仍使用原路径。")
+                     : L("分组内的主机将移入默认分组。"))
+                Text(confirmation.hosts.isEmpty ? L("没有引用主机。") :
+                        L("\(confirmation.hosts.count) 台主机 · \(confirmation.hosts.joined(separator: L("、")))"))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("\(identifier)-deletion-hosts")
                 HStack {
                     Spacer()
-                    Button("取消") { deletion = nil }.keyboardShortcut(.cancelAction)
+                    Button(L("取消")) { deletion = nil }.keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("\(identifier)-cancel-delete")
-                    Button("删除", role: .destructive) {
+                    Button(L("删除"), role: .destructive) {
                         deletion = nil
                         run {
                             let removed = try await workspace.removeChoice(confirmation.id, proxy: isProxy, revision: revision)
-                            return removed ? "已删除\(kind)「\(confirmation.name)」。" : "该\(kind)已不存在。"
+                            return removed ? L("已删除\(kind)「\(confirmation.name)」。") : L("该\(kind)已不存在。")
                         }
                     }
                     .accessibilityIdentifier("\(identifier)-confirm-delete")
@@ -108,13 +108,13 @@ struct ConnectionSettingsView: View {
                 Text(name).fontWeight(.medium)
                 Text(id).font(.caption.monospaced()).foregroundStyle(.secondary)
                 Spacer()
-                Button("编辑…", action: edit).accessibilityIdentifier("\(identifier)-edit-\(id)")
-                Button("删除…") { prepareDeletion(id: id, name: name) }
+                Button(L("编辑…"), action: edit).accessibilityIdentifier("\(identifier)-edit-\(id)")
+                Button(L("删除…")) { prepareDeletion(id: id, name: name) }
                     .disabled(!isProxy && id == "default")
-                    .help(!isProxy && id == "default" ? "默认分组不能删除" : "查看删除影响")
+                    .help(!isProxy && id == "default" ? L("默认分组不能删除") : L("查看删除影响"))
                     .accessibilityIdentifier("\(identifier)-delete-\(id)")
             }
-            Text("\(detail) · \(count) 台主机").font(.caption).foregroundStyle(.secondary)
+            Text(L("\(detail) · \(count) 台主机")).font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("\(identifier)-detail-\(id)")
             Divider()
         }
@@ -156,11 +156,11 @@ struct ConnectionSettingsView: View {
             do {
                 let result = try await operation()
                 await reload()
-                message = loaded ? result : result + " 列表暂时无法刷新。"
+                message = loaded ? result : result + L(" 列表暂时无法刷新。")
             } catch let error as DaemonError where error.kind == .resultUnknown {
                 await reload()
-                message = loaded ? "结果待确认。已重查列表，请核对保存内容与实际连接。"
-                    : "结果待确认。请刷新后核对。"
+                message = loaded ? L("结果待确认。已重查列表，请核对保存内容与实际连接。")
+                    : L("结果待确认。请刷新后核对。")
             } catch {
                 await reload()
                 message = error.localizedDescription
@@ -190,15 +190,15 @@ private struct GroupSettingsSheet: View {
         Form {
             TextField("ID", text: $draft.group.id).disabled(!draft.isNew)
                 .accessibilityIdentifier("group-id")
-            TextField("名称", text: $draft.group.name).accessibilityIdentifier("group-name")
-            TextField("颜色（#RRGGBB）", text: $draft.group.color).accessibilityIdentifier("group-color")
-            TextField("排序（小值在前）", value: $draft.group.sortOrder, format: .number)
+            TextField(L("名称"), text: $draft.group.name).accessibilityIdentifier("group-name")
+            TextField(L("颜色（#RRGGBB）"), text: $draft.group.color).accessibilityIdentifier("group-color")
+            TextField(L("排序（小值在前）"), value: $draft.group.sortOrder, format: .number)
                 .accessibilityIdentifier("group-order")
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("group-cancel")
-                Button("保存") { dismiss(); submit(draft.group) }.keyboardShortcut(.defaultAction)
+                Button(L("保存")) { dismiss(); submit(draft.group) }.keyboardShortcut(.defaultAction)
                     .disabled(!validID(draft.group.id) || draft.group.name.trimmed.isEmpty)
                     .accessibilityIdentifier("group-save")
             }
@@ -214,9 +214,15 @@ private struct ProxyDraft: Identifiable {
 
 private struct ProxySettingsSheet: View {
     enum PasswordIntent: String, CaseIterable {
-        case preserve = "保留原密码"
-        case replace = "设置密码"
-        case clear = "清除密码"
+        case preserve, replace, clear
+
+        var title: String {
+            switch self {
+            case .preserve: L("保留原密码")
+            case .replace: L("设置密码")
+            case .clear: L("清除密码")
+            }
+        }
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -240,30 +246,30 @@ private struct ProxySettingsSheet: View {
     var body: some View {
         Form {
             TextField("ID", text: $draft.profile.id).disabled(!draft.isNew).accessibilityIdentifier("proxy-id")
-            TextField("名称", text: $draft.profile.name).accessibilityIdentifier("proxy-name")
-            Picker("协议", selection: $draft.profile.protocolName) {
+            TextField(L("名称"), text: $draft.profile.name).accessibilityIdentifier("proxy-name")
+            Picker(L("协议"), selection: $draft.profile.protocolName) {
                 Text("HTTP CONNECT").tag("http")
                 Text("SOCKS5").tag("socks5")
             }.accessibilityIdentifier("proxy-protocol")
-            TextField("地址", text: $draft.profile.host).accessibilityIdentifier("proxy-host")
-            TextField("端口", text: $portText)
+            TextField(L("地址"), text: $draft.profile.host).accessibilityIdentifier("proxy-host")
+            TextField(L("端口"), text: $portText)
                 .accessibilityIdentifier("proxy-port")
-            TextField("用户名（可选）", text: Binding(get: { draft.profile.username ?? "" },
+            TextField(L("用户名（可选）"), text: Binding(get: { draft.profile.username ?? "" },
                                                       set: { draft.profile.username = $0 }))
                 .accessibilityIdentifier("proxy-user")
-            Picker("密码", selection: $passwordIntent) {
-                Text(draft.isNew ? "不设置密码" : PasswordIntent.preserve.rawValue).tag(PasswordIntent.preserve)
-                Text(PasswordIntent.replace.rawValue).tag(PasswordIntent.replace)
-                if !draft.isNew { Text(PasswordIntent.clear.rawValue).tag(PasswordIntent.clear) }
+            Picker(L("密码"), selection: $passwordIntent) {
+                Text(draft.isNew ? L("不设置密码") : PasswordIntent.preserve.title).tag(PasswordIntent.preserve)
+                Text(PasswordIntent.replace.title).tag(PasswordIntent.replace)
+                if !draft.isNew { Text(PasswordIntent.clear.title).tag(PasswordIntent.clear) }
             }.accessibilityIdentifier("proxy-password-intent")
             if passwordIntent == .replace {
-                SecureField("代理密码", text: $password).accessibilityIdentifier("proxy-password")
+                SecureField(L("代理密码"), text: $password).accessibilityIdentifier("proxy-password")
             }
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("proxy-cancel")
-                Button("保存") {
+                Button(L("保存")) {
                     guard let port else { return }
                     draft.profile.port = port
                     let value: String? = switch passwordIntent {

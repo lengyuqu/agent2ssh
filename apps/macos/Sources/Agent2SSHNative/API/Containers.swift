@@ -22,11 +22,11 @@ struct ContainerRuntimeInfo: Decodable, Identifiable, Equatable, Sendable {
     }
 
     var statusTitle: String {
-        if !supported { return "当前平台不支持" }
-        if !available { return "未安装" }
-        if serviceRunning == true { return "服务运行中" }
-        if serviceRunning == false { return "服务未启动" }
-        return "已安装"
+        if !supported { return L("当前平台不支持") }
+        if !available { return L("未安装") }
+        if serviceRunning == true { return L("服务运行中") }
+        if serviceRunning == false { return L("服务未启动") }
+        return L("已安装")
     }
 }
 

@@ -350,7 +350,7 @@ import Testing
     // Settings page.
     let window = try repairSource("Agent2SSHNative.swift")
     #expect(window.contains("SnippetsSettingsView(workspace: workspace)"))
-    #expect(window.contains("Label(\"命令片段\""))
+    #expect(window.contains("Label(L(\"命令片段\"") || window.contains("Label(\"命令片段\""))
     // Terminal toolbar menu, inside the existing tools row.
     let page = try repairSource("Views/TerminalPage.swift")
     #expect(page.contains("SnippetMenu(workspace: workspace"))

@@ -80,52 +80,52 @@ struct NetcattyImportReport: Decodable, Equatable, Sendable {
     /// it is.
     var headline: String {
         if dryRun {
-            return "预览：备份含 \(hostsPlanned) 台主机，预计新增 \(hostsImported.count) 台"
+            return L("预览：备份含 \(hostsPlanned) 台主机，预计新增 \(hostsImported.count) 台")
         }
-        return "导入完成：新增 \(hostsImported.count) 台主机（备份含 \(hostsPlanned) 台）"
+        return L("导入完成：新增 \(hostsImported.count) 台主机（备份含 \(hostsPlanned) 台）")
     }
 
     /// Everything the preview has to disclose, in the order a person reads it:
     /// what changes, what is skipped, then what needs attention.
     var detailLines: [String] {
         var lines = [String]()
-        let verb = dryRun ? "预计新增" : "已新增"
-        let skipVerb = dryRun ? "将跳过" : "已跳过"
+        let verb = dryRun ? L("预计新增") : L("已新增")
+        let skipVerb = dryRun ? L("将跳过") : L("已跳过")
         if hostsImported.isEmpty {
-            lines.append("\(verb)主机：无")
+            lines.append(L("\(verb)主机：无"))
         } else {
-            lines.append("\(verb)主机 \(hostsImported.count) 台：\(hostsImported.joined(separator: "、"))")
+            lines.append(L("\(verb)主机 \(hostsImported.count) 台：\(hostsImported.joined(separator: L("、")))"))
         }
         if !hostsSkippedExisting.isEmpty {
-            lines.append("\(skipVerb)已存在的主机 \(hostsSkippedExisting.count) 台：\(hostsSkippedExisting.joined(separator: "、"))")
+            lines.append(L("\(skipVerb)已存在的主机 \(hostsSkippedExisting.count) 台：\(hostsSkippedExisting.joined(separator: L("、")))"))
         }
         if !hostsRenamed.isEmpty {
-            let pairs = hostsRenamed.map { "\($0.from) → \($0.to)" }.joined(separator: "、")
-            lines.append("备份内重名已改名 \(hostsRenamed.count) 台：\(pairs)")
+            let pairs = hostsRenamed.map { "\($0.from) → \($0.to)" }.joined(separator: L("、"))
+            lines.append(L("备份内重名已改名 \(hostsRenamed.count) 台：\(pairs)"))
         }
         if !groupsCreated.isEmpty {
-            lines.append("\(dryRun ? "将新增" : "已新增")分组：\(groupsCreated.joined(separator: "、"))")
+            lines.append(L("\(dryRun ? L("将新增") : L("已新增"))分组：\(groupsCreated.joined(separator: L("、")))"))
         }
         if !keysWritten.isEmpty {
-            lines.append("\(dryRun ? "将写入" : "已写入")密钥 \(keysWritten.count) 个：\(keysWritten.joined(separator: "、"))")
+            lines.append(L("\(dryRun ? L("将写入") : L("已写入"))密钥 \(keysWritten.count) 个：\(keysWritten.joined(separator: L("、")))"))
         }
         if !keysSkippedExisting.isEmpty {
-            lines.append("已存在并跳过的密钥 \(keysSkippedExisting.count) 个：\(keysSkippedExisting.joined(separator: "、"))")
+            lines.append(L("已存在并跳过的密钥 \(keysSkippedExisting.count) 个：\(keysSkippedExisting.joined(separator: L("、")))"))
         }
         if !snippetsImported.isEmpty {
-            lines.append("\(dryRun ? "将导入" : "已导入")命令片段 \(snippetsImported.count) 条：\(snippetsImported.joined(separator: "、"))")
+            lines.append(L("\(dryRun ? L("将导入") : L("已导入"))命令片段 \(snippetsImported.count) 条：\(snippetsImported.joined(separator: L("、")))"))
         }
         if !snippetsSkippedExisting.isEmpty {
-            lines.append("已存在并跳过的片段 \(snippetsSkippedExisting.count) 条：\(snippetsSkippedExisting.joined(separator: "、"))")
+            lines.append(L("已存在并跳过的片段 \(snippetsSkippedExisting.count) 条：\(snippetsSkippedExisting.joined(separator: L("、")))"))
         }
         if jumpHostsLinked > 0 {
-            lines.append("跳板关联 \(jumpHostsLinked) 处")
+            lines.append(L("跳板关联 \(jumpHostsLinked) 处"))
         }
         if !warnings.isEmpty {
-            lines.append("警告 \(warnings.count) 条：\(warnings.joined(separator: "；"))")
+            lines.append(L("警告 \(warnings.count) 条：\(warnings.joined(separator: L("；")))"))
         }
         if !forwardsNotImported.isEmpty {
-            lines.append("未导入的转发规则 \(forwardsNotImported.count) 条（不会自动创建）：\(forwardsNotImported.joined(separator: "；"))")
+            lines.append(L("未导入的转发规则 \(forwardsNotImported.count) 条（不会自动创建）：\(forwardsNotImported.joined(separator: L("；")))"))
         }
         return lines
     }
@@ -199,9 +199,9 @@ enum NetcattyContentDigest {
 
         var errorDescription: String? {
             switch self {
-            case .missing(let path): "备份文件不存在：\(path)"
-            case .notRegular(let path): "备份路径不是普通文件：\(path)"
-            case .unreadable(let reason): "无法读取备份文件：\(reason)"
+            case .missing(let path): L("备份文件不存在：\(path)")
+            case .notRegular(let path): L("备份路径不是普通文件：\(path)")
+            case .unreadable(let reason): L("无法读取备份文件：\(reason)")
             }
         }
     }

@@ -69,9 +69,9 @@ struct PlaybookDocument: Equatable, Sendable {
     /// without being parsed into a form.
     var summary: String {
         let count = effectiveStepCount
-        var parts = ["\(count) 步"]
-        if hasAdvancedSteps { parts.append("参数化") }
-        if let riskOverride { parts.append("风险覆盖 \(riskOverride)") }
+        var parts = [L("\(count) 步")]
+        if hasAdvancedSteps { parts.append(L("参数化")) }
+        if let riskOverride { parts.append(L("风险覆盖 \(riskOverride)")) }
         return parts.joined(separator: " · ")
     }
 
@@ -84,34 +84,34 @@ struct PlaybookDocument: Equatable, Sendable {
     /// the user can still see (and, with a supported shape, edit) it.
     var formRefusal: String? {
         guard raw.objectValue != nil else {
-            return "这个剧本不是 JSON 对象，无法用表单编辑。"
+            return L("这个剧本不是 JSON 对象，无法用表单编辑。")
         }
         if raw["name"] != nil, raw["name"]?.stringValue == nil {
-            return "字段 name 不是文本，表单编辑会改写它。"
+            return L("字段 name 不是文本，表单编辑会改写它。")
         }
         if raw["description"] != nil, raw["description"]?.stringValue == nil {
-            return "字段 description 不是文本，表单编辑会改写它。"
+            return L("字段 description 不是文本，表单编辑会改写它。")
         }
         if hasNonStringStep {
-            return "字段 steps 含非文本项，表单编辑会丢失这些项。"
+            return L("字段 steps 含非文本项，表单编辑会丢失这些项。")
         }
         if let tags = raw["tags"]?.arrayValue, tags.contains(where: { $0.stringValue == nil }) {
-            return "字段 tags 含非文本项，表单编辑会丢失这些项。"
+            return L("字段 tags 含非文本项，表单编辑会丢失这些项。")
         }
         if let advanced = advancedSteps {
             for (index, step) in advanced.enumerated() {
                 guard step.objectValue != nil else {
-                    return "advanced_steps 第 \(index + 1) 项不是对象，表单编辑会改写它。"
+                    return L("advanced_steps 第 \(index + 1) 项不是对象，表单编辑会改写它。")
                 }
                 guard step["command"]?.stringValue != nil else {
-                    return "advanced_steps 第 \(index + 1) 项缺少文本 command。"
+                    return L("advanced_steps 第 \(index + 1) 项缺少文本 command。")
                 }
                 if let params = step["params"]?.arrayValue {
                     for (paramIndex, param) in params.enumerated() {
                         guard param.objectValue != nil,
                               param["name"]?.stringValue != nil
                         else {
-                            return "advanced_steps 第 \(index + 1) 项的参数 \(paramIndex + 1) 缺少文本 name。"
+                            return L("advanced_steps 第 \(index + 1) 项的参数 \(paramIndex + 1) 缺少文本 name。")
                         }
                     }
                 }
@@ -133,10 +133,10 @@ enum PlaybookRiskOverride: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .low: "低（low）"
-        case .medium: "中（medium）"
-        case .high: "高（high）"
-        case .blocked: "阻断（blocked）"
+        case .low: L("低（low）")
+        case .medium: L("中（medium）")
+        case .high: L("高（high）")
+        case .blocked: L("阻断（blocked）")
         }
     }
 }
@@ -430,28 +430,28 @@ struct PlaybookDraft: Equatable, Sendable {
     /// its 400 is what the UI reports.
     var validationError: String? {
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "剧本名称不能为空。"
+            return L("剧本名称不能为空。")
         }
         if name != name.trimmingCharacters(in: .whitespaces) {
-            return "剧本名称首尾不能有空白（daemon 会修剪，保存后名称会变）。"
+            return L("剧本名称首尾不能有空白（daemon 会修剪，保存后名称会变）。")
         }
         let usable = steps.filter { !$0.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if usable.isEmpty {
-            return "至少需要一个步骤（daemon 会拒绝没有步骤的剧本）。"
+            return L("至少需要一个步骤（daemon 会拒绝没有步骤的剧本）。")
         }
         for (index, step) in steps.enumerated() where step.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "第 \(index + 1) 步是空的。"
+            return L("第 \(index + 1) 步是空的。")
         }
         var seen = Set<String>()
         for (index, step) in steps.enumerated() {
             for param in step.params where !param.name.trimmingCharacters(in: .whitespaces).isEmpty {
                 let key = "\(index):\(param.name)"
                 if !seen.insert(key).inserted {
-                    return "第 \(index + 1) 步的参数名「\(param.name)」重复。"
+                    return L("第 \(index + 1) 步的参数名「\(param.name)」重复。")
                 }
             }
             for param in step.params where param.name.contains(where: \.isWhitespace) {
-                return "第 \(index + 1) 步的参数名「\(param.name)」含空白，模板无法匹配。"
+                return L("第 \(index + 1) 步的参数名「\(param.name)」含空白，模板无法匹配。")
             }
         }
         return nil

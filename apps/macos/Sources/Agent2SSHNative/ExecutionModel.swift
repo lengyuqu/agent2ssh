@@ -11,9 +11,9 @@ enum ExecutionMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .single: "单机执行"
-        case .batch: "批量执行"
-        case .ping: "连通性"
+        case .single: L("单机执行")
+        case .batch: L("批量执行")
+        case .ping: L("连通性")
         }
     }
     var symbol: String {
@@ -33,9 +33,9 @@ enum BatchResultTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .all: "全部"
-        case .failed: "仅失败"
-        case .compare: "对比"
+        case .all: L("全部")
+        case .failed: L("仅失败")
+        case .compare: L("对比")
         }
     }
 }
@@ -76,8 +76,8 @@ enum SingleTarget: Hashable, Sendable {
     var title: String {
         switch self {
         case .host(let name): name
-        case .local: "本机（local）"
-        case .namedEnvironment(let id): "本机环境（\(id)）"
+        case .local: L("本机（local）")
+        case .namedEnvironment(let id): L("本机环境（\(id)）")
         }
     }
 
@@ -119,23 +119,23 @@ enum ExecutionPhase: Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .idle: "尚未执行"
-        case .checkingRisk: "正在检查风险"
-        case .awaitingApproval: "预计需要审批"
-        case .running: "正在执行"
-        case .success: "执行成功"
-        case .nonZeroExit(let code): "非零退出（\(code)）"
-        case .noExitCode: "已完成（无退出码）"
+        case .idle: L("尚未执行")
+        case .checkingRisk: L("正在检查风险")
+        case .awaitingApproval: L("预计需要审批")
+        case .running: L("正在执行")
+        case .success: L("执行成功")
+        case .nonZeroExit(let code): L("非零退出（\(code)）")
+        case .noExitCode: L("已完成（无退出码）")
         case .batchFinished(let successful, let failed, let skipped):
             failed == 0 && skipped == 0 && successful > 0
-                ? "批量执行成功（\(successful) 台）"
-                : "批量执行完成：成功 \(successful) · 失败 \(failed) · 跳过 \(skipped)"
-        case .pingFinished(let reachable, let total): "检查完成：\(reachable)/\(total) 可达"
-        case .timedOut: "执行超时"
-        case .rejected: "已拒绝"
-        case .serviceUnavailable: "服务不可用"
-        case .failed: "执行失败"
-        case .unknown: "执行结果未知"
+                ? L("批量执行成功（\(successful) 台）")
+                : L("批量执行完成：成功 \(successful) · 失败 \(failed) · 跳过 \(skipped)")
+        case .pingFinished(let reachable, let total): L("检查完成：\(reachable)/\(total) 可达")
+        case .timedOut: L("执行超时")
+        case .rejected: L("已拒绝")
+        case .serviceUnavailable: L("服务不可用")
+        case .failed: L("执行失败")
+        case .unknown: L("执行结果未知")
         }
     }
 
@@ -145,9 +145,9 @@ enum ExecutionPhase: Equatable, Sendable {
              .failed(let message), .unknown(let message):
             message
         case .awaitingApproval:
-            "风险预览显示这条命令很可能需要人工决定，请求已提交。审批侧栏里同一主机上的待办请求可能属于本次执行，也可能属于其他客户端——本窗口无法从协议确认是哪一条，因此不会替你认定。请在审批侧栏按原请求核对后决定；批准只代表授权，实际结果以本窗口收到的响应为准。本窗口不会自动决定或重复提交。"
+            L("风险预览显示这条命令很可能需要人工决定，请求已提交。审批侧栏里同一主机上的待办请求可能属于本次执行，也可能属于其他客户端——本窗口无法从协议确认是哪一条，因此不会替你认定。请在审批侧栏按原请求核对后决定；批准只代表授权，实际结果以本窗口收到的响应为准。本窗口不会自动决定或重复提交。")
         case .running:
-            "本地请求进行中。关闭窗口或取消本地等待不会终止远端进程，也不会自动重发请求。"
+            L("本地请求进行中。关闭窗口或取消本地等待不会终止远端进程，也不会自动重发请求。")
         default:
             nil
         }
@@ -256,7 +256,7 @@ enum ExecutionHostFilter {
         let titleOf: (String?) -> String = { id in
             let key = id ?? "default"
             let name = groups.first { $0.id == key }?.name
-            return key == "default" && (name == nil || name == "Default") ? "默认分组" : (name ?? key)
+            return key == "default" && (name == nil || name == "Default") ? L("默认分组") : (name ?? key)
         }
         return hosts.filter { host in
             if let group {
@@ -425,11 +425,11 @@ final class ExecutionModel {
 
     var singleValidationError: String? {
         if singleCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "请输入要执行的命令。"
+            return L("请输入要执行的命令。")
         }
         switch singleTarget {
         case .host(let name):
-            if !hosts.contains(where: { $0.name == name }) { return "所选主机已不存在，请重新选择。" }
+            if !hosts.contains(where: { $0.name == name }) { return L("所选主机已不存在，请重新选择。") }
         case .local:
             break
         case .namedEnvironment(let id):
@@ -438,22 +438,22 @@ final class ExecutionModel {
             // the run here rather than fail (or, worse, fall back) later.
             if !localEnvironments.isUsable(id: id) {
                 return localEnvironments.refusal(for: id)
-                    ?? "本机环境「\(id)」当前不可用，请重新选择目标。"
+                    ?? L("本机环境「\(id)」当前不可用，请重新选择目标。")
             }
         }
-        if let error = Self.validateTimeout(singleTimeoutText, label: "超时时间") { return error }
+        if let error = Self.validateTimeout(singleTimeoutText, label: L("超时时间")) { return error }
         if let error = Self.validateMaxOutput(maxOutputMiBText) { return error }
         return nil
     }
 
     var batchValidationError: String? {
         if batchCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "请输入要执行的命令。"
+            return L("请输入要执行的命令。")
         }
-        if selectedBatchTargets.isEmpty { return "请至少选择一台主机。" }
-        if let error = Self.validateTimeout(batchTimeoutText, label: "超时时间") { return error }
-        for (text, label) in [(concurrencyText, "并发数"), (maxFailuresText, "最大失败数"),
-                              (batchSizeText, "批次大小"), (pauseBetweenBatchesText, "批次间隔")] {
+        if selectedBatchTargets.isEmpty { return L("请至少选择一台主机。") }
+        if let error = Self.validateTimeout(batchTimeoutText, label: L("超时时间")) { return error }
+        for (text, label) in [(concurrencyText, L("并发数")), (maxFailuresText, L("最大失败数")),
+                              (batchSizeText, L("批次大小")), (pauseBetweenBatchesText, L("批次间隔"))] {
             if let error = Self.validateNonNegative(text, label: label) { return error }
         }
         return nil
@@ -557,10 +557,10 @@ final class ExecutionModel {
     private static func describeEnvironmentFailure(_ error: any Error) -> String {
         guard let daemonError = error as? DaemonError else { return error.localizedDescription }
         if daemonError.status == 403 {
-            return "当前令牌没有管理权限，读不到本机环境列表（需要不受限的管理员令牌）。默认本机（local）仍可用。"
+            return L("当前令牌没有管理权限，读不到本机环境列表（需要不受限的管理员令牌）。默认本机（local）仍可用。")
         }
         if daemonError.status == 404 {
-            return "当前 daemon 没有 /local-environments 路由，只能使用默认本机（local）。"
+            return L("当前 daemon 没有 /local-environments 路由，只能使用默认本机（local）。")
         }
         return daemonError.localizedDescription
     }
@@ -990,21 +990,21 @@ final class ExecutionModel {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         guard let value = Int(trimmed), value > 0, value <= 86_400 else {
-            throw ValidationError("超时时间必须是 1–86400 之间的整数秒。")
+            throw ValidationError(L("超时时间必须是 1–86400 之间的整数秒。"))
         }
         return value
     }
 
     private static func validateTimeout(_ text: String, label: String) -> String? {
         do { _ = try parseTimeout(text); return nil }
-        catch { return (error as? ValidationError)?.message ?? "\(label)无效。" }
+        catch { return (error as? ValidationError)?.message ?? L("\(label)无效。") }
     }
 
     private static func validateNonNegative(_ text: String, label: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         guard let value = Int(trimmed), value >= 0, value <= 86_400 else {
-            return "\(label)必须是非负整数。"
+            return L("\(label)必须是非负整数。")
         }
         return nil
     }
@@ -1019,7 +1019,7 @@ final class ExecutionModel {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         guard let mib = Int(trimmed), mib > 0, mib <= 4096 else {
-            return "输出上限必须是 1–4096 之间的整数 MiB。"
+            return L("输出上限必须是 1–4096 之间的整数 MiB。")
         }
         return nil
     }
@@ -1029,7 +1029,7 @@ final class ExecutionModel {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let mib = Int(trimmed) else { return nil }
         let (bytes, overflow) = mib.multipliedReportingOverflow(by: 1024 * 1024)
-        if overflow { throw ValidationError("输出上限过大。") }
+        if overflow { throw ValidationError(L("输出上限过大。")) }
         return bytes
     }
 
@@ -1043,7 +1043,7 @@ final class ExecutionModel {
         // The daemon's own id, verbatim: `local`, `local:zsh`, `local:probe`.
         // Never re-prefixed — the id from `/local-environments` is already whole.
         guard let host = singleTarget.hostField else {
-            throw ValidationError("所选目标无法映射为可执行的主机 id。")
+            throw ValidationError(L("所选目标无法映射为可执行的主机 id。"))
         }
         return ExecutionRequest(
             host: host,
@@ -1063,10 +1063,10 @@ final class ExecutionModel {
         if let error = batchValidationError { throw ValidationError(error) }
         let targets = selectedBatchTargets
         let strategy = ExecutionStrategy(
-            concurrency: try Self.parseNonNegative(concurrencyText, label: "并发数"),
-            maxFailures: try Self.parseNonNegative(maxFailuresText, label: "最大失败数"),
-            batchSize: try Self.parseNonNegative(batchSizeText, label: "批次大小"),
-            pauseBetweenBatchesSecs: try Self.parseNonNegative(pauseBetweenBatchesText, label: "批次间隔")
+            concurrency: try Self.parseNonNegative(concurrencyText, label: L("并发数")),
+            maxFailures: try Self.parseNonNegative(maxFailuresText, label: L("最大失败数")),
+            batchSize: try Self.parseNonNegative(batchSizeText, label: L("批次大小")),
+            pauseBetweenBatchesSecs: try Self.parseNonNegative(pauseBetweenBatchesText, label: L("批次间隔"))
         )
         return ExecMultiRequest(
             hosts: targets,
@@ -1198,7 +1198,7 @@ final class ExecutionModel {
             names = selectedPingTargets
         }
         guard !names.isEmpty else {
-            pingFormError = "请至少选择一台主机。"
+            pingFormError = L("请至少选择一台主机。")
             return false
         }
         let timeout: Int?
@@ -1314,19 +1314,19 @@ final class ExecutionModel {
         batchRisk.checking = false
         if var run = singleRun, run.phase.isActive {
             singleTask?.cancel(); singleTask = nil
-            run.phase = .unknown("窗口已关闭，本地等待已取消；请求可能已到达 daemon，远端进程是否仍在运行未知。未自动重试，请在审计中核对。")
+            run.phase = .unknown(L("窗口已关闭，本地等待已取消；请求可能已到达 daemon，远端进程是否仍在运行未知。未自动重试，请在审计中核对。"))
             run.finishedAt = Date()
             singleRun = run
         } else { singleTask?.cancel(); singleTask = nil }
         if var run = batchRun, run.phase.isActive {
             batchTask?.cancel(); batchTask = nil
-            run.phase = .unknown("窗口已关闭，本地等待已取消；请求可能已到达 daemon，远端进程是否仍在运行未知。未自动重试，请在审计中核对。")
+            run.phase = .unknown(L("窗口已关闭，本地等待已取消；请求可能已到达 daemon，远端进程是否仍在运行未知。未自动重试，请在审计中核对。"))
             run.finishedAt = Date()
             batchRun = run
         } else { batchTask?.cancel(); batchTask = nil }
         if pingPhase == .running {
             pingTask?.cancel(); pingTask = nil
-            pingPhase = .unknown("窗口已关闭，连通性检查已取消。")
+            pingPhase = .unknown(L("窗口已关闭，连通性检查已取消。"))
         } else { pingTask?.cancel(); pingTask = nil }
     }
 
@@ -1369,19 +1369,19 @@ final class ExecutionModel {
             if connectionFailures.contains(where: lower.contains) {
                 return .serviceUnavailable(daemon.message)
             }
-            return .unknown("请求已发出但未收到确定回复：\(daemon.message)。不会自动重试，请先核对审计。")
+            return .unknown(L("请求已发出但未收到确定回复：\(daemon.message)。不会自动重试，请先核对审计。"))
         case .response:
             let status = daemon.status ?? 0
             let message = daemon.message
             let lower = message.lowercased()
-            let rejectedWords = ["reject", "拒绝", "blocked", "阻止", "not allowed", "denied",
-                                 "only human", "仅人工", "approval required", "需要审批",
+            let rejectedWords = ["reject", L("拒绝"), "blocked", L("阻止"), "not allowed", "denied",
+                                 "only human", L("仅人工"), "approval required", L("需要审批"),
                                  "scope", "not permitted"]
             switch status {
-            case 408: return .timedOut("等待审批超时：\(message)")
-            case 423: return .rejected("执行已暂停：\(message)")
-            case 429: return .rejected("执行限额：\(message)")
-            case 503: return .unknown("服务关闭导致结果未知：\(message)（未自动重试）")
+            case 408: return .timedOut(L("等待审批超时：\(message)"))
+            case 423: return .rejected(L("执行已暂停：\(message)"))
+            case 429: return .rejected(L("执行限额：\(message)"))
+            case 503: return .unknown(L("服务关闭导致结果未知：\(message)（未自动重试）"))
             case 403: return .rejected(message)
             case 400:
                 if lower.contains("timed out") || lower.contains("timeout") || lower.contains("超时") {
@@ -1413,7 +1413,7 @@ final class ExecutionModel {
 
     static func copyText(for row: BatchResultRow) -> String {
         if let result = row.result { return copyText(for: result) }
-        let detail = row.error ?? (row.missing ? "daemon 未返回该主机的结果" : "无结果")
+        let detail = row.error ?? (row.missing ? L("daemon 未返回该主机的结果") : L("无结果"))
         return "host: \(row.host)\nerror: \(detail)"
     }
 }

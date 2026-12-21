@@ -11,7 +11,7 @@ struct ConfigSnapshotInfo: Decodable, Identifiable, Equatable, Sendable {
 
     var displayLabel: String {
         let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "未命名快照" : trimmed
+        return trimmed.isEmpty ? L("未命名快照") : trimmed
     }
 
     /// The daemon creates these automatically before a restore, template apply
@@ -25,10 +25,10 @@ struct ConfigSnapshotInfo: Decodable, Identifiable, Equatable, Sendable {
     var automaticTitle: String? {
         guard isAutomatic else { return nil }
         switch (label ?? "").lowercased() {
-        case "pre-restore": return "恢复前自动快照"
-        case "pre-template": return "模板应用前自动快照"
-        case "pre-cloud-restore": return "云端恢复前自动快照"
-        default: return "自动快照"
+        case "pre-restore": return L("恢复前自动快照")
+        case "pre-template": return L("模板应用前自动快照")
+        case "pre-cloud-restore": return L("云端恢复前自动快照")
+        default: return L("自动快照")
         }
     }
 
@@ -117,27 +117,27 @@ enum TeamConfigExportSafety {
         do {
             value = try JSONDecoder().decode(JSONValue.self, from: data)
         } catch {
-            throw UnsafeExport(reason: "导出内容不是有效 JSON，未写入文件。")
+            throw UnsafeExport(reason: L("导出内容不是有效 JSON，未写入文件。"))
         }
         guard let object = value.objectValue else {
-            throw UnsafeExport(reason: "导出内容不是配置对象，未写入文件。")
+            throw UnsafeExport(reason: L("导出内容不是配置对象，未写入文件。"))
         }
         for key in object.keys where forbiddenTopLevelKeys.contains(key) {
-            throw UnsafeExport(reason: "导出内容包含禁止导出的字段「\(key)」（私钥、known_hosts 等不随配置导出），已拒绝写入文件。")
+            throw UnsafeExport(reason: L("导出内容包含禁止导出的字段「\(key)」（私钥、known_hosts 等不随配置导出），已拒绝写入文件。"))
         }
         if let hosts = object["hosts"]?.arrayValue {
             for host in hosts {
                 guard let fields = host.objectValue else { continue }
                 for key in fields.keys where forbiddenHostKeys.contains(key) {
                     if let field = fields[key], !field.isNull {
-                        throw UnsafeExport(reason: "导出内容仍包含主机凭据字段「\(key)」，已拒绝写入文件。请更新 daemon 后重试。")
+                        throw UnsafeExport(reason: L("导出内容仍包含主机凭据字段「\(key)」，已拒绝写入文件。请更新 daemon 后重试。"))
                     }
                 }
             }
         }
         let text = String(decoding: data, as: UTF8.self)
         if text.contains("PRIVATE KEY-----") {
-            throw UnsafeExport(reason: "导出内容疑似包含私钥材料，已拒绝写入文件。")
+            throw UnsafeExport(reason: L("导出内容疑似包含私钥材料，已拒绝写入文件。"))
         }
     }
 
@@ -149,13 +149,13 @@ enum TeamConfigExportSafety {
         do {
             value = try JSONDecoder().decode(JSONValue.self, from: data)
         } catch {
-            throw UnsafeExport(reason: "所选文件不是有效 JSON。")
+            throw UnsafeExport(reason: L("所选文件不是有效 JSON。"))
         }
         guard let object = value.objectValue else {
-            throw UnsafeExport(reason: "所选文件不是团队配置对象（需要包含 hosts 等字段）。")
+            throw UnsafeExport(reason: L("所选文件不是团队配置对象（需要包含 hosts 等字段）。"))
         }
         guard let hosts = object["hosts"]?.arrayValue else {
-            throw UnsafeExport(reason: "所选文件缺少 hosts 数组，不是团队配置导出文件。")
+            throw UnsafeExport(reason: L("所选文件缺少 hosts 数组，不是团队配置导出文件。"))
         }
         return hosts.count
     }

@@ -123,7 +123,7 @@ final class RecordingStore {
             if !listLoaded { await loadList(force: false) }
         } catch {
             guard current == epoch else { return }
-            let classified = P3SectionState.classify(error, subject: "终端录制")
+            let classified = P3SectionState.classify(error, subject: L("终端录制"))
             if state != .ready { state = classified.state }
             configError = classified.message
         }
@@ -144,19 +144,19 @@ final class RecordingStore {
             if let plan = pendingDelete,
                !rows.contains(where: { $0.id == plan.recording.id }) {
                 pendingDelete = nil
-                actionError = "录制列表已变化（目标已不存在），旧确认已失效，未发送请求。请刷新后重新选择。"
+                actionError = L("录制列表已变化（目标已不存在），旧确认已失效，未发送请求。请刷新后重新选择。")
             }
         } catch {
             guard current == epoch else { return }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnsupported {
-                listError = "当前 daemon 没有录制接口（可能是旧版本）。"
+                listError = L("当前 daemon 没有录制接口（可能是旧版本）。")
             } else if failure.isPermission {
-                listError = "当前令牌无权读取录制列表：需要不受限的管理员令牌。"
+                listError = L("当前令牌无权读取录制列表：需要不受限的管理员令牌。")
             } else if case .offline = failure {
-                listError = "daemon 未连接，无法读取录制列表。"
+                listError = L("daemon 未连接，无法读取录制列表。")
             } else {
-                listError = failure.message(context: "读取录制列表")
+                listError = failure.message(context: L("读取录制列表"))
             }
         }
     }
@@ -177,19 +177,19 @@ final class RecordingStore {
             guard current == epoch else { return }
             self.config = saved
             notice = saved.enabled
-                ? "录制已开启：仅对之后新建的终端生效；已有终端、分屏与输入法状态不受影响。"
-                : "录制已关闭：仅对之后新建的终端生效；已有终端不受影响。"
+                ? L("录制已开启：仅对之后新建的终端生效；已有终端、分屏与输入法状态不受影响。")
+                : L("录制已关闭：仅对之后新建的终端生效；已有终端不受影响。")
         } catch {
             guard current == epoch else { return }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
                 // Re-read the stored setting; never resend the toggle.
                 await loadConfig()
-                notice = "录制开关切换结果待确认：已重新读取服务端配置供核对，未自动重发。"
+                notice = L("录制开关切换结果待确认：已重新读取服务端配置供核对，未自动重发。")
             } else if failure.isPermission {
-                actionError = "当前令牌无权修改终端录制：需要不受限的管理员令牌，未改变设置。"
+                actionError = L("当前令牌无权修改终端录制：需要不受限的管理员令牌，未改变设置。")
             } else {
-                actionError = failure.message(context: "切换录制开关")
+                actionError = failure.message(context: L("切换录制开关"))
             }
         }
     }
@@ -199,7 +199,7 @@ final class RecordingStore {
     func beginDelete(_ recording: RecordingInfo) {
         guard bound, state == .ready, busy == nil, pendingDelete == nil else { return }
         guard list.contains(where: { $0.id == recording.id }) else {
-            actionError = "该录制已不在当前列表中，请刷新后再试。"
+            actionError = L("该录制已不在当前列表中，请刷新后再试。")
             return
         }
         pendingDelete = RecordingDeletePlan(recording: recording, epoch: epoch)
@@ -214,15 +214,15 @@ final class RecordingStore {
         guard busy == nil, let plan = pendingDelete else { return false }
         pendingDelete = nil
         guard plan.epoch == epoch else {
-            actionError = "daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。"
+            actionError = L("daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。")
             return false
         }
         guard bound, let service, state == .ready else {
-            actionError = "当前没有可用的终端录制接口，未发送请求。"
+            actionError = L("当前没有可用的终端录制接口，未发送请求。")
             return false
         }
         guard list.contains(where: { $0.id == plan.recording.id }) else {
-            actionError = "录制列表已变化（目标已不存在），旧确认已失效，未发送请求。请刷新后重新选择。"
+            actionError = L("录制列表已变化（目标已不存在），旧确认已失效，未发送请求。请刷新后重新选择。")
             return false
         }
         let current = epoch
@@ -234,7 +234,7 @@ final class RecordingStore {
             let deleted = try await service.deleteRecording(id: plan.recording.id)
             guard current == epoch else { return true }
             list.removeAll { $0.id == deleted.id }
-            notice = "已永久删除录制「\(deleted.host)」（\(deleted.id)，\(P3Bytes.human(Int64(deleted.sizeBytes)))），不可恢复。"
+            notice = L("已永久删除录制「\(deleted.host)」（\(deleted.id)，\(P3Bytes.human(Int64(deleted.sizeBytes)))），不可恢复。")
             await loadList(force: true)
             return true
         } catch {
@@ -243,16 +243,16 @@ final class RecordingStore {
             if failure.isUnknown {
                 await loadList(force: true)
                 if list.contains(where: { $0.id == plan.recording.id }) {
-                    notice = "删除结果待确认：回查列表中仍能找到该录制，未自动重发。请刷新核对。"
+                    notice = L("删除结果待确认：回查列表中仍能找到该录制，未自动重发。请刷新核对。")
                 } else {
-                    notice = "删除结果待确认：回查列表已找不到该录制。未自动重发。"
+                    notice = L("删除结果待确认：回查列表已找不到该录制。未自动重发。")
                 }
             } else if failure.isPermission {
-                actionError = "当前令牌无权删除终端录制：需要不受限的管理员令牌，未删除。"
+                actionError = L("当前令牌无权删除终端录制：需要不受限的管理员令牌，未删除。")
             } else if failure.isUnsupported {
-                actionError = "当前 daemon 不支持删除终端录制。"
+                actionError = L("当前 daemon 不支持删除终端录制。")
             } else {
-                actionError = failure.message(context: "删除录制")
+                actionError = failure.message(context: L("删除录制"))
                 await loadList(force: true)
             }
             return true

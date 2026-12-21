@@ -8,11 +8,16 @@ import Foundation
 /// slice as a 30-day total.
 struct AuditStatistics: Equatable, Sendable {
     enum Range: String, CaseIterable, Identifiable, Sendable {
-        case day = "24 小时"
-        case week = "7 天"
-        case month = "30 天"
+        case day, week, month
 
         var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .day: L("24 小时")
+            case .week: L("7 天")
+            case .month: L("30 天")
+            }
+        }
         var seconds: TimeInterval {
             switch self {
             case .day: 24 * 3600
@@ -64,13 +69,13 @@ struct AuditStatistics: Equatable, Sendable {
         let span = [since, until].compactMap { $0 }.map {
             $0.formatted(date: .numeric, time: .shortened)
         }
-        let window = span.count == 2 ? "\(span[0]) – \(span[1])" : range.rawValue
-        var note = "统计基于已载入的 \(loaded) 条记录（上限 \(limit)），范围 \(window)，按本机时区分桶。"
+        let window = span.count == 2 ? "\(span[0]) – \(span[1])" : range.title
+        var note = L("统计基于已载入的 \(loaded) 条记录（上限 \(limit)），范围 \(window)，按本机时区分桶。")
         if isTruncated {
-            note += "已达到查询上限，更早的记录没有载入，因此这不是完整\(range.rawValue)的统计。"
+            note += L("已达到查询上限，更早的记录没有载入，因此这不是完整\(range.title)的统计。")
         }
         if undated > 0 {
-            note += "另有 \(undated) 条时间无法解析，未计入趋势。"
+            note += L("另有 \(undated) 条时间无法解析，未计入趋势。")
         }
         return note
     }

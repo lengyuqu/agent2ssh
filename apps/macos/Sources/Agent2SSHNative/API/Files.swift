@@ -103,7 +103,7 @@ struct TerminalFileAPI: Sendable {
     func run(_ request: FileRequest) async throws -> FileResult {
         let result = try await daemon.post(FileResult.self, route, body: request, revision: revision,
                                            timeout: request.transferId == nil ? 900 : 3_600)
-        guard result.ok else { throw DaemonError(message: "daemon 未确认文件操作。", kind: .resultUnknown) }
+        guard result.ok else { throw DaemonError(message: L("daemon 未确认文件操作。"), kind: .resultUnknown) }
         return result
     }
 
@@ -114,7 +114,7 @@ struct TerminalFileAPI: Sendable {
             FileReadResult.self, route,
             body: FileRequest(operation: .read, path: path, maxBytes: maxBytes),
             revision: revision, timeout: 900)
-        guard result.ok else { throw DaemonError(message: "daemon 未确认预览请求。", kind: .resultUnknown) }
+        guard result.ok else { throw DaemonError(message: L("daemon 未确认预览请求。"), kind: .resultUnknown) }
         return result
     }
 

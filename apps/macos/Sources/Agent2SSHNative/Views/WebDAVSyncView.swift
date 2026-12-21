@@ -11,7 +11,7 @@ struct WebDAVSyncView: View {
     var body: some View {
         Group {
             if !store.supportsWebDAV {
-                Label("当前 daemon 不支持 WebDAV 同步（webdav.sync），WebDAV 设置已隐藏。更新 daemon 后可用，其他配置管理功能不受影响。",
+                Label(L("当前 daemon 不支持 WebDAV 同步（webdav.sync），WebDAV 设置已隐藏。更新 daemon 后可用，其他配置管理功能不受影响。"),
                       systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -33,7 +33,7 @@ struct WebDAVSyncView: View {
                 }
                 NoticeLineView(text: store.loadError, error: true, identifier: "webdav-load-error")
                 if store.config == nil && !store.loading && store.loadError == nil {
-                    Text("尚未读取到 WebDAV 配置。")
+                    Text(L("尚未读取到 WebDAV 配置。"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 form
@@ -54,7 +54,7 @@ struct WebDAVSyncView: View {
 
     private var form: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle("启用 WebDAV 同步", isOn: Binding(
+            Toggle(L("启用 WebDAV 同步"), isOn: Binding(
                 get: { store.draftEnabled }, set: { store.setEnabled($0) }))
                 .disabled(store.busy != nil)
                 .accessibilityIdentifier("webdav-enabled")
@@ -65,15 +65,15 @@ struct WebDAVSyncView: View {
                     .disabled(store.busy != nil)
                     .accessibilityIdentifier("webdav-url")
             }
-            LabeledContent("用户名") {
-                TextField("可选", text: Binding(
+            LabeledContent(L("用户名")) {
+                TextField(L("可选"), text: Binding(
                     get: { store.draftUsername }, set: { store.setUsername($0) }))
                     .textFieldStyle(.roundedBorder)
                     .disabled(store.busy != nil)
                     .accessibilityIdentifier("webdav-username")
             }
-            LabeledContent("密码") {
-                SecureField(savedSecretPlaceholder(saveName: "WebDAV 密码"), text: Binding(
+            LabeledContent(L("密码")) {
+                SecureField(savedSecretPlaceholder(saveName: L("WebDAV 密码")), text: Binding(
                     get: { store.draftPassword }, set: { store.setPassword($0) }))
                     .textFieldStyle(.roundedBorder)
                     .disabled(store.busy != nil)
@@ -81,17 +81,17 @@ struct WebDAVSyncView: View {
             }
             secretCaption(configured: store.hasSavedPassword,
                           identifier: "webdav-password-state",
-                          configuredText: "HTTP 密码已保存在凭据库中，不会回显。留空保持不变；填写则替换。",
-                          missingText: "尚未保存 HTTP 密码。")
+                          configuredText: L("HTTP 密码已保存在凭据库中，不会回显。留空保持不变；填写则替换。"),
+                          missingText: L("尚未保存 HTTP 密码。"))
             if store.hasSavedPassword {
-                Toggle("保存后清除已保存的 HTTP 密码", isOn: Binding(
+                Toggle(L("保存后清除已保存的 HTTP 密码"), isOn: Binding(
                     get: { store.draftClearPassword }, set: { store.setClearPassword($0) }))
                     .font(.caption)
                     .disabled(store.busy != nil)
                     .accessibilityIdentifier("webdav-clear-password")
             }
-            LabeledContent("同步加密口令") {
-                SecureField(savedSecretPlaceholder(saveName: "同步加密口令"), text: Binding(
+            LabeledContent(L("同步加密口令")) {
+                SecureField(savedSecretPlaceholder(saveName: L("同步加密口令")), text: Binding(
                     get: { store.draftSyncPassword }, set: { store.setSyncPassword($0) }))
                     .textFieldStyle(.roundedBorder)
                     .disabled(store.busy != nil)
@@ -99,27 +99,27 @@ struct WebDAVSyncView: View {
             }
             secretCaption(configured: store.hasSavedSyncPassword,
                           identifier: "webdav-sync-password-state",
-                          configuredText: "同步加密口令已保存在凭据库中，不会回显。留空保持不变；填写则替换。",
-                          missingText: "尚未保存同步加密口令；启用同步前必须填写。")
+                          configuredText: L("同步加密口令已保存在凭据库中，不会回显。留空保持不变；填写则替换。"),
+                          missingText: L("尚未保存同步加密口令；启用同步前必须填写。"))
             if store.hasSavedSyncPassword {
-                Toggle("保存后清除已保存的同步加密口令", isOn: Binding(
+                Toggle(L("保存后清除已保存的同步加密口令"), isOn: Binding(
                     get: { store.draftClearSyncPassword }, set: { store.setClearSyncPassword($0) }))
                     .font(.caption)
                     .disabled(store.busy != nil)
                     .accessibilityIdentifier("webdav-clear-sync-password")
             }
-            LabeledContent("远端路径") {
+            LabeledContent(L("远端路径")) {
                 TextField("agent2ssh/agent2ssh-sync.json", text: Binding(
                     get: { store.draftRemotePath }, set: { store.setRemotePath($0) }))
                     .textFieldStyle(.roundedBorder)
                     .disabled(store.busy != nil)
                     .accessibilityIdentifier("webdav-remote-path")
             }
-            Text("凭据与加密口令只写入 daemon 凭据库，不会出现在界面回显、日志或复制内容中。凭据库锁定时保存凭据会被拒绝（409），未保存任何更改。")
+            Text(L("凭据与加密口令只写入 daemon 凭据库，不会出现在界面回显、日志或复制内容中。凭据库锁定时保存凭据会被拒绝（409），未保存任何更改。"))
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if store.formDirty {
-                Label("有未保存的修改。刷新不会覆盖这些编辑；测试、上传、下载与恢复使用已保存的配置，请先保存。",
+                Label(L("有未保存的修改。刷新不会覆盖这些编辑；测试、上传、下载与恢复使用已保存的配置，请先保存。"),
                       systemImage: "pencil.circle")
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -130,7 +130,7 @@ struct WebDAVSyncView: View {
 
     private func savedSecretPlaceholder(saveName: String) -> String {
         let configured = saveName.contains("加密") ? store.hasSavedSyncPassword : store.hasSavedPassword
-        return configured ? "已保存，留空保留" : saveName
+        return configured ? L("已保存，留空保留") : saveName
     }
 
     private func secretCaption(configured: Bool, identifier: String, configuredText: String,
@@ -144,7 +144,7 @@ struct WebDAVSyncView: View {
     private var actions: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !store.canConfirmRemoteTarget {
-                Text("当前服务无法核对上传和恢复的目标。请升级服务后再使用这两项操作。")
+                Text(L("当前服务无法核对上传和恢复的目标。请升级服务后再使用这两项操作。"))
                     .font(.caption).foregroundStyle(.orange)
             }
             if let busy = store.busy {
@@ -155,27 +155,27 @@ struct WebDAVSyncView: View {
                 .accessibilityIdentifier("webdav-busy")
             }
             HStack(spacing: 8) {
-                Button("保存配置") { Task { await store.save() } }
+                Button(L("保存配置")) { Task { await store.save() } }
                     .buttonStyle(.borderedProminent)
                     .disabled(store.busy != nil)
                     .accessibilityIdentifier("webdav-save")
-                Button("测试连接") { Task { await store.testConnection() } }
+                Button(L("测试连接")) { Task { await store.testConnection() } }
                     .disabled(store.busy != nil || store.formDirty || store.config == nil)
                     .accessibilityIdentifier("webdav-test")
-                Button("立即上传…") { store.beginPush() }
+                Button(L("立即上传…")) { store.beginPush() }
                     .disabled(!store.canConfirmRemoteTarget || store.busy != nil || store.formDirty || store.config?.enabled != true
                               || store.config?.configured != true)
                     .accessibilityIdentifier("webdav-push")
             }
             HStack(spacing: 8) {
-                Button("下载备份（不修改本地配置）") { Task { await store.pullBackup() } }
+                Button(L("下载备份（不修改本地配置）")) { Task { await store.pullBackup() } }
                     .disabled(store.busy != nil || store.formDirty || store.config?.configured != true)
                     .accessibilityIdentifier("webdav-pull")
-                Button("恢复云端配置…") { store.beginRestoreRemote() }
+                Button(L("恢复云端配置…")) { store.beginRestoreRemote() }
                     .disabled(!store.canConfirmRemoteTarget || store.busy != nil || store.formDirty || store.config?.configured != true)
                     .accessibilityIdentifier("webdav-restore-remote")
             }
-            Text("「下载备份」只下载、解密并校验备份副本，不修改当前本地配置；「恢复云端配置」才会覆盖本地便携配置（恢复前自动创建本地快照）。")
+            Text(L("「下载备份」只下载、解密并校验备份副本，不修改当前本地配置；「恢复云端配置」才会覆盖本地便携配置（恢复前自动创建本地快照）。"))
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -183,28 +183,28 @@ struct WebDAVSyncView: View {
 
     private func busyText(_ busy: WebDavStore.Busy) -> String {
         switch busy {
-        case .saving: return "正在保存 WebDAV 配置…"
-        case .testing: return "正在测试连接…"
-        case .pulling: return "正在下载并校验备份…"
-        case .pushing: return "正在加密并上传备份…"
-        case .restoring: return "正在恢复云端配置…"
+        case .saving: return L("正在保存 WebDAV 配置…")
+        case .testing: return L("正在测试连接…")
+        case .pulling: return L("正在下载并校验备份…")
+        case .pushing: return L("正在加密并上传备份…")
+        case .restoring: return L("正在恢复云端配置…")
         }
     }
 
     private func downloadCard(_ pull: DesktopWebDavPullResult) -> some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 5) {
-                Label("最近下载的备份（未修改本地配置）", systemImage: "arrow.down.circle")
+                Label(L("最近下载的备份（未修改本地配置）"), systemImage: "arrow.down.circle")
                     .font(.callout.weight(.medium))
-                Text("副本 ID：\(pull.id) · \(pull.fileCount) 个文件 · \(P3Bytes.human(Int64(pull.bytes)))")
+                Text(L("副本 ID：\(pull.id) · \(pull.fileCount) 个文件 · \(P3Bytes.human(Int64(pull.bytes)))"))
                     .font(.caption)
-                Text("本地路径：\(pull.path)")
+                Text(L("本地路径：\(pull.path)"))
                     .font(.caption2).foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("远端路径：\(pull.remotePath)")
+                Text(L("远端路径：\(pull.remotePath)"))
                     .font(.caption2).foregroundStyle(.secondary)
-                Button("用这个下载恢复本地配置…") { store.beginRestoreDownload(pull) }
+                Button(L("用这个下载恢复本地配置…")) { store.beginRestoreDownload(pull) }
                     .disabled(store.busy != nil || store.formDirty)
                     .accessibilityIdentifier("webdav-restore-download")
             }
@@ -216,12 +216,12 @@ struct WebDAVSyncView: View {
     private func restoreCard(_ restore: DesktopWebDavRestoreResult) -> some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 5) {
-                Label("最近一次云端恢复（\(restore.sourceTitle)）", systemImage: "clock.arrow.circlepath")
+                Label(L("最近一次云端恢复（\(restore.sourceTitle)）"), systemImage: "clock.arrow.circlepath")
                     .font(.callout.weight(.medium))
-                Text("恢复 \(restore.fileCount) 个文件；自动快照：\(restore.backupId)")
+                Text(L("恢复 \(restore.fileCount) 个文件；自动快照：\(restore.backupId)"))
                     .font(.caption)
                     .textSelection(.enabled)
-                Text("可在「本地快照」中选择该自动快照并恢复，以撤销这次恢复。")
+                Text(L("可在「本地快照」中选择该自动快照并恢复，以撤销这次恢复。"))
                     .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -233,11 +233,11 @@ struct WebDAVSyncView: View {
     @ViewBuilder private var statusSection: some View {
         Divider()
         VStack(alignment: .leading, spacing: 5) {
-            Text("最近同步状态").font(.callout.weight(.semibold))
+            Text(L("最近同步状态")).font(.callout.weight(.semibold))
             if let status = store.status {
-                statusRow("最近操作", status.actionTitle, identifier: "webdav-status-action")
+                statusRow(L("最近操作"), status.actionTitle, identifier: "webdav-status-action")
                 HStack(spacing: 6) {
-                    Text("结果").font(.caption).foregroundStyle(.secondary)
+                    Text(L("结果")).font(.caption).foregroundStyle(.secondary)
                     Text(status.resultTitle)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(status.lastSuccess == false ? Color.red : Color.primary)
@@ -247,9 +247,9 @@ struct WebDAVSyncView: View {
                         .font(.caption2).foregroundStyle(.secondary)
                         .accessibilityIdentifier("webdav-status-time")
                 }
-                statusRow("上传大小", status.lastUploadedBytes.map { P3Bytes.human(Int64($0)) } ?? "—",
+                statusRow(L("上传大小"), status.lastUploadedBytes.map { P3Bytes.human(Int64($0)) } ?? "—",
                           identifier: "webdav-status-bytes")
-                statusRow("远端路径", status.lastRemotePath ?? "—", identifier: "webdav-status-path")
+                statusRow(L("远端路径"), status.lastRemotePath ?? "—", identifier: "webdav-status-path")
                 if let message = status.lastMessage, !message.isEmpty {
                     Text(message)
                         .font(.caption)
@@ -258,12 +258,12 @@ struct WebDAVSyncView: View {
                         .textSelection(.enabled)
                         .accessibilityIdentifier("webdav-status-message")
                 }
-                Text("同步状态：\(status.syncState) · \(status.syncSummary)")
+                Text(L("同步状态：\(status.syncState) · \(status.syncSummary)"))
                     .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("webdav-status-summary")
             } else {
-                Text("尚无状态。保存并测试连接后会显示最近操作、时间、大小与结果。")
+                Text(L("尚无状态。保存并测试连接后会显示最近操作、时间、大小与结果。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

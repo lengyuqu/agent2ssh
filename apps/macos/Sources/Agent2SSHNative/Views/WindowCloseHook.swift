@@ -7,19 +7,19 @@ enum TerminalClosePrompt {
         guard let first = sessions.first else { return true }
         let alert = NSAlert()
         alert.messageText = sessions.count == 1
-            ? "结束「\(first.title)」的终端会话？"
-            : "结束 \(sessions.count) 个终端会话？"
-        let sample = sessions.prefix(4).map(\.title).joined(separator: "、")
+            ? L("结束「\(first.title)」的终端会话？")
+            : L("结束 \(sessions.count) 个终端会话？")
+        let sample = sessions.prefix(4).map(\.title).joined(separator: L("、"))
         alert.informativeText = sessions.count == 1
-            ? "\(first.address)\n正在运行的命令可能中断。"
-            : "\(sample)\(sessions.count > 4 ? " 等" : "")\n这些终端中运行的命令可能中断。"
+            ? L("\(first.address)\n正在运行的命令可能中断。")
+            : L("\(sample)\(sessions.count > 4 ? L(" 等") : "")\n这些终端中运行的命令可能中断。")
         let transfers = sessions.filter { $0.files.transferring }.count
         if transfers > 0 {
-            alert.informativeText += "\n关闭会停止仍在进行的 \(transfers) 个文件传输。已完成的文件会保留。"
+            alert.informativeText += L("\n关闭会停止仍在进行的 \(transfers) 个文件传输。已完成的文件会保留。")
         }
-        let cancel = alert.addButton(withTitle: "取消")
+        let cancel = alert.addButton(withTitle: L("取消"))
         cancel.keyEquivalent = "\r"
-        let close = alert.addButton(withTitle: closeLabel ?? (quitting ? "关闭并退出" : "关闭窗口"))
+        let close = alert.addButton(withTitle: closeLabel ?? (quitting ? L("关闭并退出") : L("关闭窗口")))
         close.keyEquivalent = ""
         return alert.runModal() == .alertSecondButtonReturn
     }
@@ -92,7 +92,7 @@ extension Workspace {
             requestCloseTab(tab)
             return
         }
-        if session.isClosed || TerminalClosePrompt.confirm([session], quitting: false, closeLabel: "关闭分屏") {
+        if session.isClosed || TerminalClosePrompt.confirm([session], quitting: false, closeLabel: L("关闭分屏")) {
             removeTerminal(session)
         }
         terminal?.focus()
@@ -100,7 +100,7 @@ extension Workspace {
 
     func requestCloseTab(_ tab: TerminalTab) {
         let live = tab.sessions.filter { !$0.isClosed }
-        if TerminalClosePrompt.confirm(live, quitting: false, closeLabel: "关闭标签页") {
+        if TerminalClosePrompt.confirm(live, quitting: false, closeLabel: L("关闭标签页")) {
             removeTab(tab)
         }
         terminal?.focus()

@@ -51,13 +51,13 @@ struct AuditView: View {
             HStack {
                 if review.auditLoading {
                     ProgressView().controlSize(.small)
-                    Text("正在查询…")
+                    Text(L("正在查询…"))
                 } else if let failure = review.auditError {
                     Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 } else if !workspace.available {
-                    Text("daemon 离线，显示上次查询结果")
+                    Text(L("daemon 离线，显示上次查询结果"))
                 } else {
-                    Text("本次查询最多返回 \(AuditQuery.limit) 条 · 显示 \(rows.count) 条")
+                    Text(L("本次查询最多返回 \(AuditQuery.limit) 条 · 显示 \(rows.count) 条"))
                 }
                 Spacer(minLength: 4)
                 if let time = review.auditTime { Text(time.formatted(date: .omitted, time: .standard)) }
@@ -66,7 +66,7 @@ struct AuditView: View {
             .accessibilityIdentifier("audit-status")
             if chartsExpanded { statistics(rows) } else { foldedCharts }
             if rows.isEmpty, !review.auditLoading {
-                ContentUnavailableView("没有符合条件的记录", systemImage: "doc.text.magnifyingglass")
+                ContentUnavailableView(L("没有符合条件的记录"), systemImage: "doc.text.magnifyingglass")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(rows, selection: $selected) { entry in
@@ -83,7 +83,7 @@ struct AuditView: View {
                         HStack(spacing: 10) {
                             if let decision = entry.decision { Text(ReviewLabels.decision(decision)) }
                             Text(ReviewLabels.outcome(entry.result))
-                            if let exit = entry.executionExitCode { Text("退出码 \(exit)") }
+                            if let exit = entry.executionExitCode { Text(L("退出码 \(exit)")) }
                         }.font(.caption).foregroundStyle(.secondary)
                     }
                     .contentShape(Rectangle())
@@ -116,38 +116,38 @@ struct AuditView: View {
     private var filters: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                TextField("搜索审计", text: $draft.search).accessibilityIdentifier("audit-search")
-                TextField("主机别名", text: $draft.host).accessibilityIdentifier("audit-host")
-                TextField("来源", text: $draft.agent).accessibilityIdentifier("audit-source")
+                TextField(L("搜索审计"), text: $draft.search).accessibilityIdentifier("audit-search")
+                TextField(L("主机别名"), text: $draft.host).accessibilityIdentifier("audit-host")
+                TextField(L("来源"), text: $draft.agent).accessibilityIdentifier("audit-source")
             }
             .onSubmit(query)
             HStack(spacing: 8) {
-                Picker("决策", selection: $draft.decision) {
-                    Text("全部").tag("")
+                Picker(L("决策"), selection: $draft.decision) {
+                    Text(L("全部")).tag("")
                     ForEach(ReviewLabels.auditDecisions, id: \.self) { Text(ReviewLabels.decision($0)).tag($0) }
                 }.accessibilityIdentifier("audit-decision-filter")
-                Picker("结果", selection: $result) {
-                    Text("全部").tag("")
+                Picker(L("结果"), selection: $result) {
+                    Text(L("全部")).tag("")
                     ForEach(ReviewLabels.auditResults, id: \.self) { Text(ReviewLabels.outcome($0)).tag($0) }
                 }.accessibilityIdentifier("audit-result-filter")
-                Button(startEnabled || endEnabled ? "已设时间" : "时间") { dateMenu.toggle() }
+                Button(startEnabled || endEnabled ? L("已设时间") : L("时间")) { dateMenu.toggle() }
                     .accessibilityIdentifier("audit-time-filter")
                     .popover(isPresented: $dateMenu) {
                         VStack(alignment: .leading, spacing: 10) {
-                            Toggle("限定起始时间", isOn: $startEnabled)
-                            if startEnabled { DatePicker("起始时间", selection: $start) }
-                            Toggle("限定结束时间", isOn: $endEnabled)
-                            if endEnabled { DatePicker("结束时间", selection: $end) }
-                            Button("完成") { dateMenu = false }
+                            Toggle(L("限定起始时间"), isOn: $startEnabled)
+                            if startEnabled { DatePicker(L("起始时间"), selection: $start) }
+                            Toggle(L("限定结束时间"), isOn: $endEnabled)
+                            if endEnabled { DatePicker(L("结束时间"), selection: $end) }
+                            Button(L("完成")) { dateMenu = false }
                         }.padding(16)
                     }
                 Spacer(minLength: 3)
-                Button("查询", action: query).buttonStyle(.borderedProminent)
+                Button(L("查询"), action: query).buttonStyle(.borderedProminent)
                     .disabled(!workspace.available || !validDates)
                     .accessibilityIdentifier("audit-query")
                 RegionFoldButton(region: .audit, shown: true) { layout.set(.audit, shown: false) }
             }
-            if !validDates { Text("起始时间须早于结束时间。").font(.caption).foregroundStyle(.orange) }
+            if !validDates { Text(L("起始时间须早于结束时间。")).font(.caption).foregroundStyle(.orange) }
         }.padding(10)
     }
 
@@ -167,22 +167,22 @@ struct AuditView: View {
     private var filterSummary: some View {
         let applied = workspace.review.auditQuery
         var parts: [String] = []
-        if !applied.host.isEmpty { parts.append("主机 \(applied.host)") }
-        if !applied.agent.isEmpty { parts.append("来源 \(applied.agent)") }
-        if !applied.search.isEmpty { parts.append("文字 \(applied.search)") }
+        if !applied.host.isEmpty { parts.append(L("主机 \(applied.host)")) }
+        if !applied.agent.isEmpty { parts.append(L("来源 \(applied.agent)")) }
+        if !applied.search.isEmpty { parts.append(L("文字 \(applied.search)")) }
         if !applied.decision.isEmpty { parts.append(ReviewLabels.decision(applied.decision)) }
         if !result.isEmpty { parts.append(ReviewLabels.outcome(result)) }
-        if applied.since != nil || applied.until != nil { parts.append("已限时间") }
+        if applied.since != nil || applied.until != nil { parts.append(L("已限时间")) }
         return HStack(spacing: 6) {
             Image(systemName: "line.3.horizontal.decrease.circle").font(.caption)
-            Text(parts.isEmpty ? "全部记录" : parts.joined(separator: " · "))
+            Text(parts.isEmpty ? L("全部记录") : parts.joined(separator: " · "))
                 .font(.caption).lineLimit(1).truncationMode(.tail)
                 .foregroundStyle(parts.isEmpty ? .secondary : .primary)
             Spacer(minLength: 0)
             RegionFoldButton(region: .audit, shown: false) { layout.set(.audit, shown: true) }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
-        .help(parts.isEmpty ? "当前筛选：全部记录" : "生效条件：" + parts.joined(separator: "、"))
+        .help(parts.isEmpty ? L("当前筛选：全部记录") : L("生效条件：") + parts.joined(separator: L("、")))
         .accessibilityIdentifier("audit-filter-summary")
     }
 
@@ -200,7 +200,7 @@ struct AuditView: View {
             Button {
                 chartsExpanded = true
             } label: {
-                Label("统计图表", systemImage: "chart.bar")
+                Label(L("统计图表"), systemImage: "chart.bar")
             }
             .buttonStyle(.borderless).font(.caption)
             .accessibilityIdentifier("audit-charts-open")
@@ -215,9 +215,9 @@ struct AuditView: View {
         let stats = AuditStatistics.compute(rows: rows, range: chartRange, limit: AuditQuery.limit)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text("统计").font(.caption.weight(.semibold))
+                Text(L("统计")).font(.caption.weight(.semibold))
                 Picker("", selection: $chartRange) {
-                    ForEach(AuditStatistics.Range.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(AuditStatistics.Range.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented).labelsHidden().font(.caption).frame(maxWidth: 220)
                 .accessibilityIdentifier("audit-chart-range")
@@ -235,14 +235,14 @@ struct AuditView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("audit-chart-sample")
             if stats.isEmpty {
-                Text("没有可统计的记录。")
+                Text(L("没有可统计的记录。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("audit-chart-empty")
             } else {
                 trendChart(stats)
                 HStack(alignment: .top, spacing: 12) {
-                    sliceChart("风险等级", stats.risks, id: "audit-chart-risk")
-                    sliceChart("请求来源", stats.sources, id: "audit-chart-source")
+                    sliceChart(L("风险等级"), stats.risks, id: "audit-chart-risk")
+                    sliceChart(L("请求来源"), stats.sources, id: "audit-chart-source")
                 }
                 heatChart(stats)
             }
@@ -255,7 +255,7 @@ struct AuditView: View {
     private func trendChart(_ stats: AuditStatistics) -> some View {
         let peak = max(1, stats.buckets.map(\.count).max() ?? 1)
         return VStack(alignment: .leading, spacing: 2) {
-            Text("事件量趋势").font(.caption2).foregroundStyle(.secondary)
+            Text(L("事件量趋势")).font(.caption2).foregroundStyle(.secondary)
             GeometryReader { geometry in
                 let width = geometry.size.width
                 let slot = stats.buckets.isEmpty ? width : width / CGFloat(stats.buckets.count)
@@ -265,7 +265,7 @@ struct AuditView: View {
                             .fill(Color.accentColor.opacity(0.75))
                             .frame(width: max(1, slot - 1),
                                    height: max(2, CGFloat(bucket.count) / CGFloat(peak) * 44))
-                            .help("\(bucket.start.formatted(date: .abbreviated, time: .shortened)) · \(bucket.count) 条")
+                            .help(L("\(bucket.start.formatted(date: .abbreviated, time: .shortened)) · \(bucket.count) 条"))
                     }
                 }
                 .frame(width: width, height: 48, alignment: .bottomLeading)
@@ -280,7 +280,7 @@ struct AuditView: View {
         return VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption2).foregroundStyle(.secondary)
             if slices.isEmpty {
-                Text("无").font(.caption2).foregroundStyle(.tertiary)
+                Text(L("无")).font(.caption2).foregroundStyle(.tertiary)
             } else {
                 ForEach(slices.prefix(5)) { slice in
                     HStack(spacing: 4) {
@@ -307,7 +307,7 @@ struct AuditView: View {
     private func heatChart(_ stats: AuditStatistics) -> some View {
         let peak = max(1, stats.heat.map(\.count).max() ?? 1)
         return VStack(alignment: .leading, spacing: 2) {
-            Text("主机 × 小时（本机时区）").font(.caption2).foregroundStyle(.secondary)
+            Text(L("主机 × 小时（本机时区）")).font(.caption2).foregroundStyle(.secondary)
             ScrollView([.horizontal]) {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(stats.hosts, id: \.self) { host in
@@ -323,7 +323,7 @@ struct AuditView: View {
                                           ? Color.secondary.opacity(0.10)
                                           : Color.accentColor.opacity(0.25 + 0.75 * Double(count) / Double(peak)))
                                     .frame(width: 9, height: 9)
-                                    .help("\(host) \(hour):00 · \(count) 条")
+                                    .help(L("\(host) \(hour):00 · \(count) 条"))
                             }
                         }
                     }
@@ -344,7 +344,7 @@ struct AuditView: View {
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        copyNotice = "已复制命令，未执行。"
+        copyNotice = L("已复制命令，未执行。")
     }
 
     /// Ask to insert this record's command into the terminal.
@@ -369,7 +369,7 @@ struct AuditView: View {
             return
         }
         guard let session = workspace.terminal, !session.isClosed else {
-            copyNotice = "没有可用的终端。请先打开一个终端再插入。"
+            copyNotice = L("没有可用的终端。请先打开一个终端再插入。")
             return
         }
         pendingInsertion = AuditInsertion(paneId: session.id, paneTitle: session.title,
@@ -383,8 +383,8 @@ struct AuditView: View {
     private func insertionConfirm(_ insertion: AuditInsertion) -> some View {
         let replay = pendingReplay
         return VStack(alignment: .leading, spacing: 6) {
-            Text("把这条命令插入终端？").font(.callout.weight(.semibold))
-            Text("目标  \(insertion.paneTitle)（\(insertion.host)）")
+            Text(L("把这条命令插入终端？")).font(.callout.weight(.semibold))
+            Text(L("目标  \(insertion.paneTitle)（\(insertion.host)）"))
                 .font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("audit-insert-target")
             Text(insertion.command)
@@ -393,20 +393,20 @@ struct AuditView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("audit-insert-command")
             if replay?.needsPreview == true {
-                Text("命令包含 \(replay?.lineBreaks ?? 0) 处换行：插入后每一行都会留在远端输入行，由你自己按回车执行。本次不会自动回车。")
+                Text(L("命令包含 \(replay?.lineBreaks ?? 0) 处换行：插入后每一行都会留在远端输入行，由你自己按回车执行。本次不会自动回车。"))
                     .font(.caption2).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("插入后不会自动回车；确认目标无误再按回车执行。")
+                Text(L("插入后不会自动回车；确认目标无误再按回车执行。"))
                     .font(.caption2).foregroundStyle(.secondary)
             }
             HStack(spacing: 8) {
                 Spacer()
                 // Cancel is the default: escape does nothing at all.
-                Button("取消") { pendingInsertion = nil }
+                Button(L("取消")) { pendingInsertion = nil }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("audit-insert-cancel")
-                Button("切回终端并插入") {
+                Button(L("切回终端并插入")) {
                     let frozen = insertion
                     pendingInsertion = nil
                     deliver(frozen)
@@ -442,11 +442,11 @@ struct AuditView: View {
     private func deliver(_ insertion: AuditInsertion) {
         guard let session = workspace.tabs.sessions.first(where: { $0.id == insertion.paneId }),
               !session.isClosed else {
-            copyNotice = "原来的目标窗格已关闭。已取消插入，没有发送任何内容。"
+            copyNotice = L("原来的目标窗格已关闭。已取消插入，没有发送任何内容。")
             return
         }
         guard session.host == insertion.host else {
-            copyNotice = "目标窗格已改为连接「\(session.host)」，与记录中的「\(insertion.host)」不一致。已取消插入。"
+            copyNotice = L("目标窗格已改为连接「\(session.host)」，与记录中的「\(insertion.host)」不一致。已取消插入。")
             return
         }
         // Freeze first: pane identity, daemon terminal id, instance, and the exact
@@ -465,17 +465,17 @@ struct AuditView: View {
             guard let ready else { return }
             if ready != .ready {
                 workspace.cancelAuditInsertion()
-                copyNotice = "插入未完成：\(ready.message)"
+                copyNotice = L("插入未完成：\(ready.message)")
                 return
             }
             let outcome = workspace.deliverAuditInsertion(plan)
             switch outcome {
             case .inserted:
-                copyNotice = "已插入到「\(insertion.paneTitle)」的输入行，未回车。"
+                copyNotice = L("已插入到「\(insertion.paneTitle)」的输入行，未回车。")
             case .cancelled:
-                copyNotice = "命令包含换行，已停在片段确认框；确认后仍不会自动回车。"
+                copyNotice = L("命令包含换行，已停在片段确认框；确认后仍不会自动回车。")
             default:
-                copyNotice = "插入未完成：\(outcome.message)"
+                copyNotice = L("插入未完成：\(outcome.message)")
             }
         }
     }
@@ -559,11 +559,11 @@ struct AuditView: View {
         if let refusal = mapping.refusal {
             copyNotice = refusal
         } else if mapping.target == .local {
-            copyNotice = "已预填到执行窗口，目标为本机（local），未执行。"
+            copyNotice = L("已预填到执行窗口，目标为本机（local），未执行。")
         } else if case .namedEnvironment(let id) = mapping.target {
-            copyNotice = "已预填到执行窗口，目标为本机环境「\(id)」，未执行。"
+            copyNotice = L("已预填到执行窗口，目标为本机环境「\(id)」，未执行。")
         } else {
-            copyNotice = "已预填到执行窗口，目标「\(entry.host)」，未执行。"
+            copyNotice = L("已预填到执行窗口，目标「\(entry.host)」，未执行。")
         }
     }
 
@@ -575,23 +575,23 @@ struct AuditView: View {
                 // The rewrite and the request are two different commands. Both
                 // are shown, labelled, so neither is mistaken for the other.
                 if let original = entry.originalCommand {
-                    Text("原始命令（请求时）  \(original)")
+                    Text(L("原始命令（请求时）  \(original)"))
                         .accessibilityIdentifier("audit-original-command")
                 }
                 if entry.decision == "approved_rewritten" {
-                    Text("这条记录执行的是改写后的命令，上方「原始命令」是当时请求的文本。")
+                    Text(L("这条记录执行的是改写后的命令，上方「原始命令」是当时请求的文本。"))
                         .font(.caption2).foregroundStyle(.secondary)
                         .accessibilityIdentifier("audit-rewritten-note")
                 }
-                if let reason = entry.reason { Text("原因  \(reason)") }
-                if let change = entry.changeId { Text("变更编号  \(change)") }
-                if let decidedBy = entry.decidedBy { Text("决策来源  \(decidedBy)") }
-                if entry.riskUnclassified == true { Text("当前命令语言未经过风险分类") }
+                if let reason = entry.reason { Text(L("原因  \(reason)")) }
+                if let change = entry.changeId { Text(L("变更编号  \(change)")) }
+                if let decidedBy = entry.decidedBy { Text(L("决策来源  \(decidedBy)")) }
+                if entry.riskUnclassified == true { Text(L("当前命令语言未经过风险分类")) }
                 HStack {
                     Text(ReviewLabels.risk(entry.riskLevel))
-                    if let code = entry.executionExitCode { Text("退出码 \(code)") }
-                    if entry.terminalInput { Text("仅记录终端输入交付") }
-                    Text("\(entry.durationMs.formatted()) 毫秒")
+                    if let code = entry.executionExitCode { Text(L("退出码 \(code)")) }
+                    if entry.terminalInput { Text(L("仅记录终端输入交付")) }
+                    Text(L("\(entry.durationMs.formatted()) 毫秒"))
                 }.foregroundStyle(.secondary)
                 Text(entry.id).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                 Divider()
@@ -599,14 +599,14 @@ struct AuditView: View {
                     // Copy never executes; insert goes through the snippet path
                     // with its preview and paste protections; prefill only
                     // drafts. None of the three calls an exec route.
-                    Button("复制命令") { copyCommand(entry) }
+                    Button(L("复制命令")) { copyCommand(entry) }
                         .accessibilityIdentifier("audit-copy-command")
                         .disabled(replay.copyText == nil)
-                    Button("插入终端…") { insertIntoTerminal(entry) }
+                    Button(L("插入终端…")) { insertIntoTerminal(entry) }
                         .disabled(!replay.isReplayable)
-                        .help(replay.refusal ?? "切回终端，按冻结的窗格插入，不自动回车")
+                        .help(replay.refusal ?? L("切回终端，按冻结的窗格插入，不自动回车"))
                         .accessibilityIdentifier("audit-insert-terminal")
-                    Button("在执行窗口打开…") { openInExecution(entry) }
+                    Button(L("在执行窗口打开…")) { openInExecution(entry) }
                         .disabled(!replay.isReplayable)
                         .accessibilityIdentifier("audit-open-execution")
                     Spacer()
@@ -625,7 +625,7 @@ struct AuditView: View {
                 if entry.terminalInput {
                     // A PTY write is delivery, not execution: the audit record
                     // cannot tell whether the remote shell ran anything.
-                    Text("这条记录只表示输入已送入终端，不代表远端命令执行成功。")
+                    Text(L("这条记录只表示输入已送入终端，不代表远端命令执行成功。"))
                         .font(.caption2).foregroundStyle(.secondary)
                         .accessibilityIdentifier("audit-terminal-only")
                 }

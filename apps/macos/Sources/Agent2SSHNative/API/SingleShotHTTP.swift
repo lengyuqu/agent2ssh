@@ -19,7 +19,7 @@ struct SingleShotHTTP: Sendable {
 
     static func get(baseURL: URL, path: String, token: String, traceId: String) throws -> Response {
         guard let host = baseURL.host, let port = baseURL.port else {
-            throw unknown("本地服务地址无效，读取结果未知。")
+            throw unknown(L("本地服务地址无效，读取结果未知。"))
         }
         let hostName = (host.hasPrefix("[") && host.hasSuffix("]"))
             ? String(host.dropFirst().dropLast()) : host
@@ -30,7 +30,7 @@ struct SingleShotHTTP: Sendable {
         var resolved: UnsafeMutablePointer<addrinfo>?
         guard getaddrinfo(hostName, String(port), &hints, &resolved) == 0,
               let first = resolved else {
-            throw unknown("无法解析本地服务地址，读取结果未知。")
+            throw unknown(L("无法解析本地服务地址，读取结果未知。"))
         }
         defer { freeaddrinfo(resolved) }
 
@@ -56,7 +56,7 @@ struct SingleShotHTTP: Sendable {
             cursor = candidate.pointee.ai_next
         }
         guard fd >= 0 else {
-            throw unknown("无法连接本地服务，读取结果未知。")
+            throw unknown(L("无法连接本地服务，读取结果未知。"))
         }
         defer { close(fd) }
 
@@ -82,7 +82,7 @@ struct SingleShotHTTP: Sendable {
             if count < 0 && errno == EINTR { continue }
             // No reconnect and no resend: the request may have reached the
             // daemon. Surface the unknown outcome to the caller.
-            throw unknown("发送读取请求时连接中断，结果未知。")
+            throw unknown(L("发送读取请求时连接中断，结果未知。"))
         }
 
         var data = Data()
@@ -99,21 +99,21 @@ struct SingleShotHTTP: Sendable {
             if count == 0 { break }
             if errno == EINTR { continue }
             let reason = String(cString: strerror(errno))
-            throw unknown("读取回复丢失（\(reason)），结果未知。")
+            throw unknown(L("读取回复丢失（\(reason)），结果未知。"))
         }
 
         let separator = Data("\r\n\r\n".utf8)
         guard let split = data.range(of: separator) else {
-            throw unknown("读取回复不完整，结果未知。")
+            throw unknown(L("读取回复不完整，结果未知。"))
         }
         let headerText = String(decoding: data[..<split.lowerBound], as: UTF8.self)
         let lines = headerText.components(separatedBy: "\r\n")
         guard let statusLine = lines.first else {
-            throw unknown("读取回复格式无效，结果未知。")
+            throw unknown(L("读取回复格式无效，结果未知。"))
         }
         let parts = statusLine.split(separator: " ", maxSplits: 2)
         guard parts.count >= 2, let status = Int(parts[1]) else {
-            throw unknown("读取回复状态无效，结果未知。")
+            throw unknown(L("读取回复状态无效，结果未知。"))
         }
         var headers: [String: String] = [:]
         for line in lines.dropFirst() {
@@ -143,26 +143,26 @@ struct SingleShotHTTP: Sendable {
         let crlf = Data("\r\n".utf8)
         while index < data.endIndex {
             guard let lineRange = data.range(of: crlf, options: [], in: index..<data.endIndex) else {
-                throw unknown("读取回复分块不完整，结果未知。")
+                throw unknown(L("读取回复分块不完整，结果未知。"))
             }
             let sizeText = String(decoding: data[index..<lineRange.lowerBound], as: UTF8.self)
                 .split(separator: ";").first.map(String.init)?
                 .trimmingCharacters(in: .whitespaces) ?? ""
             guard let size = Int(sizeText, radix: 16), size >= 0 else {
-                throw unknown("读取回复分块大小无效，结果未知。")
+                throw unknown(L("读取回复分块大小无效，结果未知。"))
             }
             index = lineRange.upperBound
             if size == 0 { return output }
             guard let chunkEnd = data.index(index, offsetBy: size, limitedBy: data.endIndex) else {
-                throw unknown("读取回复分块被截断，结果未知。")
+                throw unknown(L("读取回复分块被截断，结果未知。"))
             }
             output.append(data[index..<chunkEnd])
             index = chunkEnd
             guard data.range(of: crlf, options: [], in: index..<data.endIndex)?.lowerBound == index else {
-                throw unknown("读取回复分块分隔无效，结果未知。")
+                throw unknown(L("读取回复分块分隔无效，结果未知。"))
             }
             index = data.index(index, offsetBy: 2)
         }
-        throw unknown("读取回复分块不完整，结果未知。")
+        throw unknown(L("读取回复分块不完整，结果未知。"))
     }
 }

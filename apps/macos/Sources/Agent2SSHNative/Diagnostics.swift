@@ -115,7 +115,7 @@ final class DiagnosticsLog {
             logTruncated = false
             logBytes = 0
         case .failure(let message):
-            logError = "读取 app.log 失败：\(message)"
+            logError = L("读取 app.log 失败：\(message)")
         case .content(let text, let totalBytes, let truncatedBytes):
             logExists = true
             logBytes = totalBytes
@@ -143,7 +143,7 @@ final class DiagnosticsLog {
         guard let plan = pendingClear else { return false }
         pendingClear = nil
         guard plan.epoch == epoch, plan.path == logURL.path else {
-            logError = "日志目标或 daemon 实例已变化，旧确认已失效，未清空日志。"
+            logError = L("日志目标或 daemon 实例已变化，旧确认已失效，未清空日志。")
             return false
         }
         guard !logClearing else { return false }
@@ -165,26 +165,26 @@ final class DiagnosticsLog {
             logLines = []
             logTruncated = false
             logBytes = 0
-            logNotice = "已清空 app.log（0 字节）。daemon 之后写入的新日志仍会追加保存。"
+            logNotice = L("已清空 app.log（0 字节）。daemon 之后写入的新日志仍会追加保存。")
             return true
         } catch {
-            logError = "清空 app.log 失败：\(error.localizedDescription)"
+            logError = L("清空 app.log 失败：\(error.localizedDescription)")
             return false
         }
     }
 
     func noteExportResult(url: URL?, written: Bool) {
         if written, let url {
-            logNotice = "已导出脱敏后的日志到 \(url.path)。（导出内容已屏蔽常见密钥模式）"
+            logNotice = L("已导出脱敏后的日志到 \(url.path)。（导出内容已屏蔽常见密钥模式）")
             logError = nil
         } else if url == nil {
-            logNotice = "已取消导出日志，未写入文件。"
+            logNotice = L("已取消导出日志，未写入文件。")
             logError = nil
         }
     }
 
     func noteExportFailed(_ message: String) {
-        logError = "导出日志失败：\(message)"
+        logError = L("导出日志失败：\(message)")
         logNotice = nil
     }
 
@@ -220,33 +220,33 @@ enum DiagnosticsReport {
 
     static func build(_ input: Input) -> String {
         var lines: [String] = []
-        lines.append("Agent2SSH 诊断报告")
-        lines.append("生成时间：\(APITime.string(input.generatedAt))")
+        lines.append(L("Agent2SSH 诊断报告"))
+        lines.append(L("生成时间：\(APITime.string(input.generatedAt))"))
         lines.append("")
-        lines.append("## 应用")
-        lines.append("应用版本：\(input.appVersion)（构建 \(input.appBuild)）")
-        lines.append("系统版本：\(input.osVersion)")
+        lines.append(L("## 应用"))
+        lines.append(L("应用版本：\(input.appVersion)（构建 \(input.appBuild)）"))
+        lines.append(L("系统版本：\(input.osVersion)"))
         lines.append("")
-        lines.append("## 本地 daemon")
-        lines.append("服务地址：\(input.daemonAddress)")
-        lines.append("连接状态：\(input.available ? "已连接" : "未连接或离线")")
-        lines.append("daemon 版本：\(input.daemonVersion ?? "未知/未连接")")
-        lines.append("daemon PID：\(input.daemonPID.map(String.init) ?? "—")")
-        lines.append("配置目录：\(input.daemonConfigDir ?? "—")")
-        lines.append("事件流：\(input.eventStreamOnline ? "在线" : "离线")")
-        lines.append("状态说明：\(LogTailSanitizer.sanitize(input.status))")
-        lines.append("主机列表：\(input.hostsLoaded ? "已读取 \(input.hostCount) 台" : (input.hostsReadError != nil ? "读取失败" : "尚未加载"))")
+        lines.append(L("## 本地 daemon"))
+        lines.append(L("服务地址：\(input.daemonAddress)"))
+        lines.append(L("连接状态：\(input.available ? L("已连接") : L("未连接或离线"))"))
+        lines.append(L("daemon 版本：\(input.daemonVersion ?? L("未知/未连接"))"))
+        lines.append(L("daemon PID：\(input.daemonPID.map(String.init) ?? "—")"))
+        lines.append(L("配置目录：\(input.daemonConfigDir ?? "—")"))
+        lines.append(L("事件流：\(input.eventStreamOnline ? L("在线") : L("离线"))"))
+        lines.append(L("状态说明：\(LogTailSanitizer.sanitize(input.status))"))
+        lines.append(L("主机列表：\(input.hostsLoaded ? L("已读取 \(input.hostCount) 台") : (input.hostsReadError != nil ? L("读取失败") : L("尚未加载")))"))
         if let error = input.hostsReadError {
-            lines.append("主机读取错误：\(LogTailSanitizer.sanitize(error))")
+            lines.append(L("主机读取错误：\(LogTailSanitizer.sanitize(error))"))
         }
-        lines.append("待审批请求：\(input.pendingApprovals) 条")
+        lines.append(L("待审批请求：\(input.pendingApprovals) 条"))
         lines.append("")
-        lines.append("## 日志")
-        lines.append("app.log 路径：\(input.logPath)")
-        lines.append("app.log 大小：\(P3Bytes.human(Int64(input.logBytes)))（\(input.logBytes) 字节）")
+        lines.append(L("## 日志"))
+        lines.append(L("app.log 路径：\(input.logPath)"))
+        lines.append(L("app.log 大小：\(P3Bytes.human(Int64(input.logBytes)))（\(input.logBytes) 字节）"))
         lines.append("")
-        lines.append("## 说明")
-        lines.append("本报告不包含 daemon token、密码、私钥、终端内容或终端录制内容；文本已按日志脱敏规则处理。")
+        lines.append(L("## 说明"))
+        lines.append(L("本报告不包含 daemon token、密码、私钥、终端内容或终端录制内容；文本已按日志脱敏规则处理。"))
         return lines.joined(separator: "\n")
     }
 
@@ -257,15 +257,15 @@ enum DiagnosticsReport {
 
     static func versionComparison(app: String, daemon: String?) -> (title: String, message: String, differs: Bool) {
         guard let daemon, !daemon.isEmpty else {
-            return ("无法比较版本", "本地 daemon 未连接，暂时无法比较应用与 daemon 版本。", false)
+            return (L("无法比较版本"), L("本地 daemon 未连接，暂时无法比较应用与 daemon 版本。"), false)
         }
         if app == "—" || app.isEmpty {
-            return ("应用版本未知", "无法从应用包读取版本号；本地 daemon 版本为 \(daemon)。", false)
+            return (L("应用版本未知"), L("无法从应用包读取版本号；本地 daemon 版本为 \(daemon)。"), false)
         }
         if app == daemon {
-            return ("版本一致", "应用与本地 daemon 版本一致（\(app)）。", false)
+            return (L("版本一致"), L("应用与本地 daemon 版本一致（\(app)）。"), false)
         }
-        return ("应用与 daemon 版本不一致", "应用版本为 \(app)，本地 daemon 版本为 \(daemon)。版本不一致可能导致部分功能不可用或被拒绝，请使用匹配版本的应用与 daemon。", true)
+        return (L("应用与 daemon 版本不一致"), L("应用版本为 \(app)，本地 daemon 版本为 \(daemon)。版本不一致可能导致部分功能不可用或被拒绝，请使用匹配版本的应用与 daemon。"), true)
     }
 }
 
@@ -274,7 +274,7 @@ extension DiagnosticsLog {
     /// tests can verify the exported bytes without a save panel.
     func exportLog(to url: URL) throws {
         guard !logTail.isEmpty else {
-            throw DaemonError(message: "当前没有可导出的日志内容。")
+            throw DaemonError(message: L("当前没有可导出的日志内容。"))
         }
         var text = logTail
         if !text.hasSuffix("\n") { text += "\n" }

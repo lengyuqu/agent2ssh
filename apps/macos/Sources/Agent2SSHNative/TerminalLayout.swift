@@ -5,7 +5,7 @@ enum TerminalSplitDirection: String, CaseIterable {
     case right, below
 
     var horizontal: Bool { self == .right }
-    var title: String { horizontal ? "向右分屏" : "向下分屏" }
+    var title: String { horizontal ? L("向右分屏") : L("向下分屏") }
     var icon: String { horizontal ? "rectangle.split.2x1" : "rectangle.split.1x2" }
 
     func length(_ size: CGSize) -> CGFloat { horizontal ? size.width : size.height }

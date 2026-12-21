@@ -106,7 +106,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         guard center == nil else { return }
         guard Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app" else {
             authorization = .unavailable
-            refusalReason = "当前进程没有应用包，无法使用系统通知中心。审批与异常仍会显示在窗口内。"
+            refusalReason = L("当前进程没有应用包，无法使用系统通知中心。审批与异常仍会显示在窗口内。")
             return
         }
         let center = UNUserNotificationCenter.current()
@@ -129,17 +129,17 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     func requestAuthorization() async {
         guard let center else {
             authorization = .unavailable
-            refusalReason = "这个会话没有系统通知中心。"
+            refusalReason = L("这个会话没有系统通知中心。")
             return
         }
         do {
             let granted = try await center.requestAuthorization(options: [.alert, .sound])
             authorization = granted ? .granted : .denied
             enabled = granted
-            refusalReason = granted ? nil : "系统通知权限被拒绝。审批和异常仍会显示在窗口内。"
+            refusalReason = granted ? nil : L("系统通知权限被拒绝。审批和异常仍会显示在窗口内。")
         } catch {
             authorization = .unavailable
-            refusalReason = "无法请求通知权限：\(error.localizedDescription)"
+            refusalReason = L("无法请求通知权限：\(error.localizedDescription)")
         }
     }
 
@@ -162,7 +162,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         case .denied:
             authorization = .denied
             enabled = false
-            refusalReason = "系统已拒绝通知权限。请在系统设置中允许后再打开。"
+            refusalReason = L("系统已拒绝通知权限。请在系统设置中允许后再打开。")
         case .notDetermined:
             authorization = .unknown
         @unknown default:
@@ -189,10 +189,10 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
             case .denied:
                 // Do not nag: the system will not show a second prompt.
                 enabled = false
-                refusalReason = "系统已拒绝通知权限。请在系统设置中允许后再打开。"
+                refusalReason = L("系统已拒绝通知权限。请在系统设置中允许后再打开。")
             case .unavailable:
                 enabled = false
-                if refusalReason == nil { refusalReason = "这个会话没有系统通知中心。" }
+                if refusalReason == nil { refusalReason = L("这个会话没有系统通知中心。") }
             case .unknown:
                 await requestAuthorization()
             }
@@ -212,7 +212,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
               delivered.insert(deliveryKey(route)).inserted else { return }
         // Body carries the host and the risk only: a command in a lock-screen
         // banner is a leak, and the user can open the window to read it.
-        await post(route, title: "新的审批请求",
+        await post(route, title: L("新的审批请求"),
                    body: "\(request.host) · \(ReviewLabels.risk(request.riskLevel))")
     }
 
@@ -235,10 +235,10 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         guard delivered.insert(deliveryKey(route)).inserted else { return }
         let title: String
         switch event.eventType {
-        case "anomaly_detected": title = "检测到异常"
-        case "event_bus_lagged": title = "事件流出现缺口"
-        case "gate_changed": title = "执行开关已变化"
-        case "approval_responded": title = "审批已被拒绝"
+        case "anomaly_detected": title = L("检测到异常")
+        case "event_bus_lagged": title = L("事件流出现缺口")
+        case "gate_changed": title = L("执行开关已变化")
+        case "approval_responded": title = L("审批已被拒绝")
         default: title = ReviewLabels.event(event.eventType)
         }
         await post(route, title: title,
@@ -258,7 +258,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         let route = Route(kind: .approval, id: requestId, host: host, revision: revision)
         guard delivered.insert(deliveryKey(route)).inserted else { return }
         let risk = event.data?.riskLevel ?? ""
-        await post(route, title: "新的审批请求",
+        await post(route, title: L("新的审批请求"),
                    body: [host, risk.isEmpty ? nil : ReviewLabels.risk(risk)]
                        .compactMap { $0 }.joined(separator: " · "))
     }
@@ -298,7 +298,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     private func content(_ title: String, _ body: String) -> UNNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = title
-        content.body = body.isEmpty ? "打开窗口查看详情" : body
+        content.body = body.isEmpty ? L("打开窗口查看详情") : body
         content.sound = .default
         // No category, no actions: there is nothing to tap but "open", so a
         // notification cannot carry a decision.
@@ -372,6 +372,6 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     func applyAuthorizationForTest(granted: Bool) {
         authorization = granted ? .granted : .denied
         enabled = granted
-        refusalReason = granted ? nil : "系统通知权限被拒绝。审批和异常仍会显示在窗口内。"
+        refusalReason = granted ? nil : L("系统通知权限被拒绝。审批和异常仍会显示在窗口内。")
     }
 }

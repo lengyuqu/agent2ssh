@@ -98,31 +98,31 @@ enum BroadcastResponseIssue: Equatable, Sendable, CustomStringConvertible {
     var description: String {
         switch self {
         case .invalidBroadcastId:
-            "广播 ID 缺失或格式无效"
+            L("广播 ID 缺失或格式无效")
         case .allOrNothingNotSet:
-            "响应未确认全有或全无授权"
+            L("响应未确认全有或全无授权")
         case .previewEnqueued:
-            "预览响应声称已入队"
+            L("预览响应声称已入队")
         case let .targetCount(expected, actual):
-            "目标数量不匹配（请求 \(expected) 个，响应 \(actual) 个）"
+            L("目标数量不匹配（请求 \(expected) 个，响应 \(actual) 个）")
         case let .missingTarget(id):
-            "响应缺少目标 \(String(id.prefix(8)))"
+            L("响应缺少目标 \(String(id.prefix(8)))")
         case let .extraTarget(id):
-            "响应包含未请求的目标 \(String(id.prefix(8)))"
+            L("响应包含未请求的目标 \(String(id.prefix(8)))")
         case let .duplicateTarget(id):
-            "响应重复列出目标 \(String(id.prefix(8)))"
+            L("响应重复列出目标 \(String(id.prefix(8)))")
         case let .hostMismatch(id, expected, actual):
-            "目标 \(String(id.prefix(8))) 主机不匹配（期望 \(expected)，响应 \(actual)）"
+            L("目标 \(String(id.prefix(8))) 主机不匹配（期望 \(expected)，响应 \(actual)）")
         case let .missingAuthorization(id):
-            "目标 \(String(id.prefix(8))) 缺少授权状态"
+            L("目标 \(String(id.prefix(8))) 缺少授权状态")
         case let .missingApprovalRequirement(id):
-            "目标 \(String(id.prefix(8))) 缺少审批要求"
+            L("目标 \(String(id.prefix(8))) 缺少审批要求")
         case let .previewClaimedApproval(id):
-            "预览响应把目标 \(String(id.prefix(8))) 标成已批准"
+            L("预览响应把目标 \(String(id.prefix(8))) 标成已批准")
         case let .previewClaimedSent(id):
-            "预览响应把目标 \(String(id.prefix(8))) 标成已发送"
+            L("预览响应把目标 \(String(id.prefix(8))) 标成已发送")
         case .reusedPreviewBroadcastId:
-            "正式广播复用了预览的广播 ID"
+            L("正式广播复用了预览的广播 ID")
         }
     }
 }
@@ -227,16 +227,16 @@ enum BroadcastValidation: Equatable, Sendable {
 
     var text: String {
         switch self {
-        case .emptyCommand: "请输入一条命令。"
-        case .multiline: "广播只支持单行命令，不能包含换行。"
-        case .controlCharacters: "命令不能包含制表符或其他控制字符。"
-        case .tooFewTargets(let count): "至少选择 2 个终端，当前 \(count) 个。"
-        case .tooManyTargets(let count): "最多 32 个终端，当前 \(count) 个。请缩小范围。"
-        case .duplicateTargets: "同一个终端只能出现一次。"
-        case .emptyTarget: "目标终端缺少有效 ID。请重新选择。"
-        case .staleTargets(let hosts): "这些终端已断开：\(hosts.joined(separator: "、"))。请重新选择。"
+        case .emptyCommand: L("请输入一条命令。")
+        case .multiline: L("广播只支持单行命令，不能包含换行。")
+        case .controlCharacters: L("命令不能包含制表符或其他控制字符。")
+        case .tooFewTargets(let count): L("至少选择 2 个终端，当前 \(count) 个。")
+        case .tooManyTargets(let count): L("最多 32 个终端，当前 \(count) 个。请缩小范围。")
+        case .duplicateTargets: L("同一个终端只能出现一次。")
+        case .emptyTarget: L("目标终端缺少有效 ID。请重新选择。")
+        case .staleTargets(let hosts): L("这些终端已断开：\(hosts.joined(separator: L("、")))。请重新选择。")
         case .hostMismatch(let ids):
-            "这些终端的主机与当前连接不一致：\(ids.joined(separator: "、"))。请重新选择。"
+            L("这些终端的主机与当前连接不一致：\(ids.joined(separator: L("、")))。请重新选择。")
         }
     }
 

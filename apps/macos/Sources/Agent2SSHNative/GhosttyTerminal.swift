@@ -108,6 +108,13 @@ final class GhosttyTerminalModel {
         checked(ghostty_terminal_resize(terminal, cols, rows, cellWidth, cellHeight))
     }
 
+    func setColors(background: GhosttyColorRgb, foreground: GhosttyColorRgb) {
+        var bg = background
+        var fg = foreground
+        checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg))
+        checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg))
+    }
+
     func scroll(_ tag: GhosttyTerminalScrollViewportTag) {
         checked(ghostty_terminal_scroll_viewport(terminal, .init(tag: tag, value: .init())))
     }

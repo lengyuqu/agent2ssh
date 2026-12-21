@@ -31,16 +31,16 @@ enum PlaybookYAML {
             switch self {
             case .syntax(let line, let column, let reason):
                 if let line, let column {
-                    return "YAML 第 \(line) 行第 \(column) 列有语法错误：\(reason)"
+                    return L("YAML 第 \(line) 行第 \(column) 列有语法错误：\(reason)")
                 }
                 if let line {
-                    return "YAML 第 \(line) 行有语法错误：\(reason)"
+                    return L("YAML 第 \(line) 行有语法错误：\(reason)")
                 }
-                return "YAML 语法错误：\(reason)"
+                return L("YAML 语法错误：\(reason)")
             case .shape(let reason):
-                return "这个 YAML 不是可用的剧本结构：\(reason)"
+                return L("这个 YAML 不是可用的剧本结构：\(reason)")
             case .lossy(let reason):
-                return "无法无损转换，已保留原文：\(reason)"
+                return L("无法无损转换，已保留原文：\(reason)")
             }
         }
 
@@ -62,7 +62,7 @@ enum PlaybookYAML {
         let node: Node
         do {
             guard let composed = try Yams.compose(yaml: text) else {
-                throw Failure.shape(reason: "内容为空。")
+                throw Failure.shape(reason: L("内容为空。"))
             }
             node = composed
         } catch let error as Failure {
@@ -75,11 +75,11 @@ enum PlaybookYAML {
         // re-emitting it would duplicate that mapping in the user's file. The
         // tokens are therefore detected in the text, before parsing.
         if let anchor = firstAnchorOrAlias(in: text) {
-            throw Failure.shape(reason: "YAML 锚点与别名（\(anchor)）不支持，请展开后再编辑。")
+            throw Failure.shape(reason: L("YAML 锚点与别名（\(anchor)）不支持，请展开后再编辑。"))
         }
         let raw = try value(from: node)
         guard case .object = raw else {
-            throw Failure.shape(reason: "顶层必须是键值映射（例如 name: 我的剧本）。")
+            throw Failure.shape(reason: L("顶层必须是键值映射（例如 name: 我的剧本）。"))
         }
         // Prove the tree survives: emit it, read it back, compare.
         do {
@@ -87,15 +87,15 @@ enum PlaybookYAML {
             if let again = try Yams.compose(yaml: emitted) {
                 let second = try value(from: again)
                 if second != raw {
-                    throw Failure.lossy(reason: "重新生成 YAML 后内容发生变化，已保留原文。")
+                    throw Failure.lossy(reason: L("重新生成 YAML 后内容发生变化，已保留原文。"))
                 }
             } else {
-                throw Failure.lossy(reason: "重新生成 YAML 后无法再解析，已保留原文。")
+                throw Failure.lossy(reason: L("重新生成 YAML 后无法再解析，已保留原文。"))
             }
         } catch let error as Failure {
             throw error
         } catch {
-            throw Failure.lossy(reason: "重新生成 YAML 失败：\(error.localizedDescription)")
+            throw Failure.lossy(reason: L("重新生成 YAML 失败：\(error.localizedDescription)"))
         }
         return Parsed(document: PlaybookDocument(raw: raw), text: text)
     }
@@ -115,18 +115,18 @@ enum PlaybookYAML {
             var object: [String: JSONValue] = [:]
             for (key, valueNode) in mapping {
                 guard let key = key.string else {
-                    throw Failure.shape(reason: "映射的键必须是文本。")
+                    throw Failure.shape(reason: L("映射的键必须是文本。"))
                 }
                 // A duplicate key is a real ambiguity: which one wins is an
                 // emitter detail, and picking one silently is a data loss.
                 if object[key] != nil {
-                    throw Failure.shape(reason: "键「\(key)」出现了不止一次。")
+                    throw Failure.shape(reason: L("键「\(key)」出现了不止一次。"))
                 }
                 object[key] = try value(from: valueNode)
             }
             return .object(object)
         case .alias:
-            throw Failure.shape(reason: "YAML 别名（* / &）不支持，请展开后再编辑。")
+            throw Failure.shape(reason: L("YAML 别名（* / &）不支持，请展开后再编辑。"))
         }
     }
 
@@ -171,7 +171,7 @@ enum PlaybookYAML {
         do {
             return try Yams.serialize(node: node, allowUnicode: true)
         } catch {
-            throw Failure.lossy(reason: "无法生成 YAML：\(error.localizedDescription)")
+            throw Failure.lossy(reason: L("无法生成 YAML：\(error.localizedDescription)"))
         }
     }
 
@@ -321,8 +321,8 @@ enum PlaybookYAML {
         if message.contains("expected all keys to be unique") {
             let keys = duplicateKeys(in: message)
             return .shape(reason: keys.isEmpty
-                          ? "同一个键出现了不止一次。"
-                          : "键「\(keys.joined(separator: "、"))」出现了不止一次。")
+                          ? L("同一个键出现了不止一次。")
+                          : L("键「\(keys.joined(separator: L("、")))」出现了不止一次。"))
         }
         let firstLine = message.split(separator: "\n").first.map(String.init) ?? message
         var line: Int?

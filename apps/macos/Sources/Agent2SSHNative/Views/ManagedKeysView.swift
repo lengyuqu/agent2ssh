@@ -25,35 +25,35 @@ struct ManagedKeysView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("受管 SSH 密钥").font(.headline)
+                Text(L("受管 SSH 密钥")).font(.headline)
                 Spacer()
-                Button("刷新", systemImage: "arrow.clockwise") {
+                Button(L("刷新"), systemImage: "arrow.clockwise") {
                     Task { await load(revision: workspace.hostRevision) }
                 }
                 .disabled(busy || !workspace.canManageKeys)
                 .accessibilityIdentifier("keys-refresh")
                 if choose != nil {
-                    Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button(L("关闭")) { dismiss() }.keyboardShortcut(.cancelAction)
                         .disabled(busy).accessibilityIdentifier("keys-close")
                 }
             }
             if let message { Text(message).font(.callout).accessibilityIdentifier("keys-message") }
             if workspace.canManageKeys {
                 HStack {
-                    Button("生成密钥") { draft = Draft(); message = nil }
+                    Button(L("生成密钥")) { draft = Draft(); message = nil }
                         .accessibilityIdentifier("keys-generate")
-                    Button("复制私钥文件…") { pickingFile = true; message = nil }
+                    Button(L("复制私钥文件…")) { pickingFile = true; message = nil }
                         .accessibilityIdentifier("keys-import")
                     Spacer()
                     if let defaultAlgorithm {
-                        Text("生成默认值：\(defaultAlgorithm.label)").font(.caption).foregroundStyle(.secondary)
+                        Text(L("生成默认值：\(defaultAlgorithm.label)")).font(.caption).foregroundStyle(.secondary)
                             .accessibilityIdentifier("keys-default")
                     }
                 }
                 .disabled(busy || !loaded)
                 if draft != nil { editor }
                 if keys.isEmpty, loaded {
-                    Text("没有受管密钥。").foregroundStyle(.secondary)
+                    Text(L("没有受管密钥。")).foregroundStyle(.secondary)
                         .accessibilityIdentifier("keys-empty")
                 } else {
                     ScrollView {
@@ -90,14 +90,14 @@ struct ManagedKeysView: View {
         .interactiveDismissDisabled(busy)
         .sheet(item: $deleting) { key in
             VStack(alignment: .leading, spacing: 12) {
-                Text("删除受管密钥「\(key.name)」？").font(.headline)
+                Text(L("删除受管密钥「\(key.name)」？")).font(.headline)
                 Text(key.privatePath).font(.caption.monospaced()).textSelection(.enabled)
-                Text("这会删除受管私钥及同名公钥。通过复制导入的源文件保留。")
+                Text(L("这会删除受管私钥及同名公钥。通过复制导入的源文件保留。"))
                 HStack {
                     Spacer()
-                    Button("取消") { deleting = nil }.keyboardShortcut(.cancelAction)
+                    Button(L("取消")) { deleting = nil }.keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("key-cancel-delete")
-                    Button("删除", role: .destructive) { deleting = nil; delete(key) }
+                    Button(L("删除"), role: .destructive) { deleting = nil; delete(key) }
                         .accessibilityIdentifier("key-confirm-delete")
                 }
             }
@@ -120,22 +120,22 @@ struct ManagedKeysView: View {
                 Text(key.algorithmLabel).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if let choose {
-                    Button("使用此密钥") { choose(key); dismiss() }
+                    Button(L("使用此密钥")) { choose(key); dismiss() }
                         .disabled(busy)
                         .accessibilityIdentifier("key-use-\(key.id)")
                 } else if workspace.canDeleteKeys {
-                    Button("删除…") { prepareDeletion(key) }
+                    Button(L("删除…")) { prepareDeletion(key) }
                         .disabled(busy || !loaded || !references.isEmpty)
-                        .help(references.isEmpty ? "删除受管副本" : "请先修改引用此密钥的主机")
+                        .help(references.isEmpty ? L("删除受管副本") : L("请先修改引用此密钥的主机"))
                         .accessibilityIdentifier("key-delete-\(key.id)")
                 }
             }
-            Text(references.isEmpty ? "暂无主机引用" : "主机：\(references.joined(separator: "、"))")
+            Text(references.isEmpty ? L("暂无主机引用") : L("主机：\(references.joined(separator: L("、")))"))
                 .font(.caption).foregroundStyle(.secondary)
             if selectedKey == key.id {
                 Text(key.privatePath).font(.caption.monospaced()).textSelection(.enabled)
                 if key.publicKey.isEmpty {
-                    Text("缺少可显示的公钥。").font(.callout).foregroundStyle(.secondary)
+                    Text(L("缺少可显示的公钥。")).font(.callout).foregroundStyle(.secondary)
                 } else {
                     Text(key.publicKey).font(.caption.monospaced()).textSelection(.enabled)
                 }
@@ -154,7 +154,7 @@ struct ManagedKeysView: View {
                 guard workspace.hostRevision == revision else { return }
                 let references = workspace.hosts.filter { key.matches(path: $0.keyPath) }.map(\.name)
                 if references.isEmpty { deleting = key }
-                else { message = "请先修改引用此密钥的主机：\(references.joined(separator: "、"))。" }
+                else { message = L("请先修改引用此密钥的主机：\(references.joined(separator: L("、")))。") }
             } catch {
                 message = error.localizedDescription
             }
@@ -170,11 +170,11 @@ struct ManagedKeysView: View {
                 try await workspace.removeKey(key.name, revision: revision)
                 await load(revision: revision)
                 guard workspace.hostRevision == revision else { return }
-                message = "已删除受管密钥「\(key.name)」。"
+                message = L("已删除受管密钥「\(key.name)」。")
             } catch let error as DaemonError where error.kind == .resultUnknown {
                 await load(revision: revision)
                 guard workspace.hostRevision == revision else { return }
-                message = "结果待确认。\(error.message)"
+                message = L("结果待确认。\(error.message)")
             } catch {
                 await load(revision: revision)
                 guard workspace.hostRevision == revision else { return }
@@ -186,26 +186,26 @@ struct ManagedKeysView: View {
     private var editor: some View {
         let source = draft?.source
         return VStack(alignment: .leading, spacing: 8) {
-            Text(source == nil ? "生成受管密钥" : "复制到受管密钥目录").font(.headline)
+            Text(source == nil ? L("生成受管密钥") : L("复制到受管密钥目录")).font(.headline)
             if let source {
                 Text(source.path).font(.caption.monospaced()).textSelection(.enabled)
-                Text("保留原文件。").font(.caption).foregroundStyle(.secondary)
+                Text(L("保留原文件。")).font(.caption).foregroundStyle(.secondary)
             }
-            TextField("密钥名称", text: Binding(get: { draft?.name ?? "" }, set: { draft?.name = $0 }))
+            TextField(L("密钥名称"), text: Binding(get: { draft?.name ?? "" }, set: { draft?.name = $0 }))
                 .accessibilityIdentifier("key-name")
             if source == nil {
-                TextField("备注（可选）", text: Binding(get: { draft?.comment ?? "" }, set: { draft?.comment = $0 }))
+                TextField(L("备注（可选）"), text: Binding(get: { draft?.comment ?? "" }, set: { draft?.comment = $0 }))
                     .accessibilityIdentifier("key-comment")
-                Picker("生成算法", selection: Binding(get: { draft?.algorithm }, set: { draft?.algorithm = $0 })) {
-                    Text(defaultAlgorithm.map { "默认（\($0.label)）" } ?? "daemon 默认").tag(KeyAlgorithm?.none)
+                Picker(L("生成算法"), selection: Binding(get: { draft?.algorithm }, set: { draft?.algorithm = $0 })) {
+                    Text(defaultAlgorithm.map { L("默认（\($0.label)）") } ?? L("daemon 默认")).tag(KeyAlgorithm?.none)
                     ForEach(KeyAlgorithm.allCases, id: \.self) { algorithm in Text(algorithm.label).tag(Optional(algorithm)) }
                 }
                 .accessibilityIdentifier("key-algorithm")
             }
             HStack {
                 Spacer()
-                Button("取消") { draft = nil }.accessibilityIdentifier("key-cancel")
-                Button(source == nil ? "生成" : "复制") { submit() }
+                Button(L("取消")) { draft = nil }.accessibilityIdentifier("key-cancel")
+                Button(source == nil ? L("生成") : L("复制")) { submit() }
                     .buttonStyle(.borderedProminent)
                     .disabled(!loaded || draft?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
                     .accessibilityIdentifier("key-submit")
@@ -257,7 +257,7 @@ struct ManagedKeysView: View {
                 guard workspace.hostRevision == revision else { return }
                 self.draft = nil
                 selectedKey = key.name
-                message = "已保存受管密钥「\(key.name)」。"
+                message = L("已保存受管密钥「\(key.name)」。")
                 await load(revision: revision)
             } catch {
                 guard workspace.hostRevision == revision else { return }

@@ -20,15 +20,15 @@ enum AgentCapability: String, CaseIterable, Sendable {
     /// The section this capability enables, for the "why is this missing" line.
     var sectionTitle: String {
         switch self {
-        case .approvalMode: "审批模式"
-        case .mcp: "MCP 客户端"
-        case .cliPath: "命令行工具"
+        case .approvalMode: L("审批模式")
+        case .mcp: L("MCP 客户端")
+        case .cliPath: L("命令行工具")
         case .skills: "Skills"
-        case .configSnapshots: "本地配置快照"
-        case .configTemplates: "配置模板"
-        case .webdavSync: "WebDAV 同步"
-        case .containersDiscover: "容器发现"
-        case .redactClipboard: "复制脱敏"
+        case .configSnapshots: L("本地配置快照")
+        case .configTemplates: L("配置模板")
+        case .webdavSync: L("WebDAV 同步")
+        case .containersDiscover: L("容器发现")
+        case .redactClipboard: L("复制脱敏")
         }
     }
 }
@@ -56,9 +56,9 @@ enum IntegrationAvailability: Equatable, Sendable {
     var message: String? {
         switch self {
         case .ready: nil
-        case .unsupported: "当前 daemon 不支持这项功能。更新 daemon 后可用，其他功能不受影响。"
-        case .unauthorized(let detail): "当前凭据没有管理权限（需要不受限的管理员令牌）。\(detail)"
-        case .offline: "daemon 未连接，无法读取这项状态。"
+        case .unsupported: L("当前 daemon 不支持这项功能。更新 daemon 后可用，其他功能不受影响。")
+        case .unauthorized(let detail): L("当前凭据没有管理权限（需要不受限的管理员令牌）。\(detail)")
+        case .offline: L("daemon 未连接，无法读取这项状态。")
         case .failed(let detail): detail
         }
     }

@@ -18,7 +18,7 @@ struct HostDirectory {
         // may know hosts but have no group endpoint.
         sections = (groups.map(\.id) + missing).compactMap { id in
             let found = groups.first { $0.id == id }?.name
-            let title = id == "default" && (found == nil || found == "Default") ? "默认分组" : (found ?? id)
+            let title = id == "default" && (found == nil || found == "Default") ? L("默认分组") : (found ?? id)
             let members = (buckets[id] ?? []).filter { host in
                 words.allSatisfy { word in
                     host.matches(word) || title.localizedStandardContains(word)

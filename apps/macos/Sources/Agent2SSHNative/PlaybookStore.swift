@@ -130,43 +130,43 @@ final class PlaybookStore {
 
         var title: String {
             switch self {
-            case .discardDraft(let target): "放弃未保存的修改并切换到「\(target)」？"
-            case .closeWithDraft(let name): "「\(name)」有未保存的修改"
-            case .overwrite(let name): "覆盖已有剧本「\(name)」？"
-            case .delete(let name): "删除剧本「\(name)」？"
-            case .renameKeepsOriginal(let from, let to): "「\(from)」改名后如何处理原剧本？"
-            case .saveAsOverwrite(_, let to, _): "另存为「\(to)」会覆盖已有剧本"
-            case .regenerateYAML: "丢弃 YAML 中尚未应用的修改？"
-            case .conflict(let name, _): "「\(name)」已被其他客户端修改"
-            case .run: "确认运行这个剧本？"
+            case .discardDraft(let target): L("放弃未保存的修改并切换到「\(target)」？")
+            case .closeWithDraft(let name): L("「\(name)」有未保存的修改")
+            case .overwrite(let name): L("覆盖已有剧本「\(name)」？")
+            case .delete(let name): L("删除剧本「\(name)」？")
+            case .renameKeepsOriginal(let from, let to): L("「\(from)」改名后如何处理原剧本？")
+            case .saveAsOverwrite(_, let to, _): L("另存为「\(to)」会覆盖已有剧本")
+            case .regenerateYAML: L("丢弃 YAML 中尚未应用的修改？")
+            case .conflict(let name, _): L("「\(name)」已被其他客户端修改")
+            case .run: L("确认运行这个剧本？")
             }
         }
 
         var message: String {
             switch self {
             case .discardDraft:
-                "当前编辑内容还没有保存。继续会丢弃这些修改，不会写入任何内容。"
+                L("当前编辑内容还没有保存。继续会丢弃这些修改，不会写入任何内容。")
             case .closeWithDraft(let name):
-                "关闭窗口会丢弃对「\(name)」的未保存修改。不会写入任何内容。"
+                L("关闭窗口会丢弃对「\(name)」的未保存修改。不会写入任何内容。")
             case .overwrite(let name):
-                "daemon 会用这次提交整体替换「\(name)」。同名保存是覆盖，不是合并；原剧本的其他字段会被这次编辑的内容取代。"
+                L("daemon 会用这次提交整体替换「\(name)」。同名保存是覆盖，不是合并；原剧本的其他字段会被这次编辑的内容取代。")
             case .delete(let name):
-                "删除后无法从本窗口恢复。daemon 返回 deleted=true 才代表确实删除了一条记录。"
+                L("删除后无法从本窗口恢复。daemon 返回 deleted=true 才代表确实删除了一条记录。")
             case .renameKeepsOriginal(let from, let to):
-                "保存为「\(to)」不会删除原来的「\(from)」。如果需要，请在新剧本保存成功后单独删除它。"
+                L("保存为「\(to)」不会删除原来的「\(from)」。如果需要，请在新剧本保存成功后单独删除它。")
             case .saveAsOverwrite(let from, let to, let targetDescription):
-                "daemon 上已经存在名为「\(to)」的剧本\(targetDescription.isEmpty ? "" : "（当前描述：\(targetDescription)）")。\n继续保存会用当前编辑内容整体替换它：这是覆盖，不是合并，它原有的步骤和字段会被取代。\n原剧本「\(from)」会保留，不会被修改或删除。\n取消则不会写入任何内容，草稿和原文都会保留。"
+                L("daemon 上已经存在名为「\(to)」的剧本\(targetDescription.isEmpty ? "" : L("（当前描述：\(targetDescription)）"))。\n继续保存会用当前编辑内容整体替换它：这是覆盖，不是合并，它原有的步骤和字段会被取代。\n原剧本「\(from)」会保留，不会被修改或删除。\n取消则不会写入任何内容，草稿和原文都会保留。")
             case .regenerateYAML:
-                "按表单内容重新生成 YAML 会覆盖编辑器中尚未应用的文本。不会写入 daemon，也不会改变已保存的剧本。取消则保留当前 YAML 文本。"
+                L("按表单内容重新生成 YAML 会覆盖编辑器中尚未应用的文本。不会写入 daemon，也不会改变已保存的剧本。取消则保留当前 YAML 文本。")
             case .conflict(let name, let stored):
-                "daemon 上的「\(name)」已经不是你打开时的那一份了。\n当前服务端描述：\(stored)\n\n继续保存会用你的草稿覆盖它。取消则保留草稿，不会写入。"
+                L("daemon 上的「\(name)」已经不是你打开时的那一份了。\n当前服务端描述：\(stored)\n\n继续保存会用你的草稿覆盖它。取消则保留草稿，不会写入。")
             case .run(let plan):
                 plan.confirmationText
             }
         }
 
         /// The answer that does nothing, for the destructive prompts.
-        var cancelTitle: String { "取消" }
+        var cancelTitle: String { L("取消") }
     }
 
     // MARK: - Dry run
@@ -260,7 +260,7 @@ final class PlaybookStore {
         runResult = nil
         runError = nil
         runUncertain = false
-        notice = "daemon 实例已变化，之前打开的内容和确认都已失效。"
+        notice = L("daemon 实例已变化，之前打开的内容和确认都已失效。")
         noticeIsError = false
     }
 
@@ -269,7 +269,7 @@ final class PlaybookStore {
     func reload() async {
         guard let service, let revision else {
             listFailed = true
-            listError = "本地服务不可用。"
+            listError = L("本地服务不可用。")
             return
         }
         let expected = generation
@@ -285,7 +285,7 @@ final class PlaybookStore {
             // re-created here: the list is the fact, and the draft says so.
             if let loadedName, !rows.contains(where: { $0.name == loadedName }),
                draft?.original != nil {
-                notice = "「\(loadedName)」已不在 daemon 的列表中（可能被其他客户端删除）。草稿保留，保存会重新创建它。"
+                notice = L("「\(loadedName)」已不在 daemon 的列表中（可能被其他客户端删除）。草稿保留，保存会重新创建它。")
                 noticeIsError = false
             }
         } catch {
@@ -333,7 +333,7 @@ final class PlaybookStore {
     @discardableResult
     func createNew() -> Bool {
         if hasUnsavedChanges {
-            pending = .discardDraft(target: "新建剧本")
+            pending = .discardDraft(target: L("新建剧本"))
             return false
         }
         var fresh = PlaybookDraft()
@@ -623,7 +623,7 @@ final class PlaybookStore {
     /// `playbooks.dry_run_expected`. Nil when the capability is present.
     var previewGuardUnavailableReason: String? {
         guard service?.supportsPlaybookDryRunGuard == false else { return nil }
-        return "当前 daemon 缺少 playbooks.dry_run_expected 能力：预演不会校验返回命令对应的剧本定义，只能显式降级查看，且不得据此运行。请升级 daemon 后重新预演并确认。"
+        return L("当前 daemon 缺少 playbooks.dry_run_expected 能力：预演不会校验返回命令对应的剧本定义，只能显式降级查看，且不得据此运行。请升级 daemon 后重新预演并确认。")
     }
 
     private func invalidatePreview(clearResult: Bool) {
@@ -723,21 +723,21 @@ final class PlaybookStore {
         }
         guard let name = loadedName else {
             cancelActiveDryRun()
-            dryRunError = "这个剧本还没有保存。预演只能针对 daemon 上已保存的定义，请先保存。"
+            dryRunError = L("这个剧本还没有保存。预演只能针对 daemon 上已保存的定义，请先保存。")
             dryRun = nil
             dryRunUnverified = false
             return
         }
         if hasUnappliedYAMLChanges {
             cancelActiveDryRun()
-            dryRunError = "YAML 中有尚未应用的修改。预演只针对已保存的定义，请先应用到表单并保存再预演。"
+            dryRunError = L("YAML 中有尚未应用的修改。预演只针对已保存的定义，请先应用到表单并保存再预演。")
             dryRun = nil
             dryRunUnverified = false
             return
         }
         guard !draft.isDirty else {
             cancelActiveDryRun()
-            dryRunError = "草稿有未保存的修改。预演用的是 daemon 上的版本，请先保存再预演。"
+            dryRunError = L("草稿有未保存的修改。预演用的是 daemon 上的版本，请先保存再预演。")
             dryRun = nil
             dryRunUnverified = false
             return
@@ -778,7 +778,7 @@ final class PlaybookStore {
                 dryRunFingerprint = nil
                 dryRunUnverified = true
                 let message = previewGuardUnavailableReason
-                    ?? "当前 daemon 缺少 playbooks.dry_run_expected 能力，预演未校验定义，不得据此运行。"
+                    ?? L("当前 daemon 缺少 playbooks.dry_run_expected 能力，预演未校验定义，不得据此运行。")
                 dryRunError = message
                 notice = message
                 noticeIsError = true
@@ -798,7 +798,7 @@ final class PlaybookStore {
             // user's draft.
             invalidatePreview(clearResult: true)
             if conflict {
-                let message = "剧本「\(name)」的定义已变化，daemon 拒绝了本次预演，未执行任何命令，也未将结果显示为有效。请刷新列表并重新载入该剧本，再重新预演并确认。\(Self.describe(error))"
+                let message = L("剧本「\(name)」的定义已变化，daemon 拒绝了本次预演，未执行任何命令，也未将结果显示为有效。请刷新列表并重新载入该剧本，再重新预演并确认。\(Self.describe(error))")
                 dryRunError = message
                 notice = message
                 noticeIsError = true
@@ -824,7 +824,7 @@ final class PlaybookStore {
 
     var saveBlockedReason: String? {
         if !canWrite {
-            return "当前 daemon 没有 playbooks.write 能力，无法保存。列表、预演与运行仍可用。"
+            return L("当前 daemon 没有 playbooks.write 能力，无法保存。列表、预演与运行仍可用。")
         }
         return draft?.validationError
     }
@@ -837,7 +837,7 @@ final class PlaybookStore {
         // nothing to confirm, and asking "overwrite?" would imply a write this
         // client cannot make.
         guard canWrite else {
-            notice = "当前 daemon 没有 playbooks.write 能力，无法保存。列表、预演与运行仍可用。"
+            notice = L("当前 daemon 没有 playbooks.write 能力，无法保存。列表、预演与运行仍可用。")
             noticeIsError = true
             return
         }
@@ -911,7 +911,7 @@ final class PlaybookStore {
     private func performSave(overwriteConfirmation: OverwriteConfirmation? = nil) async {
         guard let service, let revision, let draft else { return }
         guard canWrite else {
-            notice = "当前 daemon 没有 playbooks.write 能力，无法保存。"
+            notice = L("当前 daemon 没有 playbooks.write 能力，无法保存。")
             noticeIsError = true
             return
         }
@@ -945,7 +945,7 @@ final class PlaybookStore {
                 busy = false
                 pendingTargetFingerprint = nil
                 pending = .conflict(name: name, storedDescription: current.detail.isEmpty
-                                    ? "（无描述）" : current.detail)
+                                    ? L("（无描述）") : current.detail)
                 return
             }
             // A save under another name (or a new draft) that lands on an
@@ -981,9 +981,9 @@ final class PlaybookStore {
             self.loadedName = normalized.name
             busy = false
             if let previousName, previousName != normalized.name {
-                notice = "已保存为「\(normalized.name)」；原剧本「\(previousName)」保留。列表已按 daemon 返回的结果更新。"
+                notice = L("已保存为「\(normalized.name)」；原剧本「\(previousName)」保留。列表已按 daemon 返回的结果更新。")
             } else {
-                notice = "已保存「\(normalized.name)」。列表已按 daemon 返回的结果更新。"
+                notice = L("已保存「\(normalized.name)」。列表已按 daemon 返回的结果更新。")
             }
             noticeIsError = false
             refreshYAMLFromDraft()
@@ -995,7 +995,7 @@ final class PlaybookStore {
             let described = Self.describe(error)
             if let daemonError = error as? DaemonError, daemonError.kind == .resultUnknown {
                 // The write may have landed. Reconcile by reading; never resend.
-                notice = "保存的回复丢失，结果待确认。正在重新读取列表核对。\(described)"
+                notice = L("保存的回复丢失，结果待确认。正在重新读取列表核对。\(described)")
                 noticeIsError = true
                 await reconcileAfterLostReply()
             } else {
@@ -1014,18 +1014,18 @@ final class PlaybookStore {
             documents = rows
             if let name = draft?.name, let stored = rows.first(where: { $0.name == name }),
                stored == draft?.document {
-                notice = "核对结果：daemon 上「\(name)」的内容与草稿一致，保存实际已生效。"
+                notice = L("核对结果：daemon 上「\(name)」的内容与草稿一致，保存实际已生效。")
                 noticeIsError = false
                 self.draft = PlaybookDraft(document: stored)
                 loadedName = stored.name
                 refreshYAMLFromDraft()
                 invalidatePreview(clearResult: true)
             } else {
-                notice = "核对结果：daemon 上的内容与草稿不一致或不存在，保存可能没有生效。草稿保留，请核对后再决定。"
+                notice = L("核对结果：daemon 上的内容与草稿不一致或不存在，保存可能没有生效。草稿保留，请核对后再决定。")
                 noticeIsError = true
             }
         } catch {
-            notice = "无法读取列表核对保存结果：\(Self.describe(error))。草稿保留，请手动刷新。"
+            notice = L("无法读取列表核对保存结果：\(Self.describe(error))。草稿保留，请手动刷新。")
             noticeIsError = true
         }
     }
@@ -1034,7 +1034,7 @@ final class PlaybookStore {
 
     func requestDelete(name: String) {
         guard canWrite else {
-            notice = "当前 daemon 没有 playbooks.write 能力，无法删除。"
+            notice = L("当前 daemon 没有 playbooks.write 能力，无法删除。")
             noticeIsError = true
             return
         }
@@ -1065,7 +1065,7 @@ final class PlaybookStore {
             documents = rows
             busy = false
             if result.deleted {
-                notice = "已删除「\(name)」。"
+                notice = L("已删除「\(name)」。")
                 noticeIsError = false
                 if loadedName == name {
                     draft = nil
@@ -1075,10 +1075,10 @@ final class PlaybookStore {
                 }
             } else {
                 // HTTP 200 with deleted=false: nothing was removed.
-                notice = "daemon 返回 deleted=false：没有删除任何剧本。「\(name)」可能已被其他客户端删除，列表已刷新。"
+                notice = L("daemon 返回 deleted=false：没有删除任何剧本。「\(name)」可能已被其他客户端删除，列表已刷新。")
                 noticeIsError = false
                 if loadedName == name, !rows.contains(where: { $0.name == name }) {
-                    notice = "「\(name)」已不在 daemon 列表中（其他客户端已删除）。草稿保留，保存会重新创建它。"
+                    notice = L("「\(name)」已不在 daemon 列表中（其他客户端已删除）。草稿保留，保存会重新创建它。")
                     draft = PlaybookDraft(document: PlaybookDraft().document)
                 }
             }
@@ -1087,7 +1087,7 @@ final class PlaybookStore {
             busy = false
             let described = Self.describe(error)
             if let daemonError = error as? DaemonError, daemonError.kind == .resultUnknown {
-                notice = "删除的回复丢失，结果待确认。正在重新读取列表核对。\(described)"
+                notice = L("删除的回复丢失，结果待确认。正在重新读取列表核对。\(described)")
                 noticeIsError = true
                 await reconcileDelete(name: name)
             } else {
@@ -1105,15 +1105,15 @@ final class PlaybookStore {
             guard expected == generation else { return }
             documents = rows
             if rows.contains(where: { $0.name == name }) {
-                notice = "核对结果：「\(name)」仍在列表中，删除没有生效。"
+                notice = L("核对结果：「\(name)」仍在列表中，删除没有生效。")
                 noticeIsError = true
             } else {
-                notice = "核对结果：「\(name)」已不在列表中，删除已生效。"
+                notice = L("核对结果：「\(name)」已不在列表中，删除已生效。")
                 noticeIsError = false
                 if loadedName == name { draft = nil; loadedName = nil }
             }
         } catch {
-            notice = "无法读取列表核对删除结果：\(Self.describe(error))。请手动刷新。"
+            notice = L("无法读取列表核对删除结果：\(Self.describe(error))。请手动刷新。")
             noticeIsError = true
         }
     }
@@ -1122,33 +1122,33 @@ final class PlaybookStore {
 
     /// Whether the draft is in a state that can be run.
     var runBlockedReason: String? {
-        guard let draft else { return "没有打开的剧本。" }
+        guard let draft else { return L("没有打开的剧本。") }
         if hasUnappliedYAMLChanges {
             if let yamlError {
-                return "YAML 有语法错误，尚未应用（\(yamlError)）。请修正并应用或保存后重新预演，再运行。"
+                return L("YAML 有语法错误，尚未应用（\(yamlError)）。请修正并应用或保存后重新预演，再运行。")
             }
-            return "YAML 中有尚未应用到表单的修改。请先应用或保存，再重新预演和运行。"
+            return L("YAML 中有尚未应用到表单的修改。请先应用或保存，再重新预演和运行。")
         }
-        if draft.isDirty { return "草稿有未保存的修改。运行的是 daemon 上已保存的版本，请先保存。" }
-        if loadedName == nil { return "这个剧本还没有保存，无法运行。" }
-        guard let service else { return "本地服务不可用，无法运行。" }
+        if draft.isDirty { return L("草稿有未保存的修改。运行的是 daemon 上已保存的版本，请先保存。") }
+        if loadedName == nil { return L("这个剧本还没有保存，无法运行。") }
+        guard let service else { return L("本地服务不可用，无法运行。") }
         // Order matters for the compatibility contract: a legacy daemon misses
         // both capabilities and reports the run guard first; a middle daemon
         // that has only `playbooks.run_expected` falls through to the dry-run
         // guard and is refused for lacking preview verification.
         guard service.supportsPlaybookRunGuard else {
-            return "当前 daemon 缺少 playbooks.run_expected 能力，无法在运行时校验实际执行的剧本与预演一致，已禁止运行。请升级 daemon 后重新载入并预演。"
+            return L("当前 daemon 缺少 playbooks.run_expected 能力，无法在运行时校验实际执行的剧本与预演一致，已禁止运行。请升级 daemon 后重新载入并预演。")
         }
         guard service.supportsPlaybookDryRunGuard else {
-            return "当前 daemon 缺少 playbooks.dry_run_expected 能力：预演未与当前剧本定义校验，仅支持运行校验不能保证预演与执行一致，已禁止运行。请升级 daemon 后重新载入、预演并确认。"
+            return L("当前 daemon 缺少 playbooks.dry_run_expected 能力：预演未与当前剧本定义校验，仅支持运行校验不能保证预演与执行一致，已禁止运行。请升级 daemon 后重新载入、预演并确认。")
         }
         if dryRunUnverified {
-            return "预演结果未校验剧本定义（缺少 playbooks.dry_run_expected），不得据此运行。请升级 daemon 后重新预演并确认。"
+            return L("预演结果未校验剧本定义（缺少 playbooks.dry_run_expected），不得据此运行。请升级 daemon 后重新预演并确认。")
         }
-        guard let runHost, !runHost.isEmpty else { return "请选择一个 SSH 主机作为运行目标。" }
-        if previewIsCurrent == false { return "请先预演，确认参数解析结果后再运行。" }
+        guard let runHost, !runHost.isEmpty else { return L("请选择一个 SSH 主机作为运行目标。") }
+        if previewIsCurrent == false { return L("请先预演，确认参数解析结果后再运行。") }
         if dryRun?.steps.contains(where: { !$0.unresolvedPlaceholders.isEmpty }) == true {
-            return "预演结果里还有未替换的占位符，运行会原样执行它们。请补全参数后重新预演。"
+            return L("预演结果里还有未替换的占位符，运行会原样执行它们。请补全参数后重新预演。")
         }
         return nil
     }
@@ -1188,14 +1188,14 @@ final class PlaybookStore {
     private func performRun(_ plan: PlaybookRunPlan) async {
         guard let service, let revision else { return }
         guard plan.revision == revision else {
-            notice = "daemon 实例已变化，这次运行的确认已失效。请重新选择目标并预演。"
+            notice = L("daemon 实例已变化，这次运行的确认已失效。请重新选择目标并预演。")
             noticeIsError = true
             runPlan = nil
             return
         }
         guard !running else { return }
         guard service.supportsPlaybookRunGuard else {
-            let message = "当前 daemon 缺少 playbooks.run_expected 能力，无法校验实际执行的剧本与预演是同一份定义。本次运行没有发送，请升级 daemon 后重新预演并确认。"
+            let message = L("当前 daemon 缺少 playbooks.run_expected 能力，无法校验实际执行的剧本与预演是同一份定义。本次运行没有发送，请升级 daemon 后重新预演并确认。")
             runError = message
             notice = message
             noticeIsError = true
@@ -1203,7 +1203,7 @@ final class PlaybookStore {
             return
         }
         guard service.supportsPlaybookDryRunGuard else {
-            let message = "当前 daemon 缺少 playbooks.dry_run_expected 能力，无法确认预演展示的是当前剧本定义；仅有运行校验不足以保证预演与执行一致。本次运行没有发送，请升级 daemon 后重新载入、预演并确认。"
+            let message = L("当前 daemon 缺少 playbooks.dry_run_expected 能力，无法确认预演展示的是当前剧本定义；仅有运行校验不足以保证预演与执行一致。本次运行没有发送，请升级 daemon 后重新载入、预演并确认。")
             runError = message
             notice = message
             noticeIsError = true
@@ -1213,7 +1213,7 @@ final class PlaybookStore {
         // The local draft and preview must still be exactly what the plan was
         // frozen from. A change here wins over any plan the dialog still holds.
         guard isPlanStillCurrent(plan) else {
-            failStalePlan("剧本定义或预演在确认后已经变化，本次运行没有发送。请重新载入、预演并确认。")
+            failStalePlan(L("剧本定义或预演在确认后已经变化，本次运行没有发送。请重新载入、预演并确认。"))
             return
         }
         let expected = generation
@@ -1233,7 +1233,7 @@ final class PlaybookStore {
             guard expected == generation, self.revision == revision else { return }
             running = false
             runPlan = nil
-            let message = "运行前无法读取 daemon 上的剧本定义进行核对：\(Self.describe(error))。本次运行没有发送，请刷新后重试。"
+            let message = L("运行前无法读取 daemon 上的剧本定义进行核对：\(Self.describe(error))。本次运行没有发送，请刷新后重试。")
             runError = message
             notice = message
             noticeIsError = true
@@ -1244,17 +1244,17 @@ final class PlaybookStore {
         // A parameter or draft edit can happen while the read is in flight.
         guard isPlanStillCurrent(plan) else {
             running = false
-            failStalePlan("剧本定义或预演在确认后已经变化，本次运行没有发送。请重新载入、预演并确认。")
+            failStalePlan(L("剧本定义或预演在确认后已经变化，本次运行没有发送。请重新载入、预演并确认。"))
             return
         }
         guard let stored = rows.first(where: { $0.name == plan.name }) else {
             running = false
-            failStalePlan("剧本「\(plan.name)」已不在 daemon 上（可能被其他客户端删除），本次运行没有发送。请重新载入并预演。")
+            failStalePlan(L("剧本「\(plan.name)」已不在 daemon 上（可能被其他客户端删除），本次运行没有发送。请重新载入并预演。"))
             return
         }
         guard stored.raw.fingerprint == plan.documentFingerprint else {
             running = false
-            failStalePlan("剧本「\(plan.name)」在预演后已被其他客户端修改，本次运行没有发送。请重新载入、预演并确认。")
+            failStalePlan(L("剧本「\(plan.name)」在预演后已被其他客户端修改，本次运行没有发送。请重新载入、预演并确认。"))
             return
         }
         let request = PlaybookRunRequest(
@@ -1283,14 +1283,14 @@ final class PlaybookStore {
                 let fresh = try? await service.listPlaybooks()
                 guard expected == generation, self.revision == revision else { return }
                 if let fresh { documents = fresh }
-                failStalePlan("剧本「\(plan.name)」的定义在预演后已变化，daemon 拒绝了本次运行，未执行任何命令。请重新载入、预演并确认。\(Self.describe(error))")
+                failStalePlan(L("剧本「\(plan.name)」的定义在预演后已变化，daemon 拒绝了本次运行，未执行任何命令。请重新载入、预演并确认。\(Self.describe(error))"))
                 return
             }
             let described = Self.describe(error)
             if let daemonError = error as? DaemonError, daemonError.kind == .resultUnknown {
                 // The request may have run. Report the unknown, and never resend.
                 runUncertain = true
-                runError = "运行请求的回复丢失，结果未知。剧本可能已经在 \(plan.host) 上执行。请核对审计后再决定；本窗口不会自动重发。\(described)"
+                runError = L("运行请求的回复丢失，结果未知。剧本可能已经在 \(plan.host) 上执行。请核对审计后再决定；本窗口不会自动重发。\(described)")
             } else {
                 runError = described
             }
@@ -1372,7 +1372,7 @@ final class PlaybookStore {
             loadedName = normalized.name
             busy = false
             pendingTargetFingerprint = nil
-            notice = "已按你的确认覆盖「\(normalized.name)」。"
+            notice = L("已按你的确认覆盖「\(normalized.name)」。")
             noticeIsError = false
             refreshYAMLFromDraft()
             invalidatePreview(clearResult: true)
@@ -1405,7 +1405,7 @@ final class PlaybookStore {
     /// instead, so closing cannot silently throw work away.
     func requestClose() -> Bool {
         if hasUnsavedChanges {
-            pending = .closeWithDraft(name: currentName.isEmpty ? "（未命名剧本）" : currentName)
+            pending = .closeWithDraft(name: currentName.isEmpty ? L("（未命名剧本）") : currentName)
             return false
         }
         return true
@@ -1428,15 +1428,15 @@ final class PlaybookStore {
             // insufficient when their colleague rejected the run would send them
             // to fix the wrong thing.
             let message = daemonError.message.lowercased()
-            let refused = ["approver", "approval", "rejected", "denied", "拒绝", "审批"]
+            let refused = ["approver", "approval", "rejected", "denied", L("拒绝"), L("审批")]
                 .contains { message.contains($0) }
             if refused {
-                return "审批未通过，整批零执行：\(daemonError.message)"
+                return L("审批未通过，整批零执行：\(daemonError.message)")
             }
-            return "当前令牌没有管理权限（需要不受限的管理员令牌）：\(daemonError.message)"
+            return L("当前令牌没有管理权限（需要不受限的管理员令牌）：\(daemonError.message)")
         }
         if daemonError.status == 404 {
-            return "daemon 不支持这个操作：\(daemonError.message)"
+            return L("daemon 不支持这个操作：\(daemonError.message)")
         }
         return daemonError.localizedDescription
     }
@@ -1447,7 +1447,7 @@ enum PlaybookEditorMode: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .form: "表单"
+        case .form: L("表单")
         case .yaml: "YAML"
         }
     }
@@ -1487,20 +1487,20 @@ struct PlaybookRunPlan: Equatable, Identifiable, Sendable {
     let expectedDocument: PlaybookDocument
 
     var confirmationText: String {
-        var lines = ["剧本：\(name)", "目标主机：\(host)（SSH）", "步骤数：\(stepCount)"]
+        var lines = [L("剧本：\(name)"), L("目标主机：\(host)（SSH）"), L("步骤数：\(stepCount)")]
         if params.isEmpty {
-            lines.append("参数：无")
+            lines.append(L("参数：无"))
         } else {
             let rendered = params.sorted { $0.key < $1.key }
                 .map { "\($0.key) = \($0.value)" }
                 .joined(separator: "\n")
-            lines.append("参数：\n\(rendered)")
+            lines.append(L("参数：\n\(rendered)"))
         }
-        lines.append(force ? "force：已开启（会跳过应有的人工审批）" : "force：关闭")
-        if let reason, !reason.isEmpty { lines.append("原因：\(reason)") }
-        if let changeID, !changeID.isEmpty { lines.append("变更编号：\(changeID)") }
+        lines.append(force ? L("force：已开启（会跳过应有的人工审批）") : L("force：关闭"))
+        if let reason, !reason.isEmpty { lines.append(L("原因：\(reason)")) }
+        if let changeID, !changeID.isEmpty { lines.append(L("变更编号：\(changeID)")) }
         lines.append("")
-        lines.append("确认后只会发送一次运行请求。审批若被拒绝，daemon 会在实际执行前整批拦下，任何一步都不会运行。")
+        lines.append(L("确认后只会发送一次运行请求。审批若被拒绝，daemon 会在实际执行前整批拦下，任何一步都不会运行。"))
         return lines.joined(separator: "\n")
     }
 }

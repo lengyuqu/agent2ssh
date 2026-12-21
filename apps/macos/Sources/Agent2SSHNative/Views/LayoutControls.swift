@@ -16,8 +16,8 @@ struct RegionFoldButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
-        .help("\(shown ? "收起" : "展开")\(region.title)")
-        .accessibilityLabel("\(shown ? "收起" : "展开")\(region.title)")
+        .help("\(shown ? L("收起") : L("展开"))\(region.title)")
+        .accessibilityLabel("\(shown ? L("收起") : L("展开"))\(region.title)")
         .accessibilityIdentifier("fold-\(region.rawValue)")
     }
 }

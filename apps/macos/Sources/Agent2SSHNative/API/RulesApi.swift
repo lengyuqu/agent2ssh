@@ -30,28 +30,28 @@ struct AlgoPrefsState: Decodable, Equatable, Sendable {
     var differences: [Difference] {
         var rows: [Difference] = []
         if prefs.kex != defaults.kex {
-            rows.append(.init(field: "kex", title: "密钥交换（KEX）", current: prefs.kex, defaultValue: defaults.kex))
+            rows.append(.init(field: "kex", title: L("密钥交换（KEX）"), current: prefs.kex, defaultValue: defaults.kex))
         }
         if prefs.hostkey != defaults.hostkey {
-            rows.append(.init(field: "hostkey", title: "主机密钥", current: prefs.hostkey, defaultValue: defaults.hostkey))
+            rows.append(.init(field: "hostkey", title: L("主机密钥"), current: prefs.hostkey, defaultValue: defaults.hostkey))
         }
         if prefs.cipherCs != defaults.cipherCs {
-            rows.append(.init(field: "cipherCs", title: "客户端→服务端加密", current: prefs.cipherCs, defaultValue: defaults.cipherCs))
+            rows.append(.init(field: "cipherCs", title: L("客户端→服务端加密"), current: prefs.cipherCs, defaultValue: defaults.cipherCs))
         }
         if prefs.cipherSc != defaults.cipherSc {
-            rows.append(.init(field: "cipherSc", title: "服务端→客户端加密", current: prefs.cipherSc, defaultValue: defaults.cipherSc))
+            rows.append(.init(field: "cipherSc", title: L("服务端→客户端加密"), current: prefs.cipherSc, defaultValue: defaults.cipherSc))
         }
         if prefs.macCs != defaults.macCs {
-            rows.append(.init(field: "macCs", title: "客户端→服务端 MAC", current: prefs.macCs, defaultValue: defaults.macCs))
+            rows.append(.init(field: "macCs", title: L("客户端→服务端 MAC"), current: prefs.macCs, defaultValue: defaults.macCs))
         }
         if prefs.macSc != defaults.macSc {
-            rows.append(.init(field: "macSc", title: "服务端→客户端 MAC", current: prefs.macSc, defaultValue: defaults.macSc))
+            rows.append(.init(field: "macSc", title: L("服务端→客户端 MAC"), current: prefs.macSc, defaultValue: defaults.macSc))
         }
         if prefs.compCs != defaults.compCs {
-            rows.append(.init(field: "compCs", title: "客户端→服务端压缩", current: prefs.compCs, defaultValue: defaults.compCs))
+            rows.append(.init(field: "compCs", title: L("客户端→服务端压缩"), current: prefs.compCs, defaultValue: defaults.compCs))
         }
         if prefs.compSc != defaults.compSc {
-            rows.append(.init(field: "compSc", title: "服务端→客户端压缩", current: prefs.compSc, defaultValue: defaults.compSc))
+            rows.append(.init(field: "compSc", title: L("服务端→客户端压缩"), current: prefs.compSc, defaultValue: defaults.compSc))
         }
         return rows
     }
@@ -118,11 +118,13 @@ struct WebhookConfig: Codable, Equatable, Sendable {
     var events: [String]
     var secret: String?
 
-    static let knownEvents: [(id: String, title: String, detail: String)] = [
-        ("approval_required", "审批请求", "出现需要人工决定的审批请求时发送"),
-        ("exec_completed", "命令执行结束", "受控执行结束（含结果未知）时发送"),
-        ("anomaly_detected", "异常检测", "daemon 检测到异常时发送"),
-    ]
+    static var knownEvents: [(id: String, title: String, detail: String)] {
+        [
+            ("approval_required", L("审批请求"), L("出现需要人工决定的审批请求时发送")),
+            ("exec_completed", L("命令执行结束"), L("受控执行结束（含结果未知）时发送")),
+            ("anomaly_detected", L("异常检测"), L("daemon 检测到异常时发送")),
+        ]
+    }
 
     static func eventTitle(_ id: String) -> String {
         knownEvents.first(where: { $0.id == id })?.title ?? id

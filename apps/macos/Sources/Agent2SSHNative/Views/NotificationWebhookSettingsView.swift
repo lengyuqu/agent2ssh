@@ -15,20 +15,20 @@ struct NotificationWebhookSettingsView: View {
         Group {
             switch store.webhookStatus {
             case .unknown:
-                ProgressView("正在读取 Webhook 配置…")
+                ProgressView(L("正在读取 Webhook 配置…"))
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityIdentifier("webhook-loading")
             case .unsupported:
-                unavailable(store.webhookStatus.message(subject: "Webhook 配置") ?? "当前 daemon 不支持 Webhook。",
+                unavailable(store.webhookStatus.message(subject: L("Webhook 配置")) ?? L("当前 daemon 不支持 Webhook。"),
                             identifier: "webhook-unsupported")
             case .unauthorized:
-                unavailable(store.webhookStatus.message(subject: "Webhook 配置") ?? "当前令牌无权使用 Webhook。",
+                unavailable(store.webhookStatus.message(subject: L("Webhook 配置")) ?? L("当前令牌无权使用 Webhook。"),
                             identifier: "webhook-unauthorized")
             case .offline, .failed:
                 VStack(spacing: 8) {
-                    unavailable(store.webhookError ?? "无法读取 Webhook 配置。", identifier: "webhook-failed")
-                    Button("重试") { Task { await store.loadWebhook(force: true) } }
+                    unavailable(store.webhookError ?? L("无法读取 Webhook 配置。"), identifier: "webhook-failed")
+                    Button(L("重试")) { Task { await store.loadWebhook(force: true) } }
                         .accessibilityIdentifier("webhook-retry")
                 }
             case .ready:
@@ -53,7 +53,7 @@ struct NotificationWebhookSettingsView: View {
     private var ready: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Webhook 在审批请求、执行结束或异常时向指定 URL 发送通知；设置密钥后 daemon 会附带 HMAC 签名。已保存的密钥不会回显：留空保持不变，填写则替换。")
+                Text(L("Webhook 在审批请求、执行结束或异常时向指定 URL 发送通知；设置密钥后 daemon 会附带 HMAC 签名。已保存的密钥不会回显：留空保持不变，填写则替换。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 LabeledContent("Webhook URL") {
@@ -63,27 +63,27 @@ struct NotificationWebhookSettingsView: View {
                         .disabled(store.busy != nil)
                         .accessibilityIdentifier("webhook-url")
                 }
-                LabeledContent("签名密钥") {
-                    SecureField(store.webhookSecretConfigured ? "已保存，留空保留" : "可选", text: Binding(
+                LabeledContent(L("签名密钥")) {
+                    SecureField(store.webhookSecretConfigured ? L("已保存，留空保留") : L("可选"), text: Binding(
                         get: { store.webhookSecretInput }, set: { store.setWebhookSecretInput($0) }))
                         .textFieldStyle(.roundedBorder)
                         .disabled(store.busy != nil)
                         .accessibilityIdentifier("webhook-secret")
                 }
                 Text(store.webhookSecretConfigured
-                     ? "已保存密钥（不会回显）。留空保持不变；填写则替换。"
-                     : "尚未设置签名密钥。")
+                     ? L("已保存密钥（不会回显）。留空保持不变；填写则替换。")
+                     : L("尚未设置签名密钥。"))
                     .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("webhook-secret-state")
                 if store.webhookSecretConfigured {
-                    Toggle("保存后清除已保存的密钥", isOn: Binding(
+                    Toggle(L("保存后清除已保存的密钥"), isOn: Binding(
                         get: { store.webhookClearSecret }, set: { store.setWebhookClearSecret($0) }))
                         .font(.caption)
                         .disabled(store.busy != nil)
                         .accessibilityIdentifier("webhook-clear-secret")
                 }
-                Text("事件类型").font(.callout.weight(.medium))
+                Text(L("事件类型")).font(.callout.weight(.medium))
                 ForEach(store.webhookEventChoices, id: \.self) { id in
                     let known = WebhookConfig.knownEvents.first(where: { $0.id == id })
                     Toggle(isOn: Binding(
@@ -91,19 +91,19 @@ struct NotificationWebhookSettingsView: View {
                         set: { store.setWebhookEvent(id, enabled: $0) })) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(known?.title ?? id).font(.callout)
-                            Text(known?.detail ?? "daemon 事件 \(id)").font(.caption2).foregroundStyle(.secondary)
+                            Text(known?.detail ?? L("daemon 事件 \(id)")).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                     .disabled(store.busy != nil)
                     .accessibilityIdentifier("webhook-event-\(id)")
                 }
                 if store.webhookEvents.isEmpty {
-                    Text("未选择任何事件时，Webhook 不会发送通知。")
+                    Text(L("未选择任何事件时，Webhook 不会发送通知。"))
                         .font(.caption).foregroundStyle(.orange)
                         .accessibilityIdentifier("webhook-no-events")
                 }
                 if store.webhookDirty {
-                    Label("有未保存的修改", systemImage: "pencil.circle")
+                    Label(L("有未保存的修改"), systemImage: "pencil.circle")
                         .font(.caption).foregroundStyle(.orange)
                         .accessibilityIdentifier("webhook-dirty")
                 }
@@ -118,14 +118,14 @@ struct NotificationWebhookSettingsView: View {
                         .accessibilityIdentifier("webhook-notice")
                 }
                 HStack(spacing: 8) {
-                    Button("保存 Webhook 配置") { Task { await store.saveWebhook() } }
+                    Button(L("保存 Webhook 配置")) { Task { await store.saveWebhook() } }
                         .buttonStyle(.borderedProminent)
                         .disabled(store.busy != nil)
                         .accessibilityIdentifier("webhook-save")
                     Button {
                         Task { await store.loadWebhook(force: true) }
                     } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
+                        Label(L("刷新"), systemImage: "arrow.clockwise")
                     }
                     .disabled(store.busy != nil || store.webhookLoading)
                     .accessibilityIdentifier("webhook-refresh")
@@ -134,7 +134,7 @@ struct NotificationWebhookSettingsView: View {
                             .accessibilityIdentifier("webhook-busy")
                     }
                 }
-                Text("macOS 系统通知开关位于「诊断」页；这里配置的是 daemon 发往外部 URL 的 Webhook。")
+                Text(L("macOS 系统通知开关位于「诊断」页；这里配置的是 daemon 发往外部 URL 的 Webhook。"))
                     .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

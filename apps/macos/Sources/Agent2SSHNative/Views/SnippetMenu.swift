@@ -27,11 +27,11 @@ struct SnippetMenu: View {
     var body: some View {
         Menu {
             if !store.supported {
-                Text("本地服务未提供片段存储")
+                Text(L("本地服务未提供片段存储"))
             } else if store.snippets.isEmpty {
-                Text(store.loaded ? "还没有命令片段" : "正在读取片段…")
+                Text(store.loaded ? L("还没有命令片段") : L("正在读取片段…"))
                 Divider()
-                Button("管理片段…") { openSettings() }
+                Button(L("管理片段…")) { openSettings() }
             } else {
                 ForEach(store.matches.prefix(20)) { snippet in
                     Button {
@@ -44,14 +44,14 @@ struct SnippetMenu: View {
                     .disabled(rejection != nil)
                 }
                 Divider()
-                Button("管理片段…") { openSettings() }
+                Button(L("管理片段…")) { openSettings() }
             }
         } label: {
             Image(systemName: "text.append")
         }
         .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
         .help(helpText)
-        .accessibilityLabel("插入命令片段")
+        .accessibilityLabel(L("插入命令片段"))
         .accessibilityIdentifier("terminal-snippets")
         // The daemon is the source of truth and another client (the CLI, a sync
         // import, a second window) can change it at any time, so the list is
@@ -63,7 +63,7 @@ struct SnippetMenu: View {
 
     private var helpText: String {
         if let rejection { return rejection.message }
-        return "把片段插入当前终端（不回车执行）"
+        return L("把片段插入当前终端（不回车执行）")
     }
 
     private func insert(_ snippet: Snippet) {

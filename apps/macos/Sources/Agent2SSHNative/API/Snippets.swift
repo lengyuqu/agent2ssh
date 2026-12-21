@@ -82,17 +82,17 @@ struct SnippetRequest: Encodable, Sendable {
     /// user sees one wording whichever side rejects it.
     func validate() -> String? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return "片段名称不能为空。" }
-        if trimmed.count > 128 { return "片段名称最多 128 个字符。" }
+        if trimmed.isEmpty { return L("片段名称不能为空。") }
+        if trimmed.count > 128 { return L("片段名称最多 128 个字符。") }
         if trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-            return "片段名称不能包含控制字符。"
+            return L("片段名称不能包含控制字符。")
         }
         if command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "片段命令不能为空。"
+            return L("片段命令不能为空。")
         }
-        if command.utf8.count > 64 * 1024 { return "片段命令最多 64 KiB。" }
+        if command.utf8.count > 64 * 1024 { return L("片段命令最多 64 KiB。") }
         if let description, description.trimmingCharacters(in: .whitespacesAndNewlines).count > 4_096 {
-            return "片段说明最多 4096 个字符。"
+            return L("片段说明最多 4096 个字符。")
         }
         return nil
     }

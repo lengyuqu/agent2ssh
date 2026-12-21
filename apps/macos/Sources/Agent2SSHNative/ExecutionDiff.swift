@@ -111,9 +111,9 @@ enum ExecutionDiffEngine {
         }
         for line in old.prefix(prefix) { add(.same, line) }
         for line in oldMiddle.prefix(200) { add(.removed, line) }
-        if oldMiddle.count > 200 { add(.removed, "…（另外 \(oldMiddle.count - 200) 行旧输出）") }
+        if oldMiddle.count > 200 { add(.removed, L("…（另外 \(oldMiddle.count - 200) 行旧输出）")) }
         for line in newMiddle.prefix(200) { add(.added, line) }
-        if newMiddle.count > 200 { add(.added, "…（另外 \(newMiddle.count - 200) 行新输出）") }
+        if newMiddle.count > 200 { add(.added, L("…（另外 \(newMiddle.count - 200) 行新输出）")) }
         for line in old.suffix(suffix) { add(.same, line) }
         return LineDiff(lines: lines, identical: false,
                         sameCount: prefix + suffix,
@@ -133,10 +133,10 @@ enum ResultFailureKind: Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .none: "退出码 0"
-        case .networkOrExecutionError: "网络/执行错误"
-        case .commandExit(let code): "命令失败（退出码 \(code)）"
-        case .missingExitCode: "已返回但无退出码"
+        case .none: L("退出码 0")
+        case .networkOrExecutionError: L("网络/执行错误")
+        case .commandExit(let code): L("命令失败（退出码 \(code)）")
+        case .missingExitCode: L("已返回但无退出码")
         }
     }
 }
@@ -155,16 +155,16 @@ enum CompareStatus: Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .baseline: "基准"
-        case .identical: "与基准相同"
-        case .sameButTruncated: "输出截断，无法判断完整一致"
-        case .exitCodeDiffers: "退出码不同"
-        case .stdoutDiffers: "标准输出不同"
-        case .stderrDiffers: "标准错误不同"
-        case .multipleDiffs: "输出与退出码不同"
-        case .error: "网络/执行错误"
-        case .missing: "未返回结果"
-        case .baselineUnavailable: "基准无有效结果"
+        case .baseline: L("基准")
+        case .identical: L("与基准相同")
+        case .sameButTruncated: L("输出截断，无法判断完整一致")
+        case .exitCodeDiffers: L("退出码不同")
+        case .stdoutDiffers: L("标准输出不同")
+        case .stderrDiffers: L("标准错误不同")
+        case .multipleDiffs: L("输出与退出码不同")
+        case .error: L("网络/执行错误")
+        case .missing: L("未返回结果")
+        case .baselineUnavailable: L("基准无有效结果")
         }
     }
 }
@@ -178,7 +178,7 @@ struct BatchResultRow: Identifiable, Equatable, Sendable {
     var id: String { host }
     var failureKind: ResultFailureKind {
         if let error { return .networkOrExecutionError(error) }
-        guard let result else { return .networkOrExecutionError("daemon 未返回该主机的结果") }
+        guard let result else { return .networkOrExecutionError(L("daemon 未返回该主机的结果")) }
         guard let code = result.exitCode else { return .missingExitCode }
         return code == 0 ? .none : .commandExit(code)
     }

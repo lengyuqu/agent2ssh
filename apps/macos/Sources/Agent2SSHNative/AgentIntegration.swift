@@ -88,10 +88,10 @@ struct McpClient: Decodable, Identifiable, Equatable, Sendable {
 
         var title: String {
             switch self {
-            case .notDetected: "未检测到"
-            case .detectedNotConfigured: "已检测，未配置"
-            case .configured: "已配置"
-            case .needsRebind: "已配置，需重新绑定"
+            case .notDetected: L("未检测到")
+            case .detectedNotConfigured: L("已检测，未配置")
+            case .configured: L("已配置")
+            case .needsRebind: L("已配置，需重新绑定")
             }
         }
 
@@ -153,10 +153,10 @@ struct SkillHarness: Decodable, Identifiable, Equatable, Sendable {
 
         var title: String {
             switch self {
-            case .notDetected: "未检测到该 Agent"
-            case .notInstalled: "未安装"
-            case .installed: "已安装"
-            case .updatable: "可更新"
+            case .notDetected: L("未检测到该 Agent")
+            case .notInstalled: L("未安装")
+            case .installed: L("已安装")
+            case .updatable: L("可更新")
             }
         }
     }

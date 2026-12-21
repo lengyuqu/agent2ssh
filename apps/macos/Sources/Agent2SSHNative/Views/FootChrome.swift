@@ -39,7 +39,7 @@ struct FootChrome: View {
                 if let (session, task) = transfers.first { transferCount(session, task) }
                 service
                 if full, let gate = workspace.gate {
-                    Label(gate.paused ? "执行已暂停" : "允许执行",
+                    Label(gate.paused ? L("执行已暂停") : L("允许执行"),
                           systemImage: gate.paused ? "pause.fill" : "play.fill")
                         .foregroundStyle(gate.paused ? .orange : .secondary)
                         .help([gate.updatedBy, gate.reason].compactMap { $0 }.joined(separator: " · "))
@@ -93,8 +93,8 @@ struct FootChrome: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .help("返回终端")
-                .accessibilityLabel("返回终端")
+                .help(L("返回终端"))
+                .accessibilityLabel(L("返回终端"))
                 .accessibilityIdentifier("return-terminal")
             }
             .lineLimit(1)
@@ -102,10 +102,10 @@ struct FootChrome: View {
             .onTapGesture(perform: openTerminal)
             .help(([session.address, session.terminalId, session.fingerprintSha256].compactMap { $0 }).joined(separator: " · "))
             if session.recordingId != nil && !session.isClosed && full {
-                Label("录制中", systemImage: "record.circle").foregroundStyle(.red)
+                Label(L("录制中"), systemImage: "record.circle").foregroundStyle(.red)
             }
         } else {
-            Text(workspace.available ? "没有活动终端" : workspace.status)
+            Text(workspace.available ? L("没有活动终端") : workspace.status)
                 .foregroundStyle(.secondary).lineLimit(1)
         }
     }
@@ -125,7 +125,7 @@ struct FootChrome: View {
                         }
                     }
                 } label: {
-                    Text("\(transferring) 个传输").font(.system(size: 10.5))
+                    Text(L("\(transferring) 个传输")).font(.system(size: 10.5))
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             } else {
@@ -133,7 +133,7 @@ struct FootChrome: View {
                     Text(task.summary).font(.system(size: 10.5)).lineLimit(1).truncationMode(.middle)
                 }
                 .buttonStyle(.plain)
-                .help("\(task.summary)\n目标 \(task.destination)")
+                .help(L("\(task.summary)\n目标 \(task.destination)"))
             }
         }
         .foregroundStyle(.secondary)
@@ -145,19 +145,19 @@ struct FootChrome: View {
             Circle()
                 .fill(workspace.available && workspace.eventStreamOnline ? Color.green : .orange)
                 .frame(width: 6, height: 6)
-            Text(workspace.available ? "本地服务已连接" : workspace.status)
+            Text(workspace.available ? L("本地服务已连接") : workspace.status)
                 .lineLimit(1).help(workspace.status)
                 .accessibilityIdentifier("daemon-status")
             if !workspace.eventStreamOnline {
-                Label("事件离线", systemImage: "wifi.slash")
+                Label(L("事件离线"), systemImage: "wifi.slash")
                     .foregroundStyle(.orange)
-                    .help(workspace.eventError ?? "事件订阅正在重连")
+                    .help(workspace.eventError ?? L("事件订阅正在重连"))
                     .accessibilityIdentifier("events-status")
-                Button("刷新", action: retry)
+                Button(L("刷新"), action: retry)
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("refresh")
             }
         }
-        .help(workspace.status + (workspace.syncedAt.map { " · 同步于 \($0.formatted(date: .omitted, time: .standard))" } ?? ""))
+        .help(workspace.status + (workspace.syncedAt.map { L(" · 同步于 \($0.formatted(date: .omitted, time: .standard))") } ?? ""))
     }
 }

@@ -49,13 +49,13 @@ struct BroadcastSheet: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("广播到已连接终端").font(.title3.bold())
-                Text("向选中的终端各发送一条命令。本地服务会在末尾追加一次回车，命令可能立即执行。")
+                Text(L("广播到已连接终端")).font(.title3.bold())
+                Text(L("向选中的终端各发送一条命令。本地服务会在末尾追加一次回车，命令可能立即执行。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            Text("已选 \(model.selected.count) / \(model.candidates.count)")
+            Text(L("已选 \(model.selected.count) / \(model.candidates.count)"))
                 .font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("broadcast-count")
         }
@@ -63,13 +63,13 @@ struct BroadcastSheet: View {
 
     @ViewBuilder private var targetsSection: some View {
         if model.candidates.isEmpty {
-            Text("当前没有已连接的终端。先打开至少两个终端再广播。")
+            Text(L("当前没有已连接的终端。先打开至少两个终端再广播。"))
                 .font(.callout).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("broadcast-no-targets")
         } else {
             VStack(alignment: .leading, spacing: 4) {
-                Text("目标").font(.caption.weight(.semibold))
+                Text(L("目标")).font(.caption.weight(.semibold))
                 ScrollView {
                     VStack(spacing: 2) {
                         ForEach(model.candidates) { candidate in
@@ -80,14 +80,14 @@ struct BroadcastSheet: View {
                 .frame(maxHeight: 150)
                 .accessibilityIdentifier("broadcast-targets")
                 HStack(spacing: 8) {
-                    Button("全选") { model.selected = model.liveIDs }
+                    Button(L("全选")) { model.selected = model.liveIDs }
                         .buttonStyle(.link).font(.caption)
                         .disabled(!editable)
-                    Button("全不选") { model.selected = [] }
+                    Button(L("全不选")) { model.selected = [] }
                         .buttonStyle(.link).font(.caption)
                         .disabled(!editable)
                     if model.selected.count < 2 {
-                        Text("至少需要 2 个终端").font(.caption2).foregroundStyle(.orange)
+                        Text(L("至少需要 2 个终端")).font(.caption2).foregroundStyle(.orange)
                     }
                 }
             }
@@ -120,8 +120,8 @@ struct BroadcastSheet: View {
 
     private var commandSection: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("命令（单行）").font(.caption.weight(.semibold))
-            TextField("例如 uptime", text: $model.command)
+            Text(L("命令（单行）")).font(.caption.weight(.semibold))
+            TextField(L("例如 uptime"), text: $model.command)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.callout, design: .monospaced))
                 .onChange(of: model.command) { _, _ in
@@ -131,7 +131,7 @@ struct BroadcastSheet: View {
                 }
                 .disabled(!editable)
                 .accessibilityIdentifier("broadcast-command")
-            Text("不接受换行、制表符和控制字符；不会自动修剪命令。")
+            Text(L("不接受换行、制表符和控制字符；不会自动修剪命令。"))
                 .font(.caption2).foregroundStyle(.tertiary)
         }
     }
@@ -140,7 +140,7 @@ struct BroadcastSheet: View {
         if model.phase == .submitting {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
-                Text("正在提交广播…等待本地服务授权或审批。关闭本面板不会取消任务，可在主窗口审批侧栏处理审批请求。")
+                Text(L("正在提交广播…等待本地服务授权或审批。关闭本面板不会取消任务，可在主窗口审批侧栏处理审批请求。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -148,7 +148,7 @@ struct BroadcastSheet: View {
         } else if model.phase == .previewing {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
-                Text("正在预览…").font(.caption).foregroundStyle(.secondary)
+                Text(L("正在预览…")).font(.caption).foregroundStyle(.secondary)
             }
             .accessibilityIdentifier("broadcast-previewing")
         } else if let error = model.previewError {
@@ -159,9 +159,9 @@ struct BroadcastSheet: View {
         } else if let preview = model.preview {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text("预览").font(.caption.weight(.semibold))
+                    Text(L("预览")).font(.caption.weight(.semibold))
                     if !model.previewIsCurrent {
-                        Text("已过期").font(.caption2).foregroundStyle(.orange)
+                        Text(L("已过期")).font(.caption2).foregroundStyle(.orange)
                             .accessibilityIdentifier("broadcast-preview-stale")
                     }
                     Spacer()
@@ -178,7 +178,7 @@ struct BroadcastSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("broadcast-preview-status")
                 }
-                Text("预览只说明「目前还没有拒绝」，不代表一定成功；限流等拒绝只会在正式提交时出现。")
+                Text(L("预览只说明「目前还没有拒绝」，不代表一定成功；限流等拒绝只会在正式提交时出现。"))
                     .font(.caption2).foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -192,7 +192,7 @@ struct BroadcastSheet: View {
                 ForEach(result.targets) { verdict in
                     verdictRow(verdict, ran: true)
                 }
-                Text("「已入队」只代表本地服务已把命令写入该终端队列，不代表远端命令已经执行成功。")
+                Text(L("「已入队」只代表本地服务已把命令写入该终端队列，不代表远端命令已经执行成功。"))
                     .font(.caption2).foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("broadcast-caveat")
@@ -225,7 +225,7 @@ struct BroadcastSheet: View {
                 Text(risk).font(.caption2).foregroundStyle(.secondary)
             }
             if verdict.requiresApproval == true {
-                Text("需审批").font(.caption2).foregroundStyle(.orange)
+                Text(L("需审批")).font(.caption2).foregroundStyle(.orange)
             }
             if let policy = verdict.matchedPolicy {
                 Text(policy).font(.caption2).foregroundStyle(.tertiary)
@@ -241,16 +241,16 @@ struct BroadcastSheet: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Button("关闭") { workspace.closeBroadcast() }
+            Button(L("关闭")) { workspace.closeBroadcast() }
                 .accessibilityIdentifier("broadcast-close")
             Spacer()
-            Button("预览") {
+            Button(L("预览")) {
                 Task { await model.previewNow() }
             }
             .disabled(model.phase == .previewing || model.phase == .submitting
                       || model.phase == .finished || model.currentValidation() != nil)
             .accessibilityIdentifier("broadcast-preview-button")
-            Button("广播…") {
+            Button(L("广播…")) {
                 guard let snapshot = model.confirmableSnapshot, model.canSubmit else { return }
                 confirmationSnapshot = snapshot
                 confirming = true
@@ -260,27 +260,27 @@ struct BroadcastSheet: View {
             .accessibilityIdentifier("broadcast-submit")
         }
         .confirmationDialog(
-            "确认向 \(confirmationSnapshot?.targets.count ?? 0) 个终端广播？",
+            L("确认向 \(confirmationSnapshot?.targets.count ?? 0) 个终端广播？"),
             isPresented: $confirming,
             titleVisibility: .visible,
             presenting: confirmationSnapshot
         ) { snapshot in
-            Button("发送到 \(snapshot.targets.count) 个终端", role: .destructive) {
+            Button(L("发送到 \(snapshot.targets.count) 个终端"), role: .destructive) {
                 let generation = snapshot.generation
                 confirmationSnapshot = nil
                 _ = workspace.confirmBroadcast(expectedGeneration: generation)
             }
             .accessibilityIdentifier("broadcast-confirm")
-            Button("取消", role: .cancel) { confirmationSnapshot = nil }
+            Button(L("取消"), role: .cancel) { confirmationSnapshot = nil }
                 .accessibilityIdentifier("broadcast-cancel")
         } message: { snapshot in
-            Text("命令：\(snapshot.command)\n\n目标：\n"
+            Text(L("命令：\(snapshot.command)\n\n目标：\n")
                  + snapshot.targets.map { target in
-                     "· \(target.host)（\(String(target.terminalId.prefix(8)))）"
+                     L("· \(target.host)（\(String(target.terminalId.prefix(8)))）")
                  }.joined(separator: "\n")
-                 + "\n\n本地服务会在每个终端末尾追加一次回车，命令可能立即执行。"
-                 + "\n远端可能已有未提交的半行或正在运行的程序。"
-                 + "\n\n确认绑定预览时的命令快照；若目标或服务实例已变化，将拒绝发送并要求重新预览。")
+                 + L("\n\n本地服务会在每个终端末尾追加一次回车，命令可能立即执行。")
+                 + L("\n远端可能已有未提交的半行或正在运行的程序。")
+                 + L("\n\n确认绑定预览时的命令快照；若目标或服务实例已变化，将拒绝发送并要求重新预览。"))
         }
     }
 }
@@ -308,7 +308,7 @@ struct BroadcastStatusBanner: View {
                     .lineLimit(2)
                     .textSelection(.enabled)
                 Spacer(minLength: 8)
-                Button("查看") { workspace.openBroadcast() }
+                Button(L("查看")) { workspace.openBroadcast() }
                     .buttonStyle(.bordered).controlSize(.small)
                     .accessibilityIdentifier("broadcast-banner-open")
             }
@@ -324,11 +324,11 @@ struct BroadcastStatusBanner: View {
 
     private var label: String {
         if model.phase == .submitting {
-            return "广播进行中：正在等待本地服务授权或审批。关闭面板不会取消；请在审批侧栏处理请求。"
+            return L("广播进行中：正在等待本地服务授权或审批。关闭面板不会取消；请在审批侧栏处理请求。")
         }
         if model.replyLost || model.responseInvalid {
-            return "广播结果待确认：不会自动重发，请回查审计并核对各终端。"
+            return L("广播结果待确认：不会自动重发，请回查审计并核对各终端。")
         }
-        return "广播结果：\(model.summary)"
+        return L("广播结果：\(model.summary)")
     }
 }

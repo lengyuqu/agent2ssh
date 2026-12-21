@@ -69,16 +69,16 @@ struct AuditInsertionPlan: Identifiable, Equatable, Sendable {
 
         var message: String {
             switch self {
-            case .paneGone: "原来的目标窗格已关闭。已取消插入，没有发送任何内容。"
-            case .paneClosed: "原来的目标窗格已断开。已取消插入，没有发送任何内容。"
-            case .hostChanged(let host): "目标窗格已改为连接「\(host)」，与确认时不一致。已取消插入。"
-            case .terminalReplaced: "目标窗格已重新连接，确认时的会话已不存在。已取消插入，没有发送任何内容。"
-            case .instanceChanged: "daemon 实例已变化，确认时的目标不再可信。已取消插入。"
-            case .superseded: "已有一个更新的插入请求，这次确认已失效。没有发送任何内容。"
-            case .pageHidden: "回到终端页后才能插入。没有发送任何内容。"
-            case .notConnected: "目标终端尚未连接，没有发送任何内容。"
-            case .notFocused: "终端没有拿到键盘焦点，没有发送任何内容。请点击终端后再试。"
-            case .composing: "输入法正在组合文字，先完成或取消组合再插入。"
+            case .paneGone: L("原来的目标窗格已关闭。已取消插入，没有发送任何内容。")
+            case .paneClosed: L("原来的目标窗格已断开。已取消插入，没有发送任何内容。")
+            case .hostChanged(let host): L("目标窗格已改为连接「\(host)」，与确认时不一致。已取消插入。")
+            case .terminalReplaced: L("目标窗格已重新连接，确认时的会话已不存在。已取消插入，没有发送任何内容。")
+            case .instanceChanged: L("daemon 实例已变化，确认时的目标不再可信。已取消插入。")
+            case .superseded: L("已有一个更新的插入请求，这次确认已失效。没有发送任何内容。")
+            case .pageHidden: L("回到终端页后才能插入。没有发送任何内容。")
+            case .notConnected: L("目标终端尚未连接，没有发送任何内容。")
+            case .notFocused: L("终端没有拿到键盘焦点，没有发送任何内容。请点击终端后再试。")
+            case .composing: L("输入法正在组合文字，先完成或取消组合再插入。")
             }
         }
     }

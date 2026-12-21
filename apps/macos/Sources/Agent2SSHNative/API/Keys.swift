@@ -19,7 +19,7 @@ struct ManagedKey: Decodable, Identifiable, Sendable {
     let createdAt: String?
 
     var id: String { name }
-    var algorithmLabel: String { KeyAlgorithm(rawValue: keyType)?.label ?? (keyType == "unknown" ? "未知算法" : keyType) }
+    var algorithmLabel: String { KeyAlgorithm(rawValue: keyType)?.label ?? (keyType == "unknown" ? L("未知算法") : keyType) }
 
     func matches(path: String?) -> Bool {
         guard let path else { return false }

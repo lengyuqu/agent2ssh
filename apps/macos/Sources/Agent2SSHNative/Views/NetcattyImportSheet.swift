@@ -54,8 +54,8 @@ struct NetcattyImportSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("导入 Netcatty 备份").font(.title2.bold())
-            Text("由本地服务读取并解密备份，本窗口不解析备份内容。先预览，确认后才写入。")
+            Text(L("导入 Netcatty 备份")).font(.title2.bold())
+            Text(L("由本地服务读取并解密备份，本窗口不解析备份内容。先预览，确认后才写入。"))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Divider()
@@ -69,8 +69,8 @@ struct NetcattyImportSheet: View {
         .padding(20).frame(width: 620)
         .interactiveDismissDisabled(stage.isBusy)
         .sheet(item: $unlock) { intent in
-            SecretEntrySheet(title: intent.title, detail: "导入含密码的备份需要先解锁凭据库。",
-                             fieldLabel: "主密码",
+            SecretEntrySheet(title: intent.title, detail: L("导入含密码的备份需要先解锁凭据库。"),
+                             fieldLabel: L("主密码"),
                              confirmation: intent == .initialize, submitLabel: intent.title) {
                 workspace.credentials.unlock(intent, password: $0)
             }
@@ -79,7 +79,7 @@ struct NetcattyImportSheet: View {
                 // store state: require a fresh preview before any write.
                 previewed = nil
                 if case .previewed = stage { stage = .options }
-                message = "凭据库状态可能已变化，请重新预览后再确认导入。"
+                message = L("凭据库状态可能已变化，请重新预览后再确认导入。")
             }
         }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
@@ -97,19 +97,19 @@ struct NetcattyImportSheet: View {
 
     private var fileSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            LabeledContent("备份文件") {
-                Text(path.isEmpty ? "尚未选择" : path)
+            LabeledContent(L("备份文件")) {
+                Text(path.isEmpty ? L("尚未选择") : path)
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
                     .lineLimit(2).truncationMode(.middle)
             }
             .accessibilityIdentifier("netcatty-path")
             HStack {
-                Button("选择备份文件…") { choosing = true }
+                Button(L("选择备份文件…")) { choosing = true }
                     .disabled(stage.isBusy)
                     .accessibilityIdentifier("netcatty-pick")
                 if !path.isEmpty {
-                    Button("清除") { path = ""; previewed = nil; stage = .choosing; message = nil }
+                    Button(L("清除")) { path = ""; previewed = nil; stage = .choosing; message = nil }
                         .disabled(stage.isBusy)
                 }
                 Spacer()
@@ -120,8 +120,8 @@ struct NetcattyImportSheet: View {
     private var optionsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("服务名").font(.caption.weight(.medium)).frame(width: 78, alignment: .leading)
-                TextField("可选，例如 default", text: $service)
+                Text(L("服务名")).font(.caption.weight(.medium)).frame(width: 78, alignment: .leading)
+                TextField(L("可选，例如 default"), text: $service)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 200)
                     .disabled(stage.isBusy)
@@ -129,11 +129,11 @@ struct NetcattyImportSheet: View {
                     .accessibilityIdentifier("netcatty-service")
                 Spacer()
             }
-            Toggle("跳过凭据（密码与备份引用的密钥都不导入）", isOn: $skipCredentials)
+            Toggle(L("跳过凭据（密码与备份引用的密钥都不导入）"), isOn: $skipCredentials)
                 .disabled(stage.isBusy)
                 .onChange(of: skipCredentials) { _, _ in invalidatePreview() }
                 .accessibilityIdentifier("netcatty-skip-credentials")
-            Text("导入的密码会在本机加密保存。")
+            Text(L("导入的密码会在本机加密保存。"))
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -146,12 +146,12 @@ struct NetcattyImportSheet: View {
         case .previewing:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("正在预览…").foregroundStyle(.secondary)
+                Text(L("正在预览…")).foregroundStyle(.secondary)
             }
         case .importing:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("正在导入…").foregroundStyle(.secondary)
+                Text(L("正在导入…")).foregroundStyle(.secondary)
             }
         case let .previewed(report):
             reportBody(report, preview: true)
@@ -172,14 +172,14 @@ struct NetcattyImportSheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if report.detailLines.isEmpty {
-                        Text("备份中没有可导入的内容。").font(.caption).foregroundStyle(.secondary)
+                        Text(L("备份中没有可导入的内容。")).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
             .frame(maxHeight: 210)
             .accessibilityIdentifier(preview ? "netcatty-preview-detail" : "netcatty-result-detail")
             if preview {
-                Text("预览不写入任何内容。确认后按上述选项正式导入；导入完成后会刷新主机、分组、密钥与命令片段。")
+                Text(L("预览不写入任何内容。确认后按上述选项正式导入；导入完成后会刷新主机、分组、密钥与命令片段。"))
                     .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -189,22 +189,22 @@ struct NetcattyImportSheet: View {
     private var footer: some View {
         HStack(spacing: 8) {
             if locked, workspace.credentials.status?.intent != nil {
-                Button("解锁凭据库…") { requestUnlock() }
+                Button(L("解锁凭据库…")) { requestUnlock() }
                     .accessibilityIdentifier("netcatty-unlock")
             }
             Spacer()
-            Button(stage.isBusy ? "请稍候" : "关闭", role: .cancel) { dismiss() }
+            Button(stage.isBusy ? L("请稍候") : L("关闭"), role: .cancel) { dismiss() }
                 .disabled(stage.isBusy)
                 .accessibilityIdentifier("netcatty-cancel")
             if case .imported = stage {
-                Button("完成") { dismiss() }
+                Button(L("完成")) { dismiss() }
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("netcatty-done")
             } else {
-                Button("预览") { preview() }
+                Button(L("预览")) { preview() }
                     .disabled(!canPreview)
                     .accessibilityIdentifier("netcatty-preview")
-                Button("确认导入") { confirm() }
+                Button(L("确认导入")) { confirm() }
                     .keyboardShortcut(.defaultAction)
                     // Only a current preview may write: a changed path, service
                     // or option means the plan on screen is no longer what would
@@ -242,7 +242,7 @@ struct NetcattyImportSheet: View {
                 guard revision == self.revision else {
                     stage = .options
                     previewed = nil
-                    message = "本地服务实例已变化，请重新预览。"
+                    message = L("本地服务实例已变化，请重新预览。")
                     return
                 }
                 previewed = NetcattyImportPreview(
@@ -262,7 +262,7 @@ struct NetcattyImportSheet: View {
         // The guard is repeated here rather than trusted from the button's
         // `disabled`: a stale dialog or a keyboard shortcut can still call this.
         guard previewIsCurrent, let plan = previewed, plan.options == options else {
-            message = "预览已过期，请重新预览后再确认。"
+            message = L("预览已过期，请重新预览后再确认。")
             stage = .options
             return
         }
@@ -281,7 +281,7 @@ struct NetcattyImportSheet: View {
                                    bytes: content.bytes, revision: revision ?? UUID()) else {
                     stage = .options
                     previewed = nil
-                    message = "备份内容或选项在预览后发生了变化，请重新预览后再确认。"
+                    message = L("备份内容或选项在预览后发生了变化，请重新预览后再确认。")
                     return
                 }
                 let report = try await workspace.importNetcatty(request, revision: revision)

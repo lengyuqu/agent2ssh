@@ -90,10 +90,10 @@ enum LayoutEdge: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .leading: "主机"
-        case .trailing: "审批"
-        case .top: "导航与标签"
-        case .bottom: "状态与文件"
+        case .leading: L("主机")
+        case .trailing: L("审批")
+        case .top: L("导航与标签")
+        case .bottom: L("状态与文件")
         }
     }
 }
@@ -129,8 +129,8 @@ struct EdgePeekHandle: View {
                     hovering = inside
                     if inside { controller.enter(edge) } else { controller.leave() }
                 }
-                .help("靠近此处可临时查看\(edge.title)")
-                .accessibilityLabel("临时查看\(edge.title)")
+                .help(L("靠近此处可临时查看\(edge.title)"))
+                .accessibilityLabel(L("临时查看\(edge.title)"))
                 .accessibilityIdentifier("edge-peek-\(edge.rawValue)")
                 // The keyboard path the spec keeps available even with the
                 // edge preview switched off: the handle is a button, not a
@@ -168,26 +168,26 @@ struct EdgePeekPanel: View {
             HStack {
                 Text(edge.title).font(.caption.weight(.semibold))
                 Spacer()
-                Button("关闭", systemImage: "xmark") {
+                Button(L("关闭"), systemImage: "xmark") {
                     controller.hide()
                     close()
                 }
                     .labelStyle(.iconOnly).buttonStyle(.plain)
-                    .accessibilityLabel("关闭临时查看")
+                    .accessibilityLabel(L("关闭临时查看"))
             }
             ForEach(regions) { region in
                 Button {
                     controller.pinned()
                     pin(region)
                 } label: {
-                    Label("固定\(region.title)", systemImage: "pin")
+                    Label(L("固定\(region.title)"), systemImage: "pin")
                         .font(.caption)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("pin-\(region.rawValue)")
             }
-            Text("移开即收回，固定后才保留。")
+            Text(L("移开即收回，固定后才保留。"))
                 .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(10)

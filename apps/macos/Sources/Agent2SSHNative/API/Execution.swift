@@ -342,10 +342,10 @@ struct HostPolicySummary: Decodable, Equatable, Sendable {
 
     static func approvalModeLabel(_ value: String?) -> String {
         switch value {
-        case "required": "需要审批"
-        case "conditional": "按命令审批"
-        case "auto": "自动放行"
-        default: "未知"
+        case "required": L("需要审批")
+        case "conditional": L("按命令审批")
+        case "auto": L("自动放行")
+        default: L("未知")
         }
     }
 }

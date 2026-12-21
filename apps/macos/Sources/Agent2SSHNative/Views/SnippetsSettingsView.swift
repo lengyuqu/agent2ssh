@@ -16,7 +16,7 @@ struct SnippetsSettingsView: View {
             if let message { Text(message).font(.callout).accessibilityIdentifier("snippet-message") }
             if store.uncertain { uncertainBanner }
             if !store.supported {
-                Text("本地服务未提供片段存储，请先更新 daemon。")
+                Text(L("本地服务未提供片段存储，请先更新 daemon。"))
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("snippet-unsupported")
             } else if store.loading && !store.loaded {
@@ -24,7 +24,7 @@ struct SnippetsSettingsView: View {
             } else if store.loaded && store.snippets.isEmpty {
                 emptyState
             } else if store.loaded && store.matches.isEmpty {
-                Text("没有匹配「\(store.query)」的片段。").foregroundStyle(.secondary)
+                Text(L("没有匹配「\(store.query)」的片段。")).foregroundStyle(.secondary)
                     .accessibilityIdentifier("snippet-no-match")
             } else {
                 list
@@ -41,31 +41,31 @@ struct SnippetsSettingsView: View {
                 message = saved
             }
         }
-        .confirmationDialog("删除片段「\(deletion?.name ?? "")」？",
+        .confirmationDialog(L("删除片段「\(deletion?.name ?? "")」？"),
                             isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
                             presenting: deletion) { snippet in
-            Button("删除", role: .destructive) { delete(snippet) }
-            Button("取消", role: .cancel) { deletion = nil }
+            Button(L("删除"), role: .destructive) { delete(snippet) }
+            Button(L("取消"), role: .cancel) { deletion = nil }
         } message: { snippet in
-            Text("此操作只删除本机 daemon 中的片段，不影响任何终端。\n\(SnippetInsertion.summary(snippet.command, limit: 90))")
+            Text(L("此操作只删除本机 daemon 中的片段，不影响任何终端。\n\(SnippetInsertion.summary(snippet.command, limit: 90))"))
         }
     }
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("命令片段").font(.headline)
+            Text(L("命令片段")).font(.headline)
             Text(store.snippets.count.formatted()).font(.caption).foregroundStyle(.secondary)
             Spacer()
-            TextField("搜索名称、命令或说明", text: Binding(get: { store.query },
+            TextField(L("搜索名称、命令或说明"), text: Binding(get: { store.query },
                                                     set: { store.query = $0 }))
                 .textFieldStyle(.roundedBorder)
                 .font(.callout)
                 .frame(width: 190)
                 .accessibilityIdentifier("snippet-search")
-            Button("刷新", systemImage: "arrow.clockwise") { store.reload() }
+            Button(L("刷新"), systemImage: "arrow.clockwise") { store.reload() }
                 .disabled(!store.supported || store.loading)
                 .accessibilityIdentifier("snippet-refresh")
-            Button("新增片段…") {
+            Button(L("新增片段…")) {
                 message = nil
                 draft = SnippetDraft()
             }
@@ -76,18 +76,18 @@ struct SnippetsSettingsView: View {
 
     private var uncertainBanner: some View {
         HStack(spacing: 8) {
-            Label("写入结果待确认，已重新读取列表核对。", systemImage: "questionmark.circle")
+            Label(L("写入结果待确认，已重新读取列表核对。"), systemImage: "questionmark.circle")
                 .font(.callout).foregroundStyle(.orange)
             Spacer()
-            Button("刷新") { store.reload() }
+            Button(L("刷新")) { store.reload() }
                 .accessibilityIdentifier("snippet-recheck")
         }
         .accessibilityIdentifier("snippet-uncertain")
     }
 
     private var emptyState: some View {
-        ContentUnavailableView("还没有命令片段", systemImage: "text.badge.plus",
-                               description: Text("片段是可复用的命令文本；插入时只写入当前终端，不会自动回车执行。"))
+        ContentUnavailableView(L("还没有命令片段"), systemImage: "text.badge.plus",
+                               description: Text(L("片段是可复用的命令文本；插入时只写入当前终端，不会自动回车执行。")))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityIdentifier("snippet-empty")
     }
@@ -110,7 +110,7 @@ struct SnippetsSettingsView: View {
                 HStack(spacing: 6) {
                     Text(snippet.name).fontWeight(.medium)
                     if let insertion = SnippetInsertion.prepare(snippet.command), insertion.needsPreview {
-                        Label("多行 · \(insertion.lineBreaks) 处换行", systemImage: "text.alignleft")
+                        Label(L("多行 · \(insertion.lineBreaks) 处换行"), systemImage: "text.alignleft")
                             .font(.caption2).foregroundStyle(.orange)
                             .accessibilityIdentifier("snippet-multiline-\(snippet.name)")
                     }
@@ -125,9 +125,9 @@ struct SnippetsSettingsView: View {
                 }
             }
             Spacer(minLength: 8)
-            Button("编辑") { message = nil; draft = SnippetDraft(snippet: snippet) }
+            Button(L("编辑")) { message = nil; draft = SnippetDraft(snippet: snippet) }
                 .accessibilityIdentifier("snippet-edit-\(snippet.name)")
-            Button("删除", role: .destructive) { deletion = snippet }
+            Button(L("删除"), role: .destructive) { deletion = snippet }
                 .accessibilityIdentifier("snippet-delete-\(snippet.name)")
         }
         .padding(10)
@@ -142,9 +142,9 @@ struct SnippetsSettingsView: View {
         store.delete(snippet.name) { result in
             switch result {
             case .success(let removed):
-                message = removed ? "已删除片段「\(snippet.name)」。" : "该片段已不在列表中，请刷新核对。"
+                message = removed ? L("已删除片段「\(snippet.name)」。") : L("该片段已不在列表中，请刷新核对。")
             case .failure(let error):
-                message = "删除未完成：\(error.localizedDescription)"
+                message = L("删除未完成：\(error.localizedDescription)")
             }
         }
     }
@@ -222,21 +222,21 @@ struct SnippetEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(draft.isNew ? "新增片段" : "编辑片段").font(.headline)
+            Text(draft.isNew ? L("新增片段") : L("编辑片段")).font(.headline)
             VStack(alignment: .leading, spacing: 4) {
-                Text("名称").font(.caption.weight(.medium))
-                TextField("例如：查看服务日志", text: $name)
+                Text(L("名称")).font(.caption.weight(.medium))
+                TextField(L("例如：查看服务日志"), text: $name)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("snippet-name")
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("命令").font(.caption.weight(.medium))
+                    Text(L("命令")).font(.caption.weight(.medium))
                     Spacer()
                     if let insertion {
                         Text(insertion.needsPreview
-                             ? "多行 · 插入后需自行确认，不会自动执行"
-                             : "单行 · 插入后停在提示符")
+                             ? L("多行 · 插入后需自行确认，不会自动执行")
+                             : L("单行 · 插入后停在提示符"))
                             .font(.caption2)
                             .foregroundStyle(insertion.needsPreview ? .orange : .secondary)
                     }
@@ -248,13 +248,13 @@ struct SnippetEditor: View {
                     .accessibilityIdentifier("snippet-command")
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text("说明（可选）").font(.caption.weight(.medium))
-                TextField("这个片段做什么", text: $description)
+                Text(L("说明（可选）")).font(.caption.weight(.medium))
+                TextField(L("这个片段做什么"), text: $description)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("snippet-description")
             }
             if let collision {
-                Label("已存在同名片段，保存会整条替换它的命令与说明。",
+                Label(L("已存在同名片段，保存会整条替换它的命令与说明。"),
                       systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange)
                     .accessibilityIdentifier("snippet-collision")
@@ -266,13 +266,13 @@ struct SnippetEditor: View {
                 Text(error).font(.callout).foregroundStyle(.red)
                     .accessibilityIdentifier("snippet-error")
             }
-            Text("片段只保存文本。插入时写入当前终端的光标位置，不按回车，也不会发往其它窗格。")
+            Text(L("片段只保存文本。插入时写入当前终端的光标位置，不按回车，也不会发往其它窗格。"))
                 .font(.caption2).foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                Button("取消", role: .cancel) { dismiss() }
+                Button(L("取消"), role: .cancel) { dismiss() }
                     .accessibilityIdentifier("snippet-cancel")
-                Button(collision == nil ? "保存" : "替换") { attemptSave() }
+                Button(collision == nil ? L("保存") : L("替换")) { attemptSave() }
                     .buttonStyle(.borderedProminent)
                     .disabled(request.validate() != nil)
                     .accessibilityIdentifier(collision == nil ? "snippet-save" : "snippet-replace")
@@ -280,12 +280,12 @@ struct SnippetEditor: View {
         }
         .padding(18)
         .frame(width: 480)
-        .confirmationDialog("替换同名片段「\(name)」？",
+        .confirmationDialog(L("替换同名片段「\(name)」？"),
                             isPresented: $confirmingReplace) {
-            Button("替换", role: .destructive) { save() }
-            Button("取消", role: .cancel) {}
+            Button(L("替换"), role: .destructive) { save() }
+            Button(L("取消"), role: .cancel) {}
         } message: {
-            Text("原有命令与说明会被这次的内容整条替换。")
+            Text(L("原有命令与说明会被这次的内容整条替换。"))
         }
     }
 
@@ -303,7 +303,7 @@ struct SnippetEditor: View {
             switch result {
             case .success:
                 dismiss()
-                done("已保存片段「\(request.name)」。")
+                done(L("已保存片段「\(request.name)」。"))
             case .failure(let failure):
                 error = failure.localizedDescription
             }

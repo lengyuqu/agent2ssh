@@ -11,11 +11,11 @@ enum AsciicastError: LocalizedError, Equatable, Sendable {
     var errorDescription: String? {
         switch self {
         case .empty:
-            "录制内容为空，无法回放。"
+            L("录制内容为空，无法回放。")
         case .header(let line, let reason):
-            "录制头无效（第 \(line) 行）：\(reason)"
+            L("录制头无效（第 \(line) 行）：\(reason)")
         case .event(let line, let reason):
-            "第 \(line) 行损坏：\(reason)"
+            L("第 \(line) 行损坏：\(reason)")
         }
     }
 }
@@ -61,17 +61,17 @@ struct AsciicastRecording: Equatable, Sendable {
         guard let first = lines.first else { throw AsciicastError.empty }
         guard let headerValue = try? JSONDecoder().decode(JSONValue.self, from: Data(first.text.utf8)),
               let header = headerValue.objectValue else {
-            throw AsciicastError.header(line: first.number, reason: "不是 JSON 对象")
+            throw AsciicastError.header(line: first.number, reason: L("不是 JSON 对象"))
         }
         let version = integer(header["version"])
         guard version == 2 else {
             throw AsciicastError.header(line: first.number,
-                                        reason: "不支持的 asciicast 版本（需要 2）")
+                                        reason: L("不支持的 asciicast 版本（需要 2）"))
         }
         let headerWidth = integer(header["width"]) ?? fallbackInfo?.width ?? 80
         let headerHeight = integer(header["height"]) ?? fallbackInfo?.height ?? 24
         guard headerWidth > 0, headerHeight > 0 else {
-            throw AsciicastError.header(line: first.number, reason: "宽高无效")
+            throw AsciicastError.header(line: first.number, reason: L("宽高无效"))
         }
 
         var events: [AsciicastEvent] = []
@@ -80,30 +80,30 @@ struct AsciicastRecording: Equatable, Sendable {
         for item in lines.dropFirst() {
             guard let value = try? JSONDecoder().decode(JSONValue.self, from: Data(item.text.utf8)),
                   let fields = value.arrayValue else {
-                throw AsciicastError.event(line: item.number, reason: "不是事件数组")
+                throw AsciicastError.event(line: item.number, reason: L("不是事件数组"))
             }
             guard fields.count >= 3, let time = number(fields[0]), time.isFinite, time >= 0 else {
-                throw AsciicastError.event(line: item.number, reason: "时间戳无效")
+                throw AsciicastError.event(line: item.number, reason: L("时间戳无效"))
             }
             guard let type = fields[1].stringValue else {
-                throw AsciicastError.event(line: item.number, reason: "事件类型无效")
+                throw AsciicastError.event(line: item.number, reason: L("事件类型无效"))
             }
             maxTime = max(maxTime, time)
             switch type {
             case "o":
                 guard let data = fields[2].stringValue else {
-                    throw AsciicastError.event(line: item.number, reason: "输出事件缺少字符串数据")
+                    throw AsciicastError.event(line: item.number, reason: L("输出事件缺少字符串数据"))
                 }
                 outputBytes += data.utf8.count
                 if !data.isEmpty { events.append(AsciicastEvent(time: time, kind: .output(data))) }
             case "r":
                 guard let spec = fields[2].stringValue else {
-                    throw AsciicastError.event(line: item.number, reason: "尺寸变化事件缺少数据")
+                    throw AsciicastError.event(line: item.number, reason: L("尺寸变化事件缺少数据"))
                 }
                 let parts = spec.lowercased().split(separator: "x")
                 guard parts.count == 2, let cols = Int(parts[0]), let rows = Int(parts[1]),
                       cols > 0, rows > 0 else {
-                    throw AsciicastError.event(line: item.number, reason: "尺寸变化格式应为 列x行")
+                    throw AsciicastError.event(line: item.number, reason: L("尺寸变化格式应为 列x行"))
                 }
                 events.append(AsciicastEvent(time: time, kind: .resize(cols: cols, rows: rows)))
             default:
@@ -238,7 +238,7 @@ final class RecordingPlayerModel {
 
         guard let service else {
             guard token == generation else { return }
-            phase = .failed("daemon 未连接，无法读取录制内容。")
+            phase = .failed(L("daemon 未连接，无法读取录制内容。"))
             return
         }
         do {
@@ -256,20 +256,20 @@ final class RecordingPlayerModel {
         } catch {
             guard token == generation else { return }
             if let parseError = error as? AsciicastError {
-                phase = .failed("录制损坏，无法回放：\(parseError.localizedDescription)")
+                phase = .failed(L("录制损坏，无法回放：\(parseError.localizedDescription)"))
             } else {
                 let failure = P3RequestFailure.classify(error)
                 switch failure {
                 case .unsupported:
-                    phase = .failed("录制不存在或已被删除。")
+                    phase = .failed(L("录制不存在或已被删除。"))
                 case .unauthorized:
-                    phase = .failed("当前令牌无权读取录制：需要不受限的管理员令牌。")
+                    phase = .failed(L("当前令牌无权读取录制：需要不受限的管理员令牌。"))
                 case .offline:
-                    phase = .failed("daemon 未连接，无法读取录制内容。")
+                    phase = .failed(L("daemon 未连接，无法读取录制内容。"))
                 case .resultUnknown:
-                    phase = .failed("读取录制时连接中断，请重试。")
+                    phase = .failed(L("读取录制时连接中断，请重试。"))
                 default:
-                    phase = .failed("读取录制失败：\(failure.daemonMessage)")
+                    phase = .failed(L("读取录制失败：\(failure.daemonMessage)"))
                 }
             }
         }

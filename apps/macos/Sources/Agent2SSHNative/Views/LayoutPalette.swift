@@ -50,14 +50,14 @@ struct LayoutPalette: View {
 
     private var header: some View {
         HStack {
-            Text("布局与工具栏").font(.headline)
+            Text(L("布局与工具栏")).font(.headline)
             Spacer()
             Text("macOS").font(.caption).foregroundStyle(.secondary)
             Button { dismiss() } label: {
                 Image(systemName: "xmark").frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("关闭布局设置")
+            .accessibilityLabel(L("关闭布局设置"))
             .accessibilityIdentifier("layout-close")
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
@@ -91,9 +91,9 @@ struct LayoutPalette: View {
 
     @ViewBuilder private var persistenceNote: some View {
         let (icon, text) = switch layout.state {
-        case .saved: ("checkmark.circle", "按模式自动保存 · \(layout.mode.shortcut)")
-        case .sessionOnly: ("exclamationmark.circle", "仅本次有效，布局偏好无法写入")
-        case .recovered: ("arrow.counterclockwise.circle", "旧偏好不可用，已回到默认布局")
+        case .saved: ("checkmark.circle", L("按模式自动保存 · \(layout.mode.shortcut)"))
+        case .sessionOnly: ("exclamationmark.circle", L("仅本次有效，布局偏好无法写入"))
+        case .recovered: ("arrow.counterclockwise.circle", L("旧偏好不可用，已回到默认布局"))
         }
         Label(text, systemImage: icon)
             .font(.caption)
@@ -124,7 +124,7 @@ struct LayoutPalette: View {
                 Text(region.title).font(.callout)
                     .foregroundStyle(shown ? Color.primary : .secondary)
                 if let blocked {
-                    Text("展开\(blocked.title)后生效").font(.caption2).foregroundStyle(.secondary)
+                    Text(L("展开\(blocked.title)后生效")).font(.caption2).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 4)
@@ -140,35 +140,35 @@ struct LayoutPalette: View {
 
     private var sizes: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("尺寸与操作").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(L("尺寸与操作")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             HStack {
-                Text("侧栏宽度").font(.callout).frame(width: 66, alignment: .leading)
+                Text(L("侧栏宽度")).font(.callout).frame(width: 66, alignment: .leading)
                 Slider(value: Binding(get: { layout.profile.width },
                                       set: { layout.setWidth($0) }),
                        in: LayoutLimits.sidebarWidth, step: 2)
-                    .accessibilityLabel("侧栏宽度")
+                    .accessibilityLabel(L("侧栏宽度"))
                     .accessibilityIdentifier("layout-width")
                 Text("\(Int(layout.profile.width)) pt")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     .frame(width: 48, alignment: .trailing)
             }
             HStack {
-                Text("文件高度").font(.callout).frame(width: 66, alignment: .leading)
+                Text(L("文件高度")).font(.callout).frame(width: 66, alignment: .leading)
                 Slider(value: Binding(get: { layout.profile.height },
                                       set: { layout.setHeight($0) }),
                        in: LayoutLimits.fileHeight, step: 0.01)
-                    .accessibilityLabel("文件高度")
+                    .accessibilityLabel(L("文件高度"))
                     .accessibilityIdentifier("layout-height")
                 Text("\(Int((layout.profile.height * 100).rounded()))%")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     .frame(width: 48, alignment: .trailing)
             }
-            Toggle("靠近边缘预览", isOn: Binding(get: { layout.profile.edgePreview },
+            Toggle(L("靠近边缘预览"), isOn: Binding(get: { layout.profile.edgePreview },
                                             set: { layout.setEdgePreview($0) }))
                 .toggleStyle(.switch).controlSize(.mini)
-                .help("指针靠近窗口边缘时临时显示对应面板，不改变布局偏好")
+                .help(L("指针靠近窗口边缘时临时显示对应面板，不改变布局偏好"))
                 .accessibilityIdentifier("layout-edge-preview")
-            Text("面板收起时，内部工具栏的设置仍会保留。")
+            Text(L("面板收起时，内部工具栏的设置仍会保留。"))
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }
@@ -178,12 +178,12 @@ struct LayoutPalette: View {
             Button {
                 layout.restoreDefaults()
             } label: {
-                Label("恢复\(layout.mode.title)默认", systemImage: "arrow.counterclockwise")
+                Label(L("恢复\(layout.mode.title)默认"), systemImage: "arrow.counterclockwise")
             }
-            .help("只重置当前模式的开关、尺寸与分组折叠")
+            .help(L("只重置当前模式的开关、尺寸与分组折叠"))
             .accessibilityIdentifier("layout-reset")
             Spacer()
-            Button("完成") { dismiss() }
+            Button(L("完成")) { dismiss() }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("layout-done")

@@ -12,10 +12,10 @@ final class CredentialStore {
 
         var label: String {
             switch self {
-            case .sending: "正在发送"
-            case .delivered: "已提交"
-            case .expired: "已过期"
-            case .unknown: "待确认"
+            case .sending: L("正在发送")
+            case .delivered: L("已提交")
+            case .expired: L("已过期")
+            case .unknown: L("待确认")
             }
         }
     }
@@ -47,8 +47,8 @@ final class CredentialStore {
     }
 
     func reset() {
-        if unlocking { unlockMessage = "解锁结果待确认，连接恢复后将重新读取状态。" }
-        if !answerTasks.isEmpty { promptMessage = "应答结果待确认，请查看原 SSH 操作。" }
+        if unlocking { unlockMessage = L("解锁结果待确认，连接恢复后将重新读取状态。") }
+        if !answerTasks.isEmpty { promptMessage = L("应答结果待确认，请查看原 SSH 操作。") }
         revision = nil
         daemon = nil
         supported = false
@@ -88,7 +88,7 @@ final class CredentialStore {
         } catch {
             guard self.revision == revision, !Task.isCancelled else { return }
             status = nil
-            if unlockMessage == nil { unlockMessage = "凭据状态暂时无法确认，请刷新。" }
+            if unlockMessage == nil { unlockMessage = L("凭据状态暂时无法确认，请刷新。") }
         }
     }
 
@@ -106,13 +106,13 @@ final class CredentialStore {
                 let result = try await daemon.post(CredentialStatus.self, "/secrets/unlock",
                                                    body: UnlockCredentials(intent: intent, password: password),
                                                    revision: revision, timeout: 30)
-                message = result.migrationWarning == nil ? nil : "凭据库已解锁，迁移现有明文凭据时出现问题。"
+                message = result.migrationWarning == nil ? nil : L("凭据库已解锁，迁移现有明文凭据时出现问题。")
             } catch let error as DaemonError where error.status == 400 && error.kind == .response {
-                message = "无法使用该主密码打开凭据库，请检查后重试。"
+                message = L("无法使用该主密码打开凭据库，请检查后重试。")
             } catch let error as DaemonError where error.status == 409 && error.kind == .response {
-                message = "凭据库状态已变化，正在重新确认。"
+                message = L("凭据库状态已变化，正在重新确认。")
             } catch {
-                message = "解锁结果待确认，正在重新读取凭据状态。"
+                message = L("解锁结果待确认，正在重新读取凭据状态。")
             }
             guard self.revision == revision, !Task.isCancelled else { return }
             self.unlockMessage = message
@@ -137,9 +137,9 @@ final class CredentialStore {
                 _ = try await daemon.post(CredentialStatus.self, "/secrets/change-password",
                                           body: ChangeMasterPassword(newPassword: password),
                                           revision: revision, timeout: 30)
-                message = "主密码已更新。请重新加载仍使用旧凭据状态的客户端，必要时用新主密码解锁。"
+                message = L("主密码已更新。请重新加载仍使用旧凭据状态的客户端，必要时用新主密码解锁。")
             } catch let error as DaemonError where error.kind == .resultUnknown {
-                message = "改密结果待确认。正在刷新凭据状态。请用另一个已锁定的客户端核对新主密码，再决定是否重试。"
+                message = L("改密结果待确认。正在刷新凭据状态。请用另一个已锁定的客户端核对新主密码，再决定是否重试。")
             } catch {
                 message = error.localizedDescription
             }
@@ -187,17 +187,17 @@ final class CredentialStore {
                                                   revision: revision)
                 if reply.nonce == nonce && reply.status == "responded" {
                     state = .delivered
-                    message = "已提交应答。请查看原 SSH 操作的结果。"
+                    message = L("已提交应答。请查看原 SSH 操作的结果。")
                 } else {
                     state = .unknown
-                    message = "应答结果待确认，请查看原 SSH 操作。"
+                    message = L("应答结果待确认，请查看原 SSH 操作。")
                 }
             } catch let error as DaemonError where error.status == 404 && error.kind == .response {
                 state = .expired
-                message = "该提示已过期或已被处理。"
+                message = L("该提示已过期或已被处理。")
             } catch {
                 state = .unknown
-                message = "应答结果待确认，请查看原 SSH 操作。"
+                message = L("应答结果待确认，请查看原 SSH 操作。")
             }
             guard self.revision == revision, !Task.isCancelled else { return }
             self.answerStates[nonce] = state

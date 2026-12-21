@@ -98,19 +98,19 @@ enum SessionFailure: Error, Equatable, Sendable {
     var text: String {
         switch self {
         case .routeMissing:
-            "这个本地服务没有会话接口。请在较新的版本中查看。"
+            L("这个本地服务没有会话接口。请在较新的版本中查看。")
         case .gone:
-            "会话已不存在，可能已被关闭或回收。"
+            L("会话已不存在，可能已被关闭或回收。")
         case .notPermitted:
-            "当前令牌无权访问这个会话。"
+            L("当前令牌无权访问这个会话。")
         case .gatePaused:
-            "执行已暂停，该操作需要先恢复执行。"
+            L("执行已暂停，该操作需要先恢复执行。")
         case .limited(let reason):
-            "已达执行限额：\(reason)"
+            L("已达执行限额：\(reason)")
         case .instanceChanged:
-            "本地服务实例已变化，请重新加载会话列表。"
+            L("本地服务实例已变化，请重新加载会话列表。")
         case .resultUnknown:
-            "结果未知：请求可能已送达本地服务；为避免重复执行不会自动重试，请先刷新核对状态或审计。"
+            L("结果未知：请求可能已送达本地服务；为避免重复执行不会自动重试，请先刷新核对状态或审计。")
         case .failed(let message):
             message
         }

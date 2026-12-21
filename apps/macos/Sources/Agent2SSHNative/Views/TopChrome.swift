@@ -6,10 +6,10 @@ enum ConsolePage: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .terminal: "终端"
-        case .activity: "活动"
-        case .audit: "审计"
-        case .credentials: "凭据"
+        case .terminal: L("终端")
+        case .activity: L("活动")
+        case .audit: L("审计")
+        case .credentials: L("凭据")
         }
     }
     var icon: String {
@@ -58,8 +58,8 @@ struct TopChrome: View {
                 Image(systemName: "sidebar.left").frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
-            .help(layout.shown(.side) ? "收起主机侧栏  ⌥⌘S" : "显示主机侧栏  ⌥⌘S")
-            .accessibilityLabel(layout.shown(.side) ? "收起主机侧栏" : "显示主机侧栏")
+            .help(layout.shown(.side) ? L("收起主机侧栏  ⌥⌘S") : L("显示主机侧栏  ⌥⌘S"))
+            .accessibilityLabel(layout.shown(.side) ? L("收起主机侧栏") : L("显示主机侧栏"))
             .accessibilityIdentifier("toggle-hosts")
 
             if layout.shown(.nav) {
@@ -167,7 +167,7 @@ struct TopChrome: View {
             .help("\(session.address) · \(session.status)")
             .accessibilityIdentifier("resident-target")
         } else {
-            Text("没有活动终端").font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(L("没有活动终端")).font(.system(size: 12)).foregroundStyle(.secondary)
         }
     }
 
@@ -178,7 +178,7 @@ struct TopChrome: View {
             HStack(spacing: 4) {
                 Image(systemName: "pause.fill").font(.system(size: 10))
                 if density != .compact {
-                    Text("执行已暂停 · 恢复").font(.system(size: 11))
+                    Text(L("执行已暂停 · 恢复")).font(.system(size: 11))
                 }
             }
             .foregroundStyle(.orange)
@@ -188,8 +188,8 @@ struct TopChrome: View {
         }
         .buttonStyle(.plain)
         .disabled(!workspace.available || workspace.gateChanging)
-        .help("执行已暂停，新的受控请求会被阻止。点按恢复执行。")
-        .accessibilityLabel("执行已暂停，恢复执行")
+        .help(L("执行已暂停，新的受控请求会被阻止。点按恢复执行。"))
+        .accessibilityLabel(L("执行已暂停，恢复执行"))
         .accessibilityIdentifier("gate-resume-quick")
     }
 
@@ -203,7 +203,7 @@ struct TopChrome: View {
             HStack(spacing: 4) {
                 Image(systemName: "exclamationmark.shield.fill").font(.system(size: 10))
                 if density != .compact {
-                    Text("审批：完全放行").font(.system(size: 11, weight: .medium))
+                    Text(L("审批：完全放行")).font(.system(size: 11, weight: .medium))
                 }
             }
             .foregroundStyle(.orange)
@@ -214,8 +214,8 @@ struct TopChrome: View {
                 .strokeBorder(Color.orange.opacity(0.55), lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .help("审批模式为「完全放行」：审批卡片会被跳过，但已阻止的规则、执行门禁和审计仍然生效。点按打开审批侧栏可切回询问。")
-        .accessibilityLabel("审批模式为完全放行，点按打开审批侧栏")
+        .help(L("审批模式为「完全放行」：审批卡片会被跳过，但已阻止的规则、执行门禁和审计仍然生效。点按打开审批侧栏可切回询问。"))
+        .accessibilityLabel(L("审批模式为完全放行，点按打开审批侧栏"))
         .accessibilityIdentifier("approval-full-badge")
     }
 
@@ -236,8 +236,8 @@ struct TopChrome: View {
             .frame(height: 24)
         }
         .buttonStyle(.plain)
-        .help(count > 0 ? "\(count) 个待审批请求  ⌥⌘A" : "审批请求与最近处理记录  ⌥⌘A")
-        .accessibilityLabel(count > 0 ? "审批，\(count) 个待处理" : "审批")
+        .help(count > 0 ? L("\(count) 个待审批请求  ⌥⌘A") : L("审批请求与最近处理记录  ⌥⌘A"))
+        .accessibilityLabel(count > 0 ? L("审批，\(count) 个待处理") : L("审批"))
         .accessibilityIdentifier("toggle-approvals")
     }
 
@@ -255,8 +255,8 @@ struct TopChrome: View {
             .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
         }
         .buttonStyle(.plain)
-        .help("布局与工具栏  ⌥⌘L")
-        .accessibilityLabel("布局与工具栏，当前\(mode.title)")
+        .help(L("布局与工具栏  ⌥⌘L"))
+        .accessibilityLabel(L("布局与工具栏，当前\(mode.title)"))
         .accessibilityIdentifier("layout-button")
         .popover(isPresented: $paletteOpen, arrowEdge: .bottom) {
             LayoutPalette(layout: layout)
@@ -265,14 +265,14 @@ struct TopChrome: View {
 
     private var exitFocusButton: some View {
         Button(action: leaveFocus) {
-            Label("退出专注", systemImage: "arrow.down.right.and.arrow.up.left")
+            Label(L("退出专注"), systemImage: "arrow.down.right.and.arrow.up.left")
                 .font(.system(size: 12))
                 .padding(.horizontal, 7)
                 .frame(height: 24)
                 .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 5))
         }
         .buttonStyle(.plain)
-        .help("回到进入专注前的布局  ⌥⌘3")
+        .help(L("回到进入专注前的布局  ⌥⌘3"))
         .accessibilityIdentifier("exit-focus")
     }
 
@@ -282,8 +282,8 @@ struct TopChrome: View {
                 .frame(width: 24, height: 24)
         }
         .buttonStyle(.plain)
-        .help("打开设置  ⌘,")
-        .accessibilityLabel("设置")
+        .help(L("打开设置  ⌘,"))
+        .accessibilityLabel(L("设置"))
         .accessibilityIdentifier("open-settings")
     }
 

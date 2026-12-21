@@ -33,8 +33,8 @@ struct SessionsView: View {
             Divider()
             if layout.shown(.activity) {
                 Picker("", selection: $kind) {
-                    Text("持久终端").tag(SessionKind.persistent)
-                    Text("常驻 Shell").tag(SessionKind.resident)
+                    Text(L("持久终端")).tag(SessionKind.persistent)
+                    Text(L("常驻 Shell")).tag(SessionKind.resident)
                 }
                 .pickerStyle(.segmented).labelsHidden()
                 .padding(.horizontal, 12).padding(.vertical, 6)
@@ -121,18 +121,18 @@ struct SessionsView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("会话").font(.headline)
+            Text(L("会话")).font(.headline)
             if store.persistentLoading || store.residentLoading {
                 ProgressView().controlSize(.mini)
             }
             Spacer()
-            TextField("搜索主机或 ID", text: $query)
+            TextField(L("搜索主机或 ID"), text: $query)
                 .textFieldStyle(.roundedBorder).font(.caption)
                 .frame(minWidth: 90, idealWidth: 140, maxWidth: 190)
                 .accessibilityIdentifier("session-search")
-            Button("刷新", systemImage: "arrow.clockwise") { store.load() }
+            Button(L("刷新"), systemImage: "arrow.clockwise") { store.load() }
                 .labelStyle(.iconOnly).buttonStyle(.borderless)
-                .help("重新读取会话列表。不会读取任何输出。")
+                .help(L("重新读取会话列表。不会读取任何输出。"))
                 .accessibilityIdentifier("session-refresh")
             RegionFoldButton(region: .activity, shown: layout.shown(.activity)) {
                 layout.set(.activity, shown: !layout.shown(.activity))
@@ -148,8 +148,8 @@ struct SessionsView: View {
             failureState(failure, retry: { store.load() })
         } else if store.persistentLoaded && filteredPersistent.isEmpty {
             emptyState(store.persistent.isEmpty
-                       ? "当前没有持久终端会话。可用 CLI 或 MCP 打开后在这里查看。"
-                       : "没有匹配的会话。")
+                       ? L("当前没有持久终端会话。可用 CLI 或 MCP 打开后在这里查看。")
+                       : L("没有匹配的会话。"))
         } else {
             List(selection: $selected) {
                 ForEach(filteredPersistent) { session in
@@ -180,7 +180,7 @@ struct SessionsView: View {
             }
             Spacer(minLength: 4)
             if let result = store.reads[session.id] {
-                Text(result.isEmpty ? "已读取 · 0 字节" : "已读取 · \(result.bytes) 字节")
+                Text(result.isEmpty ? L("已读取 · 0 字节") : L("已读取 · \(result.bytes) 字节"))
                     .font(.caption2).foregroundStyle(.secondary)
             }
             Button {
@@ -190,7 +190,7 @@ struct SessionsView: View {
                 Image(systemName: "doc.on.doc").font(.caption2)
             }
             .buttonStyle(.borderless)
-            .help("复制会话 ID")
+            .help(L("复制会话 ID"))
             .accessibilityIdentifier("session-copy-\(session.id)")
         }
         .contentShape(Rectangle())
@@ -208,16 +208,16 @@ struct SessionsView: View {
                     Text(shortID(session.id)).font(.system(.caption2, design: .monospaced))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("读取一次") {
+                    Button(L("读取一次")) {
                         // Only opens the consuming-read confirmation; the GET
                         // happens solely from the explicit confirm action.
                         store.requestRead(session.id, host: session.host)
                     }
                     .buttonStyle(.borderless).font(.caption)
                     .disabled(store.reading != nil || store.readPrompt != nil)
-                    .help("取走这个会话当前累积的输出。其他客户端可能因此读不到这部分内容。")
+                    .help(L("取走这个会话当前累积的输出。其他客户端可能因此读不到这部分内容。"))
                     .accessibilityIdentifier("session-read-once")
-                    Button("关闭会话…") {
+                    Button(L("关闭会话…")) {
                         closing = CloseTarget(id: session.id, name: session.host,
                                               host: session.host, resident: false)
                     }
@@ -235,7 +235,7 @@ struct SessionsView: View {
         if store.reading == session.id {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
-                Text("正在读取…").font(.caption).foregroundStyle(.secondary)
+                Text(L("正在读取…")).font(.caption).foregroundStyle(.secondary)
             }
             .accessibilityIdentifier("session-reading")
         } else if let result = store.reads[session.id] {
@@ -246,16 +246,16 @@ struct SessionsView: View {
                         .textSelection(.enabled)
                     if result.consumedUnknown {
                         // A transport failure may still have consumed the buffer.
-                        Text("这次读取可能已经取走了输出，但没有收到回复。为避免重复取走，不会自动重试。")
+                        Text(L("这次读取可能已经取走了输出，但没有收到回复。为避免重复取走，不会自动重试。"))
                             .font(.caption2).foregroundStyle(.secondary)
                             .accessibilityIdentifier("session-read-uncertain")
                     }
                 } else if result.output.isEmpty {
-                    Text("这次没有新的输出（0 字节）。")
+                    Text(L("这次没有新的输出（0 字节）。"))
                         .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("session-read-empty")
                 } else {
-                    Text("本次读取 \(result.bytes) 字节 · \(result.at.formatted(date: .omitted, time: .standard))")
+                    Text(L("本次读取 \(result.bytes) 字节 · \(result.at.formatted(date: .omitted, time: .standard))"))
                         .font(.caption2).foregroundStyle(.secondary)
                     ScrollView {
                         Text(result.output)
@@ -268,7 +268,7 @@ struct SessionsView: View {
                 }
             }
         } else {
-            Text("选中不会读取输出。点「读取一次」并确认后才会取走这个会话当前累积的内容。")
+            Text(L("选中不会读取输出。点「读取一次」并确认后才会取走这个会话当前累积的内容。"))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("session-read-hint")
@@ -279,25 +279,25 @@ struct SessionsView: View {
         if store.writeEnabled == session.id {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    TextField("一行命令", text: $writeLine)
+                    TextField(L("一行命令"), text: $writeLine)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(.caption, design: .monospaced))
                         .accessibilityIdentifier("session-write-input")
                     if store.writing == session.id {
                         ProgressView().controlSize(.mini)
                     }
-                    Button("提交") { submitWrite(session) }
+                    Button(L("提交")) { submitWrite(session) }
                         .buttonStyle(.borderless).font(.caption)
                         .disabled(writeLine.trimmingCharacters(in: .whitespaces).isEmpty
                                   || store.writing != nil)
                         .accessibilityIdentifier("session-write-submit")
-                    Button("关闭写入") {
+                    Button(L("关闭写入")) {
                         store.disableWrite(); writeLine = ""; writeMessage = nil
                     }
                     .buttonStyle(.borderless).font(.caption)
                     .accessibilityIdentifier("session-write-off")
                 }
-                Text("将写入共享会话 \(shortID(session.id))（主机 \(session.host)）。其他客户端也会看到这段输入。客户端会按持久终端协议恰好追加一个行结束符。提交成功只代表输入已被接受，不代表远端命令执行成功。")
+                Text(L("将写入共享会话 \(shortID(session.id))（主机 \(session.host)）。其他客户端也会看到这段输入。客户端会按持久终端协议恰好追加一个行结束符。提交成功只代表输入已被接受，不代表远端命令执行成功。"))
                     .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let message = writeMessage {
@@ -307,11 +307,11 @@ struct SessionsView: View {
                 }
             }
         } else {
-            Button("允许写入…") {
+            Button(L("允许写入…")) {
                 store.enableWrite(session.id); writeLine = ""; writeMessage = nil
             }
             .buttonStyle(.borderless).font(.caption)
-            .help("允许后才可以向这个会话提交一行命令。默认关闭，并绑定当前会话与本地服务实例。")
+            .help(L("允许后才可以向这个会话提交一行命令。默认关闭，并绑定当前会话与本地服务实例。"))
             .accessibilityIdentifier("session-write-enable")
         }
     }
@@ -332,14 +332,14 @@ struct SessionsView: View {
             case nil:
                 if writeLine == line {
                     writeLine = ""
-                    writeMessage = "输入已提交给本地服务（已按持久终端协议追加一个行结束符；不代表远端命令已执行）。"
+                    writeMessage = L("输入已提交给本地服务（已按持久终端协议追加一个行结束符；不代表远端命令已执行）。")
                 } else {
                     // A new draft typed while the request was in flight is
                     // kept intact rather than cleared by the late reply.
-                    writeMessage = "上一行已提交给本地服务（不代表远端命令已执行）；当前输入保留为新草稿。"
+                    writeMessage = L("上一行已提交给本地服务（不代表远端命令已执行）；当前输入保留为新草稿。")
                 }
             case .resultUnknown?:
-                writeMessage = "写入结果未知：请求可能已送达；不会自动重试。请核对会话输出或审计后再决定。"
+                writeMessage = L("写入结果未知：请求可能已送达；不会自动重试。请核对会话输出或审计后再决定。")
             case let failure?:
                 writeMessage = failure.text
             }
@@ -353,8 +353,8 @@ struct SessionsView: View {
             failureState(failure, retry: { store.load() })
         } else if store.residentLoaded && filteredResident.isEmpty {
             emptyState(store.resident.isEmpty
-                       ? "当前没有常驻 Shell。它由本地执行环境创建，本轮只观察与关闭。"
-                       : "没有匹配的会话。")
+                       ? L("当前没有常驻 Shell。它由本地执行环境创建，本轮只观察与关闭。")
+                       : L("没有匹配的会话。"))
         } else {
             List(selection: Binding(
                 get: { store.residentDetail?.id },
@@ -390,7 +390,7 @@ struct SessionsView: View {
             Circle()
                 .fill(shell.dead ? Color.secondary : Color.green)
                 .frame(width: 6, height: 6)
-                .accessibilityLabel(shell.dead ? "已退出" : "存活")
+                .accessibilityLabel(shell.dead ? L("已退出") : L("存活"))
             VStack(alignment: .leading, spacing: 1) {
                 Text(shell.label.isEmpty ? shell.environment : shell.label).font(.callout)
                 Text("\(shell.environment) · \(shortID(shell.id))")
@@ -399,7 +399,7 @@ struct SessionsView: View {
             }
             Spacer(minLength: 4)
             if let idle = shell.idleSecs {
-                Text("空闲 \(idle)s").font(.caption2).foregroundStyle(.secondary)
+                Text(L("空闲 \(idle)s")).font(.caption2).foregroundStyle(.secondary)
             }
             Button {
                 closing = CloseTarget(id: shell.id, name: shell.label.isEmpty ? shell.environment : shell.label,
@@ -408,7 +408,7 @@ struct SessionsView: View {
                 Image(systemName: "xmark.circle").font(.caption2)
             }
             .buttonStyle(.borderless)
-            .help("关闭这个常驻 Shell")
+            .help(L("关闭这个常驻 Shell"))
             .accessibilityIdentifier("resident-close-\(shell.id)")
         }
         .contentShape(Rectangle())
@@ -427,16 +427,16 @@ struct SessionsView: View {
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundStyle(.secondary)
                     if detail.dead {
-                        Label("已退出", systemImage: "bolt.slash").font(.caption2)
+                        Label(L("已退出"), systemImage: "bolt.slash").font(.caption2)
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("resident-dead")
                     }
                     if store.residentPolling { ProgressView().controlSize(.mini) }
                     Spacer()
                     if let idle = detail.idleSecs {
-                        Text("空闲 \(idle)s").font(.caption2).foregroundStyle(.secondary)
+                        Text(L("空闲 \(idle)s")).font(.caption2).foregroundStyle(.secondary)
                     }
-                    Button("关闭会话…") {
+                    Button(L("关闭会话…")) {
                         closing = CloseTarget(id: detail.id,
                                               name: detail.label.isEmpty ? detail.environment : detail.label,
                                               host: detail.environment, resident: true)
@@ -445,18 +445,18 @@ struct SessionsView: View {
                     .accessibilityIdentifier("resident-close")
                 }
                 if store.residentDetailStale, let failure = store.residentDetailError {
-                    Label("显示的是上一次成功的快照：\(failure.text)",
+                    Label(L("显示的是上一次成功的快照：\(failure.text)"),
                           systemImage: "clock.arrow.circlepath")
                         .font(.caption2).foregroundStyle(.orange)
                         .accessibilityIdentifier("resident-stale")
                 }
                 if detail.truncated {
-                    Text("输出已截断，中间丢弃约 \(detail.droppedBytes ?? 0) 字节。")
+                    Text(L("输出已截断，中间丢弃约 \(detail.droppedBytes ?? 0) 字节。"))
                         .font(.caption2).foregroundStyle(.orange)
                         .accessibilityIdentifier("resident-truncated")
                 }
                 if detail.output.isEmpty {
-                    Text("这个常驻 Shell 的滚动缓冲当前为空。")
+                    Text(L("这个常驻 Shell 的滚动缓冲当前为空。"))
                         .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("resident-empty")
                 } else {
@@ -490,7 +490,7 @@ struct SessionsView: View {
                 .padding(.horizontal, 16)
                 .accessibilityIdentifier("session-failure")
             if failure != .routeMissing && failure != .notPermitted {
-                Button("重试") { retry() }.buttonStyle(.link).font(.caption)
+                Button(L("重试")) { retry() }.buttonStyle(.link).font(.caption)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -515,17 +515,17 @@ struct SessionsView: View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text("读取一次会话输出？").fontWeight(.semibold)
-                Text("将取走会话 \(shortID(prompt.sessionId))（主机 \(prompt.host)）当前累积的共享输出缓冲，其他客户端可能之后无法再读取这部分内容。若回复丢失，不会自动重读。")
+                Text(L("读取一次会话输出？")).fontWeight(.semibold)
+                Text(L("将取走会话 \(shortID(prompt.sessionId))（主机 \(prompt.host)）当前累积的共享输出缓冲，其他客户端可能之后无法再读取这部分内容。若回复丢失，不会自动重读。"))
                     .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("session-read-warning")
             }
             Spacer(minLength: 4)
-            Button("取消") { store.cancelReadPrompt() }
+            Button(L("取消")) { store.cancelReadPrompt() }
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("session-read-cancel")
-            Button("读取一次（取走缓冲）", role: .destructive) { store.confirmReadPrompt() }
+            Button(L("读取一次（取走缓冲）"), role: .destructive) { store.confirmReadPrompt() }
                 .buttonStyle(.bordered).tint(.red)
                 .accessibilityIdentifier("session-read-confirm")
         }
@@ -537,20 +537,20 @@ struct SessionsView: View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text("关闭这个\(target.resident ? "常驻 Shell" : "持久终端")？").fontWeight(.semibold)
+                Text(L("关闭这个\(target.resident ? L("常驻 Shell") : L("持久终端"))？")).fontWeight(.semibold)
                 Text("\(target.host) · \(target.id)")
                     .font(.system(.caption2, design: .monospaced))
                     .lineLimit(2).textSelection(.enabled)
                 Text(target.resident
-                     ? "会结束这个本机 shell 及其正在运行的命令。其他客户端会失去这个会话。"
-                     : "会结束远端 PTY 及其中的进程。其他正在使用这个会话的客户端会断开。")
+                     ? L("会结束这个本机 shell 及其正在运行的命令。其他客户端会失去这个会话。")
+                     : L("会结束远端 PTY 及其中的进程。其他正在使用这个会话的客户端会断开。"))
                     .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
-            Button("取消") { closing = nil }
+            Button(L("取消")) { closing = nil }
                 .accessibilityIdentifier("session-close-cancel")
-            Button("关闭", role: .destructive) { performClose(target) }
+            Button(L("关闭"), role: .destructive) { performClose(target) }
                 .buttonStyle(.bordered).tint(.red)
                 .disabled(store.closing != nil)
                 .accessibilityIdentifier("session-close-confirm")

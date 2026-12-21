@@ -129,7 +129,7 @@ enum RemotePreviewInterpretation {
         guard let content = result.content else {
             // No `content` and neither flag set is not an empty file; the
             // daemon did not send text, and claiming otherwise would be a lie.
-            return .unreadable(.failed("daemon 返回了元数据但没有内容。"))
+            return .unreadable(.failed(L("daemon 返回了元数据但没有内容。")))
         }
         return content.isEmpty ? .empty : .text(content)
     }

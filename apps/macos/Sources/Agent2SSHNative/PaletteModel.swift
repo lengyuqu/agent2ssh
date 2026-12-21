@@ -1,0 +1,734 @@
+import Foundation
+
+enum PaletteGroup: String, CaseIterable, Identifiable, Comparable, Sendable {
+    case pages, hosts, terminal, approvals, tools, settings, snippets, mcp, other
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .pages: L("页面")
+        case .hosts: L("主机")
+        case .terminal: L("终端标签与窗格")
+        case .approvals: L("待审批")
+        case .tools: L("工具与窗口")
+        case .settings: L("设置")
+        case .snippets: L("命令片段")
+        case .mcp: L("MCP 工具")
+        case .other: L("布局与操作")
+        }
+    }
+    private var rank: Int {
+        switch self {
+        case .pages: 0
+        case .hosts: 1
+        case .terminal: 2
+        case .approvals: 3
+        case .tools: 4
+        case .settings: 5
+        case .snippets: 6
+        case .mcp: 7
+        case .other: 8
+        }
+    }
+    static func < (lhs: PaletteGroup, rhs: PaletteGroup) -> Bool { lhs.rank < rhs.rank }
+}
+
+enum PaletteDestination: Equatable {
+    case page(ConsolePage)
+    case activity(TunnelSection)
+    case settings(SettingsSection)
+    case hostConnect(String)
+    case hostLocate(String)
+    case selectSession(UUID)
+    case approval(String)
+    case openExecution(host: String?)
+    case openPlaybooks
+    case openTopology
+    case newHost
+    case importConfig
+    case newTunnel(host: String?)
+    case openFiles
+    case openBroadcast
+    case insertSnippet(Snippet)
+    case searchHosts
+    case toggleSidebar
+    case toggleApprovals
+    case layoutPalette
+    case layoutMode(LayoutMode)
+    case newTab
+    case split(TerminalSplitDirection)
+    case refresh
+}
+
+enum PaletteAvailability: Equatable {
+    case enabled
+    case disabled(String)
+
+    var isEnabled: Bool { self == .enabled }
+    var reason: String? {
+        if case .disabled(let reason) = self { return reason }
+        return nil
+    }
+}
+
+struct PaletteCommand: Identifiable, Equatable {
+    let id: String
+    let group: PaletteGroup
+    let title: String
+    let detail: String
+    let shortcut: String?
+    let systemImage: String
+    let keywords: [String]
+    let availability: PaletteAvailability
+    let destination: PaletteDestination
+
+    var isEnabled: Bool { availability.isEnabled }
+}
+
+/// Pure filtering and keyboard state for the command palette, kept out of the
+/// view so IME guards, selection stability and MCP lookup are testable.
+enum PaletteSearch {
+    static func isMCPQuery(_ raw: String) -> Bool {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
+    }
+
+    static func normalized(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static func mcpTerm(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(">") else { return "" }
+        return trimmed.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func haystack(_ command: PaletteCommand) -> String {
+        ([command.title, command.detail, command.group.title, command.shortcut ?? ""] + command.keywords)
+            .joined(separator: " ")
+            .lowercased()
+    }
+
+    /// Keep the same group order as the rendered list, including for an empty
+    /// query. Rank title matches within each group so arrow keys follow rows.
+    static func filter(_ commands: [PaletteCommand], query: String) -> [PaletteCommand] {
+        let tokens = normalized(query).split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else {
+            let groups = Dictionary(grouping: commands, by: \.group)
+            return PaletteGroup.allCases.flatMap { groups[$0] ?? [] }
+        }
+        var scored: [(Int, Int, PaletteCommand)] = []
+        for (index, command) in commands.enumerated() {
+            let text = haystack(command)
+            guard tokens.allSatisfy({ text.contains($0) }) else { continue }
+            let title = command.title.lowercased()
+            let score: Int
+            if title.hasPrefix(tokens[0]) { score = 0 }
+            else if title.contains(tokens[0]) { score = 1 }
+            else { score = 2 }
+            scored.append((score, index, command))
+        }
+        return scored.sorted { left, right in
+            if left.2.group != right.2.group { return left.2.group < right.2.group }
+            if left.0 != right.0 { return left.0 < right.0 }
+            return left.1 < right.1
+        }.map(\.2)
+    }
+
+    static func mcpResults(_ entries: [McpPaletteEntry], query: String) -> [McpPaletteEntry] {
+        let term = mcpTerm(query)
+        guard !term.isEmpty else { return entries }
+        let tokens = term.split(whereSeparator: \.isWhitespace).map(String.init)
+        return entries.filter { entry in
+            let text = ([entry.tool, entry.title, entry.summary, entry.note] + entry.keywords)
+                .joined(separator: " ").lowercased()
+            return tokens.allSatisfy { text.contains($0) }
+        }
+    }
+}
+
+enum PaletteKey: Equatable, Sendable {
+    case up, down, returnKey, escape
+}
+
+enum PaletteKeyDecision: Equatable, Sendable {
+    case handledByIME
+    case move(Int)
+    case execute
+    case clearQuery
+    case close
+    case passThrough
+}
+
+enum PaletteEventRouter {
+    /// AppKit key codes for the four keys the palette steals from the field
+    /// editor. Everything else stays with the text field and the input method.
+    static func paletteKey(forKeyCode code: UInt16) -> PaletteKey? {
+        switch code {
+        case 126: .up
+        case 125: .down
+        case 36, 76: .returnKey
+        case 53: .escape
+        default: nil
+        }
+    }
+}
+
+enum PaletteKeyPolicy {
+    /// IME composition wins first: Enter and arrows during marked text never
+    /// reach the list or the terminal. Escape clears the query before closing
+    /// the panel, so layered dismissal is predictable.
+    static func decide(_ key: PaletteKey, isComposing: Bool, query: String,
+                       hasSelection: Bool, resultCount: Int) -> PaletteKeyDecision {
+        if isComposing { return .handledByIME }
+        switch key {
+        case .up: return resultCount > 0 ? .move(-1) : .passThrough
+        case .down: return resultCount > 0 ? .move(1) : .passThrough
+        case .returnKey: return hasSelection ? .execute : .passThrough
+        case .escape: return query.isEmpty ? .close : .clearQuery
+        }
+    }
+}
+
+/// Selection state keyed by command id, never by row index. A refresh that
+/// removes the selected object clears the selection instead of silently
+/// pointing at whatever slid into that row.
+struct PaletteState: Equatable {
+    var query = "" {
+        didSet {
+            if query != oldValue {
+                selection = nil
+                suggestFirst = true
+            }
+        }
+    }
+    private var selection: PaletteCommand?
+    private var suggestFirst = true
+    var selectedID: String? { selection?.id }
+    private(set) var openedRevision: UUID?
+
+    init(query: String = "", openedRevision: UUID? = nil) {
+        self.query = query
+        self.openedRevision = openedRevision
+    }
+
+    mutating func syncRevision(_ revision: UUID?) {
+        guard openedRevision != revision else { return }
+        openedRevision = revision
+        selection = nil
+        suggestFirst = false
+    }
+
+    /// Only opening the palette or editing the query selects a default row.
+    /// A background refresh must never substitute a different action. Comparing
+    /// the full row also catches a changed destination behind the same id.
+    @discardableResult
+    mutating func refresh(results: [PaletteCommand]) -> Bool {
+        let previous = selection
+        if suggestFirst {
+            selection = results.first(where: \.isEnabled) ?? results.first
+            suggestFirst = false
+        } else if let selection, !results.contains(selection) {
+            self.selection = nil
+        }
+        return previous != selection
+    }
+
+    mutating func move(_ delta: Int, results: [PaletteCommand]) {
+        suggestFirst = false
+        guard !results.isEmpty else { selection = nil; return }
+        if let selection, let index = results.firstIndex(of: selection) {
+            self.selection = results[(index + delta % results.count + results.count) % results.count]
+        } else {
+            selection = delta >= 0 ? results.first : results.last
+        }
+    }
+
+    func selected(in results: [PaletteCommand]) -> PaletteCommand? {
+        guard let selection, results.contains(selection) else { return nil }
+        return selection
+    }
+}
+
+/// One MCP tool and the native entry it maps to, if any. A tool without a
+/// native surface stays listed with an explicit explanation; the palette never
+/// invokes a tool or pretends a missing UI exists.
+struct McpPaletteEntry: Identifiable, Equatable, Sendable {
+    let tool: String
+    let title: String
+    let summary: String
+    let destination: McpPaletteDestination?
+    let note: String
+    let keywords: [String]
+
+    var id: String { tool }
+}
+
+enum McpPaletteDestination: Equatable, Sendable {
+    case page(ConsolePage)
+    case activity(TunnelSection)
+    case settings(SettingsSection)
+    case topology
+    case openExecution
+    case openPlaybooks
+    case newHost
+    case newTunnel
+    case openFiles
+    case openTunnels
+    case sessions
+    case settingsSnippets
+    case settingsDiagnostics
+    case settingsConfigSync
+    case settingsSecurity
+    case settingsTerminalRules
+    case settingsConnection
+    case settingsNotifications
+    case importConfig
+    case overview
+}
+
+enum McpPaletteDirectory {
+    private static func host(_ tool: String, _ title: String, _ summary: String,
+                             _ destination: McpPaletteDestination?,
+                             _ note: String = L("仅跳转到对应界面，不会自动调用该工具。"),
+                             _ keywords: [String] = []) -> McpPaletteEntry {
+        McpPaletteEntry(tool: tool, title: title, summary: summary, destination: destination,
+                        note: destination == nil ? note : L("选择后仅打开对应原生界面，不会调用 MCP 工具或自动执行。"), keywords: keywords)
+    }
+
+    /// Mirrors `src-tauri/src/bin/agent2ssh_mcp/catalog.rs` (76 tools). Tests
+    /// assert every tool name from that catalog appears here.
+    // These strings are resolved at runtime. Do not freeze the first locale.
+    static var entries: [McpPaletteEntry] {
+        [
+            // Core
+            host("ssh_list_hosts", L("查看主机列表"), L("列出已配置的 SSH 主机"), .overview, "", ["hosts"]),
+            host("ssh_add_host", L("新增主机"), L("添加一条 SSH 主机配置"), .newHost, "", ["host"]),
+            host("ssh_exec", L("执行命令"), L("在单个主机上非交互执行命令"), .openExecution, "", ["exec", "command"]),
+            host("ssh_exec_multi", L("批量执行命令"), L("在多个主机上并发执行同一命令"), .openExecution, "", ["batch", "multi"]),
+            host("ssh_ping", L("主机连通性检查"), L("检查主机 SSH 连通性"), .openExecution, "", ["ping"]),
+            host("ssh_risk_check", L("命令风险检查"), L("检查命令的风险等级"), .openExecution, "", ["risk"]),
+            host("ssh_audit", L("审计记录"), L("查询执行与审批审计"), .page(.audit), "", ["audit"]),
+            host("ssh_sftp_ls", L("列出远端目录"), L("通过 SFTP 列出远端目录内容"), .openFiles, "", ["sftp", "files"]),
+            host("ssh_sftp_stat", L("查看远端文件信息"), L("查询远端文件状态"), .openFiles, "", ["sftp", "stat"]),
+            host("ssh_sftp_mkdir", L("新建远端目录"), L("在远端创建目录"), .openFiles, "", ["sftp"]),
+            host("ssh_sftp_rename", L("重命名远端文件"), L("重命名远端文件或目录"), .openFiles, "", ["sftp"]),
+            host("ssh_sftp_rm", L("删除远端文件"), L("删除远端文件"), .openFiles, "", ["sftp"]),
+            host("ssh_sftp_upload", L("上传文件"), L("上传本地文件到远端"), .openFiles, "", ["sftp", "upload"]),
+            host("ssh_sftp_download", L("下载文件"), L("从远端下载文件到本机"), .openFiles, "", ["sftp", "download"]),
+            host("ssh_session_open", L("打开持久终端会话"), L("打开 daemon 持久 PTY 会话"), .sessions, "", ["session", "pty"]),
+            host("ssh_session_write", L("写入持久会话"), L("向持久会话写入输入"), .sessions, "", ["session"]),
+            host("ssh_session_read", L("读取持久会话"), L("读取持久会话输出"), .sessions, "", ["session"]),
+            host("ssh_session_close", L("关闭持久会话"), L("关闭持久 PTY 会话"), .sessions, "", ["session"]),
+            host("ssh_session_list", L("持久会话列表"), L("列出 daemon 持久会话"), .sessions, "", ["session"]),
+            host("ssh_connect", L("保持 SSH 连接"), L("建立并保持一条 SSH 连接"), .topology, L("原生界面中请在主机栏或拓扑详情里手动操作连接。"), ["connection"]),
+            host("ssh_disconnect", L("断开保持连接"), L("断开已保持的 SSH 连接"), .topology, L("原生界面中请在主机栏或拓扑详情里手动断开。"), ["connection"]),
+            host("ssh_connection_status", L("连接状态"), L("查看主机的实际连接状态"), .topology, "", ["connections", "status"]),
+            host("local_exec", L("本机执行命令"), L("在本机或本机环境中执行命令"), .openExecution, "", ["local"]),
+            host("resident_session_open", L("打开常驻会话"), L("打开常驻 Shell 会话"), .sessions, "", ["resident"]),
+            host("resident_session_exec", L("常驻会话执行"), L("在常驻会话中执行命令"), .sessions, "", ["resident"]),
+            host("resident_session_close", L("关闭常驻会话"), L("关闭常驻 Shell 会话"), .sessions, "", ["resident"]),
+            // Ops
+            host("ssh_exec_compare", L("执行结果对比"), L("对比多台主机的执行结果"), .openExecution, "", ["compare"]),
+            host("ssh_preview_exec", L("执行预演"), L("预览执行风险与审批需求"), .openExecution, "", ["preview"]),
+            host("ssh_sftp_rmdir", L("删除远端目录"), L("删除远端空目录"), .openFiles, "", ["sftp"]),
+            host("ssh_sftp_rm_rf", L("递归删除远端目录"), L("递归删除远端目录"), .openFiles, "", ["sftp"]),
+            host("ssh_forward_add", L("新建隧道"), L("添加端口转发规则"), .newTunnel, "", ["forward", "tunnel"]),
+            host("ssh_forward_list", L("隧道列表"), L("列出端口转发规则与统计"), .openTunnels, "", ["forward", "tunnel"]),
+            host("ssh_forward_remove", L("删除隧道"), L("删除端口转发规则"), .openTunnels, "", ["forward", "tunnel"]),
+            host("ssh_playbook_list", L("Playbooks 列表"), L("列出剧本"), .openPlaybooks, "", ["playbook"]),
+            host("ssh_playbook_run", L("运行 Playbook"), L("运行已确认的剧本"), .openPlaybooks, "", ["playbook"]),
+            host("ssh_playbook_dry_run", L("预演 Playbook"), L("预演剧本而不执行"), .openPlaybooks, "", ["playbook"]),
+            host("ssh_snippet_list", L("命令片段列表"), L("列出已保存的命令片段"), .settingsSnippets, "", ["snippet"]),
+            host("ssh_snippet_save", L("保存命令片段"), L("新建或替换命令片段"), .settingsSnippets, "", ["snippet"]),
+            host("ssh_snippet_delete", L("删除命令片段"), L("删除命令片段"), .settingsSnippets, "", ["snippet"]),
+            host("containers_start_service", L("启动容器服务"), L("启动本机容器运行时服务"), nil, L("原生界面只读展示容器，不提供启动运行时服务；请使用 CLI 或手动启动。"), ["container", "docker"]),
+            // Admin
+            host("ssh_list_daemons", L("本地服务与 daemon"), L("查看 daemon 状态与诊断"), .settingsDiagnostics, "", ["daemon"]),
+            host("ssh_import_config", L("导入 SSH 配置"), L("从 OpenSSH 配置导入主机"), .importConfig, "", ["import"]),
+            host("ssh_remove_host", L("删除主机"), L("删除一条 SSH 主机"), nil, L("命令面板不提供删除主机；请在主机栏选择主机后通过右键菜单确认删除。"), ["host", "remove"]),
+            host("ssh_gate_status", L("执行开关状态"), L("查看执行是否暂停"), .overview, "", ["gate"]),
+            host("ssh_approval_list", L("待审批列表"), L("列出待处理审批"), .overview, "", ["approval"]),
+            host("ssh_approval_respond", L("审批处理"), L("批准或拒绝审批请求"), nil, L("原生界面仅在审批侧栏逐条人工决定；命令面板不会批准或拒绝任何审批。"), ["approval"]),
+            host("ssh_approval_policies_list", L("审批策略"), L("查看审批策略"), .settings(.review), "", ["approval", "policy"]),
+            host("ssh_approval_check", L("审批检查"), L("检查命令是否需要审批"), .openExecution, "", ["approval"]),
+            host("ssh_webhook_config", L("通知 Webhook 配置"), L("查看或修改通知 Webhook"), .settingsNotifications, "", ["webhook", "notification"]),
+            host("ssh_config_export", L("导出团队配置"), L("导出配置包"), .settingsConfigSync, "", ["config", "export"]),
+            host("ssh_config_import", L("导入团队配置"), L("导入配置包"), .settingsConfigSync, "", ["config", "import"]),
+            host("ssh_config_import_preview", L("预览团队配置导入"), L("预览配置包内容"), .settingsConfigSync, "", ["config"]),
+            host("ssh_sync_diff", L("SSH 配置差异"), L("比较应用配置与 SSH 配置"), .settingsConfigSync, "", ["ssh", "diff"]),
+            host("ssh_sync_export", L("导出 SSH 配置"), L("导出 SSH 配置片段"), .settingsConfigSync, "", ["ssh"]),
+            // Rules
+            host("ssh_redact_rule_list", L("脱敏规则列表"), L("列出审计与日志脱敏规则"), .settingsSecurity, "", ["redact"]),
+            host("ssh_redact_rule_add", L("新增脱敏规则"), L("添加脱敏规则"), .settingsSecurity, "", ["redact"]),
+            host("ssh_redact_rule_update", L("修改脱敏规则"), L("更新脱敏规则"), .settingsSecurity, "", ["redact"]),
+            host("ssh_redact_rule_remove", L("删除脱敏规则"), L("删除脱敏规则"), .settingsSecurity, "", ["redact"]),
+            host("ssh_redact_rule_reset", L("恢复默认脱敏规则"), L("重置内置脱敏规则"), .settingsSecurity, "", ["redact"]),
+            host("ssh_highlight_rule_list", L("终端高亮规则"), L("列出终端高亮规则"), .settingsTerminalRules, "", ["highlight"]),
+            host("ssh_highlight_rule_add", L("新增高亮规则"), L("添加终端高亮规则"), .settingsTerminalRules, "", ["highlight"]),
+            host("ssh_highlight_rule_update", L("修改高亮规则"), L("更新终端高亮规则"), .settingsTerminalRules, "", ["highlight"]),
+            host("ssh_highlight_rule_remove", L("删除高亮规则"), L("删除终端高亮规则"), .settingsTerminalRules, "", ["highlight"]),
+            host("ssh_highlight_rule_reset", L("恢复默认高亮规则"), L("重置内置高亮规则"), .settingsTerminalRules, "", ["highlight"]),
+            host("ssh_algo_prefs_get", L("SSH 算法偏好"), L("查看 SSH 算法偏好"), .settingsConnection, "", ["algorithm"]),
+            host("ssh_algo_prefs_set", L("修改 SSH 算法偏好"), L("设置 SSH 算法偏好"), .settingsConnection, "", ["algorithm"]),
+            host("ssh_algo_prefs_clear", L("重置 SSH 算法偏好"), L("清除 SSH 算法偏好"), .settingsConnection, "", ["algorithm"]),
+            // Diagnostics
+            host("ssh_audit_export", L("导出审计记录"), L("导出审计日志"), .page(.audit), "", ["audit", "export"]),
+            host("ssh_doctor", L("本机服务诊断"), L("运行本地服务诊断"), .settingsDiagnostics, "", ["doctor", "diagnostics"]),
+            host("ssh_metrics", L("运行指标"), L("查看 daemon 指标"), .settingsDiagnostics, "", ["metrics"]),
+            host("ssh_metrics_trend", L("指标趋势"), L("查看指标趋势"), .settingsDiagnostics, "", ["metrics"]),
+            host("ssh_health_snapshot", L("健康快照"), L("查看 daemon 健康状态"), .overview, "", ["health"]),
+            host("ssh_daemon_diagnose", L("daemon 诊断"), L("诊断本地 daemon"), .settingsDiagnostics, "", ["daemon"]),
+            host("ssh_daemon_version_check", L("daemon 版本检查"), L("检查 daemon 版本兼容性"), .settingsDiagnostics, "", ["version"]),
+            host("ssh_daemons_view", L("远端 daemon 视图"), L("查看已配置的远端 daemon"), .settingsDiagnostics, L("原生界面未提供远端 daemon 视图，可查看本地服务诊断。"), ["daemon"]),
+            host("ssh_events_subscribe", L("活动事件流"), L("查看实时活动事件"), .activity(.events), L("原生界面自动订阅事件流，无需手动调用。"), ["events"]),
+        ].sorted { $0.tool < $1.tool }
+    }
+
+    static func entry(named tool: String) -> McpPaletteEntry? {
+        entries.first { $0.tool == tool.lowercased() }
+    }
+}
+
+enum PaletteModel {
+    /// All native palette actions for the current workspace snapshot. Pure
+    /// navigation/prefill: there is intentionally no approve, reject, delete,
+    /// reset-config or execute-item destination in this enum.
+    @MainActor
+    static func commands(for workspace: Workspace) -> [PaletteCommand] {
+        var items: [PaletteCommand] = []
+        let online = workspace.available
+        let offlineReason = L("本地 daemon 离线或尚未就绪")
+        let selectedHost = workspace.selected ?? workspace.terminal?.host
+
+        // Pages
+        items.append(PaletteCommand(id: "page:terminal", group: .pages, title: L("终端"),
+                                    detail: L("返回终端页面"), shortcut: nil, systemImage: "terminal",
+                                    keywords: ["terminal", L("终端页")], availability: .enabled,
+                                    destination: .page(.terminal)))
+        items.append(PaletteCommand(id: "page:activity", group: .pages, title: L("活动"),
+                                    detail: L("活动页 · 事件"), shortcut: nil, systemImage: "list.bullet",
+                                    keywords: ["activity", L("活动页"), L("事件")], availability: .enabled,
+                                    destination: .page(.activity)))
+        items.append(PaletteCommand(id: "page:audit", group: .pages, title: L("审计"),
+                                    detail: L("查看执行与审批审计记录（最多 50 条）"), shortcut: nil,
+                                    systemImage: "doc.text.magnifyingglass",
+                                    keywords: ["audit", L("审计页"), L("日志")], availability: .enabled,
+                                    destination: .page(.audit)))
+        items.append(PaletteCommand(id: "page:credentials", group: .pages, title: L("凭据"),
+                                    detail: L("凭据库状态与解锁管理"), shortcut: nil, systemImage: "lock",
+                                    keywords: ["credentials", L("凭据页"), L("密钥")], availability: .enabled,
+                                    destination: .page(.credentials)))
+
+        // Activity segments
+        items.append(PaletteCommand(id: "activity:overview", group: .tools, title: L("概览"),
+                                    detail: L("活动 → 概览：主机、审批、异常、凭据与 daemon 摘要"),
+                                    shortcut: nil, systemImage: "square.grid.2x2",
+                                    keywords: ["overview", L("概览"), L("摘要"), "f01"], availability: .enabled,
+                                    destination: .activity(.overview)))
+        items.append(PaletteCommand(id: "activity:events", group: .tools, title: L("活动事件流"),
+                                    detail: L("活动 → 事件：实时 SSE 事件"), shortcut: nil,
+                                    systemImage: "waveform.path.ecg",
+                                    keywords: ["events", L("事件"), L("活动")], availability: .enabled,
+                                    destination: .activity(.events)))
+        items.append(PaletteCommand(id: "activity:tunnels", group: .tools, title: L("隧道管理"),
+                                    detail: L("活动 → 隧道：端口转发规则与统计"), shortcut: nil,
+                                    systemImage: "arrow.left.arrow.right",
+                                    keywords: ["tunnels", "forwards", L("隧道"), L("转发")], availability: .enabled,
+                                    destination: .activity(.tunnels)))
+        items.append(PaletteCommand(id: "activity:sessions", group: .tools, title: L("会话"),
+                                    detail: L("活动 → 会话：持久 PTY 与常驻会话"), shortcut: nil,
+                                    systemImage: "rectangle.stack",
+                                    keywords: ["sessions", "resident", L("会话"), L("常驻")], availability: .enabled,
+                                    destination: .activity(.sessions)))
+        items.append(PaletteCommand(
+            id: "activity:containers", group: .tools, title: L("容器"),
+            detail: L("活动 → 容器：本机容器运行时（只读）"), shortcut: nil, systemImage: "shippingbox",
+            keywords: ["containers", "docker", L("容器")],
+            availability: workspace.supports(.containersDiscover) ? .enabled : .disabled(L("此 daemon 不提供容器发现能力")),
+            destination: .activity(.containers)))
+
+        // Hosts
+        for host in workspace.hosts {
+            let haystack = [host.name, host.host, host.user ?? "", host.group ?? "", host.env ?? "",
+                            host.role ?? "", host.owner ?? ""] + (host.tags ?? [])
+            items.append(PaletteCommand(
+                id: "host-connect:\(host.name)", group: .hosts,
+                title: L("打开主机终端：\(host.name)"),
+                detail: L("\(host.address) · 打开终端（用户明确选择后才会连接）"),
+                shortcut: nil, systemImage: "terminal",
+                keywords: haystack + ["host", "connect", "ssh", L("主机"), L("连接")],
+                availability: online ? .enabled : .disabled(offlineReason),
+                destination: .hostConnect(host.name)))
+            items.append(PaletteCommand(
+                id: "host-locate:\(host.name)", group: .hosts,
+                title: L("在主机栏定位：\(host.name)"),
+                detail: L("\(host.address) · 仅选中并滚动到该主机，不建立连接"),
+                shortcut: nil, systemImage: "sidebar.left",
+                keywords: haystack + ["host", "locate", L("主机"), L("定位")],
+                availability: .enabled,
+                destination: .hostLocate(host.name)))
+        }
+
+        // Existing terminal tabs and panes
+        for tab in workspace.tabs.tabs {
+            let name = tab.title
+            items.append(PaletteCommand(
+                id: "tab:\(tab.id.uuidString)", group: .terminal,
+                title: L("切换到标签：\(name)"),
+                detail: L("\(tab.sessions.count) 个窗格 · 只切换焦点，不新建或重连"),
+                shortcut: nil, systemImage: "rectangle.on.rectangle",
+                keywords: [name, "tab", L("标签"), L("切换")] + tab.sessions.map(\.host),
+                availability: .enabled,
+                destination: .selectSession(tab.active.id)))
+            if tab.sessions.count > 1 {
+                for session in tab.sessions {
+                    let paneTitle = session.title
+                    items.append(PaletteCommand(
+                        id: "pane:\(session.id.uuidString)", group: .terminal,
+                        title: L("聚焦窗格：\(paneTitle)"),
+                        detail: L("标签「\(name)」· \(session.address) · 不改变其他窗格"),
+                        shortcut: "⌥⌘]",
+                        systemImage: "rectangle.split.2x1",
+                        keywords: [paneTitle, session.address, "pane", L("窗格"), L("分屏")],
+                        availability: .enabled,
+                        destination: .selectSession(session.id)))
+                }
+            }
+        }
+
+        // Pending approvals: locate only, never decide.
+        for approval in workspace.approvals {
+            // Show a stable request reference. Truncation would still expose
+            // complete short commands and any credentials near the beginning.
+            let reference = "#" + String(approval.id.prefix(8))
+            items.append(PaletteCommand(
+                id: "approval:\(approval.id)", group: .approvals,
+                title: L("定位待审批：\(approval.host) · \(reference)"),
+                detail: L("风险 \(approval.riskLevel) · 只定位审批卡片，不提交批准或拒绝"),
+                shortcut: nil, systemImage: "checkmark.shield",
+                keywords: [approval.host, approval.id, approval.riskLevel, "approval", L("审批"), reference],
+                availability: workspace.available ? .enabled : .disabled(offlineReason),
+                destination: .approval(approval.id)))
+        }
+        items.append(PaletteCommand(
+            id: "approvals:panel", group: .approvals, title: L("打开审批侧栏"),
+            detail: L("显示待审批请求与历史（不决定任何请求）"), shortcut: "⌥⌘A",
+            systemImage: "checkmark.shield",
+            keywords: ["approvals", L("审批"), "review"], availability: .enabled,
+            destination: .toggleApprovals))
+
+        // Tools and windows
+        items.append(PaletteCommand(
+            id: "tool:execution", group: .tools, title: L("执行命令…"),
+            detail: L("打开执行工作台（单机 / 批量 / 对比 / Ping），不会自动运行"),
+            shortcut: "⌘⇧E", systemImage: "play.rectangle",
+            keywords: ["exec", "execution", "run", L("执行"), L("命令")],
+            availability: online ? .enabled : .disabled(offlineReason),
+            destination: .openExecution(host: selectedHost)))
+        items.append(PaletteCommand(
+            id: "tool:execution-local", group: .tools, title: L("本机执行命令…"),
+            detail: L("打开执行工作台并选择本机目标，不会自动运行"),
+            shortcut: nil, systemImage: "desktopcomputer",
+            keywords: ["local", "exec", L("本机"), L("执行")],
+            availability: online ? .enabled : .disabled(offlineReason),
+            destination: .openExecution(host: nil)))
+        items.append(PaletteCommand(
+            id: "tool:playbooks", group: .tools, title: "Playbooks…",
+            detail: L("打开剧本管理窗口（编辑、预演与运行）"), shortcut: "⌘⌥P",
+            systemImage: "text.book.closed",
+            keywords: ["playbooks", L("剧本"), "playbook"],
+            availability: online ? .enabled : .disabled(offlineReason),
+            destination: .openPlaybooks))
+        items.append(PaletteCommand(
+            id: "tool:topology", group: .tools, title: L("连接拓扑…"),
+            detail: L("打开只读主机、跳板机、代理与隧道拓扑窗口"), shortcut: nil,
+            systemImage: "point.3.connected.trianglepath.dotted",
+            keywords: ["topology", L("拓扑"), "f71", "graph"],
+            availability: .enabled, destination: .openTopology))
+        items.append(PaletteCommand(
+            id: "tool:new-tunnel", group: .tools, title: L("新建隧道…"),
+            detail: L("打开新建隧道表单（不会自动创建）"), shortcut: "⌘⇧N",
+            systemImage: "arrow.left.arrow.right",
+            keywords: ["tunnel", "forward", L("隧道"), L("转发")],
+            availability: online ? .enabled : .disabled(offlineReason),
+            destination: .newTunnel(host: selectedHost)))
+        items.append(PaletteCommand(
+            id: "tool:files", group: .tools, title: L("打开文件面板"),
+            detail: L("在当前终端窗格打开 SFTP 文件面板"), shortcut: "⌘⇧F",
+            systemImage: "folder",
+            keywords: ["files", "sftp", L("文件"), "SFTP"],
+            availability: workspace.supportsTerminalFiles ? .enabled : .disabled(L("此 daemon 不提供终端文件能力")),
+            destination: .openFiles))
+        items.append(PaletteCommand(
+            id: "tool:recordings", group: .tools, title: L("录制与回放入口"),
+            detail: L("打开设置 → 录制（录制开关与录制列表）"), shortcut: nil,
+            systemImage: "record.circle",
+            keywords: ["recording", "playback", L("录制"), L("回放")],
+            availability: online ? .enabled : .disabled(offlineReason),
+            destination: .settings(.recordings)))
+        items.append(PaletteCommand(
+            id: "tool:containers", group: .tools, title: L("容器管理"),
+            detail: L("活动 → 容器：查看本机容器运行时（只读）"), shortcut: nil,
+            systemImage: "shippingbox",
+            keywords: ["containers", L("容器")],
+            availability: workspace.supports(.containersDiscover) ? .enabled : .disabled(L("此 daemon 不提供容器发现能力")),
+            destination: .activity(.containers)))
+        items.append(PaletteCommand(
+            id: "tool:broadcast", group: .tools, title: L("广播到已连接终端…"),
+            detail: L("向多个已连接终端广播输入（需确认且经过审批）"), shortcut: nil,
+            systemImage: "antenna.radiowaves.left.and.right",
+            keywords: ["broadcast", L("广播")],
+            availability: workspace.broadcastCandidates().count >= 2 ? .enabled : .disabled(L("需要至少 2 个已连接的终端窗格")),
+            destination: .openBroadcast))
+
+        // Settings pages
+        let sections: [(SettingsSection, String, String, [String], Bool)] = [
+            (.diagnostics, L("诊断"), L("本地服务、日志与系统报告"), ["diagnostics", L("诊断"), L("日志")], true),
+            (.snippets, L("命令片段"), L("管理命令片段"), ["snippets", L("片段")], true),
+            (.configSync, L("同步与配置"), L("快照、模板、导入导出、SSH 同步与 WebDAV"), ["sync", "config", L("同步"), L("配置"), "webdav"], online),
+            (.recordings, L("录制"), L("录制开关与录制列表"), ["recording", L("录制")], online),
+            (.connection, L("连接"), L("SSH 算法与连接设置"), ["connection", L("算法"), L("连接")], online),
+            (.security, L("安全"), L("脱敏规则与剪贴板脱敏"), ["security", L("脱敏"), L("安全")], online),
+            (.notifications, L("通知"), L("通知 Webhook 设置"), ["notification", "webhook", L("通知")], online),
+            (.terminalRules, L("终端"), L("终端高亮规则"), ["terminal", L("高亮"), L("终端")], online),
+            (.review, L("审阅"), L("审批模式与策略"), ["review", L("审阅"), L("审批模式")], workspace.supports(.approvalMode)),
+            (.integrations, L("Agent 集成"), L("MCP 客户端、CLI 与 Agent Skills"), ["agent", "mcp", L("集成")], workspace.supports(.mcp) || workspace.supports(.cliPath) || workspace.supports(.skills)),
+            (.keys, L("SSH 密钥"), L("受管 SSH 密钥"), ["keys", L("密钥")], workspace.canManageKeys),
+            (.groups, L("主机分组"), L("管理主机分组"), ["groups", L("分组")], workspace.canWriteGroups),
+            (.proxies, L("代理"), L("管理 HTTP/SOCKS 代理"), ["proxy", L("代理")], workspace.canWriteProxies),
+            (.trust, L("SSH 信任"), L("known_hosts 与系统信任"), ["trust", L("信任"), "known_hosts"], workspace.canImportTrust || workspace.canForgetSystemTrust),
+            (.about, L("关于与帮助"), L("版本信息、快捷键与文档"), ["about", "help", L("关于"), L("帮助")], true),
+            (.netcatty, L("导入"), L("从 Netcatty 备份导入"), ["netcatty", L("导入")], workspace.canImportNetcatty)
+        ]
+        for (section, title, detail, keywords, available) in sections {
+            items.append(PaletteCommand(
+                id: "settings:\(section.rawValue)", group: .settings,
+                title: L("设置：\(title)"), detail: detail, shortcut: nil,
+                systemImage: "gearshape",
+                keywords: keywords + ["settings", L("设置")],
+                availability: available ? .enabled : .disabled(online ? L("当前 daemon 不支持该设置页") : offlineReason),
+                destination: .settings(section)))
+        }
+
+        // Snippets — insertion only through the existing snippet pipeline.
+        for snippet in workspace.snippets.snippets {
+            items.append(PaletteCommand(
+                id: "snippet:\(snippet.name)", group: .snippets,
+                title: L("插入片段：\(snippet.name)"),
+                detail: L("只插入文本，不附加回车；多行需确认"),
+                shortcut: nil, systemImage: "text.append",
+                keywords: [snippet.name, "snippet", L("片段"), L("插入")],
+                availability: workspace.terminal != nil || !workspace.tabs.live.isEmpty
+                    ? .enabled : .disabled(L("当前没有终端窗格；请先打开终端")),
+                destination: .insertSnippet(snippet)))
+        }
+
+        // Layout & window actions
+        items.append(PaletteCommand(
+            id: "action:search-hosts", group: .other, title: L("搜索主机"),
+            detail: L("聚焦主机栏搜索框"), shortcut: "⌘F", systemImage: "magnifyingglass",
+            keywords: ["search", "host", L("搜索"), L("主机")], availability: .enabled,
+            destination: .searchHosts))
+        items.append(PaletteCommand(
+            id: "action:toggle-sidebar", group: .other, title: L("显示或隐藏主机侧栏"),
+            detail: L("切换主机侧栏（不改变偏好以外的状态）"), shortcut: "⌥⌘S",
+            systemImage: "sidebar.left",
+            keywords: ["sidebar", L("侧栏")], availability: .enabled,
+            destination: .toggleSidebar))
+        items.append(PaletteCommand(
+            id: "action:toggle-approvals", group: .other, title: L("显示或隐藏审批"),
+            detail: L("切换审批侧栏"), shortcut: "⌥⌘A", systemImage: "checkmark.shield",
+            keywords: ["approval", L("审批")], availability: .enabled,
+            destination: .toggleApprovals))
+        items.append(PaletteCommand(
+            id: "action:layout-palette", group: .other, title: L("布局与工具栏…"),
+            detail: L("打开布局与工具栏设置"), shortcut: "⌥⌘L", systemImage: "rectangle.3.group",
+            keywords: ["layout", L("布局"), L("工具栏")], availability: .enabled,
+            destination: .layoutPalette))
+        for mode in LayoutMode.allCases {
+            items.append(PaletteCommand(
+                id: "action:layout-\(mode.rawValue)", group: .other,
+                title: L("布局模式：\(mode.title)"),
+                detail: mode.hint, shortcut: "⌥⌘\(LayoutMode.allCases.firstIndex(of: mode).map { $0 + 1 } ?? 1)",
+                systemImage: mode.icon,
+                keywords: ["layout", "mode", L("布局"), L("模式"), mode.rawValue],
+                availability: .enabled, destination: .layoutMode(mode)))
+        }
+        items.append(PaletteCommand(
+            id: "action:new-tab", group: .other, title: L("新建终端标签页"),
+            detail: L("为当前主机再开一个独立终端"), shortcut: "⌘T", systemImage: "plus.square.on.square",
+            keywords: ["tab", "new", L("标签"), L("新建")],
+            availability: workspace.terminal != nil ? .enabled : .disabled(L("当前没有活动终端")),
+            destination: .newTab))
+        items.append(PaletteCommand(
+            id: "action:split-right", group: .other, title: L("向右分屏"),
+            detail: L("在当前终端向右拆分窗格"), shortcut: "⌘D", systemImage: "rectangle.split.2x1",
+            keywords: ["split", "right", L("分屏")], availability: workspace.canSplit(.right) ? .enabled : .disabled(L("当前无法向右分屏")),
+            destination: .split(.right)))
+        items.append(PaletteCommand(
+            id: "action:split-below", group: .other, title: L("向下分屏"),
+            detail: L("在当前终端向下拆分窗格"), shortcut: "⌘⇧D", systemImage: "rectangle.split.1x2",
+            keywords: ["split", "down", L("分屏")], availability: workspace.canSplit(.below) ? .enabled : .disabled(L("当前无法向下分屏")),
+            destination: .split(.below)))
+        items.append(PaletteCommand(
+            id: "action:new-host", group: .other, title: L("新增主机…"),
+            detail: L("打开新增主机表单（不会自动保存）"), shortcut: nil, systemImage: "plus",
+            keywords: ["host", "add", L("新增"), L("主机")],
+            availability: workspace.canWriteHosts ? .enabled : .disabled(L("当前 daemon 不支持写入主机")),
+            destination: .newHost))
+        items.append(PaletteCommand(
+            id: "action:refresh", group: .other, title: L("刷新状态"),
+            detail: L("重新读取主机、连接、审批、隧道与凭据状态"), shortcut: nil,
+            systemImage: "arrow.clockwise",
+            keywords: ["refresh", L("刷新")], availability: online ? .enabled : .disabled(offlineReason),
+            destination: .refresh))
+        return items
+    }
+
+    /// Builds MCP palette commands for `>` mode. Selecting one only opens the
+    /// mapped native surface; it never calls the tool.
+    static func mcpCommands(query: String) -> [PaletteCommand] {
+        PaletteSearch.mcpResults(McpPaletteDirectory.entries, query: query).map { entry in
+            let availability: PaletteAvailability
+            let destination: PaletteDestination
+            if let target = entry.destination {
+                availability = .enabled
+                destination = map(target)
+            } else {
+                availability = .disabled(entry.note.isEmpty ? L("原生客户端没有对应界面") : entry.note)
+                destination = .page(.activity)
+            }
+            return PaletteCommand(
+                id: "mcp:\(entry.tool)", group: .mcp, title: entry.tool,
+                detail: "\(entry.title) · \(entry.summary)",
+                shortcut: nil, systemImage: "puzzlepiece.extension",
+                keywords: entry.keywords + [entry.note],
+                availability: availability, destination: destination)
+        }
+    }
+
+    private static func map(_ destination: McpPaletteDestination) -> PaletteDestination {
+        switch destination {
+        case .page(let page): .page(page)
+        case .activity(let section): .activity(section)
+        case .settings(let section): .settings(section)
+        case .topology: .openTopology
+        case .openExecution: .openExecution(host: nil)
+        case .openPlaybooks: .openPlaybooks
+        case .newHost: .newHost
+        case .newTunnel: .newTunnel(host: nil)
+        case .openFiles: .openFiles
+        case .openTunnels: .activity(.tunnels)
+        case .sessions: .activity(.sessions)
+        case .settingsSnippets: .settings(.snippets)
+        case .settingsDiagnostics: .settings(.diagnostics)
+        case .settingsConfigSync: .settings(.configSync)
+        case .settingsSecurity: .settings(.security)
+        case .settingsTerminalRules: .settings(.terminalRules)
+        case .settingsConnection: .settings(.connection)
+        case .settingsNotifications: .settings(.notifications)
+        case .importConfig: .importConfig
+        case .overview: .activity(.overview)
+        }
+    }
+}

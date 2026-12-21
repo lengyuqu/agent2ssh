@@ -21,21 +21,21 @@ struct DesktopWebDavStatus: Decodable, Equatable, Sendable {
     let syncSummary: String
 
     var actionTitle: String {
-        guard let lastAction else { return "尚无操作" }
+        guard let lastAction else { return L("尚无操作") }
         switch lastAction {
-        case "test": return "测试连接"
-        case "upload": return "上传备份"
-        case "download": return "下载备份"
-        case "restore": return "恢复云端配置"
+        case "test": return L("测试连接")
+        case "upload": return L("上传备份")
+        case "download": return L("下载备份")
+        case "restore": return L("恢复云端配置")
         default: return lastAction
         }
     }
 
     var resultTitle: String {
         switch lastSuccess {
-        case true?: "成功"
-        case false?: "失败"
-        case nil: "尚无结果"
+        case true?: L("成功")
+        case false?: L("失败")
+        case nil: L("尚无结果")
         }
     }
 
@@ -106,6 +106,6 @@ struct DesktopWebDavRestoreResult: Decodable, Equatable, Sendable {
     let remotePath: String
 
     var sourceTitle: String {
-        source == "download" ? "已下载的备份副本" : "当前远端备份"
+        source == "download" ? L("已下载的备份副本") : L("当前远端备份")
     }
 }

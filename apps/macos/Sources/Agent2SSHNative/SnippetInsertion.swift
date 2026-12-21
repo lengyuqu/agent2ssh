@@ -35,10 +35,10 @@ enum SnippetEntryPoint: String, Sendable, Equatable {
 
     var title: String {
         switch self {
-        case .toolbar: "终端工具栏"
-        case .systemMenu: "系统菜单"
-        case .settings: "设置页"
-        case .other: "其他入口"
+        case .toolbar: L("终端工具栏")
+        case .systemMenu: L("系统菜单")
+        case .settings: L("设置页")
+        case .other: L("其他入口")
         }
     }
 }
@@ -72,10 +72,10 @@ struct SnippetPlan: Equatable, Sendable {
     /// visible, so "how many commands is this" is answerable.
     var previewText: String {
         var lines = [String]()
-        lines.append("片段「\(snippet.name)」包含 \(insertion.lineBreaks) 处换行。")
-        lines.append("插入后每一行都会留在远端输入行，由你自己按回车执行。本次不会自动回车。")
+        lines.append(L("片段「\(snippet.name)」包含 \(insertion.lineBreaks) 处换行。"))
+        lines.append(L("插入后每一行都会留在远端输入行，由你自己按回车执行。本次不会自动回车。"))
         lines.append("")
-        lines.append("将要发送的内容（⏎ 表示换行）：")
+        lines.append(L("将要发送的内容（⏎ 表示换行）："))
         lines.append(SnippetPlan.visible(insertion.text))
         return lines.joined(separator: "\n")
     }
@@ -149,19 +149,19 @@ enum SnippetInsertionOutcome: Equatable, Sendable {
 
     var message: String {
         switch self {
-        case .inserted: "已插入，未回车执行。"
-        case .cancelled: "已取消，没有发送任何内容。"
-        case .noTerminal: "没有活动终端，无法插入片段。"
-        case .pageHidden: "回到终端页后才能插入片段。"
-        case .notConnected: "当前终端尚未连接，无法插入片段。"
-        case .targetChanged: "插入前目标窗格已切换。已取消，没有发送任何内容；请重新选择片段。"
-        case .targetClosed: "原来的目标窗格已关闭。已取消，没有发送任何内容。"
-        case .notFocused: "请先点击终端正文，让键盘输入指向它。"
-        case .inputComposing: "输入法正在组合文字，先完成或取消组合再插入片段。"
+        case .inserted: L("已插入，未回车执行。")
+        case .cancelled: L("已取消，没有发送任何内容。")
+        case .noTerminal: L("没有活动终端，无法插入片段。")
+        case .pageHidden: L("回到终端页后才能插入片段。")
+        case .notConnected: L("当前终端尚未连接，无法插入片段。")
+        case .targetChanged: L("插入前目标窗格已切换。已取消，没有发送任何内容；请重新选择片段。")
+        case .targetClosed: L("原来的目标窗格已关闭。已取消，没有发送任何内容。")
+        case .notFocused: L("请先点击终端正文，让键盘输入指向它。")
+        case .inputComposing: L("输入法正在组合文字，先完成或取消组合再插入片段。")
         case .refusedByTerminal:
-            "片段未插入：终端拒绝了这次粘贴，通常是远端未启用括号粘贴（bracketed paste）导致多行文本被拒。片段内容仍保留，可复制后逐行粘贴，或在远端启用该模式。"
-        case .queueRejected: "终端输入队列已满，片段没有发送。请先核对远端输入行。"
-        case .emptySnippet: "这个片段没有可插入的内容。"
+            L("片段未插入：终端拒绝了这次粘贴，通常是远端未启用括号粘贴（bracketed paste）导致多行文本被拒。片段内容仍保留，可复制后逐行粘贴，或在远端启用该模式。")
+        case .queueRejected: L("终端输入队列已满，片段没有发送。请先核对远端输入行。")
+        case .emptySnippet: L("这个片段没有可插入的内容。")
         case .auditTargetInvalid(let reason): reason.message
         }
     }

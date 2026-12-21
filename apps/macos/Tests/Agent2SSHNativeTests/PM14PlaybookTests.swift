@@ -1440,7 +1440,7 @@ import Testing
                                   encoding: .utf8)
         #expect(commands.contains("Playbooks…"), "系统菜单必须有 Playbooks 入口")
         #expect(commands.contains("openPlaybooks"), "菜单必须接到 coordinator")
-        #expect(commands.contains("CommandMenu(\"工具\")"), "入口属于「工具」菜单")
+        #expect(commands.contains("CommandMenu(L(\"工具\"))"), "入口属于「工具」菜单")
 
         let sidebar = try String(contentsOf: root.appending(path: "Sources/Agent2SSHNative/Views/HostSidebar.swift"),
                                  encoding: .utf8)

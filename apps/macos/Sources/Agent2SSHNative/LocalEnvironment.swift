@@ -55,7 +55,7 @@ struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
 
     var isBuiltin: Bool { source == "builtin" }
 
-    var sourceTitle: String { isBuiltin ? "内置" : "自定义" }
+    var sourceTitle: String { isBuiltin ? L("内置") : L("自定义") }
 
     /// A diagnostic row rather than a target.
     ///
@@ -78,9 +78,9 @@ struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
     /// their names and values are the daemon's business and may be secrets.
     var detailLine: String {
         var parts: [String] = []
-        if isDefault { parts.append("daemon 的默认 Shell") } else { parts.append("base \(base)") }
+        if isDefault { parts.append(L("daemon 的默认 Shell")) } else { parts.append("base \(base)") }
         parts.append(sourceTitle)
-        if envCount > 0 { parts.append("\(envCount) 个环境变量") }
+        if envCount > 0 { parts.append(L("\(envCount) 个环境变量")) }
         if !description.isEmpty { parts.append(description) }
         return parts.joined(separator: " · ")
     }
@@ -88,10 +88,10 @@ struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
     /// Why the row cannot be used, in the user's words.
     var disabledReason: String? {
         if isDiagnostic {
-            return problem ?? "这是配置文件整体的诊断行，不是可执行环境。"
+            return problem ?? L("这是配置文件整体的诊断行，不是可执行环境。")
         }
         if !valid {
-            return problem ?? "这个环境定义无效。"
+            return problem ?? L("这个环境定义无效。")
         }
         return nil
     }
@@ -158,28 +158,28 @@ struct LocalEnvironmentCatalog: Equatable, Sendable {
     func refusal(for id: String) -> String? {
         if let row = environment(id: id) {
             if row.isDiagnostic {
-                return "「\(id)」是 environments.toml 的解析诊断行，不是可执行环境。请重新选择目标，未执行任何命令。"
+                return L("「\(id)」是 environments.toml 的解析诊断行，不是可执行环境。请重新选择目标，未执行任何命令。")
             }
             if !row.valid {
-                return "本机环境「\(id)」的定义无效：\(row.problem ?? "未说明原因")。请重新选择目标，未执行任何命令。"
+                return L("本机环境「\(id)」的定义无效：\(row.problem ?? L("未说明原因"))。请重新选择目标，未执行任何命令。")
             }
             return nil
         }
         if failure != nil {
-            return "本机环境列表未能读取（\(failure!)），无法确认「\(id)」是否可用。请刷新后重新选择，未执行任何命令。"
+            return L("本机环境列表未能读取（\(failure!)），无法确认「\(id)」是否可用。请刷新后重新选择，未执行任何命令。")
         }
-        return "本机环境「\(id)」不在 daemon 的列表中（可能已删除或改名）。请重新选择目标，未执行任何命令。"
+        return L("本机环境「\(id)」不在 daemon 的列表中（可能已删除或改名）。请重新选择目标，未执行任何命令。")
     }
 
     /// Rows grouped for the picker, in the order the window shows them.
     var sections: [(title: String, rows: [LocalEnvironment])] {
         var result: [(String, [LocalEnvironment])] = []
         if let defaultEnvironment {
-            result.append(("默认本机", [defaultEnvironment]))
+            result.append((L("默认本机"), [defaultEnvironment]))
         }
-        if !builtins.isEmpty { result.append(("内置 Shell", builtins)) }
-        if !custom.isEmpty { result.append(("自定义环境", custom)) }
-        if !disabled.isEmpty { result.append(("不可用", disabled)) }
+        if !builtins.isEmpty { result.append((L("内置 Shell"), builtins)) }
+        if !custom.isEmpty { result.append((L("自定义环境"), custom)) }
+        if !disabled.isEmpty { result.append((L("不可用"), disabled)) }
         return result
     }
 }

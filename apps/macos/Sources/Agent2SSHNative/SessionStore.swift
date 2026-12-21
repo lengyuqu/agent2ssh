@@ -342,16 +342,16 @@ final class SessionStore {
         guard writeEnabled == id else { return .failure(.notPermitted) }
         guard !id.isEmpty else { return .failure(.notPermitted) }
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return .failure(.failed("请输入一行命令。")) }
+        guard !trimmed.isEmpty else { return .failure(.failed(L("请输入一行命令。"))) }
         guard !line.unicodeScalars.contains(where: {
             CharacterSet.newlines.contains($0)
         }) else {
-            return .failure(.failed("一次只能提交一行，不能包含换行。"))
+            return .failure(.failed(L("一次只能提交一行，不能包含换行。")))
         }
         guard !line.unicodeScalars.contains(where: {
             CharacterSet.controlCharacters.contains($0)
         }) else {
-            return .failure(.failed("命令不能包含控制字符。"))
+            return .failure(.failed(L("命令不能包含控制字符。")))
         }
         guard let daemon, let revision else { return .failure(.instanceChanged) }
         guard writeAuthorizationRevision == revision else {
@@ -359,7 +359,7 @@ final class SessionStore {
             return .failure(.instanceChanged)
         }
         guard writing == nil else {
-            return .failure(.failed("上一次写入仍在处理中，请稍候。"))
+            return .failure(.failed(L("上一次写入仍在处理中，请稍候。")))
         }
         let token = UUID()
         writing = id
@@ -377,7 +377,7 @@ final class SessionStore {
                 writeToken = nil
             }
             guard ack.ok else {
-                return .failure(.failed("本地服务未确认写入。"))
+                return .failure(.failed(L("本地服务未确认写入。")))
             }
             return .success(())
         } catch {

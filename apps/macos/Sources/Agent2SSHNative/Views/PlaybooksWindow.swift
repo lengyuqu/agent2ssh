@@ -170,18 +170,18 @@ struct PlaybooksWindow: View {
         HStack(spacing: 8) {
             Image(systemName: "text.book.closed").foregroundStyle(.secondary)
             Text("Playbooks").font(.headline)
-            Text("daemon 上的剧本；保存通过 JSON 接口，不直接写 playbooks.toml")
+            Text(L("daemon 上的剧本；保存通过 JSON 接口，不直接写 playbooks.toml"))
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
             if store.loading { ProgressView().controlSize(.small) }
             Button {
                 Task { await store.reload() }
             } label: {
-                Label("刷新", systemImage: "arrow.clockwise")
+                Label(L("刷新"), systemImage: "arrow.clockwise")
             }
             .buttonStyle(.borderless)
             .disabled(store.loading)
-            .help("重新读取 daemon 上的剧本列表")
+            .help(L("重新读取 daemon 上的剧本列表"))
             .accessibilityIdentifier("playbooks-refresh")
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
@@ -198,43 +198,43 @@ struct PlaybooksWindow: View {
     @ViewBuilder private func promptButtons(_ prompt: PlaybookStore.PlaybookPrompt) -> some View {
         switch prompt {
         case .discardDraft(let target):
-            Button("放弃修改并切换", role: .destructive) {
+            Button(L("放弃修改并切换"), role: .destructive) {
                 Task { await store.confirmPending() }
             }
-            Button("保留草稿", role: .cancel) { store.cancelPending() }
-            Text("目标：\(target)")
+            Button(L("保留草稿"), role: .cancel) { store.cancelPending() }
+            Text(L("目标：\(target)"))
         case .closeWithDraft:
-            Button("放弃并关闭", role: .destructive) {
+            Button(L("放弃并关闭"), role: .destructive) {
                 Task {
                     await store.confirmPending()
                     coordinator.closeWindow()
                 }
             }
-            Button("继续编辑", role: .cancel) { store.cancelPending() }
+            Button(L("继续编辑"), role: .cancel) { store.cancelPending() }
         case .overwrite:
-            Button("覆盖保存", role: .destructive) { Task { await store.confirmPending() } }
-            Button("取消", role: .cancel) { store.cancelPending() }
+            Button(L("覆盖保存"), role: .destructive) { Task { await store.confirmPending() } }
+            Button(L("取消"), role: .cancel) { store.cancelPending() }
         case .delete(let name):
-            Button("删除「\(name)」", role: .destructive) { Task { await store.confirmPending() } }
-            Button("取消", role: .cancel) { store.cancelPending() }
+            Button(L("删除「\(name)」"), role: .destructive) { Task { await store.confirmPending() } }
+            Button(L("取消"), role: .cancel) { store.cancelPending() }
         case .renameKeepsOriginal(let from, let to):
-            Button("保存为新剧本「\(to)」") { Task { await store.confirmPending() } }
-            Button("取消", role: .cancel) { store.cancelPending() }
-            Text("原剧本「\(from)」不会被删除，也不会被改名。")
+            Button(L("保存为新剧本「\(to)」")) { Task { await store.confirmPending() } }
+            Button(L("取消"), role: .cancel) { store.cancelPending() }
+            Text(L("原剧本「\(from)」不会被删除，也不会被改名。"))
         case .saveAsOverwrite(let from, let to, _):
-            Button("覆盖「\(to)」", role: .destructive) { Task { await store.confirmPending() } }
-            Button("取消", role: .cancel) { store.cancelPending() }
-            Text("目标「\(to)」会被整体替换；原剧本「\(from)」保留。")
+            Button(L("覆盖「\(to)」"), role: .destructive) { Task { await store.confirmPending() } }
+            Button(L("取消"), role: .cancel) { store.cancelPending() }
+            Text(L("目标「\(to)」会被整体替换；原剧本「\(from)」保留。"))
         case .regenerateYAML:
-            Button("丢弃并重新生成", role: .destructive) { Task { await store.confirmPending() } }
-            Button("取消", role: .cancel) { store.cancelPending() }
+            Button(L("丢弃并重新生成"), role: .destructive) { Task { await store.confirmPending() } }
+            Button(L("取消"), role: .cancel) { store.cancelPending() }
         case .conflict:
-            Button("用我的草稿覆盖", role: .destructive) { Task { await store.confirmPending() } }
-            Button("取消并保留草稿", role: .cancel) { store.cancelPending() }
+            Button(L("用我的草稿覆盖"), role: .destructive) { Task { await store.confirmPending() } }
+            Button(L("取消并保留草稿"), role: .cancel) { store.cancelPending() }
         case .run(let plan):
-            Button("运行（只发送一次）") { Task { await store.confirmPending() } }
-            Button("取消", role: .cancel) { store.cancelPending() }
-            Text("目标：\(plan.host)")
+            Button(L("运行（只发送一次）")) { Task { await store.confirmPending() } }
+            Button(L("取消"), role: .cancel) { store.cancelPending() }
+            Text(L("目标：\(plan.host)"))
         }
     }
 }
@@ -258,21 +258,21 @@ private struct PlaybookListPane: View {
             Divider()
             if store.listFailed {
                 ContentUnavailableView {
-                    Label("无法读取剧本列表", systemImage: "exclamationmark.triangle")
+                    Label(L("无法读取剧本列表"), systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(store.listError ?? "未知原因")
+                    Text(store.listError ?? L("未知原因"))
                 } actions: {
-                    Button("重试") { Task { await store.reload() } }
+                    Button(L("重试")) { Task { await store.reload() } }
                 }
                 .accessibilityIdentifier("playbooks-list-failed")
             } else if store.visibleDocuments.isEmpty {
                 ContentUnavailableView {
-                    Label(store.documents.isEmpty ? "还没有剧本" : "没有匹配的剧本",
+                    Label(store.documents.isEmpty ? L("还没有剧本") : L("没有匹配的剧本"),
                           systemImage: "text.book.closed")
                 } description: {
                     Text(store.documents.isEmpty
-                         ? "在 daemon 的 playbooks.toml 里还没有剧本。新建一个，或让其他客户端写入。"
-                         : "调整搜索词或标签筛选。")
+                         ? L("在 daemon 的 playbooks.toml 里还没有剧本。新建一个，或让其他客户端写入。")
+                         : L("调整搜索词或标签筛选。"))
                 }
                 .accessibilityIdentifier("playbooks-list-empty")
             } else {
@@ -297,7 +297,7 @@ private struct PlaybookListPane: View {
         VStack(spacing: 6) {
             HStack(spacing: 5) {
                 Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
-                TextField("搜索名称、描述、标签", text: $store.searchText)
+                TextField(L("搜索名称、描述、标签"), text: $store.searchText)
                     .textFieldStyle(.plain)
                     .accessibilityIdentifier("playbooks-search")
                 if !store.searchText.isEmpty {
@@ -307,15 +307,15 @@ private struct PlaybookListPane: View {
                         Image(systemName: "xmark.circle.fill").font(.caption)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("清除搜索")
+                    .accessibilityLabel(L("清除搜索"))
                 }
             }
             .padding(.horizontal, 7).padding(.vertical, 5)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
 
-            Picker("标签", selection: Binding(get: { store.tagFilter ?? "" },
+            Picker(L("标签"), selection: Binding(get: { store.tagFilter ?? "" },
                                              set: { store.tagFilter = $0.isEmpty ? nil : $0 })) {
-                Text("全部标签").tag("")
+                Text(L("全部标签")).tag("")
                 ForEach(store.tags, id: \.self) { tag in
                     Text(tag).tag(tag)
                 }
@@ -338,7 +338,7 @@ private struct PlaybookListPane: View {
                     Text(document.name).fontWeight(.medium).lineLimit(1)
                     if store.hasUnsavedChanges && selected {
                         Circle().fill(.orange).frame(width: 6, height: 6)
-                            .help("有未保存的修改")
+                            .help(L("有未保存的修改"))
                     }
                     Spacer(minLength: 0)
                 }
@@ -356,10 +356,10 @@ private struct PlaybookListPane: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("playbook-row-\(document.name)")
-        .accessibilityLabel("\(document.name)，\(document.summary)")
+        .accessibilityLabel(L("\(document.name)，\(document.summary)"))
         .contextMenu {
-            Button("打开") { _ = store.select(name: document.name) }
-            Button("删除…", role: .destructive) {
+            Button(L("打开")) { _ = store.select(name: document.name) }
+            Button(L("删除…"), role: .destructive) {
                 store.requestDelete(name: document.name)
             }
             .disabled(!store.canWrite)
@@ -371,17 +371,17 @@ private struct PlaybookListPane: View {
             Button {
                 _ = store.createNew()
             } label: {
-                Label("新建", systemImage: "plus")
+                Label(L("新建"), systemImage: "plus")
             }
             .buttonStyle(.borderless)
             .disabled(!store.canWrite)
-            .help(store.canWrite ? "新建一个未保存的剧本" : "当前 daemon 没有 playbooks.write 能力")
+            .help(store.canWrite ? L("新建一个未保存的剧本") : L("当前 daemon 没有 playbooks.write 能力"))
             .accessibilityIdentifier("playbooks-new")
 
             Button {
                 if let name = store.loadedName { store.requestDelete(name: name) }
             } label: {
-                Label("删除", systemImage: "trash")
+                Label(L("删除"), systemImage: "trash")
             }
             .buttonStyle(.borderless)
             .disabled(!store.canWrite || store.loadedName == nil)
@@ -419,9 +419,9 @@ private struct PlaybookDetailPane: View {
             .accessibilityIdentifier("playbook-detail")
         } else {
             ContentUnavailableView {
-                Label("没有打开的剧本", systemImage: "text.book.closed")
+                Label(L("没有打开的剧本"), systemImage: "text.book.closed")
             } description: {
-                Text("从左侧选择一个剧本，或新建一个。列表、预演与运行不需要 playbooks.write 能力。")
+                Text(L("从左侧选择一个剧本，或新建一个。列表、预演与运行不需要 playbooks.write 能力。"))
             }
             .accessibilityIdentifier("playbook-detail-empty")
         }
@@ -430,14 +430,14 @@ private struct PlaybookDetailPane: View {
     private func header(_ draft: PlaybookDraft) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(store.loadedName ?? "新剧本").font(.title3.weight(.semibold))
+                Text(store.loadedName ?? L("新剧本")).font(.title3.weight(.semibold))
                 Text(headerStateText)
                     .font(.caption)
                     .foregroundStyle(store.hasUnsavedChanges ? .orange : .secondary)
                     .accessibilityIdentifier("playbook-dirty-state")
             }
             Spacer()
-            Picker("编辑方式", selection: Binding(get: { store.editorMode },
+            Picker(L("编辑方式"), selection: Binding(get: { store.editorMode },
                                               set: { store.setEditorMode($0) })) {
                 ForEach(PlaybookEditorMode.allCases) { mode in
                     Text(mode.title).tag(mode)
@@ -451,11 +451,11 @@ private struct PlaybookDetailPane: View {
             Button {
                 store.requestSave()
             } label: {
-                Label("保存", systemImage: "square.and.arrow.down")
+                Label(L("保存"), systemImage: "square.and.arrow.down")
             }
             .buttonStyle(.borderedProminent)
             .disabled(!store.canSave || store.busy)
-            .help(store.saveBlockedReason ?? "保存到 daemon（同名会覆盖）")
+            .help(store.saveBlockedReason ?? L("保存到 daemon（同名会覆盖）"))
             .accessibilityIdentifier("playbook-save")
         }
     }
@@ -464,18 +464,18 @@ private struct PlaybookDetailPane: View {
         if store.isRename {
             if let loaded = store.loadedName,
                store.documents.contains(where: { $0.name == store.currentName }) {
-                return "将另存为「\(store.currentName)」并覆盖已有剧本；原剧本「\(loaded)」保留"
+                return L("将另存为「\(store.currentName)」并覆盖已有剧本；原剧本「\(loaded)」保留")
             }
-            return "将另存为新名称；原剧本保留"
+            return L("将另存为新名称；原剧本保留")
         }
         if store.hasUnappliedYAMLChanges {
-            return store.yamlError != nil ? "YAML 有语法错误，尚未应用" : "YAML 有未应用的修改"
+            return store.yamlError != nil ? L("YAML 有语法错误，尚未应用") : L("YAML 有未应用的修改")
         }
-        return store.hasUnsavedChanges ? "有未保存的修改" : "与服务端一致"
+        return store.hasUnsavedChanges ? L("有未保存的修改") : L("与服务端一致")
     }
 
     private var readOnlyBanner: some View {
-        Label("当前 daemon 没有 playbooks.write 能力：只能查看列表、预演和运行。编辑、保存与删除已隐藏。",
+        Label(L("当前 daemon 没有 playbooks.write 能力：只能查看列表、预演和运行。编辑、保存与删除已隐藏。"),
               systemImage: "lock")
             .font(.callout).foregroundStyle(.secondary)
             .padding(9).frame(maxWidth: .infinity, alignment: .leading)
@@ -489,32 +489,32 @@ private struct PlaybookDetailPane: View {
         // split one document into two versions.
         let editable = store.canWrite && store.editorMode == .form
         return VStack(alignment: .leading, spacing: 8) {
-            LabeledContent("名称") {
-                TextField("剧本名称", text: Binding(get: { store.draft?.name ?? "" },
+            LabeledContent(L("名称")) {
+                TextField(L("剧本名称"), text: Binding(get: { store.draft?.name ?? "" },
                                                  set: { store.setName($0) }))
                     .textFieldStyle(.roundedBorder)
                     .disabled(!editable)
                     .accessibilityIdentifier("playbook-name")
             }
-            LabeledContent("描述") {
-                TextField("可选描述", text: Binding(get: { store.draft?.detail ?? "" },
+            LabeledContent(L("描述")) {
+                TextField(L("可选描述"), text: Binding(get: { store.draft?.detail ?? "" },
                                                  set: { store.setDetail($0) }))
                     .textFieldStyle(.roundedBorder)
                     .disabled(!editable)
                     .accessibilityIdentifier("playbook-description")
             }
-            LabeledContent("标签") {
-                TextField("逗号分隔，例如 运维, 发布", text: Binding(get: { store.draft?.tagsText ?? "" },
+            LabeledContent(L("标签")) {
+                TextField(L("逗号分隔，例如 运维, 发布"), text: Binding(get: { store.draft?.tagsText ?? "" },
                                                               set: { store.setTags($0) }))
                     .textFieldStyle(.roundedBorder)
                     .disabled(!editable)
                     .accessibilityIdentifier("playbook-tags")
             }
-            LabeledContent("风险覆盖") {
-                Picker("风险覆盖", selection: Binding(
+            LabeledContent(L("风险覆盖")) {
+                Picker(L("风险覆盖"), selection: Binding(
                     get: { store.draft?.riskOverride?.rawValue ?? "" },
                     set: { store.setRiskOverride(PlaybookRiskOverride(rawValue: $0)) })) {
-                    Text("不覆盖（按命令分类）").tag("")
+                    Text(L("不覆盖（按命令分类）")).tag("")
                     ForEach(PlaybookRiskOverride.allCases) { level in
                         Text(level.title).tag(level.rawValue)
                     }
@@ -524,13 +524,13 @@ private struct PlaybookDetailPane: View {
                 .accessibilityIdentifier("playbook-risk-override")
             }
             if let unknown = draft.unrecognisedRiskOverride {
-                Label("风险覆盖的值「\(unknown)」不在本版本认识的范围内，保存时会原样保留。",
+                Label(L("风险覆盖的值「\(unknown)」不在本版本认识的范围内，保存时会原样保留。"),
                       systemImage: "questionmark.circle")
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("playbook-risk-unknown")
             }
             if !draft.extra.isEmpty {
-                Label("这个剧本还有本版本不认识的顶层字段：\(draft.extra.keys.sorted().joined(separator: "、"))。它们会原样保留并在保存时一起提交。",
+                Label(L("这个剧本还有本版本不认识的顶层字段：\(draft.extra.keys.sorted().joined(separator: L("、")))。它们会原样保留并在保存时一起提交。"),
                       systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("playbook-unknown-keys")
@@ -555,31 +555,31 @@ private struct PlaybookStepEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("步骤").font(.headline)
+                Text(L("步骤")).font(.headline)
                 if store.draft?.isParameterised == true {
-                    Text("参数化").font(.caption2)
+                    Text(L("参数化")).font(.caption2)
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(.quaternary, in: Capsule())
                 }
                 Spacer()
                 if store.draft?.isParameterised != true {
-                    Button("启用参数与说明") { store.enableParameters() }
+                    Button(L("启用参数与说明")) { store.enableParameters() }
                         .buttonStyle(.borderless).font(.caption)
                         .disabled(!store.canWrite)
-                        .help("把普通命令列表转成可带说明和参数的高级步骤，命令与顺序不变")
+                        .help(L("把普通命令列表转成可带说明和参数的高级步骤，命令与顺序不变"))
                         .accessibilityIdentifier("playbook-enable-params")
                 }
                 Button {
                     store.addStep()
                 } label: {
-                    Label("添加步骤", systemImage: "plus")
+                    Label(L("添加步骤"), systemImage: "plus")
                 }
                 .buttonStyle(.borderless).font(.caption)
                 .disabled(!store.canWrite)
                 .accessibilityIdentifier("playbook-add-step")
             }
             if let refusal = store.draft?.original?.formRefusal {
-                Label("这个剧本无法用表单安全编辑：\(refusal)请切换到 YAML 查看原文。",
+                Label(L("这个剧本无法用表单安全编辑：\(refusal)请切换到 YAML 查看原文。"),
                       systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange)
                     .accessibilityIdentifier("playbook-form-refusal")
@@ -589,7 +589,7 @@ private struct PlaybookStepEditor: View {
                         PlaybookStepRow(store: store, index: index, step: step)
                     }
                     if (store.draft?.steps ?? []).isEmpty {
-                        Text("还没有步骤。至少需要一步才能保存。")
+                        Text(L("还没有步骤。至少需要一步才能保存。"))
                             .font(.callout).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(8)
@@ -615,7 +615,7 @@ private struct PlaybookStepRow: View {
                     .foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
                     .padding(.top, 4)
                 VStack(alignment: .leading, spacing: 4) {
-                    TextField("命令（可用 {{参数名}}）", text: Binding(
+                    TextField(L("命令（可用 {{参数名}}）"), text: Binding(
                         get: { step.command },
                         set: { store.setStepCommand(id: step.id, value: $0) }))
                         .textFieldStyle(.roundedBorder)
@@ -623,7 +623,7 @@ private struct PlaybookStepRow: View {
                         .disabled(!canEdit)
                         .accessibilityIdentifier("playbook-step-\(index)")
                     if store.draft?.isParameterised == true {
-                        TextField("这一步的说明（可选）", text: Binding(
+                        TextField(L("这一步的说明（可选）"), text: Binding(
                             get: { step.detail },
                             set: { store.setStepDetail(id: step.id, value: $0) }))
                             .textFieldStyle(.roundedBorder)
@@ -635,10 +635,10 @@ private struct PlaybookStepRow: View {
                         let declared = Set(step.params.map(\.name))
                         let missing = step.placeholders.filter { !declared.contains($0) }
                         HStack(spacing: 4) {
-                            Text("占位符：\(step.placeholders.map { "{{\($0)}}" }.joined(separator: " "))")
+                            Text(L("占位符：\(step.placeholders.map { "{{\($0)}}" }.joined(separator: " "))"))
                                 .font(.caption2).foregroundStyle(.secondary)
                             if !missing.isEmpty {
-                                Text("（未声明：\(missing.joined(separator: "、"))）")
+                                Text(L("（未声明：\(missing.joined(separator: L("、")))）"))
                                     .font(.caption2).foregroundStyle(.orange)
                             }
                         }
@@ -652,7 +652,7 @@ private struct PlaybookStepRow: View {
                         .font(.caption)
                 }
                 .buttonStyle(.plain)
-                .help(step.params.isEmpty ? "展开参数配置" : "\(step.params.count) 个参数")
+                .help(step.params.isEmpty ? L("展开参数配置") : L("\(step.params.count) 个参数"))
                 .accessibilityIdentifier("playbook-step-expand-\(index)")
                 Button {
                     store.removeStep(id: step.id)
@@ -661,7 +661,7 @@ private struct PlaybookStepRow: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canEdit)
-                .help("删除第 \(index + 1) 步")
+                .help(L("删除第 \(index + 1) 步"))
                 .accessibilityIdentifier("playbook-step-remove-\(index)")
                 VStack(spacing: 2) {
                     Button {
@@ -669,13 +669,13 @@ private struct PlaybookStepRow: View {
                     } label: { Image(systemName: "chevron.up").font(.caption2) }
                         .buttonStyle(.plain)
                         .disabled(!canEdit || index == 0)
-                        .accessibilityLabel("上移第 \(index + 1) 步")
+                        .accessibilityLabel(L("上移第 \(index + 1) 步"))
                     Button {
                         move(by: 1)
                     } label: { Image(systemName: "chevron.down").font(.caption2) }
                         .buttonStyle(.plain)
                         .disabled(!canEdit || index >= (store.draft?.steps.count ?? 1) - 1)
-                        .accessibilityLabel("下移第 \(index + 1) 步")
+                        .accessibilityLabel(L("下移第 \(index + 1) 步"))
                 }
             }
             if expanded {
@@ -734,12 +734,12 @@ private struct PlaybookParamEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("参数").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(L("参数")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
                 Button {
                     store.addParam(stepID: step.id)
                 } label: {
-                    Label("添加参数", systemImage: "plus")
+                    Label(L("添加参数"), systemImage: "plus")
                 }
                 .buttonStyle(.borderless).font(.caption2)
                 .disabled(!store.canWrite)
@@ -747,29 +747,29 @@ private struct PlaybookParamEditor: View {
             }
             ForEach(step.params) { param in
                 HStack(spacing: 5) {
-                    TextField("名称", text: Binding(
+                    TextField(L("名称"), text: Binding(
                         get: { param.name },
                         set: { value in store.updateParam(stepID: step.id, paramID: param.id) { $0.name = value } }))
                         .textFieldStyle(.roundedBorder).font(.caption)
                         .frame(width: 96)
                         .disabled(!store.canWrite)
-                    TextField("说明", text: Binding(
+                    TextField(L("说明"), text: Binding(
                         get: { param.detail },
                         set: { value in store.updateParam(stepID: step.id, paramID: param.id) { $0.detail = value } }))
                         .textFieldStyle(.roundedBorder).font(.caption)
                         .disabled(!store.canWrite)
-                    Toggle("有默认值", isOn: Binding(
+                    Toggle(L("有默认值"), isOn: Binding(
                         get: { param.hasDefault },
                         set: { value in store.updateParam(stepID: step.id, paramID: param.id) { $0.hasDefault = value } }))
                         .toggleStyle(.checkbox).font(.caption2)
                         .disabled(!store.canWrite)
-                    TextField("默认值", text: Binding(
+                    TextField(L("默认值"), text: Binding(
                         get: { param.defaultValue },
                         set: { value in store.updateParam(stepID: step.id, paramID: param.id) { $0.defaultValue = value } }))
                         .textFieldStyle(.roundedBorder).font(.caption)
                         .frame(width: 90)
                         .disabled(!store.canWrite || !param.hasDefault)
-                    Toggle("必填", isOn: Binding(
+                    Toggle(L("必填"), isOn: Binding(
                         get: { param.required },
                         set: { value in store.updateParam(stepID: step.id, paramID: param.id) { $0.required = value } }))
                         .toggleStyle(.checkbox).font(.caption2)
@@ -781,11 +781,11 @@ private struct PlaybookParamEditor: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!store.canWrite)
-                    .accessibilityLabel("删除参数 \(param.name.isEmpty ? "未命名" : param.name)")
+                    .accessibilityLabel(L("删除参数 \(param.name.isEmpty ? L("未命名") : param.name)"))
                 }
             }
             if step.params.isEmpty {
-                Text("这一步没有参数。命令里的 {{名称}} 会作为未声明占位符提示。")
+                Text(L("这一步没有参数。命令里的 {{名称}} 会作为未声明占位符提示。"))
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
@@ -801,16 +801,16 @@ private struct PlaybookYAMLEditor: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("YAML").font(.headline)
-                Text("这是客户端的编辑形式；保存仍然通过 daemon 的 JSON 接口，不会直接写 playbooks.toml。")
+                Text(L("这是客户端的编辑形式；保存仍然通过 daemon 的 JSON 接口，不会直接写 playbooks.toml。"))
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
-                Button("从表单重新生成") {
+                Button(L("从表单重新生成")) {
                     store.requestRegenerateYAML()
                 }
                 .buttonStyle(.borderless).font(.caption)
-                .help("丢弃 YAML 里尚未应用的改动，按当前表单内容重新生成")
+                .help(L("丢弃 YAML 里尚未应用的改动，按当前表单内容重新生成"))
                 .accessibilityIdentifier("playbook-yaml-regenerate")
-                Button("应用到表单") {
+                Button(L("应用到表单")) {
                     _ = store.applyYAML(switchingToForm: true)
                 }
                 .buttonStyle(.borderless).font(.caption)
@@ -822,7 +822,7 @@ private struct PlaybookYAMLEditor: View {
                                      identifier: "playbook-yaml")
                     .frame(minHeight: 240)
                 if store.yamlText.isEmpty {
-                    Text("在这里编辑 YAML。语法错误会保留原文并给出行列。")
+                    Text(L("在这里编辑 YAML。语法错误会保留原文并给出行列。"))
                         .font(.system(.callout, design: .monospaced))
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 9).padding(.vertical, 7)
@@ -836,7 +836,7 @@ private struct PlaybookYAMLEditor: View {
                     .textSelection(.enabled)
                     .accessibilityIdentifier("playbook-yaml-error")
                 if let line = store.yamlErrorLine {
-                    Text("错误出现在第 \(line) 行附近。原文已保留，没有覆盖任何内容。")
+                    Text(L("错误出现在第 \(line) 行附近。原文已保留，没有覆盖任何内容。"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -927,29 +927,29 @@ private struct PlaybookPreviewSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("预演").font(.headline)
-                Text("只展开模板，不执行任何命令，也不代表授权会通过。")
+                Text(L("预演")).font(.headline)
+                Text(L("只展开模板，不执行任何命令，也不代表授权会通过。"))
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 if store.dryRunning { ProgressView().controlSize(.small) }
                 Button {
                     Task { await store.runDryRun() }
                 } label: {
-                    Label("预演（dry-run）", systemImage: "doc.text.magnifyingglass")
+                    Label(L("预演（dry-run）"), systemImage: "doc.text.magnifyingglass")
                 }
                 .disabled(store.dryRunning || store.draft == nil || store.previewNeedsSave)
                 .help(store.previewGuardUnavailableReason
                       ?? (store.previewNeedsSave
                           ? (store.hasUnappliedYAMLChanges
-                             ? "YAML 中有尚未应用的修改：请先应用到表单并保存再预演"
-                             : "请先保存：预演针对的是 daemon 上已保存的定义")
-                          : "向 daemon 请求解析后的命令，不执行"))
+                             ? L("YAML 中有尚未应用的修改：请先应用到表单并保存再预演")
+                             : L("请先保存：预演针对的是 daemon 上已保存的定义"))
+                          : L("向 daemon 请求解析后的命令，不执行")))
                 .accessibilityIdentifier("playbook-dry-run")
             }
             if store.previewNeedsSave, store.draft != nil {
                 Label(store.hasUnappliedYAMLChanges
-                      ? "YAML 中有尚未应用的修改。预演只针对已保存的定义，请先应用到表单并保存。"
-                      : "草稿有未保存的修改或尚未保存。预演只针对已保存的定义，请先保存。",
+                      ? L("YAML 中有尚未应用的修改。预演只针对已保存的定义，请先应用到表单并保存。")
+                      : L("草稿有未保存的修改或尚未保存。预演只针对已保存的定义，请先保存。"),
                       systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("playbook-preview-needs-save")
@@ -976,12 +976,12 @@ private struct PlaybookPreviewSection: View {
                         PlaybookDryRunRow(step: step)
                     }
                 } else if store.dryRunUnverified {
-                    Label("预演未校验剧本定义（缺少 playbooks.dry_run_expected）：结果仅供参考，不得据此运行。请升级 daemon 后重新预演。",
+                    Label(L("预演未校验剧本定义（缺少 playbooks.dry_run_expected）：结果仅供参考，不得据此运行。请升级 daemon 后重新预演。"),
                           systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange)
                         .accessibilityIdentifier("playbook-dry-run-unverified")
                 } else {
-                    Label("预演结果已作废：命令、参数或剧本内容已经变化。请重新预演。",
+                    Label(L("预演结果已作废：命令、参数或剧本内容已经变化。请重新预演。"),
                           systemImage: "arrow.clockwise.circle")
                         .font(.caption).foregroundStyle(.orange)
                         .accessibilityIdentifier("playbook-dry-run-stale")
@@ -1001,18 +1001,18 @@ private struct PlaybookParamSection: View {
         let definitions = store.paramDefinitions
         if !definitions.isEmpty || !store.undeclaredPlaceholders.isEmpty {
             VStack(alignment: .leading, spacing: 5) {
-                Text("参数").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(L("参数")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(definitions) { definition in
                     HStack(spacing: 6) {
                         Text(definition.name).font(.caption.monospaced())
                             .frame(width: 100, alignment: .leading)
-                        TextField(definition.defaultValue.map { "默认：\($0)" } ?? (definition.required ? "必填" : "可选"),
+                        TextField(definition.defaultValue.map { L("默认：\($0)") } ?? (definition.required ? L("必填") : L("可选")),
                                   text: Binding(get: { store.paramValues[definition.name] ?? "" },
                                                 set: { store.setParamValue(definition.name, $0) }))
                             .textFieldStyle(.roundedBorder).font(.caption)
                             .accessibilityIdentifier("playbook-param-\(definition.name)")
                         if definition.required && definition.defaultValue == nil {
-                            Text("必填").font(.caption2).foregroundStyle(.orange)
+                            Text(L("必填")).font(.caption2).foregroundStyle(.orange)
                         }
                         if !definition.detail.isEmpty {
                             Text(definition.detail).font(.caption2).foregroundStyle(.secondary)
@@ -1024,11 +1024,11 @@ private struct PlaybookParamSection: View {
                     HStack(spacing: 6) {
                         Text(name).font(.caption.monospaced())
                             .frame(width: 100, alignment: .leading)
-                        TextField("未在步骤里声明；留空会保留占位符原文",
+                        TextField(L("未在步骤里声明；留空会保留占位符原文"),
                                   text: Binding(get: { store.paramValues[name] ?? "" },
                                                 set: { store.setParamValue(name, $0) }))
                             .textFieldStyle(.roundedBorder).font(.caption)
-                        Text("未声明").font(.caption2).foregroundStyle(.orange)
+                        Text(L("未声明")).font(.caption2).foregroundStyle(.orange)
                     }
                 }
             }
@@ -1042,17 +1042,17 @@ private struct PlaybookDryRunRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Text("第 \(step.step + 1) 步").font(.caption.weight(.semibold))
+                Text(L("第 \(step.step + 1) 步")).font(.caption.weight(.semibold))
                 if step.paramsUsed.isEmpty {
-                    Text("无参数").font(.caption2).foregroundStyle(.secondary)
+                    Text(L("无参数")).font(.caption2).foregroundStyle(.secondary)
                 } else {
-                    Text("使用参数：\(step.paramsUsed.joined(separator: "、"))")
+                    Text(L("使用参数：\(step.paramsUsed.joined(separator: L("、")))"))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
             }
             if step.commandTemplate != step.commandResolved {
-                Text("模板：\(step.commandTemplate)")
+                Text(L("模板：\(step.commandTemplate)"))
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.secondary).textSelection(.enabled)
             }
@@ -1063,7 +1063,7 @@ private struct PlaybookDryRunRow: View {
                 .padding(5)
                 .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 5))
             if !step.unresolvedPlaceholders.isEmpty {
-                Label("未替换的占位符：\(step.unresolvedPlaceholders.map { "{{\($0)}}" }.joined(separator: " "))。运行会原样执行它们。",
+                Label(L("未替换的占位符：\(step.unresolvedPlaceholders.map { "{{\($0)}}" }.joined(separator: " "))。运行会原样执行它们。"),
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.caption2).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1084,28 +1084,28 @@ private struct PlaybookRunSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("运行").font(.headline)
-                Text("目标只能是 SSH 主机；本机、本机环境、容器与终端都不是剧本的运行目标。")
+                Text(L("运行")).font(.headline)
+                Text(L("目标只能是 SSH 主机；本机、本机环境、容器与终端都不是剧本的运行目标。"))
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 if store.running { ProgressView().controlSize(.small) }
                 Button {
                     store.requestRun()
                 } label: {
-                    Label(store.running ? "运行中…" : "运行剧本…", systemImage: "play.fill")
+                    Label(store.running ? L("运行中…") : L("运行剧本…"), systemImage: "play.fill")
                         .frame(minWidth: 108)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(store.running || store.runBlockedReason != nil || store.pending != nil)
-                .help(store.runBlockedReason ?? "确认后只发送一次运行请求")
+                .help(store.runBlockedReason ?? L("确认后只发送一次运行请求"))
                 .accessibilityIdentifier("playbook-run")
             }
 
             HStack(spacing: 10) {
-                LabeledContent("目标主机") {
-                    Picker("目标主机", selection: Binding(get: { store.runHost ?? "" },
+                LabeledContent(L("目标主机")) {
+                    Picker(L("目标主机"), selection: Binding(get: { store.runHost ?? "" },
                                                       set: { store.runHost = $0.isEmpty ? nil : $0 })) {
-                        Text("选择 SSH 主机…").tag("")
+                        Text(L("选择 SSH 主机…")).tag("")
                         ForEach(workspace.hosts) { host in
                             Text("\(host.name) · \(host.address)").tag(host.name)
                         }
@@ -1115,24 +1115,24 @@ private struct PlaybookRunSection: View {
                     .disabled(store.running)
                     .accessibilityIdentifier("playbook-run-host")
                 }
-                Toggle("强制（force）", isOn: Binding(get: { store.runForce },
+                Toggle(L("强制（force）"), isOn: Binding(get: { store.runForce },
                                                   set: { store.runForce = $0 }))
                     .toggleStyle(.checkbox)
                     .disabled(store.running)
-                    .help("默认关闭。开启会跳过本应有人工审批的步骤；仍受服务端校验与审计约束。")
+                    .help(L("默认关闭。开启会跳过本应有人工审批的步骤；仍受服务端校验与审计约束。"))
                     .accessibilityIdentifier("playbook-run-force")
                 Spacer()
             }
 
             HStack(spacing: 10) {
-                LabeledContent("原因") {
-                    TextField("可选：记录到审计与审批卡", text: Binding(get: { store.runReason },
+                LabeledContent(L("原因")) {
+                    TextField(L("可选：记录到审计与审批卡"), text: Binding(get: { store.runReason },
                                                               set: { store.runReason = $0 }))
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("playbook-run-reason")
                 }
-                LabeledContent("变更编号") {
-                    TextField("可选", text: Binding(get: { store.runChangeID },
+                LabeledContent(L("变更编号")) {
+                    TextField(L("可选"), text: Binding(get: { store.runChangeID },
                                                   set: { store.runChangeID = $0 }))
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("playbook-run-change-id")
@@ -1156,7 +1156,7 @@ private struct PlaybookRunSection: View {
             if let result = store.runResult {
                 PlaybookRunResultView(result: result)
             } else if !store.running, !store.runUncertain, store.runError == nil {
-                Text("运行结果会在这里按步骤显示：退出码、stdout、stderr、耗时与是否截断。未返回的步骤不会被记为成功。")
+                Text(L("运行结果会在这里按步骤显示：退出码、stdout、stderr、耗时与是否截断。未返回的步骤不会被记为成功。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("playbook-run-idle")
             }
@@ -1173,22 +1173,22 @@ struct PlaybookRunResultView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
-                Text("运行结果").font(.subheadline.weight(.semibold))
-                Label(result.success ? "整次运行成功" : "整次运行未成功",
+                Text(L("运行结果")).font(.subheadline.weight(.semibold))
+                Label(result.success ? L("整次运行成功") : L("整次运行未成功"),
                       systemImage: result.success ? "checkmark.circle.fill" : "xmark.octagon.fill")
                     .font(.caption)
                     .foregroundStyle(result.success ? .green : .red)
                     .accessibilityIdentifier("playbook-run-outcome")
-                Text("已返回 \(result.stepsCompleted.count) 步 · 总计 \(result.totalDurationMs) ms")
+                Text(L("已返回 \(result.stepsCompleted.count) 步 · 总计 \(result.totalDurationMs) ms"))
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
             }
-            Text("剧本：\(result.playbook) · 主机：\(result.host)")
+            Text(L("剧本：\(result.playbook) · 主机：\(result.host)"))
                 .font(.caption).foregroundStyle(.secondary)
             // The daemon checks every step's authorization *before* the first
             // command runs, so a rejected approval means nothing ran at all.
             if result.stepsCompleted.isEmpty && !result.success {
-                Label("没有任何步骤被执行。daemon 会在实际运行前检查各步骤授权，因此审批被拒绝或阻断时整批零执行。",
+                Label(L("没有任何步骤被执行。daemon 会在实际运行前检查各步骤授权，因此审批被拒绝或阻断时整批零执行。"),
                       systemImage: "shield.lefthalf.filled")
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1211,22 +1211,22 @@ private struct PlaybookStepResultRow: View {
 
     private var status: (text: String, color: Color, symbol: String) {
         if let error = step.error, !error.isEmpty {
-            return ("执行错误", .red, "exclamationmark.triangle.fill")
+            return (L("执行错误"), .red, "exclamationmark.triangle.fill")
         }
         if step.result == nil {
-            return ("结果未知（daemon 未返回这一步的结果）", .orange, "questionmark.circle.fill")
+            return (L("结果未知（daemon 未返回这一步的结果）"), .orange, "questionmark.circle.fill")
         }
         switch exit {
-        case .some(0): return ("成功（exit 0）", .green, "checkmark.circle.fill")
-        case .some(let code): return ("非零退出（exit \(code)）", .red, "xmark.circle.fill")
-        case .none: return ("已完成，无退出码", .orange, "questionmark.circle.fill")
+        case .some(0): return (L("成功（exit 0）"), .green, "checkmark.circle.fill")
+        case .some(let code): return (L("非零退出（exit \(code)）"), .red, "xmark.circle.fill")
+        case .none: return (L("已完成，无退出码"), .orange, "questionmark.circle.fill")
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("第 \(step.step + 1) 步").font(.caption.weight(.semibold))
+                Text(L("第 \(step.step + 1) 步")).font(.caption.weight(.semibold))
                 Label(status.text, systemImage: status.symbol)
                     .font(.caption).foregroundStyle(status.color)
                     .accessibilityIdentifier("playbook-step-status-\(step.step)")
@@ -1248,7 +1248,7 @@ private struct PlaybookStepResultRow: View {
             }
             if let result = step.result {
                 if result.isTruncated {
-                    Label("输出已截断：丢弃中间 \(result.droppedBytes) 字节。",
+                    Label(L("输出已截断：丢弃中间 \(result.droppedBytes) 字节。"),
                           systemImage: "exclamationmark.triangle")
                         .font(.caption2).foregroundStyle(.orange)
                 }
@@ -1313,7 +1313,7 @@ private struct PlaybookNoticeBar: View {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("关闭提示")
+            .accessibilityLabel(L("关闭提示"))
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
         .background(.bar)

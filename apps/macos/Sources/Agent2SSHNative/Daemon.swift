@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-struct Connection: Decodable {
+struct Connection: Decodable, Sendable {
     let host: String
     let connected: Bool
     let healthy: Bool
@@ -19,9 +19,9 @@ struct DaemonError: LocalizedError {
     var sftpRetryAfterSecs: Int? = nil
 
     var errorDescription: String? {
-        let detail = [status.map { "HTTP \($0)" }, message, traceId.map { "追踪 ID \($0)" }]
+        let detail = [status.map { "HTTP \($0)" }, message, traceId.map { L("追踪 ID \($0)") }]
             .compactMap { $0 }.joined(separator: " · ")
-        return kind == .resultUnknown ? "结果待确认。请刷新核对。\(detail)" : detail
+        return kind == .resultUnknown ? L("结果待确认。请刷新核对。\(detail)") : detail
     }
 
     /// A policy refusal, not an I/O failure: the daemon rejected the source
@@ -40,7 +40,7 @@ struct DaemonError: LocalizedError {
     /// diagnostics, not something to put in front of a user twice.
     var policyExplanation: String? {
         guard isPolicyRefusal else { return nil }
-        return "该主机仅允许人工操作，文件面板不会代为读写。请在终端中直接处理，或为主机调整允许来源。"
+        return L("该主机仅允许人工操作，文件面板不会代为读写。请在终端中直接处理，或为主机调整允许来源。")
     }
 }
 
@@ -364,7 +364,7 @@ actor Daemon {
         }
     }
 
-    private static var bindingChanged: DaemonError { DaemonError(message: "daemon 实例已变化，请刷新。") }
+    private static var bindingChanged: DaemonError { DaemonError(message: L("daemon 实例已变化，请刷新。")) }
 
     /// A consuming GET that must be sent at most once.
     ///
@@ -392,7 +392,7 @@ actor Daemon {
               let response = HTTPURLResponse(url: url, statusCode: raw.status,
                                              httpVersion: "HTTP/1.1",
                                              headerFields: raw.headers) else {
-            throw DaemonError(message: "读取回复格式无效，结果未知。", kind: .resultUnknown)
+            throw DaemonError(message: L("读取回复格式无效，结果未知。"), kind: .resultUnknown)
         }
         try Self.check(response, data: raw.body, traceId: trace)
         return try Self.decode(type, from: raw.body)

@@ -512,7 +512,8 @@ struct PM14LiveTests {
         }
         #expect(promptFrom == from)
         #expect(promptTo == to)
-        #expect(message.contains(to) && message.contains("覆盖") && message.contains(from))
+        let overwriteTerm = AppearancePreferences.shared.resolvedLanguage == .en ? "overwrite" : "覆盖"
+        #expect(message.contains(to) && message.contains(overwriteTerm) && message.contains(from))
         store.cancelPending()
         let afterCancel = try await workspace.listPlaybooks()
         #expect(afterCancel.first { $0.name == to } == originalTarget, "取消覆盖后目标不变")
@@ -738,7 +739,12 @@ struct PM14LiveTests {
         #expect(store.dryRun == nil)
         #expect(store.previewIsCurrent == false)
         #expect(store.dryRunning == false)
-        #expect(store.dryRunError?.contains("定义已变化") == true)
+        let conflict = try #require(store.dryRunError)
+        if AppearancePreferences.shared.resolvedLanguage == .en {
+            #expect(conflict.contains("definition") && conflict.contains("has changed"))
+        } else {
+            #expect(conflict.contains("定义已变化"))
+        }
         #expect(store.draft?.document == initial, "预演冲突不得覆盖用户正在看的 A 草稿")
         #expect(store.loadedName == name)
         #expect(store.documents.first { $0.name == name }?.plainSteps.isEmpty == true,
@@ -796,7 +802,12 @@ struct PM14LiveTests {
         await store.runDryRun()
         #expect(store.dryRun == nil)
         #expect(store.previewIsCurrent == false)
-        #expect(store.dryRunError?.contains("定义已变化") == true)
+        let conflict = try #require(store.dryRunError)
+        if AppearancePreferences.shared.resolvedLanguage == .en {
+            #expect(conflict.contains("definition") && conflict.contains("has changed"))
+        } else {
+            #expect(conflict.contains("定义已变化"))
+        }
         #expect(store.draft?.document == initial)
 
         _ = try await workspace.savePlaybook(initial)

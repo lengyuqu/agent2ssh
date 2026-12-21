@@ -108,7 +108,7 @@ final class AgentIntegrationStore {
             cliEpoch += 1
             skillsEpoch += 1
             if wasBound {
-                confirmationNotice = "daemon 实例已变化，之前未确认的操作已失效，请重新读取当前状态后重新发起。"
+                confirmationNotice = L("daemon 实例已变化，之前未确认的操作已失效，请重新读取当前状态后重新发起。")
             }
         }
     }
@@ -233,13 +233,13 @@ final class AgentIntegrationStore {
     @discardableResult
     func performMcpOutcome(_ action: McpAction, on client: McpClient) async -> IntegrationOutcome {
         guard let (daemon, revision) = service(), supports(.mcp) else {
-            let message = "操作未发送：daemon 未连接或当前实例不支持 MCP 集成。请刷新后重试。"
+            let message = L("操作未发送：daemon 未连接或当前实例不支持 MCP 集成。请刷新后重试。")
             mcpError = message
             confirmationNotice = message
             return .rejected(message)
         }
         guard mcpBusy == nil else {
-            let message = "已有 MCP 写入正在进行，请稍候再试。"
+            let message = L("已有 MCP 写入正在进行，请稍候再试。")
             mcpError = message
             return .rejected(message)
         }
@@ -247,7 +247,7 @@ final class AgentIntegrationStore {
         // different daemon instance its config path differs; refuse before sending.
         if let live = mcpClients.first(where: { $0.id == client.id }) {
             guard live.configPath == client.configPath else {
-                let message = "操作已失效：客户端「\(client.name)」的配置路径属于其他 daemon 实例或已变化，未写入。请刷新后重试。"
+                let message = L("操作已失效：客户端「\(client.name)」的配置路径属于其他 daemon 实例或已变化，未写入。请刷新后重试。")
                 mcpError = message
                 confirmationNotice = message
                 return .rejected(message)
@@ -255,13 +255,13 @@ final class AgentIntegrationStore {
             switch action {
             case .configure:
                 guard live.canConfigure else {
-                    let message = "操作未发送：客户端「\(live.name)」当前不可配置。请刷新后重试。"
+                    let message = L("操作未发送：客户端「\(live.name)」当前不可配置。请刷新后重试。")
                     mcpError = message
                     return .rejected(message)
                 }
             case .rebind, .uninstall:
                 guard live.configured else {
-                    let message = "操作未发送：客户端「\(live.name)」当前未配置。请刷新后重试。"
+                    let message = L("操作未发送：客户端「\(live.name)」当前未配置。请刷新后重试。")
                     mcpError = message
                     return .rejected(message)
                 }
@@ -300,26 +300,26 @@ final class AgentIntegrationStore {
                                             revision: revision)
             }
             guard started == generation, revision == self.revision else {
-                return .rejected("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+                return .rejected(L("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。"))
             }
             // The daemon's list is the truth, not the row we just wrote.
             await refreshMcp()
             return .completed
         } catch let error as DaemonError where error.kind == .resultUnknown {
             guard started == generation else {
-                return .rejected("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+                return .rejected(L("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。"))
             }
-            mcpUncertain[clientId] = "结果待确认：\(error.localizedDescription)"
-            let message = "操作结果待确认，请刷新核对。未自动重试。"
+            mcpUncertain[clientId] = L("结果待确认：\(error.localizedDescription)")
+            let message = L("操作结果待确认，请刷新核对。未自动重试。")
             mcpError = message
             confirmationNotice = message
             return .unknown(error.localizedDescription)
         } catch {
             guard started == generation, revision == self.revision else {
-                return .rejected("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+                return .rejected(L("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。"))
             }
             mcpError = error.localizedDescription
-            confirmationNotice = "操作未完成：\(error.localizedDescription)"
+            confirmationNotice = L("操作未完成：\(error.localizedDescription)")
             return .failed(error.localizedDescription)
         }
     }
@@ -370,7 +370,7 @@ final class AgentIntegrationStore {
     @discardableResult
     func setCliPathOutcome(installed: Bool) async -> IntegrationOutcome {
         guard let (daemon, revision) = service(), supports(.cliPath), !cliBusy else {
-            let message = "操作未发送：daemon 未连接、当前实例不支持 CLI PATH，或已有写入正在进行。"
+            let message = L("操作未发送：daemon 未连接、当前实例不支持 CLI PATH，或已有写入正在进行。")
             cliError = message
             return .rejected(message)
         }
@@ -391,26 +391,26 @@ final class AgentIntegrationStore {
                 CliPathState.self, "/cli/path", method: installed ? "POST" : "DELETE",
                 revision: revision)
             guard started == generation, revision == self.revision else {
-                return .rejected("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+                return .rejected(L("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。"))
             }
             cliPath = state
             cliAvailability = .ready
             return .completed
         } catch let error as DaemonError where error.kind == .resultUnknown {
             guard started == generation, revision == self.revision else {
-                return .rejected("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+                return .rejected(L("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。"))
             }
             cliUncertain = true
-            let message = "结果待确认：\(error.localizedDescription)"
+            let message = L("结果待确认：\(error.localizedDescription)")
             cliError = message
-            confirmationNotice = "操作结果待确认，请刷新核对。未自动重试。"
+            confirmationNotice = L("操作结果待确认，请刷新核对。未自动重试。")
             return .unknown(error.localizedDescription)
         } catch {
             guard started == generation, revision == self.revision else {
-                return .rejected("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+                return .rejected(L("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。"))
             }
             cliError = error.localizedDescription
-            confirmationNotice = "操作未完成：\(error.localizedDescription)"
+            confirmationNotice = L("操作未完成：\(error.localizedDescription)")
             return .failed(error.localizedDescription)
         }
     }
@@ -458,13 +458,13 @@ final class AgentIntegrationStore {
     func performSkillOutcome(_ action: SkillAction,
                              on harness: SkillHarness) async -> IntegrationOutcome {
         guard let (daemon, revision) = service(), supports(.skills) else {
-            let message = "操作未发送：daemon 未连接或当前实例不支持 Skill 管理。请刷新后重试。"
+            let message = L("操作未发送：daemon 未连接或当前实例不支持 Skill 管理。请刷新后重试。")
             skillsError = message
             confirmationNotice = message
             return .rejected(message)
         }
         guard skillsBusy == nil else {
-            let message = "已有 Skill 写入正在进行，请稍候再试。"
+            let message = L("已有 Skill 写入正在进行，请稍候再试。")
             skillsError = message
             return .rejected(message)
         }
@@ -475,7 +475,7 @@ final class AgentIntegrationStore {
                   live.updatable == harness.updatable,
                   live.detected == harness.detected,
                   live.name == harness.name else {
-                let message = "操作已失效：Agent「\(harness.name)」的 Skill 状态或安装路径属于其他 daemon 实例或已变化，未写入。请刷新后重试。"
+                let message = L("操作已失效：Agent「\(harness.name)」的 Skill 状态或安装路径属于其他 daemon 实例或已变化，未写入。请刷新后重试。")
                 skillsError = message
                 confirmationNotice = message
                 return .rejected(message)
@@ -483,13 +483,13 @@ final class AgentIntegrationStore {
             switch action {
             case .install:
                 guard live.detected else {
-                    let message = "操作未发送：未检测到该 Agent，无法安装。"
+                    let message = L("操作未发送：未检测到该 Agent，无法安装。")
                     skillsError = message
                     return .rejected(message)
                 }
             case .uninstall:
                 guard live.installedVersion != nil else {
-                    let message = "操作未发送：该 Skill 当前未安装。"
+                    let message = L("操作未发送：该 Skill 当前未安装。")
                     skillsError = message
                     return .rejected(message)
                 }
@@ -526,25 +526,25 @@ final class AgentIntegrationStore {
                     method: "DELETE", revision: revision)
             }
             guard started == generation, revision == self.revision else {
-                return .rejected("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+                return .rejected(L("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。"))
             }
             await refreshSkills()
             return .completed
         } catch let error as DaemonError where error.kind == .resultUnknown {
             guard started == generation, revision == self.revision else {
-                return .rejected("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+                return .rejected(L("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。"))
             }
-            skillsUncertain[harnessId] = "结果待确认：\(error.localizedDescription)"
-            let message = "操作结果待确认，请刷新核对。未自动重试。"
+            skillsUncertain[harnessId] = L("结果待确认：\(error.localizedDescription)")
+            let message = L("操作结果待确认，请刷新核对。未自动重试。")
             skillsError = message
             confirmationNotice = message
             return .unknown(error.localizedDescription)
         } catch {
             guard started == generation, revision == self.revision else {
-                return .rejected("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+                return .rejected(L("操作结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。"))
             }
             skillsError = error.localizedDescription
-            confirmationNotice = "操作未完成：\(error.localizedDescription)"
+            confirmationNotice = L("操作未完成：\(error.localizedDescription)")
             return .failed(error.localizedDescription)
         }
     }
@@ -563,11 +563,11 @@ final class AgentIntegrationStore {
         consumedConfirmationIds.insert(confirmation.id)
         if alreadyConsumed {
             return rejectConfirmed(confirmation,
-                "该确认已执行或已失效，未重复写入。请刷新状态后重新发起操作。")
+                L("该确认已执行或已失效，未重复写入。请刷新状态后重新发起操作。"))
         }
         guard isCurrent(confirmation.binding) else {
             return rejectConfirmed(confirmation,
-                "操作已失效：确认针对的 daemon 实例已变化，未发送写入。请重新读取当前状态后再次确认。")
+                L("操作已失效：确认针对的 daemon 实例已变化，未发送写入。请重新读取当前状态后再次确认。"))
         }
         let capability: AgentCapability
         switch confirmation.kind {
@@ -577,46 +577,46 @@ final class AgentIntegrationStore {
         }
         guard supports(capability) else {
             return rejectConfirmed(confirmation,
-                "操作已失效：当前 daemon 不再支持这项功能，未发送写入。请刷新后确认。")
+                L("操作已失效：当前 daemon 不再支持这项功能，未发送写入。请刷新后确认。"))
         }
         if let reason = validateFrozenTarget(confirmation.kind) {
             return rejectConfirmed(confirmation, reason)
         }
         guard let (daemon, revision) = service() else {
             return rejectConfirmed(confirmation,
-                "操作已失效：daemon 已断开，未发送写入。请重新连接后再试。")
+                L("操作已失效：daemon 已断开，未发送写入。请重新连接后再试。"))
         }
         switch confirmation.kind {
         case .mcp(let action, let frozen):
             guard mcpBusy == nil else {
-                return rejectConfirmed(confirmation, "已有 MCP 写入正在进行，请稍候再试。")
+                return rejectConfirmed(confirmation, L("已有 MCP 写入正在进行，请稍候再试。"))
             }
             return await executeConfirmedMcp(action, frozen, binding: confirmation.binding,
                                              confirmation: confirmation,
                                              daemon: daemon, revision: revision)
         case .cliInstall(let frozen):
             guard let frozen else {
-                return rejectConfirmed(confirmation, "操作已失效：确认时没有可用的 shell 配置路径，未发送写入。")
+                return rejectConfirmed(confirmation, L("操作已失效：确认时没有可用的 shell 配置路径，未发送写入。"))
             }
             guard !cliBusy else {
-                return rejectConfirmed(confirmation, "已有 CLI PATH 写入正在进行，请稍候再试。")
+                return rejectConfirmed(confirmation, L("已有 CLI PATH 写入正在进行，请稍候再试。"))
             }
             return await executeConfirmedCli(installed: true, frozen, binding: confirmation.binding,
                                              confirmation: confirmation,
                                              daemon: daemon, revision: revision)
         case .cliRemove(let frozen):
             guard let frozen else {
-                return rejectConfirmed(confirmation, "操作已失效：确认时没有可用的 shell 配置路径，未发送写入。")
+                return rejectConfirmed(confirmation, L("操作已失效：确认时没有可用的 shell 配置路径，未发送写入。"))
             }
             guard !cliBusy else {
-                return rejectConfirmed(confirmation, "已有 CLI PATH 写入正在进行，请稍候再试。")
+                return rejectConfirmed(confirmation, L("已有 CLI PATH 写入正在进行，请稍候再试。"))
             }
             return await executeConfirmedCli(installed: false, frozen, binding: confirmation.binding,
                                              confirmation: confirmation,
                                              daemon: daemon, revision: revision)
         case .skill(let action, let frozen):
             guard skillsBusy == nil else {
-                return rejectConfirmed(confirmation, "已有 Skill 写入正在进行，请稍候再试。")
+                return rejectConfirmed(confirmation, L("已有 Skill 写入正在进行，请稍候再试。"))
             }
             return await executeConfirmedSkill(action, frozen, binding: confirmation.binding,
                                                confirmation: confirmation,
@@ -645,67 +645,67 @@ final class AgentIntegrationStore {
         switch kind {
         case .mcp(let action, let frozen):
             guard let live = mcpClients.first(where: { $0.id == frozen.id }) else {
-                return "操作已失效：目标客户端「\(frozen.name)」在当前 daemon 实例上不存在，未发送写入。请重新读取后确认。"
+                return L("操作已失效：目标客户端「\(frozen.name)」在当前 daemon 实例上不存在，未发送写入。请重新读取后确认。")
             }
             guard live.configPath == frozen.configPath else {
-                return "操作已失效：目标配置文件路径与确认时不一致，未发送写入。请重新读取后确认。"
+                return L("操作已失效：目标配置文件路径与确认时不一致，未发送写入。请重新读取后确认。")
             }
             guard live == frozen else {
-                return "操作已失效：目标客户端状态已在确认期间变化，未发送写入。请重新读取后确认。"
+                return L("操作已失效：目标客户端状态已在确认期间变化，未发送写入。请重新读取后确认。")
             }
             switch action {
             case .configure:
                 guard live.canConfigure else {
-                    return "操作已失效：该客户端当前不可配置，未发送写入。请重新读取后确认。"
+                    return L("操作已失效：该客户端当前不可配置，未发送写入。请重新读取后确认。")
                 }
             case .rebind, .uninstall:
                 guard live.configured else {
-                    return "操作已失效：该客户端当前未配置，未发送写入。请重新读取后确认。"
+                    return L("操作已失效：该客户端当前未配置，未发送写入。请重新读取后确认。")
                 }
             }
             return nil
         case .cliInstall(let frozen), .cliRemove(let frozen):
             guard let frozen else {
-                return "操作已失效：确认时没有可用的 shell 配置路径，未发送写入。请重新读取后确认。"
+                return L("操作已失效：确认时没有可用的 shell 配置路径，未发送写入。请重新读取后确认。")
             }
             guard let live = cliPath else {
-                return "操作已失效：当前 daemon 未提供 CLI PATH 状态，未发送写入。请重新读取后确认。"
+                return L("操作已失效：当前 daemon 未提供 CLI PATH 状态，未发送写入。请重新读取后确认。")
             }
             guard live.shellConfigPath == frozen.shellConfigPath
                     && live.pathEntry == frozen.pathEntry else {
-                return "操作已失效：CLI PATH 目标路径与确认时不一致，未发送写入。请重新读取后确认。"
+                return L("操作已失效：CLI PATH 目标路径与确认时不一致，未发送写入。请重新读取后确认。")
             }
             guard live == frozen else {
-                return "操作已失效：CLI PATH 状态已在确认期间变化，未发送写入。请重新读取后确认。"
+                return L("操作已失效：CLI PATH 状态已在确认期间变化，未发送写入。请重新读取后确认。")
             }
             if case .cliInstall = kind {
                 guard !frozen.installed else {
-                    return "操作已失效：PATH 已经安装，未发送写入。请重新读取后确认。"
+                    return L("操作已失效：PATH 已经安装，未发送写入。请重新读取后确认。")
                 }
             } else {
                 guard frozen.installed else {
-                    return "操作已失效：PATH 当前未安装，未发送写入。请重新读取后确认。"
+                    return L("操作已失效：PATH 当前未安装，未发送写入。请重新读取后确认。")
                 }
             }
             return nil
         case .skill(let action, let frozen):
             guard let live = skills.first(where: { $0.harnessId == frozen.harnessId }) else {
-                return "操作已失效：Agent「\(frozen.name)」在当前 daemon 实例上不存在，未发送写入。请重新读取后确认。"
+                return L("操作已失效：Agent「\(frozen.name)」在当前 daemon 实例上不存在，未发送写入。请重新读取后确认。")
             }
             guard live.installPath == frozen.installPath else {
-                return "操作已失效：Skill 安装目录与确认时不一致，未发送写入。请重新读取后确认。"
+                return L("操作已失效：Skill 安装目录与确认时不一致，未发送写入。请重新读取后确认。")
             }
             guard live == frozen else {
-                return "操作已失效：该 Agent 的 Skill 状态已在确认期间变化，未发送写入。请重新读取后确认。"
+                return L("操作已失效：该 Agent 的 Skill 状态已在确认期间变化，未发送写入。请重新读取后确认。")
             }
             switch action {
             case .install:
                 guard frozen.detected else {
-                    return "操作已失效：未检测到该 Agent，无法安装。请重新读取后确认。"
+                    return L("操作已失效：未检测到该 Agent，无法安装。请重新读取后确认。")
                 }
             case .uninstall:
                 guard frozen.installedVersion != nil else {
-                    return "操作已失效：该 Skill 当前未安装，未发送写入。请重新读取后确认。"
+                    return L("操作已失效：该 Skill 当前未安装，未发送写入。请重新读取后确认。")
                 }
             }
             return nil
@@ -735,19 +735,19 @@ final class AgentIntegrationStore {
             fresh = try await daemon.get([McpClient].self, "/integrations/mcp", revision: revision)
         } catch {
             guard started == generation, isCurrent(binding) else {
-                return .rejected("操作已失效：daemon 实例已变化，写入未发送。")
+                return .rejected(L("操作已失效：daemon 实例已变化，写入未发送。"))
             }
             mcpError = error.localizedDescription
-            confirmationNotice = "读取当前目标失败，操作未发送：\(error.localizedDescription)"
+            confirmationNotice = L("读取当前目标失败，操作未发送：\(error.localizedDescription)")
             return .failed(error.localizedDescription)
         }
         guard started == generation, isCurrent(binding) else {
-            return .rejected("操作已失效：daemon 实例已变化，写入未发送。")
+            return .rejected(L("操作已失效：daemon 实例已变化，写入未发送。"))
         }
         guard let live = fresh.first(where: { $0.id == frozen.id }), live == frozen else {
             mcpClients = fresh
             mcpAvailability = .ready
-            let message = "操作已失效：目标客户端状态或配置路径在确认期间已变化，未写入。请核对当前状态后重新确认。"
+            let message = L("操作已失效：目标客户端状态或配置路径在确认期间已变化，未写入。请核对当前状态后重新确认。")
             mcpError = message
             confirmationNotice = message
             return .rejected(message)
@@ -755,14 +755,14 @@ final class AgentIntegrationStore {
         switch action {
         case .configure:
             guard live.canConfigure else {
-                let message = "操作已失效：该客户端当前不可配置，未写入。请重新确认。"
+                let message = L("操作已失效：该客户端当前不可配置，未写入。请重新确认。")
                 mcpError = message
                 confirmationNotice = message
                 return .rejected(message)
             }
         case .rebind, .uninstall:
             guard live.configured else {
-                let message = "操作已失效：该客户端当前未配置，未写入。请重新确认。"
+                let message = L("操作已失效：该客户端当前未配置，未写入。请重新确认。")
                 mcpError = message
                 confirmationNotice = message
                 return .rejected(message)
@@ -787,19 +787,19 @@ final class AgentIntegrationStore {
             fresh = try await daemon.get(CliPathState.self, "/cli/path", revision: revision)
         } catch {
             guard started == generation, isCurrent(binding) else {
-                return .rejected("操作已失效：daemon 实例已变化，写入未发送。")
+                return .rejected(L("操作已失效：daemon 实例已变化，写入未发送。"))
             }
             cliError = error.localizedDescription
-            confirmationNotice = "读取当前 CLI PATH 状态失败，操作未发送：\(error.localizedDescription)"
+            confirmationNotice = L("读取当前 CLI PATH 状态失败，操作未发送：\(error.localizedDescription)")
             return .failed(error.localizedDescription)
         }
         guard started == generation, isCurrent(binding) else {
-            return .rejected("操作已失效：daemon 实例已变化，写入未发送。")
+            return .rejected(L("操作已失效：daemon 实例已变化，写入未发送。"))
         }
         guard fresh == frozen else {
             cliPath = fresh
             cliAvailability = .ready
-            let message = "操作已失效：CLI PATH 状态或路径在确认期间已变化，未写入。请核对当前状态后重新确认。"
+            let message = L("操作已失效：CLI PATH 状态或路径在确认期间已变化，未写入。请核对当前状态后重新确认。")
             cliError = message
             confirmationNotice = message
             return .rejected(message)
@@ -830,20 +830,20 @@ final class AgentIntegrationStore {
                                          revision: revision)
         } catch {
             guard started == generation, isCurrent(binding) else {
-                return .rejected("操作已失效：daemon 实例已变化，写入未发送。")
+                return .rejected(L("操作已失效：daemon 实例已变化，写入未发送。"))
             }
             skillsError = error.localizedDescription
-            confirmationNotice = "读取当前 Skill 状态失败，操作未发送：\(error.localizedDescription)"
+            confirmationNotice = L("读取当前 Skill 状态失败，操作未发送：\(error.localizedDescription)")
             return .failed(error.localizedDescription)
         }
         guard started == generation, isCurrent(binding) else {
-            return .rejected("操作已失效：daemon 实例已变化，写入未发送。")
+            return .rejected(L("操作已失效：daemon 实例已变化，写入未发送。"))
         }
         guard let live = fresh.first(where: { $0.harnessId == frozen.harnessId }),
               live == frozen else {
             skills = fresh
             skillsAvailability = .ready
-            let message = "操作已失效：Agent 的 Skill 状态或安装路径在确认期间已变化，未写入。请核对当前状态后重新确认。"
+            let message = L("操作已失效：Agent 的 Skill 状态或安装路径在确认期间已变化，未写入。请核对当前状态后重新确认。")
             skillsError = message
             confirmationNotice = message
             return .rejected(message)
@@ -851,14 +851,14 @@ final class AgentIntegrationStore {
         switch action {
         case .install:
             guard live.detected else {
-                let message = "操作已失效：未检测到该 Agent，无法安装。请重新确认。"
+                let message = L("操作已失效：未检测到该 Agent，无法安装。请重新确认。")
                 skillsError = message
                 confirmationNotice = message
                 return .rejected(message)
             }
         case .uninstall:
             guard live.installedVersion != nil else {
-                let message = "操作已失效：该 Skill 当前未安装，未写入。请重新确认。"
+                let message = L("操作已失效：该 Skill 当前未安装，未写入。请重新确认。")
                 skillsError = message
                 confirmationNotice = message
                 return .rejected(message)

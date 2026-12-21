@@ -87,27 +87,27 @@ enum AuditReplay: Equatable, Sendable {
         // status, so replaying it from an audit list would invent an execution
         // nobody asked for.
         if entry.terminalInput {
-            return .notACommand("这条记录是终端输入交付，不是一次命令执行；原文可复制，但不会代为插入或执行。")
+            return .notACommand(L("这条记录是终端输入交付，不是一次命令执行；原文可复制，但不会代为插入或执行。"))
         }
         if let action = entry.action, nonCommandActions.contains(action) {
-            return .notACommand("这条记录是控制操作（\(action)），没有可直接重放的命令。")
+            return .notACommand(L("这条记录是控制操作（\(action)），没有可直接重放的命令。"))
         }
         if entry.prevented {
             // A rejected or blocked request never ran. Its text is still the
             // command that was *asked for*, and showing it is the point of the
             // row — but inserting it would put a refused command on a shell.
-            return .notACommand("这次请求被拒绝或阻止，命令没有执行；原文可复制，不代为插入。")
+            return .notACommand(L("这次请求被拒绝或阻止，命令没有执行；原文可复制，不代为插入。"))
         }
         let text = entry.command
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return .notACommand("这条记录没有命令正文。")
+            return .notACommand(L("这条记录没有命令正文。"))
         }
         // The daemon redacts on write (`redact_sensitive_text`), so a marker in
         // the stored command means the original is gone. Reconstructing it is
         // impossible, and guessing at it would put different text on a shell than
         // the row claims.
         if let marker = redactionMarker(in: text) {
-            return .unrecoverable("这条记录的命令已脱敏（\(marker)），原文无法还原；可复制可见部分，但不会代为插入或执行。")
+            return .unrecoverable(L("这条记录的命令已脱敏（\(marker)），原文无法还原；可复制可见部分，但不会代为插入或执行。"))
         }
         let breaks = text.reduce(into: 0) { count, character in
             if character == "\n" || character == "\r" { count += 1 }

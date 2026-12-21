@@ -23,7 +23,7 @@ struct HostBatchDeleteSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(report == nil ? "删除所选主机" : "删除结果").font(.title2.bold())
+            Text(report == nil ? L("删除所选主机") : L("删除结果")).font(.title2.bold())
             if let report {
                 resultBody(report)
             } else {
@@ -46,7 +46,7 @@ struct HostBatchDeleteSheet: View {
             Text(plan.summary).font(.callout.weight(.medium))
                 .accessibilityIdentifier("batch-summary")
             if !plan.hidden.isEmpty {
-                Text("当前筛选隐藏了 \(plan.hidden.count) 台已选主机：\(plan.hidden.joined(separator: "、"))。它们仍在本次范围内。")
+                Text(L("当前筛选隐藏了 \(plan.hidden.count) 台已选主机：\(plan.hidden.joined(separator: L("、")))。它们仍在本次范围内。"))
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("batch-hidden-warning")
@@ -54,19 +54,19 @@ struct HostBatchDeleteSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     if plan.targets.isEmpty {
-                        Text("没有可删除的主机。").font(.callout).foregroundStyle(.secondary)
+                        Text(L("没有可删除的主机。")).font(.callout).foregroundStyle(.secondary)
                     }
                     ForEach(plan.targets) { target in
-                        row(target.host, note: "将删除", tint: .red)
+                        row(target.host, note: L("将删除"), tint: .red)
                     }
                     ForEach(plan.skips) { skip in
-                        row(skip.host, note: "跳过：\(skip.reason.text)", tint: .orange)
+                        row(skip.host, note: L("跳过：\(skip.reason.text)"), tint: .orange)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: 240)
-            Text("删除按主机逐台执行，不是一次事务：中途失败或结果未知时，已经删除的主机不会恢复。")
+            Text(L("删除按主机逐台执行，不是一次事务：中途失败或结果未知时，已经删除的主机不会恢复。"))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             sessionsNote
@@ -75,16 +75,16 @@ struct HostBatchDeleteSheet: View {
                 if let progress, running {
                     ProgressView(value: Double(progress.done), total: Double(max(1, progress.total)))
                         .frame(width: 120)
-                    Text("正在删除 \(progress.done) / \(progress.total)")
+                    Text(L("正在删除 \(progress.done) / \(progress.total)"))
                         .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("batch-progress")
                 }
                 Spacer()
-                Button("取消", role: .cancel) { cancel() }
+                Button(L("取消"), role: .cancel) { cancel() }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("batch-cancel")
                 if !running {
-                    Button("删除 \(plan.targets.count) 台", role: .destructive) { run() }
+                    Button(L("删除 \(plan.targets.count) 台"), role: .destructive) { run() }
                         .disabled(started || plan.targets.isEmpty)
                         .accessibilityIdentifier("batch-confirm")
                 }
@@ -105,7 +105,7 @@ struct HostBatchDeleteSheet: View {
                 .multilineTextAlignment(.trailing)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(host.name)，\(host.address)，\(note)")
+        .accessibilityLabel(L("\(host.name)，\(host.address)，\(note)"))
         .accessibilityIdentifier("batch-row-\(host.name)")
     }
 
@@ -116,8 +116,8 @@ struct HostBatchDeleteSheet: View {
         let names = Set(plan.targets.map(\.host.name))
         let sessions = workspace.tabs.live.filter { names.contains($0.host) }
         if !sessions.isEmpty {
-            let addresses = Set(sessions.map(\.address)).sorted().joined(separator: "、")
-            Text("\(sessions.count) 个已打开的终端会继续连接原地址 \(addresses)；删除主机不会关闭终端，也不会取消文件传输。")
+            let addresses = Set(sessions.map(\.address)).sorted().joined(separator: L("、"))
+            Text(L("\(sessions.count) 个已打开的终端会继续连接原地址 \(addresses)；删除主机不会关闭终端，也不会取消文件传输。"))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("batch-sessions-note")
@@ -139,13 +139,13 @@ struct HostBatchDeleteSheet: View {
             }
             .frame(maxHeight: 260)
             if !report.unknown.isEmpty {
-                Text("标为「结果待确认」的主机：删除请求的回复丢失，服务端可能已经删除。已重新读取列表核对，未自动重试；如仍不确定，请再点一次「删除」前先刷新。")
+                Text(L("标为「结果待确认」的主机：删除请求的回复丢失，服务端可能已经删除。已重新读取列表核对，未自动重试；如仍不确定，请再点一次「删除」前先刷新。"))
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
-                Button("完成") { dismiss(); finished() }
+                Button(L("完成")) { dismiss(); finished() }
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("batch-done")
             }

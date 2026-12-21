@@ -113,7 +113,7 @@ final class ExecutionWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "执行命令 — Agent2SSH"
+        window.title = L("执行命令 — Agent2SSH")
         window.minSize = NSSize(width: 980, height: 640)
         window.isReleasedWhenClosed = false
         window.center()
@@ -123,9 +123,17 @@ final class ExecutionWindowController: NSWindowController, NSWindowDelegate {
         window.contentView = host
         super.init(window: window)
         window.delegate = self
+        NotificationCenter.default.addObserver(self, selector: #selector(appearanceChanged),
+                                               name: .appearancePreferencesChanged, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func appearanceChanged() {
+        window?.title = L("执行命令 — Agent2SSH")
+    }
 
     func windowWillClose(_ notification: Notification) {
         if let coordinator {
@@ -177,9 +185,9 @@ struct ExecutionWindow: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Label("执行命令", systemImage: "play.rectangle")
+            Label(L("执行命令"), systemImage: "play.rectangle")
                 .font(.headline)
-            Picker("执行模式", selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
+            Picker(L("执行模式"), selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
                 ForEach(ExecutionMode.allCases) { mode in
                     Label(mode.title, systemImage: mode.symbol).tag(mode)
                 }
@@ -192,7 +200,7 @@ struct ExecutionWindow: View {
             ExecutionPhaseBadge(phase: displayPhase)
                 .accessibilityIdentifier("exec-status")
             if !workspace.available {
-                Label("本地服务不可用", systemImage: "exclamationmark.triangle.fill")
+                Label(L("本地服务不可用"), systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("exec-service-unavailable")
             }
@@ -221,12 +229,12 @@ struct ExecutionWindow: View {
     private var footer: some View {
         HStack(spacing: 8) {
             Image(systemName: "info.circle").foregroundStyle(.secondary)
-            Text("每次点击只发送一次请求；超时、断线或关闭窗口都不会自动重试，关闭窗口只取消本地等待，不终止远端进程。执行留痕见主窗口审计。")
+            Text(L("每次点击只发送一次请求；超时、断线或关闭窗口都不会自动重试，关闭窗口只取消本地等待，不终止远端进程。执行留痕见主窗口审计。"))
                 .font(.caption).foregroundStyle(.secondary)
                 .lineLimit(2)
             Spacer(minLength: 8)
             if model.pendingApprovalCount > 0 {
-                Label("本机待审批 \(model.pendingApprovalCount)", systemImage: "checkmark.shield")
+                Label(L("本机待审批 \(model.pendingApprovalCount)"), systemImage: "checkmark.shield")
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("exec-pending-approvals")
             }
@@ -247,10 +255,10 @@ private struct ExecutionHostPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("执行目标").font(.headline)
+                Text(L("执行目标")).font(.headline)
                 Spacer()
                 if model.mode != .single {
-                    Text("已选 \(selectionCount)").font(.caption).foregroundStyle(.secondary)
+                    Text(L("已选 \(selectionCount)")).font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("exec-selected-count")
                 }
             }
@@ -258,12 +266,12 @@ private struct ExecutionHostPicker: View {
 
             HStack(spacing: 5) {
                 Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
-                TextField("搜索主机、分组、标签", text: Binding(get: { model.hostQuery },
+                TextField(L("搜索主机、分组、标签"), text: Binding(get: { model.hostQuery },
                                                              set: { model.setHostQuery($0) }))
                     .textFieldStyle(.plain)
                     .accessibilityIdentifier("exec-host-search")
                 if !model.hostQuery.isEmpty {
-                    Button("清除", systemImage: "xmark.circle.fill") { model.setHostQuery("") }
+                    Button(L("清除"), systemImage: "xmark.circle.fill") { model.setHostQuery("") }
                         .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
                 }
             }
@@ -272,9 +280,9 @@ private struct ExecutionHostPicker: View {
             .padding(.horizontal, 10)
 
             HStack(spacing: 6) {
-                Picker("分组", selection: Binding(get: { model.groupFilter ?? "" },
+                Picker(L("分组"), selection: Binding(get: { model.groupFilter ?? "" },
                                                  set: { model.setGroupFilter($0.isEmpty ? nil : $0) })) {
-                    Text("全部分组").tag("")
+                    Text(L("全部分组")).tag("")
                     ForEach(model.groupChoices, id: \.id) { choice in
                         Text(choice.title).tag(choice.id)
                     }
@@ -283,9 +291,9 @@ private struct ExecutionHostPicker: View {
                 .pickerStyle(.menu)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("exec-group-filter")
-                Picker("标签", selection: Binding(get: { model.tagFilter ?? "" },
+                Picker(L("标签"), selection: Binding(get: { model.tagFilter ?? "" },
                                                  set: { model.setTagFilter($0.isEmpty ? nil : $0) })) {
-                    Text("全部标签").tag("")
+                    Text(L("全部标签")).tag("")
                     ForEach(model.tagChoices, id: \.self) { tag in
                         Text(tag).tag(tag)
                     }
@@ -299,10 +307,10 @@ private struct ExecutionHostPicker: View {
 
             if model.mode != .single {
                 HStack(spacing: 8) {
-                    Button("全选筛选") { selectFiltered() }
+                    Button(L("全选筛选")) { selectFiltered() }
                         .buttonStyle(.borderless).font(.caption)
                         .accessibilityIdentifier("exec-select-filtered")
-                    Button("清除") { clearSelection() }
+                    Button(L("清除")) { clearSelection() }
                         .buttonStyle(.borderless).font(.caption)
                         .accessibilityIdentifier("exec-clear-selection")
                     Spacer()
@@ -317,7 +325,7 @@ private struct ExecutionHostPicker: View {
             }
 
             if model.filteredSections.isEmpty {
-                Text(model.hosts.isEmpty ? "尚未读到 SSH 主机" : "没有匹配的主机")
+                Text(model.hosts.isEmpty ? L("尚未读到 SSH 主机") : L("没有匹配的主机"))
                     .font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12).padding(.top, 8)
@@ -360,7 +368,7 @@ private struct LocalTargetSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
-                Text("本机环境").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(L("本机环境")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 if model.localEnvironmentsLoading {
                     ProgressView().controlSize(.mini)
                 }
@@ -371,8 +379,8 @@ private struct LocalTargetSection: View {
                     Image(systemName: "arrow.clockwise").font(.caption2)
                 }
                 .buttonStyle(.plain)
-                .help("重新读取 daemon 的本机环境列表（environments.toml 变化后无需重启）")
-                .accessibilityLabel("刷新本机环境")
+                .help(L("重新读取 daemon 的本机环境列表（environments.toml 变化后无需重启）"))
+                .accessibilityLabel(L("刷新本机环境"))
                 .accessibilityIdentifier("exec-local-env-refresh")
             }
             .padding(.horizontal, 12).padding(.top, 4)
@@ -387,8 +395,8 @@ private struct LocalTargetSection: View {
 
             // The default target is always present: it needs no definition, so a
             // daemon without the list route still offers it.
-            row(id: "local", title: "本机（local）",
-                detail: "在 daemon 所在机器执行，走 /local-exec",
+            row(id: "local", title: L("本机（local）"),
+                detail: L("在 daemon 所在机器执行，走 /local-exec"),
                 symbol: "desktopcomputer", enabled: true)
 
             ForEach(model.localEnvironments.selectable.filter { !$0.isDefault }) { environment in
@@ -400,14 +408,14 @@ private struct LocalTargetSection: View {
 
             ForEach(model.localEnvironments.disabled) { environment in
                 row(id: environment.id, title: environment.shortID,
-                    detail: environment.disabledReason ?? "不可用",
+                    detail: environment.disabledReason ?? L("不可用"),
                     symbol: "exclamationmark.triangle",
                     enabled: false)
             }
 
             if model.localEnvironments.selectable.count <= 1, model.localEnvironmentsLoaded,
                model.localEnvironmentsError == nil {
-                Text("daemon 只报告了默认本机环境。命名环境需要 daemon 声明 local-environments.list，并在 environments.toml 里定义。")
+                Text(L("daemon 只报告了默认本机环境。命名环境需要 daemon 声明 local-environments.list，并在 environments.toml 里定义。"))
                     .font(.caption2).foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 12).padding(.bottom, 2)
@@ -447,9 +455,9 @@ private struct LocalTargetSection: View {
         .padding(.horizontal, 6)
         .accessibilityIdentifier(id == "local" ? "exec-target-local" : "exec-target-env-\(id)")
         .accessibilityLabel(enabled
-                            ? "\(title)，\(detail)"
-                            : "\(title)，不可用：\(detail)")
-        .help(enabled ? detail : "不可选：\(detail)")
+                            ? L("\(title)，\(detail)")
+                            : L("\(title)，不可用：\(detail)"))
+        .help(enabled ? detail : L("不可选：\(detail)"))
     }
 }
 
@@ -518,7 +526,7 @@ private struct LocalTargetSection: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("exec-host-\(host.name)")
-        .accessibilityLabel("\(host.name)，\(host.address)\(selected ? "，已选" : "")")
+        .accessibilityLabel(L("\(host.name)，\(host.address)\(selected ? L("，已选") : "")"))
     }
 }
 
@@ -547,7 +555,7 @@ private struct ExecutionPhaseBadge: View {
         .padding(.horizontal, 8).padding(.vertical, 3)
         .background(color.opacity(0.12), in: Capsule())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("状态：\(phase.title)")
+        .accessibilityLabel(L("状态：\(phase.title)"))
     }
 }
 
@@ -563,7 +571,7 @@ private struct ExecutionRiskPanel: View {
                 Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 if risk.checking {
                     ProgressView().controlSize(.mini)
-                    Text("正在检查风险…").font(.caption).foregroundStyle(.secondary)
+                    Text(L("正在检查风险…")).font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("exec-risk-checking")
                 } else if let level = risk.riskLevel {
                     Text(ReviewLabels.risk(level))
@@ -573,38 +581,38 @@ private struct ExecutionRiskPanel: View {
                         .background(riskColor(level).opacity(0.15), in: Capsule())
                         .accessibilityIdentifier("exec-risk")
                     if risk.blocked {
-                        Text("预览判定为阻止；提交仍会被服务端拒绝并记入审计。")
+                        Text(L("预览判定为阻止；提交仍会被服务端拒绝并记入审计。"))
                             .font(.caption).foregroundStyle(.red)
                     } else if risk.requiresApproval && !force {
-                        Text("可能需要审批：提交后请在主窗口审批侧栏决定。")
+                        Text(L("可能需要审批：提交后请在主窗口审批侧栏决定。"))
                             .font(.caption).foregroundStyle(.orange)
                     } else if force && risk.requiresApproval {
-                        Text("已由用户显式启用 force；仍遵循服务端策略。")
+                        Text(L("已由用户显式启用 force；仍遵循服务端策略。"))
                             .font(.caption).foregroundStyle(.orange)
                     }
                 } else if !risk.checking {
-                    Text("输入命令后自动预览").font(.caption).foregroundStyle(.secondary)
+                    Text(L("输入命令后自动预览")).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
             }
             if risk.localTarget || isLocal {
-                Text("本机目标只用 /risk/check 做分类，不调用 SSH 专用 /exec/preview；提交时仍走 /local-exec 的完整策略。")
+                Text(L("本机目标只用 /risk/check 做分类，不调用 SSH 专用 /exec/preview；提交时仍走 /local-exec 的完整策略。"))
                     .font(.caption2).foregroundStyle(.secondary)
             }
             if let matched = risk.matchedRule, !matched.isEmpty {
-                Text("命中用户风险规则：\(matched)").font(.caption).foregroundStyle(.secondary)
+                Text(L("命中用户风险规则：\(matched)")).font(.caption).foregroundStyle(.secondary)
             }
             if let policy = risk.policy {
-                Text("主机策略：\(policy.host) · 低风险 \(HostPolicySummary.approvalModeLabel(policy.low)) · 中风险 \(HostPolicySummary.approvalModeLabel(policy.medium)) · 高风险 \(HostPolicySummary.approvalModeLabel(policy.high))")
+                Text(L("主机策略：\(policy.host) · 低风险 \(HostPolicySummary.approvalModeLabel(policy.low)) · 中风险 \(HostPolicySummary.approvalModeLabel(policy.medium)) · 高风险 \(HostPolicySummary.approvalModeLabel(policy.high))"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("exec-policy")
                 if policy.aiAllowed == false {
-                    Text("此主机仅允许人工操作；本客户端的自动化请求可能被策略拒绝。")
+                    Text(L("此主机仅允许人工操作；本客户端的自动化请求可能被策略拒绝。"))
                         .font(.caption).foregroundStyle(.orange)
                 }
                 if !policy.policies.isEmpty {
-                    Text("适用审批策略：\(policy.policies.joined(separator: "、"))")
+                    Text(L("适用审批策略：\(policy.policies.joined(separator: L("、")))"))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -615,12 +623,12 @@ private struct ExecutionRiskPanel: View {
                 }
             }
             if let error = risk.error {
-                Label("风险预览失败：\(error)", systemImage: "exclamationmark.triangle")
+                Label(L("风险预览失败：\(error)"), systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("exec-risk-error")
             }
-            Text("风险预览不等于已取得执行授权；实际权限由提交时的服务端校验、策略与审批决定。")
+            Text(L("风险预览不等于已取得执行授权；实际权限由提交时的服务端校验、策略与审批决定。"))
                 .font(.caption2).foregroundStyle(.tertiary)
         }
         .padding(10)
@@ -688,19 +696,19 @@ private struct ApprovalBanner: View {
     }
 
     private var headline: String {
-        if isPredicted { return "风险预览显示本次操作可能需要审批" }
-        return "审批侧栏有 \(hostPending) 条本机待决定请求"
+        if isPredicted { return L("风险预览显示本次操作可能需要审批") }
+        return L("审批侧栏有 \(hostPending) 条本机待决定请求")
     }
 
     private var detail: String {
         var lines = [String]()
         if isPredicted {
-            lines.append("这是按风险与策略得出的预判；协议没有把审批卡与具体执行请求关联的字段，所以无法确认某一条就是本次执行的。")
+            lines.append(L("这是按风险与策略得出的预判；协议没有把审批卡与具体执行请求关联的字段，所以无法确认某一条就是本次执行的。"))
         }
         if hostPending > 0 {
-            lines.append("同一主机上另有 \(hostPending) 条待决定请求，可能属于本次执行，也可能属于其他客户端。")
+            lines.append(L("同一主机上另有 \(hostPending) 条待决定请求，可能属于本次执行，也可能属于其他客户端。"))
         }
-        lines.append("请在主窗口的审批侧栏按原请求核对并决定；本窗口不创建第二套审批、不自动批准或拒绝，也不会重复提交命令。批准仅代表授权，实际执行结果以本窗口收到的响应为准。")
+        lines.append(L("请在主窗口的审批侧栏按原请求核对并决定；本窗口不创建第二套审批、不自动批准或拒绝，也不会重复提交命令。批准仅代表授权，实际执行结果以本窗口收到的响应为准。"))
         return lines.joined(separator: "")
     }
 }
@@ -715,7 +723,7 @@ private struct OutputBlock: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             ScrollView {
-                Text(text.isEmpty ? "（空）" : text)
+                Text(text.isEmpty ? L("（空）") : text)
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(text.isEmpty ? .secondary : .primary)
                     .textSelection(.enabled)
@@ -745,14 +753,14 @@ private struct ExecutionSinglePane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("单机执行").font(.title3.weight(.semibold))
+                    Text(L("单机执行")).font(.title3.weight(.semibold))
                     Text(model.singleTarget.title).font(.callout).foregroundStyle(.secondary)
                         .accessibilityIdentifier("exec-single-target")
                     Spacer()
                 }
                 commandEditor
                 ExecutionRiskPanel(risk: model.singleRisk, force: model.force,
-                                   isLocal: model.singleTarget.isLocal, title: "风险与策略")
+                                   isLocal: model.singleTarget.isLocal, title: L("风险与策略"))
                 if let error = model.singleFormError {
                     Text(error).font(.callout).foregroundStyle(.red)
                         .accessibilityIdentifier("exec-form-error")
@@ -767,12 +775,12 @@ private struct ExecutionSinglePane: View {
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: [.command])
                     .disabled(!model.canRunSingle)
-                    .help("发送一次执行请求（⌘↩）")
+                    .help(L("发送一次执行请求（⌘↩）"))
                     .accessibilityIdentifier("exec-run")
                     if model.singleBusy { ProgressView().controlSize(.small) }
-                    Text("目标：\(model.singleTarget.title)").font(.caption).foregroundStyle(.secondary)
+                    Text(L("目标：\(model.singleTarget.title)")).font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button("高级选项 \(model.showAdvanced ? "▲" : "▼")") {
+                    Button(L("高级选项 \(model.showAdvanced ? "▲" : "▼")")) {
                         model.showAdvanced.toggle()
                     }
                     .buttonStyle(.borderless).font(.caption)
@@ -788,16 +796,16 @@ private struct ExecutionSinglePane: View {
     }
 
     private var runTitle: String {
-        if model.singleRun?.phase == .awaitingApproval { return "已提交，预计需要审批…" }
-        if model.singleBusy { return "正在执行…" }
-        return "执行命令"
+        if model.singleRun?.phase == .awaitingApproval { return L("已提交，预计需要审批…") }
+        if model.singleBusy { return L("正在执行…") }
+        return L("执行命令")
     }
 
     private var commandEditor: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("命令").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Text("多行、中文均可；⌘↩ 执行").font(.caption2).foregroundStyle(.tertiary)
+                Text(L("命令")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(L("多行、中文均可；⌘↩ 执行")).font(.caption2).foregroundStyle(.tertiary)
                 Spacer()
             }
             ZStack(alignment: .topLeading) {
@@ -809,7 +817,7 @@ private struct ExecutionSinglePane: View {
                 )
                 .frame(height: 112)
                 if model.singleCommand.isEmpty {
-                    Text("输入要在 SSH 主机或本机执行的命令…")
+                    Text(L("输入要在 SSH 主机或本机执行的命令…"))
                         .font(.system(.callout, design: .monospaced))
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 11).padding(.vertical, 9)
@@ -823,36 +831,36 @@ private struct ExecutionSinglePane: View {
         VStack(alignment: .leading, spacing: 8) {
             ForceField(model: model)
             HStack(spacing: 12) {
-                LabeledField("超时（秒）") {
-                    TextField("默认 60", text: Binding(get: { model.singleTimeoutText },
+                LabeledField(L("超时（秒）")) {
+                    TextField(L("默认 60"), text: Binding(get: { model.singleTimeoutText },
                                                         set: { model.setSingleTimeoutText($0) }))
                         .accessibilityIdentifier("exec-timeout")
                 }
-                LabeledField("输出上限（MiB）") {
-                    TextField("默认 4", text: Binding(get: { model.maxOutputMiBText },
+                LabeledField(L("输出上限（MiB）")) {
+                    TextField(L("默认 4"), text: Binding(get: { model.maxOutputMiBText },
                                                        set: { model.maxOutputMiBText = $0 }))
                         .accessibilityIdentifier("exec-max-output")
                 }
             }
-            LabeledField("原因（reason）") {
-                TextField("可选：记录到审计与审批卡", text: Binding(get: { model.reasonText },
+            LabeledField(L("原因（reason）")) {
+                TextField(L("可选：记录到审计与审批卡"), text: Binding(get: { model.reasonText },
                                                                        set: { model.reasonText = $0 }))
                     .accessibilityIdentifier("exec-reason")
             }
             HStack(spacing: 12) {
-                LabeledField("变更编号（change_id）") {
-                    TextField("可选", text: Binding(get: { model.changeIdText },
+                LabeledField(L("变更编号（change_id）")) {
+                    TextField(L("可选"), text: Binding(get: { model.changeIdText },
                                                      set: { model.changeIdText = $0 }))
                         .accessibilityIdentifier("exec-change-id")
                 }
-                LabeledField("影响说明（side_effect）") {
-                    TextField("可选", text: Binding(get: { model.sideEffectText },
+                LabeledField(L("影响说明（side_effect）")) {
+                    TextField(L("可选"), text: Binding(get: { model.sideEffectText },
                                                      set: { model.sideEffectText = $0 }))
                         .accessibilityIdentifier("exec-side-effect")
                 }
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text("标准输入（stdin）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(L("标准输入（stdin）")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ZStack(alignment: .topLeading) {
                     CommandTextEditor(
                         text: Binding(get: { model.stdinText }, set: { model.stdinText = $0 }),
@@ -860,7 +868,7 @@ private struct ExecutionSinglePane: View {
                     )
                     .frame(height: 54)
                     if model.stdinText.isEmpty {
-                        Text("可选：写入远端命令的 stdin，发送后关闭管道")
+                        Text(L("可选：写入远端命令的 stdin，发送后关闭管道"))
                             .font(.caption).foregroundStyle(.tertiary)
                             .padding(.horizontal, 9).padding(.vertical, 7)
                             .allowsHitTesting(false)
@@ -878,10 +886,10 @@ private struct ForceField: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Toggle("强制（force）", isOn: Binding(get: { model.force }, set: { model.setForce($0) }))
+            Toggle(L("强制（force）"), isOn: Binding(get: { model.force }, set: { model.setForce($0) }))
                 .toggleStyle(.checkbox)
                 .accessibilityIdentifier("exec-force")
-            Text("默认关闭。不要用它绕过应有人工审批的策略；开启后仍受服务端校验与审计约束。")
+            Text(L("默认关闭。不要用它绕过应有人工审批的策略；开启后仍受服务端校验与审计约束。"))
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -915,17 +923,17 @@ private struct SingleResultView: View {
         if let run {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Text("执行结果").font(.headline)
+                    Text(L("执行结果")).font(.headline)
                     ExecutionPhaseBadge(phase: run.phase)
                     if !run.phase.isActive,
                        run.target != currentTarget || run.request.command != currentCommand {
-                        Text("下方为上一次执行的快照；当前草稿或目标已变化。")
+                        Text(L("下方为上一次执行的快照；当前草稿或目标已变化。"))
                             .font(.caption).foregroundStyle(.orange)
                             .accessibilityIdentifier("exec-result-stale")
                     }
                     Spacer()
                     if let result = run.result {
-                        Button(copied ? "已复制" : "复制结果") {
+                        Button(copied ? L("已复制") : L("复制结果")) {
                             copyToPasteboard(ExecutionModel.copyText(for: result))
                             copied = true
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
@@ -934,16 +942,16 @@ private struct SingleResultView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("目标：\(run.target.title)").font(.caption).foregroundStyle(.secondary)
+                    Text(L("目标：\(run.target.title)")).font(.caption).foregroundStyle(.secondary)
                         .textSelection(.enabled)
-                    Text("命令：\(run.request.command)")
+                    Text(L("命令：\(run.request.command)"))
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
                 }
                 if run.phase.isActive {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(run.phase == .awaitingApproval ? "等待审批：请求已提交，主窗口审批侧栏可处理决定。" : "正在执行：等待 daemon 返回结果…")
+                        Text(run.phase == .awaitingApproval ? L("等待审批：请求已提交，主窗口审批侧栏可处理决定。") : L("正在执行：等待 daemon 返回结果…"))
                             .font(.callout)
                     }
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -959,15 +967,15 @@ private struct SingleResultView: View {
                 if let result = run.result {
                     resultMetadata(result)
                     if result.isTruncated {
-                        Label("输出已截断：丢弃中间 \(result.droppedBytes) 字节，仅保留首尾。", systemImage: "exclamationmark.triangle")
+                        Label(L("输出已截断：丢弃中间 \(result.droppedBytes) 字节，仅保留首尾。"), systemImage: "exclamationmark.triangle")
                             .font(.callout).foregroundStyle(.orange)
                             .accessibilityIdentifier("exec-truncated")
                     }
                     if let side = result.sideEffect, !side.isEmpty {
-                        Text("声明影响：\(side)").font(.caption).foregroundStyle(.secondary)
+                        Text(L("声明影响：\(side)")).font(.caption).foregroundStyle(.secondary)
                     }
-                    OutputBlock(title: "标准输出（stdout）", text: result.stdout, identifier: "exec-stdout")
-                    OutputBlock(title: "标准错误（stderr）", text: result.stderr, identifier: "exec-stderr")
+                    OutputBlock(title: L("标准输出（stdout）"), text: result.stdout, identifier: "exec-stdout")
+                    OutputBlock(title: L("标准错误（stderr）"), text: result.stderr, identifier: "exec-stderr")
                 } else if let error = run.error, !run.phase.isActive {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.callout).foregroundStyle(.red)
@@ -982,8 +990,8 @@ private struct SingleResultView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("exec-result")
         } else {
-            ContentUnavailableView("尚未执行命令", systemImage: "play.rectangle",
-                                   description: Text("选择左侧目标，输入命令后点击「执行命令」。风险预览不会执行任何操作。"))
+            ContentUnavailableView(L("尚未执行命令"), systemImage: "play.rectangle",
+                                   description: Text(L("选择左侧目标，输入命令后点击「执行命令」。风险预览不会执行任何操作。")))
                 .frame(maxWidth: .infinity, minHeight: 150)
                 .accessibilityIdentifier("exec-result-empty")
         }
@@ -991,13 +999,13 @@ private struct SingleResultView: View {
 
     @ViewBuilder private func resultMetadata(_ result: ExecResult) -> some View {
         HStack(spacing: 12) {
-            metadata("退出码", result.exitCode.map(String.init) ?? "空（未取得）",
+            metadata(L("退出码"), result.exitCode.map(String.init) ?? L("空（未取得）"),
                      identifier: "exec-exit-code",
-                     help: result.exitCode == nil ? "exit_code 为 null，不能当作 0" : nil)
-            metadata("耗时", "\(result.durationMs) ms", identifier: "exec-duration")
-            metadata("风险", ReviewLabels.risk(result.riskLevel), identifier: "exec-result-risk")
+                     help: result.exitCode == nil ? L("exit_code 为 null，不能当作 0") : nil)
+            metadata(L("耗时"), "\(result.durationMs) ms", identifier: "exec-duration")
+            metadata(L("风险"), ReviewLabels.risk(result.riskLevel), identifier: "exec-result-risk")
             if result.riskUnclassified == true {
-                Label("风险分类未识别当前语言", systemImage: "questionmark.circle")
+                Label(L("风险分类未识别当前语言"), systemImage: "questionmark.circle")
                     .font(.caption).foregroundStyle(.orange)
             }
             Spacer(minLength: 0)
@@ -1026,8 +1034,8 @@ private struct ExecutionBatchPane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("批量执行").font(.title3.weight(.semibold))
-                    Text("目标 \(model.selectedBatchTargets.count) 台")
+                    Text(L("批量执行")).font(.title3.weight(.semibold))
+                    Text(L("目标 \(model.selectedBatchTargets.count) 台"))
                         .font(.callout).foregroundStyle(.secondary)
                         .accessibilityIdentifier("exec-batch-target-count")
                     Spacer()
@@ -1036,7 +1044,7 @@ private struct ExecutionBatchPane: View {
                 if !model.selectedBatchTargets.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 5) {
-                            Text("实际目标：").font(.caption).foregroundStyle(.secondary)
+                            Text(L("实际目标：")).font(.caption).foregroundStyle(.secondary)
                             ForEach(model.selectedBatchTargets, id: \.self) { host in
                                 Text(host).font(.caption.monospaced())
                                     .padding(.horizontal, 6).padding(.vertical, 2)
@@ -1047,7 +1055,7 @@ private struct ExecutionBatchPane: View {
                     .accessibilityIdentifier("exec-batch-targets")
                 }
                 ExecutionRiskPanel(risk: model.batchRisk, force: model.force,
-                                   isLocal: false, title: "批量风险与策略")
+                                   isLocal: false, title: L("批量风险与策略"))
                 if let error = model.batchFormError {
                     Text(error).font(.callout).foregroundStyle(.red)
                         .accessibilityIdentifier("exec-batch-form-error")
@@ -1061,13 +1069,13 @@ private struct ExecutionBatchPane: View {
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: [.command])
                     .disabled(!model.canRunBatch)
-                    .help("按提交时冻结的目标和命令发送一次批量执行请求（⌘↩）")
+                    .help(L("按提交时冻结的目标和命令发送一次批量执行请求（⌘↩）"))
                     .accessibilityIdentifier("exec-batch-run")
                     if model.batchBusy { ProgressView().controlSize(.small) }
-                    Text("提交时冻结目标和命令；之后修改选择只影响下一次执行。")
+                    Text(L("提交时冻结目标和命令；之后修改选择只影响下一次执行。"))
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button("高级选项 \(model.showAdvanced ? "▲" : "▼")") { model.showAdvanced.toggle() }
+                    Button(L("高级选项 \(model.showAdvanced ? "▲" : "▼")")) { model.showAdvanced.toggle() }
                         .buttonStyle(.borderless).font(.caption)
                         .accessibilityIdentifier("exec-batch-advanced-toggle")
                 }
@@ -1080,16 +1088,16 @@ private struct ExecutionBatchPane: View {
     }
 
     private var runTitle: String {
-        if model.batchRun?.phase == .awaitingApproval { return "已提交，预计需要审批…" }
-        if model.batchBusy { return "正在执行…" }
-        return "执行批量命令"
+        if model.batchRun?.phase == .awaitingApproval { return L("已提交，预计需要审批…") }
+        if model.batchBusy { return L("正在执行…") }
+        return L("执行批量命令")
     }
 
     private var commandEditor: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("命令").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Text("在所选每台 SSH 主机执行同一命令").font(.caption2).foregroundStyle(.tertiary)
+                Text(L("命令")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(L("在所选每台 SSH 主机执行同一命令")).font(.caption2).foregroundStyle(.tertiary)
                 Spacer()
             }
             ZStack(alignment: .topLeading) {
@@ -1101,7 +1109,7 @@ private struct ExecutionBatchPane: View {
                 )
                 .frame(height: 100)
                 if model.batchCommand.isEmpty {
-                    Text("输入批量命令…")
+                    Text(L("输入批量命令…"))
                         .font(.system(.callout, design: .monospaced))
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 11).padding(.vertical, 9)
@@ -1115,43 +1123,43 @@ private struct ExecutionBatchPane: View {
         VStack(alignment: .leading, spacing: 8) {
             ForceField(model: model)
             HStack(spacing: 12) {
-                LabeledField("超时（秒）") {
-                    TextField("默认 60", text: Binding(get: { model.batchTimeoutText },
+                LabeledField(L("超时（秒）")) {
+                    TextField(L("默认 60"), text: Binding(get: { model.batchTimeoutText },
                                                         set: { model.setBatchTimeoutText($0) }))
                         .accessibilityIdentifier("exec-batch-timeout")
                 }
-                LabeledField("并发数（空/0 不限）") {
-                    TextField("并发", text: Binding(get: { model.concurrencyText },
+                LabeledField(L("并发数（空/0 不限）")) {
+                    TextField(L("并发"), text: Binding(get: { model.concurrencyText },
                                                      set: { model.concurrencyText = $0 }))
                         .accessibilityIdentifier("exec-concurrency")
                 }
-                LabeledField("批次大小") {
-                    TextField("0=整批", text: Binding(get: { model.batchSizeText },
+                LabeledField(L("批次大小")) {
+                    TextField(L("0=整批"), text: Binding(get: { model.batchSizeText },
                                                         set: { model.batchSizeText = $0 }))
                         .accessibilityIdentifier("exec-batch-size")
                 }
             }
             HStack(spacing: 12) {
-                LabeledField("最大失败数（0 不早停）") {
-                    TextField("0=不早停", text: Binding(get: { model.maxFailuresText },
+                LabeledField(L("最大失败数（0 不早停）")) {
+                    TextField(L("0=不早停"), text: Binding(get: { model.maxFailuresText },
                                                           set: { model.maxFailuresText = $0 }))
                         .accessibilityIdentifier("exec-max-failures")
                 }
-                LabeledField("批次间隔（秒）") {
-                    TextField("0=无间隔", text: Binding(get: { model.pauseBetweenBatchesText },
+                LabeledField(L("批次间隔（秒）")) {
+                    TextField(L("0=无间隔"), text: Binding(get: { model.pauseBetweenBatchesText },
                                                           set: { model.pauseBetweenBatchesText = $0 }))
                         .accessibilityIdentifier("exec-batch-pause")
                 }
             }
-            LabeledField("原因（reason）") {
-                TextField("可选", text: Binding(get: { model.reasonText }, set: { model.reasonText = $0 }))
+            LabeledField(L("原因（reason）")) {
+                TextField(L("可选"), text: Binding(get: { model.reasonText }, set: { model.reasonText = $0 }))
                     .accessibilityIdentifier("exec-batch-reason")
             }
-            LabeledField("变更编号（change_id）") {
-                TextField("可选", text: Binding(get: { model.changeIdText }, set: { model.changeIdText = $0 }))
+            LabeledField(L("变更编号（change_id）")) {
+                TextField(L("可选"), text: Binding(get: { model.changeIdText }, set: { model.changeIdText = $0 }))
                     .accessibilityIdentifier("exec-batch-change-id")
             }
-            Text("批量请求不发送 stdin、max_output_bytes 或 side_effect：/exec-multi 不读取这些字段，本窗口不会发送会被忽略的参数。")
+            Text(L("批量请求不发送 stdin、max_output_bytes 或 side_effect：/exec-multi 不读取这些字段，本窗口不会发送会被忽略的参数。"))
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -1167,22 +1175,22 @@ private struct BatchResultView: View {
         if let run = model.batchRun {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Text("批量结果").font(.headline)
+                    Text(L("批量结果")).font(.headline)
                     ExecutionPhaseBadge(phase: run.phase)
                     Spacer()
                 }
-                Text("冻结快照：目标 \(run.targets.joined(separator: "、"))")
+                Text(L("冻结快照：目标 \(run.targets.joined(separator: L("、")))"))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     .textSelection(.enabled)
-                Text("命令：\(run.request.command)")
+                Text(L("命令：\(run.request.command)"))
                     .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                     .lineLimit(2).textSelection(.enabled)
                 if run.phase.isActive {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text(run.phase == .awaitingApproval
-                             ? "等待审批：主窗口审批侧栏可处理决定；批准仅代表授权，结果待 daemon 返回。"
-                             : "正在等待批量执行结果…关闭窗口只取消本地等待，不终止远端进程。")
+                             ? L("等待审批：主窗口审批侧栏可处理决定；批准仅代表授权，结果待 daemon 返回。")
+                             : L("正在等待批量执行结果…关闭窗口只取消本地等待，不终止远端进程。"))
                             .font(.callout)
                     }
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -1195,7 +1203,7 @@ private struct BatchResultView: View {
                 }
                 if let response = run.response {
                     summary(response)
-                    Picker("结果视图", selection: Binding(get: { model.batchResultTab },
+                    Picker(L("结果视图"), selection: Binding(get: { model.batchResultTab },
                                                           set: { model.setBatchResultTab($0) })) {
                         ForEach(BatchResultTab.allCases) { tab in
                             Text(tab.title).tag(tab)
@@ -1224,8 +1232,8 @@ private struct BatchResultView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("exec-batch-results")
         } else {
-            ContentUnavailableView("尚未运行批量执行", systemImage: "square.stack.3d.up",
-                                   description: Text("在左侧多选主机，输入一条命令并点击「执行批量命令」。风险预览不会执行任何命令。"))
+            ContentUnavailableView(L("尚未运行批量执行"), systemImage: "square.stack.3d.up",
+                                   description: Text(L("在左侧多选主机，输入一条命令并点击「执行批量命令」。风险预览不会执行任何命令。")))
                 .frame(maxWidth: .infinity, minHeight: 150)
                 .accessibilityIdentifier("exec-batch-empty")
         }
@@ -1234,20 +1242,20 @@ private struct BatchResultView: View {
     private func summary(_ response: ExecMultiBatchResult) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 12) {
-                summaryItem("主机", "\(response.totalHosts)", "exec-batch-total")
-                summaryItem("成功", "\(model.batchCommandSuccesses)", "exec-batch-successful", color: .green)
-                summaryItem("失败", "\(model.batchCommandFailures)", "exec-batch-failed", color: model.batchCommandFailures > 0 ? .red : .secondary)
-                summaryItem("跳过", "\(response.skipped)", "exec-batch-skipped")
-                summaryItem("批次", "\(response.batchesExecuted)", "exec-batch-batches")
-                summaryItem("耗时", "\(response.totalDurationMs) ms", "exec-batch-duration")
+                summaryItem(L("主机"), "\(response.totalHosts)", "exec-batch-total")
+                summaryItem(L("成功"), "\(model.batchCommandSuccesses)", "exec-batch-successful", color: .green)
+                summaryItem(L("失败"), "\(model.batchCommandFailures)", "exec-batch-failed", color: model.batchCommandFailures > 0 ? .red : .secondary)
+                summaryItem(L("跳过"), "\(response.skipped)", "exec-batch-skipped")
+                summaryItem(L("批次"), "\(response.batchesExecuted)", "exec-batch-batches")
+                summaryItem(L("耗时"), "\(response.totalDurationMs) ms", "exec-batch-duration")
                 Spacer()
             }
             if response.stoppedEarly {
-                Label("达到 max_failures 阈值，停止启动后续批次。", systemImage: "exclamationmark.triangle")
+                Label(L("达到 max_failures 阈值，停止启动后续批次。"), systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("exec-batch-stopped-early")
             }
-            Text("成功按退出码 0 统计；失败包含非零退出、未返回与网络错误。daemon 汇总：返回结果 \(response.successful) · 错误 \(response.failed) · 跳过 \(response.skipped)。")
+            Text(L("成功按退出码 0 统计；失败包含非零退出、未返回与网络错误。daemon 汇总：返回结果 \(response.successful) · 错误 \(response.failed) · 跳过 \(response.skipped)。"))
                 .font(.caption2).foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("exec-batch-daemon-summary")
@@ -1285,7 +1293,7 @@ private struct BatchRowsView: View {
 
     var body: some View {
         if rows.isEmpty {
-            Text(failedOnly ? "没有失败项。" : "没有结果。")
+            Text(failedOnly ? L("没有失败项。") : L("没有结果。"))
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(8)
                 .accessibilityIdentifier(failedOnly ? "exec-batch-no-failed" : "exec-batch-no-rows")
@@ -1306,7 +1314,7 @@ private struct BatchRowsView: View {
                     BatchRowDetail(row: row, copied: $copied)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    Text("选择左侧主机查看结果").foregroundStyle(.secondary)
+                    Text(L("选择左侧主机查看结果")).foregroundStyle(.secondary)
                 }
             }
             .frame(minHeight: 180)
@@ -1336,7 +1344,7 @@ private struct BatchRowsView: View {
                 Spacer(minLength: 0)
                 if let result = row.result, result.isTruncated {
                     Image(systemName: "scissors").font(.caption2).foregroundStyle(.orange)
-                        .help("输出已截断")
+                        .help(L("输出已截断"))
                 }
             }
             .padding(.horizontal, 6).padding(.vertical, 4)
@@ -1347,7 +1355,7 @@ private struct BatchRowsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("exec-batch-row-\(row.host)")
-        .accessibilityLabel("\(row.host)，\(kind.title)")
+        .accessibilityLabel(L("\(row.host)，\(kind.title)"))
     }
 }
 
@@ -1374,20 +1382,20 @@ private struct BatchRowDetail: View {
                     .accessibilityIdentifier("exec-batch-row-detail-status")
                 Spacer()
                 if row.result != nil {
-                    Button(copied ? "已复制" : "复制结果") {
+                    Button(copied ? L("已复制") : L("复制结果")) {
                         copyToPasteboard(ExecutionModel.copyText(for: row))
                         copied = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
                     }
                     .accessibilityIdentifier("exec-batch-copy")
                     if let result = row.result {
-                        Text("\(result.durationMs) ms · 退出码 \(result.exitCode.map(String.init) ?? "空")")
+                        Text(L("\(result.durationMs) ms · 退出码 \(result.exitCode.map(String.init) ?? L("空"))"))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
             if row.missing {
-                Label("daemon 未返回该主机的结果；不能当作成功。", systemImage: "questionmark.circle")
+                Label(L("daemon 未返回该主机的结果；不能当作成功。"), systemImage: "questionmark.circle")
                     .font(.callout).foregroundStyle(.orange)
                     .accessibilityIdentifier("exec-batch-row-missing")
             } else if let error = row.error, row.result == nil {
@@ -1396,28 +1404,28 @@ private struct BatchRowDetail: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("exec-batch-row-network-error")
-                Text("网络/执行错误：命令可能尚未运行或连接中断；与命令以非零退出码结束不同。")
+                Text(L("网络/执行错误：命令可能尚未运行或连接中断；与命令以非零退出码结束不同。"))
                     .font(.caption).foregroundStyle(.secondary)
             } else if let result = row.result {
                 if let code = result.exitCode, code != 0 {
-                    Label("命令已执行，以非零退出码 \(code) 结束。", systemImage: "exclamationmark.triangle")
+                    Label(L("命令已执行，以非零退出码 \(code) 结束。"), systemImage: "exclamationmark.triangle")
                         .font(.callout).foregroundStyle(.orange)
                         .accessibilityIdentifier("exec-batch-row-command-failure")
                 } else if result.exitCode == nil {
-                    Label("结果没有退出码（exit_code 为空），不能当作成功。", systemImage: "questionmark.circle")
+                    Label(L("结果没有退出码（exit_code 为空），不能当作成功。"), systemImage: "questionmark.circle")
                         .font(.callout).foregroundStyle(.orange)
                         .accessibilityIdentifier("exec-batch-row-no-exit")
                 }
                 if result.isTruncated {
-                    Label("输出已截断：丢弃中间 \(result.droppedBytes) 字节；不能宣称完整一致。", systemImage: "scissors")
+                    Label(L("输出已截断：丢弃中间 \(result.droppedBytes) 字节；不能宣称完整一致。"), systemImage: "scissors")
                         .font(.callout).foregroundStyle(.orange)
                         .accessibilityIdentifier("exec-batch-row-truncated")
                 }
-                OutputBlock(title: "标准输出（stdout）", text: result.stdout, identifier: "exec-batch-stdout")
-                OutputBlock(title: "标准错误（stderr）", text: result.stderr, identifier: "exec-batch-stderr")
+                OutputBlock(title: L("标准输出（stdout）"), text: result.stdout, identifier: "exec-batch-stdout")
+                OutputBlock(title: L("标准错误（stderr）"), text: result.stderr, identifier: "exec-batch-stderr")
             }
             if let result = row.result {
-                Text("风险：\(ReviewLabels.risk(result.riskLevel))")
+                Text(L("风险：\(ReviewLabels.risk(result.riskLevel))"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -1442,8 +1450,8 @@ private struct BatchCompareView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Text("基准主机").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Picker("基准主机", selection: Binding(get: { comparison.baseline ?? baseline ?? "" },
+                Text(L("基准主机")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Picker(L("基准主机"), selection: Binding(get: { comparison.baseline ?? baseline ?? "" },
                                                      set: { baseline = $0.isEmpty ? nil : $0 })) {
                     ForEach(comparison.comparisons) { item in
                         Text(item.host).tag(item.host)
@@ -1452,7 +1460,7 @@ private struct BatchCompareView: View {
                 .labelsHidden().frame(width: 160)
                 .accessibilityIdentifier("exec-diff-baseline")
                 if comparison.comparisons.contains(where: { $0.truncated }) {
-                    Label("有输出被截断，不能判定完整一致", systemImage: "scissors")
+                    Label(L("有输出被截断，不能判定完整一致"), systemImage: "scissors")
                         .font(.caption).foregroundStyle(.orange)
                         .accessibilityIdentifier("exec-diff-truncated")
                 }
@@ -1460,21 +1468,21 @@ private struct BatchCompareView: View {
             }
             if comparison.groups.contains(where: { $0.hosts.count > 1 }) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("结果分组").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(L("结果分组")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     ForEach(comparison.groups) { group in
                         HStack(spacing: 6) {
                             Image(systemName: group.isErrorGroup ? "exclamationmark.triangle" : "equal.circle")
                                 .foregroundStyle(group.isErrorGroup ? .red : .secondary)
-                            Text(group.hosts.joined(separator: "、"))
+                            Text(group.hosts.joined(separator: L("、")))
                                 .font(.caption.monospaced())
                             if let code = group.exitCode {
-                                Text("退出码 \(code)").font(.caption2).foregroundStyle(.secondary)
+                                Text(L("退出码 \(code)")).font(.caption2).foregroundStyle(.secondary)
                             }
                             if group.truncated {
-                                Text("（输出截断）").font(.caption2).foregroundStyle(.orange)
+                                Text(L("（输出截断）")).font(.caption2).foregroundStyle(.orange)
                             }
                             if group.isErrorGroup {
-                                Text("错误项（未归为相同输出）").font(.caption2).foregroundStyle(.red)
+                                Text(L("错误项（未归为相同输出）")).font(.caption2).foregroundStyle(.red)
                             }
                         }
                         .accessibilityIdentifier("exec-diff-group-\(group.id)")
@@ -1484,7 +1492,7 @@ private struct BatchCompareView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quinary, in: RoundedRectangle(cornerRadius: 6))
             }
-            Text("对比只在客户端比较本次已取得的批量结果，不调用 /exec/compare，不会再次执行命令。")
+            Text(L("对比只在客户端比较本次已取得的批量结果，不调用 /exec/compare，不会再次执行命令。"))
                 .font(.caption2).foregroundStyle(.tertiary)
             ForEach(comparison.comparisons) { item in
                 if item.status != .baseline {
@@ -1511,38 +1519,38 @@ private struct HostComparisonCard: View {
                     .background(statusColor.opacity(0.14), in: Capsule())
                     .accessibilityIdentifier("exec-diff-status-\(item.host)")
                 if let code = item.result?.exitCode {
-                    Text("退出码 \(code)").font(.caption).foregroundStyle(.secondary)
+                    Text(L("退出码 \(code)")).font(.caption).foregroundStyle(.secondary)
                 }
                 if item.truncated {
-                    Text("输出截断").font(.caption).foregroundStyle(.orange)
+                    Text(L("输出截断")).font(.caption).foregroundStyle(.orange)
                 }
                 Spacer()
             }
             if item.status == .error {
-                Label(item.error ?? "网络/执行错误", systemImage: "wifi.exclamationmark")
+                Label(item.error ?? L("网络/执行错误"), systemImage: "wifi.exclamationmark")
                     .font(.callout).foregroundStyle(.red)
                     .textSelection(.enabled)
-                Text("错误主机没有可比较输出，未与空输出混为一谈。")
+                Text(L("错误主机没有可比较输出，未与空输出混为一谈。"))
                     .font(.caption2).foregroundStyle(.secondary)
             } else if item.status == .missing {
-                Label("daemon 未返回该主机的结果。", systemImage: "questionmark.circle")
+                Label(L("daemon 未返回该主机的结果。"), systemImage: "questionmark.circle")
                     .font(.callout).foregroundStyle(.orange)
             } else if item.status == .baselineUnavailable {
-                Label("基准主机没有有效结果，无法与它比较输出；下方仅在存在输出时显示。", systemImage: "exclamationmark.triangle")
+                Label(L("基准主机没有有效结果，无法与它比较输出；下方仅在存在输出时显示。"), systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
             } else if let result = item.result {
                 if item.exitCodeDiffers {
-                    Label("退出码不同：基准 \(item.baselineExitCode.map(String.init) ?? "空") → \(result.exitCode.map(String.init) ?? "空")", systemImage: "arrow.left.arrow.right")
+                    Label(L("退出码不同：基准 \(item.baselineExitCode.map(String.init) ?? L("空")) → \(result.exitCode.map(String.init) ?? L("空"))"), systemImage: "arrow.left.arrow.right")
                         .font(.caption).foregroundStyle(.orange)
                         .accessibilityIdentifier("exec-diff-exit-\(item.host)")
                 }
                 if case .commandExit(let code) = failure(result) {
-                    Text("该主机命令以非零退出码 \(code) 结束（命令失败）。")
+                    Text(L("该主机命令以非零退出码 \(code) 结束（命令失败）。"))
                         .font(.caption).foregroundStyle(.orange)
                 }
-                diffSection(title: "标准输出差异", diff: item.stdoutDiff,
+                diffSection(title: L("标准输出差异"), diff: item.stdoutDiff,
                             identifier: "exec-diff-stdout-\(item.host)", anyContent: !result.stdout.isEmpty)
-                diffSection(title: "标准错误差异", diff: item.stderrDiff,
+                diffSection(title: L("标准错误差异"), diff: item.stderrDiff,
                             identifier: "exec-diff-stderr-\(item.host)", anyContent: !result.stderr.isEmpty)
             }
         }
@@ -1573,17 +1581,17 @@ private struct HostComparisonCard: View {
         if let diff {
             if diff.identical {
                 if anyContent || !diff.lines.isEmpty {
-                    Text("\(title)：相同（\(diff.sameCount) 行）")
+                    Text(L("\(title)：相同（\(diff.sameCount) 行）"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
                         Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        Text("保留 \(diff.sameCount) · 仅基准 \(diff.oldOnlyCount) · 仅该主机 \(diff.newOnlyCount)")
+                        Text(L("保留 \(diff.sameCount) · 仅基准 \(diff.oldOnlyCount) · 仅该主机 \(diff.newOnlyCount)"))
                             .font(.caption2).foregroundStyle(.secondary)
                         if diff.approximate {
-                            Text("输出较大，仅显示首尾差异摘要").font(.caption2).foregroundStyle(.orange)
+                            Text(L("输出较大，仅显示首尾差异摘要")).font(.caption2).foregroundStyle(.orange)
                         }
                     }
                     ScrollView {
@@ -1642,17 +1650,17 @@ private struct ExecutionPingPane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("连通性检查").font(.title3.weight(.semibold))
-                    Text("已选 \(model.selectedPingTargets.count) 台").font(.callout).foregroundStyle(.secondary)
+                    Text(L("连通性检查")).font(.title3.weight(.semibold))
+                    Text(L("已选 \(model.selectedPingTargets.count) 台")).font(.callout).foregroundStyle(.secondary)
                         .accessibilityIdentifier("exec-ping-selected")
                     Spacer()
                 }
-                Text("通过 daemon 的 POST /ping 执行 SSH 连通性探测（ssh_connect 语义），不是 ICMP ping，也不会在系统上运行 ping 命令。")
+                Text(L("通过 daemon 的 POST /ping 执行 SSH 连通性探测（ssh_connect 语义），不是 ICMP ping，也不会在系统上运行 ping 命令。"))
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
-                    LabeledField("超时（秒）") {
-                        TextField("默认 5", text: Binding(get: { model.pingTimeoutText },
+                    LabeledField(L("超时（秒）")) {
+                        TextField(L("默认 5"), text: Binding(get: { model.pingTimeoutText },
                                                            set: { model.setPingTimeoutText($0) }))
                             .frame(width: 80)
                             .accessibilityIdentifier("exec-ping-timeout")
@@ -1660,21 +1668,21 @@ private struct ExecutionPingPane: View {
                     Button {
                         model.runPing()
                     } label: {
-                        Label("检查所选", systemImage: "play.fill")
+                        Label(L("检查所选"), systemImage: "play.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.pingBusy || model.selectedPingTargets.isEmpty)
                     .accessibilityIdentifier("exec-ping-run")
-                    Button("检查全部 SSH 主机") {
+                    Button(L("检查全部 SSH 主机")) {
                         model.runPing(hosts: model.hosts.map(\.name))
                     }
                     .disabled(model.pingBusy || model.hosts.isEmpty)
                     .accessibilityIdentifier("exec-ping-all")
-                    Button("重新检查") { model.recheckPing() }
+                    Button(L("重新检查")) { model.recheckPing() }
                         .disabled(model.pingBusy || model.pingLastHosts.isEmpty)
                         .accessibilityIdentifier("exec-ping-again")
                     Spacer()
-                    Toggle("仅显示异常目标", isOn: Binding(get: { model.pingProblemsOnly },
+                    Toggle(L("仅显示异常目标"), isOn: Binding(get: { model.pingProblemsOnly },
                                                            set: { model.pingProblemsOnly = $0 }))
                         .toggleStyle(.checkbox)
                         .disabled(model.pingResults.isEmpty)
@@ -1691,7 +1699,7 @@ private struct ExecutionPingPane: View {
                 if model.pingBusy {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("正在通过 SSH 连接检查 \(model.pingLastHosts.count) 台主机…")
+                        Text(L("正在通过 SSH 连接检查 \(model.pingLastHosts.count) 台主机…"))
                             .font(.callout)
                     }
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -1702,7 +1710,7 @@ private struct ExecutionPingPane: View {
                     HStack(spacing: 8) {
                         ExecutionPhaseBadge(phase: model.pingPhase)
                         if !model.pingResults.isEmpty {
-                            Text("可达 \(model.pingResults.values.filter(\.reachable).count) · 不可达 \(model.pingFailingCount)")
+                            Text(L("可达 \(model.pingResults.values.filter(\.reachable).count) · 不可达 \(model.pingFailingCount)"))
                                 .font(.callout).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("exec-ping-summary")
                         }
@@ -1716,8 +1724,8 @@ private struct ExecutionPingPane: View {
 
     @ViewBuilder private var pingList: some View {
         if model.pingResults.isEmpty && model.pingLastHosts.isEmpty {
-            ContentUnavailableView("尚未检查连通性", systemImage: "dot.radiowaves.left.and.right",
-                                   description: Text("在左侧勾选一台或多台主机，点击「检查所选」；结果只来自 daemon 的 SSH 连通性检查。"))
+            ContentUnavailableView(L("尚未检查连通性"), systemImage: "dot.radiowaves.left.and.right",
+                                   description: Text(L("在左侧勾选一台或多台主机，点击「检查所选」；结果只来自 daemon 的 SSH 连通性检查。")))
                 .frame(maxWidth: .infinity, minHeight: 170)
                 .accessibilityIdentifier("exec-ping-empty")
         } else if !model.pingLastHosts.isEmpty {
@@ -1728,7 +1736,7 @@ private struct ExecutionPingPane: View {
                 return true
             }
             if hosts.isEmpty {
-                Text(model.pingProblemsOnly ? "没有异常目标。" : "没有检查结果。")
+                Text(model.pingProblemsOnly ? L("没有异常目标。") : L("没有检查结果。"))
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("exec-ping-none")
             } else {
@@ -1751,7 +1759,7 @@ private struct ExecutionPingPane: View {
                 .foregroundStyle(result == nil ? Color.secondary : (reachable ? .green : .red))
             Text(host).fontWeight(.medium).frame(minWidth: 120, alignment: .leading)
             if let result {
-                Text(reachable ? "可达" : "不可达")
+                Text(reachable ? L("可达") : L("不可达"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(reachable ? .green : .red)
                 if reachable, let latency = result.latencyMs {
@@ -1764,10 +1772,10 @@ private struct ExecutionPingPane: View {
                         .accessibilityIdentifier("exec-ping-reason-\(host)")
                 }
             } else {
-                Text("尚未返回结果").font(.callout).foregroundStyle(.secondary)
+                Text(L("尚未返回结果")).font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Button("重查") { model.recheckPing(host: host) }
+            Button(L("重查")) { model.recheckPing(host: host) }
                 .buttonStyle(.borderless).font(.caption)
                 .disabled(model.pingBusy)
                 .accessibilityIdentifier("exec-ping-recheck-\(host)")

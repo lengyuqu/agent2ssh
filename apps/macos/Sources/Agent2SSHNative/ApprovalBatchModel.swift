@@ -8,7 +8,7 @@ import Observation
 /// remaining frozen id while a single refusal does not.
 struct ApprovalInstanceChanged: LocalizedError {
     let message: String
-    init(_ message: String = "daemon 实例已变化，已停止，未提交任何拒绝。") { self.message = message }
+    init(_ message: String = L("daemon 实例已变化，已停止，未提交任何拒绝。")) { self.message = message }
     var errorDescription: String? { message }
 }
 
@@ -27,11 +27,11 @@ struct ApprovalFilter: Equatable, Sendable {
     /// One line the folded sidebar can show so the filter is never invisible.
     var summary: String {
         var parts: [String] = []
-        if !search.isEmpty { parts.append("搜索「\(search)」") }
-        if !host.isEmpty { parts.append("主机 \(host)") }
-        if !risk.isEmpty { parts.append("风险 \(risk)") }
-        if !source.isEmpty { parts.append("来源 \(source)") }
-        return parts.isEmpty ? "未筛选" : parts.joined(separator: " · ")
+        if !search.isEmpty { parts.append(L("搜索「\(search)」")) }
+        if !host.isEmpty { parts.append(L("主机 \(host)")) }
+        if !risk.isEmpty { parts.append(L("风险 \(risk)")) }
+        if !source.isEmpty { parts.append(L("来源 \(source)")) }
+        return parts.isEmpty ? L("未筛选") : parts.joined(separator: " · ")
     }
 
     /// Whether one request matches. Every term must match; an empty term
@@ -107,13 +107,13 @@ enum ApprovalEligibility: Equatable, Sendable {
 
     var message: String {
         switch self {
-        case .ready: "可以提交"
-        case .notPending(let status): "他端已处理（\(ReviewLabels.decision(status))）"
-        case .missing: "已不在待办"
-        case .expired: "已过期"
-        case .expiryUnknown: "有效期未知，未提交"
-        case .busy: "本客户端正在处理"
-        case .uncertain: "上次结果待确认，需先核对"
+        case .ready: L("可以提交")
+        case .notPending(let status): L("他端已处理（\(ReviewLabels.decision(status))）")
+        case .missing: L("已不在待办")
+        case .expired: L("已过期")
+        case .expiryUnknown: L("有效期未知，未提交")
+        case .busy: L("本客户端正在处理")
+        case .uncertain: L("上次结果待确认，需先核对")
         }
     }
 
@@ -240,7 +240,7 @@ final class ApprovalBatchModel {
             if attempted.contains(target.id) {
                 outcomes.append(ApprovalBatchOutcome(
                     id: target.id, host: target.host, command: target.command,
-                    result: .notAttempted("同一个审批 ID 在计划中重复出现，只处理一次")))
+                    result: .notAttempted(L("同一个审批 ID 在计划中重复出现，只处理一次"))))
                 continue
             }
             // The instance must not have changed under the plan: those ids may
@@ -252,7 +252,7 @@ final class ApprovalBatchModel {
                 // Without the current facts nothing can be justified.
                 stoppedEarly = true
                 append(remaining: plan.requests[index...],
-                       reason: "无法读取当前审批状态，已停止：\(error.localizedDescription)")
+                       reason: L("无法读取当前审批状态，已停止：\(error.localizedDescription)"))
                 break runLoop
             }
             // A different instance answers with different ids. Stop before any
@@ -261,8 +261,8 @@ final class ApprovalBatchModel {
                 stoppedEarly = true
                 append(remaining: plan.requests[index...],
                        reason: current.revision == nil
-                           ? "无法确认服务实例，已停止，未提交任何拒绝"
-                           : "daemon 实例已变化，已停止，未提交任何拒绝")
+                           ? L("无法确认服务实例，已停止，未提交任何拒绝")
+                           : L("daemon 实例已变化，已停止，未提交任何拒绝"))
                 break runLoop
             }
             // Re-checked against the snapshot just read, never the cached list.
@@ -305,7 +305,7 @@ final class ApprovalBatchModel {
                         result: .unknown(daemon?.message ?? error.localizedDescription)))
                     stoppedEarly = true
                     append(remaining: plan.requests[(index + 1)...],
-                           reason: "上一项结果待确认，已停止后续拒绝")
+                           reason: L("上一项结果待确认，已停止后续拒绝"))
                     break runLoop
                 }
                 // A refusal because the instance moved is not a per-request
@@ -359,15 +359,15 @@ final class ApprovalBatchModel {
     /// Never claims the batch was atomic, and never counts another client's
     /// decision as this batch's success.
     var summary: String {
-        var parts = ["已拒绝 \(rejected.count) 项"]
-        if !skipped.isEmpty { parts.append("跳过 \(skipped.count) 项") }
-        if !failed.isEmpty { parts.append("失败 \(failed.count) 项") }
-        if !unknown.isEmpty { parts.append("结果待确认 \(unknown.count) 项") }
-        if !notAttempted.isEmpty { parts.append("未执行 \(notAttempted.count) 项") }
+        var parts = [L("已拒绝 \(rejected.count) 项")]
+        if !skipped.isEmpty { parts.append(L("跳过 \(skipped.count) 项")) }
+        if !failed.isEmpty { parts.append(L("失败 \(failed.count) 项")) }
+        if !unknown.isEmpty { parts.append(L("结果待确认 \(unknown.count) 项")) }
+        if !notAttempted.isEmpty { parts.append(L("未执行 \(notAttempted.count) 项")) }
         let line = parts.joined(separator: " · ")
-        if stoppedEarly { return line + "。已提前停止，剩余项未提交。" }
-        if !unknown.isEmpty { return line + "。待确认项请刷新核对，未自动重试。" }
-        return line + "。"
+        if stoppedEarly { return line + L("。已提前停止，剩余项未提交。") }
+        if !unknown.isEmpty { return line + L("。待确认项请刷新核对，未自动重试。") }
+        return line + L("。")
     }
 
     func reset() {
@@ -430,17 +430,17 @@ struct ApprovalDayDigest: Sendable {
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "M月d日"
+        formatter.dateFormat = L("M月d日")
         let zone = calendar.timeZone.abbreviation(for: day) ?? calendar.timeZone.identifier
-        return "今日收到且已处理（\(formatter.string(from: day))，\(zone)）"
+        return L("今日收到且已处理（\(formatter.string(from: day))，\(zone)）")
     }
 
     /// Why the count is what it is. Shown with the list so "今日" is never
     /// mistaken for a decision-time statistic.
     var note: String {
-        var text = "按申请时间归入今日：已处理 \(decidedCount) 项、仍待办 \(pending.count) 项。"
-        text += "daemon 未提供通用的决定时间，因此这里统计的是今日收到并已处理的请求，不是今日做出的决定。"
-        if undated > 0 { text += "另有 \(undated) 条申请时间无法解析，未计入。" }
+        var text = L("按申请时间归入今日：已处理 \(decidedCount) 项、仍待办 \(pending.count) 项。")
+        text += L("daemon 未提供通用的决定时间，因此这里统计的是今日收到并已处理的请求，不是今日做出的决定。")
+        if undated > 0 { text += L("另有 \(undated) 条申请时间无法解析，未计入。") }
         return text
     }
 

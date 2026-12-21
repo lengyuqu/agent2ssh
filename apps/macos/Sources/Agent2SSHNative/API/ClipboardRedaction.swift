@@ -39,14 +39,14 @@ struct CompiledHighlightRule: Equatable {
 /// reports it before saving) rather than crashing a session.
 enum TerminalHighlightMatcher {
     static func validatePattern(_ pattern: String, caseSensitive: Bool) -> String? {
-        guard !pattern.isEmpty else { return "匹配模式不能为空。" }
+        guard !pattern.isEmpty else { return L("匹配模式不能为空。") }
         do {
             _ = try NSRegularExpression(
                 pattern: pattern,
                 options: caseSensitive ? [] : [.caseInsensitive])
             return nil
         } catch {
-            return "正则表达式无效：\(error.localizedDescription)"
+            return L("正则表达式无效：\(error.localizedDescription)")
         }
     }
 
@@ -156,14 +156,14 @@ final class ClipboardCopyCenter {
         }
 
         guard !text.isEmpty else {
-            return .failed("没有可复制的终端选区，原有剪贴板内容保持不变。")
+            return .failed(L("没有可复制的终端选区，原有剪贴板内容保持不变。"))
         }
         let byteCount = text.utf8.count
         guard byteCount <= Self.maxUTF8Bytes else {
-            return .failed("所选文本超过 1 MiB（\(Self.maxUTF8Bytes) 字节）上限，未写入剪贴板；原有剪贴板内容保持不变。")
+            return .failed(L("所选文本超过 1 MiB（\(Self.maxUTF8Bytes) 字节）上限，未写入剪贴板；原有剪贴板内容保持不变。"))
         }
         guard let redact else {
-            return .failed("复制脱敏服务不可用，未写入剪贴板；原有剪贴板内容保持不变。")
+            return .failed(L("复制脱敏服务不可用，未写入剪贴板；原有剪贴板内容保持不变。"))
         }
 
         do {
@@ -171,10 +171,10 @@ final class ClipboardCopyCenter {
             // A newer copy, or this source pane closing, invalidates the reply.
             guard isCurrent(token: token, sourceId: sourceId) else { return .superseded }
             guard redacted.utf8.count <= Self.maxUTF8Bytes else {
-                return .failed("脱敏结果超过 1 MiB 上限，未写入剪贴板；原有剪贴板内容保持不变。")
+                return .failed(L("脱敏结果超过 1 MiB 上限，未写入剪贴板；原有剪贴板内容保持不变。"))
             }
             guard writeClipboard(redacted) else {
-                return .failed("无法写入系统剪贴板，原有剪贴板内容保持不变。")
+                return .failed(L("无法写入系统剪贴板，原有剪贴板内容保持不变。"))
             }
             return .copied(originalBytes: byteCount, redactedBytes: redacted.utf8.count)
         } catch {
@@ -205,34 +205,34 @@ final class ClipboardCopyCenter {
         let failure = P3RequestFailure.classify(error)
         if let daemon = error as? DaemonError {
             if daemon.status == 413 {
-                return "所选文本超过 1 MiB 上限，未写入剪贴板；原有剪贴板内容保持不变。"
+                return L("所选文本超过 1 MiB 上限，未写入剪贴板；原有剪贴板内容保持不变。")
             }
             if daemon.status == 500 {
                 let text = daemon.message.lowercased()
                 if text.contains("redact_rules_unavailable")
                     || text.contains("copy redaction rules are unavailable")
                     || text.contains("redaction rules") {
-                    return "复制脱敏规则损坏或不可用；为保证安全未写入剪贴板，原有剪贴板内容保持不变。请检查复制脱敏规则或 daemon 状态。"
+                    return L("复制脱敏规则损坏或不可用；为保证安全未写入剪贴板，原有剪贴板内容保持不变。请检查复制脱敏规则或 daemon 状态。")
                 }
             }
         }
         switch failure {
         case .offline:
-            return "daemon 未连接，无法验证复制脱敏；未写入剪贴板，原有剪贴板内容保持不变。"
+            return L("daemon 未连接，无法验证复制脱敏；未写入剪贴板，原有剪贴板内容保持不变。")
         case .unauthorized:
-            return "当前令牌无权调用复制脱敏（需要不受限的管理员令牌），未写入剪贴板。"
+            return L("当前令牌无权调用复制脱敏（需要不受限的管理员令牌），未写入剪贴板。")
         case .unsupported:
-            return "当前 daemon 不支持复制脱敏（redact.clipboard）；未写入剪贴板，原有剪贴板内容保持不变。请更新 daemon。"
+            return L("当前 daemon 不支持复制脱敏（redact.clipboard）；未写入剪贴板，原有剪贴板内容保持不变。请更新 daemon。")
         case .invalid(let detail):
             if detail.lowercased().contains("payload_too_large")
                 || detail.lowercased().contains("byte limit") {
-                return "所选文本超过 1 MiB 上限，未写入剪贴板；原有剪贴板内容保持不变。"
+                return L("所选文本超过 1 MiB 上限，未写入剪贴板；原有剪贴板内容保持不变。")
             }
-            return "复制脱敏请求被拒绝，未写入剪贴板；原有剪贴板内容保持不变。"
+            return L("复制脱敏请求被拒绝，未写入剪贴板；原有剪贴板内容保持不变。")
         case .resultUnknown:
-            return "复制脱敏结果待确认，未写入剪贴板；原有剪贴板内容保持不变。请重试。"
+            return L("复制脱敏结果待确认，未写入剪贴板；原有剪贴板内容保持不变。请重试。")
         case .conflict, .remote, .failed:
-            return "复制脱敏失败，未写入剪贴板；原有剪贴板内容保持不变。请检查 daemon 状态或复制脱敏规则。"
+            return L("复制脱敏失败，未写入剪贴板；原有剪贴板内容保持不变。请检查 daemon 状态或复制脱敏规则。")
         }
     }
 }

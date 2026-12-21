@@ -40,6 +40,21 @@ for binary in agent2ssh agent2ssh-daemon agent2ssh-mcp; do
         exit 1
     }
 done
+resource_bundle="$swift_bin/Agent2SSHNative_Agent2SSHNative.bundle"
+test -d "$resource_bundle" || {
+    echo "build-app: SwiftPM resource bundle is missing: $resource_bundle" >&2
+    exit 1
+}
+test -f "$resource_bundle/Contents/Resources/en.lproj/Localizable.strings" || {
+    echo "build-app: English localization table missing from $resource_bundle" >&2
+    exit 1
+}
+test -f "$resource_bundle/Contents/Resources/zh-Hans.lproj/Localizable.strings" || {
+    echo "build-app: Chinese localization table missing from $resource_bundle" >&2
+    exit 1
+}
+rm -rf "$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
+cp -R "$resource_bundle" "$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
 install -m 644 "$project/Info.plist" "$app/Contents/Info.plist"
 install -m 644 "$project/LICENSE-Ghostty.txt" "$app/Contents/Resources/LICENSE-Ghostty.txt"
 codesign --force --sign - "$app"

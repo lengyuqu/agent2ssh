@@ -26,7 +26,7 @@ struct RecordingInfo: Decodable, Identifiable, Equatable, Sendable {
         let minutes = Int(total) / 60
         let seconds = total - Double(minutes * 60)
         return minutes > 0 ? String(format: "%d:%04.1f", minutes, seconds)
-                           : String(format: "%.1f 秒", seconds)
+                           : String(format: L("%.1f 秒"), seconds)
     }
 
     var sizeDisplay: String { P3Bytes.human(Int64(sizeBytes)) }

@@ -88,6 +88,22 @@ version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plis
     codesign --display --verbose=4 "$app"
 } 2>&1 | tee "$output/signature.txt"
 
+# Appearance localization resources must be inside the packaged app, not only
+# in the SwiftPM build directory.
+bundle="$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
+en_table="$bundle/Contents/Resources/en.lproj/Localizable.strings"
+zh_table="$bundle/Contents/Resources/zh-Hans.lproj/Localizable.strings"
+test -f "$en_table" && test -f "$zh_table"
+en_count="$(grep -c '";$' "$en_table")"
+zh_count="$(grep -c '";$' "$zh_table")"
+[[ "$en_count" -ge 3000 && "$en_count" == "$zh_count" ]]
+grep -q '"外观" = "Appearance";' "$en_table"
+grep -q '"外观" = "外观";' "$zh_table"
+{
+    printf 'Localization tables: en=%s zh-Hans=%s\n' "$en_count" "$zh_count"
+    printf 'English sample: %s\n' "$(grep '"外观" = ' "$en_table")"
+} | tee "$output/localization.txt"
+
 /usr/bin/python3 -B "$project/scripts/smoke.py" --app "$app"
 /usr/bin/python3 -B "$project/scripts/smoke.py" --app "$app" --faults
 
@@ -97,6 +113,14 @@ ditto -x -k "$scratch/$archive" "$scratch/unpacked"
 unpacked="$scratch/unpacked/Agent2SSH Native.app"
 codesign --verify --deep --strict --verbose=2 "$unpacked" 2>&1 | tee -a "$output/signature.txt"
 diff -qr "$app" "$unpacked"
+unpacked_bundle="$unpacked/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
+test -f "$unpacked_bundle/Contents/Resources/en.lproj/Localizable.strings"
+test -f "$unpacked_bundle/Contents/Resources/zh-Hans.lproj/Localizable.strings"
+grep -q '"外观" = "Appearance";' "$unpacked_bundle/Contents/Resources/en.lproj/Localizable.strings"
+printf 'Localization resources survived archive round-trip: en=%s zh-Hans=%s\n' \
+    "$(grep -c '";$' "$unpacked_bundle/Contents/Resources/en.lproj/Localizable.strings")" \
+    "$(grep -c '";$' "$unpacked_bundle/Contents/Resources/zh-Hans.lproj/Localizable.strings")" \
+    | tee -a "$output/localization.txt"
 (
     cd "$unpacked"
     shasum -a 256 Contents/MacOS/Agent2SSHNative Contents/Helpers/agent2ssh Contents/Helpers/agent2ssh-daemon Contents/Helpers/agent2ssh-mcp

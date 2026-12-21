@@ -4,7 +4,7 @@ import Observation
 
 enum FileSide: String, CaseIterable, Sendable {
     case local, remote
-    var title: String { self == .local ? "本机" : "远端" }
+    var title: String { self == .local ? L("本机") : L("远端") }
     var other: FileSide { self == .local ? .remote : .local }
 }
 
@@ -93,7 +93,7 @@ struct FileTransferPlan: Sendable {
     let entries: [FileEntry]
     let replacing: Set<Data>
 
-    var label: String { direction == .local ? "上传" : "下载" }
+    var label: String { direction == .local ? L("上传") : L("下载") }
 }
 
 /// One file inside a batch, and the only thing that owns a `transfer_id`.
@@ -148,7 +148,7 @@ struct TransferFile: Identifiable, Sendable {
         case done
     }
 
-    var label: String { direction == .local ? "上传" : "下载" }
+    var label: String { direction == .local ? L("上传") : L("下载") }
 
     /// Whether the user may press "继续传输" right now. Deliberately narrow:
     /// a cancel in flight, an unknown outcome and a refusal all fail it.
@@ -232,7 +232,7 @@ struct TransferTask: Identifiable, Sendable {
         case running, cancelling, cancelled, failed, resumable, restartRequired, unconfirmed, finished
     }
 
-    var label: String { direction == .local ? "上传" : "下载" }
+    var label: String { direction == .local ? L("上传") : L("下载") }
     /// "上传 server.ts → api-dev" — the shape the footer and the menu show.
     var summary: String { "\(label) \(fileName) → \(host)" }
     var isRunning: Bool { state == .running || state == .cancelling }
@@ -251,14 +251,14 @@ struct TransferTask: Identifiable, Sendable {
         switch state {
         case .running:
             let position = min(completedCount + 1, max(1, files.count))
-            return files.count == 1 ? "进行中" : "进行中 \(position)/\(files.count)"
-        case .cancelling: return "正在取消…"
-        case .cancelled: return "已取消"
-        case .failed: return "已失败"
-        case .resumable: return "可继续 \(resumableCount) 项"
-        case .restartRequired: return "需重新开始"
-        case .unconfirmed: return "结果待确认"
-        case .finished: return "已完成"
+            return files.count == 1 ? L("进行中") : L("进行中 \(position)/\(files.count)")
+        case .cancelling: return L("正在取消…")
+        case .cancelled: return L("已取消")
+        case .failed: return L("已失败")
+        case .resumable: return L("可继续 \(resumableCount) 项")
+        case .restartRequired: return L("需重新开始")
+        case .unconfirmed: return L("结果待确认")
+        case .finished: return L("已完成")
         }
     }
 }
@@ -344,9 +344,9 @@ final class TerminalFiles {
                                                          recursive: directory && recursive), api)
                     count += 1
                 }
-                self?.status = "已删除 \(count) 项"
+                self?.status = L("已删除 \(count) 项")
             } catch {
-                throw DaemonError(message: "已删除 \(count)/\(paths.count) 项。\(error.localizedDescription)")
+                throw DaemonError(message: L("已删除 \(count)/\(paths.count) 项。\(error.localizedDescription)"))
             }
         }
     }
@@ -355,16 +355,16 @@ final class TerminalFiles {
         let selected = entries ?? browser(side).selected
         let target = browser(side.other)
         guard connected, browser(side).settled, target.settled, !selected.isEmpty else {
-            throw DaemonError(message: "请先打开目标目录并选择源文件。")
+            throw DaemonError(message: L("请先打开目标目录并选择源文件。"))
         }
         guard selected.allSatisfy(\.transferable) else {
-            throw DaemonError(message: "请选择普通文件或目录。符号链接与特殊文件不参与传输。")
+            throw DaemonError(message: L("请选择普通文件或目录。符号链接与特殊文件不参与传输。"))
         }
         var replacing = Set<Data>()
         for entry in selected {
             guard let existing = target.entries.first(where: { $0.id == entry.id }) else { continue }
             guard existing.kind == .regular, entry.kind == .regular else {
-                throw DaemonError(message: "目标已有同名项目「\(entry.name)」。请先另选目录或更名。")
+                throw DaemonError(message: L("目标已有同名项目「\(entry.name)」。请先另选目录或更名。"))
             }
             replacing.insert(entry.id)
         }
@@ -415,7 +415,7 @@ final class TerminalFiles {
         }
         task = TransferTask(
             id: taskID, direction: plan.direction, host: host,
-            fileName: names.count == 1 ? names[0] : "\(names[0]) 等 \(names.count) 项",
+            fileName: names.count == 1 ? names[0] : L("\(names[0]) 等 \(names.count) 项"),
             destination: plan.destination, itemCount: plan.entries.count, files: files
         )
         start { [weak self] in
@@ -485,9 +485,9 @@ final class TerminalFiles {
                     }
                     count += 1
                 }
-                status = "\(plan.label)完成 · \(count) 项"
+                status = L("\(plan.label)完成 · \(count) 项")
             } catch {
-                throw DaemonError(message: "\(plan.label)已完成 \(count)/\(plan.entries.count) 项。\(error.localizedDescription)")
+                throw DaemonError(message: L("\(plan.label)已完成 \(count)/\(plan.entries.count) 项。\(error.localizedDescription)"))
             }
         }
     }
@@ -504,7 +504,7 @@ final class TerminalFiles {
         // same-named new terminal is a different terminal.
         guard record.revision == api.revision, record.terminal == api.terminal else {
             current.files[index].state = .restartRequired
-            current.files[index].reason = "原终端连接已失效，无法在这条连接上继续。请重新开始。"
+            current.files[index].reason = L("原终端连接已失效，无法在这条连接上继续。请重新开始。")
             task = current
             return
         }
@@ -514,7 +514,7 @@ final class TerminalFiles {
         task = current
         transferring = true
         failed = false
-        status = "继续\(record.label) \(record.fileName)"
+        status = L("继续\(record.label) \(record.fileName)")
         start { [weak self] in
             guard let self else { return }
             defer {
@@ -529,7 +529,7 @@ final class TerminalFiles {
                                     resumeCapable: record.resumeCapable, api: api,
                                     reuse: record.id)
             if let index = self.task?.files.firstIndex(where: { $0.id == record.id }) {
-                self.status = "\(record.label)完成 · \(record.fileName)"
+                self.status = L("\(record.label)完成 · \(record.fileName)")
                 self.task?.files[index].state = .done
             }
         }
@@ -544,7 +544,7 @@ final class TerminalFiles {
         guard !pending.isEmpty else { return }
         transferring = true
         failed = false
-        status = "继续\(pending[0].label) \(pending.count) 项"
+        status = L("继续\(pending[0].label) \(pending.count) 项")
         start { [weak self] in
             guard let self else { return }
             defer {
@@ -561,7 +561,7 @@ final class TerminalFiles {
                 guard current.files[index].canContinue,
                       record.revision == api.revision, record.terminal == api.terminal else {
                     current.files[index].state = .restartRequired
-                    current.files[index].reason = "原终端连接已失效，无法在这条连接上继续。请重新开始。"
+                    current.files[index].reason = L("原终端连接已失效，无法在这条连接上继续。请重新开始。")
                     self.task = current
                     continue
                 }
@@ -577,7 +577,7 @@ final class TerminalFiles {
                     self.task?.files[index].state = .done
                 }
             }
-            self.status = "\(current.label)继续完成 · \(pending.count) 项"
+            self.status = L("\(current.label)继续完成 · \(pending.count) 项")
         }
     }
 
@@ -591,7 +591,7 @@ final class TerminalFiles {
         let record = current.files[index]
         guard record.revision == api.revision, record.terminal == api.terminal else {
             current.files[index].state = .restartRequired
-            current.files[index].reason = "原终端连接已失效。请关闭此摘要并重新发起传输。"
+            current.files[index].reason = L("原终端连接已失效。请关闭此摘要并重新发起传输。")
             task = current
             return
         }
@@ -605,7 +605,7 @@ final class TerminalFiles {
         task = current
         transferring = true
         failed = false
-        status = "重新开始\(replacement.label) \(replacement.fileName)"
+        status = L("重新开始\(replacement.label) \(replacement.fileName)")
         start { [weak self] in
             guard let self else { return }
             defer {
@@ -620,7 +620,7 @@ final class TerminalFiles {
                                     resumeCapable: replacement.resumeCapable, api: api,
                                     reuse: replacement.id)
             if let index = self.task?.files.firstIndex(where: { $0.id == replacement.id }) {
-                self.status = "\(replacement.label)完成 · \(replacement.fileName)"
+                self.status = L("\(replacement.label)完成 · \(replacement.fileName)")
                 self.task?.files[index].state = .done
             }
         }
@@ -732,7 +732,7 @@ final class TerminalFiles {
     private func start(_ operation: @escaping @MainActor () async throws -> Void) {
         guard !running else { return }
         running = true
-        status = "正在处理…"
+        status = L("正在处理…")
         failed = false
         work = Task { [weak self] in
             guard let self else { return }
@@ -751,7 +751,7 @@ final class TerminalFiles {
 
     private func requireTransfer() throws {
         guard connected else { throw Self.disconnected }
-        if stopping { throw DaemonError(message: "传输已停止，已完成的项目保留。") }
+        if stopping { throw DaemonError(message: L("传输已停止，已完成的项目保留。")) }
     }
 
     private func transferStep<T>(allowsWait: Bool = true, _ operation: () async throws -> T) async throws -> T {
@@ -766,7 +766,7 @@ final class TerminalFiles {
                       let seconds = error.sftpRetryAfterSecs, (1...300).contains(seconds) else { throw error }
                 try requireTransfer()
                 remainingWaits -= 1
-                status = "执行限额 · 等待 \(seconds) 秒后继续 · \(step ?? "")"
+                status = L("执行限额 · 等待 \(seconds) 秒后继续 · \(step ?? "")")
                 let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
                 rateWaitDeadline = deadline
                 let waiter = Task { try await ContinuousClock().sleep(until: deadline) }
@@ -923,24 +923,24 @@ final class TerminalFiles {
             try requireTransfer()
             let (relative, depth) = directories[index]
             index += 1
-            guard depth < 64 else { throw DaemonError(message: "目录深度超过 64 层。") }
+            guard depth < 64 else { throw DaemonError(message: L("目录深度超过 64 层。")) }
             let path = relative.isEmpty ? root : FilePath.join(root, relative)
             let listing = try await transferStep { try await Self.list(side, path, api) }
             for entry in listing.entries {
                 guard entry.transferable else {
-                    throw DaemonError(message: "目录包含符号链接或特殊文件「\(entry.name)」。")
+                    throw DaemonError(message: L("目录包含符号链接或特殊文件「\(entry.name)」。"))
                 }
                 let next = relative.isEmpty ? entry.name : FilePath.join(relative, entry.name)
                 items.append(CopyItem(relative: next, directory: entry.isDirectory))
                 if entry.isDirectory { directories.append((next, depth + 1)) }
-                guard items.count <= 10_000 else { throw DaemonError(message: "单个目录最多传输 10,000 项。") }
+                guard items.count <= 10_000 else { throw DaemonError(message: L("单个目录最多传输 10,000 项。")) }
             }
         }
         return items
     }
 
     private static var disconnected: DaemonError {
-        DaemonError(message: "此终端已断开。请重新连接后核对文件。")
+        DaemonError(message: L("此终端已断开。请重新连接后核对文件。"))
     }
 
     private static func list(_ side: FileSide, _ path: String, _ api: TerminalFileAPI?) async throws -> FileListing {
@@ -976,7 +976,7 @@ enum LocalFiles {
 
     static func list(_ path: String) throws -> FileListing {
         let absolute = NSString(string: path).expandingTildeInPath
-        guard absolute.hasPrefix("/") else { throw DaemonError(message: "请输入本机绝对路径。") }
+        guard absolute.hasPrefix("/") else { throw DaemonError(message: L("请输入本机绝对路径。")) }
         let url = URL(fileURLWithPath: absolute, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
         let entries = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(fields))
         return FileListing(path: url.path, entries: try entries.map(entry))

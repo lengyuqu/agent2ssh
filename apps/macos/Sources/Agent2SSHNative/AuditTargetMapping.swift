@@ -74,11 +74,11 @@ enum AuditTargetMapping: Equatable, Sendable {
         switch self {
         case .target, .local, .namedEnvironment: nil
         case .missingHost(let alias):
-            "审计记录的主机「\(alias)」不在当前主机列表中（可能已删除或改名）。请重新选择目标，未执行任何命令。"
+            L("审计记录的主机「\(alias)」不在当前主机列表中（可能已删除或改名）。请重新选择目标，未执行任何命令。")
         case .unavailableEnvironment(let id, let why):
-            "审计记录来自本机环境「\(id)」，但它当前不可用：\(why) 请重新选择目标，未执行任何命令。"
+            L("审计记录来自本机环境「\(id)」，但它当前不可用：\(why) 请重新选择目标，未执行任何命令。")
         case .noHost:
-            "这条审计记录没有主机信息，无法确定目标。请重新选择目标，未执行任何命令。"
+            L("这条审计记录没有主机信息，无法确定目标。请重新选择目标，未执行任何命令。")
         }
     }
 
@@ -104,7 +104,7 @@ enum AuditTargetMapping: Equatable, Sendable {
                 return .namedEnvironment(trimmed)
             }
             let why = environments.refusal(for: trimmed)
-                ?? "daemon 的环境列表里没有这个环境。"
+                ?? L("daemon 的环境列表里没有这个环境。")
             return .unavailableEnvironment(trimmed, reason: why)
         }
         guard hosts.contains(where: { $0.name == trimmed }) else {

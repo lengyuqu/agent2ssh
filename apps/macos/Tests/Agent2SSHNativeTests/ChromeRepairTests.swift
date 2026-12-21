@@ -496,7 +496,7 @@ import Testing
     let source = try repairSource("Views/TerminalFilesView.swift")
     #expect(source.contains("browser.failure?.policyExplanation == nil"))
     #expect(source.contains("policy == nil"))
-    #expect(source.contains("policy ?? \"无法读取此目录\""))
+    #expect(source.contains("policy ?? L(\"无法读取此目录\")") || source.contains("policy ?? \"无法读取此目录\""))
 }
 
 // MARK: - MF10 主机行读屏文本重复 5 次

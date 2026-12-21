@@ -27,6 +27,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     let workspace = Workspace()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppearancePreferences.shared.applyToApplication()
         // Bind the notification centre's delegate before anything can post. The
         // notifier stays off — this only makes the delegate reachable, so a tap
         // on a banner is delivered to this app instead of being dropped.
@@ -51,6 +52,10 @@ struct MainWindow: View {
     @State private var page = ConsolePage.terminal
     @State private var hostAction: HostAction?
     @State private var paletteOpen = false
+    /// PM25 command palette. A separate boolean from the layout palette: the
+    /// two overlays have different shortcuts and different lifetimes.
+    @State private var commandPaletteOpen = false
+    @State private var palettePreviousResponder: NSResponder?
     @State private var autoOpened = false
     @State private var gateMenu = false
     @State private var gateReason = ""
@@ -114,7 +119,24 @@ struct MainWindow: View {
     var body: some View {
         chrome
             .background(sizeReader)
-            .onAppear { if let injectedLayout { layout = injectedLayout } }
+            .onAppear {
+                if let injectedLayout { layout = injectedLayout }
+                bindTopologyCallbacks()
+            }
+            .onChange(of: workspace.mainPageRequest) { _, request in
+                guard let request else { return }
+                workspace.mainPageRequest = nil
+                page = request
+                if request == .terminal { workspace.terminal?.focus() }
+            }
+            .overlay {
+                if commandPaletteOpen {
+                    CommandPalette(workspace: workspace, onChoose: runPaletteCommand,
+                                   onClose: { closeCommandPalette() })
+                        .transition(.opacity)
+                        .zIndex(50)
+                }
+            }
             .focusedSceneValue(\.consoleActions, actions)
             .overlay(alignment: .top) {
                 // While a confirmed broadcast waits for approval the sheet is
@@ -153,14 +175,14 @@ struct MainWindow: View {
         // the macOS menu bar both park a plan in `pendingSnippet`, so the
         // multi-line preview cannot exist on one route and not the other — the
         // drift this replaced.
-        .confirmationDialog("插入多行片段「\(workspace.pendingSnippet?.snippet.name ?? "")」？",
+        .confirmationDialog(L("插入多行片段「\(workspace.pendingSnippet?.snippet.name ?? "")」？"),
                             isPresented: Binding(get: { workspace.pendingSnippet != nil },
                                                  set: { if !$0 { workspace.cancelSnippet() } }),
                             presenting: workspace.pendingSnippet) { plan in
-            Button("插入") {
+            Button(L("插入")) {
                 workspace.confirmSnippet(plan, pageDisplayed: page == .terminal)
             }
-            Button("取消", role: .cancel) { workspace.cancelSnippet() }
+            Button(L("取消"), role: .cancel) { workspace.cancelSnippet() }
         } message: { plan in
             Text(plan.previewText)
         }
@@ -168,12 +190,12 @@ struct MainWindow: View {
         // back. A prefill that would discard an unsent command asks first, and
         // cancelling leaves both the command and the target exactly as they were.
         .confirmationDialog(
-            "用这条命令替换未提交的草稿？",
+            L("用这条命令替换未提交的草稿？"),
             isPresented: Binding(get: { workspace.execution.model?.pendingPrefill?.needsConfirmation == true },
                                  set: { if !$0 { workspace.execution.model?.cancelPrefill() } }),
             presenting: workspace.execution.model?.pendingPrefill) { prefill in
-            Button("替换草稿") { workspace.execution.model?.applyPrefill(prefill) }
-            Button("保留原草稿", role: .cancel) { workspace.execution.model?.cancelPrefill() }
+            Button(L("替换草稿")) { workspace.execution.model?.applyPrefill(prefill) }
+            Button(L("保留原草稿"), role: .cancel) { workspace.execution.model?.cancelPrefill() }
         } message: { prefill in
             // The target is named in full, including when it could not be
             // mapped: "a local command on poc" is exactly the confusion this
@@ -337,9 +359,197 @@ struct MainWindow: View {
             },
             openExecution: { workspace.execution.launch() },
             openPlaybooks: { workspace.playbooks.launch() },
+            openPalette: { openCommandPalette() },
             openBroadcast: { workspace.openBroadcast() },
             canBroadcast: workspace.broadcastCandidates().count >= 2
         )
+    }
+
+    // MARK: PM25 · Command palette
+
+    /// Opens the single palette instance and records the first responder so
+    /// closing restores focus where the user was. Re-triggering while open
+    /// never creates a second panel; it just keeps focus in the search field.
+    private func openCommandPalette() {
+        guard !commandPaletteOpen else { return }
+        palettePreviousResponder = NSApp.keyWindow?.firstResponder
+        commandPaletteOpen = true
+    }
+
+    /// Closes the palette and returns focus to the recorded responder when it
+    /// is still attached to a window; otherwise falls back to the active
+    /// terminal, or the main window itself. Opening/closing alone never changes
+    /// the selected host, page, tab or pane.
+    private func closeCommandPalette(restoreFocus: Bool = true) {
+        guard commandPaletteOpen else { return }
+        commandPaletteOpen = false
+        let previous = palettePreviousResponder
+        palettePreviousResponder = nil
+        guard restoreFocus else { return }
+        DispatchQueue.main.async {
+            if let view = previous as? NSView, view.window != nil, view.acceptsFirstResponder,
+               view.window?.makeFirstResponder(view) == true {
+                return
+            }
+            if let session = workspace.terminal, !session.isClosed {
+                session.focus()
+            } else {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
+        }
+    }
+
+    /// Runs a palette destination after the palette has closed and focus has
+    /// returned to the original surface. Every branch is navigation or a
+    /// pre-fill through an existing confirmation-protected entry point.
+    private func runPaletteCommand(_ destination: PaletteDestination) {
+        closeCommandPalette()
+        switch destination {
+        case .page(let destinationPage):
+            page = destinationPage
+            if destinationPage == .terminal {
+                workspace.tabs.displayed = true
+                workspace.terminal?.focus()
+            } else if destinationPage == .audit, workspace.review.auditTime == nil {
+                workspace.queryAudit(workspace.review.auditQuery)
+            }
+        case .activity(let section):
+            workspace.activitySection = section
+            page = .activity
+        case .settings(let section):
+            workspace.openSettings(section)
+        case .hostConnect(let host):
+            guard workspace.hosts.contains(where: { $0.name == host }) else {
+                workspace.noteAction(L("该主机已不在当前主机列表中。"))
+                return
+            }
+            page = .terminal
+            workspace.tabs.displayed = true
+            workspace.openTerminal(for: host)
+        case .hostLocate(let host):
+            guard workspace.hosts.contains(where: { $0.name == host }) else {
+                workspace.noteAction(L("该主机已不在当前主机列表中。"))
+                return
+            }
+            if !layout.shown(.side) { layout.set(.side, shown: true) }
+            narrowOverride = false
+            workspace.selected = host
+        case .selectSession(let id):
+            guard let session = workspace.tabs.sessions.first(where: { $0.id == id }),
+                  !session.isClosed, workspace.tabs.containing(session) != nil else {
+                workspace.noteAction(L("目标窗格或标签已关闭，未切换焦点。"))
+                return
+            }
+            page = .terminal
+            workspace.tabs.displayed = true
+            workspace.selectTerminal(session)
+            session.focus()
+        case .approval(let id):
+            // Locate only: the request must still be pending in the current
+            // daemon snapshot, and nothing here responds to it.
+            guard workspace.approvals.contains(where: { $0.id == id }) else {
+                workspace.noteAction(L("该待审批事项已不在当前待办中，未定位。"))
+                return
+            }
+            layout.set(.review, shown: true)
+            overlayDismissed = false
+            workspace.locateRequest = LocateRequest(target: .approval(id), revision: workspace.hostRevision)
+        case .openExecution(let host):
+            workspace.execution.launch(host: host)
+        case .openPlaybooks:
+            workspace.playbooks.launch()
+        case .openTopology:
+            workspace.topology.launch()
+        case .newHost:
+            hostAction = .create
+        case .importConfig:
+            hostAction = .importConfig
+        case .newTunnel(let host):
+            workspace.openTunnelEditor = TunnelEditorDraft(host: host ?? workspace.selected ?? "")
+        case .openFiles:
+            page = .terminal
+            workspace.tabs.displayed = true
+            layout.set(.files, shown: true)
+        case .openBroadcast:
+            workspace.openBroadcast()
+        case .insertSnippet(let snippet):
+            guard workspace.snippets.snippets.contains(snippet) else {
+                workspace.noteAction(L("该命令片段已不存在。"))
+                return
+            }
+            // The single snippet pipeline: no trailing Enter, multi-line
+            // preview and target validation all happen inside the workspace.
+            workspace.insertSnippet(snippet, from: .other, pageDisplayed: page == .terminal)
+        case .searchHosts:
+            searchHosts()
+        case .toggleSidebar:
+            toggleSidebar()
+        case .toggleApprovals:
+            toggleApprovals()
+        case .layoutPalette:
+            paletteOpen.toggle()
+        case .layoutMode(let mode):
+            layout.select(mode)
+        case .newTab:
+            newTab()
+        case .split(let direction):
+            workspace.splitTerminal(direction)
+        case .refresh:
+            workspace.refresh()
+        }
+    }
+
+    /// Overview cards jump to existing pages and panels. None of these
+    /// decisions approves, executes, connects or edits anything.
+    private func overviewNavigate(_ route: OverviewRoute) {
+        switch route {
+        case .hosts:
+            page = .terminal
+            searchHosts()
+        case .approvals:
+            layout.set(.review, shown: true)
+            overlayDismissed = false
+        case .anomalies, .audit:
+            page = .audit
+            if workspace.review.auditTime == nil { workspace.queryAudit(workspace.review.auditQuery) }
+        case .tunnels:
+            workspace.activitySection = .tunnels
+            page = .activity
+        case .credentials:
+            page = .credentials
+        case .diagnostics:
+            workspace.openSettings(.diagnostics)
+        case .topology:
+            workspace.topology.launch()
+        }
+    }
+
+    /// The topology window lives on its own; its only callbacks are explicit
+    /// navigation the user triggers from a node's detail actions. Opening the
+    /// window, selecting nodes and filtering never call any of these.
+    private func bindTopologyCallbacks() {
+        workspace.topology.onLocateHost = { host in
+            guard workspace.hosts.contains(where: { $0.name == host }) else { return }
+            if !layout.shown(.side) { layout.set(.side, shown: true) }
+            narrowOverride = false
+            workspace.selected = host
+            workspace.searchFocus = UUID()
+            page = .terminal
+        }
+        workspace.topology.onOpenTerminal = { host in
+            guard workspace.hosts.contains(where: { $0.name == host }) else { return }
+            page = .terminal
+            workspace.tabs.displayed = true
+            workspace.openTerminal(for: host)
+        }
+        workspace.topology.onOpenExecution = { host in
+            guard workspace.hosts.contains(where: { $0.name == host }) else { return }
+            workspace.execution.launch(host: host)
+        }
+        workspace.topology.onOpenTunnels = { [workspace] in
+            workspace.activitySection = .tunnels
+            page = .activity
+        }
     }
 
     private func leaveFocus() {
@@ -363,7 +573,7 @@ struct MainWindow: View {
         page = .terminal
         workspace.tabs.displayed = true
         guard workspace.tabs.containing(session) != nil else {
-            workspace.noteAction("发起这次传输的窗格已关闭，任务结果保留在原连接上。")
+            workspace.noteAction(L("发起这次传输的窗格已关闭，任务结果保留在原连接上。"))
             return
         }
         workspace.selectTerminal(session)
@@ -418,8 +628,8 @@ struct MainWindow: View {
                 }
                 .buttonStyle(.plain)
                 .padding(6)
-                .help("收起主机浮层（不改变侧栏设置）")
-                .accessibilityLabel("收起主机浮层")
+                .help(L("收起主机浮层（不改变侧栏设置）"))
+                .accessibilityLabel(L("收起主机浮层"))
                 .accessibilityIdentifier("close-sidebar-overlay")
             }
     }
@@ -440,9 +650,9 @@ struct MainWindow: View {
                     layout.setWidth(SidebarResize.width(base: layout.profile.width,
                                                         translation: value.translation.width))
                 })
-            .help("拖动调整主机侧栏宽度")
+            .help(L("拖动调整主机侧栏宽度"))
             .accessibilityElement()
-            .accessibilityLabel("主机侧栏宽度")
+            .accessibilityLabel(L("主机侧栏宽度"))
             .accessibilityIdentifier("sidebar-divider")
             .accessibilityValue("\(Int(layout.profile.width)) pt")
             .accessibilityAdjustableAction { direction in
@@ -465,7 +675,8 @@ struct MainWindow: View {
                 case .terminal: EmptyView()
                 case .activity: pagePanel(ActivityView(review: workspace.review,
                                                        online: workspace.eventStreamOnline,
-                                                       layout: layout, workspace: workspace), .activity)
+                                                       layout: layout, workspace: workspace,
+                                                       navigateOverview: overviewNavigate), .activity)
                 case .audit: pagePanel(AuditView(workspace: workspace, layout: layout,
                                                  prefill: auditPrefill,
                                                  consumePrefill: { auditPrefill = nil },
@@ -507,8 +718,8 @@ struct MainWindow: View {
                 }
                 .buttonStyle(.plain)
                 .padding(6)
-                .help("收起审批浮层（不改变审批栏设置）")
-                .accessibilityLabel("收起审批浮层")
+                .help(L("收起审批浮层（不改变审批栏设置）"))
+                .accessibilityLabel(L("收起审批浮层"))
                 .accessibilityIdentifier("close-approval-overlay")
             }
     }
@@ -527,15 +738,15 @@ struct MainWindow: View {
     static func prefillMessage(_ prefill: ExecutionModel.Prefill,
                                current: SingleTarget?) -> String {
         if let refusal = prefill.refusal, prefill.target == nil {
-            return "这条记录无法确定执行目标：\n\(refusal)\n\n草稿和目标都会保持不变，也不会执行任何命令。"
+            return L("这条记录无法确定执行目标：\n\(refusal)\n\n草稿和目标都会保持不变，也不会执行任何命令。")
         }
-        var lines = ["新命令：", prefill.command, ""]
-        lines.append("执行目标：\(prefill.target?.title ?? "需要重新选择")")
+        var lines = [L("新命令："), prefill.command, ""]
+        lines.append(L("执行目标：\(prefill.target?.title ?? L("需要重新选择"))"))
         if let current, let target = prefill.target, current != target {
-            lines.append("（当前目标是「\(current.title)」，确认后才会切换）")
+            lines.append(L("（当前目标是「\(current.title)」，确认后才会切换）"))
         }
         lines.append("")
-        lines.append("原草稿会保留到这次确认之前，取消不会改变任何内容，也不会执行任何命令。")
+        lines.append(L("原草稿会保留到这次确认之前，取消不会改变任何内容，也不会执行任何命令。"))
         return lines.joined(separator: "\n")
     }
 
@@ -558,7 +769,7 @@ struct MainWindow: View {
         switch route.kind {
         case .approval:
             guard route.revision == nil || route.revision == workspace.hostRevision else {
-                workspace.noteAction("这条通知来自上一个 daemon 实例，对应审批已无法确认。请刷新待办后重试。")
+                workspace.noteAction(L("这条通知来自上一个 daemon 实例，对应审批已无法确认。请刷新待办后重试。"))
                 return
             }
             // Pending *or* already decided: a decided request is still a real
@@ -568,7 +779,7 @@ struct MainWindow: View {
             let known = workspace.approvals.contains { $0.id == route.id }
                 || workspace.review.resolved.contains { $0.id == route.id }
             guard known else {
-                workspace.noteAction("这条通知对应的审批已不在待办中（可能已被处理或过期）。")
+                workspace.noteAction(L("这条通知对应的审批已不在待办中（可能已被处理或过期）。"))
                 return
             }
             // The approval sidebar is the only place a request can be shown, so
@@ -589,7 +800,7 @@ struct MainWindow: View {
                                                     revision: route.revision)
         case .activity:
             guard route.revision == nil || route.revision == workspace.hostRevision else {
-                workspace.noteAction("这条通知来自上一个 daemon 实例，对应事件已无法定位。")
+                workspace.noteAction(L("这条通知来自上一个 daemon 实例，对应事件已无法定位。"))
                 return
             }
             page = .activity
@@ -604,10 +815,10 @@ struct MainWindow: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Button { page = .terminal } label: {
-                    Label("返回终端", systemImage: "chevron.left").labelStyle(.iconOnly)
+                    Label(L("返回终端"), systemImage: "chevron.left").labelStyle(.iconOnly)
                 }
                 .buttonStyle(.plain)
-                .help("返回终端")
+                .help(L("返回终端"))
                 .accessibilityIdentifier("page-back")
                 Text(page.title).font(.headline)
                 Spacer()
@@ -703,30 +914,33 @@ struct SettingsView: View {
 
     var body: some View {
         TabView(selection: selection) {
+            AppearanceSettingsView(workspace: workspace)
+                .tabItem { Label(L("外观"), systemImage: "paintpalette") }
+                .tag(SettingsSection.appearance)
             DiagnosticsSettingsView(workspace: workspace)
-                .tabItem { Label("诊断", systemImage: "info.circle") }
+                .tabItem { Label(L("诊断"), systemImage: "info.circle") }
                 .tag(SettingsSection.diagnostics)
             SnippetsSettingsView(workspace: workspace)
-                .tabItem { Label("命令片段", systemImage: "text.append") }
+                .tabItem { Label(L("命令片段"), systemImage: "text.append") }
                 .tag(SettingsSection.snippets)
             if workspace.available {
                 ConfigSyncSettingsView(workspace: workspace)
-                    .tabItem { Label("同步与配置", systemImage: "arrow.triangle.2.circlepath") }
+                    .tabItem { Label(L("同步与配置"), systemImage: "arrow.triangle.2.circlepath") }
                     .tag(SettingsSection.configSync)
                 RecordingSettingsView(workspace: workspace)
-                    .tabItem { Label("录制", systemImage: "record.circle") }
+                    .tabItem { Label(L("录制"), systemImage: "record.circle") }
                     .tag(SettingsSection.recordings)
                 ConnectionAlgorithmSettingsView(workspace: workspace)
-                    .tabItem { Label("连接", systemImage: "lock.rotation") }
+                    .tabItem { Label(L("连接"), systemImage: "lock.rotation") }
                     .tag(SettingsSection.connection)
                 SecuritySettingsView(workspace: workspace)
-                    .tabItem { Label("安全", systemImage: "shield.lefthalf.filled") }
+                    .tabItem { Label(L("安全"), systemImage: "shield.lefthalf.filled") }
                     .tag(SettingsSection.security)
                 NotificationWebhookSettingsView(workspace: workspace)
-                    .tabItem { Label("通知", systemImage: "bell.badge") }
+                    .tabItem { Label(L("通知"), systemImage: "bell.badge") }
                     .tag(SettingsSection.notifications)
                 TerminalRulesSettingsView(workspace: workspace)
-                    .tabItem { Label("终端", systemImage: "terminal") }
+                    .tabItem { Label(L("终端"), systemImage: "terminal") }
                     .tag(SettingsSection.terminalRules)
             }
             // The second entry for the approval posture. It reads and writes the
@@ -734,7 +948,7 @@ struct SettingsView: View {
             // disagree; only one of them is ever on screen at a time.
             if workspace.supports(.approvalMode) {
                 ReviewSettingsView(workspace: workspace)
-                    .tabItem { Label("审阅", systemImage: "checkmark.shield") }
+                    .tabItem { Label(L("审阅"), systemImage: "checkmark.shield") }
                     .tag(SettingsSection.review)
             }
             // One tab for all three integration surfaces. It appears when the
@@ -743,45 +957,45 @@ struct SettingsView: View {
             if workspace.supports(.mcp) || workspace.supports(.cliPath)
                 || workspace.supports(.skills) {
                 AgentIntegrationSettingsView(workspace: workspace)
-                    .tabItem { Label("Agent 集成", systemImage: "puzzlepiece.extension") }
+                    .tabItem { Label(L("Agent 集成"), systemImage: "puzzlepiece.extension") }
                     .tag(SettingsSection.integrations)
             }
             if workspace.canManageKeys {
                 ManagedKeysView(workspace: workspace)
-                    .tabItem { Label("SSH 密钥", systemImage: "key") }
+                    .tabItem { Label(L("SSH 密钥"), systemImage: "key") }
                     .tag(SettingsSection.keys)
             }
             if workspace.canWriteGroups {
                 ConnectionSettingsView(workspace: workspace, isProxy: false, revision: workspace.hostRevision)
                     .id("groups-\(workspace.hostRevision?.uuidString ?? "")")
-                    .tabItem { Label("主机分组", systemImage: "folder") }
+                    .tabItem { Label(L("主机分组"), systemImage: "folder") }
                     .tag(SettingsSection.groups)
             }
             if workspace.canWriteProxies {
                 ConnectionSettingsView(workspace: workspace, isProxy: true, revision: workspace.hostRevision)
                     .id("proxies-\(workspace.hostRevision?.uuidString ?? "")")
-                    .tabItem { Label("代理", systemImage: "network") }
+                    .tabItem { Label(L("代理"), systemImage: "network") }
                     .tag(SettingsSection.proxies)
             }
             if workspace.canImportTrust || workspace.canForgetSystemTrust {
                 TrustSettingsView(workspace: workspace, revision: workspace.hostRevision)
                     .id("trust-\(workspace.hostRevision?.uuidString ?? "")")
-                    .tabItem { Label("SSH 信任", systemImage: "checkmark.shield") }
+                    .tabItem { Label(L("SSH 信任"), systemImage: "checkmark.shield") }
                     .tag(SettingsSection.trust)
             }
             HelpAboutView(workspace: workspace)
-                .tabItem { Label("关于与帮助", systemImage: "questionmark.circle") }
+                .tabItem { Label(L("关于与帮助"), systemImage: "questionmark.circle") }
                 .tag(SettingsSection.about)
             // Only when this daemon declares `netcatty.import`. An old daemon
             // keeps the OpenSSH import above and simply does not gain this tab.
             if workspace.canImportNetcatty {
                 Form {
                     Section {
-                        Text("从 Netcatty 的备份文件导入主机、分组、密钥、命令片段与跳板关系。备份由本地服务解密，先预览，确认后才写入。")
+                        Text(L("从 Netcatty 的备份文件导入主机、分组、密钥、命令片段与跳板关系。备份由本地服务解密，先预览，确认后才写入。"))
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("选择 Netcatty 备份…") { netcattyOpen = true }
+                        Button(L("选择 Netcatty 备份…")) { netcattyOpen = true }
                             .accessibilityIdentifier("settings-netcatty-open")
-                        Text("已存在的主机、密钥和片段不会覆盖。转发规则不会自动创建，导入结果里会列出需要重建的命令。")
+                        Text(L("已存在的主机、密钥和片段不会覆盖。转发规则不会自动创建，导入结果里会列出需要重建的命令。"))
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -793,7 +1007,7 @@ struct SettingsView: View {
                 .sheet(isPresented: $netcattyOpen) {
                     NetcattyImportSheet(workspace: workspace, revision: workspace.hostRevision)
                 }
-                .tabItem { Label("导入", systemImage: "square.and.arrow.down.on.square") }
+                .tabItem { Label(L("导入"), systemImage: "square.and.arrow.down.on.square") }
                 .tag(SettingsSection.netcatty)
             }
         }
@@ -810,7 +1024,7 @@ struct SettingsView: View {
         let section = workspace.settingsSection
         let valid: Bool
         switch section {
-        case .diagnostics, .snippets, .about:
+        case .appearance, .diagnostics, .snippets, .about:
             valid = true
         case .configSync, .recordings, .connection, .security, .notifications, .terminalRules:
             valid = workspace.available

@@ -18,34 +18,34 @@ struct ConnectionAlgorithmSettingsView: View {
     }
 
     private let fields: [Field] = [
-        .init(keyPath: \.kex, defaultKeyPath: \.kex, title: "密钥交换（KEX）", identifier: "kex"),
-        .init(keyPath: \.hostkey, defaultKeyPath: \.hostkey, title: "主机密钥", identifier: "hostkey"),
-        .init(keyPath: \.cipherCs, defaultKeyPath: \.cipherCs, title: "客户端→服务端加密", identifier: "cipher-cs"),
-        .init(keyPath: \.cipherSc, defaultKeyPath: \.cipherSc, title: "服务端→客户端加密", identifier: "cipher-sc"),
-        .init(keyPath: \.macCs, defaultKeyPath: \.macCs, title: "客户端→服务端 MAC", identifier: "mac-cs"),
-        .init(keyPath: \.macSc, defaultKeyPath: \.macSc, title: "服务端→客户端 MAC", identifier: "mac-sc"),
-        .init(keyPath: \.compCs, defaultKeyPath: \.compCs, title: "客户端→服务端压缩", identifier: "comp-cs"),
-        .init(keyPath: \.compSc, defaultKeyPath: \.compSc, title: "服务端→客户端压缩", identifier: "comp-sc"),
+        .init(keyPath: \.kex, defaultKeyPath: \.kex, title: L("密钥交换（KEX）"), identifier: "kex"),
+        .init(keyPath: \.hostkey, defaultKeyPath: \.hostkey, title: L("主机密钥"), identifier: "hostkey"),
+        .init(keyPath: \.cipherCs, defaultKeyPath: \.cipherCs, title: L("客户端→服务端加密"), identifier: "cipher-cs"),
+        .init(keyPath: \.cipherSc, defaultKeyPath: \.cipherSc, title: L("服务端→客户端加密"), identifier: "cipher-sc"),
+        .init(keyPath: \.macCs, defaultKeyPath: \.macCs, title: L("客户端→服务端 MAC"), identifier: "mac-cs"),
+        .init(keyPath: \.macSc, defaultKeyPath: \.macSc, title: L("服务端→客户端 MAC"), identifier: "mac-sc"),
+        .init(keyPath: \.compCs, defaultKeyPath: \.compCs, title: L("客户端→服务端压缩"), identifier: "comp-cs"),
+        .init(keyPath: \.compSc, defaultKeyPath: \.compSc, title: L("服务端→客户端压缩"), identifier: "comp-sc"),
     ]
 
     var body: some View {
         Group {
             switch store.algoStatus {
             case .unknown:
-                ProgressView("正在读取 SSH 算法偏好…")
+                ProgressView(L("正在读取 SSH 算法偏好…"))
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityIdentifier("algo-loading")
             case .unsupported:
-                unavailable(store.algoStatus.message(subject: "SSH 算法偏好") ?? "当前 daemon 不支持 SSH 算法偏好。",
+                unavailable(store.algoStatus.message(subject: L("SSH 算法偏好")) ?? L("当前 daemon 不支持 SSH 算法偏好。"),
                             identifier: "algo-unsupported")
             case .unauthorized:
-                unavailable(store.algoStatus.message(subject: "SSH 算法偏好") ?? "当前令牌无权使用 SSH 算法偏好。",
+                unavailable(store.algoStatus.message(subject: L("SSH 算法偏好")) ?? L("当前令牌无权使用 SSH 算法偏好。"),
                             identifier: "algo-unauthorized")
             case .offline, .failed:
                 VStack(spacing: 8) {
-                    unavailable(store.algoError ?? "无法读取 SSH 算法偏好。", identifier: "algo-failed")
-                    Button("重试") { Task { await store.loadAlgo(force: true) } }
+                    unavailable(store.algoError ?? L("无法读取 SSH 算法偏好。"), identifier: "algo-failed")
+                    Button(L("重试")) { Task { await store.loadAlgo(force: true) } }
                         .accessibilityIdentifier("algo-retry")
                 }
             case .ready:
@@ -57,7 +57,7 @@ struct ConnectionAlgorithmSettingsView: View {
             await store.loadAlgo()
         }
         .confirmationDialog(
-            store.pendingConfirmation?.title ?? "确认操作？",
+            store.pendingConfirmation?.title ?? L("确认操作？"),
             isPresented: Binding(
                 get: { store.pendingConfirmation?.action == .resetAlgo },
                 set: { if !$0 { store.cancelConfirmation() } }),
@@ -65,7 +65,7 @@ struct ConnectionAlgorithmSettingsView: View {
         ) { plan in
             Button(plan.confirmTitle) { Task { await store.confirmPending() } }
                 .accessibilityIdentifier("algo-confirm-reset")
-            Button("取消", role: .cancel) { store.cancelConfirmation() }
+            Button(L("取消"), role: .cancel) { store.cancelConfirmation() }
                 .accessibilityIdentifier("algo-cancel-reset")
         } message: { plan in
             Text(plan.message)
@@ -84,7 +84,7 @@ struct ConnectionAlgorithmSettingsView: View {
     private var ready: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("算法偏好仅影响之后建立的 SSH 连接；保存不会断开、中断或重新协商现有 SSH 会话。")
+                Text(L("算法偏好仅影响之后建立的 SSH 连接；保存不会断开、中断或重新协商现有 SSH 会话。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let state = store.algoState {
@@ -107,22 +107,22 @@ struct ConnectionAlgorithmSettingsView: View {
                     fieldRow(field)
                 }
                 HStack(spacing: 8) {
-                    Button("保存算法偏好") { Task { await store.saveAlgo() } }
+                    Button(L("保存算法偏好")) { Task { await store.saveAlgo() } }
                         .buttonStyle(.borderedProminent)
                         .disabled(store.busy != nil || !store.algoDirty)
                         .accessibilityIdentifier("algo-save")
-                    Button("恢复默认…") { store.beginResetAlgo() }
+                    Button(L("恢复默认…")) { store.beginResetAlgo() }
                         .disabled(store.busy != nil || (store.algoState?.custom != true && !store.algoDirty))
                         .accessibilityIdentifier("algo-reset")
                     Button {
                         Task { await store.loadAlgo(force: true) }
                     } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
+                        Label(L("刷新"), systemImage: "arrow.clockwise")
                     }
                     .disabled(store.busy != nil || store.algoLoading)
                     .accessibilityIdentifier("algo-refresh")
                     if store.algoDirty {
-                        Text("有未保存的修改").font(.caption).foregroundStyle(.orange)
+                        Text(L("有未保存的修改")).font(.caption).foregroundStyle(.orange)
                             .accessibilityIdentifier("algo-dirty")
                     }
                 }
@@ -136,24 +136,24 @@ struct ConnectionAlgorithmSettingsView: View {
             HStack(spacing: 6) {
                 Image(systemName: state.custom ? "slider.horizontal.3" : "checkmark.shield")
                     .foregroundStyle(state.custom ? Color.orange : Color.secondary)
-                Text(state.custom ? "当前使用自定义算法列表" : "当前使用内置默认算法")
+                Text(state.custom ? L("当前使用自定义算法列表") : L("当前使用内置默认算法"))
                     .font(.callout.weight(.medium))
                     .accessibilityIdentifier("algo-custom-state")
                 Spacer()
             }
             if state.differences.isEmpty {
-                Text("当前算法与内置默认值完全一致。")
+                Text(L("当前算法与内置默认值完全一致。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("algo-no-differences")
             } else {
-                Text("与内置默认值的差异（\(state.differences.count) 项）：")
+                Text(L("与内置默认值的差异（\(state.differences.count) 项）："))
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(state.differences, id: \.field) { diff in
                     VStack(alignment: .leading, spacing: 1) {
                         Text(diff.title).font(.caption.weight(.medium))
-                        Text("当前：\(diff.current)").font(.caption2).foregroundStyle(.orange)
+                        Text(L("当前：\(diff.current)")).font(.caption2).foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text("默认：\(diff.defaultValue)").font(.caption2).foregroundStyle(.secondary)
+                        Text(L("默认：\(diff.defaultValue)")).font(.caption2).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .accessibilityElement(children: .combine)
@@ -174,7 +174,7 @@ struct ConnectionAlgorithmSettingsView: View {
         let differsFromDefault = !value.isEmpty && value != defaultValue
         return VStack(alignment: .leading, spacing: 2) {
             Text(field.title).font(.caption.weight(.medium))
-            TextField("逗号分隔的算法名，按优先顺序排列", text: Binding(
+            TextField(L("逗号分隔的算法名，按优先顺序排列"), text: Binding(
                 get: { value },
                 set: { next in
                     var updated = draft ?? SshAlgoPrefs(kex: "", hostkey: "", cipherCs: "",
@@ -188,7 +188,7 @@ struct ConnectionAlgorithmSettingsView: View {
                 .disabled(store.busy != nil)
                 .accessibilityIdentifier("algo-field-\(field.identifier)")
             if differsFromDefault {
-                Text("默认：\(defaultValue)")
+                Text(L("默认：\(defaultValue)"))
                     .font(.caption2).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
