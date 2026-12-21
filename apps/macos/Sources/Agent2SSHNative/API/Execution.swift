@@ -358,4 +358,9 @@ protocol ExecutionService: AnyObject {
     func previewExecution(_ request: ExecPreviewRequest) async throws -> ExecPreview
     func checkRisk(_ request: RiskCheckRequest) async throws -> RiskCheckResult
     func hostPolicy(_ host: String) async throws -> HostPolicySummary
+    /// `GET /local-environments` (PM16). A daemon without
+    /// `local-environments.list` reports a catalog with no rows and a reason, so
+    /// the workbench keeps its plain `local` target and says named environments
+    /// are unavailable rather than pretending the list is empty.
+    func localEnvironments() async throws -> LocalEnvironmentCatalog
 }

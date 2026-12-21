@@ -5,13 +5,20 @@ let package = Package(
     name: "Agent2SSHNative",
     platforms: [.macOS(.v14)],
     products: [.executable(name: "Agent2SSHNative", targets: ["Agent2SSHNative"])],
+    dependencies: [
+        // YAML is the client-side editing format for playbooks (PM14). The daemon
+        // only ever receives JSON, so this dependency stays inside the macOS
+        // package: no Rust, Tauri or Windows code sees it. Yams is MIT-licensed
+        // and pinned by Package.resolved.
+        .package(url: "https://github.com/jpsim/Yams.git", exact: "5.4.0")
+    ],
     targets: [
         .binaryTarget(
             name: "GhosttyVt",
             url: "https://release.files.ghostty.org/libghostty-vt/1.1.0/ghostty-vt-1.1.0.xcframework.zip",
             checksum: "b5f38b438b152a9814ecb17b97b8303e61a56533613034f4486af4395def236a"
         ),
-        .executableTarget(name: "Agent2SSHNative", dependencies: ["GhosttyVt"]),
+        .executableTarget(name: "Agent2SSHNative", dependencies: ["GhosttyVt", "Yams"]),
         .testTarget(name: "Agent2SSHNativeTests", dependencies: ["Agent2SSHNative"])
     ]
 )

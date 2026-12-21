@@ -547,13 +547,21 @@ struct AuditView: View {
             copyNotice = AuditReplay.of(entry).refusal
             return
         }
-        let mapping = AuditTargetMapping.of(host: entry.host, hosts: workspace.hosts)
+        // The environment catalog is read **before** the mapping so a named
+        // environment is only preselected when the daemon still has it. A stale
+        // or invalid one refuses with its reason and leaves the draft alone,
+        // instead of quietly aiming the command at `local`.
+        let environments = workspace.execution.model?.localEnvironments ?? .unavailable
+        let mapping = AuditTargetMapping.of(host: entry.host, hosts: workspace.hosts,
+                                           environments: environments)
         workspace.execution.launch(target: mapping.target, unmapped: mapping.reason,
                                    refusal: mapping.refusal, command: text)
         if let refusal = mapping.refusal {
             copyNotice = refusal
         } else if mapping.target == .local {
             copyNotice = "已预填到执行窗口，目标为本机（local），未执行。"
+        } else if case .namedEnvironment(let id) = mapping.target {
+            copyNotice = "已预填到执行窗口，目标为本机环境「\(id)」，未执行。"
         } else {
             copyNotice = "已预填到执行窗口，目标「\(entry.host)」，未执行。"
         }

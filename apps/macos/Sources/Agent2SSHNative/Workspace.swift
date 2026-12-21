@@ -8,6 +8,14 @@ final class Workspace {
     private(set) var hostGroups: [HostGroup] = []
     private(set) var hostCapabilities: Set<String> = []
     private(set) var hostRevision: UUID?
+    /// The daemon's local environments, cached at the workspace level (PM16).
+    ///
+    /// It lives here, not only on the execution model, because an audit record
+    /// has to be mapped to a target *before* the workbench window exists — and
+    /// mapping `local:probe` without the list is exactly how a named environment
+    /// gets flattened into `local`.
+    private(set) var localEnvironments = LocalEnvironmentCatalog.unavailable
+    private(set) var localEnvironmentsLoaded = false
     var supportsTerminalFiles: Bool { available && hostCapabilities.contains("sftp.terminal") }
     var canWriteHosts: Bool { available && hostCapabilities.contains("hosts.write") }
     var canImportHosts: Bool { available && hostCapabilities.contains("hosts.import_path") }
@@ -55,6 +63,30 @@ final class Workspace {
     var locateRequest: LocateRequest?
     /// What happened to the last locate request, so the window can say so.
     private(set) var locateNotice: String?
+
+    // MARK: - Agent integration (PM11 · PM12 · PM13)
+
+    /// The approval posture. One value, read and written through this property, so
+    /// the approval sidebar and the settings page cannot disagree.
+    private(set) var approvalMode = ApprovalModeState()
+    /// The posture the user asked for and confirmed, while the write is in flight.
+    /// Kept separate from `approvalMode.mode` so the UI shows "changing to X"
+    /// rather than pretending X is already in force.
+    private(set) var approvalModeTarget: ApprovalMode?
+    /// Bumped whenever the connected daemon instance or connection lifetime
+    /// changes. Views watch it to dismiss pending confirmations; plans also freeze
+    /// the internal `generation` so model-layer execution rejects stale ones.
+    private(set) var instanceToken = UUID()
+
+    /// Settings → Agent 集成: MCP clients, CLI on PATH, Agent Skills. Its own store
+    /// so the three sections keep three independent states, and so a failed read in
+    /// one never blanks another.
+    let integrations = AgentIntegrationStore()
+
+    /// Whether the daemon advertises one of this batch's capabilities.
+    func supports(_ capability: AgentCapability) -> Bool {
+        available && hostCapabilities.contains(capability.rawValue)
+    }
     var authenticating: Bool { tabs.sessions.contains { $0.isOpening } || !openingConnections.isEmpty }
     private var openingConnections = Set<String>()
     var approvals: [Approval] { review.pending }
@@ -66,6 +98,10 @@ final class Workspace {
     private(set) var gate: Gate?
     let tabs = TerminalTabs()
     @ObservationIgnored let execution = ExecutionCoordinator()
+    /// The single Playbooks window (PM14). One coordinator, so the menu, a host's
+    /// context menu and any future entry point all focus the same window instead
+    /// of opening a second editor over the same playbook.
+    @ObservationIgnored let playbooks = PlaybooksCoordinator()
     var terminal: TerminalSession? { tabs.current }
     private(set) var available = false
     private(set) var eventStreamOnline = false
@@ -96,6 +132,7 @@ final class Workspace {
         self.daemon = daemon
         self.broadcast = broadcast
         execution.attach(self)
+        playbooks.attach(self)
     }
 
     func start() {
@@ -198,6 +235,7 @@ final class Workspace {
     private func invalidateInFlight() {
         if !tasks.isEmpty { actionError = "服务连接已变化。正在处理的操作结果待确认，请刷新核对。" }
         generation = UUID()
+        instanceToken = UUID()
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
         uncertainApprovals.formUnion(decisions)
@@ -206,6 +244,9 @@ final class Workspace {
         connectionRequests.removeAll()
         openingConnections.removeAll()
         credentials.reset()
+        // A lost connection invalidates the integration view too: the paths and the
+        // in-flight writes belonged to that instance.
+        integrations.bind(nil, revision: nil, capabilities: [])
         gateChanging = false
         gateAwaitingSnapshot = false
         refreshTask?.cancel()
@@ -283,7 +324,22 @@ final class Workspace {
         }
         available = true
         status = "daemon \(health.version) · 本地 HTTP 身份未绑定"
+        // Bound *before* the reads below: `supports(_:)` consults `available`, so a
+        // caller that checks a capability before this line would see the daemon as
+        // ready while the store was still bound to nothing.
+        integrations.bind(daemon, revision: revision, capabilities: hostCapabilities)
         refresh()
+        // The posture lives in the daemon's policy file, so it must be re-read on
+        // every (re)connect: a restart may have changed it, and a previous
+        // instance's value must never be presented as the current one.
+        if supports(.approvalMode) {
+            Task { [weak self] in await self?.refreshApprovalMode() }
+        } else {
+            approvalMode = ApprovalModeState()
+        }
+        // The local-environment catalog is instance-scoped like everything else,
+        // and it is also the hot-reload path for `environments.toml`.
+        Task { [weak self] in await self?.refreshLocalEnvironments() }
     }
 
     func accept(_ event: DaemonEvent) {
@@ -469,6 +525,26 @@ final class Workspace {
         }
     }
 
+    /// Decide an approval through the daemon, returning whether it was accepted.
+    ///
+    /// This is the same route the sidebar's `respond(to:approve:)` posts to, in a
+    /// form a test can await and assert on. It exists because the sidebar path is
+    /// deliberately fire-and-forget: it moves local state optimistically and
+    /// re-syncs the list, which is right for a person clicking and unhelpful for
+    /// a caller that needs to know the decision landed.
+    @discardableResult
+    func decideApproval(_ id: String, approve: Bool) async throws -> Bool {
+        guard available, let daemon, let revision, revision == self.revision else {
+            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+        }
+        let result = try await daemon.post(
+            Acknowledgment.self, "/approvals/\(DaemonSettings.pathSegment(id))/\(approve ? "approve" : "reject")",
+            revision: revision)
+        try Self.acknowledge(result)
+        review.markDecided(id, status: approve ? "approved" : "rejected")
+        return result.ok
+    }
+
     func respond(to id: String, approve: Bool) {
         guard available, let daemon, let revision, !uncertainApprovals.contains(id), !checkingApprovals.contains(id),
               let request = review.pending.first(where: { $0.id == id }),
@@ -495,6 +571,17 @@ final class Workspace {
     }
 
     func refreshApprovals() { refresh([.approvals]) }
+
+    /// The daemon's current approvals, read directly.
+    ///
+    /// Not the event-fed list: a caller that has to prove *which* card belongs to
+    /// its own request cannot rely on a cache filled by an asynchronous stream.
+    func approvalsSnapshot() async throws -> [Approval] {
+        guard available, let daemon, let revision, revision == self.revision else {
+            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+        }
+        return try await daemon.get([Approval].self, "/approvals", revision: revision)
+    }
 
     /// The daemon's current approvals, read fresh for a batch step, carrying the
     /// instance they came from.
@@ -581,6 +668,181 @@ final class Workspace {
     func noteAction(_ message: String) {
         actionError = nil
         actionNotice = message
+    }
+
+    // MARK: - Approval posture (PM11)
+
+    /// Read the daemon's current posture.
+    ///
+    /// A read never writes: an unreadable or unknown value is reported as such and
+    /// left alone. An unknown mode string is kept verbatim so the UI can say
+    /// "unknown" instead of showing a mode the daemon did not send.
+    func refreshApprovalMode() async {
+        guard available, let daemon, let revision, supports(.approvalMode) else { return }
+        do {
+            let value = try await daemon.get(ApprovalModeResponse.self, "/approval/mode",
+                                             revision: revision)
+            guard revision == self.revision else { return }
+            var next = ApprovalModeState()
+            next.readAt = .now
+            if let known = ApprovalMode(rawValue: value.mode) {
+                next.mode = known
+            } else {
+                next.unknownMode = value.mode
+            }
+            // A successful read is what clears "结果待确认".
+            approvalMode = next
+        } catch {
+            guard revision == self.revision else { return }
+            approvalMode.error = error.localizedDescription
+        }
+    }
+
+    /// Freeze a confirmation plan for `target` against the current daemon
+    /// instance. Only a target that genuinely needs confirmation gets a plan.
+    func makeApprovalModePlan(for target: ApprovalMode) -> ApprovalModePlan? {
+        guard available, let revision, supports(.approvalMode),
+              approvalMode.isKnown, !approvalMode.writing else { return nil }
+        let current = approvalMode.mode ?? .ask
+        guard current.requiresConfirmation(to: target) else { return nil }
+        return ApprovalModePlan(id: UUID(), target: target,
+                                fromMode: approvalMode.mode,
+                                fromUnknownMode: approvalMode.unknownMode,
+                                requiresConfirmation: true,
+                                revision: revision, generation: generation)
+    }
+
+    /// Execute a frozen confirmation plan. Refuses before sending a request when
+    /// the instance/revision/generation or the observed posture changed.
+    @discardableResult
+    func confirmApprovalMode(_ plan: ApprovalModePlan) async -> ApprovalModePlanOutcome {
+        guard plan.requiresConfirmation else {
+            let message = "操作已失效：该切换没有可验证的确认信息，未发送请求。请重新选择模式。"
+            approvalMode.error = message
+            noteAction(message)
+            return .rejected(message)
+        }
+        guard available, let revision, supports(.approvalMode) else {
+            let message = "操作已失效：daemon 未连接或当前实例不支持切换审批模式，未发送请求。请刷新后重试。"
+            approvalMode.error = message
+            noteAction(message)
+            return .rejected(message)
+        }
+        guard plan.revision == revision, plan.generation == generation else {
+            let message = "操作已失效：daemon 实例已变化，切换未发送。请重新读取状态后再次选择。"
+            approvalMode.error = message
+            noteAction(message)
+            return .rejected(message)
+        }
+        guard approvalMode.mode == plan.fromMode,
+              approvalMode.unknownMode == plan.fromUnknownMode,
+              !approvalMode.writing else {
+            let message = "审批模式状态已在确认期间变化，旧确认已失效，未发送请求。请重新读取后再选择。"
+            await refreshApprovalMode()
+            approvalMode.error = message
+            noteAction(message)
+            return .rejected(message)
+        }
+        let current = approvalMode.mode ?? .ask
+        guard current.requiresConfirmation(to: plan.target) else {
+            let message = "审批模式状态已变化，旧确认已失效，未发送请求。请重新读取后再选择。"
+            await refreshApprovalMode()
+            approvalMode.error = message
+            noteAction(message)
+            return .rejected(message)
+        }
+        return await applyApprovalMode(plan.target, frozenRevision: revision,
+                                       frozenGeneration: generation)
+    }
+
+    /// Switch the posture. `target` is the value the user confirmed.
+    ///
+    /// The whole write is bound to the revision it started on: the frozen target
+    /// and the frozen instance travel together, so a late reply from an old daemon
+    /// cannot claim the new one's state. A lost reply becomes `uncertain` and is
+    /// **not** retried — the panel offers a re-read instead.
+    func setApprovalMode(_ target: ApprovalMode) async {
+        _ = await applyApprovalMode(target, frozenRevision: nil, frozenGeneration: nil)
+    }
+
+    private func applyApprovalMode(_ target: ApprovalMode, frozenRevision: UUID?,
+                                   frozenGeneration: UUID?) async -> ApprovalModePlanOutcome {
+        guard available, let daemon, let revision, supports(.approvalMode) else {
+            let message = "操作未发送：daemon 未连接或当前实例不支持切换审批模式。"
+            if frozenRevision != nil {
+                approvalMode.error = message
+                noteAction(message)
+            }
+            return .rejected(message)
+        }
+        if let frozenRevision, let frozenGeneration {
+            guard frozenRevision == revision, frozenGeneration == generation else {
+                let message = "操作已失效：daemon 实例已变化，切换未发送。请重新读取状态后再次选择。"
+                approvalMode.error = message
+                noteAction(message)
+                return .rejected(message)
+            }
+        }
+        guard !approvalMode.writing else {
+            let message = "已有审批模式切换正在进行，请稍候。"
+            if frozenRevision != nil {
+                approvalMode.error = message
+                noteAction(message)
+            }
+            return .rejected(message)
+        }
+        let startedRevision = revision
+        let startedGeneration = generation
+        approvalModeTarget = target
+        approvalMode.writing = true
+        approvalMode.error = nil
+        defer {
+            if startedGeneration == generation {
+                approvalMode.writing = false
+                approvalModeTarget = nil
+            }
+        }
+        do {
+            // `PUT`, not `POST`: the route is registered as `get(...).put(...)`,
+            // so a POST answers 405 and the mode would never change.
+            let response = try await daemon.mutate(
+                ApprovalModeResponse.self, "/approval/mode", method: "PUT",
+                body: ApprovalModeUpdate(mode: target.wireValue), revision: startedRevision)
+            guard startedGeneration == generation, startedRevision == self.revision else {
+                return .rejected("切换结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+            }
+            // The daemon answers with what it persisted, not with what was asked
+            // for — so this is already a read-back. A different value than the one
+            // requested is reported as-is rather than being overwritten.
+            var next = ApprovalModeState()
+            next.readAt = .now
+            if let known = ApprovalMode(rawValue: response.mode) {
+                next.mode = known
+            } else {
+                next.unknownMode = response.mode
+            }
+            approvalMode = next
+            noteAction("审批模式已切换为「\(next.displayTitle)」。")
+            return .applied
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            guard startedGeneration == generation, startedRevision == self.revision else {
+                return .rejected("切换结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+            }
+            // The write may have landed. Never resend; ask the user to re-read.
+            approvalMode.uncertain = true
+            let message = "切换结果待确认：\(error.localizedDescription)"
+            approvalMode.error = message
+            noteAction("审批模式切换结果待确认，请刷新核对。未自动重发。")
+            return .unknown(message)
+        } catch {
+            guard startedGeneration == generation, startedRevision == self.revision else {
+                return .rejected("切换结果属于已失效的 daemon 实例，已丢弃。请刷新核对当前状态。")
+            }
+            approvalMode.error = error.localizedDescription
+            // A failed write leaves the previous value in place and says so.
+            noteAction("审批模式未改变：\(error.localizedDescription)")
+            return .failed(error.localizedDescription)
+        }
     }
 
     /// Report the result of a locate request.
@@ -1600,5 +1862,119 @@ extension Workspace: ExecutionService {
         return try await daemon.get(HostPolicySummary.self,
                                     "/hosts/\(DaemonSettings.pathSegment(host))/policy",
                                     revision: revision)
+    }
+
+    /// Re-read the environment list. Cheap enough to call on every refresh: the
+    /// daemon re-reads `environments.toml` by mtime, so this is also the hot
+    /// reload path.
+    func refreshLocalEnvironments() async {
+        guard available, let daemon, let revision, revision == self.revision else { return }
+        guard hostCapabilities.contains("local-environments.list") else {
+            localEnvironments = LocalEnvironmentCatalog(
+                rows: [],
+                failure: "当前 daemon 没有 local-environments.list 能力，只能使用默认本机（local）。")
+            localEnvironmentsLoaded = true
+            return
+        }
+        do {
+            let response = try await daemon.get(LocalEnvironmentsResponse.self, "/local-environments",
+                                                revision: revision)
+            guard revision == self.revision else { return }
+            localEnvironments = LocalEnvironmentCatalog(rows: response.environments)
+            localEnvironmentsLoaded = true
+        } catch {
+            guard revision == self.revision else { return }
+            // Keep the rows already known: a failed read is not a deletion.
+            localEnvironmentsLoaded = true
+            localEnvironments = LocalEnvironmentCatalog(
+                rows: localEnvironments.rows,
+                failure: Self.describeEnvironmentReadFailure(error))
+        }
+        execution.model?.adopt(localEnvironments)
+    }
+
+    private static func describeEnvironmentReadFailure(_ error: any Error) -> String {
+        guard let daemonError = error as? DaemonError else { return error.localizedDescription }
+        if daemonError.status == 403 {
+            return "当前令牌没有管理权限，读不到本机环境列表。默认本机（local）仍可用。"
+        }
+        return daemonError.localizedDescription
+    }
+
+    /// Whether the daemon advertises `local-environments.list` (PA13).
+    var canListLocalEnvironments: Bool {
+        available && hostCapabilities.contains("local-environments.list")
+    }
+
+    func localEnvironments() async throws -> LocalEnvironmentCatalog {
+        let (daemon, revision) = try executionService()
+        guard hostCapabilities.contains("local-environments.list") else {
+            // An older daemon: the plain `local` target still works, and named
+            // environments are reported as unavailable instead of looking empty.
+            return LocalEnvironmentCatalog(
+                rows: [],
+                failure: "当前 daemon 没有 local-environments.list 能力，只能使用默认本机（local）。更新 daemon 后可用命名环境。")
+        }
+        let response = try await daemon.get(LocalEnvironmentsResponse.self, "/local-environments",
+                                            revision: revision)
+        let catalog = LocalEnvironmentCatalog(rows: response.environments)
+        // Keep the workspace copy in step: the audit prefill reads it before the
+        // workbench window exists.
+        localEnvironments = catalog
+        localEnvironmentsLoaded = true
+        return catalog
+    }
+}
+
+// MARK: - Playbooks (PM14)
+
+extension Workspace: PlaybookService {
+    /// Whether the daemon advertises `playbooks.write`.
+    ///
+    /// An older daemon without it still lists, previews and runs playbooks; only
+    /// editing, saving and deleting are hidden. The capability is the only thing
+    /// that decides — a version number is not a contract.
+    var canWritePlaybooks: Bool { available && hostCapabilities.contains("playbooks.write") }
+
+    private func playbookService() throws -> (Daemon, UUID) {
+        guard available, let daemon, let revision, revision == self.revision else {
+            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+        }
+        return (daemon, revision)
+    }
+
+    func listPlaybooks() async throws -> [PlaybookDocument] {
+        let (daemon, revision) = try playbookService()
+        let rows = try await daemon.get([JSONValue].self, "/playbooks", revision: revision)
+        return rows.map(PlaybookDocument.init(raw:))
+    }
+
+    func savePlaybook(_ document: PlaybookDocument) async throws -> PlaybookDocument {
+        let (daemon, revision) = try playbookService()
+        let saved = try await daemon.postJSON(JSONValue.self, "/playbooks", body: document.raw,
+                                              revision: revision,
+                                              timeout: PlaybookTimeouts.write)
+        return PlaybookDocument(raw: saved)
+    }
+
+    func deletePlaybook(named name: String) async throws -> PlaybookDeleteResult {
+        let (daemon, revision) = try playbookService()
+        return try await daemon.mutate(PlaybookDeleteResult.self, PlaybookPath.delete(name),
+                                       method: "DELETE", revision: revision,
+                                       timeout: PlaybookTimeouts.delete)
+    }
+
+    func dryRun(playbook name: String, params: [String: String]) async throws -> PlaybookDryRun {
+        let (daemon, revision) = try playbookService()
+        return try await daemon.post(PlaybookDryRun.self, PlaybookPath.dryRun(name),
+                                     body: PlaybookDryRunRequest(params: params.isEmpty ? nil : params),
+                                     revision: revision, timeout: PlaybookTimeouts.dryRun)
+    }
+
+    func runPlaybook(_ request: PlaybookRunRequest, stepCount: Int) async throws -> PlaybookRunResult {
+        let (daemon, revision) = try playbookService()
+        return try await daemon.post(PlaybookRunResult.self, "/playbooks/run", body: request,
+                                     revision: revision,
+                                     timeout: PlaybookTimeouts.run(stepCount: stepCount))
     }
 }

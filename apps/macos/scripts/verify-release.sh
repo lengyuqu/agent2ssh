@@ -59,19 +59,26 @@ AGENT2SSH_NATIVE_APP_PATH="$app" "$project/scripts/build-app.sh" release
 plist="$app/Contents/Info.plist"
 cli_version="$("$app/Contents/Helpers/agent2ssh" --version)"
 daemon_version="$("$app/Contents/Helpers/agent2ssh-daemon" --version)"
+# The MCP helper has no --version of its own; it answers the JSON-RPC handshake.
+# Its presence and signature are what MCP registration depends on, so it is
+# checked alongside the other two rather than assumed.
+mcp_present=0
+test -x "$app/Contents/Helpers/agent2ssh-mcp" && mcp_present=1
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
 [[ "$cli_version" == "agent2ssh $version" && "$daemon_version" == "agent2ssh-daemon $version" ]]
 {
     printf 'App version: %s\nApp build: %s\n' "$version" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
     /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist"
     printf '%s\n' "$cli_version" "$daemon_version"
-    for entry in Contents/MacOS/Agent2SSHNative Contents/Helpers/agent2ssh Contents/Helpers/agent2ssh-daemon; do
+    [[ "$mcp_present" == "1" ]]
+    printf 'agent2ssh-mcp helper present: %s\n' "$mcp_present"
+    for entry in Contents/MacOS/Agent2SSHNative Contents/Helpers/agent2ssh Contents/Helpers/agent2ssh-daemon Contents/Helpers/agent2ssh-mcp; do
         arch="$(lipo -archs "$app/$entry")"
         [[ "$arch" == arm64 ]]
         printf '%s %s\n' "$arch" "$entry"
     done
     # Ad hoc signing changes the file hash. The linker's UUID survives signing.
-    for binary in agent2ssh agent2ssh-daemon; do
+    for binary in agent2ssh agent2ssh-daemon agent2ssh-mcp; do
         built_uuid="$(xcrun dwarfdump --uuid "$project/.build/rust/release/$binary" | awk '{print $2}')"
         signed_uuid="$(xcrun dwarfdump --uuid "$app/Contents/Helpers/$binary" | awk '{print $2}')"
         [[ -n "$built_uuid" && "$built_uuid" == "$signed_uuid" ]]
@@ -92,11 +99,11 @@ codesign --verify --deep --strict --verbose=2 "$unpacked" 2>&1 | tee -a "$output
 diff -qr "$app" "$unpacked"
 (
     cd "$unpacked"
-    shasum -a 256 Contents/MacOS/Agent2SSHNative Contents/Helpers/agent2ssh Contents/Helpers/agent2ssh-daemon
+    shasum -a 256 Contents/MacOS/Agent2SSHNative Contents/Helpers/agent2ssh Contents/Helpers/agent2ssh-daemon Contents/Helpers/agent2ssh-mcp
 ) | tee "$output/app-sha256.txt"
 mv "$scratch/$archive" "$output/$archive"
 (cd "$output" && shasum -a 256 "$archive") | tee "$output/archive-sha256.txt"
 cat <<'EOF' | tee "$output/coverage.txt"
-Covered: Swift tests, loopback SSH and fault smoke, helper provenance, architecture, ad hoc signatures and archive round-trip.
+Covered: Swift tests, loopback SSH and fault smoke, helper provenance (CLI, daemon and MCP), architecture, ad hoc signatures and archive round-trip.
 Pending manual verification in this job: Finder install, native windows, input sources and system Keychain.
 EOF

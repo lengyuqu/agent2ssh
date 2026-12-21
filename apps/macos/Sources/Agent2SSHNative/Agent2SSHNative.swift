@@ -336,6 +336,7 @@ struct MainWindow: View {
                 NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
             },
             openExecution: { workspace.execution.launch() },
+            openPlaybooks: { workspace.playbooks.launch() },
             openBroadcast: { workspace.openBroadcast() },
             canBroadcast: workspace.broadcastCandidates().count >= 2
         )
@@ -730,6 +731,21 @@ struct SettingsView: View {
             .tabItem { Label("诊断", systemImage: "info.circle") }
             SnippetsSettingsView(workspace: workspace)
                 .tabItem { Label("命令片段", systemImage: "text.append") }
+            // The second entry for the approval posture. It reads and writes the
+            // same `workspace.approvalMode` the sidebar does, so the two cannot
+            // disagree; only one of them is ever on screen at a time.
+            if workspace.supports(.approvalMode) {
+                ReviewSettingsView(workspace: workspace)
+                    .tabItem { Label("审阅", systemImage: "checkmark.shield") }
+            }
+            // One tab for all three integration surfaces. It appears when the
+            // daemon advertises any of them; each section then reports its own
+            // capability, so a daemon missing one does not hide the others.
+            if workspace.supports(.mcp) || workspace.supports(.cliPath)
+                || workspace.supports(.skills) {
+                AgentIntegrationSettingsView(workspace: workspace)
+                    .tabItem { Label("Agent 集成", systemImage: "puzzlepiece.extension") }
+            }
             if workspace.canManageKeys {
                 ManagedKeysView(workspace: workspace)
                     .tabItem { Label("SSH 密钥", systemImage: "key") }

@@ -377,6 +377,14 @@ struct HostSidebar: View {
         }
         .disabled(!workspace.available)
         .accessibilityIdentifier("host-exec-\(host.name)")
+        // A playbook runs over SSH, so the host that was right-clicked is the
+        // run target. Opening the window is all this does — nothing runs until
+        // the user previews and confirms.
+        Button("运行剧本…", systemImage: "text.book.closed") {
+            workspace.playbooks.launch(host: host.name)
+        }
+        .disabled(!workspace.available)
+        .accessibilityIdentifier("host-playbooks-\(host.name)")
         Divider()
         if workspace.canWriteHosts { Button("编辑主机…") { action = .edit(host) } }
         if workspace.canCheckFingerprint { Button("检查指纹…") { action = .fingerprint(host) } }

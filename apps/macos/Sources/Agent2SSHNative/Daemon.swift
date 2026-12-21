@@ -426,6 +426,43 @@ actor Daemon {
         try await mutate(type, path, method: "POST", body: body, revision: revision, timeout: timeout)
     }
 
+    /// A POST whose body is already the exact JSON tree to send.
+    ///
+    /// `mutate` encodes with `.convertToSnakeCase`, which is right for typed
+    /// models and wrong for a document that came *from* the daemon: a key another
+    /// client wrote as `myField` would go back as `my_field`. The playbook editor
+    /// keeps unknown fields verbatim, so its writes take this path — plain keys,
+    /// byte-for-byte what the tree holds.
+    func postJSON<T: Decodable & Sendable>(
+        _ type: T.Type, _ path: String, body: JSONValue,
+        revision: UUID? = nil, timeout: TimeInterval = 15
+    ) async throws -> T {
+        let expected = revision ?? credentials?.health.revision
+        try requireRevision(expected)
+        var request = try authenticated(path)
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeout
+        request.setValue("close", forHTTPHeaderField: "Connection")
+        let encoder = JSONEncoder()
+        request.httpBody = try encoder.encode(body)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let trace = request.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id")
+        try Task.checkCancellation()
+        do {
+            let (data, response) = try await http.data(for: request)
+            try requireRevision(expected)
+            try Self.check(response, data: data, traceId: trace)
+            return try Self.decode(type, from: data)
+        } catch let error as DaemonError where error.kind == .response && (400..<500).contains(error.status ?? 0) {
+            throw error
+        } catch {
+            // The write may have reached the daemon. Only a read can tell.
+            let server = error as? DaemonError
+            throw DaemonError(message: server?.message ?? error.localizedDescription, status: server?.status,
+                              traceId: server?.traceId ?? trace, kind: .resultUnknown)
+        }
+    }
+
     /// A POST that also carries a query string. `/forwards` reads its jump host
     /// from `?via=` only — the body's own `via` is ignored — so this route needs
     /// both a JSON body and query parameters on the same request.

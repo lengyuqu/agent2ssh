@@ -1,0 +1,185 @@
+import Foundation
+
+/// One row of `GET /local-environments`.
+///
+/// **`id` is already the complete target.** The daemon returns `local`,
+/// `local:zsh`, `local:probe`; the client submits that string verbatim. Prefixing
+/// it again is the bug this type exists to prevent: `local:local:probe` names
+/// nothing, and the daemon refuses it — but only after the user believed they had
+/// picked an environment.
+struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
+    /// The target to submit. Never re-derived, never re-prefixed.
+    let id: String
+    /// The shell the definition layers on: `default`, `zsh`, `bash`, `sh`, …
+    let base: String
+    let description: String
+    /// How many variables the definition sets. The **values** are never sent by
+    /// the daemon and never shown here.
+    let envCount: Int
+    /// `builtin` or `user`.
+    let source: String
+    /// The definition parses and passes validation. It does **not** promise the
+    /// shell binary is installed on this machine.
+    let valid: Bool
+    /// Why the definition was rejected, when `valid` is false.
+    let problem: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, base, description, envCount, source, valid, problem
+    }
+
+    init(id: String, base: String, description: String, envCount: Int,
+         source: String, valid: Bool, problem: String? = nil) {
+        self.id = id
+        self.base = base
+        self.description = description
+        self.envCount = envCount
+        self.source = source
+        self.valid = valid
+        self.problem = problem
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decodeIfPresent(String.self, forKey: .id) ?? ""
+        base = try values.decodeIfPresent(String.self, forKey: .base) ?? ""
+        description = try values.decodeIfPresent(String.self, forKey: .description) ?? ""
+        envCount = try values.decodeIfPresent(Int.self, forKey: .envCount) ?? 0
+        source = try values.decodeIfPresent(String.self, forKey: .source) ?? "builtin"
+        valid = try values.decodeIfPresent(Bool.self, forKey: .valid) ?? true
+        problem = try values.decodeIfPresent(String.self, forKey: .problem)
+    }
+
+    /// The default shell of the daemon's machine. Submitting it is `local`.
+    var isDefault: Bool { id == "local" }
+
+    var isBuiltin: Bool { source == "builtin" }
+
+    var sourceTitle: String { isBuiltin ? "内置" : "自定义" }
+
+    /// A diagnostic row rather than a target.
+    ///
+    /// When `environments.toml` fails to parse as a whole, the daemon emits a row
+    /// whose id is the **file name** so the problem is visible. That row is not an
+    /// executable target and must never be selectable.
+    var isDiagnostic: Bool {
+        id == "environments.toml" || id.isEmpty
+    }
+
+    /// Whether this row can be chosen as an execution target.
+    var isSelectable: Bool { valid && !isDiagnostic && id.hasPrefix("local") }
+
+    /// The environment's name without the `local:` prefix, for display.
+    var shortID: String {
+        id.hasPrefix("local:") ? String(id.dropFirst("local:".count)) : id
+    }
+
+    /// What the picker says under the name. Variables are summarised as a count —
+    /// their names and values are the daemon's business and may be secrets.
+    var detailLine: String {
+        var parts: [String] = []
+        if isDefault { parts.append("daemon 的默认 Shell") } else { parts.append("base \(base)") }
+        parts.append(sourceTitle)
+        if envCount > 0 { parts.append("\(envCount) 个环境变量") }
+        if !description.isEmpty { parts.append(description) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Why the row cannot be used, in the user's words.
+    var disabledReason: String? {
+        if isDiagnostic {
+            return problem ?? "这是配置文件整体的诊断行，不是可执行环境。"
+        }
+        if !valid {
+            return problem ?? "这个环境定义无效。"
+        }
+        return nil
+    }
+}
+
+/// `GET /local-environments`.
+struct LocalEnvironmentsResponse: Decodable, Equatable, Sendable {
+    let environments: [LocalEnvironment]
+
+    init(environments: [LocalEnvironment]) { self.environments = environments }
+
+    private enum CodingKeys: String, CodingKey { case environments }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        environments = try values.decodeIfPresent([LocalEnvironment].self, forKey: .environments) ?? []
+    }
+}
+
+/// The list as the workbench uses it: grouped, filtered, and able to answer
+/// "what does this target mean right now".
+struct LocalEnvironmentCatalog: Equatable, Sendable {
+    let rows: [LocalEnvironment]
+    /// Set when the list itself could not be read. The default `local` target is
+    /// still usable in that case; named environments are not.
+    let failure: String?
+
+    static let unavailable = LocalEnvironmentCatalog(rows: [], failure: nil)
+
+    init(rows: [LocalEnvironment], failure: String? = nil) {
+        self.rows = rows
+        self.failure = failure
+    }
+
+    /// Selectable rows, in the daemon's order: the default first, then built-ins,
+    /// then user-defined ones.
+    var selectable: [LocalEnvironment] { rows.filter(\.isSelectable) }
+
+    /// Rows shown but disabled, with their reason.
+    var disabled: [LocalEnvironment] { rows.filter { !$0.isSelectable } }
+
+    var builtins: [LocalEnvironment] {
+        selectable.filter { $0.isBuiltin && !$0.isDefault }
+    }
+
+    var custom: [LocalEnvironment] {
+        selectable.filter { !$0.isBuiltin }
+    }
+
+    var defaultEnvironment: LocalEnvironment? {
+        selectable.first { $0.isDefault }
+    }
+
+    func environment(id: String) -> LocalEnvironment? {
+        rows.first { $0.id == id }
+    }
+
+    /// Whether the id is a selectable target right now.
+    func isUsable(id: String) -> Bool {
+        environment(id: id)?.isSelectable == true
+    }
+
+    /// Why the id cannot be used, for the reselect message.
+    func refusal(for id: String) -> String? {
+        if let row = environment(id: id) {
+            if row.isDiagnostic {
+                return "「\(id)」是 environments.toml 的解析诊断行，不是可执行环境。请重新选择目标，未执行任何命令。"
+            }
+            if !row.valid {
+                return "本机环境「\(id)」的定义无效：\(row.problem ?? "未说明原因")。请重新选择目标，未执行任何命令。"
+            }
+            return nil
+        }
+        if failure != nil {
+            return "本机环境列表未能读取（\(failure!)），无法确认「\(id)」是否可用。请刷新后重新选择，未执行任何命令。"
+        }
+        return "本机环境「\(id)」不在 daemon 的列表中（可能已删除或改名）。请重新选择目标，未执行任何命令。"
+    }
+
+    /// Rows grouped for the picker, in the order the window shows them.
+    var sections: [(title: String, rows: [LocalEnvironment])] {
+        var result: [(String, [LocalEnvironment])] = []
+        if let defaultEnvironment {
+            result.append(("默认本机", [defaultEnvironment]))
+        }
+        if !builtins.isEmpty { result.append(("内置 Shell", builtins)) }
+        if !custom.isEmpty { result.append(("自定义环境", custom)) }
+        if !disabled.isEmpty { result.append(("不可用", disabled)) }
+        return result
+    }
+}

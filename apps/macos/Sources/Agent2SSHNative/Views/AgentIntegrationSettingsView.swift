@@ -1,0 +1,568 @@
+import AppKit
+import SwiftUI
+
+/// Settings → Agent 集成: MCP clients, the CLI on `PATH`, and Agent Skills.
+///
+/// One page, three sections, three independent states. The page never hides a
+/// section because another one failed: each says its own availability, because
+/// "this daemon lacks `cli.path`" and "this token is not admin" and "nothing is
+/// installed" all look identical if a section just renders empty.
+///
+/// Nothing here writes a config file, a shell profile or a Skill. Every mutation
+/// goes through the daemon; this view only names the target and confirms.
+struct AgentIntegrationSettingsView: View {
+    let workspace: Workspace
+    @State private var confirm: IntegrationConfirmation?
+    @State private var copied: String?
+    @State private var copiedCommand: String?
+
+    private var store: AgentIntegrationStore { workspace.integrations }
+
+    var body: some View {
+        Form {
+            if let notice = store.confirmationNotice {
+                Section {
+                    Label(notice, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("integration-invalidated-notice")
+                }
+            }
+            mcpSection
+            cliSection
+            skillsSection
+        }
+        .formStyle(.grouped)
+        .padding(4)
+        .task(id: store.instanceToken) {
+            // A new daemon instance re-reads its own real state; a confirmation
+            // from the previous instance is dismissed, never auto-resubmitted.
+            if confirm != nil { confirm = nil }
+            await store.refreshAll()
+        }
+        .onChange(of: store.instanceToken) { _, _ in
+            // UI layer guard: close the old dialog immediately. Model layer
+            // `IntegrationConfirmation.run` independently rejects the old plan.
+            confirm = nil
+        }
+        .confirmationDialog(confirm?.title ?? "", isPresented: Binding(
+            get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
+            presenting: confirm) { item in
+            Button(item.confirmTitle, role: item.isDestructive ? .destructive : nil) {
+                confirm = nil
+                Task { await item.run(store) }
+            }
+            .accessibilityIdentifier("integration-confirm")
+            Button("取消", role: .cancel) { confirm = nil }
+                .accessibilityIdentifier("integration-cancel")
+        } message: { item in
+            Text(item.message)
+        }
+    }
+
+    // MARK: - MCP
+
+    private var mcpSection: some View {
+        Section {
+            availabilityLine(store.mcpAvailability, "mcp")
+            if store.mcpLoading && store.mcpClients.isEmpty {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("正在读取客户端…") }
+            }
+            ForEach(store.mcpClients) { client in
+                mcpRow(client)
+            }
+            if store.mcpClients.isEmpty, store.mcpAvailability.isReady, !store.mcpLoading {
+                Text("daemon 没有返回任何客户端。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let error = store.mcpError {
+                Text(error).font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("mcp-error")
+            }
+        } header: {
+            HStack {
+                Text("MCP 客户端")
+                Spacer()
+                Button("刷新") { Task { await store.refreshMcp() } }
+                    .font(.caption)
+                    .disabled(store.mcpLoading)
+                    .accessibilityIdentifier("mcp-refresh")
+            }
+        } footer: {
+            Text("把 agent2ssh 注册为这些客户端的 MCP 服务。配置由 daemon 写入客户端自己的配置文件，本应用不直接编辑任何文件，也不会显示绑定密钥。重新绑定会替换旧的绑定，需要该客户端重新加载配置。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func mcpRow(_ client: McpClient) -> some View {
+        let busy = store.mcpBusy == client.id
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: client.state.isTrouble ? "exclamationmark.triangle.fill"
+                      : (client.configured ? "checkmark.circle.fill" : "circle.dashed"))
+                    .foregroundStyle(client.state.isTrouble ? .orange
+                                     : (client.configured ? .green : .secondary))
+                    .font(.caption)
+                Text(client.name).font(.callout.weight(.medium))
+                Text(client.state.title)
+                    .font(.caption2)
+                    .foregroundStyle(client.state.isTrouble ? .orange : .secondary)
+                    .accessibilityIdentifier("mcp-state-\(client.id)")
+                if !client.detected {
+                    Text("未检测到安装").font(.caption2).foregroundStyle(.tertiary)
+                }
+                Spacer(minLength: 4)
+                if busy {
+                    ProgressView().controlSize(.mini)
+                    Text(store.mcpBusyAction == .rebind ? "重绑中…" : "写入中…")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            // The config path is the daemon's path, shown verbatim and selectable:
+            // it is the one fact a person needs before letting anything be written.
+            LabeledContent("配置") {
+                Text(client.configPath)
+                    .font(.caption2.monospaced())
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+            if let backup = client.backupPath {
+                LabeledContent("备份") {
+                    Text(backup).font(.caption2.monospaced()).textSelection(.enabled)
+                        .lineLimit(2).truncationMode(.middle)
+                }
+            } else {
+                Text("没有备份（配置在首次写入前不存在）。")
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+            if let uncertain = store.mcpUncertain[client.id] {
+                Text(uncertain).font(.caption2).foregroundStyle(.orange)
+                    .accessibilityIdentifier("mcp-uncertain-\(client.id)")
+            }
+            HStack(spacing: 8) {
+                if client.configured {
+                    Button("重新绑定…") {
+                        confirm = .mcp(.rebind, client, store: store)
+                    }
+                    .disabled(busy || store.mcpBusy != nil)
+                    .accessibilityIdentifier("mcp-rebind-\(client.id)")
+                    Button("更新配置") {
+                        Task { await store.performMcp(.configure, on: client) }
+                    }
+                    .disabled(busy || store.mcpBusy != nil)
+                    .accessibilityIdentifier("mcp-update-\(client.id)")
+                    Button("卸载…", role: .destructive) {
+                        confirm = .mcp(.uninstall, client, store: store)
+                    }
+                    .disabled(busy || store.mcpBusy != nil)
+                    .accessibilityIdentifier("mcp-uninstall-\(client.id)")
+                } else {
+                    Button("配置 MCP") {
+                        confirm = .mcp(.configure, client, store: store)
+                    }
+                    .disabled(busy || store.mcpBusy != nil || !client.canConfigure)
+                    .accessibilityIdentifier("mcp-configure-\(client.id)")
+                }
+                Button {
+                    copy(client)
+                } label: {
+                    Label("复制命令", systemImage: "doc.on.doc")
+                }
+                .accessibilityIdentifier("mcp-copy-\(client.id)")
+                .help("复制一条可直接运行的注册命令（使用本应用包内的 agent2ssh，无需先加入 PATH，不含任何密钥）")
+                Spacer(minLength: 0)
+            }
+            .font(.caption)
+            if copied == client.id, let command = copiedCommand {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("已复制注册命令（使用本应用包内的 agent2ssh，无需先加入 PATH）。它不含绑定密钥，运行时由 daemon 完成绑定。")
+                    Text(command)
+                        .font(.caption2.monospaced())
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("mcp-copied-command-\(client.id)")
+                }
+                .font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("mcp-copied-\(client.id)")
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// Copy a registration command. Deliberately **not** a copy of the config file:
+    /// that file can carry the binding token, and a clipboard is not a safe place
+    /// for it.
+    private func copy(_ client: McpClient) {
+        let command = AgentIntegrationClipboard.copyRegistration(
+            clientId: client.id, cliPath: cliExecutablePath, to: .general)
+        copied = client.id
+        copiedCommand = command
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.5))
+            if copied == client.id {
+                copied = nil
+                copiedCommand = nil
+            }
+        }
+    }
+
+    /// The bundled CLI path. It is quoted before being placed in the copied
+    /// command, so an installation path containing spaces still executes.
+    private var cliExecutablePath: String {
+        if let settings = try? DaemonSettings() { return settings.cli.path }
+        if let override = ProcessInfo.processInfo.environment["AGENT2SSH_NATIVE_CLI"],
+           !override.isEmpty {
+            return URL(fileURLWithPath: override).standardizedFileURL.path
+        }
+        return Bundle.main.bundleURL.appending(path: "Contents/Helpers/agent2ssh").path
+    }
+
+    // MARK: - CLI PATH
+
+    private var cliSection: some View {
+        Section {
+            availabilityLine(store.cliAvailability, "cli")
+            if let state = store.cliPath {
+                HStack(spacing: 6) {
+                    Image(systemName: state.installed ? "checkmark.circle.fill" : "circle.dashed")
+                        .foregroundStyle(state.installed ? .green : .secondary).font(.caption)
+                    Text(state.installed ? "已加入 PATH" : "未加入 PATH")
+                        .accessibilityIdentifier("cli-path-state")
+                    if store.cliBusy { ProgressView().controlSize(.mini) }
+                    Spacer(minLength: 4)
+                }
+                LabeledContent("目录") {
+                    Text(state.pathEntry).font(.caption2.monospaced())
+                        .textSelection(.enabled).lineLimit(2).truncationMode(.middle)
+                        .accessibilityIdentifier("cli-path-entry")
+                }
+                LabeledContent("shell 配置") {
+                    Text(state.shellConfigPath).font(.caption2.monospaced())
+                        .textSelection(.enabled).lineLimit(2).truncationMode(.middle)
+                        .accessibilityIdentifier("cli-shell-config")
+                }
+                if let backup = state.backupPath {
+                    LabeledContent("备份") {
+                        Text(backup).font(.caption2.monospaced()).textSelection(.enabled)
+                            .lineLimit(2).truncationMode(.middle)
+                    }
+                }
+                if state.needsRestart {
+                    Label("配置文件已更新。已经打开的终端不会自动获得新的 PATH，请重新打开终端。",
+                          systemImage: "terminal")
+                        .font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("cli-needs-restart")
+                }
+                if store.cliUncertain {
+                    Label("上一次操作结果未确认，请刷新核对。没有自动重发。",
+                          systemImage: "questionmark.diamond")
+                        .font(.caption).foregroundStyle(.orange)
+                        .accessibilityIdentifier("cli-uncertain")
+                }
+                HStack(spacing: 8) {
+                    if state.installed {
+                        Button("从 PATH 移除…", role: .destructive) {
+                            confirm = .cliRemove(store.cliPath, store: store)
+                        }
+                        .disabled(store.cliBusy)
+                        .accessibilityIdentifier("cli-remove")
+                    } else {
+                        Button("安装到 PATH…") {
+                            confirm = .cliInstall(store.cliPath, store: store)
+                        }
+                        .disabled(store.cliBusy)
+                        .accessibilityIdentifier("cli-install")
+                    }
+                    Button("刷新") { Task { await store.refreshCliPath() } }
+                        .disabled(store.cliLoading)
+                        .accessibilityIdentifier("cli-refresh")
+                    Spacer(minLength: 0)
+                }
+                .font(.caption)
+            }
+            if let error = store.cliError {
+                Text(error).font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("cli-error")
+            }
+        } header: {
+            Text("命令行工具")
+        } footer: {
+            Text("把一个目录加入 shell 的 PATH，让 `agent2ssh` 可以在终端里直接运行。写入由 daemon 完成，并会先备份原配置。移除可能恢复整个原始文件，从而覆盖之后对同一文件的手工修改。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: - Skills
+
+    private var skillsSection: some View {
+        Section {
+            availabilityLine(store.skillsAvailability, "skills")
+            if store.skillsLoading && store.skills.isEmpty {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("正在读取…") }
+            }
+            ForEach(store.skills) { harness in
+                skillRow(harness)
+            }
+            if store.skills.isEmpty, store.skillsAvailability.isReady, !store.skillsLoading {
+                Text("daemon 没有返回任何 Skill 目标。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let error = store.skillsError {
+                Text(error).font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("skills-error")
+            }
+        } header: {
+            HStack {
+                Text("Skills")
+                Spacer()
+                Button("刷新") { Task { await store.refreshSkills() } }
+                    .font(.caption)
+                    .disabled(store.skillsLoading)
+                    .accessibilityIdentifier("skills-refresh")
+            }
+        } footer: {
+            Text("把 Agent2SSH 的内置 Skill 安装到各 Agent 的 Skill 目录。文件集合与版本由 daemon 内置，本应用不会自行复制另一份内容。卸载只移除属于该 Skill 的文件。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func skillRow(_ harness: SkillHarness) -> some View {
+        let busy = store.skillsBusy == harness.harnessId
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: harness.state == .updatable ? "arrow.down.circle.fill"
+                      : (harness.installedVersion != nil ? "checkmark.circle.fill" : "circle.dashed"))
+                    .foregroundStyle(harness.state == .updatable ? .orange
+                                     : (harness.installedVersion != nil ? .green : .secondary))
+                    .font(.caption)
+                Text(harness.name).font(.callout.weight(.medium))
+                Text(harness.state.title).font(.caption2).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("skill-state-\(harness.harnessId)")
+                Spacer(minLength: 4)
+                if busy {
+                    ProgressView().controlSize(.mini)
+                    Text(store.skillsBusyAction == .install ? "安装中…" : "移除中…")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 10) {
+                Text("内置版本 \(harness.bundledVersion)")
+                if let installed = harness.installedVersion {
+                    Text("已安装 \(installed)")
+                }
+            }
+            .font(.caption2).foregroundStyle(.secondary)
+            // `install_path` is a real answer or nothing: the daemon may not report
+            // one for a harness it has not installed, and inventing a path would be
+            // worse than saying so.
+            if let path = harness.installPath {
+                LabeledContent("安装目录") {
+                    Text(path).font(.caption2.monospaced()).textSelection(.enabled)
+                        .lineLimit(2).truncationMode(.middle)
+                        .accessibilityIdentifier("skill-path-\(harness.harnessId)")
+                }
+            } else {
+                Text("daemon 未提供安装目录（尚未安装）。")
+                    .font(.caption2).foregroundStyle(.tertiary)
+                    .accessibilityIdentifier("skill-no-path-\(harness.harnessId)")
+            }
+            if let uncertain = store.skillsUncertain[harness.harnessId] {
+                Text(uncertain).font(.caption2).foregroundStyle(.orange)
+                    .accessibilityIdentifier("skill-uncertain-\(harness.harnessId)")
+            }
+            HStack(spacing: 8) {
+                if !harness.detected {
+                    Text("未检测到该 Agent，无法安装。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                } else if harness.installedVersion == nil {
+                    Button("安装…") { confirm = .skill(.install, harness, store: store) }
+                        .disabled(busy || store.skillsBusy != nil)
+                        .accessibilityIdentifier("skill-install-\(harness.harnessId)")
+                } else {
+                    Button(harness.updatable ? "更新到 \(harness.bundledVersion)…" : "重新安装…") {
+                        confirm = .skill(.install, harness, store: store)
+                    }
+                    .disabled(busy || store.skillsBusy != nil)
+                    .accessibilityIdentifier("skill-update-\(harness.harnessId)")
+                    Button("卸载…", role: .destructive) {
+                        confirm = .skill(.uninstall, harness, store: store)
+                    }
+                    .disabled(busy || store.skillsBusy != nil)
+                    .accessibilityIdentifier("skill-uninstall-\(harness.harnessId)")
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.caption)
+        }
+        .padding(.vertical, 2)
+    }
+
+    // MARK: - Shared
+
+    @ViewBuilder private func availabilityLine(_ availability: IntegrationAvailability,
+                                               _ id: String) -> some View {
+        if let message = availability.message {
+            Label(message, systemImage: availability == .unsupported
+                  ? "questionmark.circle" : "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("integration-availability-\(id)")
+        }
+    }
+}
+
+/// One pending integration mutation, with the exact target named before anything
+/// is written.
+///
+/// A confirmation is a **frozen plan**: it carries the daemon instance revision,
+/// store generation, target snapshot and paths visible when it was raised. `run`
+/// re-verifies all of them against the live store (and the daemon's current
+/// state) before sending anything; switching instances can never redirect an old
+/// plan to the new one.
+struct IntegrationConfirmation: Identifiable {
+    typealias Outcome = IntegrationOutcome
+
+    enum Kind { case mcp(AgentIntegrationStore.McpAction, McpClient)
+                case cliInstall(CliPathState?)
+                case cliRemove(CliPathState?)
+                case skill(AgentIntegrationStore.SkillAction, SkillHarness) }
+    let id: UUID
+    let kind: Kind
+    let binding: AgentIntegrationStore.PlanBinding
+
+    private init(kind: Kind, binding: AgentIntegrationStore.PlanBinding) {
+        self.id = UUID()
+        self.kind = kind
+        self.binding = binding
+    }
+
+    @MainActor
+    static func mcp(_ action: AgentIntegrationStore.McpAction, _ client: McpClient,
+                    store: AgentIntegrationStore) -> Self {
+        .init(kind: .mcp(action, client), binding: store.captureBindingForConfirmation())
+    }
+    @MainActor
+    static func skill(_ action: AgentIntegrationStore.SkillAction, _ harness: SkillHarness,
+                      store: AgentIntegrationStore) -> Self {
+        .init(kind: .skill(action, harness), binding: store.captureBindingForConfirmation())
+    }
+    @MainActor
+    static func cliInstall(_ state: CliPathState?, store: AgentIntegrationStore) -> Self {
+        .init(kind: .cliInstall(state), binding: store.captureBindingForConfirmation())
+    }
+    @MainActor
+    static func cliRemove(_ state: CliPathState?, store: AgentIntegrationStore) -> Self {
+        .init(kind: .cliRemove(state), binding: store.captureBindingForConfirmation())
+    }
+
+    // An unbound confirmation has no instance identity to verify. It is kept only
+    // for source compatibility with older callers and always refuses to write.
+    @available(*, deprecated, message: "Use mcp(_:_:store:) so the confirmation is bound to a daemon instance")
+    static func mcp(_ action: AgentIntegrationStore.McpAction, _ client: McpClient) -> Self {
+        .init(kind: .mcp(action, client), binding: .unbound)
+    }
+    @available(*, deprecated, message: "Use skill(_:_:store:) so the confirmation is bound to a daemon instance")
+    static func skill(_ action: AgentIntegrationStore.SkillAction, _ harness: SkillHarness) -> Self {
+        .init(kind: .skill(action, harness), binding: .unbound)
+    }
+    @available(*, deprecated, message: "Use cliInstall(_:store:) so the confirmation is bound to a daemon instance")
+    static func cliInstall(_ state: CliPathState?) -> Self {
+        .init(kind: .cliInstall(state), binding: .unbound)
+    }
+    @available(*, deprecated, message: "Use cliRemove(_:store:) so the confirmation is bound to a daemon instance")
+    static func cliRemove(_ state: CliPathState?) -> Self {
+        .init(kind: .cliRemove(state), binding: .unbound)
+    }
+
+    var isDestructive: Bool {
+        switch kind {
+        case .mcp(.uninstall, _), .cliRemove, .skill(.uninstall, _): true
+        default: false
+        }
+    }
+
+    var title: String {
+        switch kind {
+        case .mcp(.configure, let client): "配置 MCP：\(client.name)？"
+        case .mcp(.rebind, let client): "重新绑定：\(client.name)？"
+        case .mcp(.uninstall, let client): "卸载集成：\(client.name)？"
+        case .cliInstall: "把 agent2ssh 加入 PATH？"
+        case .cliRemove: "从 PATH 移除 agent2ssh？"
+        case .skill(.install, let harness):
+            harness.installedVersion == nil ? "安装 Skill：\(harness.name)？"
+                                            : "更新 Skill：\(harness.name)？"
+        case .skill(.uninstall, let harness): "卸载 Skill：\(harness.name)？"
+        }
+    }
+
+    var confirmTitle: String {
+        switch kind {
+        case .mcp(.configure, _): "写入配置"
+        case .mcp(.rebind, _): "重新绑定"
+        case .mcp(.uninstall, _): "卸载集成"
+        case .cliInstall: "安装到 PATH"
+        case .cliRemove: "从 PATH 移除"
+        case .skill(.install, _): "安装"
+        case .skill(.uninstall, _): "卸载"
+        }
+    }
+
+    var message: String {
+        switch kind {
+        case .mcp(let action, let client):
+            var lines = ["客户端：\(client.name)", "配置文件：\(client.configPath)"]
+            if let backup = client.backupPath { lines.append("备份：\(backup)") } else {
+                lines.append("备份：无（配置在首次写入前不存在）")
+            }
+            switch action {
+            case .configure:
+                lines.append("")
+                lines.append("会在这个文件里写入 agent2ssh 的 MCP 服务条目，其他服务条目与已有内容保留。重复配置在健康状态下不会改变文件内容。")
+            case .rebind:
+                lines.append("")
+                lines.append("会替换现有的绑定：旧的绑定立即失效，该客户端需要用新配置重新加载。不会自动重启客户端。")
+            case .uninstall:
+                lines.append("")
+                lines.append("会移除 agent2ssh 的条目。如果 daemon 保留了备份，会恢复备份文件——这可能覆盖此后对该文件的其他修改。")
+            }
+            lines.append("")
+            lines.append("写入由 daemon 完成，本应用不直接编辑该文件，也不会显示绑定密钥。")
+            return lines.joined(separator: "\n")
+        case .cliInstall(let path):
+            return ["目录：\(path?.pathEntry ?? "由 daemon 决定")",
+                    "shell 配置：\(path?.shellConfigPath ?? "由 daemon 决定")",
+                    "",
+                    "daemon 会先备份原配置，再加入一行 PATH 设置。已经打开的终端不会立即生效，需要重新打开终端。"].joined(separator: "\n")
+        case .cliRemove(let path):
+            return ["shell 配置：\(path?.shellConfigPath ?? "由 daemon 决定")",
+                    "备份：\(path?.backupPath ?? "无")",
+                    "",
+                    "移除可能恢复整个原始备份文件，从而覆盖此后对该文件的任何手工修改。这一步不可撤销。"].joined(separator: "\n")
+        case .skill(let action, let harness):
+            var lines = ["Agent：\(harness.name)",
+                         "内置版本：\(harness.bundledVersion)"]
+            if let installed = harness.installedVersion { lines.append("当前版本：\(installed)") }
+            if let path = harness.installPath { lines.append("安装目录：\(path)") }
+            else { lines.append("安装目录：由 daemon 决定（尚未安装，未提供路径）") }
+            lines.append("")
+            lines.append(action == .install
+                         ? "会写入 daemon 内置的完整 Skill 文件集合。同版本重复安装不会改变内容。"
+                         : "只会移除属于该 Skill 的文件，目录中的其他文件保留。")
+            return lines.joined(separator: "\n")
+        }
+    }
+
+    @MainActor @discardableResult
+    func run(_ store: AgentIntegrationStore) async -> Outcome {
+        await store.execute(self)
+    }
+}
