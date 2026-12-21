@@ -657,7 +657,7 @@ fn discover_local_targets(
         binary,
         all,
         |binary| runtime.ensure_ready(binary),
-        |binary, args| run_capture(binary, args),
+        run_capture,
     )
 }
 
@@ -922,18 +922,16 @@ pub fn discover_containers(
         }
         RuntimeFilter::Local(requested) => {
             let resolved = container_runtime::select(Some(requested.id()))?;
-            targets = discover_local_targets(resolved.runtime, &resolved.binary, all).map_err(
+            targets = discover_local_targets(resolved.runtime, &resolved.binary, all).inspect_err(
                 |error| {
-                    log_discovery_failure(requested.id(), "discover", &error);
-                    error
+                    log_discovery_failure(requested.id(), "discover", error);
                 },
             )?;
         }
         RuntimeFilter::Kubernetes => {
             let binary = resolve_kubectl()?;
-            targets = discover_k8s_targets(&binary).map_err(|error| {
-                log_discovery_failure("k8s", "discover", &error);
-                error
+            targets = discover_k8s_targets(&binary).inspect_err(|error| {
+                log_discovery_failure("k8s", "discover", error);
             })?;
         }
     }
