@@ -107,10 +107,11 @@ impl IsolatedDaemon {
     }
 
     fn restart(&mut self) {
+        let previous_pid = self.daemon.child.id();
         #[cfg(unix)]
         {
             let _ = Command::new("/bin/kill")
-                .args(["-TERM", &self.daemon.child.id().to_string()])
+                .args(["-TERM", &previous_pid.to_string()])
                 .status();
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
@@ -125,10 +126,89 @@ impl IsolatedDaemon {
                 }
             }
         }
+        // Windows has no SIGTERM handler and a TerminateProcess leaves the
+        // versioned instance record behind, so the next daemon correctly
+        // refuses to publish over it. Restart the way the product does: ask
+        // this exact child to drain with an authenticated /shutdown naming its
+        // PID, wait for its own exit status, then start again on the same
+        // config directory and credentials. On timeout, kill only the child
+        // this test spawned and report what it printed.
         #[cfg(not(unix))]
         {
-            let _ = self.daemon.child.kill();
-            let _ = self.daemon.child.wait();
+            let response = self
+                .daemon
+                .client()
+                .post(self.daemon.url("/shutdown"))
+                .bearer_auth(&self.daemon.token)
+                .json(&serde_json::json!({ "expect_pid": previous_pid }))
+                .send()
+                .unwrap_or_else(|error| {
+                    panic!("POST /shutdown for daemon pid {previous_pid} failed: {error}")
+                });
+            let status = response.status();
+            let body = response.text().unwrap_or_default();
+            assert!(
+                status.is_success(),
+                "POST /shutdown for daemon pid {previous_pid} was refused ({status}): {body}"
+            );
+            let receipt: Value = serde_json::from_str(&body).unwrap_or_else(|error| {
+                panic!(
+                    "POST /shutdown returned invalid JSON for pid {previous_pid}: {error}: {body}"
+                )
+            });
+            assert_eq!(receipt["ok"], true, "shutdown receipt: {receipt}");
+            assert_eq!(
+                receipt["checked_pid"],
+                serde_json::json!(previous_pid),
+                "shutdown receipt must name the checked PID: {receipt}"
+            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let exit = loop {
+                match self.daemon.child.try_wait() {
+                    Ok(Some(status)) => break status,
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(50))
+                    }
+                    Ok(None) => {
+                        let _ = self.daemon.child.kill();
+                        let _ = self.daemon.child.wait();
+                        let stderr = fs::read_to_string(self.daemon.dir.join("daemon.stderr"))
+                            .unwrap_or_default();
+                        panic!(
+                            "daemon pid {previous_pid} did not exit within 10s of an accepted \
+                             /shutdown; killed only the test-owned child; stderr: {}",
+                            stderr.trim()
+                        );
+                    }
+                    Err(error) => {
+                        let stderr = fs::read_to_string(self.daemon.dir.join("daemon.stderr"))
+                            .unwrap_or_default();
+                        panic!(
+                            "could not observe daemon pid {previous_pid} after /shutdown: \
+                             {error}; stderr: {}",
+                            stderr.trim()
+                        );
+                    }
+                }
+            };
+            let stderr =
+                fs::read_to_string(self.daemon.dir.join("daemon.stderr")).unwrap_or_default();
+            assert!(
+                exit.success(),
+                "daemon pid {previous_pid} did not exit cleanly after /shutdown: \
+                 {exit}; stderr: {}",
+                stderr.trim()
+            );
+            let instance = self.daemon.dir.join("daemon.instance.json");
+            assert!(
+                !instance.exists(),
+                "a normal shutdown must remove {} before restart",
+                instance.display()
+            );
+            assert!(
+                !self.daemon.dir.join("daemon.pid").exists(),
+                "a normal shutdown must remove daemon.pid before restart"
+            );
         }
         self.daemon.addr = free_loopback_addr();
         self.daemon.child = spawn_daemon(
@@ -136,6 +216,11 @@ impl IsolatedDaemon {
             &self.daemon.addr,
             &self.home,
             &self.options,
+        );
+        assert_ne!(
+            self.daemon.child.id(),
+            previous_pid,
+            "restart must spawn a new daemon process"
         );
         self.daemon
             .wait_until_serving()
@@ -1372,6 +1457,7 @@ fn pa10_webdav_first_save_and_restart_without_master_password() {
     };
     let mut isolated = IsolatedDaemon::start_with("pa10-auto", options);
     let daemon = &isolated.daemon;
+    let first_pid = daemon.child.id();
     let store = daemon.dir.join("secrets.enc");
     expect_ok(
         daemon,
@@ -1392,8 +1478,31 @@ fn pa10_webdav_first_save_and_restart_without_master_password() {
     assert_eq!(saved["password_configured"], true);
     assert_eq!(saved["sync_password_configured"], true);
     assert!(store.is_file());
+
+    // Restart through the normal stop path, then prove a new process serves
+    // the same configuration: a new PID answers /health, the saved destination
+    // is still configured, and reading the encrypted credentials needs no
+    // master password (the test never supplies one to any daemon process).
     isolated.restart();
-    expect_ok(&isolated.daemon, "POST", "/webdav/test", None);
+    let daemon = &isolated.daemon;
+    assert_ne!(daemon.child.id(), first_pid);
+    let health = expect_ok(daemon, "GET", "/health", None);
+    assert_eq!(health["pid"], json!(daemon.child.id()), "{health}");
+    let after_restart = expect_ok(daemon, "GET", "/webdav/config", None);
+    assert_eq!(after_restart["enabled"], true, "{after_restart}");
+    assert_eq!(after_restart["configured"], true, "{after_restart}");
+    assert_eq!(
+        after_restart["password_configured"], true,
+        "{after_restart}"
+    );
+    assert_eq!(
+        after_restart["sync_password_configured"], true,
+        "{after_restart}"
+    );
+    assert!(store.is_file());
+    let tested = expect_ok(daemon, "POST", "/webdav/test", None);
+    assert_eq!(tested["configured"], true, "{tested}");
+    assert_eq!(tested["last_success"], true, "{tested}");
 }
 
 #[test]

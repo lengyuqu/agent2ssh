@@ -27,7 +27,7 @@
 //! argv, id prefix) lives in `container_runtime.rs`; this module only knows how
 //! to turn a runtime's JSON into targets.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -338,6 +338,229 @@ fn resolve_kubectl() -> Result<std::path::PathBuf> {
         .ok_or_else(|| anyhow!("kubectl binary not found in PATH or common locations"))
 }
 
+/// Default bound for one container CLI probe.
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
+/// A stderr summary is a diagnostic hint, never a transcript: collapse it to
+/// one line, redact credential-shaped text and cap it.
+const STDERR_SUMMARY_MAX_CHARS: usize = 400;
+/// Total length cap for a failure reason chain recorded in diagnostics or
+/// returned by an explicit-runtime request.
+const FAILURE_REASON_MAX_CHARS: usize = 1024;
+/// Cap for optional context text (e.g. a Kubernetes context name) in logs.
+const FAILURE_CONTEXT_MAX_CHARS: usize = 160;
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// One-line, redacted, length-bounded text suitable for diagnostics.
+///
+/// Newlines/tabs/control characters become single spaces so a multi-line
+/// runtime banner cannot forge log lines; secret-shaped tokens are redacted by
+/// the same rule set every audit/diagnostic surface uses.
+fn sanitize_diagnostic_text(raw: &str, max_chars: usize) -> String {
+    let mut collapsed = String::new();
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            if !collapsed.is_empty() {
+                pending_space = true;
+            }
+        } else {
+            if pending_space {
+                collapsed.push(' ');
+                pending_space = false;
+            }
+            collapsed.push(ch);
+        }
+    }
+    let redacted = crate::store::redact_sensitive_text(&collapsed);
+    truncate_chars(redacted.trim(), max_chars)
+}
+
+fn sanitize_stderr_summary(stderr: &[u8]) -> Option<String> {
+    let text = sanitize_diagnostic_text(&String::from_utf8_lossy(stderr), STDERR_SUMMARY_MAX_CHARS);
+    (!text.is_empty()).then_some(text)
+}
+
+fn describe_command(binary: &std::path::Path, args: &[&str]) -> String {
+    if args.is_empty() {
+        binary.display().to_string()
+    } else {
+        format!("{} {}", binary.display(), args.join(" "))
+    }
+}
+
+/// A failed container CLI probe with structured, bounded detail.
+///
+/// `Display` is the controlled one-line reason placed into a
+/// [`DiscoveryFailure`]; the structured fields are copied into the diagnostic
+/// log so a consumer never has to parse stderr to tell a non-zero exit from a
+/// timeout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CommandFailure {
+    detail: String,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    timeout_ms: Option<u64>,
+    stderr_summary: Option<String>,
+}
+
+impl CommandFailure {
+    fn spawn(binary: &std::path::Path, args: &[&str], error: &std::io::Error) -> Self {
+        let command = describe_command(binary, args);
+        let io_detail = sanitize_diagnostic_text(&error.to_string(), FAILURE_CONTEXT_MAX_CHARS);
+        Self {
+            detail: format!("failed to execute {command}: {io_detail}"),
+            exit_code: None,
+            timed_out: false,
+            timeout_ms: None,
+            stderr_summary: None,
+        }
+    }
+
+    fn nonzero(binary: &std::path::Path, args: &[&str], output: &std::process::Output) -> Self {
+        let command = describe_command(binary, args);
+        let exit_code = output.status.code();
+        let stderr_summary = sanitize_stderr_summary(&output.stderr);
+        let mut detail = match exit_code {
+            Some(code) => format!("{command} exited with code {code}"),
+            None => format!("{command} exited without a status code ({})", output.status),
+        };
+        if let Some(stderr) = &stderr_summary {
+            detail.push_str(": ");
+            detail.push_str(stderr);
+        }
+        Self {
+            detail,
+            exit_code,
+            timed_out: false,
+            timeout_ms: None,
+            stderr_summary,
+        }
+    }
+
+    fn wait(binary: &std::path::Path, args: &[&str], error: &std::io::Error) -> Self {
+        let command = describe_command(binary, args);
+        let io_detail = sanitize_diagnostic_text(&error.to_string(), FAILURE_CONTEXT_MAX_CHARS);
+        Self {
+            detail: format!("failed to wait for {command}: {io_detail}"),
+            exit_code: None,
+            timed_out: false,
+            timeout_ms: None,
+            stderr_summary: None,
+        }
+    }
+
+    fn timeout(
+        binary: &std::path::Path,
+        args: &[&str],
+        timeout: Duration,
+        stderr_summary: Option<String>,
+    ) -> Self {
+        let command = describe_command(binary, args);
+        let timeout_ms = timeout.as_millis() as u64;
+        let mut detail = format!("{command} timed out after {timeout_ms} ms");
+        if let Some(stderr) = &stderr_summary {
+            detail.push_str(": ");
+            detail.push_str(stderr);
+        }
+        Self {
+            detail,
+            exit_code: None,
+            timed_out: true,
+            timeout_ms: Some(timeout_ms),
+            stderr_summary,
+        }
+    }
+}
+
+impl std::fmt::Display for CommandFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for CommandFailure {}
+
+/// A bounded, stage-tagged discovery failure. Kept as a concrete error type so
+/// [`log_discovery_failure`] can copy the stage/exit/timeout/stderr fields into
+/// structured log fields instead of stringifying away the reason chain.
+#[derive(Debug, Clone)]
+struct DiscoveryFailure {
+    stage: &'static str,
+    reason: String,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    timeout_ms: Option<u64>,
+    stderr_summary: Option<String>,
+}
+
+impl DiscoveryFailure {
+    fn from_command(
+        stage: &'static str,
+        context: impl AsRef<str>,
+        failure: CommandFailure,
+    ) -> Self {
+        let context = sanitize_diagnostic_text(context.as_ref(), FAILURE_CONTEXT_MAX_CHARS);
+        let reason = sanitize_diagnostic_text(
+            &format!("{stage}: {context}: {}", failure.detail),
+            FAILURE_REASON_MAX_CHARS,
+        );
+        Self {
+            stage,
+            reason,
+            exit_code: failure.exit_code,
+            timed_out: failure.timed_out,
+            timeout_ms: failure.timeout_ms,
+            stderr_summary: failure.stderr_summary,
+        }
+    }
+
+    fn from_anyhow(stage: &'static str, context: impl AsRef<str>, error: &anyhow::Error) -> Self {
+        let context = sanitize_diagnostic_text(context.as_ref(), FAILURE_CONTEXT_MAX_CHARS);
+        let reason = sanitize_diagnostic_text(
+            &format!("{stage}: {context}: {error:#}"),
+            FAILURE_REASON_MAX_CHARS,
+        );
+        Self {
+            stage,
+            reason,
+            exit_code: None,
+            timed_out: false,
+            timeout_ms: None,
+            stderr_summary: None,
+        }
+    }
+
+    fn from_detail(stage: &'static str, detail: impl AsRef<str>) -> Self {
+        Self {
+            stage,
+            reason: sanitize_diagnostic_text(
+                &format!("{stage}: {}", detail.as_ref()),
+                FAILURE_REASON_MAX_CHARS,
+            ),
+            exit_code: None,
+            timed_out: false,
+            timeout_ms: None,
+            stderr_summary: None,
+        }
+    }
+}
+
+impl std::fmt::Display for DiscoveryFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for DiscoveryFailure {}
+
 /// Run a command and return its stdout as a string, with a 15-second timeout.
 ///
 /// Q1: Without a timeout, a hung Docker daemon or unreachable K8s API server
@@ -346,7 +569,15 @@ fn resolve_kubectl() -> Result<std::path::PathBuf> {
 /// complete within the allotted time. The same applies to wslc, which starts a
 /// WSL session on first use, and to Apple's `container`, which talks to a
 /// system service.
-fn run_capture(binary: &std::path::Path, args: &[&str]) -> Result<String> {
+fn run_capture(binary: &std::path::Path, args: &[&str]) -> Result<String, CommandFailure> {
+    run_capture_with_timeout(binary, args, CAPTURE_TIMEOUT)
+}
+
+fn run_capture_with_timeout(
+    binary: &std::path::Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, CommandFailure> {
     // CREATE_NO_WINDOW: the runtime CLIs are console programs; a bare spawn
     // from the desktop app allocates a visible console per probe.
     let child = crate::win_proc::no_window(Command::new(binary))
@@ -354,9 +585,7 @@ fn run_capture(binary: &std::path::Path, args: &[&str]) -> Result<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("failed to execute {}", binary.display()))?;
-
-    const TIMEOUT: Duration = Duration::from_secs(15);
+        .map_err(|error| CommandFailure::spawn(binary, args, &error))?;
 
     // Store the PID before moving the Child into the wait thread, so we
     // can kill it if the timeout fires.
@@ -367,32 +596,30 @@ fn run_capture(binary: &std::path::Path, args: &[&str]) -> Result<String> {
         let _ = tx.send(child.wait_with_output());
     });
 
-    match rx.recv_timeout(TIMEOUT) {
+    match rx.recv_timeout(timeout) {
         Ok(Ok(output)) => {
             if !output.status.success() {
-                return Err(anyhow!(
-                    "{} {} failed with exit code {:?}: {}",
-                    binary.display(),
-                    args.join(" "),
-                    output.status.code(),
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ));
+                return Err(CommandFailure::nonzero(binary, args, &output));
             }
             Ok(String::from_utf8_lossy(&output.stdout).to_string())
         }
-        Ok(Err(e)) => Err(anyhow!(
-            "failed to wait for {} {}: {e}",
-            binary.display(),
-            args.join(" ")
-        )),
+        Ok(Err(error)) => Err(CommandFailure::wait(binary, args, &error)),
         Err(_) => {
             // Timeout — kill the process to avoid orphaned children.
             kill_process_by_pid(pid);
-            Err(anyhow!(
-                "{} {} timed out after {}s",
-                binary.display(),
-                args.join(" "),
-                TIMEOUT.as_secs()
+            // A killed CLI usually closes its pipes immediately. Give the
+            // waiter a short, bounded chance to hand back whatever stderr it
+            // had already written; never block the discovery route on it.
+            let stderr_summary = rx
+                .recv_timeout(Duration::from_secs(1))
+                .ok()
+                .and_then(std::result::Result::ok)
+                .and_then(|output| sanitize_stderr_summary(&output.stderr));
+            Err(CommandFailure::timeout(
+                binary,
+                args,
+                timeout,
+                stderr_summary,
             ))
         }
     }
@@ -425,16 +652,45 @@ fn discover_local_targets(
     binary: &std::path::Path,
     all: bool,
 ) -> Result<Vec<ContainerDiscoveryTarget>> {
+    discover_local_targets_with(
+        runtime,
+        binary,
+        all,
+        |binary| runtime.ensure_ready(binary),
+        run_capture,
+    )
+}
+
+/// The injectable seam behind [`discover_local_targets`]: production passes the
+/// real service check and capture runner; unit tests pin either stage without
+/// spawning a container CLI or touching a host service.
+fn discover_local_targets_with(
+    runtime: ContainerRuntime,
+    binary: &std::path::Path,
+    all: bool,
+    ensure_ready: impl FnOnce(&std::path::Path) -> Result<()>,
+    mut run: impl FnMut(&std::path::Path, &[&str]) -> Result<String, CommandFailure>,
+) -> Result<Vec<ContainerDiscoveryTarget>> {
     // Name a stopped service up front: `list` against a down Apple apiserver
     // fails with an opaque XPC error that says nothing about `system start`.
-    runtime.ensure_ready(binary)?;
+    ensure_ready(binary).map_err(|error| {
+        anyhow::Error::new(DiscoveryFailure::from_anyhow(
+            "service_probe",
+            format!("{} service probe failed", runtime.display_name()),
+            &error,
+        ))
+    })?;
     let args = runtime.list_args(all);
-    let raw = run_capture(binary, args).with_context(|| {
-        format!(
-            "{} list failed ({})",
-            runtime.display_name(),
-            args.join(" ")
-        )
+    let raw = run(binary, args).map_err(|failure| {
+        anyhow::Error::new(DiscoveryFailure::from_command(
+            "list",
+            format!(
+                "{} list failed ({})",
+                runtime.display_name(),
+                args.join(" ")
+            ),
+            failure,
+        ))
     })?;
 
     let (rows, skipped) = parse_local_rows(&raw, runtime);
@@ -455,8 +711,15 @@ fn discover_local_targets(
 }
 
 /// List Kubernetes contexts from kubeconfig.
-fn k8s_contexts(binary: &std::path::Path) -> Result<Vec<String>> {
-    let raw = run_capture(binary, &["config", "get-contexts", "-o", "name"])?;
+fn k8s_contexts(binary: &std::path::Path) -> Result<Vec<String>, DiscoveryFailure> {
+    let raw =
+        run_capture(binary, &["config", "get-contexts", "-o", "name"]).map_err(|failure| {
+            DiscoveryFailure::from_command(
+                "k8s_contexts",
+                "kubectl config get-contexts failed",
+                failure,
+            )
+        })?;
     let contexts: Vec<String> = raw
         .lines()
         .map(|l| l.trim().to_string())
@@ -467,7 +730,7 @@ fn k8s_contexts(binary: &std::path::Path) -> Result<Vec<String>> {
 
 /// Discover Kubernetes pods across all contexts (or a single context).
 fn discover_k8s_targets(binary: &std::path::Path) -> Result<Vec<ContainerDiscoveryTarget>> {
-    let contexts = k8s_contexts(binary)?;
+    let contexts = k8s_contexts(binary).map_err(anyhow::Error::new)?;
     let mut targets = Vec::new();
 
     for ctx in &contexts {
@@ -477,17 +740,20 @@ fn discover_k8s_targets(binary: &std::path::Path) -> Result<Vec<ContainerDiscove
             &["--context", ctx, "get", "pods", "-A", "-o", "json"],
         ) {
             Ok(s) => s,
-            Err(e) => {
+            Err(failure) => {
                 // Q6: Log the failure so users can diagnose why pods from a
                 // particular K8s context don't show up.
-                let _ = crate::diagnostics::append_diagnostic_log(
-                    "warn",
-                    "container_discovery",
+                let error = anyhow::Error::new(DiscoveryFailure::from_command(
+                    "k8s_pods",
+                    format!("kubectl get pods failed for context '{ctx}'"),
+                    failure,
+                ));
+                log_discovery_failure_fields(
+                    "k8s",
+                    "k8s_pods",
                     "kubectl get pods failed for context",
-                    Some(serde_json::json!({
-                        "context": ctx,
-                        "error": e.to_string(),
-                    })),
+                    Some(ctx),
+                    &error,
                 );
                 continue;
             }
@@ -496,14 +762,16 @@ fn discover_k8s_targets(binary: &std::path::Path) -> Result<Vec<ContainerDiscove
         let pod_list: K8sPodList = match serde_json::from_str(&raw) {
             Ok(p) => p,
             Err(e) => {
-                let _ = crate::diagnostics::append_diagnostic_log(
-                    "warn",
-                    "container_discovery",
+                let error = anyhow::Error::new(DiscoveryFailure::from_detail(
+                    "k8s_pods_parse",
+                    format!("kubectl get pods JSON parse error for context '{ctx}': {e}"),
+                ));
+                log_discovery_failure_fields(
+                    "k8s",
+                    "k8s_pods_parse",
                     "kubectl get pods JSON parse error",
-                    Some(serde_json::json!({
-                        "context": ctx,
-                        "error": e.to_string(),
-                    })),
+                    Some(ctx),
+                    &error,
                 );
                 continue;
             }
@@ -640,43 +908,123 @@ pub fn discover_containers(
 
     match &filter {
         RuntimeFilter::Auto => {
-            for resolved in container_runtime::available() {
-                match discover_local_targets(resolved.runtime, &resolved.binary, all) {
-                    Ok(mut found) => targets.append(&mut found),
-                    Err(e) => log_discovery_failure(resolved.runtime.id(), &e),
-                }
-            }
+            let mut local =
+                collect_available_targets(container_runtime::available(), all, |resolved, all| {
+                    discover_local_targets(resolved.runtime, &resolved.binary, all)
+                });
+            targets.append(&mut local);
             if let Ok(binary) = resolve_kubectl() {
                 match discover_k8s_targets(&binary) {
                     Ok(mut found) => targets.append(&mut found),
-                    Err(e) => log_discovery_failure("k8s", &e),
+                    Err(error) => log_discovery_failure("k8s", "discover", &error),
                 }
             }
         }
         RuntimeFilter::Local(requested) => {
             let resolved = container_runtime::select(Some(requested.id()))?;
-            targets = discover_local_targets(resolved.runtime, &resolved.binary, all)?;
+            targets = discover_local_targets(resolved.runtime, &resolved.binary, all).inspect_err(
+                |error| {
+                    log_discovery_failure(requested.id(), "discover", error);
+                },
+            )?;
         }
         RuntimeFilter::Kubernetes => {
             let binary = resolve_kubectl()?;
-            targets = discover_k8s_targets(&binary)?;
+            targets = discover_k8s_targets(&binary).inspect_err(|error| {
+                log_discovery_failure("k8s", "discover", error);
+            })?;
         }
     }
 
     Ok(targets)
 }
 
+/// Iterate the installed local runtimes for auto-discovery. A failing runtime
+/// is logged with its structured reason and skipped; healthy runtimes still
+/// contribute their targets.
+fn collect_available_targets(
+    runtimes: impl IntoIterator<Item = crate::container_runtime::ResolvedRuntime>,
+    all: bool,
+    mut discover: impl FnMut(
+        &crate::container_runtime::ResolvedRuntime,
+        bool,
+    ) -> Result<Vec<ContainerDiscoveryTarget>>,
+) -> Vec<ContainerDiscoveryTarget> {
+    let mut targets = Vec::new();
+    for resolved in runtimes {
+        match discover(&resolved, all) {
+            Ok(mut found) => targets.append(&mut found),
+            Err(error) => log_discovery_failure(resolved.runtime.id(), "discover", &error),
+        }
+    }
+    targets
+}
+
 /// Log a per-runtime discovery failure. Auto-detection keeps going: one broken
 /// runtime must not hide the containers of another.
-fn log_discovery_failure(runtime: &str, error: &anyhow::Error) {
+fn log_discovery_failure(runtime: &str, stage: &str, error: &anyhow::Error) {
+    log_discovery_failure_fields(
+        runtime,
+        stage,
+        "container discovery failed for runtime",
+        None,
+        error,
+    );
+}
+
+/// Record the controlled reason chain and structured fields. Raw environment,
+/// credentials and configuration are never logged: stderr is already collapsed,
+/// redacted and capped, and the reason is bounded again here.
+fn log_discovery_failure_fields(
+    runtime: &str,
+    fallback_stage: &str,
+    message: &str,
+    extra_context: Option<&str>,
+    error: &anyhow::Error,
+) {
+    let failure = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<DiscoveryFailure>());
+    let (stage, reason, exit_code, timed_out, timeout_ms, stderr_summary) = match failure {
+        Some(failure) => (
+            failure.stage,
+            failure.reason.clone(),
+            failure.exit_code,
+            failure.timed_out,
+            failure.timeout_ms,
+            failure.stderr_summary.clone(),
+        ),
+        None => (
+            fallback_stage,
+            sanitize_diagnostic_text(&format!("{error:#}"), FAILURE_REASON_MAX_CHARS),
+            None,
+            false,
+            None,
+            None,
+        ),
+    };
+    let mut fields = serde_json::Map::new();
+    fields.insert("runtime".to_string(), serde_json::json!(runtime));
+    fields.insert("stage".to_string(), serde_json::json!(stage));
+    fields.insert("reason".to_string(), serde_json::json!(reason));
+    fields.insert("exit_code".to_string(), serde_json::json!(exit_code));
+    fields.insert("timed_out".to_string(), serde_json::json!(timed_out));
+    fields.insert("timeout_ms".to_string(), serde_json::json!(timeout_ms));
+    fields.insert(
+        "stderr_summary".to_string(),
+        serde_json::json!(stderr_summary),
+    );
+    if let Some(context) = extra_context {
+        fields.insert(
+            "context".to_string(),
+            serde_json::json!(sanitize_diagnostic_text(context, FAILURE_CONTEXT_MAX_CHARS)),
+        );
+    }
     let _ = crate::diagnostics::append_diagnostic_log(
         "warn",
         "container_discovery",
-        "container discovery failed for runtime",
-        Some(serde_json::json!({
-            "runtime": runtime,
-            "error": error.to_string(),
-        })),
+        message,
+        Some(serde_json::Value::Object(fields)),
     );
 }
 
@@ -1129,5 +1477,306 @@ mod tests {
         let _ = is_platform_available(ContainerPlatform::Wslc);
         let _ = is_platform_available(ContainerPlatform::Apple);
         let _ = is_platform_available(ContainerPlatform::K8s);
+    }
+
+    // ── O2 diagnostics ────────────────────────────────────────────────────
+
+    #[cfg(unix)]
+    fn failing_probe_command() -> (&'static str, Vec<String>) {
+        (
+            "/bin/sh",
+            vec![
+                "-c".to_string(),
+                "printf 'fixture-o2-nonzero password=hunter2\\nsecond line\\n' >&2; exit 7"
+                    .to_string(),
+            ],
+        )
+    }
+
+    #[cfg(windows)]
+    fn failing_probe_command() -> (&'static str, Vec<String>) {
+        (
+            "C:\\Windows\\System32\\cmd.exe",
+            vec![
+                "/C".to_string(),
+                "echo fixture-o2-nonzero password=hunter2 1>&2 & exit 7".to_string(),
+            ],
+        )
+    }
+
+    #[cfg(unix)]
+    fn hung_probe_command() -> (&'static str, Vec<String>) {
+        ("/bin/sh", vec!["-c".to_string(), "sleep 5".to_string()])
+    }
+
+    #[cfg(windows)]
+    fn hung_probe_command() -> (&'static str, Vec<String>) {
+        (
+            "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+            vec![
+                "-NoProfile".to_string(),
+                "-NonInteractive".to_string(),
+                "-Command".to_string(),
+                "Start-Sleep -Seconds 5".to_string(),
+            ],
+        )
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn command_failure_classifies_nonzero_exit_and_redacts_stderr() {
+        let _dir = crate::store::TestConfigDir::new("a2s-o2-capture");
+        let (binary, args) = failing_probe_command();
+        let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
+        let failure = run_capture_with_timeout(
+            std::path::Path::new(binary),
+            &borrowed,
+            Duration::from_secs(5),
+        )
+        .expect_err("fixture exits non-zero");
+        assert_eq!(failure.exit_code, Some(7), "{failure:?}");
+        assert!(!failure.timed_out);
+        assert_eq!(failure.timeout_ms, None);
+        let stderr = failure.stderr_summary.as_deref().expect("stderr summary");
+        assert!(stderr.contains("fixture-o2-nonzero"), "{stderr}");
+        assert!(
+            !stderr.contains("hunter2"),
+            "stderr was not redacted: {stderr}"
+        );
+        assert!(!stderr.contains('\n') && !stderr.contains('\r'), "{stderr}");
+        assert!(failure.detail.contains("exited with code 7"), "{failure:?}");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn command_failure_classifies_timeout_and_logs_it_as_timeout() {
+        let _dir = crate::store::TestConfigDir::new("a2s-o2-timeout");
+        let (binary, args) = hung_probe_command();
+        let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
+        let started = std::time::Instant::now();
+        let failure = run_capture_with_timeout(
+            std::path::Path::new(binary),
+            &borrowed,
+            Duration::from_millis(150),
+        )
+        .expect_err("fixture sleeps past the deadline");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "timeout waited for the child instead of classifying it"
+        );
+        assert!(failure.timed_out, "{failure:?}");
+        assert_eq!(failure.timeout_ms, Some(150), "{failure:?}");
+        assert_eq!(failure.exit_code, None, "{failure:?}");
+
+        let error = anyhow::Error::new(DiscoveryFailure::from_command(
+            "list",
+            "Docker list failed (ps --format {{json .}})",
+            failure,
+        ));
+        log_discovery_failure("docker", "discover", &error);
+        let logs = crate::diagnostics::list_diagnostic_logs(20).unwrap();
+        let entry = logs
+            .iter()
+            .find(|entry| entry.fields["runtime"] == "docker")
+            .expect("timeout entry logged");
+        assert_eq!(entry.fields["stage"], "list");
+        assert_eq!(entry.fields["timed_out"], true);
+        assert_eq!(entry.fields["timeout_ms"], 150);
+        assert_eq!(entry.fields["exit_code"], serde_json::Value::Null);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn discovery_failure_log_keeps_controlled_reason_chain_and_bounds() {
+        let _dir = crate::store::TestConfigDir::new("a2s-o2-log");
+        let marker = format!("o2log{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let long_stderr = format!(
+            "fixture-{marker} password=hunter2\nsecond\tline {}",
+            "x".repeat(2000)
+        );
+        let failure = CommandFailure {
+            detail: format!(
+                "docker ps --format {{{{json .}}}} exited with code 1: fixture-{marker} password=hunter2 {}",
+                "y".repeat(2000)
+            ),
+            exit_code: Some(1),
+            timed_out: false,
+            timeout_ms: None,
+            stderr_summary: Some(sanitize_diagnostic_text(
+                &long_stderr,
+                STDERR_SUMMARY_MAX_CHARS,
+            )),
+        };
+        let error = anyhow::Error::new(DiscoveryFailure::from_command(
+            "list",
+            format!("Docker list failed (ps --format {{{{json .}}}}) [{marker}]"),
+            failure,
+        ));
+        log_discovery_failure("docker", "discover", &error);
+
+        let logs = crate::diagnostics::list_diagnostic_logs(20).unwrap();
+        let entry = logs
+            .iter()
+            .find(|entry| {
+                entry.component == "container_discovery"
+                    && entry.fields["stderr_summary"]
+                        .as_str()
+                        .is_some_and(|stderr| stderr.contains(&marker))
+            })
+            .expect("structured discovery entry");
+        assert_eq!(entry.level, "warn");
+        assert_eq!(entry.fields["runtime"], "docker");
+        // The stage comes from the typed failure, even though the caller passed
+        // the generic fallback stage.
+        assert_eq!(entry.fields["stage"], "list");
+        assert_eq!(entry.fields["exit_code"], 1);
+        assert_eq!(entry.fields["timed_out"], false);
+        assert_eq!(entry.fields["timeout_ms"], serde_json::Value::Null);
+        let reason = entry.fields["reason"].as_str().unwrap();
+        assert!(reason.contains(&marker), "{reason}");
+        assert!(reason.contains("Docker list failed"), "{reason}");
+        assert!(
+            reason.chars().count() <= FAILURE_REASON_MAX_CHARS,
+            "{reason}"
+        );
+        assert!(!reason.contains("hunter2"), "{reason}");
+        assert!(!reason.contains('\n') && !reason.contains('\r'), "{reason}");
+        let stderr = entry.fields["stderr_summary"].as_str().unwrap();
+        assert!(stderr.contains(&marker), "{stderr}");
+        assert!(
+            stderr.chars().count() <= STDERR_SUMMARY_MAX_CHARS,
+            "{stderr}"
+        );
+        assert!(!stderr.contains("hunter2"), "{stderr}");
+        assert!(!stderr.contains('\n') && !stderr.contains('\r'), "{stderr}");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn empty_success_is_not_logged_but_failure_is_and_explicit_error_is_identifiable() {
+        let _dir = crate::store::TestConfigDir::new("a2s-o2-discovery");
+        // A healthy runtime that lists zero containers succeeds with an empty
+        // vec and writes no failure diagnostic.
+        let before = crate::diagnostics::list_diagnostic_logs(50).unwrap().len();
+        let empty = discover_local_targets_with(
+            ContainerRuntime::Docker,
+            std::path::Path::new("docker"),
+            false,
+            |_| Ok(()),
+            |_, _| Ok(String::new()),
+        )
+        .expect("zero containers is success");
+        assert!(empty.is_empty());
+        let after_empty = crate::diagnostics::list_diagnostic_logs(50).unwrap().len();
+        assert_eq!(
+            before, after_empty,
+            "a successful empty list must not log a discovery failure"
+        );
+
+        // Explicit failure: the returned error carries the stage, exit code and
+        // bounded stderr summary, not just an outer context.
+        let marker = format!("o2exp{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let explicit = discover_local_targets_with(
+            ContainerRuntime::Docker,
+            std::path::Path::new("docker"),
+            false,
+            |_| Ok(()),
+            |_, _| {
+                Err(CommandFailure {
+                    detail: format!(
+                        "docker ps exited with code 1: context '{marker}' is not readable password=hunter2"
+                    ),
+                    exit_code: Some(1),
+                    timed_out: false,
+                    timeout_ms: None,
+                    stderr_summary: Some(format!(
+                        "context '{marker}' is not readable password=hunter2"
+                    )),
+                })
+            },
+        )
+        .expect_err("failing list is an error");
+        let message = format!("{explicit:#}");
+        assert!(message.contains("list"), "{message}");
+        assert!(message.contains(&marker), "{message}");
+        assert!(message.contains("exited with code 1"), "{message}");
+        assert!(!message.contains("hunter2"), "{message}");
+
+        // Auto mode: one broken runtime is logged and skipped; a healthy one
+        // still contributes its targets.
+        let broken = crate::container_runtime::ResolvedRuntime {
+            runtime: ContainerRuntime::Docker,
+            binary: std::path::PathBuf::from("/fixture/broken/docker"),
+        };
+        let healthy = crate::container_runtime::ResolvedRuntime {
+            runtime: ContainerRuntime::Apple,
+            binary: std::path::PathBuf::from("/fixture/healthy/container"),
+        };
+        let marker_auto = format!("o2auto{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let targets = collect_available_targets(vec![broken, healthy], false, |resolved, all| {
+            if resolved.runtime == ContainerRuntime::Docker {
+                discover_local_targets_with(
+                    resolved.runtime,
+                    &resolved.binary,
+                    all,
+                    |_| Ok(()),
+                    |_, _| {
+                        Err(CommandFailure {
+                            detail: format!(
+                                "docker ps exited with code 1: context '{marker_auto}' is not readable password=hunter2"
+                            ),
+                            exit_code: Some(1),
+                            timed_out: false,
+                            timeout_ms: None,
+                            stderr_summary: Some(format!(
+                                "context '{marker_auto}' is not readable password=hunter2"
+                            )),
+                        })
+                    },
+                )
+            } else {
+                discover_local_targets_with(
+                    resolved.runtime,
+                    &resolved.binary,
+                    all,
+                    |_| Ok(()),
+                    |_, _| {
+                        Ok(r#"{"id":"healthy-c1","configuration":{"image":{"reference":"alpine:latest"}},"status":{"state":"running"}}"#.to_string())
+                    },
+                )
+            }
+        });
+        assert_eq!(targets.len(), 1, "healthy runtime result must be preserved");
+        assert_eq!(targets[0].platform, ContainerPlatform::Apple);
+        assert_eq!(targets[0].container_id, "healthy-c1");
+
+        let logs = crate::diagnostics::list_diagnostic_logs(50).unwrap();
+        let failed_entry = logs
+            .iter()
+            .find(|entry| {
+                entry.fields["runtime"] == "docker"
+                    && entry.fields["stderr_summary"]
+                        .as_str()
+                        .is_some_and(|stderr| stderr.contains(&marker_auto))
+            })
+            .expect("auto failure entry");
+        assert_eq!(failed_entry.fields["stage"], "list");
+        assert_eq!(failed_entry.fields["exit_code"], 1);
+        assert_eq!(failed_entry.fields["timed_out"], false);
+        let stderr = failed_entry.fields["stderr_summary"].as_str().unwrap();
+        assert!(stderr.contains(&marker_auto));
+        assert!(!stderr.contains("hunter2"), "{stderr}");
+        assert!(failed_entry.fields["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains(&marker_auto)));
+        assert!(
+            !logs.iter().any(|entry| {
+                entry.fields["runtime"] == "apple"
+                    && entry.fields["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.contains(&marker_auto))
+            }),
+            "the healthy runtime must not be logged as a failure"
+        );
     }
 }

@@ -2215,8 +2215,7 @@ pub fn remove_cli_from_path() -> Result<CliPathStatus, String> {
 }
 
 use crate::desktop_webdav::{
-    WebDavRecoveryResult, WebDavSyncConfig, WebDavSyncConfigView, WebDavSyncSaveRequest,
-    WebDavSyncStatus,
+    WebDavRecoveryResult, WebDavSyncConfigView, WebDavSyncSaveRequest, WebDavSyncStatus,
 };
 
 #[tauri::command]
@@ -3033,7 +3032,7 @@ mod tests {
     use super::*;
     use crate::desktop_webdav::{
         fetch_desktop_backup, push_webdav_sync_inner, recover_desktop_backup,
-        webdav_sync_config_path, DESKTOP_SYNC_PASSWORD_ACCOUNT,
+        webdav_sync_config_path, WebDavSyncConfig, DESKTOP_SYNC_PASSWORD_ACCOUNT,
     };
 
     fn activity(

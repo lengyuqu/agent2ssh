@@ -1201,12 +1201,12 @@ fn refresh_execution_limits(limiter: &mut ExecutionLimiter) {
     }
 }
 
-/// Start a local container runtime's background service.
-///
-/// Admin-only, like the other control-plane routes: it changes machine state on
-/// the host the daemon runs on, and a token scoped to a few hosts has no business
-/// turning a runtime on. The core function is the same one the CLI, the MCP tool
-/// and the desktop command call.
+// Start a local container runtime's background service.
+//
+// Admin-only, like the other control-plane routes: it changes machine state on
+// the host the daemon runs on, and a token scoped to a few hosts has no business
+// turning a runtime on. The core function is the same one the CLI, the MCP tool
+// and the desktop command call.
 // PA05 · Container discovery
 //
 // Read-only queries over the local container runtimes. Listing never starts a
