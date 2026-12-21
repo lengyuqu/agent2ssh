@@ -221,6 +221,13 @@ struct PlaybooksWindow: View {
             Button("保存为新剧本「\(to)」") { Task { await store.confirmPending() } }
             Button("取消", role: .cancel) { store.cancelPending() }
             Text("原剧本「\(from)」不会被删除，也不会被改名。")
+        case .saveAsOverwrite(let from, let to, _):
+            Button("覆盖「\(to)」", role: .destructive) { Task { await store.confirmPending() } }
+            Button("取消", role: .cancel) { store.cancelPending() }
+            Text("目标「\(to)」会被整体替换；原剧本「\(from)」保留。")
+        case .regenerateYAML:
+            Button("丢弃并重新生成", role: .destructive) { Task { await store.confirmPending() } }
+            Button("取消", role: .cancel) { store.cancelPending() }
         case .conflict:
             Button("用我的草稿覆盖", role: .destructive) { Task { await store.confirmPending() } }
             Button("取消并保留草稿", role: .cancel) { store.cancelPending() }
@@ -424,7 +431,7 @@ private struct PlaybookDetailPane: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(store.loadedName ?? "新剧本").font(.title3.weight(.semibold))
-                Text(store.isRename ? "将另存为新名称；原剧本保留" : (store.hasUnsavedChanges ? "有未保存的修改" : "与服务端一致"))
+                Text(headerStateText)
                     .font(.caption)
                     .foregroundStyle(store.hasUnsavedChanges ? .orange : .secondary)
                     .accessibilityIdentifier("playbook-dirty-state")
@@ -453,6 +460,20 @@ private struct PlaybookDetailPane: View {
         }
     }
 
+    private var headerStateText: String {
+        if store.isRename {
+            if let loaded = store.loadedName,
+               store.documents.contains(where: { $0.name == store.currentName }) {
+                return "将另存为「\(store.currentName)」并覆盖已有剧本；原剧本「\(loaded)」保留"
+            }
+            return "将另存为新名称；原剧本保留"
+        }
+        if store.hasUnappliedYAMLChanges {
+            return store.yamlError != nil ? "YAML 有语法错误，尚未应用" : "YAML 有未应用的修改"
+        }
+        return store.hasUnsavedChanges ? "有未保存的修改" : "与服务端一致"
+    }
+
     private var readOnlyBanner: some View {
         Label("当前 daemon 没有 playbooks.write 能力：只能查看列表、预演和运行。编辑、保存与删除已隐藏。",
               systemImage: "lock")
@@ -463,26 +484,30 @@ private struct PlaybookDetailPane: View {
     }
 
     private func metadata(_ draft: PlaybookDraft) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // In YAML mode the editor holds the source of truth. Letting the
+        // metadata fields edit the form draft beside unapplied YAML text would
+        // split one document into two versions.
+        let editable = store.canWrite && store.editorMode == .form
+        return VStack(alignment: .leading, spacing: 8) {
             LabeledContent("名称") {
                 TextField("剧本名称", text: Binding(get: { store.draft?.name ?? "" },
                                                  set: { store.setName($0) }))
                     .textFieldStyle(.roundedBorder)
-                    .disabled(!store.canWrite)
+                    .disabled(!editable)
                     .accessibilityIdentifier("playbook-name")
             }
             LabeledContent("描述") {
                 TextField("可选描述", text: Binding(get: { store.draft?.detail ?? "" },
                                                  set: { store.setDetail($0) }))
                     .textFieldStyle(.roundedBorder)
-                    .disabled(!store.canWrite)
+                    .disabled(!editable)
                     .accessibilityIdentifier("playbook-description")
             }
             LabeledContent("标签") {
                 TextField("逗号分隔，例如 运维, 发布", text: Binding(get: { store.draft?.tagsText ?? "" },
                                                               set: { store.setTags($0) }))
                     .textFieldStyle(.roundedBorder)
-                    .disabled(!store.canWrite)
+                    .disabled(!editable)
                     .accessibilityIdentifier("playbook-tags")
             }
             LabeledContent("风险覆盖") {
@@ -495,7 +520,7 @@ private struct PlaybookDetailPane: View {
                     }
                 }
                 .labelsHidden()
-                .disabled(!store.canWrite)
+                .disabled(!editable)
                 .accessibilityIdentifier("playbook-risk-override")
             }
             if let unknown = draft.unrecognisedRiskOverride {
@@ -780,11 +805,10 @@ private struct PlaybookYAMLEditor: View {
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 Button("从表单重新生成") {
-                    store.setEditorMode(.form)
-                    store.setEditorMode(.yaml)
+                    store.requestRegenerateYAML()
                 }
                 .buttonStyle(.borderless).font(.caption)
-                .help("丢弃 YAML 里的改动，按当前表单内容重新生成")
+                .help("丢弃 YAML 里尚未应用的改动，按当前表单内容重新生成")
                 .accessibilityIdentifier("playbook-yaml-regenerate")
                 Button("应用到表单") {
                     _ = store.applyYAML(switchingToForm: true)
@@ -914,16 +938,27 @@ private struct PlaybookPreviewSection: View {
                     Label("预演（dry-run）", systemImage: "doc.text.magnifyingglass")
                 }
                 .disabled(store.dryRunning || store.draft == nil || store.previewNeedsSave)
-                .help(store.previewNeedsSave
-                      ? "请先保存：预演针对的是 daemon 上已保存的定义"
-                      : "向 daemon 请求解析后的命令，不执行")
+                .help(store.previewGuardUnavailableReason
+                      ?? (store.previewNeedsSave
+                          ? (store.hasUnappliedYAMLChanges
+                             ? "YAML 中有尚未应用的修改：请先应用到表单并保存再预演"
+                             : "请先保存：预演针对的是 daemon 上已保存的定义")
+                          : "向 daemon 请求解析后的命令，不执行"))
                 .accessibilityIdentifier("playbook-dry-run")
             }
             if store.previewNeedsSave, store.draft != nil {
-                Label("草稿有未保存的修改或尚未保存。预演只针对已保存的定义，请先保存。",
+                Label(store.hasUnappliedYAMLChanges
+                      ? "YAML 中有尚未应用的修改。预演只针对已保存的定义，请先应用到表单并保存。"
+                      : "草稿有未保存的修改或尚未保存。预演只针对已保存的定义，请先保存。",
                       systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("playbook-preview-needs-save")
+            }
+            if let reason = store.previewGuardUnavailableReason, store.draft != nil {
+                Label(reason, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("playbook-preview-guard-missing")
             }
 
             PlaybookParamSection(store: store)
@@ -940,6 +975,11 @@ private struct PlaybookPreviewSection: View {
                     ForEach(run.steps, id: \.step) { step in
                         PlaybookDryRunRow(step: step)
                     }
+                } else if store.dryRunUnverified {
+                    Label("预演未校验剧本定义（缺少 playbooks.dry_run_expected）：结果仅供参考，不得据此运行。请升级 daemon 后重新预演。",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                        .accessibilityIdentifier("playbook-dry-run-unverified")
                 } else {
                     Label("预演结果已作废：命令、参数或剧本内容已经变化。请重新预演。",
                           systemImage: "arrow.clockwise.circle")

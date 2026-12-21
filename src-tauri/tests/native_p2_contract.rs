@@ -185,6 +185,7 @@ fn p2_capabilities_are_declared() {
     for expected in [
         "playbooks.write",
         "playbooks.run_expected",
+        "playbooks.dry_run_expected",
         "integrations.mcp",
         "integrations.skills",
         "cli.path",
@@ -601,6 +602,191 @@ ttl_secs = 30
     assert_eq!(
         error["steps_completed"][0]["command"],
         "echo A2S_P2_REPLACED"
+    );
+}
+
+#[test]
+fn playbook_dry_run_verifies_expected_definition_and_resolves_one_snapshot() {
+    let isolated = IsolatedDaemon::start("pbdr");
+    let daemon = &isolated.daemon;
+
+    let defined = expect_ok(
+        daemon,
+        "POST",
+        "/playbooks",
+        Some(json!({
+            "name": "dry-probe",
+            "description": "R1b dry-run contract 中文",
+            "steps": [],
+            "tags": ["探针"],
+            "risk_override": "low",
+            "advanced_steps": [
+                {
+                    "command": "echo step-one {{name}}",
+                    "description": "第一步",
+                    "params": [
+                        {"name": "name", "description": "目标", "default": "alpha", "required": true}
+                    ]
+                },
+                {
+                    "command": "echo step-two {{mode}}",
+                    "description": "第二步",
+                    "params": [
+                        {"name": "mode", "description": "模式", "default": "safe", "required": false}
+                    ]
+                }
+            ]
+        })),
+    );
+    assert_eq!(defined["name"], "dry-probe");
+    let listed = expect_ok(daemon, "GET", "/playbooks", None);
+    let expected = listed[0].clone();
+
+    // 1. Matching expected_playbook resolves from that snapshot with defaults
+    // and caller overrides; nothing executes.
+    let (status, dry) = admin(
+        daemon,
+        "POST",
+        "/playbooks/dry-probe/dry-run",
+        Some(json!({
+            "params": {"name": "from-param"},
+            "expected_playbook": expected
+        })),
+    );
+    assert_eq!(status, 200, "matching dry-run failed: {dry}");
+    let steps = dry["steps"].as_array().expect("dry-run steps");
+    assert_eq!(steps.len(), 2, "{dry}");
+    assert_eq!(steps[0]["command_resolved"], "echo step-one from-param");
+    assert_eq!(steps[0]["params_used"], json!(["name"]));
+    assert_eq!(steps[1]["command_resolved"], "echo step-two safe");
+
+    // 2. Any definition change after the client loaded it is refused with 409,
+    // before resolving steps. Covers command, step order, parameter default,
+    // parameter definition and risk_override.
+    let mut variants: Vec<(&str, Value)> = Vec::new();
+
+    let mut command_changed = expected.clone();
+    command_changed["advanced_steps"][0]["command"] = json!("echo tampered {{name}}");
+    variants.push(("command", command_changed));
+
+    let mut order_changed = expected.clone();
+    let reversed = order_changed["advanced_steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .cloned()
+        .collect::<Vec<_>>();
+    order_changed["advanced_steps"] = Value::Array(reversed);
+    variants.push(("step order", order_changed));
+
+    let mut default_changed = expected.clone();
+    default_changed["advanced_steps"][0]["params"][0]["default"] = json!("beta");
+    variants.push(("parameter default", default_changed));
+
+    let mut param_definition_changed = expected.clone();
+    param_definition_changed["advanced_steps"][0]["params"][0]["required"] = json!(false);
+    variants.push(("parameter definition", param_definition_changed));
+
+    let mut risk_changed = expected.clone();
+    risk_changed["risk_override"] = json!("high");
+    variants.push(("risk_override", risk_changed));
+
+    for (label, changed) in &variants {
+        let (status, error) = admin(
+            daemon,
+            "POST",
+            "/playbooks/dry-probe/dry-run",
+            Some(json!({
+                "params": {"name": "from-param"},
+                "expected_playbook": changed
+            })),
+        );
+        assert_eq!(status, 409, "{label} must be refused: {error}");
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("changed since it was loaded"),
+            "{label}: {error}"
+        );
+        assert!(
+            error.get("steps").is_none(),
+            "{label}: a refused preview must not return steps: {error}"
+        );
+        assert_eq!(
+            expect_ok(daemon, "GET", "/playbooks", None)[0],
+            expected,
+            "{label}: a refused preview must leave the stored playbook untouched"
+        );
+    }
+    assert_eq!(
+        expect_ok(daemon, "GET", "/approvals", None)
+            .as_array()
+            .map(Vec::len),
+        Some(0),
+        "a refused preview must not create approval cards"
+    );
+
+    // The run route uses the same definition equality: every one of those
+    // variants is refused with 409 before authorization, approval or execution.
+    for (label, changed) in &variants {
+        let (status, error) = admin(
+            daemon,
+            "POST",
+            "/playbooks/run",
+            Some(json!({
+                "playbook": "dry-probe",
+                "host": "poc",
+                "params": {"name": "from-param"},
+                "expected_playbook": changed
+            })),
+        );
+        assert_eq!(status, 409, "run {label} must be refused: {error}");
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("changed since the preview"),
+            "run {label}: {error}"
+        );
+        assert_eq!(
+            expect_ok(daemon, "GET", "/approvals", None)
+                .as_array()
+                .map(Vec::len),
+            Some(0),
+            "run {label}: a definition mismatch must not create approval cards"
+        );
+    }
+
+    // 3. Malformed expected_playbook is an explicit 400, not silently ignored.
+    let (status, error) = admin(
+        daemon,
+        "POST",
+        "/playbooks/dry-probe/dry-run",
+        Some(json!({"expected_playbook": "not-an-object"})),
+    );
+    assert_eq!(status, 400, "{error}");
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("invalid expected_playbook"),
+        "{error}"
+    );
+
+    // 4. Backward compatibility: an older client omitting expected_playbook
+    // still gets the legacy resolve-current preview.
+    let (status, legacy) = admin(
+        daemon,
+        "POST",
+        "/playbooks/dry-probe/dry-run",
+        Some(json!({"params": {"name": "legacy"}})),
+    );
+    assert_eq!(status, 200, "legacy dry-run failed: {legacy}");
+    assert_eq!(
+        legacy["steps"][0]["command_resolved"],
+        "echo step-one legacy"
     );
 }
 

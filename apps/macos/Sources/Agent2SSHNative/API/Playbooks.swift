@@ -163,10 +163,62 @@ struct PlaybookRunRequest: Encodable, Equatable, Sendable {
     var changeId: String? = nil
     /// The caller label shown on approval cards and audit rows.
     var source: String? = "native"
+    /// The exact definition the preview and confirmation were made from.
+    ///
+    /// The daemon (capability `playbooks.run_expected`) compares this with the
+    /// stored playbook before risk analysis, approval or execution, refuses a
+    /// mismatch with 409, and otherwise executes this same snapshot. Without it
+    /// the daemon would run whatever is stored at execution time — which is how
+    /// an edit after the preview turned into commands nobody previewed.
+    var expectedPlaybook: JSONValue? = nil
+
+    /// The request as an exact JSON tree, posted through `Daemon.postJSON`.
+    ///
+    /// `Daemon.mutate` encodes with `.convertToSnakeCase`, which would rewrite
+    /// keys inside `expected_playbook` (including unknown fields the editor is
+    /// required to preserve verbatim), so the run body is built by hand.
+    var jsonBody: JSONValue {
+        var object: [String: JSONValue] = [
+            "playbook": .string(playbook),
+            "host": .string(host),
+            "force": .bool(force),
+        ]
+        if let params {
+            object["params"] = .object(params.mapValues { .string($0) })
+        }
+        if let reason { object["reason"] = .string(reason) }
+        if let changeId { object["change_id"] = .string(changeId) }
+        if let source { object["source"] = .string(source) }
+        if let expectedPlaybook { object["expected_playbook"] = expectedPlaybook }
+        return .object(object)
+    }
 }
 
 struct PlaybookDryRunRequest: Encodable, Equatable, Sendable {
     var params: [String: String]? = nil
+    /// The exact definition the preview must resolve against.
+    ///
+    /// A preview sent by name alone is how the client once displayed B (what
+    /// the daemon happened to store) and then linked that answer to local A.
+    /// With this field the daemon compares it against the one snapshot it
+    /// resolves from and refuses a mismatch with 409 before returning steps.
+    var expectedPlaybook: JSONValue? = nil
+
+    /// The exact JSON tree for `POST /playbooks/{name}/dry-run`.
+    ///
+    /// Built by hand and posted through `Daemon.postJSON`: `Daemon.mutate`
+    /// encodes with `.convertToSnakeCase`, which would rewrite keys inside the
+    /// expected document (unknown fields included).
+    var jsonBody: JSONValue {
+        var object: [String: JSONValue] = [:]
+        if let params {
+            object["params"] = .object(params.mapValues { .string($0) })
+        }
+        if let expectedPlaybook {
+            object["expected_playbook"] = expectedPlaybook
+        }
+        return .object(object)
+    }
 }
 
 // MARK: - Request timeout
@@ -193,16 +245,37 @@ enum PlaybookTimeouts {
 /// double and by the real daemon through the same code path.
 @MainActor
 protocol PlaybookService: AnyObject {
+    /// Whether the daemon verifies `expected_playbook` against the stored
+    /// definition on `/playbooks/run` (`playbooks.run_expected`). A daemon
+    /// without it cannot close the gap between preview and execution, so the
+    /// client refuses to send a run instead of quietly weakening the
+    /// confirmation.
+    var supportsPlaybookRunGuard: Bool { get }
+    /// Whether the daemon verifies `expected_playbook` on
+    /// `/playbooks/{name}/dry-run` (`playbooks.dry_run_expected`). Independent
+    /// of `supportsPlaybookRunGuard`: a daemon with only the run guard does
+    /// not protect what a preview displays, so the two must not be conflated.
+    var supportsPlaybookDryRunGuard: Bool { get }
     func listPlaybooks() async throws -> [PlaybookDocument]
     /// Saves and returns the daemon's normalised copy, so the caller shows what
     /// was stored rather than what was sent.
     func savePlaybook(_ document: PlaybookDocument) async throws -> PlaybookDocument
     func deletePlaybook(named name: String) async throws -> PlaybookDeleteResult
-    func dryRun(playbook name: String, params: [String: String]) async throws -> PlaybookDryRun
+    /// `expected` is the document the preview must resolve against, or nil
+    /// only in the explicit degraded mode used against a daemon without
+    /// `playbooks.dry_run_expected` (which can never be run afterwards).
+    func dryRun(playbook name: String, params: [String: String],
+                expected: PlaybookDocument?) async throws -> PlaybookDryRun
     /// `stepCount` only sizes the network timeout: a two-step run that waits on
     /// one approval card is minutes, and the shared 8-second default would report
     /// a timeout while the daemon is still working.
     func runPlaybook(_ request: PlaybookRunRequest, stepCount: Int) async throws -> PlaybookRunResult
+}
+
+extension PlaybookService {
+    /// Test doubles model a current daemon unless they opt out.
+    var supportsPlaybookRunGuard: Bool { true }
+    var supportsPlaybookDryRunGuard: Bool { true }
 }
 
 // MARK: - Path helpers

@@ -1936,6 +1936,26 @@ extension Workspace: PlaybookService {
     /// that decides — a version number is not a contract.
     var canWritePlaybooks: Bool { available && hostCapabilities.contains("playbooks.write") }
 
+    /// Whether the daemon verifies `expected_playbook` on `/playbooks/run`.
+    ///
+    /// Without this capability the daemon would read the stored definition
+    /// again at execution time, so an edit after the preview could turn into
+    /// commands nobody previewed. `PlaybookStore` refuses to run in that case
+    /// rather than silently weakening the confirmation.
+    var supportsPlaybookRunGuard: Bool {
+        available && hostCapabilities.contains("playbooks.run_expected")
+    }
+
+    /// Whether the daemon verifies `expected_playbook` on
+    /// `/playbooks/{name}/dry-run` (`playbooks.dry_run_expected`).
+    ///
+    /// Deliberately independent from `supportsPlaybookRunGuard`: a middle daemon
+    /// that has only the run guard does not verify what the preview displayed,
+    /// so it must not be treated as offering complete protection.
+    var supportsPlaybookDryRunGuard: Bool {
+        available && hostCapabilities.contains("playbooks.dry_run_expected")
+    }
+
     private func playbookService() throws -> (Daemon, UUID) {
         guard available, let daemon, let revision, revision == self.revision else {
             throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
@@ -1964,17 +1984,25 @@ extension Workspace: PlaybookService {
                                        timeout: PlaybookTimeouts.delete)
     }
 
-    func dryRun(playbook name: String, params: [String: String]) async throws -> PlaybookDryRun {
+    func dryRun(playbook name: String, params: [String: String],
+                expected: PlaybookDocument?) async throws -> PlaybookDryRun {
         let (daemon, revision) = try playbookService()
-        return try await daemon.post(PlaybookDryRun.self, PlaybookPath.dryRun(name),
-                                     body: PlaybookDryRunRequest(params: params.isEmpty ? nil : params),
-                                     revision: revision, timeout: PlaybookTimeouts.dryRun)
+        let request = PlaybookDryRunRequest(params: params.isEmpty ? nil : params,
+                                            expectedPlaybook: expected?.raw)
+        // Like the run request, the body goes out as a raw JSON tree so the
+        // expected definition's keys (unknown fields included) are not
+        // snake-cased a second time.
+        return try await daemon.postJSON(PlaybookDryRun.self, PlaybookPath.dryRun(name),
+                                         body: request.jsonBody, revision: revision,
+                                         timeout: PlaybookTimeouts.dryRun)
     }
 
     func runPlaybook(_ request: PlaybookRunRequest, stepCount: Int) async throws -> PlaybookRunResult {
         let (daemon, revision) = try playbookService()
-        return try await daemon.post(PlaybookRunResult.self, "/playbooks/run", body: request,
-                                     revision: revision,
-                                     timeout: PlaybookTimeouts.run(stepCount: stepCount))
+        // `postJSON` keeps every key in `expected_playbook` verbatim; the
+        // typed path would snake-case the document's keys a second time.
+        return try await daemon.postJSON(PlaybookRunResult.self, "/playbooks/run",
+                                         body: request.jsonBody, revision: revision,
+                                         timeout: PlaybookTimeouts.run(stepCount: stepCount))
     }
 }

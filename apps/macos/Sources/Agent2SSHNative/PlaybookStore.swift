@@ -69,6 +69,12 @@ final class PlaybookStore {
     var editorMode: PlaybookEditorMode = .form
     /// The YAML editor's text. Authoritative while `.yaml` is active.
     private(set) var yamlText = ""
+    /// The YAML text at the moment the YAML view and the form last agreed.
+    ///
+    /// While `.yaml` is active, `yamlText != yamlBaseline` is an **unapplied
+    /// YAML edit**: it is unsaved work, it invalidates the preview and the run
+    /// plan, and it must be protected exactly like a dirty form draft.
+    private(set) var yamlBaseline = ""
     /// Why the YAML text could not be applied to the draft. The text stays as the
     /// user typed it; nothing is overwritten.
     private(set) var yamlError: String?
@@ -96,8 +102,13 @@ final class PlaybookStore {
         case overwrite(name: String)
         /// Deleting a playbook.
         case delete(name: String)
-        /// Renaming would leave the old playbook behind.
+        /// Renaming to a free name would leave the old playbook behind.
         case renameKeepsOriginal(from: String, to: String)
+        /// Saving under a new name that already exists: overwriting the target
+        /// needs its own explicit consent.
+        case saveAsOverwrite(from: String, to: String, targetDescription: String)
+        /// Regenerating YAML from the form would drop unapplied YAML text.
+        case regenerateYAML
         /// The daemon's copy changed since it was loaded.
         case conflict(name: String, storedDescription: String)
         /// Confirming a run of the frozen plan.
@@ -110,6 +121,8 @@ final class PlaybookStore {
             case .overwrite(let name): "overwrite-\(name)"
             case .delete(let name): "delete-\(name)"
             case .renameKeepsOriginal(let from, let to): "rename-\(from)-\(to)"
+            case .saveAsOverwrite(let from, let to, _): "save-as-overwrite-\(from)-\(to)"
+            case .regenerateYAML: "regenerate-yaml"
             case .conflict(let name, _): "conflict-\(name)"
             case .run(let plan): "run-\(plan.id.uuidString)"
             }
@@ -122,6 +135,8 @@ final class PlaybookStore {
             case .overwrite(let name): "覆盖已有剧本「\(name)」？"
             case .delete(let name): "删除剧本「\(name)」？"
             case .renameKeepsOriginal(let from, let to): "「\(from)」改名后如何处理原剧本？"
+            case .saveAsOverwrite(_, let to, _): "另存为「\(to)」会覆盖已有剧本"
+            case .regenerateYAML: "丢弃 YAML 中尚未应用的修改？"
             case .conflict(let name, _): "「\(name)」已被其他客户端修改"
             case .run: "确认运行这个剧本？"
             }
@@ -139,6 +154,10 @@ final class PlaybookStore {
                 "删除后无法从本窗口恢复。daemon 返回 deleted=true 才代表确实删除了一条记录。"
             case .renameKeepsOriginal(let from, let to):
                 "保存为「\(to)」不会删除原来的「\(from)」。如果需要，请在新剧本保存成功后单独删除它。"
+            case .saveAsOverwrite(let from, let to, let targetDescription):
+                "daemon 上已经存在名为「\(to)」的剧本\(targetDescription.isEmpty ? "" : "（当前描述：\(targetDescription)）")。\n继续保存会用当前编辑内容整体替换它：这是覆盖，不是合并，它原有的步骤和字段会被取代。\n原剧本「\(from)」会保留，不会被修改或删除。\n取消则不会写入任何内容，草稿和原文都会保留。"
+            case .regenerateYAML:
+                "按表单内容重新生成 YAML 会覆盖编辑器中尚未应用的文本。不会写入 daemon，也不会改变已保存的剧本。取消则保留当前 YAML 文本。"
             case .conflict(let name, let stored):
                 "daemon 上的「\(name)」已经不是你打开时的那一份了。\n当前服务端描述：\(stored)\n\n继续保存会用你的草稿覆盖它。取消则保留草稿，不会写入。"
             case .run(let plan):
@@ -160,6 +179,12 @@ final class PlaybookStore {
     /// The fingerprint of everything the current preview was made from. Nil when
     /// there is no preview.
     private(set) var dryRunFingerprint: String?
+    /// True when the preview was accepted in the explicit degraded mode: the
+    /// daemon lacks `playbooks.dry_run_expected`, so its result was never
+    /// verified against the definition the client loaded. Such a result is
+    /// shown only with a warning and can never satisfy `previewIsCurrent` or
+    /// unlock a run.
+    private(set) var dryRunUnverified = false
 
     // MARK: - Run
 
@@ -178,15 +203,22 @@ final class PlaybookStore {
     /// A write whose reply never arrived. The UI offers a re-read, never a retry.
     private(set) var runUncertain = false
 
-    /// The name the user has already agreed to overwrite, for the duration of
-    /// one save. Cleared as soon as that save finishes.
-    @ObservationIgnored private var confirmedOverwrite: String?
+    /// The fingerprint of the existing playbook the user was asked about when
+    /// the current overwrite prompt was raised. Confirming overwrites only
+    /// that version; if the target changed again in the meantime, the conflict
+    /// question is asked again with the new copy instead of writing blind.
+    @ObservationIgnored private var pendingTargetFingerprint: String?
 
     // MARK: - Instance
 
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var listTask: Task<Void, Never>?
-    @ObservationIgnored private var dryRunTask: Task<Void, Never>?
+    /// Identity of the one dry-run request allowed to write `dryRun` and
+    /// `dryRunning`. Any edit, parameter change, selection or instance change
+    /// releases it; a late response holding an old id is ignored and can never
+    /// clear a newer request's wait state.
+    @ObservationIgnored private var dryRunSequence = 0
+    @ObservationIgnored private var activeDryRunRequest: Int?
 
     func bind(_ service: (any PlaybookService)?, revision: UUID?, canWrite: Bool) {
         let changed = self.revision != revision
@@ -196,7 +228,6 @@ final class PlaybookStore {
         if changed {
             generation = UUID()
             listTask?.cancel()
-            dryRunTask?.cancel()
             resetForNewInstance()
         }
     }
@@ -210,15 +241,20 @@ final class PlaybookStore {
         draft = nil
         loadedName = nil
         yamlText = ""
+        yamlBaseline = ""
         yamlError = nil
         yamlErrorLine = nil
         pending = nil
+        pendingTargetFingerprint = nil
         busy = false
         paramValues = [:]
+        dryRunSequence += 1
+        activeDryRunRequest = nil
         dryRun = nil
         dryRunning = false
         dryRunError = nil
         dryRunFingerprint = nil
+        dryRunUnverified = false
         runPlan = nil
         running = false
         runResult = nil
@@ -318,7 +354,15 @@ final class PlaybookStore {
         return true
     }
 
-    var hasUnsavedChanges: Bool { draft?.isDirty ?? false }
+    /// Whether the YAML editor holds text that has not been applied to the
+    /// form. This is a real draft state: it makes the window dirty, blocks
+    /// preview/run and forces the close/switch protection to ask.
+    var hasUnappliedYAMLChanges: Bool {
+        editorMode == .yaml && draft != nil && yamlText != yamlBaseline
+    }
+
+    /// Anything unsaved: a dirty form draft or unapplied YAML text.
+    var hasUnsavedChanges: Bool { (draft?.isDirty ?? false) || hasUnappliedYAMLChanges }
 
     var currentName: String { draft?.name ?? loadedName ?? "" }
 
@@ -455,28 +499,50 @@ final class PlaybookStore {
         switch mode {
         case .yaml:
             // Render from the draft, so the YAML view always starts as exactly
-            // what the form holds.
+            // what the form holds. Switching views with nothing changed must
+            // not look like an edit.
             refreshYAMLFromDraft()
             editorMode = .yaml
         case .form:
+            // Leaving YAML applies what the editor holds. On failure the mode
+            // stays on YAML so the text and the error line remain visible.
             applyYAML(switchingToForm: true)
         }
     }
 
+    /// Re-render the YAML text from the draft and make that the clean baseline.
     private func refreshYAMLFromDraft() {
-        guard let draft else { yamlText = ""; return }
+        guard let draft else {
+            yamlText = ""
+            yamlBaseline = ""
+            return
+        }
         do {
-            yamlText = try PlaybookYAML.render(draft)
+            let rendered = try PlaybookYAML.render(draft)
+            yamlText = rendered
+            yamlBaseline = rendered
+            yamlError = nil
+            yamlErrorLine = nil
         } catch {
             yamlText = ""
+            yamlBaseline = ""
             yamlError = error.localizedDescription
+            yamlErrorLine = nil
         }
     }
 
     func setYAMLText(_ text: String) {
+        guard editorMode == .yaml, yamlText != text else { return }
         yamlText = text
+        // The old error described the previous text; it no longer applies.
+        yamlError = nil
+        yamlErrorLine = nil
         // Typing in the YAML editor must not rewrite the draft behind the user's
-        // back; the parse happens when they switch to the form or save.
+        // back; the parse happens when they apply, switch to the form or save.
+        // But the edit is real: the preview and any pending run plan were made
+        // from a different definition, and the run button must stop offering
+        // the old one.
+        invalidatePreview(clearResult: false)
     }
 
     /// Parse the YAML text into the draft.
@@ -487,17 +553,23 @@ final class PlaybookStore {
     func applyYAML(switchingToForm: Bool = false) -> Bool {
         do {
             let parsed = try PlaybookYAML.parse(yamlText)
+            let previousDocument = draft?.document
             var next = PlaybookDraft(document: parsed.document)
             // A parse must not lose the identity of what is open: the name it was
-            // loaded under is what decides "rename" vs "overwrite".
-            next.original = draft?.original ?? parsed.document
+            // loaded under is what decides "rename" vs "overwrite". A brand-new
+            // playbook keeps `original == nil` so applying YAML does not turn it
+            // into a clean "already saved" draft.
+            next.original = draft?.original
+            let changed = previousDocument != next.document
             draft = next
-            if loadedName == nil, !parsed.document.name.isEmpty {
-                loadedName = nil
-            }
             yamlError = nil
             yamlErrorLine = nil
-            invalidatePreview(clearResult: false)
+            // The text now agrees with the draft, even if it differs in
+            // formatting from the canonical render.
+            yamlBaseline = yamlText
+            if changed {
+                invalidatePreview(clearResult: false)
+            }
             if switchingToForm {
                 editorMode = .form
             }
@@ -507,6 +579,22 @@ final class PlaybookStore {
             yamlErrorLine = (error as? PlaybookYAML.Failure)?.line
             return false
         }
+    }
+
+    /// Discard unapplied YAML text and render the form's draft again.
+    ///
+    /// Asks first when there is unapplied text; cancelling keeps the text.
+    func requestRegenerateYAML() {
+        guard draft != nil else { return }
+        if hasUnappliedYAMLChanges {
+            pending = .regenerateYAML
+            return
+        }
+        regenerateYAMLFromDraft()
+    }
+
+    private func regenerateYAMLFromDraft() {
+        refreshYAMLFromDraft()
     }
 
     // MARK: - Preview invalidation
@@ -522,7 +610,20 @@ final class PlaybookStore {
 
     /// Whether the stored preview still describes the current draft.
     var previewIsCurrent: Bool {
-        dryRun != nil && dryRunFingerprint == currentFingerprint
+        guard !hasUnappliedYAMLChanges, !dryRunUnverified else { return false }
+        return dryRun != nil && dryRunFingerprint == currentFingerprint
+    }
+
+    /// Whether this daemon can verify a preview against the loaded definition.
+    var previewGuardAvailable: Bool {
+        service?.supportsPlaybookDryRunGuard == true
+    }
+
+    /// The explicit degraded-mode notice for daemons without
+    /// `playbooks.dry_run_expected`. Nil when the capability is present.
+    var previewGuardUnavailableReason: String? {
+        guard service?.supportsPlaybookDryRunGuard == false else { return nil }
+        return "当前 daemon 缺少 playbooks.dry_run_expected 能力：预演不会校验返回命令对应的剧本定义，只能显式降级查看，且不得据此运行。请升级 daemon 后重新预演并确认。"
     }
 
     private func invalidatePreview(clearResult: Bool) {
@@ -530,9 +631,25 @@ final class PlaybookStore {
         if clearResult {
             dryRun = nil
             dryRunError = nil
+            dryRunUnverified = false
         }
         // A run confirmation is bound to the same inputs, so it dies with them.
         runPlan = nil
+        if case .run = pending { pending = nil }
+        // A preview request made from the previous inputs is stale now; its
+        // eventual response must neither apply nor keep the spinner alive.
+        cancelActiveDryRun()
+    }
+
+    private func cancelActiveDryRun() {
+        activeDryRunRequest = nil
+        dryRunning = false
+    }
+
+    private func finishDryRun(_ id: Int) {
+        guard activeDryRunRequest == id else { return }
+        activeDryRunRequest = nil
+        dryRunning = false
     }
 
     // MARK: - Parameters
@@ -594,40 +711,106 @@ final class PlaybookStore {
     var previewNeedsSave: Bool {
         guard let draft else { return true }
         if loadedName == nil { return true }
+        if hasUnappliedYAMLChanges { return true }
         return draft.isDirty
     }
 
     func runDryRun() async {
-        guard let service, let revision, let draft else { return }
+        guard let service, let revision, let draft else {
+            cancelActiveDryRun()
+            dryRunUnverified = false
+            return
+        }
         guard let name = loadedName else {
+            cancelActiveDryRun()
             dryRunError = "这个剧本还没有保存。预演只能针对 daemon 上已保存的定义，请先保存。"
             dryRun = nil
+            dryRunUnverified = false
+            return
+        }
+        if hasUnappliedYAMLChanges {
+            cancelActiveDryRun()
+            dryRunError = "YAML 中有尚未应用的修改。预演只针对已保存的定义，请先应用到表单并保存再预演。"
+            dryRun = nil
+            dryRunUnverified = false
             return
         }
         guard !draft.isDirty else {
+            cancelActiveDryRun()
             dryRunError = "草稿有未保存的修改。预演用的是 daemon 上的版本，请先保存再预演。"
             dryRun = nil
+            dryRunUnverified = false
             return
         }
         let expected = generation
         let fingerprint = currentFingerprint
         let params = effectiveParams
+        // Freeze the exact document the user is looking at. With the capability
+        // present the daemon verifies this snapshot (409 on any difference);
+        // without it the preview is an explicitly degraded, unverified read.
+        let guarded = service.supportsPlaybookDryRunGuard
+        let expectedDocument: PlaybookDocument? = guarded ? draft.document : nil
+        // A new request takes ownership of the wait state. An older request
+        // that answers later carries an older id and is ignored completely —
+        // it cannot overwrite this result or clear `dryRunning`.
+        dryRunSequence += 1
+        let requestID = dryRunSequence
+        activeDryRunRequest = requestID
         dryRunning = true
         dryRunError = nil
-        dryRunTask?.cancel()
         do {
-            let result = try await service.dryRun(playbook: name, params: params)
-            guard expected == generation, self.revision == revision,
+            let result = try await service.dryRun(playbook: name, params: params,
+                                                  expected: expectedDocument)
+            guard activeDryRunRequest == requestID,
+                  expected == generation, self.revision == revision,
                   fingerprint == currentFingerprint
             else { return }
             dryRun = result
-            dryRunFingerprint = fingerprint
-            dryRunning = false
+            if guarded {
+                dryRunFingerprint = fingerprint
+                dryRunUnverified = false
+                dryRunError = nil
+            } else {
+                // Only a daemon that actually verified `expected_playbook` may
+                // make the preview current. The legacy result is kept so the
+                // window can show it, but always marked unverified and barred
+                // from running.
+                dryRunFingerprint = nil
+                dryRunUnverified = true
+                let message = previewGuardUnavailableReason
+                    ?? "当前 daemon 缺少 playbooks.dry_run_expected 能力，预演未校验定义，不得据此运行。"
+                dryRunError = message
+                notice = message
+                noticeIsError = true
+            }
+            finishDryRun(requestID)
         } catch {
-            guard expected == generation, fingerprint == currentFingerprint else { return }
-            dryRunning = false
-            dryRun = nil
-            dryRunError = Self.describe(error)
+            guard activeDryRunRequest == requestID else { return }
+            guard expected == generation, self.revision == revision,
+                  fingerprint == currentFingerprint
+            else {
+                finishDryRun(requestID)
+                return
+            }
+            let conflict = (error as? DaemonError)?.status == 409
+            // A refused preview invalidates any older preview and any run plan
+            // built on it, releases the wait state, and never touches the
+            // user's draft.
+            invalidatePreview(clearResult: true)
+            if conflict {
+                let message = "剧本「\(name)」的定义已变化，daemon 拒绝了本次预演，未执行任何命令，也未将结果显示为有效。请刷新列表并重新载入该剧本，再重新预演并确认。\(Self.describe(error))"
+                dryRunError = message
+                notice = message
+                noticeIsError = true
+                // Refresh the visible list to what the daemon now stores, but
+                // never replace the draft the user is looking at.
+                if let fresh = try? await service.listPlaybooks(),
+                   expected == generation, self.revision == revision {
+                    documents = fresh
+                }
+            } else {
+                dryRunError = Self.describe(error)
+            }
         }
     }
 
@@ -669,36 +852,63 @@ final class PlaybookStore {
             noticeIsError = true
             return
         }
-        // A rename is not an overwrite of the old name, and it does not delete it.
-        if isRename, let loadedName {
-            pending = .renameKeepsOriginal(from: loadedName, to: current.name)
+        // Saving under a different name than the one loaded.
+        if let loadedName, current.name != loadedName {
+            // The old playbook is never deleted by a save-as. But if the target
+            // name is already taken, overwriting that target needs its own
+            // explicit consent — "the old one is kept" does not authorize it.
+            if let existing = documents.first(where: { $0.name == current.name }) {
+                pendingTargetFingerprint = existing.raw.fingerprint
+                pending = .saveAsOverwrite(from: loadedName, to: current.name,
+                                           targetDescription: existing.detail)
+            } else {
+                pendingTargetFingerprint = nil
+                pending = .renameKeepsOriginal(from: loadedName, to: current.name)
+            }
             return
         }
-        // Overwriting is about *somebody else's* document: the name is taken by a
-        // playbook other than the one open here. Saving the playbook that is
-        // already open under its own name is just a save — the daemon replaces
-        // that same document, which is what the user asked for.
-        if current.name != loadedName, documents.contains(where: { $0.name == current.name }) {
+        // A brand-new draft using a name that already exists.
+        if loadedName == nil, let existing = documents.first(where: { $0.name == current.name }) {
+            pendingTargetFingerprint = existing.raw.fingerprint
             pending = .overwrite(name: current.name)
             return
         }
+        // Saving the playbook that is open under its own name is just a save:
+        // the daemon replaces that same document (its conflict check still runs
+        // inside `performSave`).
         Task { await performSave() }
+    }
+
+    /// What the user agreed to overwrite when they answered a prompt.
+    private struct OverwriteConfirmation {
+        let name: String
+        /// The target version the prompt described. A different version means
+        /// the target moved while the dialog was up and must be asked about again.
+        let targetFingerprint: String?
     }
 
     /// Continue a save the user confirmed. The overwrite and rename questions
     /// both land here.
     func confirmSave() async {
         let prompt = pending
+        let targetFingerprint = pendingTargetFingerprint
         pending = nil
-        // The user has already answered "overwrite this name". Without this the
-        // re-read inside `performSave` would find the name taken and ask again,
-        // forever — a confirmation loop instead of a save.
-        if case .overwrite = prompt { confirmedOverwrite = draft?.name }
-        await performSave()
-        confirmedOverwrite = nil
+        pendingTargetFingerprint = nil
+        let confirmation: OverwriteConfirmation?
+        switch prompt {
+        case .overwrite(let name):
+            confirmation = OverwriteConfirmation(name: name, targetFingerprint: targetFingerprint)
+        case .saveAsOverwrite(_, let to, _):
+            confirmation = OverwriteConfirmation(name: to, targetFingerprint: targetFingerprint)
+        default:
+            // `renameKeepsOriginal` only says the source is kept. If the target
+            // appeared in the meantime, `performSave` asks for overwrite consent.
+            confirmation = nil
+        }
+        await performSave(overwriteConfirmation: confirmation)
     }
 
-    private func performSave() async {
+    private func performSave(overwriteConfirmation: OverwriteConfirmation? = nil) async {
         guard let service, let revision, let draft else { return }
         guard canWrite else {
             notice = "当前 daemon 没有 playbooks.write 能力，无法保存。"
@@ -712,6 +922,8 @@ final class PlaybookStore {
             return
         }
         let expected = generation
+        let previousName = loadedName
+        let savesAsDifferentName = previousName != document.name
         busy = true
         notice = nil
         do {
@@ -719,24 +931,41 @@ final class PlaybookStore {
             // the case where a blind overwrite destroys someone else's work.
             let stored = try await service.listPlaybooks()
             guard expected == generation, self.revision == revision else { return }
-            // The loaded copy is the baseline. If the daemon's copy differs from
-            // it, somebody else changed the playbook and this save would silently
-            // replace their edit — so the user is asked, and cancelling writes
-            // nothing.
-            if let original = draft.original, let name = loadedName,
+            // Keep the visible list on the same snapshot the decision below is
+            // made from, so a subsequent prompt describes the current target.
+            documents = stored
+            // The loaded copy is the baseline for a same-name save. If the
+            // daemon's copy differs, somebody else changed the playbook and this
+            // save would silently replace their edit — so the user is asked, and
+            // cancelling writes nothing. Saving under a different name does not
+            // touch the source, so the source's later edits are not a conflict.
+            if !savesAsDifferentName, let original = draft.original, let name = loadedName,
                let current = stored.first(where: { $0.name == name }),
                current != original {
                 busy = false
+                pendingTargetFingerprint = nil
                 pending = .conflict(name: name, storedDescription: current.detail.isEmpty
                                     ? "（无描述）" : current.detail)
                 return
             }
-            if draft.original == nil, confirmedOverwrite != document.name,
-               stored.contains(where: { $0.name == document.name }) {
-                // The name was created by someone else while this draft was open.
-                busy = false
-                pending = .overwrite(name: document.name)
-                return
+            // A save under another name (or a new draft) that lands on an
+            // existing document is an overwrite of *that* document. It proceeds
+            // only when the user confirmed this exact target version.
+            if savesAsDifferentName,
+               let target = stored.first(where: { $0.name == document.name }) {
+                let confirmed = overwriteConfirmation
+                if confirmed?.name != document.name
+                    || confirmed?.targetFingerprint != target.raw.fingerprint {
+                    busy = false
+                    pendingTargetFingerprint = target.raw.fingerprint
+                    if let previousName {
+                        pending = .saveAsOverwrite(from: previousName, to: document.name,
+                                                   targetDescription: target.detail)
+                    } else {
+                        pending = .overwrite(name: document.name)
+                    }
+                    return
+                }
             }
             let saved = try await service.savePlaybook(document)
             guard expected == generation, self.revision == revision else { return }
@@ -751,13 +980,18 @@ final class PlaybookStore {
             self.draft = PlaybookDraft(document: normalized)
             self.loadedName = normalized.name
             busy = false
-            notice = "已保存「\(normalized.name)」。列表已按 daemon 返回的结果更新。"
+            if let previousName, previousName != normalized.name {
+                notice = "已保存为「\(normalized.name)」；原剧本「\(previousName)」保留。列表已按 daemon 返回的结果更新。"
+            } else {
+                notice = "已保存「\(normalized.name)」。列表已按 daemon 返回的结果更新。"
+            }
             noticeIsError = false
             refreshYAMLFromDraft()
             invalidatePreview(clearResult: true)
         } catch {
             guard expected == generation else { return }
             busy = false
+            pendingTargetFingerprint = nil
             let described = Self.describe(error)
             if let daemonError = error as? DaemonError, daemonError.kind == .resultUnknown {
                 // The write may have landed. Reconcile by reading; never resend.
@@ -804,6 +1038,7 @@ final class PlaybookStore {
             noticeIsError = true
             return
         }
+        pendingTargetFingerprint = nil
         pending = .delete(name: name)
     }
 
@@ -888,8 +1123,28 @@ final class PlaybookStore {
     /// Whether the draft is in a state that can be run.
     var runBlockedReason: String? {
         guard let draft else { return "没有打开的剧本。" }
+        if hasUnappliedYAMLChanges {
+            if let yamlError {
+                return "YAML 有语法错误，尚未应用（\(yamlError)）。请修正并应用或保存后重新预演，再运行。"
+            }
+            return "YAML 中有尚未应用到表单的修改。请先应用或保存，再重新预演和运行。"
+        }
         if draft.isDirty { return "草稿有未保存的修改。运行的是 daemon 上已保存的版本，请先保存。" }
         if loadedName == nil { return "这个剧本还没有保存，无法运行。" }
+        guard let service else { return "本地服务不可用，无法运行。" }
+        // Order matters for the compatibility contract: a legacy daemon misses
+        // both capabilities and reports the run guard first; a middle daemon
+        // that has only `playbooks.run_expected` falls through to the dry-run
+        // guard and is refused for lacking preview verification.
+        guard service.supportsPlaybookRunGuard else {
+            return "当前 daemon 缺少 playbooks.run_expected 能力，无法在运行时校验实际执行的剧本与预演一致，已禁止运行。请升级 daemon 后重新载入并预演。"
+        }
+        guard service.supportsPlaybookDryRunGuard else {
+            return "当前 daemon 缺少 playbooks.dry_run_expected 能力：预演未与当前剧本定义校验，仅支持运行校验不能保证预演与执行一致，已禁止运行。请升级 daemon 后重新载入、预演并确认。"
+        }
+        if dryRunUnverified {
+            return "预演结果未校验剧本定义（缺少 playbooks.dry_run_expected），不得据此运行。请升级 daemon 后重新预演并确认。"
+        }
         guard let runHost, !runHost.isEmpty else { return "请选择一个 SSH 主机作为运行目标。" }
         if previewIsCurrent == false { return "请先预演，确认参数解析结果后再运行。" }
         if dryRun?.steps.contains(where: { !$0.unresolvedPlaceholders.isEmpty }) == true {
@@ -916,7 +1171,9 @@ final class PlaybookStore {
             changeID: runChangeID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : runChangeID,
             revision: revision,
             documentFingerprint: draft.document.raw.fingerprint,
-            stepCount: dryRun.steps.count)
+            previewFingerprint: dryRunFingerprint ?? currentFingerprint,
+            stepCount: dryRun.steps.count,
+            expectedDocument: draft.document)
         runPlan = plan
         pending = .run(plan)
     }
@@ -937,11 +1194,69 @@ final class PlaybookStore {
             return
         }
         guard !running else { return }
+        guard service.supportsPlaybookRunGuard else {
+            let message = "当前 daemon 缺少 playbooks.run_expected 能力，无法校验实际执行的剧本与预演是同一份定义。本次运行没有发送，请升级 daemon 后重新预演并确认。"
+            runError = message
+            notice = message
+            noticeIsError = true
+            runPlan = nil
+            return
+        }
+        guard service.supportsPlaybookDryRunGuard else {
+            let message = "当前 daemon 缺少 playbooks.dry_run_expected 能力，无法确认预演展示的是当前剧本定义；仅有运行校验不足以保证预演与执行一致。本次运行没有发送，请升级 daemon 后重新载入、预演并确认。"
+            runError = message
+            notice = message
+            noticeIsError = true
+            runPlan = nil
+            return
+        }
+        // The local draft and preview must still be exactly what the plan was
+        // frozen from. A change here wins over any plan the dialog still holds.
+        guard isPlanStillCurrent(plan) else {
+            failStalePlan("剧本定义或预演在确认后已经变化，本次运行没有发送。请重新载入、预演并确认。")
+            return
+        }
         let expected = generation
         running = true
         runError = nil
         runResult = nil
         runUncertain = false
+
+        // Re-read the daemon's copy before sending. This catches an external
+        // edit or delete between preview and confirmation with a clear message;
+        // it narrows the race window but does not close it — the daemon's
+        // `expected_playbook` check closes it atomically with execution.
+        let rows: [PlaybookDocument]
+        do {
+            rows = try await service.listPlaybooks()
+        } catch {
+            guard expected == generation, self.revision == revision else { return }
+            running = false
+            runPlan = nil
+            let message = "运行前无法读取 daemon 上的剧本定义进行核对：\(Self.describe(error))。本次运行没有发送，请刷新后重试。"
+            runError = message
+            notice = message
+            noticeIsError = true
+            return
+        }
+        guard expected == generation, self.revision == revision else { return }
+        documents = rows
+        // A parameter or draft edit can happen while the read is in flight.
+        guard isPlanStillCurrent(plan) else {
+            running = false
+            failStalePlan("剧本定义或预演在确认后已经变化，本次运行没有发送。请重新载入、预演并确认。")
+            return
+        }
+        guard let stored = rows.first(where: { $0.name == plan.name }) else {
+            running = false
+            failStalePlan("剧本「\(plan.name)」已不在 daemon 上（可能被其他客户端删除），本次运行没有发送。请重新载入并预演。")
+            return
+        }
+        guard stored.raw.fingerprint == plan.documentFingerprint else {
+            running = false
+            failStalePlan("剧本「\(plan.name)」在预演后已被其他客户端修改，本次运行没有发送。请重新载入、预演并确认。")
+            return
+        }
         let request = PlaybookRunRequest(
             playbook: plan.name,
             host: plan.host,
@@ -949,7 +1264,8 @@ final class PlaybookStore {
             params: plan.params.isEmpty ? nil : plan.params,
             reason: plan.reason,
             changeId: plan.changeID,
-            source: "native")
+            source: "native",
+            expectedPlaybook: plan.expectedDocument.raw)
         do {
             let result = try await service.runPlaybook(request, stepCount: plan.stepCount)
             guard expected == generation, self.revision == revision else { return }
@@ -957,8 +1273,19 @@ final class PlaybookStore {
             runResult = result
             runPlan = nil
         } catch {
-            guard expected == generation else { return }
+            guard expected == generation, self.revision == revision else { return }
             running = false
+            runPlan = nil
+            if let daemonError = error as? DaemonError, daemonError.status == 409 {
+                // The definition changed between the re-read above and the
+                // daemon's own check. The daemon refused before authorization
+                // or execution; never resend.
+                let fresh = try? await service.listPlaybooks()
+                guard expected == generation, self.revision == revision else { return }
+                if let fresh { documents = fresh }
+                failStalePlan("剧本「\(plan.name)」的定义在预演后已变化，daemon 拒绝了本次运行，未执行任何命令。请重新载入、预演并确认。\(Self.describe(error))")
+                return
+            }
             let described = Self.describe(error)
             if let daemonError = error as? DaemonError, daemonError.kind == .resultUnknown {
                 // The request may have run. Report the unknown, and never resend.
@@ -967,8 +1294,28 @@ final class PlaybookStore {
             } else {
                 runError = described
             }
-            runPlan = nil
         }
+    }
+
+    /// Whether the open draft and its preview still match the frozen plan.
+    private func isPlanStillCurrent(_ plan: PlaybookRunPlan) -> Bool {
+        guard let draft, loadedName == plan.name else { return false }
+        if draft.isDirty || hasUnappliedYAMLChanges { return false }
+        guard draft.document.raw.fingerprint == plan.documentFingerprint else { return false }
+        guard dryRun != nil, previewIsCurrent, dryRunFingerprint == plan.previewFingerprint else {
+            return false
+        }
+        return true
+    }
+
+    /// Drop a run plan whose definition no longer matches and tell the user to
+    /// reload, preview and confirm again. Nothing is sent.
+    private func failStalePlan(_ message: String) {
+        invalidatePreview(clearResult: true)
+        runPlan = nil
+        runError = message
+        notice = message
+        noticeIsError = true
     }
 
     // MARK: - Prompts
@@ -987,8 +1334,11 @@ final class PlaybookStore {
         case .closeWithDraft:
             pending = nil
             discardDraft()
-        case .overwrite, .renameKeepsOriginal:
+        case .overwrite, .renameKeepsOriginal, .saveAsOverwrite:
             await confirmSave()
+        case .regenerateYAML:
+            pending = nil
+            regenerateYAMLFromDraft()
         case .delete:
             await confirmDelete()
         case .conflict:
@@ -1002,6 +1352,7 @@ final class PlaybookStore {
     /// Answer "no": every prompt's cancel path writes nothing.
     func cancelPending() {
         pending = nil
+        pendingTargetFingerprint = nil
     }
 
     /// The user accepted an overwrite of a playbook another client changed.
@@ -1020,6 +1371,7 @@ final class PlaybookStore {
             self.draft = PlaybookDraft(document: normalized)
             loadedName = normalized.name
             busy = false
+            pendingTargetFingerprint = nil
             notice = "已按你的确认覆盖「\(normalized.name)」。"
             noticeIsError = false
             refreshYAMLFromDraft()
@@ -1037,8 +1389,10 @@ final class PlaybookStore {
         draft = nil
         loadedName = nil
         yamlText = ""
+        yamlBaseline = ""
         yamlError = nil
         yamlErrorLine = nil
+        pendingTargetFingerprint = nil
         invalidatePreview(clearResult: true)
         runResult = nil
         runError = nil
@@ -1123,7 +1477,14 @@ struct PlaybookRunPlan: Equatable, Identifiable, Sendable {
     let changeID: String?
     let revision: UUID?
     let documentFingerprint: String
+    /// Fingerprint of the preview inputs (name, document, parameters) the
+    /// confirmation was made against.
+    let previewFingerprint: String
     let stepCount: Int
+    /// The exact definition the preview and confirmation described. Sent to
+    /// the daemon as `expected_playbook` so it executes this snapshot or
+    /// refuses with 409 — never a newer definition read by name.
+    let expectedDocument: PlaybookDocument
 
     var confirmationText: String {
         var lines = ["剧本：\(name)", "目标主机：\(host)（SSH）", "步骤数：\(stepCount)"]

@@ -164,6 +164,63 @@ struct PM14PM16Render {
                      to: directory.appending(path: "pm14-run-failed.png"))
     }
 
+    /// New PM14 states after the review fixes: an unapplied YAML edit (dirty
+    /// marker, stale preview, disabled buttons, blocked run) and a save-as
+    /// overwrite prompt. The PNGs are inspected offscreen for Chinese text,
+    /// warning colours, button state and layout.
+    @Test func capturesUnappliedYAMLAndSaveAsOverwriteStates() async throws {
+        let directory = try #require(output)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (workspace, guardBox) = try await workspace()
+        defer { guardBox.close() }
+        let store = await store(workspace)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 900),
+                              styleMask: [.titled, .closable, .resizable],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.orderOut(nil) }
+        let size = NSSize(width: 1120, height: 900)
+
+        #expect(store.select(name: "发布探针"))
+        store.runHost = "poc"
+        await store.runDryRun()
+        for _ in 0..<200 where store.dryRun == nil && store.dryRunError == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(store.previewIsCurrent)
+        store.setEditorMode(.yaml)
+        let edited = store.yamlText.replacingOccurrences(of: "a2s-step-one", with: "unsaved-render")
+        store.setYAMLText(edited)
+        #expect(store.hasUnappliedYAMLChanges)
+        #expect(!store.previewIsCurrent)
+        #expect(store.runBlockedReason != nil)
+        try snapshot(PlaybooksWindow(workspace: workspace, store: store,
+                                     coordinator: PlaybooksCoordinator()),
+                     window: window, size: size,
+                     to: directory.appending(path: "pm14-yaml-unapplied.png"))
+
+        // Back to a clean form, then save-as onto an existing playbook.
+        store.requestRegenerateYAML()
+        await store.confirmPending()
+        #expect(store.hasUnappliedYAMLChanges == false)
+        #expect(store.select(name: "简单探针"))
+        store.setEditorMode(.form)
+        store.setName("发布探针")
+        store.requestSave()
+        guard case .saveAsOverwrite(let from, let to, _) = store.pending else {
+            Issue.record("expected a save-as overwrite prompt, got \(String(describing: store.pending))")
+            return
+        }
+        #expect(from == "简单探针")
+        #expect(to == "发布探针")
+        try snapshot(PlaybooksWindow(workspace: workspace, store: store,
+                                     coordinator: PlaybooksCoordinator()),
+                     window: window, size: size,
+                     to: directory.appending(path: "pm14-save-as-overwrite.png"))
+        store.cancelPending()
+    }
+
     @Test func capturesTheLocalEnvironmentPicker() async throws {
         let directory = try #require(output)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
