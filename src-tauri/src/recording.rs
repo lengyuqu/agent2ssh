@@ -74,6 +74,19 @@ fn ensure_recordings_dir() -> Result<PathBuf> {
     let path = recordings_dir()?;
     fs::create_dir_all(&path)
         .with_context(|| format!("failed to create recording directory {}", path.display()))?;
+    // Repair existing 0600 directories too. Directory search needs the
+    // owner's execute bit; the individual .cast files remain 0600.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).with_context(|| {
+            format!(
+                "failed to set recording directory permissions {}",
+                path.display()
+            )
+        })?;
+    }
+    #[cfg(not(unix))]
     restrict_file_to_owner(&path)?;
     Ok(path)
 }
@@ -122,7 +135,7 @@ fn parse_id(id: &str) -> Result<Uuid> {
 
 fn recording_path(id: &str) -> Result<PathBuf> {
     let id = parse_id(id)?;
-    Ok(recordings_dir()?.join(format!("{id}.cast")))
+    Ok(ensure_recordings_dir()?.join(format!("{id}.cast")))
 }
 
 fn checked_existing_path(id: &str) -> Result<PathBuf> {
@@ -299,6 +312,29 @@ pub fn delete_recording(id: &str, confirmed: bool) -> Result<RecordingInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn owner_can_traverse_recording_directory_and_reopen_private_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let profile = crate::store::TestConfigDir::new("recording-modes");
+        let dir = profile.join(RECORDINGS_DIR);
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mut recorder = Recorder::new("fixture", 80, 24).unwrap();
+        let id = recorder.id().to_string();
+        let file = dir.join(format!("{id}.cast"));
+        recorder.record_output(b"hello").unwrap();
+        recorder.finish().unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&file), 0o600);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o600)).unwrap();
+        read_recording(&id).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(list_recordings().unwrap().len(), 1);
+        assert!(delete_recording(&id, false).is_err());
+        delete_recording(&id, true).unwrap();
+        assert!(!file.exists());
+    }
 
     fn parse_events(path: &Path) -> Vec<serde_json::Value> {
         fs::read_to_string(path)
