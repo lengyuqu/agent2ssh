@@ -6,6 +6,7 @@ pub mod cli_path;
 pub mod config_cache;
 pub mod config_pair;
 pub mod config_repair;
+pub mod config_templates;
 pub mod connection;
 pub mod container_discovery;
 pub mod container_runtime;
@@ -17,6 +18,7 @@ pub mod daemon_activity;
 pub mod daemon_control;
 pub mod daemon_identity;
 pub mod desktop_sync;
+pub mod desktop_webdav;
 pub mod diagnostics;
 pub mod embedded_ssh;
 pub mod error_codes;
@@ -148,11 +150,12 @@ pub use mcp_binding::{
     MCP_BINDING_KEY_ENV, MCP_SOURCE_ENV,
 };
 pub use playbook::{
-    delete_playbook_core, dry_run_playbook, list_playbooks_core, resolve_command_template,
-    run_playbook_core, run_playbook_core_with_source,
-    run_playbook_core_with_source_and_approved_steps, save_playbook_core, validate_playbook_params,
-    DryRunStep, Playbook, PlaybookDryRun, PlaybookParam, PlaybookRunResult, PlaybookStep,
-    PlaybookStepResult,
+    delete_playbook_core, dry_run_playbook, dry_run_playbook_definition, list_playbooks_core,
+    load_playbook_core, resolve_command_template, run_playbook_core, run_playbook_core_with_source,
+    run_playbook_core_with_source_and_approved_steps,
+    run_playbook_definition_with_source_and_approved_steps, save_playbook_core,
+    validate_playbook_params, DryRunStep, Playbook, PlaybookDryRun, PlaybookParam,
+    PlaybookRunResult, PlaybookStep, PlaybookStepResult,
 };
 pub use policy::{
     existing_policy_path, load_policy_file, load_policy_from_path, parse_policy, policy_json_path,

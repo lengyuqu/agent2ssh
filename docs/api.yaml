@@ -90,12 +90,12 @@ info:
     rejection for the `Option` wrapper is `Infallible`, so the `.ok()` the
     handlers use turns *every* extraction error into "no body was sent" — a
     wrong content type, invalid JSON, or a field of the wrong type all read as an
-    absent body. Two operations read their body that way —
-    `/playbooks/{name}/dry-run` and `/health-snapshot` — so for those two a
-    malformed body is ignored instead of refused, and the operation's own 400
-    does not cover it. `/containers/start-service` looks like a third and is
-    not: its body is a plain `Json<ContainerStartBody>`, so a malformed body
-    there is refused like any other `Json<T>` handler. This list names paths,
+    absent body. Three operations read their body that way —
+    `/playbooks/{name}/dry-run`, `/health-snapshot` and `/webdav/restore` — so
+    for those three a malformed body is ignored instead of refused, and the
+    operation's own 400 does not cover it. `/containers/start-service` looks
+    like another and is not: its body is a plain `Json<ContainerStartBody>`, so
+    a malformed body there is refused like any other `Json<T>` handler. This list names paths,
     and `api_yaml_documents_how_each_handler_reads_its_body` checks it against
     the handlers, because a path added here while its handler reads `Json<T>`
     tells a client that a refuse-that-body endpoint ignores it.
@@ -795,6 +795,20 @@ components:
         reason:   { type: string, nullable: true }
         change_id: { type: string, nullable: true }
         source:   { type: string, nullable: true }
+        expected_playbook:
+          $ref: "#/components/schemas/Playbook"
+          nullable: true
+          description: >-
+            The exact playbook definition the client previewed and confirmed
+            (advertised by `playbooks.run_expected`). When present the daemon
+            compares it with the stored definition before risk analysis,
+            approval or execution; any difference is refused with 409 and
+            nothing runs, so the client must reload, preview and confirm again.
+            When it matches, the same snapshotted definition is used for
+            dry-run resolution, risk analysis, approval and execution, so an
+            edit made while an approval card is pending cannot change what
+            executes. Older clients may omit it; the daemon still runs one
+            consistent snapshot of the stored definition.
 
     PlaybookStepResult:
       type: object
@@ -1258,7 +1272,25 @@ components:
         configured: { type: boolean }
         needs_rebind: { type: boolean }
         config_path: { type: string }
-        backup_path: { type: string, nullable: true }
+        backup_path:
+          type: string
+          nullable: true
+          description: >-
+            The original config preserved before the first write when a file
+            existed. `null` when the original did not exist (recorded
+            persistently beside the config as `<name>.agent2ssh.absent`), so a
+            later rebind never backs up agent2ssh's own entry and uninstall
+            removes only that entry.
+        recommended_command:
+          type: string
+          description: >-
+            The `agent2ssh-mcp` **program** this build would register, resolved
+            next to the running executable first and then on `PATH`; when
+            neither yields a file it is the bare name `agent2ssh-mcp`. It is
+            not a registration command: clients that show a copyable command
+            quote this path with their own platform shell rules and append
+            `integrate add <client_id>`. Older daemons omit the field, so
+            clients should decode it as optional.
 
     McpIntegrationAction:
       type: object
@@ -1295,6 +1327,206 @@ components:
         shell_config_path: { type: string }
         needs_restart: { type: boolean }
         backup_path: { type: string, nullable: true }
+
+    ConfigSnapshotInfo:
+      type: object
+      required: [id, label, created_at, files]
+      properties:
+        id: { type: string, description: "Snapshot directory name under the config backups folder." }
+        label: { type: string, nullable: true }
+        created_at: { type: string, format: date-time, nullable: true }
+        files:
+          type: array
+          items: { type: string }
+          description: "Portable config files captured by the snapshot."
+
+    ConfigSnapshotCreateRequest:
+      type: object
+      properties:
+        label:
+          type: string
+          nullable: true
+          description: "Optional label; blank or omitted becomes `manual`."
+
+    ConfigSnapshotRestoreResponse:
+      type: object
+      required: [restored, rollback_snapshot_id, rollback_snapshot]
+      properties:
+        restored: { $ref: "#/components/schemas/ConfigSnapshotInfo" }
+        rollback_snapshot_id:
+          type: string
+          description: "Id of the automatic pre-restore snapshot created before overwriting live config; restore it to undo this restore."
+        rollback_snapshot: { $ref: "#/components/schemas/ConfigSnapshotInfo" }
+
+    ConfigTemplateInfo:
+      type: object
+      required: [id, name, description, files]
+      properties:
+        id: { type: string, enum: [baseline, development, production] }
+        name: { type: string }
+        description: { type: string }
+        files:
+          type: array
+          items: { type: string }
+          description: "Always `policy.toml` and `execution_limits.toml`."
+
+    ConfigTemplateApplyRequest:
+      type: object
+      required: [templateId]
+      properties:
+        templateId:
+          type: string
+          enum: [baseline, development, production]
+          description: "`template_id` is accepted as an alias."
+        template_id:
+          type: string
+          description: "Alias of `templateId`."
+
+    ConfigTemplateApplyResponse:
+      type: object
+      required: [template_id, applied_files, rollback_snapshot_id, rollback_snapshot]
+      properties:
+        template_id: { type: string }
+        applied_files:
+          type: array
+          items: { type: string }
+        rollback_snapshot_id:
+          type: string
+          description: "Id of the automatic pre-template snapshot; restore it to undo the applied template."
+        rollback_snapshot: { $ref: "#/components/schemas/ConfigSnapshotInfo" }
+
+    DesktopWebDavStatus:
+      type: object
+      required: [configured, enabled, last_action, last_success, last_message, last_sync_at, last_uploaded_bytes, last_remote_path, portable_digest, sync_state, sync_summary]
+      properties:
+        configured: { type: boolean }
+        enabled: { type: boolean }
+        last_action: { type: string, nullable: true }
+        last_success: { type: boolean, nullable: true }
+        last_message: { type: string, nullable: true }
+        last_sync_at: { type: string, format: date-time, nullable: true }
+        last_uploaded_bytes: { type: integer, nullable: true }
+        last_remote_path: { type: string, nullable: true }
+        portable_digest: { type: string, nullable: true }
+        sync_state: { type: string }
+        sync_summary: { type: string }
+
+    DesktopWebDavConfigView:
+      type: object
+      required: [enabled, configured, url, username, remote_path, password_configured, sync_password_configured, status]
+      properties:
+        enabled: { type: boolean }
+        configured: { type: boolean, description: "URL and remote path are non-empty." }
+        url: { type: string }
+        username: { type: string, nullable: true }
+        remote_path: { type: string }
+        password_configured: { type: boolean, description: "A WebDAV HTTP password exists in the credential vault (or legacy config). Never the secret itself." }
+        sync_password_configured: { type: boolean, description: "A desktop backup encryption password exists in the credential vault." }
+        status: { $ref: "#/components/schemas/DesktopWebDavStatus" }
+
+    DesktopWebDavUpdateRequest:
+      type: object
+      description: >-
+        Every field is optional. Absent fields keep the saved value. A blank or
+        omitted secret keeps the stored secret; sending `clear_password` or
+        `clear_sync_password` deletes it; sending a non-empty secret replaces
+        it. `username` set to an empty string clears the username. Credentials
+        are written to the credential vault, never to the returned body, config
+        file or logs; if the vault is locked and a credential write or delete
+        is needed the whole request fails with 409 and nothing is saved.
+      properties:
+        enabled: { type: boolean }
+        url: { type: string }
+        username: { type: string, nullable: true }
+        remote_path: { type: string }
+        password: { type: string, writeOnly: true, description: "Replacement WebDAV HTTP Basic Auth password; empty keeps." }
+        clear_password: { type: boolean }
+        sync_password: { type: string, writeOnly: true, description: "Replacement backup encryption password; empty keeps." }
+        clear_sync_password: { type: boolean }
+
+    DesktopWebDavPullResult:
+      type: object
+      required: [id, path, bytes, file_count, remote_path]
+      properties:
+        id: { type: string, description: "Download id accepted by POST /webdav/restore." }
+        path: { type: string, description: "Absolute path of the saved encrypted backup under the config directory's webdav-downloads folder. Live config files are not modified." }
+        bytes: { type: integer }
+        file_count: { type: integer }
+        remote_path: { type: string }
+
+    DesktopWebDavRestoreRequest:
+      type: object
+      properties:
+        download_id:
+          type: string
+          nullable: true
+          description: "Restore this previously pulled backup instead of fetching the remote one. Omit (or send no body) to fetch and restore the current remote backup."
+        downloadId:
+          type: string
+          description: "Alias of `download_id`."
+
+    DesktopWebDavRestoreResult:
+      type: object
+      required: [backup_id, file_count, source, download_id, remote_path]
+      properties:
+        backup_id:
+          type: string
+          description: "Automatic pre-restore snapshot id created before overwriting portable config; restore it via POST /config/snapshots/{id}/restore to undo."
+        file_count: { type: integer }
+        source: { type: string, enum: [remote, download] }
+        download_id: { type: string, nullable: true }
+        remote_path: { type: string }
+
+    ContainerRuntimeInfo:
+      type: object
+      required: [runtime, display_name, binary, supported, available, selected, unsupported_reason, service_running, start_command]
+      properties:
+        runtime: { type: string, enum: [docker, wslc, apple] }
+        display_name: { type: string }
+        binary: { type: string, nullable: true }
+        supported: { type: boolean }
+        available: { type: boolean }
+        selected: { type: boolean, description: "True for the runtime auto-selection would pick." }
+        unsupported_reason: { type: string, nullable: true }
+        service_running: { type: boolean, nullable: true }
+        start_command: { type: string, nullable: true }
+
+    ContainerRuntimesResponse:
+      type: object
+      required: [runtimes, selected, reason]
+      properties:
+        runtimes:
+          type: array
+          items: { $ref: "#/components/schemas/ContainerRuntimeInfo" }
+        selected: { type: string, nullable: true }
+        reason: { type: string, nullable: true, description: "Displayable explanation when no runtime is available." }
+
+    ContainerDiscoveryTarget:
+      type: object
+      required: [id, platform, context, container_id, container_name, image, status, exec_args, exec_binary, namespace]
+      properties:
+        id: { type: string }
+        platform: { type: string, enum: [docker, wslc, apple, k8s] }
+        context: { type: string }
+        container_id: { type: string }
+        container_name: { type: string }
+        image: { type: string }
+        status: { type: string }
+        exec_args:
+          type: array
+          items: { type: string }
+        exec_binary: { type: string }
+        namespace: { type: string, nullable: true }
+
+    ContainersResponse:
+      type: object
+      required: [containers, reason]
+      properties:
+        containers:
+          type: array
+          items: { $ref: "#/components/schemas/ContainerDiscoveryTarget" }
+        reason: { type: string, nullable: true, description: "Displayable explanation when no container runtime is available; null when an empty list is genuine." }
+
 paths:
   /approval/mode:
     get:
@@ -1433,7 +1665,13 @@ paths:
   /integrations/mcp:
     get:
       summary: List MCP client integration status
-      description: Requires the unrestricted admin token. Returns one row per known agent client with its detection state, whether agent2ssh is registered, whether that registration is stale, the config file path that would be written, and the backup path when one exists.
+      description: >-
+        Requires the unrestricted admin token. Returns one row per known agent
+        client with its detection state, whether agent2ssh is registered,
+        whether that registration is stale, the config file path that would be
+        written, the backup path when the original existed, and
+        `recommended_command` (the MCP server program, not a registration
+        command). Older daemons omit `recommended_command`.
       responses:
         "200":
           description: One status row per known MCP client.
@@ -1461,7 +1699,15 @@ paths:
   /integrations/mcp/{agentId}:
     post:
       summary: Register or rebind agent2ssh in one MCP client
-      description: Requires the unrestricted admin token. `configure` is a no-op when the client already points at the current binary with a valid binding key, so repeated calls leave the file byte-identical. `rebind` always regenerates the binding key and rewrites the entry. The original file is backed up beside itself before the first write and its path is returned as `backup_path`. The client is not restarted.
+      description: >-
+        Requires the unrestricted admin token. `configure` is a no-op when the
+        client already points at the current binary with a valid binding key,
+        so repeated calls leave the file byte-identical. `rebind` always
+        regenerates the binding key and rewrites the entry. If the original
+        config file existed, it is backed up once beside itself and its path is
+        returned as `backup_path`; if it did not exist, that origin is recorded
+        persistently and no backup is made on later rebinds. The client is not
+        restarted.
       parameters:
         - name: agentId
           in: path
@@ -1515,7 +1761,13 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
     delete:
       summary: Remove agent2ssh from one MCP client
-      description: Requires the unrestricted admin token. Restores the exact pre-install bytes when the daemon backup exists; otherwise removes only the agent2ssh entry and keeps every other key. The client is not restarted.
+      description: >-
+        Requires the unrestricted admin token. Restores the exact pre-install
+        bytes when the daemon backup exists; when the original file did not
+        exist (or no backup was made), removes only the agent2ssh entry, keeps
+        every other service and key, and deletes the config only when nothing
+        else remains. The origin marker is cleared after uninstall. The client
+        is not restarted.
       parameters:
         - name: agentId
           in: path
@@ -1783,7 +2035,20 @@ paths:
                       deletion. `sftp.terminal` exposes SFTP on the SSH connection owned by a live terminal.
                       `known-hosts.import` and `known-hosts.system-forget` independently
                       advertise app import and per-user OpenSSH removal. `secrets.change-password`
-                      enables in-place master password change. An absent array advertises no capabilities.
+                      enables in-place master password change. `playbooks.run_expected` means
+                      `/playbooks/run` accepts and verifies `expected_playbook` before executing.
+                      `playbooks.dry_run_expected` means `/playbooks/{name}/dry-run` accepts and
+                      verifies `expected_playbook` against the same single snapshot it resolves
+                      from; the two capabilities are independent, so a daemon that only has
+                      `playbooks.run_expected` must not be treated as verifying previews.
+                      `redact.clipboard` advertises `POST /redact/clipboard` (copy-specific rules).
+                      `config.snapshots` and `config.templates` advertise local config snapshot
+                      management and built-in policy/limits templates. `webdav.sync` advertises
+                      the desktop encrypted-backup WebDAV routes under
+                      `/webdav/config|test|push|pull|restore` (distinct from the versioned
+                      `/webdav/status`). `containers.discover` advertises
+                      `GET /containers/runtimes` and `GET /containers`.
+                      An absent array advertises no capabilities.
                     example: [secrets.unlock, hosts.write, hosts.import_path, hosts.fingerprint, keys.manage, passphrase-cache.write]
                   config_dir_available: { type: boolean }
                   embedded_ssh_available: { type: boolean }
@@ -6450,7 +6715,14 @@ paths:
   /playbooks/run:
     post:
       summary: Execute a playbook on a host
-      description: Applies bearer-token scope, execution gate, execution limits, effective risk, and approval policy to each step. Playbook `risk_override` can adjust non-blocked step risk.
+      description: >-
+        Applies bearer-token scope, execution gate, execution limits, effective
+        risk, and approval policy to each step. Playbook `risk_override` can
+        adjust non-blocked step risk. The stored definition is read as one
+        snapshot and reused for risk analysis, approval and execution. With
+        `expected_playbook`, a mismatch against that snapshot is refused with
+        409 before any authorization or execution; without it the request keeps
+        the previous behaviour for older clients.
       requestBody:
         required: true
         content:
@@ -6478,6 +6750,14 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "408":
           description: Approval timed out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: >-
+            `expected_playbook` did not match the stored definition (it was
+            edited or replaced since the preview). Nothing was executed; the
+            client must reload, preview and confirm again.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -7019,7 +7299,12 @@ paths:
         absent and the steps resolve against an empty map instead of being
         refused (see the note on body handling at the top of this document).
         `playbook` duplicates the path parameter and is cross-checked with a 400
-        when it parses and disagrees.
+        when it parses and disagrees. With `expected_playbook` (advertised by
+        `playbooks.dry_run_expected`) the stored definition is read once, the
+        expected definition is compared with that snapshot, and a mismatch is
+        refused with 409 before resolving anything; a match resolves against
+        the same snapshot. Older clients may omit it and keep the legacy
+        resolve-current behaviour.
       parameters:
         - name: name
           in: path
@@ -7040,6 +7325,17 @@ paths:
                   type: object
                   additionalProperties: { type: string }
                   nullable: true
+                expected_playbook:
+                  $ref: "#/components/schemas/Playbook"
+                  nullable: true
+                  description: >-
+                    The exact playbook definition the client has loaded and is
+                    previewing (advertised by `playbooks.dry_run_expected`).
+                    When present, the daemon compares it with the stored
+                    definition before resolving; any difference is refused with
+                    409 and no preview steps are returned, so the client must
+                    reload and preview again. When it matches, the preview
+                    resolves from that same snapshot, never a re-read.
       responses:
         "200":
           content:
@@ -7067,6 +7363,14 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "401":
           description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: >-
+            `expected_playbook` did not match the stored definition (it was
+            edited or replaced after the client loaded it). No preview steps
+            are returned and nothing was executed; reload and preview again.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -7364,8 +7668,15 @@ paths:
 
   /webdav/status:
     get:
-      summary: Inspect versioned portable-configuration sync state
-      description: Returns local and remote markers, stable SHA-256 digests, conflict state, and metadata warnings. WebDAV credentials are resolved from server-side configuration and are never returned.
+      summary: Inspect versioned portable-configuration sync state (CLI webdav.toml)
+      description: >-
+        Returns local and remote markers, stable SHA-256 digests, conflict
+        state, and metadata warnings from the versioned multi-file sync
+        configured by `webdav.toml` (the CLI sync format). It is **not** the
+        desktop encrypted-backup configuration/status in `webdav_sync.json`;
+        for that, use `GET /webdav/config`, which includes the desktop backup
+        status. WebDAV credentials are resolved from server-side configuration
+        and are never returned.
       responses:
         "200":
           content:
@@ -8327,3 +8638,663 @@ paths:
           content:
             text/plain:
               schema: { type: string }
+
+  /redact/clipboard:
+    post:
+      summary: Redact text before writing it to the clipboard
+      description: >-
+        Requires the unrestricted admin token. Applies the copy-redaction rules
+        in `copy_redact_rules.json` (seeded with copy-safe defaults and editable
+        by the user) and returns the redacted text. These rules are distinct
+        from the audit/log redaction rules managed through `/redact/rules`. The
+        request text and the redacted result are never written to logs, audit
+        records or error messages. When the rules file is corrupt or unreadable
+        the request fails closed with 500 and `code: redact_rules_unavailable`;
+        the client must abort the clipboard copy instead of writing the
+        original text. `text` is limited to 1 MiB (1048576 UTF-8 bytes); a
+        larger value is refused with 413 and `code: payload_too_large` before
+        any rule is applied.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, description: "Text to be copied; at most 1 MiB." }
+      responses:
+        "200":
+          description: The redacted clipboard text.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [redacted]
+                properties:
+                  redacted: { type: string }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: >-
+            `text` exceeds 1 MiB (JSON `Error` with `code: payload_too_large`),
+            or the request body exceeds axum's default 2 MiB body limit, which
+            the `Json` extractor rejects before the handler runs.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: >-
+            The copy-redaction rules could not be read or parsed. `code` is
+            `redact_rules_unavailable`; the client must stop the copy.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /config/snapshots:
+    get:
+      summary: List local configuration snapshots
+      description: >-
+        Requires the unrestricted admin token. Lists snapshots under the config
+        directory's backups store newest first. Works without WebDAV configured.
+      responses:
+        "200":
+          description: Snapshots, newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ConfigSnapshotInfo" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The backups directory could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    post:
+      summary: Create a local configuration snapshot
+      description: >-
+        Requires the unrestricted admin token. Captures the portable
+        configuration files into a new snapshot. An omitted or blank `label`
+        becomes `manual`. Does not require WebDAV.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConfigSnapshotCreateRequest" }
+      responses:
+        "200":
+          description: The created snapshot metadata.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConfigSnapshotInfo" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The snapshot could not be written.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /config/snapshots/{id}/restore:
+    post:
+      summary: Restore a configuration snapshot
+      description: >-
+        Requires the unrestricted admin token. Creates an automatic
+        `pre-restore` snapshot of the current state first and returns its id,
+        then restores the snapshot's files and removes portable files that are
+        absent from it. A failure part-way through restores the pre-restore
+        snapshot again. A corrupt or invalid snapshot leaves live configuration
+        untouched (except for the rollback attempt) and returns 400.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The restored snapshot and the automatic rollback snapshot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConfigSnapshotRestoreResponse" }
+        "400":
+          description: >-
+            The snapshot id is invalid, or the snapshot is missing/corrupt or
+            cannot be applied. `code` is `invalid_snapshot_id` or
+            `invalid_snapshot`; live configuration is not left half-applied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No snapshot with that id exists.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Restoring failed and the rollback snapshot could not restore the previous configuration.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /config/snapshots/{id}:
+    delete:
+      summary: Delete a configuration snapshot
+      description: >-
+        Requires the unrestricted admin token. Deletes only the named snapshot
+        directory; other snapshots are unaffected. Deleting a missing id is a
+        200 with `deleted: false`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Whether a snapshot was deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: { type: boolean }
+        "400":
+          description: The snapshot id is invalid (empty, contains path separators or `..`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The snapshot directory could not be removed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /config/templates:
+    get:
+      summary: List built-in configuration templates
+      description: >-
+        Requires the unrestricted admin token. Lists the built-in templates
+        (`baseline`, `development`, `production`) with id, name, description
+        and the files each will overwrite (`policy.toml` and
+        `execution_limits.toml`). Definitions are shared with the desktop UI
+        through `src/lib/config-templates.json`.
+      responses:
+        "200":
+          description: Built-in templates in fixed order.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ConfigTemplateInfo" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /config/templates/apply:
+    post:
+      summary: Apply a built-in configuration template
+      description: >-
+        Requires the unrestricted admin token. Writes exactly `policy.toml` and
+        `execution_limits.toml` with the selected template after taking an
+        automatic `pre-template` snapshot, whose id is returned for undo. A
+        failed write rolls the previous configuration back from that snapshot.
+        An unknown template is refused with 400 and writes nothing.
+        `policy.toml` applies live; `execution_limits.toml` is read when the
+        daemon starts, so limits changes need a daemon restart.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConfigTemplateApplyRequest" }
+      responses:
+        "200":
+          description: The applied template and the automatic rollback snapshot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConfigTemplateApplyResponse" }
+        "400":
+          description: Unknown `templateId`. Nothing was written.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: Writing the template failed; the previous configuration was restored from the pre-template snapshot when possible.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /webdav/config:
+    get:
+      summary: Read desktop WebDAV backup configuration and status
+      description: >-
+        Requires the unrestricted admin token. Returns the desktop encrypted
+        backup configuration (`webdav_sync.json`): enabled flag, URL, username,
+        remote path, whether each password is configured, and the desktop
+        backup status. Secrets are never returned. This is the status for the
+        desktop format; `GET /webdav/status` remains the versioned CLI sync
+        status from `webdav.toml`.
+      responses:
+        "200":
+          description: Desktop WebDAV configuration and status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DesktopWebDavConfigView" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    put:
+      summary: Update desktop WebDAV backup configuration
+      description: >-
+        Requires the unrestricted admin token. Updates non-secret fields and
+        the two write-only passwords with retain (absent or empty), explicit
+        clear (`clear_password` / `clear_sync_password`), or replace semantics.
+        Credentials are stored in the credential vault and never written to
+        the config file, the response or logs. If a credential write or delete
+        is needed while the vault is locked, the request returns 409 and
+        nothing is saved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DesktopWebDavUpdateRequest" }
+      responses:
+        "200":
+          description: The saved configuration and current status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DesktopWebDavConfigView" }
+        "400":
+          description: Invalid URL, remote path, conflicting clear/replace flags, or enabled without a sync encryption password.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: A credential change requires an unlocked credential vault. Nothing was saved; unlock the vault and retry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: Saving the desktop WebDAV configuration failed; credentials changed by this request were rolled back when possible.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /webdav/test:
+    post:
+      summary: Test the desktop WebDAV backup connection
+      description: >-
+        Requires the unrestricted admin token. Ensures the parent collections
+        exist and sends a PROPFIND to the saved configuration's parent
+        collection. Works even while `enabled` is false, matching the desktop
+        panel. Returns the updated status on success; a wrong password or
+        timeout is 502 and records a failed status.
+      responses:
+        "200":
+          description: Connection test succeeded; status updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DesktopWebDavStatus" }
+        "400":
+          description: Configuration is missing or invalid (for example no URL or bad remote path).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: A configured credential exists in the vault but the vault is locked. Unlock it and retry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The WebDAV endpoint refused authentication, timed out, or answered with an error.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /webdav/push:
+    post:
+      summary: Upload an encrypted desktop backup to WebDAV
+      description: >-
+        Requires the unrestricted admin token. Requires `enabled: true`, a sync
+        encryption password in the vault and the portable config files. Builds
+        the same encrypted JSON snapshot the desktop app uploads, PUTs it to
+        `remote_path` as `application/octet-stream`, and updates status.
+      responses:
+        "200":
+          description: Upload succeeded; status updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DesktopWebDavStatus" }
+        "400":
+          description: WebDAV is disabled, configuration is invalid, the sync encryption password is missing, or the backup exceeds the 20 MiB limit.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: A required credential exists in the vault but the vault is locked.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The WebDAV upload failed (network error, timeout or non-2xx response).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /webdav/pull:
+    post:
+      summary: Download and validate the remote backup without restoring it
+      description: >-
+        Requires the unrestricted admin token. Downloads the encrypted desktop
+        backup from `remote_path`, decrypts and validates it with the sync
+        encryption password, and saves the encrypted bytes under the config
+        directory's `webdav-downloads/` folder as a download id. Live
+        configuration files are not modified; only `POST /webdav/restore`
+        applies a backup.
+      responses:
+        "200":
+          description: The verified download and its local path.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DesktopWebDavPullResult" }
+        "400":
+          description: Invalid configuration, missing sync password, or the downloaded backup is corrupt or cannot be decrypted (wrong password).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: A required credential exists in the vault but the vault is locked.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The download could not be written locally.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The WebDAV download failed (network error, timeout or non-2xx response).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /webdav/restore:
+    post:
+      summary: Restore portable configuration from a desktop WebDAV backup
+      description: >-
+        Requires the unrestricted admin token. With `download_id` it restores
+        the previously pulled backup; otherwise it downloads, decrypts and
+        validates the current remote backup. Either way it first creates an
+        automatic `pre-cloud-restore` snapshot, then overwrites portable
+        configuration and returns its id as `backup_id` so the restore can be
+        undone via `POST /config/snapshots/{id}/restore`; a partial write rolls
+        back. The body is read as `Option<Json<…>>`, so a body that does not parse
+        (malformed JSON or a wrong field type) is treated as absent and the
+        current remote backup is restored (see the note on body handling at the
+        top of this document).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DesktopWebDavRestoreRequest" }
+      responses:
+        "200":
+          description: The restore completed and reports which backup was applied and its rollback snapshot id.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DesktopWebDavRestoreResult" }
+        "400":
+          description: Invalid configuration or download id, missing sync password, or a corrupt/undecryptable backup.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: A required credential exists in the vault but the vault is locked.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Applying the backup failed; the previous configuration is restored from the pre-restore snapshot when possible.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The WebDAV download failed (network error, timeout or non-2xx response).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /containers/runtimes:
+    get:
+      summary: List local container runtimes and availability
+      description: >-
+        Requires the unrestricted admin token. Reports each known runtime
+        (`docker`, `wslc`, `apple`) with its resolved binary, whether this host
+        supports it, whether it is installed, whether auto-selection would pick
+        it, service state and the start command. Read-only: it starts no
+        service and runs no container command. When no runtime is available,
+        `selected` is null and `reason` explains what could be installed.
+      responses:
+        "200":
+          description: Runtime availability matrix.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContainerRuntimesResponse" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /containers:
+    get:
+      summary: Discover container and pod exec targets
+      description: >-
+        Requires the unrestricted admin token. Discovery only lists targets;
+        it starts no service and runs no command inside a container. By default
+        only running targets are returned; set `includeStopped=true` to include
+        stopped containers. `runtime` restricts discovery to one runtime
+        (`docker`, `wslc`, `apple`, `k8s` or `auto`); an unknown filter or an
+        explicitly requested runtime that is not installed is 400. Each target
+        carries the platform, context, container id and name, image, status,
+        namespace, `exec_binary` and `exec_args` so clients can quote the
+        target-shell argv themselves. `POST /containers/start-service` remains
+        the explicit action for starting a runtime service.
+      parameters:
+        - name: includeStopped
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+        - name: runtime
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Discovered targets and an optional displayable reason when no runtime is available.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContainersResponse" }
+        "400":
+          description: Unknown runtime filter, or an explicitly requested runtime is missing or unsupported on this host.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The discovery worker failed to run.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }

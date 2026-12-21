@@ -119,10 +119,28 @@ pub fn save_copy_redact_rules(rules: &[CopyRedactRule]) -> Result<()> {
 /// "already redacted" short-circuit — text that mixes placeholders with live
 /// secrets must still have the live secrets redacted.
 pub fn redact_for_clipboard(text: &str) -> String {
-    let rules = load_copy_redact_rules().unwrap_or_else(|_| default_copy_rules());
+    match try_redact_for_clipboard(text) {
+        Ok(redacted) => redacted,
+        Err(_) => apply_copy_redaction(text, &default_copy_rules()),
+    }
+}
 
+/// Apply copy-redaction rules to text, reporting instead of hiding a failure
+/// to load the rules.
+///
+/// `redact_for_clipboard` intentionally keeps the desktop's historical
+/// fail-open-to-defaults behaviour. Callers that gate a clipboard write need
+/// to know the user's rules could not be read: a corrupt rules file must stop
+/// the copy rather than silently redacting against a different rule set. The
+/// error text never contains the text being copied.
+pub fn try_redact_for_clipboard(text: &str) -> Result<String> {
+    let rules = load_copy_redact_rules()?;
+    Ok(apply_copy_redaction(text, &rules))
+}
+
+fn apply_copy_redaction(text: &str, rules: &[CopyRedactRule]) -> String {
     let mut out = text.to_string();
-    for rule in &rules {
+    for rule in rules {
         out = rule
             .pattern
             .replace_all(&out, NoExpand(&rule.replacement))
@@ -311,6 +329,37 @@ mod tests {
     fn empty_string_is_unchanged() {
         let _dir = crate::store::TestConfigDir::new("copyredact-empty");
         assert_eq!(redact_for_clipboard(""), "");
+    }
+
+    #[test]
+    fn reportable_path_errors_on_corrupt_rules_without_falling_back() {
+        let dir = crate::store::TestConfigDir::new("copyredact-corrupt");
+        std::fs::write(dir.join(COPY_REDACT_FILE), "{not json").unwrap();
+        assert!(try_redact_for_clipboard("secret").is_err());
+        // The desktop compatibility helper still falls back to defaults.
+        assert_eq!(
+            redact_for_clipboard("password=hunter2"),
+            "[REDACTED:password]"
+        );
+    }
+
+    #[test]
+    fn reportable_path_keeps_custom_rules_and_empty_input() {
+        let _dir = crate::store::TestConfigDir::new("copyredact-reportable");
+        let custom = vec![CopyRedactRule {
+            pattern: Regex::new(r"tok-[0-9]+").unwrap(),
+            replacement: "[REDACTED:custom]".into(),
+        }];
+        save_copy_redact_rules(&custom).unwrap();
+        assert_eq!(
+            try_redact_for_clipboard("a tok-42 b").unwrap(),
+            "a [REDACTED:custom] b"
+        );
+        assert_eq!(try_redact_for_clipboard("").unwrap(), "");
+        assert_eq!(
+            try_redact_for_clipboard("普通中文\n第二行").unwrap(),
+            "普通中文\n第二行"
+        );
     }
 
     #[test]

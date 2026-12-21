@@ -47,8 +47,8 @@ use agent2ssh::notify::{
     WebhookEvent,
 };
 use agent2ssh::playbook::{
-    delete_playbook_core, dry_run_playbook, list_playbooks_core,
-    run_playbook_core_with_source_and_approved_steps, save_playbook_core, validate_playbook,
+    delete_playbook_core, dry_run_playbook_definition, list_playbooks_core, load_playbook_core,
+    run_playbook_definition_with_source_and_approved_steps, save_playbook_core, validate_playbook,
     Playbook, PlaybookDryRun, PlaybookRunResult,
 };
 use agent2ssh::redaction::{
@@ -1207,6 +1207,134 @@ fn refresh_execution_limits(limiter: &mut ExecutionLimiter) {
 /// the host the daemon runs on, and a token scoped to a few hosts has no business
 /// turning a runtime on. The core function is the same one the CLI, the MCP tool
 /// and the desktop command call.
+// PA05 · Container discovery
+//
+// Read-only queries over the local container runtimes. Listing never starts a
+// service and never runs a command inside a container; starting a service
+// remains the explicit `POST /containers/start-service` action.
+
+fn no_container_runtime_reason() -> String {
+    use agent2ssh::container_runtime::ContainerRuntime;
+    let mut choices: Vec<String> = ContainerRuntime::ALL
+        .iter()
+        .filter(|runtime| runtime.supported_on_host())
+        .map(|runtime| {
+            format!(
+                "{} ({})",
+                runtime.display_name(),
+                runtime.binary_candidates().join("/")
+            )
+        })
+        .collect();
+    if agent2ssh::container_discovery::is_platform_available(
+        agent2ssh::container_discovery::ContainerPlatform::K8s,
+    ) {
+        choices.push("Kubernetes (kubectl)".to_string());
+    }
+    if choices.is_empty() {
+        "no container runtime is supported on this host".to_string()
+    } else {
+        format!(
+            "no container runtime is available on this host; install one of: {}",
+            choices.join(", ")
+        )
+    }
+}
+
+fn container_runtimes_response(
+    runtimes: Vec<agent2ssh::container_runtime::ContainerRuntimeInfo>,
+) -> serde_json::Value {
+    let selected = runtimes
+        .iter()
+        .find(|info| info.selected)
+        .map(|info| info.runtime.id().to_string());
+    let reason = if selected.is_none() && !runtimes.iter().any(|info| info.available) {
+        Some(no_container_runtime_reason())
+    } else {
+        None
+    };
+    serde_json::json!({
+        "runtimes": runtimes,
+        "selected": selected,
+        "reason": reason,
+    })
+}
+
+fn containers_response(
+    containers: Vec<agent2ssh::container_discovery::ContainerDiscoveryTarget>,
+    any_local_runtime: bool,
+    kubernetes_available: bool,
+) -> serde_json::Value {
+    let reason = if containers.is_empty() && !any_local_runtime && !kubernetes_available {
+        Some(no_container_runtime_reason())
+    } else {
+        None
+    };
+    serde_json::json!({
+        "containers": containers,
+        "reason": reason,
+    })
+}
+
+async fn container_runtimes(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    Ok(Json(container_runtimes_response(
+        agent2ssh::container_runtime::infos(),
+    )))
+}
+
+#[derive(Deserialize, Default)]
+struct ContainersQuery {
+    #[serde(default, rename = "includeStopped", alias = "include_stopped")]
+    include_stopped: Option<bool>,
+    #[serde(default)]
+    runtime: Option<String>,
+}
+
+async fn containers_list(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Query(query): Query<ContainersQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let include_stopped = query.include_stopped.unwrap_or(false);
+    let runtime = query
+        .runtime
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    // Reject an unknown filter before spawning any probe.
+    agent2ssh::container_discovery::RuntimeFilter::parse(runtime.as_deref())
+        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
+    let probe_runtime = runtime.clone();
+    let targets = tokio::task::spawn_blocking(move || {
+        agent2ssh::container_discovery::discover_containers(
+            include_stopped,
+            probe_runtime.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("container discovery task failed: {error}"),
+        )
+    })?
+    .map_err(|error| err(StatusCode::BAD_REQUEST, format!("{error:#}")))?;
+    let runtimes = agent2ssh::container_runtime::infos();
+    let any_local = runtimes.iter().any(|info| info.available);
+    let k8s = agent2ssh::container_discovery::is_platform_available(
+        agent2ssh::container_discovery::ContainerPlatform::K8s,
+    );
+    Ok(Json(containers_response(targets, any_local, k8s)))
+}
+
 async fn containers_start_service(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -1402,6 +1530,11 @@ struct PlaybookRunBody {
     change_id: Option<String>,
     #[serde(default)]
     source: Option<String>,
+    /// Optional expected definition from a client that previewed and confirmed
+    /// a specific version (capability `playbooks.run_expected`). When present,
+    /// the run is refused with 409 unless the stored definition is identical.
+    #[serde(default)]
+    expected_playbook: Option<serde_json::Value>,
 }
 #[derive(Deserialize, Default)]
 struct PlaybookDryRunBody {
@@ -1411,6 +1544,12 @@ struct PlaybookDryRunBody {
     playbook: Option<String>,
     #[serde(default)]
     params: Option<HashMap<String, String>>,
+    /// Optional expected definition from a client that loaded a specific
+    /// version (capability `playbooks.dry_run_expected`). When present, the
+    /// preview is refused with 409 unless the stored definition is identical;
+    /// the comparison and the resolution then use that one snapshot.
+    #[serde(default)]
+    expected_playbook: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 struct ExecPreviewBody {
@@ -1472,7 +1611,11 @@ async fn health() -> Json<serde_json::Value> {
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
                          "secrets.change-password", "forwards.stats", "netcatty.import", "sftp.terminal.read", "sftp.terminal.resume",
-                         "playbooks.write", "integrations.mcp", "integrations.skills", "cli.path",
+                         "playbooks.write", "playbooks.run_expected",
+                         "playbooks.dry_run_expected", "redact.clipboard",
+                         "config.snapshots", "config.templates", "webdav.sync",
+                         "containers.discover", "integrations.mcp",
+                         "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list"],
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -2519,6 +2662,49 @@ async fn redact_rules_reset(
     reset_default_rules()
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     Ok(Json(list_redact_rules()))
+}
+
+// PA14 · Copy redaction
+//
+// Distinct from `/redact/rules`: this endpoint applies the copy-specific
+// rules in `copy_redact_rules.json` (seeded once, editable by the user), not
+// the audit/log redaction rules managed through `/redact/rules`. Neither the
+// request text nor the redacted result is logged, audited, or echoed in an
+// error: a failure names only the rule file being unavailable.
+
+const REDACT_CLIPBOARD_MAX_BYTES: usize = 1024 * 1024;
+
+#[derive(Deserialize)]
+struct RedactClipboardBody {
+    text: String,
+}
+
+async fn redact_clipboard(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<RedactClipboardBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    if body.text.len() > REDACT_CLIPBOARD_MAX_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(ErrorBody::coded(
+                "payload_too_large",
+                format!("text exceeds the {REDACT_CLIPBOARD_MAX_BYTES} byte limit"),
+            )),
+        ));
+    }
+    match agent2ssh::copy_redact::try_redact_for_clipboard(&body.text) {
+        Ok(redacted) => Ok(Json(serde_json::json!({ "redacted": redacted }))),
+        Err(_) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody::coded(
+                "redact_rules_unavailable",
+                "copy redaction rules are unavailable; abort the clipboard copy",
+            )),
+        )),
+    }
 }
 
 async fn highlight_rules_list(
@@ -4748,6 +4934,158 @@ async fn webdav_sync_status_handler(
         .map_err(|e| err(StatusCode::BAD_GATEWAY, e))
 }
 
+// PA10 · Desktop WebDAV backup sync
+//
+// These routes drive the desktop encrypted-blob format (`webdav_sync.json` +
+// credential vault), not the versioned CLI sync behind `GET /webdav/status`
+// (`webdav.toml`). `pull` only downloads and validates a backup into a local
+// download id without touching live configuration; `restore` is the only route
+// that overwrites portable configuration, and it takes a rollback snapshot
+// first.
+
+fn webdav_error(
+    error: agent2ssh::desktop_webdav::DesktopWebDavError,
+) -> (StatusCode, Json<ErrorBody>) {
+    use agent2ssh::desktop_webdav::DesktopWebDavError as Error;
+    match error {
+        Error::Invalid(message) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody::coded("webdav_invalid", message)),
+        ),
+        Error::Locked(message) => (
+            StatusCode::CONFLICT,
+            Json(ErrorBody::coded("credential_store_locked", message)),
+        ),
+        Error::Backup(message) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody::coded("invalid_backup", message)),
+        ),
+        Error::Remote(message) => (
+            StatusCode::BAD_GATEWAY,
+            Json(ErrorBody::coded("webdav_remote_error", message)),
+        ),
+        Error::Storage(message) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody::coded("webdav_storage_error", message)),
+        ),
+    }
+}
+
+async fn webdav_config_get(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavConfigView>, (StatusCode, Json<ErrorBody>)>
+{
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    Ok(Json(agent2ssh::desktop_webdav::desktop_config_view()))
+}
+
+#[derive(Deserialize)]
+struct WebDavConfigPutBody {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default, alias = "remotePath")]
+    remote_path: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default, alias = "clearPassword")]
+    clear_password: bool,
+    #[serde(default, alias = "syncPassword")]
+    sync_password: Option<String>,
+    #[serde(default, alias = "clearSyncPassword")]
+    clear_sync_password: bool,
+}
+
+async fn webdav_config_put(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<WebDavConfigPutBody>,
+) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavConfigView>, (StatusCode, Json<ErrorBody>)>
+{
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let update = agent2ssh::desktop_webdav::WebDavConfigUpdate {
+        enabled: body.enabled,
+        url: body.url,
+        username: body.username,
+        remote_path: body.remote_path,
+        password: body.password,
+        clear_password: body.clear_password,
+        sync_password: body.sync_password,
+        clear_sync_password: body.clear_sync_password,
+    };
+    agent2ssh::desktop_webdav::desktop_apply_config_update(update)
+        .map(Json)
+        .map_err(webdav_error)
+}
+
+async fn webdav_test(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavStatus>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::desktop_webdav::desktop_test_connection()
+        .await
+        .map(Json)
+        .map_err(webdav_error)
+}
+
+async fn webdav_push_handler(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavStatus>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::desktop_webdav::desktop_push()
+        .await
+        .map(Json)
+        .map_err(webdav_error)
+}
+
+async fn webdav_pull_handler(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavPullResult>, (StatusCode, Json<ErrorBody>)>
+{
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::desktop_webdav::desktop_pull()
+        .await
+        .map(Json)
+        .map_err(webdav_error)
+}
+
+#[derive(Deserialize, Default)]
+struct WebDavRestoreBody {
+    #[serde(default, alias = "downloadId")]
+    download_id: Option<String>,
+}
+
+async fn webdav_restore_handler(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    body: Option<Json<WebDavRestoreBody>>,
+) -> Result<
+    Json<agent2ssh::desktop_webdav::DesktopWebDavRestoreResult>,
+    (StatusCode, Json<ErrorBody>),
+> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let download_id = body
+        .and_then(|Json(body)| body.download_id)
+        .filter(|id| !id.trim().is_empty());
+    agent2ssh::desktop_webdav::desktop_restore(download_id.as_deref())
+        .await
+        .map(Json)
+        .map_err(webdav_error)
+}
+
 // ── Webhook config ───────────────────────────────────────────────────────────
 
 async fn get_webhook_config(
@@ -4797,15 +5135,31 @@ async fn run_playbook(
         &format!("playbook:{}", body.playbook),
     )
     .await?;
+    // Snapshot the stored definition once. Dry-run resolution, risk analysis,
+    // any approval wait and the final execution all use this one snapshot, so
+    // an edit or delete by another client after this point cannot change what
+    // runs. The lock for playbooks.toml is not held here or while waiting for
+    // an approval: only the short read/write in the store takes it.
+    let playbook =
+        load_playbook_core(&body.playbook).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    if let Some(expected) = body.expected_playbook.as_ref() {
+        let expected: Playbook = serde_json::from_value(expected.clone()).map_err(|e| {
+            err(
+                StatusCode::BAD_REQUEST,
+                format!("invalid expected_playbook: {e}"),
+            )
+        })?;
+        if expected != playbook {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "playbook definition changed since the preview; reload, preview and confirm again",
+            ));
+        }
+    }
     let params_for_dry_run = body.params.clone().unwrap_or_default();
-    let dry_run = dry_run_playbook(&body.playbook, &params_for_dry_run)
+    let dry_run = dry_run_playbook_definition(&playbook, &params_for_dry_run)
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    let playbook_risk_override = list_playbooks_core().ok().and_then(|playbooks| {
-        playbooks
-            .into_iter()
-            .find(|playbook| playbook.name == body.playbook)
-            .and_then(|playbook| playbook.risk_override)
-    });
+    let playbook_risk_override = playbook.risk_override;
     let force = body.force;
     let mut approved_steps = Vec::new();
     let tags = targets
@@ -4848,8 +5202,8 @@ async fn run_playbook(
             approved_steps.push(step.step);
         }
     }
-    run_playbook_core_with_source_and_approved_steps(
-        &body.playbook,
+    run_playbook_definition_with_source_and_approved_steps(
+        &playbook,
         &body.host,
         force,
         body.params.as_ref(),
@@ -4879,8 +5233,27 @@ async fn dry_run_playbook_handler(
             ));
         }
     }
+    // Snapshot the stored definition once: the expected-definition check and
+    // the template resolution must see the same authoritative copy. A 409
+    // here means the preview would have shown commands from another version;
+    // nothing is executed by a dry-run handler either way.
+    let playbook = load_playbook_core(&name).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    if let Some(expected) = body.expected_playbook.as_ref() {
+        let expected: Playbook = serde_json::from_value(expected.clone()).map_err(|e| {
+            err(
+                StatusCode::BAD_REQUEST,
+                format!("invalid expected_playbook: {e}"),
+            )
+        })?;
+        if expected != playbook {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "playbook definition changed since it was loaded; reload and preview again",
+            ));
+        }
+    }
     let params = body.params.unwrap_or_default();
-    dry_run_playbook(&name, &params)
+    dry_run_playbook_definition(&playbook, &params)
         .map(Json)
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))
 }
@@ -4990,6 +5363,195 @@ async fn config_import_preview(
     preview_team_config_import(&export)
         .map(Json)
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+}
+
+// PA11 · Config snapshots
+//
+// Backed by the same local `backups/` store the desktop panel uses. A restore
+// first captures a fresh "pre-restore" snapshot and returns its id so the
+// caller can undo the restore itself. None of these routes requires WebDAV.
+
+async fn config_snapshots_list(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<Vec<agent2ssh::webdav_sync::ConfigSnapshotInfo>>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::webdav_sync::list_config_snapshots()
+        .map(Json)
+        .map_err(|error| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to list config snapshots: {error}"),
+            )
+        })
+}
+
+#[derive(Deserialize)]
+struct ConfigSnapshotCreateBody {
+    #[serde(default)]
+    label: Option<String>,
+}
+
+async fn config_snapshot_create(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<ConfigSnapshotCreateBody>,
+) -> Result<Json<agent2ssh::webdav_sync::ConfigSnapshotInfo>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let label = body
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or("manual");
+    agent2ssh::webdav_sync::create_named_snapshot(label)
+        .map(Json)
+        .map_err(|error| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to create config snapshot: {error}"),
+            )
+        })
+}
+
+fn validate_snapshot_id(id: &str) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody::coded(
+                "invalid_snapshot_id",
+                "invalid snapshot id",
+            )),
+        ));
+    }
+    Ok(())
+}
+
+fn snapshot_restore_error(error: anyhow::Error) -> (StatusCode, Json<ErrorBody>) {
+    let text = format!("{error:#}");
+    if text.contains("rollback failed") {
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("restore failed and rollback failed: {text}"),
+        );
+    }
+    let code = if text.contains("failed to read")
+        || text.contains("failed to parse")
+        || text.contains("snapshot manifest")
+        || text.contains("snapshot contains")
+        || text.contains("snapshot entry")
+        || text.contains("non-regular")
+        || text.contains("restore")
+    {
+        "invalid_snapshot"
+    } else {
+        "snapshot_restore_failed"
+    };
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ErrorBody::coded(
+            code,
+            format!("failed to restore config snapshot: {text}"),
+        )),
+    )
+}
+
+async fn config_snapshot_restore(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    validate_snapshot_id(&id)?;
+    let snapshot_dir = agent2ssh::store::config_dir()
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .join("backups")
+        .join(&id);
+    if !snapshot_dir.is_dir() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody::coded(
+                "snapshot_not_found",
+                format!("config snapshot '{id}' does not exist"),
+            )),
+        ));
+    }
+    let result = agent2ssh::webdav_sync::restore_config_snapshot_with_rollback(&id)
+        .map_err(snapshot_restore_error)?;
+    Ok(Json(serde_json::json!({
+        "restored": result.restored,
+        "rollback_snapshot_id": result.rollback_snapshot.id,
+        "rollback_snapshot": result.rollback_snapshot,
+    })))
+}
+
+async fn config_snapshot_delete(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    validate_snapshot_id(&id)?;
+    let dir = agent2ssh::store::config_dir()
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .join("backups")
+        .join(&id);
+    let existed = dir.is_dir();
+    agent2ssh::webdav_sync::delete_config_snapshot(&id).map_err(|error| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to delete config snapshot: {error}"),
+        )
+    })?;
+    Ok(Json(serde_json::json!({ "deleted": existed })))
+}
+
+// PA12 · Config templates
+
+async fn config_templates_list(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<Vec<agent2ssh::config_templates::ConfigTemplateInfo>>, (StatusCode, Json<ErrorBody>)>
+{
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    Ok(Json(agent2ssh::config_templates::template_infos()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigTemplateApplyBody {
+    #[serde(alias = "template_id")]
+    template_id: String,
+}
+
+async fn config_templates_apply(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<ConfigTemplateApplyBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let template = agent2ssh::config_templates::find_template(body.template_id.trim())
+        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
+    let files = agent2ssh::config_templates::template_files(&template);
+    let applied_names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    let rollback = agent2ssh::webdav_sync::apply_config_template(&files).map_err(|error| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to apply config template: {error}"),
+        )
+    })?;
+    Ok(Json(serde_json::json!({
+        "template_id": template.id,
+        "applied_files": applied_names,
+        "rollback_snapshot_id": rollback.id,
+        "rollback_snapshot": rollback,
+    })))
 }
 
 async fn proxy_exec(
@@ -7076,6 +7638,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(health))
         .route("/metrics", get(metrics))
         .route("/metrics/trend", get(metrics_trend))
+        .route("/containers/runtimes", get(container_runtimes))
+        .route("/containers", get(containers_list))
         .route("/containers/start-service", post(containers_start_service))
         .route("/gate", get(gate_status))
         .route("/gate/pause", post(gate_pause))
@@ -7112,6 +7676,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/redact/rules/update", post(redact_rules_update))
         .route("/redact/rules/delete", post(redact_rules_delete))
         .route("/redact/rules/reset", post(redact_rules_reset))
+        .route("/redact/clipboard", post(redact_clipboard))
         .route(
             "/highlight/rules",
             get(highlight_rules_list).post(highlight_rules_add),
@@ -7233,6 +7798,17 @@ async fn main() -> anyhow::Result<()> {
         .route("/config/import", post(config_import))
         .route("/config/import/preview", post(config_import_preview))
         .route(
+            "/config/snapshots",
+            get(config_snapshots_list).post(config_snapshot_create),
+        )
+        .route(
+            "/config/snapshots/{id}/restore",
+            post(config_snapshot_restore),
+        )
+        .route("/config/snapshots/{id}", delete(config_snapshot_delete))
+        .route("/config/templates", get(config_templates_list))
+        .route("/config/templates/apply", post(config_templates_apply))
+        .route(
             "/webhook/config",
             get(get_webhook_config).put(set_webhook_config),
         )
@@ -7244,6 +7820,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/ssh-sync/diff", get(ssh_sync_diff))
         .route("/ssh-sync/export", post(ssh_sync_export_handler))
         .route("/webdav/status", get(webdav_sync_status_handler))
+        .route(
+            "/webdav/config",
+            get(webdav_config_get).put(webdav_config_put),
+        )
+        .route("/webdav/test", post(webdav_test))
+        .route("/webdav/push", post(webdav_push_handler))
+        .route("/webdav/pull", post(webdav_pull_handler))
+        .route("/webdav/restore", post(webdav_restore_handler))
         .route("/secrets/status", get(get_secrets_status))
         .route("/secrets/unlock", post(post_secrets_unlock))
         .route("/secrets/change-password", post(post_change_password))
@@ -8380,6 +8964,24 @@ denied_commands = ["rm *"]
     }
 
     #[test]
+    #[test]
+    fn container_responses_report_a_reason_when_nothing_is_available() {
+        let runtimes = container_runtimes_response(Vec::new());
+        assert_eq!(runtimes["selected"], serde_json::Value::Null);
+        let reason = runtimes["reason"].as_str().expect("reason for no runtime");
+        assert!(!reason.is_empty());
+        assert_eq!(runtimes["runtimes"], serde_json::json!([]));
+        let containers = containers_response(Vec::new(), false, false);
+        assert_eq!(containers["containers"], serde_json::json!([]));
+        let reason = containers["reason"]
+            .as_str()
+            .expect("reason for no containers");
+        assert!(!reason.is_empty());
+        // A genuine empty list on an available runtime has no reason.
+        let genuine = containers_response(Vec::new(), true, false);
+        assert_eq!(genuine["reason"], serde_json::Value::Null);
+    }
+
     fn health_declares_the_p1_contract_capabilities() {
         with_temp_config(|| {
             let body = tokio::runtime::Runtime::new().unwrap().block_on(health()).0;

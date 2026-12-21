@@ -706,4 +706,22 @@ mod tests {
         );
         assert_eq!(target_shell_profile(home, "/bin/sh"), home.join(".profile"));
     }
+
+    #[test]
+    fn path_contains_dir_uses_the_platform_separator() {
+        // `join_paths` emits the platform separator (`:` on Unix, `;` on
+        // Windows), so this fails on Unix if the split character is wrong.
+        // The helper is private to this module, so the test lives here rather
+        // than in the Tauri command tests that cannot name it.
+        let dir = std::env::temp_dir();
+        let raw = std::env::join_paths([dir.as_path(), Path::new("/no-such-agent2ssh-dir")])
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            path_contains_dir(&raw, &dir),
+            "expected {raw} to contain the temp dir"
+        );
+        assert!(!path_contains_dir("/no-such-a:/no-such-b", &dir));
+    }
 }

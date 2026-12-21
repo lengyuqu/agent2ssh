@@ -974,6 +974,13 @@ pub struct McpIntegrationStatus {
     pub needs_rebind: bool,
     pub config_path: String,
     pub backup_path: Option<String>,
+    /// Path of the `agent2ssh-mcp` program this build would register. This is
+    /// the MCP **server program**, not a registration command: it is resolved
+    /// with the same semantics as `McpAgentConfigStatus::recommended_command`
+    /// (next to the running executable first, then `PATH`), and falls back to
+    /// the bare name `agent2ssh-mcp` when neither yields a file. Clients quote
+    /// it themselves according to their platform's shell rules.
+    pub recommended_command: String,
 }
 
 /// Stable backup name beside the client config. Unlike the timestamped
@@ -993,16 +1000,52 @@ fn existing_integration_backup(path: &Path) -> Option<PathBuf> {
     backup.is_file().then_some(backup)
 }
 
+/// Stable marker beside a client config that records "the original config
+/// file did not exist before agent2ssh first configured this client".
+///
+/// Without it, a config created from nothing by the first configure becomes,
+/// on a later rebind, indistinguishable from a pre-existing user file: the
+/// rebind would back up our own entry and uninstall would restore it, leaving
+/// `configured: true`. Like the backup, the marker is created once and kept
+/// across configure/rebind/restart until uninstall completes.
+fn integration_absent_marker(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config".to_string());
+    path.with_file_name(format!("{name}.agent2ssh.absent"))
+}
+
+fn integration_origin_was_absent(path: &Path) -> bool {
+    integration_absent_marker(path).is_file()
+}
+
 fn ensure_integration_backup(path: &Path) -> Result<Option<PathBuf>> {
-    if !path.is_file() {
+    let backup = integration_backup_path(path);
+    if backup.is_file() {
+        return Ok(Some(backup));
+    }
+    // The original was absent: never back up the file we are about to create
+    // (or later rewrite), no matter how many times the client is reconfigured.
+    if integration_origin_was_absent(path) {
         return Ok(None);
     }
-    let backup = integration_backup_path(path);
-    if !backup.is_file() {
-        let bytes = std::fs::read(path)?;
-        write_config_atomic(&backup, &bytes)?;
+    if !path.is_file() {
+        write_config_atomic(&integration_absent_marker(path), b"absent\n")?;
+        return Ok(None);
     }
+    let bytes = std::fs::read(path)?;
+    write_config_atomic(&backup, &bytes)?;
     Ok(Some(backup))
+}
+
+/// The MCP server program a client should register, matching
+/// `McpAgentConfigStatus::recommended_command`: the resolved binary next to
+/// this executable or on `PATH`, otherwise the bare program name.
+fn recommended_mcp_command() -> String {
+    resolve_mcp_binary_path()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| "agent2ssh-mcp".to_string())
 }
 
 fn integration_command_matches(current: Option<&str>, recommended: Option<&str>) -> bool {
@@ -1047,6 +1090,7 @@ fn mcp_integration_status(
         needs_rebind,
         config_path: candidate.config_path.display().to_string(),
         backup_path,
+        recommended_command: recommended_mcp_command(),
     }
 }
 
@@ -1090,6 +1134,7 @@ pub fn configure_mcp_integration(
         return Ok(current);
     }
     let backup_existed = existing_integration_backup(&candidate.config_path).is_some();
+    let marker_existed = integration_origin_was_absent(&candidate.config_path);
     let binding_key = create_mcp_binding_key(candidate.source).map_err(|error| {
         IntegrationError::Internal(format!("failed to create MCP binding key: {error}"))
     })?;
@@ -1120,6 +1165,9 @@ pub fn configure_mcp_integration(
         if !backup_existed {
             let _ = std::fs::remove_file(integration_backup_path(&candidate.config_path));
         }
+        if !marker_existed {
+            let _ = std::fs::remove_file(integration_absent_marker(&candidate.config_path));
+        }
         return Err(IntegrationError::Invalid(format!(
             "failed to write {}: {error}",
             candidate.config_path.display()
@@ -1135,6 +1183,7 @@ pub fn uninstall_mcp_integration(
 ) -> Result<McpIntegrationStatus, IntegrationError> {
     let candidate =
         find_candidate(client_id).map_err(|error| IntegrationError::Unknown(error.to_string()))?;
+    let marker = integration_absent_marker(&candidate.config_path);
     if let Some(backup) = existing_integration_backup(&candidate.config_path) {
         let bytes = std::fs::read(&backup).map_err(|error| {
             IntegrationError::Internal(format!(
@@ -1149,7 +1198,12 @@ pub fn uninstall_mcp_integration(
             ))
         })?;
         let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::remove_file(&marker);
     } else if candidate.config_path.is_file() {
+        // Either the original file was absent (recorded by the marker), or a
+        // legacy install left no backup. Remove only our own entry; if nothing
+        // else is left, delete the file we created. Never restore our own
+        // entry as if it were the user's original.
         let removed = match candidate.format {
             McpConfigFormat::Json => uninstall_json(&candidate.config_path),
             McpConfigFormat::Toml => uninstall_toml(&candidate.config_path),
@@ -1163,6 +1217,11 @@ pub fn uninstall_mcp_integration(
         if removed {
             remove_config_if_empty(&candidate.config_path);
         }
+        if marker.is_file() {
+            let _ = std::fs::remove_file(&marker);
+        }
+    } else if marker.is_file() {
+        let _ = std::fs::remove_file(&marker);
     }
     let recommended = resolve_mcp_binary_path()
         .ok()
