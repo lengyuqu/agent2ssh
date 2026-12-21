@@ -2,7 +2,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Lock,
-  LockOpen,
+  KeyRound,
   RadioTower,
   Server,
   ShieldAlert,
@@ -201,9 +201,9 @@ function Dashboard({
           onClick={() => onNavigateModule("audit")}
         />
         <StatCard
-          icon={secretsLocked ? <Lock size={13} /> : <LockOpen size={13} />}
+          icon={secretsLocked ? <Lock size={13} /> : <KeyRound size={13} />}
           label={t("Credential store")}
-          value={secretsLocked ? t("Locked") : t("Unlocked")}
+          value={secretsLocked ? t("Recover credentials") : t("Ready")}
           tone={secretsLocked ? "warning" : "success"}
           onClick={
             secretsLocked

@@ -14,7 +14,7 @@ public sealed partial class MainWindow
         {
             var current = await source.Credentials(ct);
             credentials = current;
-            if (current.Unlocked) return;
+            if (current.Ready || current.KeyMissing) return;
             bool initialize = !current.Initialized;
             string title = initialize ? "设置主密码" : "解锁凭据库";
             var password = SecretField("MasterPassword", "主密码");

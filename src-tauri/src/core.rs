@@ -398,7 +398,7 @@ fn require_host_credentials_unlocked(
     let has_credential_change = host.password.is_some()
         || host.passphrase.is_some()
         || renamed.is_some_and(|old| old.password.is_some() || old.passphrase.is_some());
-    if has_credential_change && !crate::secrets::is_unlocked() {
+    if has_credential_change && !crate::secrets::can_store_credentials() {
         return Err(HostWriteError::Conflict(
             "unlock the credential store before changing saved host credentials".into(),
         )
@@ -584,7 +584,7 @@ pub fn write_proxy_core(mut proxy: ProxyProfile) -> Result<ProxyProfile> {
     let has_password = previous.is_some_and(|item| item.password.is_some());
     let clear_password = password.as_deref() == Some("") && has_password;
     if (clear_password || password.as_deref().is_some_and(|value| !value.is_empty()))
-        && !crate::secrets::is_unlocked()
+        && !crate::secrets::can_store_credentials()
     {
         return Err(HostWriteError::Conflict(
             "unlock the credential store before changing the saved proxy password".into(),

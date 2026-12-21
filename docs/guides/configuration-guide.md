@@ -16,7 +16,9 @@ Agent2SSH 的所有配置和数据文件存储在 `~/.agent2ssh/` 目录下。�
   audit.jsonl      # 执行审计日志（自动追加）
   app.log          # 结构化诊断日志（JSONL，自动轮转，写前脱敏）
   daemon.log       # daemon 的 stdout/stderr（原样落盘，不脱敏，仅在 spawn 新进程时按大小轮转）
-  secrets.enc      # App 自建加密凭据库（主密码派生密钥，自动管理）
+  secrets.enc      # 加密凭据库，首次保存凭据时自动创建
+  secrets-*.key    # 系统密钥存储不可用时的本机私有密钥
+  autounlock-*.bin # Windows DPAPI 保护的密钥
   known_hosts.json # SSH 主机指纹信任记录（自动管理）
   .hosts.lock      # hosts.json 跨进程写锁（自动管理）
   .audit.lock      # audit.jsonl 跨进程追加锁（自动管理）
@@ -144,16 +146,11 @@ JSON 格式，包含 `hosts` 数组，也可以包含由桌面端代理管理页
 }
 ```
 
-私钥口令由桌面端录入后保存在 `secrets.enc`，`hosts.json` 中仅保留
-`$agent2ssh-secret$` 引用；凭据库未解锁时，程序会拒绝新增明文私钥口令。
-主机密码、私钥口令和代理密码均遵循同一策略：凭据库锁定或加密失败时，
-配置保存会失败，不会将新凭据作为明文写入。旧版 `--password` 脚本也需要先
-解锁凭据库或设置 `AGENT2SSH_MASTER_PASSWORD`；推荐使用 `--password-stdin`，
-避免密码出现在进程参数中。旧配置若已有明文凭据，锁库时保留原文件但拒绝
-需要保存该配置的操作；解锁后会尝试迁移，旧备份中的明文不会自动清除。
-`host import-config` 跳过已有的同名主机，保留其所有字段及凭据；新别名才会导入。
-首次交互式设置主密码时，CLI、Tauri 桌面设置和 macOS 原生版都会要求再次输入并核对。CLI 通过
-`--password`、环境变量或管道提供主密码时保持单次输入，方便既有脚本使用。
+**默认无需主密码。** 首次保存主机密码、私钥口令、代理密码或同步密码时，应用生成随机密钥并自动创建加密凭据库。只查看状态或保存无密码主机不会创建空库。桌面端、daemon、CLI 和 MCP 共用同一配置的凭据。凭据使用 AES-256-GCM 加密保存在 `secrets.enc`，`hosts.json` 仅保留带标签的引用。推荐 CLI 使用 `--password-stdin`。
+
+密钥优先保存在 macOS 钥匙串、Windows DPAPI 或 Linux Secret Service。写入或回读验证失败时，应用会把密钥存入配置目录的 `secrets-<标识>.key`，仅允许当前用户访问。**同时拿到该文件与凭据库即可读取凭据**，共享配置时请排除它们。若已保存的系统密钥后来不可用，请恢复对原密钥的访问。程序不会用新密钥覆盖旧库，也无法凭空补出遗失的密钥。
+
+**升级旧库**时优先读取已有系统密钥。若无法自动读取，在桌面端选择「恢复凭据」或在原生版的「凭据」页输入一次原主密码。成功后当前设备会记住密钥，无需重启已有会话。旧库的主密码仍可用于恢复旧备份。已有明文凭据会在库可写时尝试迁移，旧备份中的明文不会自动清除。`host import-config` 跳过已有同名主机并保留原凭据。
 
 macOS 原生版的「凭据」页显示当前 daemon 的凭据库状态。使用管理令牌可通过 `GET /secrets/status`
 读取状态，或通过 `POST /secrets/unlock` 显式设置主密码（`intent: initialize`）或解锁已有库
@@ -201,7 +198,7 @@ daemon 重启也会清空。现有会话继续运行，`secrets.enc` 保存的�
 - `jump_host` 必须引用已存在的主机别名
 - `proxy_id` 必须引用 `proxies` 中已存在的代理 ID；删除代理时，引用它的主机会自动切换回直连
 - HTTP 代理使用 `CONNECT host:port`；SOCKS5 支持无认证和用户名/密码认证
-- 设置主密码后，代理密码与主机密码会加密存入 `secrets.enc`，`hosts.json` 中只保留 `$agent2ssh-secret$` 引用句柄；未设置主密码前，历史明文会在解锁/设置主密码后迁移
+- 代理密码与主机密码自动加密存入 `secrets.enc`，`hosts.json` 中只保留凭据引用。
 - CLI `host add` 当前不提供代理参数；请通过桌面端 **Proxies** 页面和主机编辑表单维护代理，或在 `hosts.json` 中手动写入 `proxies` 与主机 `proxy_id`
 - `risk_override` 设置为 `"low"` 可以降低该主机上非 `blocked` 命令的风险等级
 - `risk_override` 不能降级 `blocked` 命令；内置或用户规则判定为 `blocked` 的命令仍会被拒绝；显式审批策略、scope、gate 和限额仍会生效
@@ -423,7 +420,7 @@ Get-Content -Raw .\password.txt | agent2ssh host add example --host example.com 
 
 `--passphrase-stdin` 走同一个读路径（`read_redirected_host_secret`），因此上面 cmd 与 PowerShell 的写法对它同样适用。
 
-新输入方式要求凭据能够写入加密凭据库：例如在无头环境设置 `AGENT2SSH_MASTER_PASSWORD` 以初始化或解锁库；库不可用时操作失败，不会把新密码写成明文。主密码环境变量本身也可能被同用户进程或子进程读取，应按运行环境保护。旧 `--password` 和 `--passphrase` 保持兼容，它们的值可能出现在进程参数中；旧密码入口的锁库明文回退行为不变。`--password-stdin` 与 `--passphrase-stdin` 使用同一个标准输入，需在一次调用中选择一个。
+凭据库默认自动创建或打开。加密失败时会拒绝保存。旧 `--password` 和 `--passphrase` 保持兼容，它们的值可能出现在进程参数中。`--password-stdin` 与 `--passphrase-stdin` 使用同一个标准输入，需在一次调用中选择一个。
 
 保存前会先以独占创建方式打开主机配置的临时文件：若同名文件已存在或无法打开，操作会失败，既不会覆盖或删除已有文件，也不会更新凭据库。凭据库与主机配置仍是两个独立文件；临时文件打开后若发生写入、重命名或进程崩溃，凭据库可能已经更新而配置未完成，目前不能保证自动回滚，需检查原主机和凭据后再重试。
 
@@ -1268,7 +1265,7 @@ Agent2SSH 的桌面上传与 CLI/daemon 同步共用 `webdav_sync::SYNCABLE_FILE
 
 ### 桌面端加密上传
 
-桌面端 **WebDAV Sync** 页面需要单独设置“同步加密密码”；它与 WebDAV 登录密码、应用主密码用途不同。先设置或解锁应用主密码，再保存同步加密密码；该密码存入加密凭据库，配置读取只返回“已配置”状态，不回传密码。保存成功后输入框清空，之后留空保存会保留已有密码。保管好同步加密密码，解密已上传备份仍需要它。
+桌面端 **WebDAV Sync** 页面需要单独设置“同步加密密码”；它与 WebDAV 登录密码用途不同。该密码自动存入加密凭据库，配置读取只返回“已配置”状态，不回传密码。保存成功后输入框清空，之后留空保存会保留已有密码。保管好同步加密密码，解密已上传备份仍需要它。
 
 没有同步密码的旧启用配置不会继续上传明文。凭据库未解锁或同步密码不可读取时，也会在收集文件和发起网络请求前拒绝上传。连接测试只验证 WebDAV 可访问性，不代表已具备上传所需的加密密码。
 ### 换了机器之后：为什么密码都不见了
@@ -1281,9 +1278,7 @@ Agent2SSH 的桌面上传与 CLI/daemon 同步共用 `webdav_sync::SYNCABLE_FILE
 - **库本身没有走网络**，所以远端备份里根本没有它，无从"漏同步"；
 - **密钥型、agent 型主机不受影响**，它们的认证材料在 `keys/` 或 agent 里，本来就不经过 `secrets.enc`。
 
-要恢复密码型主机，从**原机器**把 `~/.agent2ssh/secrets.enc` 手动拷到新机器同一路径即可（同权限 `0600`）。主密码相同就仍然解得开。传输这个文件要按密钥对待：它由主密码派生密钥加密，但拿到文件后可以离线暴力尝试主密码，所以别走聊天工具或公开网盘。
-
-另一条路是逐个重新输入：在新机器上设置主密码，然后在主机编辑表单里重新填一次密码，代价是多台主机要重复一遍。『凭据库该不该跨机器同步』是明确的产品决定而不是遗漏——最省事的做法（把库传上去）等于把全部密码的离线猜解材料上传到一台第三方 WebDAV 服务器上。
+新机器上可在主机编辑表单重新填写密码。仅复制 `secrets.enc` 无法恢复自动生成密钥的凭据库，还需能访问同一把系统密钥或对应的私有密钥文件。旧主密码库可用原主密码在新机上恢复。WebDAV 不同步这些本机密钥。
 
 桌面把白名单文件封装为一个 JSON 快照，再用 Argon2id 派生密钥和 AES-256-GCM 加密，作为 `application/octet-stream` 上传到配置的远端文件路径。默认路径仍为 `agent2ssh/agent2ssh-sync.json`，文件后缀不代表内容是明文 JSON。这个单文件备份格式不能作为下述 CLI/daemon 版本化同步的 `sync_version.json` 使用。自动上传同样经过上述密码和加密检查。
 
@@ -1606,8 +1601,8 @@ shasum -a 256 -c <checksum> team-config.json
 | `AGENT2SSH_LOG` | daemon | `info` | daemon `tracing` 的 `EnvFilter` 级别（如 `debug`、`agent2ssh=debug,info`）。 |
 | `AGENT2SSH_LOG_FORMAT` | daemon | `text` | daemon 控制台日志格式：`text` 或 `json`。 |
 | `AGENT2SSH_BRIDGE_DEPS` | daemon | 关闭（仅转 `agent2ssh*`） | 是否把依赖层（hyper/reqwest/russh/…）的 `WARN`/`ERROR` 也桥接进 `app.log`：`1`/`true`/`all` 用内置传输层前缀集，逗号分隔则自定义前缀，未设/`0`/`false` 关闭。依赖层事件不触发 error 告警（防回环），仅落盘排查传输问题用。 |
-| `AGENT2SSH_MASTER_PASSWORD` | CLI / MCP / daemon | 无 | 用于解锁 `secrets.enc` 的主密码（Argon2id + AES-256-GCM）。也可由 OS 自动解封，或在 macOS 原生版中交互地解锁 daemon。Tauri 使用启动解锁对话框。首次写入凭据时若已设此变量会用它初始化库。 |
-| `AGENT2SSH_AUTO_UNLOCK` | 全部 | 启用 | 设为 `0`、`false` 或 `no` 可跳过从 OS 凭据库读取已封装的主密钥。显式初始化、解锁和改密成功后仍会尝试保存新的封装。测试涉及这些操作时，macOS 需使用独立测试用户、独立 Keychain 或受控替身。 |
+| `AGENT2SSH_MASTER_PASSWORD` | 全部 | 无 | 兼容旧主密码库和已有脚本。首次写入时若显式设置，仍用该密码派生密钥。普通使用无需设置。 |
+| `AGENT2SSH_AUTO_UNLOCK` | 全部 | 启用 | 设为 `0`、`false` 或 `no` 进入兼容模式，停用自动建库和密钥的自动保存、读取。使用自动生成密钥的库时请保持默认值。 |
 | `AGENT2SSH_SECRETS_BACKEND` | 全部 | 生产 `encrypted`，测试 `memory` | 凭据库后端：`encrypted` 用真实加密库，`memory` 用进程内内存库（仅测试/无界面隔离用，重启即丢）。一般无需设置。 |
 | `AGENT2SSH_WEBDAV_URL` | CLI | 无 | WebDAV 同步 collection URL。也可写入 `webdav.toml` 或用 `agent2ssh webdav * --url` 传入。 |
 | `AGENT2SSH_WEBDAV_USERNAME` | CLI | 无 | WebDAV Basic Auth 用户名。 |

@@ -241,12 +241,9 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
     // Reject early with import-specific guidance before writing any keys.
     // The shared save path also rejects an unencrypted password if locked.
     //
-    // The check mirrors `store::save_config`: it accepts a store unlocked in
-    // this process *or* one that can be unlocked from the environment, because
-    // a one-shot CLI invocation has no desktop session to unlock it first.
+    // An empty automatic store is ready. Preview never initializes it.
     let with_password = hosts.iter().filter(|h| h.password.is_some()).count();
-    if with_password > 0 && !crate::secrets::is_unlocked() && !crate::secrets::try_unlock_from_env()
-    {
+    if with_password > 0 && !crate::secrets::can_store_credentials() {
         let guidance = if crate::secrets::is_initialized() {
             "the credential store exists but is locked — export AGENT2SSH_MASTER_PASSWORD \
              for this command"

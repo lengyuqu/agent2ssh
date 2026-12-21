@@ -610,7 +610,7 @@ export const api = {
     invoke<void>("set_telemetry_enabled", { enabled }),
 
   // K1: app-managed credential store (master password).
-  secretsStatus: () => invoke<{ initialized: boolean; unlocked: boolean }>("secrets_status"),
+  secretsStatus: () => invoke<{ initialized: boolean; unlocked: boolean; key_missing?: boolean }>("secrets_status"),
   secretsUnlock: (password: string) => invoke<void>("secrets_unlock", { password }),
 
   // Approval posture for agent surfaces (daemon / MCP / CLI): "ask" | "auto" | "full".
@@ -630,8 +630,6 @@ export const api = {
         description: string | null;
       }>
     >("list_local_environments_command"),
-  secretsChangePassword: (newPassword: string) =>
-    invoke<void>("secrets_change_password", { newPassword }),
 
   // SSH Keys
   listKeys: () => invoke<SshKeyInfo[]>("list_keys"),

@@ -219,8 +219,10 @@ public sealed partial class MainWindow
         VaultStatus.Text = credentials?.Label ?? "凭据库状态未知";
         if (credentials?.MigrationWarning is { Length: > 0 } warning) VaultStatus.Text += $"\n{warning}";
         VaultUnlock.Content = credentials?.Initialized == false ? "设置主密码" : "解锁凭据库";
-        VaultUnlock.IsEnabled = ready && Supports("secrets.unlock") && credentials is { Unlocked: false };
-        VaultRotate.IsEnabled = ready && Supports("secrets.change-password") && credentials is { Unlocked: true };
+        VaultUnlock.Visibility = credentials is { Ready: false, KeyMissing: false } ? Visibility.Visible : Visibility.Collapsed;
+        VaultRotate.Visibility = credentials is { Automatic: false, Unlocked: true } ? Visibility.Visible : Visibility.Collapsed;
+        VaultUnlock.IsEnabled = ready && Supports("secrets.unlock") && credentials is { Ready: false, KeyMissing: false };
+        VaultRotate.IsEnabled = ready && Supports("secrets.change-password") && credentials is { Automatic: false, Unlocked: true };
         PromptAnswer.IsEnabled = ready && PromptList.SelectedItem is AuthPrompt;
         PromptStatus.Text = promptNotice ?? (authPrompts.Length == 0 ? "暂无认证提示" : "请确认所选提示属于自己发起的认证");
         ManagementTab.Content = authPrompts.Length == 0 ? "管理" : $"管理 ({authPrompts.Length})";

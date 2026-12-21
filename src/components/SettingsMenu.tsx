@@ -140,12 +140,6 @@ function SettingsMenu({
   const [updateAvailable, setUpdateAvailable] = useState<string | null>(null);
   // K10: opt-in telemetry state.
   const [telemetryEnabled, setTelemetryEnabled] = useState(false);
-  // K1: credential-store master password state.
-  const [secretsInitialized, setSecretsInitialized] = useState(false);
-  const [masterPassword, setMasterPassword] = useState("");
-  const [masterPasswordConfirmation, setMasterPasswordConfirmation] = useState("");
-  const [secretsBusy, setSecretsBusy] = useState(false);
-  const [secretsMessage, setSecretsMessage] = useState<string | null>(null);
   // A22: SSH algorithm preferences. `null` means "not loaded yet / load failed",
   // which the status line renders as a neutral hint rather than a claim.
   const [webhook, setWebhook] = useState<WebhookConfig | null>(null);
@@ -227,11 +221,6 @@ function SettingsMenu({
       .getTelemetryEnabled()
       .then(setTelemetryEnabled)
       .catch(() => setTelemetryEnabled(false));
-    // K1: load credential-store status.
-    void api
-      .secretsStatus()
-      .then((s) => setSecretsInitialized(s.initialized))
-      .catch(() => setSecretsInitialized(false));
     void api
       .getCliPathStatus()
       .then((status) => {
@@ -295,34 +284,6 @@ function SettingsMenu({
         : [...current.events, id];
       return { ...current, events };
     });
-  }
-
-  // K1: set the master password (first time) or change it. Setting it for the
-  // first time also encrypts any existing plaintext credentials.
-  async function submitMasterPassword() {
-    if (!masterPassword || secretsBusy) return;
-    if (!secretsInitialized && masterPassword !== masterPasswordConfirmation) {
-      setSecretsMessage(t("Master passwords do not match"));
-      return;
-    }
-    setSecretsBusy(true);
-    setSecretsMessage(null);
-    try {
-      if (secretsInitialized) {
-        await api.secretsChangePassword(masterPassword);
-        setSecretsMessage(t("Master password changed"));
-      } else {
-        await api.secretsUnlock(masterPassword); // initializes + migrates plaintext
-        setSecretsInitialized(true);
-        setSecretsMessage(t("Master password set"));
-      }
-      setMasterPassword("");
-      setMasterPasswordConfirmation("");
-    } catch (err) {
-      setSecretsMessage(String(err));
-    } finally {
-      setSecretsBusy(false);
-    }
   }
 
   async function toggleTelemetry() {
@@ -858,42 +819,8 @@ function SettingsMenu({
               {t("Credential encryption")}
             </div>
             <p className="text-xs text-muted-foreground">
-              {secretsInitialized
-                ? t("Encrypted at rest with your master password (Argon2id + AES-256-GCM).")
-                : t(
-                    "Set a master password to encrypt credentials (Argon2id + AES-256-GCM). New credentials cannot be saved until one is set."
-                  )}
+              {t("Credentials are encrypted automatically. The key is kept in system storage or a private local file.")}
             </p>
-            {secretsMessage && (
-              <div className="text-xs text-muted-foreground">{secretsMessage}</div>
-            )}
-            <div className="flex gap-2">
-              <input
-                type="password"
-                value={masterPassword}
-                onChange={(e) => setMasterPassword(e.target.value)}
-                placeholder={secretsInitialized ? t("New master password") : t("Master password")}
-                className="h-9 flex-1 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
-              />
-              <Button
-                variant="outline"
-                className="px-3 font-bold"
-                onClick={submitMasterPassword}
-                disabled={!masterPassword || secretsBusy}
-              >
-                {secretsInitialized ? t("Change master password") : t("Set master password")}
-              </Button>
-            </div>
-            {!secretsInitialized && (
-              <input
-                type="password"
-                value={masterPasswordConfirmation}
-                onChange={(e) => setMasterPasswordConfirmation(e.target.value)}
-                placeholder={t("Confirm master password")}
-                aria-label={t("Confirm master password")}
-                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
-              />
-            )}
           </section>
 
           <section className="grid gap-2">

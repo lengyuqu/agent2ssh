@@ -872,16 +872,6 @@ fn validate_desktop_url(url: &str) -> Result<(), DesktopWebDavError> {
     Ok(())
 }
 
-fn secrets_writable() -> bool {
-    let memory = std::env::var("AGENT2SSH_SECRETS_BACKEND")
-        .is_ok_and(|value| value.eq_ignore_ascii_case("memory"))
-        || cfg!(test);
-    memory
-        || secrets::is_unlocked()
-        || secrets::try_unlock_from_env()
-        || std::env::var("AGENT2SSH_MASTER_PASSWORD").is_ok_and(|value| !value.is_empty())
-}
-
 enum SecretOp {
     Store(&'static str, String),
     Delete(&'static str),
@@ -901,6 +891,7 @@ fn apply_secret_op(op: &SecretOp) -> Result<(), DesktopWebDavError> {
             let value = zeroize::Zeroizing::new(value.clone());
             secrets::store_secret(account, &value)
         }
+        SecretOp::Delete(_) if !secrets::is_initialized() => Ok(()),
         SecretOp::Delete(account) => secrets::delete_secret(account),
     };
     result.map_err(|error| {
@@ -1000,7 +991,7 @@ fn update_config_core(update: WebDavConfigUpdate) -> Result<WebDavSyncConfig, De
         }
     }
 
-    if !operations.is_empty() && !secrets_writable() {
+    if !operations.is_empty() && !secrets::can_store_credentials() {
         return Err(DesktopWebDavError::Locked(
             "credential store is locked; unlock it before saving WebDAV credentials".to_string(),
         ));

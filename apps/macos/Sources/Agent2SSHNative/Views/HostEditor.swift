@@ -96,8 +96,10 @@ struct HostEditor: View {
                 Section("认证") {
                     credential("密码", key: "password", change: $draft.passwordChange, value: $draft.password)
                     credential("持久私钥口令", key: "passphrase", change: $draft.passphraseChange, value: $draft.passphrase)
-                    if workspace.credentials.status?.unlocked != true {
-                        if let intent = workspace.credentials.status?.intent {
+                    if workspace.credentials.status?.ready != true {
+                        if let status = workspace.credentials.status, status.keyMissing == true {
+                            Text(status.label).foregroundStyle(.secondary)
+                        } else if let intent = workspace.credentials.status?.intent {
                             Button(intent.title) { unlock = intent }.accessibilityIdentifier("editor-unlock")
                         }
                         if let message = workspace.credentials.unlockMessage {

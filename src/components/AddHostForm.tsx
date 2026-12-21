@@ -296,7 +296,7 @@ function AddHostForm({
               </span>
             )}
             <span className="text-xs font-normal leading-snug text-muted-foreground">
-              {t("Encrypted in the Agent2SSH secrets vault and cached only while unlocked.")}
+              {t("Saved automatically in the encrypted credential store.")}
             </span>
           </label>
         )}

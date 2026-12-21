@@ -2451,42 +2451,21 @@ pub async fn set_telemetry_enabled(enabled: bool) -> Result<(), String> {
     crate::telemetry::save_telemetry_config(enabled).map_err(|e| e.to_string())
 }
 
-/// K1: state of the app-managed credential store for the desktop unlock flow.
-#[derive(Serialize)]
-pub struct SecretsStatus {
-    /// A master password has been set (the encrypted store exists).
-    pub initialized: bool,
-    /// The store is unlocked in this process.
-    pub unlocked: bool,
+/// Recovery is opt-in and applies only to existing password-based stores.
+#[tauri::command]
+pub async fn secrets_status() -> Result<crate::secrets::StoreStatus, String> {
+    crate::secrets::try_unlock_from_env();
+    Ok(crate::secrets::store_status())
 }
 
-/// K1: report whether the credential store is initialized/unlocked, so the
-/// desktop knows whether to show an unlock dialog, a "set master password"
-/// prompt, or nothing.
 #[tauri::command]
-pub async fn secrets_status() -> Result<SecretsStatus, String> {
-    Ok(SecretsStatus {
-        initialized: crate::secrets::is_initialized(),
-        unlocked: crate::secrets::is_unlocked(),
-    })
-}
-
-/// K1: unlock the credential store (or initialize it with `password` if no master
-/// password has been set yet), then migrate any leftover plaintext into it.
-#[tauri::command]
-pub async fn secrets_unlock(app: AppHandle, password: String) -> Result<(), String> {
-    crate::secrets::unlock_or_init(&password).map_err(|e| e.to_string())?;
-    // Now that we have a key, encrypt any plaintext passwords still on disk.
+pub async fn secrets_unlock(password: String) -> Result<(), String> {
+    crate::secrets::unlock_with_intent(&password, crate::secrets::UnlockIntent::Unlock)
+        .map_err(|e| e.to_string())?;
+    crate::store::refresh_resolved_credentials();
     if let Err(e) = crate::store::migrate_plaintext_secrets() {
         eprintln!("warning: secret migration after unlock failed: {e}");
     }
-    // The daemon is a separate process: if it was spawned before this unlock
-    // (or at app startup, before any master password existed), it holds no key
-    // and its terminal sessions fail with an unresolved secret reference even
-    // though the host page shows credentials fine. Restart it so the spawn
-    // path hands it the now-retained master password. Best-effort — a restart
-    // failure must not undo the unlock.
-    let _ = daemon_restart(app);
     Ok(())
 }
 
@@ -2806,12 +2785,7 @@ pub fn run_tauri() {
     crate::diagnostics::install_panic_hook("tauri");
     // B58: Apply Wayland compatibility patches on Linux before Tauri builder.
     apply_wayland_compat();
-    // K1: auto-unlock from the OS-wrapped vault key (DPAPI/Keychain/libsecret)
-    // so the store is open before any surface asks a credential of it, then
-    // migrate any legacy plaintext passwords into the store (no-op once clean).
-    if !crate::secrets::try_auto_unlock() {
-        eprintln!("note: credential store stays locked until the master password is entered");
-    }
+    crate::secrets::try_unlock_from_env();
     if let Err(e) = crate::store::migrate_plaintext_secrets() {
         eprintln!("warning: secret migration skipped: {e}");
     }

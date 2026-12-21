@@ -1319,6 +1319,46 @@ fn pa10_webdav_config_test_push_pull_restore_and_locked_vault() {
 }
 
 #[test]
+fn pa10_webdav_first_save_and_restart_without_master_password() {
+    let server = DavServer::start("user", "pass");
+    let options = DaemonOptions {
+        memory_backend: false,
+        // Do not consult the real keychain on Unix. Windows uses a per-profile DPAPI file.
+        path: Some(String::new()),
+        extra_env: vec![
+            ("AGENT2SSH_SECRETS_BACKEND".into(), "encrypted".into()),
+            ("AGENT2SSH_AUTO_UNLOCK".into(), "1".into()),
+            ("AGENT2SSH_MASTER_PASSWORD".into(), String::new()),
+        ],
+        ..Default::default()
+    };
+    let mut isolated = IsolatedDaemon::start_with("pa10-auto", options);
+    let daemon = &isolated.daemon;
+    let store = daemon.dir.join("secrets.enc");
+    expect_ok(
+        daemon,
+        "PUT",
+        "/webdav/config",
+        Some(json!({"clear_password":true})),
+    );
+    assert!(!store.exists());
+    let saved = expect_ok(
+        daemon,
+        "PUT",
+        "/webdav/config",
+        Some(json!({
+            "enabled": true, "url": server.base_url, "username": "user",
+            "password": "pass", "sync_password": "sync-secret"
+        })),
+    );
+    assert_eq!(saved["password_configured"], true);
+    assert_eq!(saved["sync_password_configured"], true);
+    assert!(store.is_file());
+    isolated.restart();
+    expect_ok(&isolated.daemon, "POST", "/webdav/test", None);
+}
+
+#[test]
 fn pa10_webdav_locked_vault_refuses_credential_write_without_partial_save() {
     let mut options = DaemonOptions::default();
     options.locked_encrypted = true;

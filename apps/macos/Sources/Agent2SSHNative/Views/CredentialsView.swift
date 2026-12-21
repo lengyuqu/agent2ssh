@@ -79,7 +79,7 @@ struct CredentialsView: View {
             guard available, store.supported else { return nil }
             switch editor {
             case let .unlock(intent): return store.status?.intent == intent ? editor : nil
-            case .changePassword: return store.canChangePassword && store.status?.unlocked == true ? editor : nil
+            case .changePassword: return store.canChangePassword && store.status?.canRotate == true ? editor : nil
             case let .answer(prompt):
                 return !store.promptReadFailed && store.pending.contains(prompt)
                     && store.answerStates[prompt.nonce] == nil ? editor : nil
@@ -109,7 +109,7 @@ struct CredentialsView: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Label(store.status?.label ?? "凭据状态未确认",
-                      systemImage: store.status?.unlocked == true ? "lock.open" : "lock")
+                      systemImage: store.status?.ready == true ? "key" : "lock")
                     .font(.headline)
                     .accessibilityIdentifier("credential-status")
                 Spacer()
@@ -122,7 +122,7 @@ struct CredentialsView: View {
             } else if let intent = store.status?.intent {
                 Button(intent.title) { editor = .unlock(intent) }
                     .accessibilityIdentifier("credential-open")
-            } else if store.canChangePassword, store.status?.unlocked == true {
+            } else if store.canChangePassword, store.status?.canRotate == true {
                 Button("更改主密码…") { editor = .changePassword }
                     .accessibilityIdentifier("credential-change-password")
             }

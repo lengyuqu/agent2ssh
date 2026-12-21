@@ -133,7 +133,7 @@ struct NetcattyImportSheet: View {
                 .disabled(stage.isBusy)
                 .onChange(of: skipCredentials) { _, _ in invalidatePreview() }
                 .accessibilityIdentifier("netcatty-skip-credentials")
-            Text("不跳过时，含密码的备份需要凭据库已解锁；锁定状态下正式导入会被拒绝。")
+            Text("导入的密码会在本机加密保存。")
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -188,7 +188,7 @@ struct NetcattyImportSheet: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            if locked {
+            if locked, workspace.credentials.status?.intent != nil {
                 Button("解锁凭据库…") { requestUnlock() }
                     .accessibilityIdentifier("netcatty-unlock")
             }
@@ -302,7 +302,7 @@ struct NetcattyImportSheet: View {
     /// succeeds the user must preview again: the store's state is one of the
     /// inputs the previous plan was built under.
     private func requestUnlock() {
-        unlock = workspace.credentials.status?.initialized == true ? .unlock : .initialize
+        unlock = workspace.credentials.status?.intent
     }
 }
 

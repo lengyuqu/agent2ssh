@@ -5832,7 +5832,13 @@ async fn get_secrets_status(
 ) -> Result<Json<agent2ssh::secrets::StoreStatus>, CredentialError> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    Ok(Json(agent2ssh::secrets::store_status()))
+    run_management(|| {
+        if !agent2ssh::secrets::store_status().unlocked && agent2ssh::secrets::try_auto_unlock() {
+            agent2ssh::store::refresh_resolved_credentials();
+        }
+        Ok(Json(agent2ssh::secrets::store_status()))
+    })
+    .await
 }
 
 #[derive(serde::Deserialize)]
@@ -7414,12 +7420,8 @@ async fn main() -> anyhow::Result<()> {
     agent2ssh::install_panic_hook("daemon");
 
     // K1: migrate any legacy plaintext passwords into the app-managed encrypted store (no-op once clean).
-    // K1: auto-unlock from the OS-wrapped vault key so agent sessions resolve
-    // credentials without a human typing the master password, then migrate
-    // any legacy plaintext (no-op once clean).
-    if !agent2ssh::secrets_try_auto_unlock() {
-        eprintln!("note: credential store stays locked (no OS autounlock wrap; set AGENT2SSH_MASTER_PASSWORD or unlock via the desktop)");
-    }
+    // An empty profile is ready for its first credential write.
+    agent2ssh::secrets::try_unlock_from_env();
     if let Err(e) = agent2ssh::migrate_plaintext_secrets() {
         eprintln!("warning: secret migration skipped: {e}");
     }

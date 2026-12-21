@@ -244,8 +244,8 @@ public sealed partial class MainWindow
 
     private static async Task RequireUnlocked(DaemonClient source, CancellationToken ct)
     {
-        if (!source.Supports("secrets.unlock") || !(await source.Credentials(ct)).Unlocked)
-            throw new InvalidOperationException("请先在「管理 → 凭据」设置或解锁凭据库");
+        if (!source.Supports("secrets.unlock") || !(await source.Credentials(ct)).Ready)
+            throw new InvalidOperationException("请在「管理 → 凭据」检查凭据库状态");
     }
 
     private static async Task<CredentialStatus?> OpenVaultStatus(DaemonClient source, CancellationToken ct)
@@ -262,7 +262,7 @@ public sealed partial class MainWindow
             Text = status?.Label ?? "凭据库状态不可用，填写凭据前请在管理页核对。",
             TextWrapping = TextWrapping.Wrap
         };
-        if (status == null || status.Unlocked) return (label, () => { });
+        if (status == null || status.Ready || status.KeyMissing) return (label, () => { });
         bool initialize = !status.Initialized;
         var unlock = new Button { Content = initialize ? "设置主密码" : "解锁", HorizontalAlignment = HorizontalAlignment.Left };
         var password = SecretField("HostVaultPassword", "主密码");

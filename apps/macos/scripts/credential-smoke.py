@@ -175,20 +175,21 @@ set -eu
 umask 077
 case "$#" in 5|6|8) ;; *) exit 1 ;; esac
 [ "$2" = "-a" ] && [ "$3" = "agent2ssh" ] &&
-    [ "$4" = "-s" ] && [ "$5" = "agent2ssh autounlock" ] || exit 1
+    [ "$4" = "-s" ] || exit 1
+case "$5" in "agent2ssh autounlock"|"agent2ssh autounlock-"*) ;; *) exit 1 ;; esac
 case "$1:$#" in
     add-generic-password:8)
         [ "$6" = "-w" ] && [ "$8" = "-U" ] || exit 1
-        printf '%s' "$7" > "$A2S_FIXTURE_WRAP"
+        printf '%s' "$7" > "$A2S_FIXTURE_WRAP-$5"
         printf '%s\n' store >> "$A2S_FIXTURE_WRAP.log"
         ;;
     find-generic-password:6)
         [ "$6" = "-w" ] || exit 1
         printf '%s\n' load >> "$A2S_FIXTURE_WRAP.log"
-        /bin/cat "$A2S_FIXTURE_WRAP"
+        /bin/cat "$A2S_FIXTURE_WRAP-$5"
         ;;
     delete-generic-password:5)
-        /bin/rm -f "$A2S_FIXTURE_WRAP"
+        /bin/rm -f "$A2S_FIXTURE_WRAP-$5"
         printf '%s\n' clear >> "$A2S_FIXTURE_WRAP.log"
         ;;
     *) exit 1 ;;
@@ -209,6 +210,7 @@ esac
         process = subprocess.Popen([binary], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         self.exit_stack.callback(release, process)
         until(lambda: process.poll() is None and fixture_daemon(f"http://{self.addr}", self.profile) == process.pid)
+        self.automatic = auto_unlock
         self.daemon = process
         return process.pid
 
@@ -243,7 +245,10 @@ esac
                             expected=expected, auth=auth)
 
     def status(self, initialized, unlocked):
-        assert self.request("/secrets/status") == dict(initialized=initialized, unlocked=unlocked)
+        expected = dict(initialized=initialized, unlocked=unlocked)
+        if self.automatic:
+            expected["automatic"] = True
+        assert self.request("/secrets/status") == expected
 
     def exec(self, user, seconds=15, expected=200):
         body = dict(host=user, command="printf fixture-ok", timeout_secs=seconds)
@@ -322,7 +327,7 @@ def run(app):
         print("PASS concurrent initialization performed once, plaintext migration and same live PTY")
 
         fixture.stop()
-        fixture.start()
+        fixture.start(auto_unlock=True)
         fixture.status(True, False)
         terminal = fixture.pty()
         shell_pid = fixture.pty_check(terminal)

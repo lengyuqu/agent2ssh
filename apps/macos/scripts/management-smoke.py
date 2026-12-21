@@ -76,9 +76,9 @@ class Fixture:
         stub.write_text("""#!/bin/sh
 umask 077
 case "$1:$#" in
-    add-generic-password:8) printf '%s' "$7" > "$FIXTURE_KEYCHAIN";;
-    find-generic-password:6) cat "$FIXTURE_KEYCHAIN";;
-    delete-generic-password:5) rm -f "$FIXTURE_KEYCHAIN";;
+    add-generic-password:8) printf '%s' "$7" > "$FIXTURE_KEYCHAIN-$5";;
+    find-generic-password:6) cat "$FIXTURE_KEYCHAIN-$5";;
+    delete-generic-password:5) rm -f "$FIXTURE_KEYCHAIN-$5";;
     *) exit 44;;
 esac
 """)
@@ -147,7 +147,7 @@ allowed_commands = ["*"]
 
     def rotate_from_cli(self, profile, old, new):
         cli = self.app / "Contents/Helpers/agent2ssh"
-        env = self.env_for(profile, 65534) | {"AGENT2SSH_MASTER_PASSWORD": old}
+        env = self.env_for(profile, 65534) | {"AGENT2SSH_MASTER_PASSWORD": old, "AGENT2SSH_AUTO_UNLOCK": "1"}
         result = subprocess.run([cli, "secrets", "set-password", "--password", new],
                                 env=env, capture_output=True)
         assert result.returncode == 0, "isolated CLI password rotation did not succeed"
@@ -453,6 +453,24 @@ def known_hosts(fixture, daemon):
     print("M5b-02 fixture scope export: added 2, skipped 4 incl. conflict; 3 matches removed; other port and alias stayed; .bak byte restoration", flush=True)
 
 
+def automatic_password(fixture):
+    profile = fixture.root / "automatic"
+    profile.mkdir(mode=0o700)
+    port, _ = fixture.ssh_password_server(False)
+    daemon = fixture.daemon(profile=profile, automatic=True)
+    daemon.write({"name": "automatic", "host": "127.0.0.1", "port": port,
+                  "user": "fixture", "password": fixture.password})
+    daemon.exec("automatic")
+    daemon.stop()
+    assert not list(profile.glob("secrets-*.key")), "expected the isolated OS key store"
+    for path in ("hosts.json", "secrets.enc"):
+        assert fixture.password.encode() not in (profile / path).read_bytes()
+    reopened = fixture.daemon(profile=profile, automatic=True)
+    reopened.exec("automatic")
+    reopened.stop()
+    print("PASS password authentication before and after daemon restart, no master password", flush=True)
+
+
 def password_rotation(fixture, daemon, legacy):
     port, _ = fixture.ssh_password_server(False)
     body = {"name": "stored", "host": "127.0.0.1", "port": port,
@@ -529,6 +547,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="a5m-", dir="/private/tmp") as directory, ExitStack() as cleanup:
         fixture = Fixture(Path(directory), cleanup, args.app.resolve())
+        automatic_password(fixture)
         daemon = fixture.daemon()
         permissions(fixture, daemon)
         daemon.unlock(fixture.old, "initialize")

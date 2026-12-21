@@ -152,11 +152,9 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [connectionStatuses, setConnectionStatuses] = useState<ConnectionStatus[]>([]);
-  // K1: true when the app-managed credential store is initialized but locked,
-  // gating the UI behind a master-password unlock dialog at startup.
+  // Legacy recovery is always optional, including when no key is available.
   const [secretsLocked, setSecretsLocked] = useState(false);
-  // v3 T05: set by the ⌘K "unlock credentials" quick action to re-surface the
-  // unlock gate even when the store was already unlocked at startup.
+  const [keyMissing, setKeyMissing] = useState(false);
   const [unlockRequested, setUnlockRequested] = useState(false);
   const [gateStatus, setGateStatus] = useState<ExecutionGateStatus | null>(null);
   const [gateBusy, setGateBusy] = useState(false);
@@ -410,13 +408,11 @@ export default function App() {
     }
   }, [sidebarCollapsed]);
 
-  // K1: gate the UI behind a master-password unlock when the credential store is
-  // initialized but locked, so saved SSH passwords can be decrypted.
   useEffect(() => {
-    api
-      .secretsStatus()
-      .then((status) => setSecretsLocked(status.initialized && !status.unlocked))
-      .catch(() => setSecretsLocked(false));
+    api.secretsStatus().then((status) => {
+      setSecretsLocked(status.initialized && !status.unlocked);
+      setKeyMissing(!!status.key_missing);
+    }).catch((err) => showToast("error", String(err)));
   }, []);
 
   useEffect(() => {
@@ -751,9 +747,6 @@ export default function App() {
     setIsHostDrawerOpen(true);
   }, []);
 
-  // v3 §3.5: ⌘K quick actions — sync / unlock credentials / new host. The
-  // unlock entry surfaces the credential gate (or the Keys module when already
-  // unlocked); actions are rebuilt when language or lock state changes.
   const quickActions = useMemo<PaletteQuickAction[]>(
     () => [
       {
@@ -781,7 +774,7 @@ export default function App() {
       },
       {
         id: "unlock-secrets",
-        label: t("Unlock credentials"),
+        label: secretsLocked ? t("Recover credentials") : t("SSH Keys"),
         icon: KeyRound,
         run: () => {
           if (secretsLocked) setUnlockRequested(true);
@@ -1149,10 +1142,10 @@ export default function App() {
   return (
     <TerminalDock>
     <div className="flex h-screen flex-col bg-background text-foreground">
-      {/* K1: master-password unlock gate. Reloads hosts after unlock so resolved
-          passwords are reflected. Also surfaced via the ⌘K unlock quick action. */}
-      {(secretsLocked || unlockRequested) && (
+      {unlockRequested && secretsLocked && (
         <SecretsUnlock
+          keyMissing={keyMissing}
+          onClose={() => setUnlockRequested(false)}
           onUnlocked={() => {
             setSecretsLocked(false);
             setUnlockRequested(false);

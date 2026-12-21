@@ -46,7 +46,7 @@ describe("TopBar status pills", () => {
     fireEvent.click(screen.getByRole("button", { name: /Gate active/ }));
     expect(cb.onGateToggle).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: /Credentials unlocked/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Credentials ready/ }));
     expect(cb.onNavigateModule).toHaveBeenCalledWith("keys");
 
     fireEvent.click(screen.getByRole("button", { name: /1 active connections/ }));
@@ -65,7 +65,7 @@ describe("TopBar status pills", () => {
     fireEvent.click(screen.getByRole("button", { name: /Daemon offline/ }));
     expect(cb.onStartDaemon).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: /Credentials locked/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Recover credentials/ }));
     expect(cb.onRequestUnlock).toHaveBeenCalledTimes(1);
     expect(cb.onNavigateModule).not.toHaveBeenCalled();
   });

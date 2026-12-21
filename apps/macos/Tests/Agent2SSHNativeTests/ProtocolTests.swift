@@ -117,6 +117,20 @@ import Testing
     #expect(current.supportsCredentials)
 }
 
+@Test func automaticCredentialsOnlyOfferRecoveryForLegacyStores() throws {
+    func status(_ json: String) throws -> CredentialStatus {
+        try Daemon.decode(CredentialStatus.self, from: Data(json.utf8))
+    }
+    let fresh = try status(#"{"initialized":false,"unlocked":false,"automatic":true}"#)
+    let open = try status(#"{"initialized":true,"unlocked":true,"automatic":true}"#)
+    let legacy = try status(#"{"initialized":true,"unlocked":false,"automatic":true}"#)
+    let missing = try status(#"{"initialized":true,"unlocked":false,"automatic":true,"key_missing":true}"#)
+    #expect(fresh.ready && fresh.intent == nil)
+    #expect(open.ready && open.intent == nil && !open.canRotate)
+    #expect(!legacy.ready && legacy.intent == .unlock)
+    #expect(!missing.ready && missing.intent == nil)
+}
+
 @Test func credentialStatusSelectsIntentWithoutReusingAnSSHAnswer() throws {
     let empty = try Daemon.decode(CredentialStatus.self, from: Data("""
         {"initialized":false,"unlocked":false}

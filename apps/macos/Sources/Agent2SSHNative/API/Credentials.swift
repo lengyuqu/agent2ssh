@@ -4,14 +4,21 @@ struct CredentialStatus: Decodable, Sendable {
     let initialized: Bool
     let unlocked: Bool
     let migrationWarning: String?
+    let automatic: Bool?
+    let keyMissing: Bool?
+
+    var ready: Bool { unlocked || (automatic == true && !initialized) }
+    var canRotate: Bool { unlocked && automatic != true }
 
     var label: String {
+        if keyMissing == true { return "请恢复系统钥匙串或本机密钥文件后重试" }
+        if automatic == true { return ready ? "凭据自动加密，无需主密码" : "需要原主密码恢复已有凭据" }
         if unlocked { return "凭据库已解锁" }
         return initialized ? "凭据库已锁定" : "尚未设置主密码"
     }
 
     var intent: UnlockIntent? {
-        unlocked ? nil : (initialized ? .unlock : .initialize)
+        ready || keyMissing == true ? nil : (initialized ? .unlock : .initialize)
     }
 }
 

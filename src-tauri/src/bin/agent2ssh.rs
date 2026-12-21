@@ -662,13 +662,13 @@ enum HostCommands {
         /// SSH password (visible in process arguments); prefer --password-stdin.
         #[arg(long, conflicts_with = "password_stdin")]
         password: Option<String>,
-        /// Read the SSH password from redirected stdin, up to EOF; requires an unlocked credential store.
+        /// Read the SSH password from redirected stdin, up to EOF. Stored encrypted automatically.
         #[arg(long, conflicts_with_all = ["password", "passphrase_stdin"])]
         password_stdin: bool,
         /// Key passphrase (visible in process arguments); prefer --passphrase-stdin.
         #[arg(long, conflicts_with = "passphrase_stdin")]
         passphrase: Option<String>,
-        /// Read the key passphrase from redirected stdin, up to EOF; requires an unlocked credential store.
+        /// Read the key passphrase from redirected stdin, up to EOF. Stored encrypted automatically.
         #[arg(long, conflicts_with_all = ["passphrase", "password_stdin"])]
         passphrase_stdin: bool,
         /// Host profile alias to use as ProxyJump bastion
@@ -3044,27 +3044,19 @@ async fn async_main() -> Result<()> {
         },
         Commands::Secrets { command } => match command {
             SecretsCommands::Status { json } => {
-                let initialized = agent2ssh::secrets::is_initialized();
-                let unlocked =
-                    agent2ssh::secrets::is_unlocked() || agent2ssh::secrets::try_unlock_from_env();
+                agent2ssh::secrets::try_unlock_from_env();
+                let status = agent2ssh::secrets::store_status();
                 if json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "initialized": initialized,
-                            "unlocked": unlocked,
-                        }))?
-                    );
+                    println!("{}", serde_json::to_string_pretty(&status)?);
                 } else {
-                    println!(
-                        "credential store: {} / {}",
-                        if initialized {
-                            "initialized"
-                        } else {
-                            "not set"
-                        },
-                        if unlocked { "unlocked" } else { "locked" }
-                    );
+                    let state = match (status.initialized, status.unlocked) {
+                        (false, _) if status.automatic => "ready (created on first save)",
+                        (false, _) => "not set",
+                        (true, true) => "initialized / unlocked",
+                        (true, false) if status.key_missing => "key unavailable",
+                        (true, false) => "initialized / locked",
+                    };
+                    println!("credential store: {state}");
                 }
             }
             SecretsCommands::SetPassword { password } => {

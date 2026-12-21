@@ -39,7 +39,7 @@ def verify(app):
                and key not in ("SSH_AUTH_SOCK", "SSH_AGENT_PID")}
         addr = f"127.0.0.1:{daemon_port}"
         origin = f"http://{addr}"
-        env.update(HOME=str(home), AGENT2SSH_CONFIG_DIR=str(profile), AGENT2SSH_AUTO_UNLOCK="0",
+        env.update(HOME=str(home), AGENT2SSH_CONFIG_DIR=str(profile), AGENT2SSH_AUTO_UNLOCK="1",
                    AGENT2SSH_DAEMON_ADDR=addr, PATH=f"{bin_dir}:{env['PATH']}")
         hosts_path = profile / "hosts.json"
         seeded = json.loads(hosts_path.read_bytes())
@@ -128,8 +128,9 @@ def verify(app):
         assert not any(row["host"] == "retained-before-rename" for row in request("/connections"))
         print("PASS another client's old retained alias remains visible and can be disconnected", flush=True)
 
-        main_password = "m3-synthetic-master"
-        request("/secrets/unlock", "POST", {"intent": "initialize", "password": main_password})
+        state = request("/secrets/status")
+        assert state == {"automatic": True, "initialized": False, "unlocked": False}, state
+        assert not (profile / "secrets.enc").exists()
         protected_key = root / "protected-client"
         phrase = "m3-synthetic-passphrase"
         subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", phrase, "-f", protected_key],
@@ -140,6 +141,14 @@ def verify(app):
         protected = write(baseline | {"name": "protected", "key_path": str(protected_key),
                                       "passphrase": phrase})
         run("protected", "M3_FIRST_ENCRYPTED_KEY")
+        # security is deliberately unavailable. Prove that a cold daemon
+        # can authenticate using the owner-only fallback without an unlock.
+        key_file, = profile.glob("secrets-*.key")
+        assert key_file.stat().st_mode & 0o777 == 0o600
+        smoke.release(daemon)
+        daemon = start_daemon()
+        assert request("/secrets/status")["unlocked"]
+        run("protected", "M3_AUTOMATIC_REOPEN")
         renamed = write(protected | {"name": "protected-renamed"}, protected)
         run("protected-renamed", "M3_PRESERVED_PASSPHRASE")
         # Exercise independent password persistence even though this sshd only
@@ -233,7 +242,8 @@ def verify(app):
         smoke.release(daemon)
         daemon = start_daemon()
         assert any(host["name"] == "protected-renamed" for host in request("/hosts"))
-        print("PASS daemon restart, persisted host readback and locked profile", flush=True)
+        assert request("/secrets/status")["unlocked"]
+        print("PASS daemon restart and automatic credential recovery", flush=True)
 
 
 if __name__ == "__main__":

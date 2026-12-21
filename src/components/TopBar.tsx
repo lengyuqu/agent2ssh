@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { Lock, LockOpen, Radio, ShieldAlert, Unplug } from "lucide-react";
+import { Lock, KeyRound, Radio, ShieldAlert, Unplug } from "lucide-react";
 import type { ReactNode } from "react";
 import { useI18n } from "../i18n";
 import { cn } from "../lib/utils";
@@ -146,10 +146,10 @@ function TopBar({
           }}
           disabled={secretsLocked ? !onRequestUnlock : !onNavigateModule}
           className={cn("hidden shrink-0 items-center gap-1.5 md:flex", pillBtnCls)}
-          title={secretsLocked ? t("Unlock credentials") : t("Credential store")}
+          title={secretsLocked ? t("Recover credentials") : t("Credential store")}
         >
-          {secretsLocked ? <Lock size={11} /> : <LockOpen size={11} />}
-          {secretsLocked ? t("Credentials locked") : t("Credentials unlocked")}
+          {secretsLocked ? <Lock size={11} /> : <KeyRound size={11} />}
+          {secretsLocked ? t("Recover credentials") : t("Credentials ready")}
         </button>
 
         <button

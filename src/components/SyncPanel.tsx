@@ -372,7 +372,7 @@ function SyncPanel({ onRestored }: { onRestored?: () => Promise<void> } = {}) {
                 disabled={isBusy}
               />
               <p className="text-xs text-muted-foreground">
-                {t("Stored in the credential vault. Set or unlock your master password first. Keep this sync password to decrypt your backups.")}
+                {t("Stored in the credential vault. Keep this sync password to decrypt your backups.")}
               </p>
             </label>
 

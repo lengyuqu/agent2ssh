@@ -134,11 +134,7 @@ function Test-ManagementView {
     Write-Host 'PASS first host created from an empty directory and used through real OpenSSH PTY'
 
     Management-Pane '凭据'
-    Invoke-Button VaultUnlock
-    Password MasterPassword 'fixture-vault-first'
-    Password ConfirmMasterPassword 'fixture-vault-first'
-    Management-Submit 'Initialize credential store'
-    Wait-Review { (Get-Label VaultStatus) -like '凭据库已解锁*' } 'Vault unlock status'
+    Wait-Review { (Get-Label VaultStatus) -like '凭据自动加密*' } 'Automatic credential storage unavailable'
 
     Management-Pane 'SSH 密钥'
     Invoke-Button KeyGenerate
@@ -182,14 +178,9 @@ function Test-ManagementView {
     Management-Submit 'Save persistent passphrase'
     Native-ExecProof 'w6-locked-key' 'w6-persistent'
     Management-Pane '凭据'
-    $before = (Get-FileHash -LiteralPath "$dir/secrets.enc").Hash
-    Invoke-Button VaultRotate
-    Password NewMasterPassword 'fixture-vault-second'
-    Password ConfirmNewMasterPassword 'fixture-vault-second'
-    Management-Submit 'Rotate master password'
-    if ((Get-FileHash -LiteralPath "$dir/secrets.enc").Hash -eq $before) { throw 'Encrypted vault was not rewritten' }
-    Native-ExecProof 'w6-locked-key' 'w6-after-rotation'
-    Write-Host 'PASS managed key generation/copy, host rename, temporary and stored passphrases, master password rotation'
+    if (!(Test-Path -LiteralPath "$dir/secrets.enc")) { throw 'Missing encrypted credential store' }
+    Wait-Review { (Get-Label VaultStatus) -like '凭据自动加密*' } 'Credentials not ready after save'
+    Write-Host 'PASS managed key generation/copy, host rename, temporary and stored passphrases without master password'
 
     Management-Pane '主机分组'
     Invoke-Button GroupCreate

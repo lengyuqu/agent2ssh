@@ -539,9 +539,10 @@ fn resolve_windows_user_principal() -> Result<String> {
 pub fn load_config() -> Result<AppConfig> {
     ensure_config_dir()?;
     let path = config_path()?;
-    if crate::secrets::has_stale_cached_key() {
-        // Another process rotated or restored the store. Do not reuse a
-        // cached profile containing plaintext from the previously open vault.
+    // Recovery or key rotation in another process can change the resolved
+    // credentials without changing hosts.json. Discard both stale plaintext
+    // and unresolved references in that case.
+    if crate::secrets::credentials_need_refresh() {
         HOSTS_CACHE.invalidate();
     }
     HOSTS_CACHE.load_with(&path, || {
@@ -642,6 +643,8 @@ fn internalize_secrets(config: &mut AppConfig, preserve_unresolved: bool) {
                         "warning: credential reference for {label} was written against content tag {tag}, but secrets.enc now has {}; the stored secret is NOT used. Re-enter the credential or restore a paired hosts.json/secrets.enc snapshot.",
                         current.unwrap_or("no matching entry")
                     );
+                    Resolution::Keep
+                } else if !unlocked {
                     Resolution::Keep
                 } else if let Some(real) = crate::secrets::get_secret(account) {
                     Resolution::Replace(real)
@@ -842,8 +845,7 @@ pub fn migrate_plaintext_secrets() -> Result<usize> {
     if plaintext_count == 0 {
         return Ok(0);
     }
-    // Need the store unlocked to encrypt; otherwise leave plaintext for now.
-    if !crate::secrets::is_unlocked() && !crate::secrets::try_unlock_from_env() {
+    if !crate::secrets::can_store_credentials() {
         return Ok(0);
     }
 

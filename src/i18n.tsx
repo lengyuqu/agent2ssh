@@ -315,22 +315,12 @@ export const zh: Record<string, string> = {
   "Unlock": "解锁",
   "Unlocking…": "正在解锁…",
   "Master password": "主密码",
-  "Confirm master password": "确认主密码",
-  "Master passwords do not match": "两次输入的主密码不一致",
-  "Set a master password to encrypt credentials (Argon2id + AES-256-GCM). New credentials cannot be saved until one is set.":
-    "设置主密码以加密凭据（Argon2id + AES-256-GCM）。设置前无法保存新凭据。",
-  "Enter your master password to decrypt saved SSH passwords. Stored credentials are encrypted on this machine; without the password, password-auth hosts are unavailable.":
-    "输入主密码以解密已保存的 SSH 密码。凭据在本机加密存储；未输入主密码时，密码认证的主机不可用。",
   "Credential encryption": "凭据加密",
-  "Set master password": "设置主密码",
-  "Change master password": "修改主密码",
-  "New master password": "新的主密码",
-  "Master password set": "主密码已设置",
-  "Master password changed": "主密码已修改",
-  "Encrypted at rest with a master password (Argon2id + AES-256-GCM). Not yet set — credentials are stored in plaintext until you set one.":
-    "使用主密码加密静态存储（Argon2id + AES-256-GCM）。尚未设置——在你设置之前，凭据以明文保存。",
-  "Encrypted at rest with your master password (Argon2id + AES-256-GCM).":
-    "已使用你的主密码加密静态存储（Argon2id + AES-256-GCM）。",
+  "Recover credentials": "恢复凭据",
+  "Credentials ready": "凭据可用",
+  "Enter the original master password once to recover saved credentials on this device.": "输入一次原主密码，即可在此设备上恢复已保存的凭据。",
+  "Restore access to the original system key or local key file, then reopen the app.": "请恢复对原系统密钥或本机密钥文件的访问，然后重新打开应用。",
+  "Credentials are encrypted automatically. The key is kept in system storage or a private local file.": "凭据自动加密，密钥保存在系统钥匙串或本机私有文件中。",
   "Updates": "更新",
   "Check for updates": "检查更新",
   "Install update": "安装更新",
@@ -375,8 +365,8 @@ export const zh: Record<string, string> = {
   "SSH Password": "SSH 密码",
   "Private key passphrase": "私钥口令",
   "Optional": "可选",
-  "Encrypted in the Agent2SSH secrets vault and cached only while unlocked.":
-    "口令会加密保存在 Agent2SSH 密钥库中，并仅在解锁期间缓存。",
+  "Saved automatically in the encrypted credential store.":
+    "口令会自动加密保存在本机。",
   "Clear saved passphrase": "清除已保存的私钥口令",
   "Terminal highlights": "终端高亮",
   "Redaction rules": "脱敏规则",
@@ -805,7 +795,7 @@ export const zh: Record<string, string> = {
   "Save settings before downloading or restoring. Automatic upload can remain disabled.": "下载或恢复前请先保存设置，无需开启自动上传。",
   "Replace portable configuration with the cloud backup? Files absent from the backup will be removed. A local undo snapshot is saved first. Credentials, private keys, and trust records are kept. Restart the app to apply restored preferences.": "使用云端备份替换可移植配置？备份中不存在的配置文件将被移除。恢复前会自动保存本地撤销快照，保留凭据、私钥和信任记录。重启应用以应用恢复的偏好设置。",
   "Required for uploads": "上传前必须设置",
-  "Stored in the credential vault. Set or unlock your master password first. Keep this sync password to decrypt your backups.": "密码保存在凭据库中，请先设置或解锁主密码。请保留同步密码，以便解密备份。",
+  "Stored in the credential vault. Keep this sync password to decrypt your backups.": "密码保存在凭据库中。请保留同步密码，以便解密备份。",
   "Sync uploads an encrypted configuration snapshot. Private SSH keys, credentials in the vault, and local trust records are excluded.": "同步会上传加密后的配置快照，不包含 SSH 私钥、凭据库及本机信任记录。",
   "When enabled, sync runs every 10 minutes and after configuration changes.": "启用后，同步会每 10 分钟及配置变更后运行。",
   "WebDAV sync settings saved.": "WebDAV 同步设置已保存。",
@@ -836,8 +826,6 @@ export const zh: Record<string, string> = {
   "Daemon running": "Daemon 运行中",
   "Daemon offline": "Daemon 离线",
   "Credential store": "凭据存储",
-  "Credentials locked": "凭据已锁定",
-  "Credentials unlocked": "凭据已解锁",
   "Active embedded SSH connections": "活跃的内置 SSH 连接",
   "{count} active connections": "{count} 个活跃连接",
   // V1-3: Command palette

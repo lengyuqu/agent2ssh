@@ -151,6 +151,8 @@ components:
       properties:
         initialized: { type: boolean, description: "An encrypted credential store exists." }
         unlocked: { type: boolean, description: "The serving daemon has unlocked that store." }
+        automatic: { type: boolean, default: false, description: "When true, a missing store is ready for the first write without a password. An existing store still requires unlocked=true." }
+        key_missing: { type: boolean, default: false, description: "The automatic key is unavailable. Restore the original key instead of prompting for a password." }
 
     ContainerServiceStart:
       type: object
@@ -8386,14 +8388,14 @@ paths:
   /secrets/status:
     get:
       summary: Read the daemon's credential store state
-      description: This snapshot does not initialize a store or attempt OS auto-unlock.
+      description: Checks for a saved key without creating a store. Older daemons omit automatic and key_missing.
       responses:
         "200":
           description: Credential state in the serving daemon.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CredentialStatus" }
-              example: { initialized: true, unlocked: false }
+              example: { initialized: false, unlocked: false, automatic: true }
         "401":
           description: Missing or invalid bearer token.
           content:

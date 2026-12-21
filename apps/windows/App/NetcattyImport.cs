@@ -41,9 +41,9 @@ public sealed partial class MainWindow
         try
         {
             var credentials = await OpenVaultStatus(source, CancellationToken.None);
-            locked.Text = credentials is { Unlocked: false }
-                ? "凭据库已锁定：含密码的备份会被拒绝（零写入）。可先解锁凭据库，或勾选不导入密码。"
-                : credentials == null ? "" : "凭据库已解锁，可导入备份中的密码。";
+            locked.Text = credentials is { Ready: false }
+                ? "凭据库不可用。请先恢复凭据，或勾选不导入密码。"
+                : credentials == null ? "" : "导入的密码会在本机加密保存。";
             await EditDialog("导入 Netcatty 备份", "导入", Form(new TextBlock
             {
                 Text = "先预览再导入。已存在的同名主机、密钥和片段会被跳过，不会覆盖。",

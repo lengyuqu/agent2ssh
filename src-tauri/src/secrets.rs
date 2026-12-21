@@ -1,11 +1,8 @@
 //! App-managed encrypted credential storage for SSH passwords (K1).
 //!
-//! Agent2SSH manages its own credential encryption rather than delegating to the
-//! OS keychain. Host/proxy passwords are encrypted at rest in
-//! `~/.agent2ssh/secrets.enc` with **AES-256-GCM**, under a key derived from a
-//! user **master password** via **Argon2id**. There is no plaintext key on disk:
-//! the only way to decrypt is to supply the master password, which unlocks the
-//! store for the process lifetime.
+//! A new store uses a random key saved by the OS, or a private local file
+//! when the OS store is unavailable. Password-derived stores retain their
+//! original key and can be recovered once with their original password.
 //!
 //! **Per-entry encryption with AAD binding (v2).** Each secret is independently
 //! encrypted with its own random nonce, and the **account name** (e.g.
@@ -17,11 +14,6 @@
 //! password; the real secret lives (encrypted) in `secrets.enc`. The persistence
 //! boundary in [`crate::store`] resolves the marker back into the real password
 //! on load **when the store is unlocked**, and re-encrypts on save.
-//!
-//! Unlocking:
-//! - Desktop: a startup dialog prompts for the master password.
-//! - CLI / MCP / daemon: read `AGENT2SSH_MASTER_PASSWORD`. If unset, password
-//!   hosts are simply unavailable (the marker never resolves) — by design.
 //!
 //! Locked behavior is safe: a locked load leaves the marker in place (it is not
 //! decrypted to `None`), so an unrelated save never clobbers the encrypted
@@ -192,12 +184,13 @@ pub fn proxy_account(proxy_id: &str) -> String {
 
 // ── In-memory unlocked key ────────────────────────────────────────────────────
 
-/// The derived 256-bit key, cached for the process lifetime once unlocked. `None`
+/// The 256-bit key, cached for the process lifetime once unlocked. `None`
 /// means locked. Argon2 runs only at unlock time, not per secret operation.
 #[derive(Clone)]
 pub(crate) struct StoreKey {
     key: [u8; 32],
     salt: Vec<u8>,
+    automatic: bool,
 }
 
 fn key_cell() -> &'static RwLock<Option<StoreKey>> {
@@ -258,10 +251,11 @@ fn has_current_key() -> bool {
         .is_some_and(cached_key_matches_store)
 }
 
-pub(crate) fn has_stale_cached_key() -> bool {
-    cached_store_key()
-        .as_ref()
-        .is_some_and(|key| !cached_key_matches_store(key))
+pub(crate) fn credentials_need_refresh() -> bool {
+    match cached_store_key() {
+        Some(key) => !cached_key_matches_store(&key),
+        None => try_auto_unlock(),
+    }
 }
 
 /// The master password, retained in memory only while the store is unlocked.
@@ -384,7 +378,7 @@ struct EncryptedEntry {
 struct EncryptedStoreV2 {
     version: u32,
     kdf: String,
-    /// base64 Argon2 salt (16 bytes).
+    /// Random store ID (16 bytes), also the Argon2 salt for password stores.
     salt: String,
     /// Monotonic counter bumped on every change to `entries`. `hosts.json`
     /// records the generation its secret references were written against, so a
@@ -590,7 +584,7 @@ pub fn retag_legacy_entries() -> Result<usize> {
             store.version
         );
     }
-    let StoreKey { key, salt } =
+    let StoreKey { key, salt, .. } =
         cached_store_key().ok_or(UnlockConflict("the credential store is locked"))?;
     if b64().decode(&store.salt)? != salt {
         return Err(UnlockConflict("the credential store changed; unlock it again").into());
@@ -822,7 +816,7 @@ fn mark_v1_to_v2_migration_done() -> Result<()> {
     })
 }
 
-/// Whether an encrypted store already exists (i.e. a master password has been set).
+/// Whether an encrypted store already exists.
 pub fn is_initialized() -> bool {
     if backend_is_memory() {
         return true;
@@ -840,45 +834,39 @@ pub fn is_unlocked() -> bool {
 
 // ── OS-backed auto-unlock (K1 convenience layer) ─────────────────────────────
 
-// A master-password prompt on every launch made the app unusable as an agent
-// substrate: daemon / MCP / CLI surfaces start before any human has typed
-// anything, so the store sat locked and every credential reference failed to
-// resolve. The derived vault key is therefore wrapped by the OS credential
-// store — DPAPI (user scope) on Windows, Keychain on macOS, libsecret on
-// Linux — and silently re-unwrapped at startup. The master password stays as
-// the recovery path (wrong/corrupt wrap falls back to the prompt) and is
-// re-wrapped on change. This is exactly the trust model of Electron
-// safeStorage: same-user processes can decrypt, which is the boundary the
-// desktop already assumes.
-
-// Only the Windows DPAPI path keeps its wrapped key in a file; the macOS path
-// uses the Keychain and the others have no auto-unlock, so these are compiled
-// where they are used and nowhere else (they were dead code elsewhere).
+// The salt identifies a specific store, including after a paired restore.
+// Older builds shared a single OS slot. Only consult it for legacy stores,
+// and never delete it on a mismatch (it may belong to another profile).
 #[cfg(target_os = "windows")]
-const AUTOUNLOCK_FILE: &str = "autounlock.bin";
-
-#[cfg(target_os = "macos")]
-const AUTOUNLOCK_KEYCHAIN_SERVICE: &str = "agent2ssh autounlock";
-
-#[cfg(target_os = "windows")]
-fn autounlock_path() -> Result<std::path::PathBuf> {
-    Ok(config_dir()?.join(AUTOUNLOCK_FILE))
+fn autounlock_path(id: &str) -> Result<std::path::PathBuf> {
+    Ok(config_dir()?.join(format!("autounlock{id}.bin")))
 }
 
-static AUTOUNLOCK_TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn local_key_path(id: &str) -> Result<std::path::PathBuf> {
+    Ok(config_dir()?.join(format!("secrets{id}.key")))
+}
 
-/// Opt-out for the OS-wrapped key.
-///
-/// `AGENT2SSH_AUTO_UNLOCK=0` (also `false` / `no`) makes a locked store stay
-/// locked until a master password arrives through `AGENT2SSH_MASTER_PASSWORD`
-/// or the desktop prompt.
-///
-/// It exists because auto-unlock makes "locked" an almost unreachable state on
-/// a machine whose vault has been unlocked once: the wrap sits in the OS
-/// credential store, so the next process unlocks without anyone typing
-/// anything. That is the point of the layer, but it also means the locked
-/// branch is untestable there — this is how a test, or a user who does not
-/// accept same-user processes decrypting their vault, says no.
+fn slot(salt: &[u8]) -> String {
+    format!("-{}", hex::encode(salt))
+}
+
+fn remember_key(key: &[u8; 32], salt: &[u8]) -> Result<()> {
+    if auto_unlock_disabled() {
+        return Ok(());
+    }
+    let id = slot(salt);
+    // Verify read-back before committing a store with no recovery password.
+    if autounlock::store(&id, key).is_ok() && autounlock::load(&id).as_ref() == Some(key) {
+        return Ok(());
+    }
+    let path = local_key_path(&id)?;
+    atomic_write_file(&path, key).context("cannot save local credential key")?;
+    Ok(())
+}
+
+static EXPLICIT_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LAST_MISS: Mutex<Option<(Vec<u8>, std::time::Instant)>> = Mutex::new(None);
+
 fn auto_unlock_disabled() -> bool {
     matches!(
         std::env::var("AGENT2SSH_AUTO_UNLOCK")
@@ -889,45 +877,70 @@ fn auto_unlock_disabled() -> bool {
     )
 }
 
-/// Unlock the store from the OS-wrapped key, once per process. Subsequent
-/// calls are no-ops so a deliberate `lock` stays locked and failed attempts
-/// fall back to the master-password prompt instead of retrying forever.
+/// Do not consume the lookup on an empty profile. Another client can create
+/// the store or recover its key while the daemon is already running.
 pub fn try_auto_unlock() -> bool {
-    if backend_is_memory() || auto_unlock_disabled() {
+    if backend_is_memory()
+        || auto_unlock_disabled()
+        || EXPLICIT_LOCK.load(std::sync::atomic::Ordering::Relaxed)
+    {
         return false;
     }
+    if let Some(key) = cached_store_key() {
+        return cached_key_matches_store(&key);
+    }
+    let mut miss = LAST_MISS.lock().unwrap_or_else(|e| e.into_inner());
     if cached_store_key().is_some() {
         return has_current_key();
     }
-    if AUTOUNLOCK_TRIED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        return false;
-    }
-    let Some(key) = autounlock::load() else {
-        return false;
-    };
     let Some(raw) = secrets_path()
         .ok()
-        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|p| std::fs::read_to_string(p).ok())
     else {
         return false;
     };
     let Ok(salt) = decode_store_salt(&raw) else {
         return false;
     };
-    if verify_derived_key(&key, &raw).is_err() {
-        // The wrap does not open this store (rebuilt profile, restored older
-        // store) — drop it so it cannot shadow a future re-wrap.
-        let _ = autounlock::clear();
+    if miss
+        .as_ref()
+        .is_some_and(|(last, at)| *last == salt && at.elapsed().as_secs() < 2)
+    {
         return false;
     }
-    set_cached_key(Some(StoreKey { key, salt }));
+    let automatic = is_automatic_store(&raw);
+    let id = slot(&salt);
+    let valid = |key: &[u8; 32]| verify_derived_key(key, &raw).is_ok();
+    let local = local_key_path(&id)
+        .ok()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|bytes| bytes.try_into().ok())
+        .filter(valid);
+    let key = local
+        .or_else(|| autounlock::load(&id).filter(valid))
+        .or_else(|| {
+            if automatic {
+                return None;
+            }
+            let legacy = autounlock::load("").filter(valid)?;
+            let _ = remember_key(&legacy, &salt);
+            Some(legacy)
+        });
+    let Some(key) = key else {
+        *miss = Some((salt, std::time::Instant::now()));
+        return false;
+    };
+    *miss = None;
+    set_cached_key(Some(StoreKey {
+        key,
+        salt,
+        automatic,
+    }));
     true
 }
 
-/// Remove the OS-wrapped key. The store then requires the master password on
-/// every launch again.
-pub fn disable_auto_unlock() -> Result<()> {
-    autounlock::clear()
+fn is_automatic_store(raw: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw).is_ok_and(|v| v["kdf"] == "none")
 }
 
 /// Verify a candidate vault key against the on-disk store (v2 key-check
@@ -961,7 +974,7 @@ mod autounlock {
         CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB,
     };
 
-    pub fn store(key: &[u8; 32]) -> Result<()> {
+    pub fn store(id: &str, key: &[u8; 32]) -> Result<()> {
         let input = CRYPT_INTEGER_BLOB {
             cbData: key.len() as u32,
             pbData: key.as_ptr() as *mut u8,
@@ -991,12 +1004,12 @@ mod autounlock {
         unsafe {
             LocalFree(out.pbData.cast());
         }
-        std::fs::write(autounlock_path()?, blob)?;
+        atomic_write_file(&autounlock_path(id)?, &blob)?;
         Ok(())
     }
 
-    pub fn load() -> Option<[u8; 32]> {
-        let blob = std::fs::read(autounlock_path().ok()?).ok()?;
+    pub fn load(id: &str) -> Option<[u8; 32]> {
+        let blob = std::fs::read(autounlock_path(id).ok()?).ok()?;
         let input = CRYPT_INTEGER_BLOB {
             cbData: blob.len() as u32,
             pbData: blob.as_ptr() as *mut u8,
@@ -1031,21 +1044,13 @@ mod autounlock {
         }
         valid.then_some(key)
     }
-
-    pub fn clear() -> Result<()> {
-        let path = autounlock_path()?;
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        Ok(())
-    }
 }
 
 #[cfg(target_os = "macos")]
 mod autounlock {
     use super::*;
 
-    pub fn store(key: &[u8; 32]) -> Result<()> {
+    pub fn store(id: &str, key: &[u8; 32]) -> Result<()> {
         let hexkey = hex::encode(key);
         let status = std::process::Command::new("security")
             .args([
@@ -1053,7 +1058,7 @@ mod autounlock {
                 "-a",
                 "agent2ssh",
                 "-s",
-                AUTOUNLOCK_KEYCHAIN_SERVICE,
+                &format!("agent2ssh autounlock{id}"),
                 "-w",
                 &hexkey,
                 "-U",
@@ -1065,14 +1070,14 @@ mod autounlock {
         Ok(())
     }
 
-    pub fn load() -> Option<[u8; 32]> {
+    pub fn load(id: &str) -> Option<[u8; 32]> {
         let out = std::process::Command::new("security")
             .args([
                 "find-generic-password",
                 "-a",
                 "agent2ssh",
                 "-s",
-                AUTOUNLOCK_KEYCHAIN_SERVICE,
+                &format!("agent2ssh autounlock{id}"),
                 "-w",
             ])
             .output()
@@ -1082,26 +1087,13 @@ mod autounlock {
         }
         decode_key(String::from_utf8(out.stdout).ok()?.trim())
     }
-
-    pub fn clear() -> Result<()> {
-        let _ = std::process::Command::new("security")
-            .args([
-                "delete-generic-password",
-                "-a",
-                "agent2ssh",
-                "-s",
-                AUTOUNLOCK_KEYCHAIN_SERVICE,
-            ])
-            .output();
-        Ok(())
-    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod autounlock {
     use super::*;
 
-    pub fn store(key: &[u8; 32]) -> Result<()> {
+    pub fn store(id: &str, key: &[u8; 32]) -> Result<()> {
         use std::io::Write;
         let mut child = std::process::Command::new("secret-tool")
             .args([
@@ -1110,7 +1102,7 @@ mod autounlock {
                 "application",
                 "agent2ssh",
                 "kind",
-                "autounlock",
+                &format!("autounlock{id}"),
             ])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
@@ -1125,9 +1117,15 @@ mod autounlock {
         Ok(())
     }
 
-    pub fn load() -> Option<[u8; 32]> {
+    pub fn load(id: &str) -> Option<[u8; 32]> {
         let out = std::process::Command::new("secret-tool")
-            .args(["lookup", "application", "agent2ssh", "kind", "autounlock"])
+            .args([
+                "lookup",
+                "application",
+                "agent2ssh",
+                "kind",
+                &format!("autounlock{id}"),
+            ])
             .output()
             .ok()?;
         if !out.status.success() {
@@ -1135,15 +1133,9 @@ mod autounlock {
         }
         decode_key(String::from_utf8(out.stdout).ok()?.trim())
     }
-
-    pub fn clear() -> Result<()> {
-        let _ = std::process::Command::new("secret-tool")
-            .args(["clear", "application", "agent2ssh", "kind", "autounlock"])
-            .output();
-        Ok(())
-    }
 }
 
+#[cfg(unix)]
 fn decode_key(hexkey: &str) -> Option<[u8; 32]> {
     let bytes = hex::decode(hexkey.trim()).ok()?;
     if bytes.len() != 32 {
@@ -1294,7 +1286,7 @@ fn decrypt_entry(
 /// Handles both v1 (single-blob) and v2 (per-entry with AAD) formats. v1 files
 /// are transparently read — the next `save_map` will migrate them to v2.
 fn load_map() -> Result<HashMap<String, String>> {
-    let StoreKey { key, salt } =
+    let StoreKey { key, salt, .. } =
         cached_store_key().ok_or(UnlockConflict("the credential store is locked"))?;
     let path = secrets_path()?;
     if !path.exists() {
@@ -1362,11 +1354,14 @@ fn load_map() -> Result<HashMap<String, String>> {
 }
 
 /// Encrypt + write the whole secret map in v2 format (per-entry with AAD).
-/// Reuses the stored Argon2 salt so the cached key stays valid; each entry gets
+/// Reuses the store ID so the cached key stays valid; each entry gets
 /// its own fresh nonce.
 fn save_map(map: &HashMap<String, String>) -> Result<()> {
-    let StoreKey { key, salt } =
-        cached_store_key().ok_or(UnlockConflict("the credential store is locked"))?;
+    let StoreKey {
+        key,
+        salt,
+        automatic,
+    } = cached_store_key().ok_or(UnlockConflict("the credential store is locked"))?;
     ensure_config_dir()?;
     let path = secrets_path()?;
 
@@ -1402,7 +1397,7 @@ fn save_map(map: &HashMap<String, String>) -> Result<()> {
     }
     let store = EncryptedStoreV2 {
         version: 2,
-        kdf: "argon2id".into(),
+        kdf: if automatic { "none" } else { "argon2id" }.into(),
         salt: b64().encode(&salt),
         generation: store_generation().unwrap_or(0).saturating_add(1),
         entries: {
@@ -1456,6 +1451,7 @@ fn atomic_write_file(path: &std::path::Path, raw: &[u8]) -> Result<()> {
                 .write(true)
                 .open(&tmp)
                 .with_context(|| format!("failed to create temp store {}", tmp.display()))?;
+            restrict_file_to_owner(&tmp)?;
             file.write_all(raw).context("failed to write temp store")?;
             file.sync_all().context("failed to fsync temp store")?;
         }
@@ -1521,13 +1517,26 @@ fn decrypt_v1_map(
 pub struct StoreStatus {
     pub initialized: bool,
     pub unlocked: bool,
+    /// Supports unattended setup. Omitted for the explicit password-only mode.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub key_missing: bool,
 }
 
 pub fn store_status() -> StoreStatus {
     let initialized = is_initialized();
+    let unlocked = initialized && (backend_is_memory() || has_current_key());
     StoreStatus {
         initialized,
-        unlocked: initialized && (backend_is_memory() || has_current_key()),
+        unlocked,
+        automatic: !auto_unlock_disabled(),
+        key_missing: initialized
+            && !unlocked
+            && secrets_path()
+                .ok()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .is_some_and(|raw| is_automatic_store(&raw)),
     }
 }
 
@@ -1620,12 +1629,21 @@ fn unlock_store(password: &str, intent: Option<UnlockIntent>) -> Result<()> {
         Err(error) => return Err(error.into()),
     };
     let salt = read_salt()?.ok_or_else(|| anyhow!("secrets store salt missing"))?;
-    set_cached_key(Some(StoreKey { key, salt }));
-    let _ = autounlock::store(&key);
+    remember_key(&key, &salt)?;
+    set_cached_key(Some(StoreKey {
+        key,
+        salt,
+        automatic: false,
+    }));
     Ok(())
 }
 
 fn derive_and_verify_store_key(password: &str, raw: &str) -> Result<[u8; 32]> {
+    if is_automatic_store(raw) {
+        return Err(
+            UnlockConflict("this store uses an automatic key, not a master password").into(),
+        );
+    }
     let key = derive_key(password, &decode_store_salt(raw)?)?;
     verify_derived_key(&key, raw)?;
     Ok(key)
@@ -1680,14 +1698,15 @@ pub fn change_master_password(new_password: &str) -> Result<()> {
         entries,
     };
     let path = secrets_path()?;
+    remember_key(&key, &salt)?;
     atomic_write_file(&path, serde_json::to_string_pretty(&store)?.as_bytes())?;
     restrict_file_to_owner(&path)?;
     STORE_SALT.invalidate();
     set_cached_key(Some(StoreKey {
         key,
         salt: salt.to_vec(),
+        automatic: false,
     }));
-    let _ = autounlock::store(&key);
     set_retained_master_password(new_password);
     drop(_guard);
     crate::store::refresh_resolved_credentials();
@@ -1727,9 +1746,7 @@ pub fn lock() {
     #[cfg(test)]
     activate_thread_local_key();
     set_cached_key(None);
-    // A deliberate lock must stay locked: consume the auto-unlock attempt so
-    // `is_unlocked` does not silently re-open the store from the OS wrap.
-    AUTOUNLOCK_TRIED.store(true, std::sync::atomic::Ordering::Relaxed);
+    EXPLICIT_LOCK.store(true, std::sync::atomic::Ordering::Relaxed);
     *master_password_cell()
         .lock()
         .expect("master password lock poisoned") = None;
@@ -1738,9 +1755,73 @@ pub fn lock() {
 
 // ── Per-account API ───────────────────────────────────────────────────────────
 
-/// Store `secret` for `account`. Requires the store to be unlocked (or auto-
-/// unlockable via env); returns an error otherwise so a caller never silently
-/// drops or leaks a password.
+/// Preflight for writers. A fresh profile needs no interactive setup.
+/// Reads, previews and status checks never initialize a store.
+pub(crate) fn can_store_credentials() -> bool {
+    try_unlock_from_env()
+        || (!is_initialized()
+            && (!auto_unlock_disabled()
+                || std::env::var("AGENT2SSH_MASTER_PASSWORD").is_ok_and(|p| !p.is_empty())))
+}
+
+fn prepare_store() -> Result<()> {
+    if try_unlock_from_env() {
+        return Ok(());
+    }
+    if is_initialized() {
+        return Err(UnlockConflict(if store_status().key_missing {
+            "credential key unavailable; restore system access or the original local key file"
+        } else {
+            "credential store is locked; recover it with the original master password"
+        })
+        .into());
+    }
+    if let Ok(password) = std::env::var("AGENT2SSH_MASTER_PASSWORD") {
+        if !password.is_empty() {
+            return unlock_or_init(&password);
+        }
+    }
+    if auto_unlock_disabled() {
+        anyhow::bail!("credential store is locked — set AGENT2SSH_MASTER_PASSWORD or enable automatic credential storage");
+    }
+    ensure_config_dir()?;
+    let _guard = secrets_write_lock()?;
+    let path = secrets_path()?;
+    if path.try_exists()? {
+        // A concurrent first writer won. Never replace its store or key.
+        drop(_guard);
+        if try_unlock_from_env() {
+            return Ok(());
+        }
+        return Err(UnlockConflict("the credential store changed; reload it").into());
+    }
+    let salt = random_bytes::<16>()?;
+    let key = random_bytes::<32>()?;
+    let store = EncryptedStoreV2 {
+        version: 2,
+        kdf: "none".into(),
+        salt: b64().encode(salt),
+        generation: 0,
+        entries: HashMap::from([key_check_entry(&key)?]),
+    };
+    remember_key(&key, &salt)?;
+    // Publish only a complete, recoverable store. A legacy writer that
+    // ignored .secrets.lock must never have its file replaced.
+    let mut file = tempfile::NamedTempFile::new_in(config_dir()?)?;
+    restrict_file_to_owner(file.path())?;
+    serde_json::to_writer_pretty(&mut file, &store)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(&path)?;
+    STORE_SALT.invalidate();
+    set_cached_key(Some(StoreKey {
+        key,
+        salt: salt.to_vec(),
+        automatic: true,
+    }));
+    Ok(())
+}
+
+/// Store `secret` for `account`, initializing the encrypted store on demand.
 pub fn store_secret(account: &str, secret: &str) -> Result<()> {
     if is_internal_account(account) {
         return Err(anyhow!(
@@ -1754,18 +1835,7 @@ pub fn store_secret(account: &str, secret: &str) -> Result<()> {
             .insert(account.to_string(), secret.to_string());
         return Ok(());
     }
-    if !is_unlocked() && !try_unlock_from_env() {
-        // Not unlocked and no existing store to unlock. First-time headless setup:
-        // initialize a new store from AGENT2SSH_MASTER_PASSWORD if present.
-        match std::env::var("AGENT2SSH_MASTER_PASSWORD") {
-            Ok(pw) if !pw.is_empty() => unlock_or_init(&pw)?,
-            _ => {
-                return Err(anyhow!(
-                    "credential store is locked — set a master password (desktop) or AGENT2SSH_MASTER_PASSWORD to store credentials"
-                ))
-            }
-        }
-    }
+    prepare_store()?;
     // Phase 0 of the cross-file commit protocol: one exclusive lock spans the
     // entire read-modify-write window. Without it two processes can each load
     // the same map, add different accounts, and the later `save_map` silently

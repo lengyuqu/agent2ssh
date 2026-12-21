@@ -27,9 +27,12 @@ internal sealed record ManagedKey(string Name, string PrivatePath, string Public
     public override string ToString() => $"{Name} · {KeyType}";
 }
 
-internal sealed record CredentialStatus(bool Initialized, bool Unlocked, string? MigrationWarning)
+internal sealed record CredentialStatus(bool Initialized, bool Unlocked, string? MigrationWarning, bool Automatic = false, bool KeyMissing = false)
 {
-    internal string Label => Unlocked ? "凭据库已解锁" : Initialized ? "凭据库已锁定" : "尚未设置主密码";
+    internal bool Ready => Unlocked || (Automatic && !Initialized);
+    internal string Label => KeyMissing ? "请恢复系统密钥或本机密钥文件后重试"
+        : Automatic ? (Ready ? "凭据自动加密，无需主密码" : "需要原主密码恢复已有凭据")
+        : Unlocked ? "凭据库已解锁" : Initialized ? "凭据库已锁定" : "尚未设置主密码";
 }
 
 internal sealed record AuthPrompt(string Nonce, string PromptText)
