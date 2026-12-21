@@ -88,6 +88,16 @@ private final class MockExecutionService: ExecutionService {
         policyRequests.append(host)
         return try await policyHandler(host)
     }
+
+    /// PM16. Defaults to an empty catalog: a workbench test that is not about
+    /// local environments should not silently gain selectable targets.
+    var environmentCatalog = LocalEnvironmentCatalog.unavailable
+    var environmentError: (any Error)?
+
+    func localEnvironments() async throws -> LocalEnvironmentCatalog {
+        if let environmentError { throw environmentError }
+        return environmentCatalog
+    }
 }
 
 private func host(_ name: String, group: String? = "default", tags: [String]? = nil) -> Agent2SSHNative.Host {

@@ -76,6 +76,18 @@ struct Gate: Decodable {
     var paused: Bool { mode == "paused" }
 }
 
+/// `GET` / `PUT /approval/mode`.
+///
+/// The daemon's `PUT` answers with the value it actually persisted (it re-loads
+/// from disk rather than echoing the request), so the response is a read-back.
+struct ApprovalModeResponse: Decodable, Sendable {
+    let mode: String
+}
+
+struct ApprovalModeUpdate: Encodable, Sendable {
+    let mode: String
+}
+
 struct AuditQuery: Equatable {
     static let limit = 50
 

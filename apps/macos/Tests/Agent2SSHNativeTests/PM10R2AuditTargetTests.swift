@@ -134,18 +134,28 @@ import Testing
         #expect(model.singleFormError?.contains("deleted-host") == true)
     }
 
-    /// A named local environment cannot be expressed by the workbench, so it is
-    /// refused rather than flattened into plain `local`.
-    @Test func aNamedEnvironmentIsRefusedNotFlattened() throws {
+    /// A named local environment the catalog does not confirm is refused rather
+    /// than flattened into plain `local`.
+    ///
+    /// PM16 changed the answer for a **confirmed** environment (it is now a real
+    /// target); what must not change is the fallback. With no environment list
+    /// loaded — this workspace has no daemon — `local:vs` cannot be verified, so
+    /// the record is refused and the SSH draft stays untouched. Running it as
+    /// `local` would use a different shell and a different working directory.
+    @Test func anUnconfirmedNamedEnvironmentIsRefusedNotFlattened() throws {
         let workspace = workspace()
         workspace.execution.launch(host: "poc", command: "echo draft")
         let model = try #require(workspace.execution.model)
         let view = AuditView(workspace: workspace, layout: testLayoutPreferences())
         view.openInExecution(entry("echo in-vs", host: "local:vs"))
         let pending = try #require(model.pendingPrefill)
-        #expect(pending.unmapped == .namedEnvironment("vs"))
+        guard case .unavailableEnvironment(let id, _) = pending.unmapped else {
+            Issue.record("应当拒绝未确认的环境，实际 \(String(describing: pending.unmapped))")
+            return
+        }
+        #expect(id == "local:vs")
         model.applyPrefill(pending)
-        #expect(model.singleTarget == .host("poc"))
+        #expect(model.singleTarget == .host("poc"), "不得回退到本机或首台主机")
         #expect(model.singleFormError?.contains("local:vs") == true)
     }
 

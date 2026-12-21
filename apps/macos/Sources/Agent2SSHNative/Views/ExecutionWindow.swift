@@ -312,30 +312,7 @@ private struct ExecutionHostPicker: View {
 
             Divider()
             if model.mode == .single {
-                Button {
-                    model.setSingleTarget(.local)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: model.singleTarget == .local ? "largecircle.fill.circle" : "circle")
-                            .foregroundStyle(model.singleTarget == .local ? Color.accentColor : .secondary)
-                        Image(systemName: "desktopcomputer").foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("本机（local）").fontWeight(.medium)
-                            Text("在 daemon 所在机器执行，走 /local-exec")
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(model.singleTarget == .local ? Color.accentColor.opacity(0.14) : .clear,
-                                in: RoundedRectangle(cornerRadius: 6))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 6)
-                .accessibilityIdentifier("exec-target-local")
-                .accessibilityLabel("本机 local 执行目标")
+                LocalTargetSection(model: model)
                 Divider().padding(.vertical, 2)
             }
 
@@ -365,6 +342,116 @@ private struct ExecutionHostPicker: View {
         }
         .background(.bar)
     }
+
+/// The "本机环境" group of the single-target picker (PM16).
+///
+/// It is a group inside the existing selector, not a second list: local
+/// environments never appear in the SSH host sidebar, never take part in batch
+/// runs, ping, playbooks or broadcast, and picking one does not change the
+/// sidebar's selection.
+///
+/// Every row shows what the daemon said. A row that is invalid, or a diagnostic
+/// row for `environments.toml` itself, is drawn disabled with its reason and
+/// cannot be selected — "the definition failed to parse" must not look like "the
+/// shell is missing" and must never become a runnable target.
+private struct LocalTargetSection: View {
+    @Bindable var model: ExecutionModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                Text("本机环境").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                if model.localEnvironmentsLoading {
+                    ProgressView().controlSize(.mini)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    Task { await model.loadLocalEnvironments() }
+                } label: {
+                    Image(systemName: "arrow.clockwise").font(.caption2)
+                }
+                .buttonStyle(.plain)
+                .help("重新读取 daemon 的本机环境列表（environments.toml 变化后无需重启）")
+                .accessibilityLabel("刷新本机环境")
+                .accessibilityIdentifier("exec-local-env-refresh")
+            }
+            .padding(.horizontal, 12).padding(.top, 4)
+
+            if let error = model.localEnvironmentsError {
+                Text(error)
+                    .font(.caption2).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12).padding(.bottom, 2)
+                    .accessibilityIdentifier("exec-local-env-error")
+            }
+
+            // The default target is always present: it needs no definition, so a
+            // daemon without the list route still offers it.
+            row(id: "local", title: "本机（local）",
+                detail: "在 daemon 所在机器执行，走 /local-exec",
+                symbol: "desktopcomputer", enabled: true)
+
+            ForEach(model.localEnvironments.selectable.filter { !$0.isDefault }) { environment in
+                row(id: environment.id, title: environment.shortID,
+                    detail: environment.detailLine,
+                    symbol: environment.isBuiltin ? "terminal" : "wrench.and.screwdriver",
+                    enabled: true)
+            }
+
+            ForEach(model.localEnvironments.disabled) { environment in
+                row(id: environment.id, title: environment.shortID,
+                    detail: environment.disabledReason ?? "不可用",
+                    symbol: "exclamationmark.triangle",
+                    enabled: false)
+            }
+
+            if model.localEnvironments.selectable.count <= 1, model.localEnvironmentsLoaded,
+               model.localEnvironmentsError == nil {
+                Text("daemon 只报告了默认本机环境。命名环境需要 daemon 声明 local-environments.list，并在 environments.toml 里定义。")
+                    .font(.caption2).foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12).padding(.bottom, 2)
+                    .accessibilityIdentifier("exec-local-env-none")
+            }
+        }
+    }
+
+    private func row(id: String, title: String, detail: String, symbol: String, enabled: Bool) -> some View {
+        let target: SingleTarget = id == "local" ? .local : .namedEnvironment(id)
+        let selected = model.singleTarget == target
+        return Button {
+            model.setSingleTarget(target)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(selected ? Color.accentColor : (enabled ? Color.secondary : Color.secondary.opacity(0.4)))
+                Image(systemName: symbol)
+                    .foregroundStyle(enabled ? Color.secondary : Color.secondary.opacity(0.4))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).fontWeight(.medium)
+                        .foregroundStyle(enabled ? .primary : .secondary)
+                    Text(detail)
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.accentColor.opacity(0.14) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .padding(.horizontal, 6)
+        .accessibilityIdentifier(id == "local" ? "exec-target-local" : "exec-target-env-\(id)")
+        .accessibilityLabel(enabled
+                            ? "\(title)，\(detail)"
+                            : "\(title)，不可用：\(detail)")
+        .help(enabled ? detail : "不可选：\(detail)")
+    }
+}
 
     private var selectionCount: Int {
         switch model.mode {
@@ -665,7 +752,7 @@ private struct ExecutionSinglePane: View {
                 }
                 commandEditor
                 ExecutionRiskPanel(risk: model.singleRisk, force: model.force,
-                                   isLocal: model.singleTarget == .local, title: "风险与策略")
+                                   isLocal: model.singleTarget.isLocal, title: "风险与策略")
                 if let error = model.singleFormError {
                     Text(error).font(.callout).foregroundStyle(.red)
                         .accessibilityIdentifier("exec-form-error")

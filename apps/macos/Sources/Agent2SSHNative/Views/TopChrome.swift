@@ -73,6 +73,11 @@ struct TopChrome: View {
 
             Spacer(minLength: 6)
             if workspace.gate?.paused == true { pausedBadge }
+            // The full posture is a standing risk, so its badge lives in the same
+            // strip as the paused-gate badge: this row is mounted in every layout
+            // mode and every fold state, which is the only way "you are in full"
+            // can be true of a window whose sidebar and footer are both folded.
+            if workspace.approvalMode.showsFullWarning { fullModeBadge }
             approvalsButton
             modeButton
             if mode == .focus { exitFocusButton }
@@ -186,6 +191,32 @@ struct TopChrome: View {
         .help("执行已暂停，新的受控请求会被阻止。点按恢复执行。")
         .accessibilityLabel("执行已暂停，恢复执行")
         .accessibilityIdentifier("gate-resume-quick")
+    }
+
+    /// Standing indicator that the agent approval posture is `full`.
+    ///
+    /// Clicking it does **not** switch back on its own — that would be a silent
+    /// mode change from a badge. It asks the panel to open, where leaving `full`
+    /// is one visible, confirmable action.
+    private var fullModeBadge: some View {
+        Button(action: toggleApprovals) {
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.shield.fill").font(.system(size: 10))
+                if density != .compact {
+                    Text("审批：完全放行").font(.system(size: 11, weight: .medium))
+                }
+            }
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(Color.orange.opacity(0.55), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .help("审批模式为「完全放行」：审批卡片会被跳过，但已阻止的规则、执行门禁和审计仍然生效。点按打开审批侧栏可切回询问。")
+        .accessibilityLabel("审批模式为完全放行，点按打开审批侧栏")
+        .accessibilityIdentifier("approval-full-badge")
     }
 
     private var approvalsButton: some View {

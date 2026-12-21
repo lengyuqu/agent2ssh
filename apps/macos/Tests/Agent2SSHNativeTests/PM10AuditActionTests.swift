@@ -135,14 +135,36 @@ import Testing
         #expect(mapping.refusal?.contains("未执行任何命令") == true)
     }
 
-    /// A named local environment cannot be expressed by the workbench, so it is
-    /// refused rather than silently turned into plain `local` — a different
-    /// shell, a different working directory, a different prelude.
-    @Test func aNamedEnvironmentIsRefusedRatherThanFlattened() {
+    /// A named local environment the catalog cannot confirm is refused rather
+    /// than silently turned into plain `local` — a different shell, a different
+    /// working directory, a different prelude.
+    ///
+    /// PM16 made a **confirmed** environment a real target. The refusal path is
+    /// what must not change, and with no catalog loaded nothing is confirmed.
+    @Test func anUnconfirmedNamedEnvironmentIsRefusedRatherThanFlattened() {
         let mapping = AuditTargetMapping.of(host: "local:vs", hosts: [host("poc")])
-        #expect(mapping == .namedEnvironment("vs"))
+        guard case .unavailableEnvironment(let id, _) = mapping else {
+            Issue.record("应当拒绝未确认的环境，实际 \(mapping)")
+            return
+        }
+        #expect(id == "local:vs")
         #expect(mapping.target == nil)
         #expect(mapping.refusal?.contains("local:vs") == true)
+    }
+
+    /// A confirmed environment is a precise typed target, and its id is the one
+    /// the daemon gave — never re-prefixed.
+    @Test func aConfirmedNamedEnvironmentIsAPreciseTarget() {
+        let catalog = LocalEnvironmentCatalog(rows: [
+            LocalEnvironment(id: "local:vs", base: "vs", description: "Visual Studio",
+                             envCount: 0, source: "builtin", valid: true),
+        ])
+        let mapping = AuditTargetMapping.of(host: "local:vs", hosts: [host("poc")],
+                                           environments: catalog)
+        #expect(mapping == .namedEnvironment("local:vs"))
+        #expect(mapping.target == .namedEnvironment("local:vs"))
+        #expect(mapping.target != .local, "命名环境绝不能塌成 local")
+        #expect(mapping.target?.hostField == "local:vs")
     }
 
     /// `local` is case-sensitive, exactly as the daemon treats it: an alias

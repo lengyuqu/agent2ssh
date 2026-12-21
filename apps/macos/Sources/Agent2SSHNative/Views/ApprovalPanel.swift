@@ -26,6 +26,8 @@ struct ApprovalPanel: View {
     @State private var filterBeforeReveal: ApprovalFilter?
     /// Whether the filter bar was open before a reveal changed it.
     @State private var filteringBeforeReveal: Bool?
+    /// The posture change waiting for the user's answer, if any.
+    @State private var modeConfirmation = ApprovalModeConfirmationModel()
 
     enum HistoryScope: String, CaseIterable, Identifiable {
         case recent
@@ -82,6 +84,14 @@ struct ApprovalPanel: View {
                     layout.set(.review, shown: false)
                 }
             }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
+            approvalModeBar
+            if let notice = modeConfirmation.notice {
+                Label(notice, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption2).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12).padding(.bottom, 5)
+                    .accessibilityIdentifier("approval-mode-plan-expired")
+            }
             if layout.shown(.gate) { gateBar } else { foldedGateBar }
             Divider()
             if filtering { filterBar }
@@ -132,6 +142,28 @@ struct ApprovalPanel: View {
             .accessibilityIdentifier("approvals")
         }
         .frame(maxHeight: .infinity)
+        // Entering `full` is the one posture change that needs an answer. Cancel is
+        // the default action, so Escape and the highlighted button both do nothing.
+        .confirmationDialog("切换到「完全放行审批」？",
+                            isPresented: Binding(get: { modeConfirmation.pending != nil },
+                                                 set: { if !$0 { modeConfirmation.cancel() } }),
+                            presenting: modeConfirmation.pending) { plan in
+            Button("切换到完全放行", role: .destructive) {
+                let frozen = modeConfirmation.consume() ?? plan
+                Task { @MainActor in
+                    let outcome = await workspace.confirmApprovalMode(frozen)
+                    modeConfirmation.report(outcome)
+                }
+            }
+            .accessibilityIdentifier("approval-mode-confirm-full")
+            Button("取消", role: .cancel) { modeConfirmation.cancel() }
+                .accessibilityIdentifier("approval-mode-cancel-full")
+        } message: { _ in
+            Text("之后的命令请求将不再弹出审批卡片。\n\n仍然生效：已阻止的命令规则、执行门禁暂停、执行限额、审计记录。\n\n切换不会替你处理已经存在的 \(workspace.approvals.count) 条待审批请求，它们仍然需要单独决定。")
+        }
+        .onChange(of: workspace.instanceToken) { _, _ in
+            modeConfirmation.instanceDidChange()
+        }
         .onChange(of: workspace.locateRequest, initial: true) { _, request in
             guard let request else { return }
             reveal(request)
@@ -207,6 +239,121 @@ struct ApprovalPanel: View {
     }
 
     // MARK: - Filter
+
+    // MARK: - Approval posture (PM11)
+
+    /// The posture control, in the sidebar next to the gate.
+    ///
+    /// It reads and writes `workspace.approvalMode`, the same property the settings
+    /// page uses, so the two entries cannot drift. It is deliberately *below* the
+    /// pending list's header and visually separate from it: a posture is a
+    /// workspace setting, not a decision about the cards underneath.
+    @ViewBuilder private var approvalModeBar: some View {
+        let state = workspace.approvalMode
+        if !workspace.supports(.approvalMode) {
+            // An older daemon: say which feature is missing and leave everything
+            // else on this panel untouched.
+            Label("此 daemon 不支持切换审批模式", systemImage: "questionmark.circle")
+                .font(.caption2).foregroundStyle(.secondary)
+                .padding(.horizontal, 12).padding(.bottom, 5)
+                .accessibilityIdentifier("approval-mode-unsupported")
+        } else {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Image(systemName: state.mode?.symbol ?? "questionmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(state.showsFullWarning ? .orange : .secondary)
+                    Text("审批模式")
+                        .font(.caption.weight(.medium))
+                    Spacer(minLength: 4)
+                    if state.writing {
+                        ProgressView().controlSize(.mini)
+                        Text(workspace.approvalModeTarget?.title ?? "切换中")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    } else {
+                        Text(state.displayTitle)
+                            .font(.caption)
+                            .foregroundStyle(state.showsFullWarning ? .orange : .primary)
+                            .accessibilityIdentifier("approval-mode-current")
+                    }
+                }
+                // Three explicit buttons rather than a Picker: entering `full` has
+                // to be its own confirmable action, and a picker would make it a
+                // single silent selection.
+                HStack(spacing: 5) {
+                    ForEach(ApprovalMode.allCases) { candidate in
+                        modeButton(candidate)
+                    }
+                    Spacer(minLength: 0)
+                    if state.uncertain {
+                        Button("核对") {
+                            Task { await workspace.refreshApprovalMode() }
+                        }
+                        .buttonStyle(.link).font(.caption2)
+                        .accessibilityIdentifier("approval-mode-recheck")
+                    } else {
+                        Button {
+                            Task { await workspace.refreshApprovalMode() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise").font(.caption2)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("重新读取审批模式")
+                        .accessibilityIdentifier("approval-mode-refresh")
+                    }
+                }
+                if state.showsFullWarning {
+                    Text(ApprovalMode.full.summary)
+                        .font(.caption2).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("approval-mode-warning")
+                }
+                if let error = state.error {
+                    Text(error).font(.caption2).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("approval-mode-error")
+                }
+            }
+            .padding(.horizontal, 12).padding(.bottom, 6)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("approval-mode-bar")
+        }
+    }
+
+    private func modeButton(_ candidate: ApprovalMode) -> some View {
+        let state = workspace.approvalMode
+        let isCurrent = state.mode == candidate
+        let busy = state.writing
+        return Button {
+            requestMode(candidate)
+        } label: {
+            Text(candidate.title)
+                .font(.caption2)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(isCurrent ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.10),
+                            in: RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4)
+                    .strokeBorder(isCurrent ? Color.accentColor.opacity(0.7) : .clear,
+                                  lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .disabled(busy || isCurrent || !workspace.available || !state.isKnown)
+        .help(candidate.detail)
+        .accessibilityLabel("切换到\(candidate.title)")
+        .accessibilityIdentifier("approval-mode-\(candidate.rawValue)")
+    }
+
+    /// Ask for a posture change, confirming `full`.
+    private func requestMode(_ target: ApprovalMode) {
+        let current = workspace.approvalMode.mode ?? .ask
+        if current.requiresConfirmation(to: target) {
+            guard let plan = workspace.makeApprovalModePlan(for: target) else { return }
+            modeConfirmation.present(plan)
+        } else {
+            modeConfirmation.clearNotice()
+            Task { await workspace.setApprovalMode(target) }
+        }
+    }
 
     /// Decided history. Two scopes because they answer different questions and
     /// only one of them can be honest about a day: the "最近" list is whatever

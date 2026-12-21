@@ -25,6 +25,9 @@ struct ConsoleActions {
     let insertSnippet: (String) -> Void
     let showSnippets: () -> Void
     let openExecution: () -> Void
+    /// PM14. The menu reaches the Playbooks window so it stays available in focus
+    /// mode, where the terminal toolbar is folded away.
+    let openPlaybooks: () -> Void
     /// PM17. The system menu reaches it so broadcast stays usable in focus
     /// mode, where the terminal toolbar is folded.
     let openBroadcast: () -> Void
@@ -106,6 +109,9 @@ struct ConsoleCommands: Commands {
         CommandMenu("工具") {
             Button("执行命令…") { actions?.openExecution() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+            Button("Playbooks…") { actions?.openPlaybooks() }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .accessibilityIdentifier("menu-open-playbooks")
         }
         CommandMenu("布局") {
             Button("布局与工具栏…") { actions?.togglePalette() }

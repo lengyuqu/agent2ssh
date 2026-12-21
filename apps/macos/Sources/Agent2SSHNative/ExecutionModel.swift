@@ -40,21 +40,52 @@ enum BatchResultTab: String, CaseIterable, Identifiable {
     }
 }
 
+/// Where a single command runs.
+///
+/// Three cases, and the difference between the last two is the whole of PM16: a
+/// named local environment is **not** `local`. It is a different shell, a
+/// different working directory, different variables and possibly a prelude, so
+/// collapsing it into `local` would run the command somewhere the user did not
+/// choose. The associated value is the daemon's own id — `local:probe` — kept
+/// verbatim, because that is the string `/local-exec` accepts and re-deriving it
+/// is how `local:local:probe` gets sent.
 enum SingleTarget: Hashable, Sendable {
     case host(String)
     case local
+    case namedEnvironment(String)
 
-    var hostName: String? {
+    /// The `host` field to submit, or nil when the target is not executable.
+    ///
+    /// `local` is its own string here rather than nil: nil is "no target", which
+    /// is a different statement. PM10-R2a was caused by exactly that collapse.
+    var hostField: String? {
         switch self {
         case .host(let name): name
-        case .local: nil
+        case .local: "local"
+        case .namedEnvironment(let id): id
         }
     }
+
+    /// The host id an approval or audit row for this target would carry.
+    ///
+    /// Kept separate from `hostField` only in name: both are the daemon's
+    /// identifier. Nil means "this target has no host identity", which is no
+    /// longer any case — a target always names something.
+    var hostName: String? { hostField }
 
     var title: String {
         switch self {
         case .host(let name): name
         case .local: "本机（local）"
+        case .namedEnvironment(let id): "本机环境（\(id)）"
+        }
+    }
+
+    /// Whether this target runs on the daemon's own machine.
+    var isLocal: Bool {
+        switch self {
+        case .host: false
+        case .local, .namedEnvironment: true
         }
     }
 }
@@ -268,6 +299,16 @@ final class ExecutionModel {
 
     // Single target and draft.
     private(set) var singleTarget: SingleTarget = .local
+    /// The daemon's local environments, as last read. PM16.
+    ///
+    /// Held on the model because the picker and the validation both consult it:
+    /// "is this environment still usable" has to have one answer, and a stale
+    /// target must be refused rather than run.
+    private(set) var localEnvironments = LocalEnvironmentCatalog.unavailable
+    private(set) var localEnvironmentsLoading = false
+    private(set) var localEnvironmentsError: String?
+    /// True once the daemon's list has been read at least once for this instance.
+    private(set) var localEnvironmentsLoaded = false
     private(set) var singleCommand = ""
     private(set) var singleTimeoutText = "60"
     var stdinText = ""
@@ -391,6 +432,14 @@ final class ExecutionModel {
             if !hosts.contains(where: { $0.name == name }) { return "所选主机已不存在，请重新选择。" }
         case .local:
             break
+        case .namedEnvironment(let id):
+            // The environment is the daemon's, so the client cannot vouch for it
+            // from memory: a deleted, renamed or invalid definition has to stop
+            // the run here rather than fail (or, worse, fall back) later.
+            if !localEnvironments.isUsable(id: id) {
+                return localEnvironments.refusal(for: id)
+                    ?? "本机环境「\(id)」当前不可用，请重新选择目标。"
+            }
         }
         if let error = Self.validateTimeout(singleTimeoutText, label: "超时时间") { return error }
         if let error = Self.validateMaxOutput(maxOutputMiBText) { return error }
@@ -469,6 +518,85 @@ final class ExecutionModel {
         if singleRun?.phase.isActive != true { singleRun = nil }
         singleFormError = nil
         schedulePreview()
+    }
+
+    // MARK: - Local environments (PM16)
+
+    /// Read `GET /local-environments`.
+    ///
+    /// Two things happen after a successful read, and both are about not running
+    /// a command somewhere the user did not choose:
+    ///
+    /// - A selected environment that is no longer in the list, or is now invalid,
+    ///   is **not** silently replaced. The target stays where it is and the form
+    ///   says why it cannot run, so the user has to pick again.
+    /// - The `local` target is always available, even when the list could not be
+    ///   read at all: it needs no environment definition.
+    func loadLocalEnvironments() async {
+        guard !localEnvironmentsLoading else { return }
+        localEnvironmentsLoading = true
+        localEnvironmentsError = nil
+        do {
+            let catalog = try await service.localEnvironments()
+            localEnvironments = catalog
+            localEnvironmentsLoaded = true
+            localEnvironmentsLoading = false
+            if let failure = catalog.failure { localEnvironmentsError = failure }
+            revalidateLocalTarget()
+        } catch {
+            localEnvironmentsLoading = false
+            localEnvironmentsLoaded = true
+            // Keep the previous rows: a transient read failure is not evidence
+            // that the environment was deleted, and dropping the list would make
+            // the picker look like the environment vanished.
+            localEnvironmentsError = Self.describeEnvironmentFailure(error)
+            revalidateLocalTarget()
+        }
+    }
+
+    private static func describeEnvironmentFailure(_ error: any Error) -> String {
+        guard let daemonError = error as? DaemonError else { return error.localizedDescription }
+        if daemonError.status == 403 {
+            return "当前令牌没有管理权限，读不到本机环境列表（需要不受限的管理员令牌）。默认本机（local）仍可用。"
+        }
+        if daemonError.status == 404 {
+            return "当前 daemon 没有 /local-environments 路由，只能使用默认本机（local）。"
+        }
+        return daemonError.localizedDescription
+    }
+
+    /// Re-check the selected target against the current list.
+    ///
+    /// Called after a refresh and after the host list syncs. It never changes the
+    /// target: an environment that disappeared leaves the selection in place with
+    /// a refusal, because moving the user to `local` (or to the first SSH host)
+    /// would put the next command somewhere they did not ask for.
+    func revalidateLocalTarget() {
+        guard case .namedEnvironment(let id) = singleTarget else { return }
+        guard localEnvironmentsLoaded else { return }
+        if localEnvironments.isUsable(id: id) {
+            if singleFormError == localEnvironments.refusal(for: id) { singleFormError = nil }
+            return
+        }
+        singleFormError = localEnvironments.refusal(for: id)
+    }
+
+    /// Whether the picker has anything beyond the default shell to offer.
+    var hasNamedLocalEnvironments: Bool {
+        !localEnvironments.selectable.isEmpty
+    }
+
+    /// Adopt a catalog read by the workspace.
+    ///
+    /// The workspace is what refreshes it (so an audit record can be mapped
+    /// before this window exists), and the model is what enforces it. One value,
+    /// two readers — not two caches that could disagree about whether an
+    /// environment is usable.
+    func adopt(_ catalog: LocalEnvironmentCatalog) {
+        localEnvironments = catalog
+        localEnvironmentsLoaded = true
+        localEnvironmentsError = catalog.failure
+        revalidateLocalTarget()
     }
 
     func setSingleCommand(_ value: String) {
@@ -578,6 +706,11 @@ final class ExecutionModel {
             singleTarget = newHosts.first.map { .host($0.name) } ?? .local
             if singleRun?.phase.isActive != true { singleRun = nil }
         }
+        // A named environment is not in the host list and never will be, so the
+        // SSH branch above cannot decide it. It is re-checked against its own
+        // catalog instead, which is what keeps a deleted environment from being
+        // run "successfully" as something else.
+        revalidateLocalTarget()
         schedulePreview()
     }
 
@@ -755,7 +888,7 @@ final class ExecutionModel {
             }
             let target = singleTarget
             let timeout = Self.optionalTimeout(singleTimeoutText)
-            singleRisk = RiskAssessment(checking: true, localTarget: target == .local)
+            singleRisk = RiskAssessment(checking: true, localTarget: target.isLocal)
             let debounce = previewDebounce
             previewTask = Task { [weak self] in
                 try? await Task.sleep(for: debounce)
@@ -785,11 +918,16 @@ final class ExecutionModel {
 
     private func loadSingleRisk(generation: Int, command: String, target: SingleTarget,
                                 timeout: Int?) async {
-        var assessment = RiskAssessment(checking: false, localTarget: target == .local)
+        var assessment = RiskAssessment(checking: false, localTarget: target.isLocal)
         do {
             switch target {
-            case .local:
-                let result = try await service.checkRisk(RiskCheckRequest(command: command, host: nil))
+            case .local, .namedEnvironment:
+                // A local target is classified by /risk/check, never by the
+                // SSH-only /exec/preview. A named environment passes its id so
+                // the daemon applies that host's scope and risk override — the
+                // same key the real /local-exec will use.
+                let result = try await service.checkRisk(
+                    RiskCheckRequest(command: command, host: target == .local ? nil : target.hostField))
                 guard generation == previewGeneration, mode == .single,
                       singleCommand == command, singleTarget == target else { return }
                 assessment.riskLevel = result.riskLevel
@@ -902,10 +1040,10 @@ final class ExecutionModel {
 
     func makeSingleRequest() throws -> ExecutionRequest {
         if let error = singleValidationError { throw ValidationError(error) }
-        let host: String
-        switch singleTarget {
-        case .host(let name): host = name
-        case .local: host = "local"
+        // The daemon's own id, verbatim: `local`, `local:zsh`, `local:probe`.
+        // Never re-prefixed — the id from `/local-environments` is already whole.
+        guard let host = singleTarget.hostField else {
+            throw ValidationError("所选目标无法映射为可执行的主机 id。")
         }
         return ExecutionRequest(
             host: host,
