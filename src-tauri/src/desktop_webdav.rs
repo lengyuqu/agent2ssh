@@ -741,6 +741,8 @@ pub async fn restore_webdav_sync() -> Result<WebDavRecoveryResult, String> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesktopWebDavError {
+    /// The confirmed remote destination no longer matches the saved settings.
+    TargetChanged,
     /// The request or saved configuration is invalid (400).
     Invalid(String),
     /// A credential write/read needs an unlocked vault (409).
@@ -756,6 +758,7 @@ pub enum DesktopWebDavError {
 impl std::fmt::Display for DesktopWebDavError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::TargetChanged => f.write_str("WebDAV target changed since confirmation"),
             Self::Invalid(message)
             | Self::Locked(message)
             | Self::Backup(message)
@@ -1135,9 +1138,38 @@ pub async fn desktop_test_connection() -> Result<DesktopWebDavStatus, DesktopWeb
     }
 }
 
-pub async fn desktop_push() -> Result<DesktopWebDavStatus, DesktopWebDavError> {
-    let _operation = DESKTOP_SYNC_OPERATION.lock().await;
+/// Public destination fields only. Never send a password back for comparison.
+#[derive(Debug, Deserialize)]
+pub struct ExpectedWebDavTarget {
+    url: String,
+    username: String,
+    remote_path: String,
+    enabled: bool,
+}
+
+/// Compare and use the same settings snapshot, after acquiring the operation
+/// lock. Legacy clients can omit the precondition.
+fn confirmed_config(
+    expected: Option<&ExpectedWebDavTarget>,
+) -> Result<WebDavSyncConfig, DesktopWebDavError> {
     let config = load_webdav_sync_config_core();
+    if let Some(target) = expected {
+        if config.url != target.url
+            || config.username.as_deref().unwrap_or_default() != target.username
+            || config.remote_path != target.remote_path
+            || config.enabled != target.enabled
+        {
+            return Err(DesktopWebDavError::TargetChanged);
+        }
+    }
+    Ok(config)
+}
+
+pub async fn desktop_push(
+    expected: Option<&ExpectedWebDavTarget>,
+) -> Result<DesktopWebDavStatus, DesktopWebDavError> {
+    let _operation = DESKTOP_SYNC_OPERATION.lock().await;
+    let config = confirmed_config(expected)?;
     match push_webdav_sync_inner(&config).await {
         Ok(status) => Ok(save_status_success(&config, status).into()),
         Err(message) => {
@@ -1236,9 +1268,10 @@ fn decode_downloaded_backup(
 
 pub async fn desktop_restore(
     download_id: Option<&str>,
+    expected: Option<&ExpectedWebDavTarget>,
 ) -> Result<DesktopWebDavRestoreResult, DesktopWebDavError> {
     let _operation = DESKTOP_SYNC_OPERATION.lock().await;
-    let config = load_webdav_sync_config_core();
+    let config = confirmed_config(expected)?;
     let (snapshot, source, used_download) = if let Some(id) = download_id {
         validate_download_id(id)?;
         let path = downloads_dir()?.join(format!("{id}.backup"));

@@ -90,9 +90,9 @@ info:
     rejection for the `Option` wrapper is `Infallible`, so the `.ok()` the
     handlers use turns *every* extraction error into "no body was sent" — a
     wrong content type, invalid JSON, or a field of the wrong type all read as an
-    absent body. Three operations read their body that way —
-    `/playbooks/{name}/dry-run`, `/health-snapshot` and `/webdav/restore` — so
-    for those three a malformed body is ignored instead of refused, and the
+    absent body. Two operations read their body that way —
+    `/playbooks/{name}/dry-run` and `/health-snapshot` — so
+    for those two a malformed body is ignored instead of refused, and the
     operation's own 400 does not cover it. `/containers/start-service` looks
     like another and is not: its body is a plain `Json<ContainerStartBody>`, so
     a malformed body there is refused like any other `Json<T>` handler. This list names paths,
@@ -1456,9 +1456,21 @@ components:
         file_count: { type: integer }
         remote_path: { type: string }
 
+    DesktopWebDavTarget:
+      type: object
+      description: >-
+        Non-secret fields frozen at confirmation. Use the saved values exactly,
+        with an empty username when no account is configured.
+      required: [url, username, remote_path, enabled]
+      properties:
+        url: { type: string }
+        username: { type: string }
+        remote_path: { type: string }
+        enabled: { type: boolean }
     DesktopWebDavRestoreRequest:
       type: object
       properties:
+        expected_target: { $ref: "#/components/schemas/DesktopWebDavTarget" }
         download_id:
           type: string
           nullable: true
@@ -2048,7 +2060,10 @@ paths:
                       management and built-in policy/limits templates. `webdav.sync` advertises
                       the desktop encrypted-backup WebDAV routes under
                       `/webdav/config|test|push|pull|restore` (distinct from the versioned
-                      `/webdav/status`). `containers.discover` advertises
+                      `/webdav/status`). `webdav.expected_target` guarantees
+                      that push and restore compare the confirmed target with the
+                      same settings snapshot used for the operation.
+                      `containers.discover` advertises
                       `GET /containers/runtimes` and `GET /containers`.
                       An absent array advertises no capabilities.
                     example: [secrets.unlock, hosts.write, hosts.import_path, hosts.fingerprint, keys.manage, passphrase-cache.write]
@@ -9089,12 +9104,36 @@ paths:
         encryption password in the vault and the portable config files. Builds
         the same encrypted JSON snapshot the desktop app uploads, PUTs it to
         `remote_path` as `application/octet-stream`, and updates status.
+        Clients with `webdav.expected_target` send the confirmed destination.
+        Legacy clients may omit the body. Malformed nonempty bodies return 400.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expected_target: { $ref: "#/components/schemas/DesktopWebDavTarget" }
       responses:
         "200":
           description: Upload succeeded; status updated.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DesktopWebDavStatus" }
+        "413":
+          description: >-
+            The handler reads `axum::body::Bytes`. Axum rejects an oversized
+            body before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "412":
+          description: >-
+            webdav_target_changed. Saved settings differ from expected_target.
+            No transfer or restore occurred. Reload and confirm again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "400":
           description: WebDAV is disabled, configuration is invalid, the sync encryption password is missing, or the backup exceeds the 20 MiB limit.
           content:
@@ -9178,10 +9217,9 @@ paths:
         automatic `pre-cloud-restore` snapshot, then overwrites portable
         configuration and returns its id as `backup_id` so the restore can be
         undone via `POST /config/snapshots/{id}/restore`; a partial write rolls
-        back. The body is read as `Option<Json<…>>`, so a body that does not parse
-        (malformed JSON or a wrong field type) is treated as absent and the
-        current remote backup is restored (see the note on body handling at the
-        top of this document).
+        back. Malformed nonempty bodies return 400. Clients with
+        `webdav.expected_target` send the confirmed destination in
+        `expected_target` when restoring from the server.
       requestBody:
         required: false
         content:
@@ -9193,6 +9231,20 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DesktopWebDavRestoreResult" }
+        "413":
+          description: >-
+            The handler reads `axum::body::Bytes`. Axum rejects an oversized
+            body before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "412":
+          description: >-
+            webdav_target_changed. Saved settings differ from expected_target.
+            No transfer or restore occurred. Reload and confirm again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "400":
           description: Invalid configuration or download id, missing sync password, or a corrupt/undecryptable backup.
           content:

@@ -265,6 +265,7 @@ fn p3_capabilities_are_declared_and_new_routes_require_admin() {
         "config.snapshots",
         "config.templates",
         "webdav.sync",
+        "webdav.expected_target",
         "containers.discover",
         "playbooks.run_expected",
         "playbooks.dry_run_expected",
@@ -1141,6 +1142,43 @@ fn pa10_webdav_config_test_push_pull_restore_and_locked_vault() {
     assert!(!config_text.contains("sync-secret"), "{config_text}");
     assert!(!config_text.contains("\"password\""), "{config_text}");
     assert!(!config_text.contains("\"pass\""), "{config_text}");
+
+    // Stale confirmations never contact the newly configured destination,
+    // even when the path stays the same but the server or account changes.
+    let target = json!({"url": saved["url"], "username":"user",
+                        "remote_path":remote_path, "enabled":true});
+    for route in ["/webdav/push", "/webdav/restore"] {
+        for (field, value) in [
+            ("url", json!("http://127.0.0.1:1")),
+            ("username", json!("another-user")),
+            ("remote_path", json!("backup/stale.a2s")),
+            ("enabled", json!(false)),
+        ] {
+            let mut stale = target.clone();
+            stale[field] = value;
+            let (status, reply) = admin(
+                daemon,
+                "POST",
+                route,
+                Some(json!({"expected_target":stale})),
+            );
+            assert_eq!(status, 412, "{route} {field}: {reply}");
+            assert_eq!(reply["code"], "webdav_target_changed");
+        }
+        for malformed in [Value::Null, json!({}), json!("bad")] {
+            let (status, _) = admin(
+                daemon,
+                "POST",
+                route,
+                Some(json!({"expected_target":malformed})),
+            );
+            assert_eq!(status, 400);
+        }
+    }
+    assert_eq!(
+        expect_ok(daemon, "GET", "/webdav/config", None)["status"],
+        saved["status"]
+    );
 
     // Blank secret keeps the stored one.
     let kept = expect_ok(

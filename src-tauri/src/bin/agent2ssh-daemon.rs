@@ -1613,7 +1613,7 @@ async fn health() -> Json<serde_json::Value> {
                          "secrets.change-password", "forwards.stats", "netcatty.import", "sftp.terminal.read", "sftp.terminal.resume",
                          "playbooks.write", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
-                         "config.snapshots", "config.templates", "webdav.sync",
+                         "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list"],
@@ -4948,6 +4948,13 @@ fn webdav_error(
 ) -> (StatusCode, Json<ErrorBody>) {
     use agent2ssh::desktop_webdav::DesktopWebDavError as Error;
     match error {
+        Error::TargetChanged => (
+            StatusCode::PRECONDITION_FAILED,
+            Json(ErrorBody::coded(
+                "webdav_target_changed",
+                "WebDAV target changed; reload settings and confirm again",
+            )),
+        ),
         Error::Invalid(message) => (
             StatusCode::BAD_REQUEST,
             Json(ErrorBody::coded("webdav_invalid", message)),
@@ -5036,16 +5043,25 @@ async fn webdav_test(
         .map_err(webdav_error)
 }
 
+#[derive(Deserialize)]
+struct WebDavPushBody {
+    expected_target: Option<agent2ssh::desktop_webdav::ExpectedWebDavTarget>,
+}
+
 async fn webdav_push_handler(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    body: axum::body::Bytes,
 ) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavStatus>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    agent2ssh::desktop_webdav::desktop_push()
-        .await
-        .map(Json)
-        .map_err(webdav_error)
+    let request = optional_webdav_body::<WebDavPushBody>(&body)?;
+    agent2ssh::desktop_webdav::desktop_push(
+        request.as_ref().and_then(|b| b.expected_target.as_ref()),
+    )
+    .await
+    .map(Json)
+    .map_err(webdav_error)
 }
 
 async fn webdav_pull_handler(
@@ -5063,24 +5079,49 @@ async fn webdav_pull_handler(
 
 #[derive(Deserialize, Default)]
 struct WebDavRestoreBody {
+    expected_target: Option<agent2ssh::desktop_webdav::ExpectedWebDavTarget>,
     #[serde(default, alias = "downloadId")]
     download_id: Option<String>,
+}
+
+// Empty POSTs are the legacy protocol. A nonempty, malformed request
+// must never silently become an unconditional upload or restore.
+fn optional_webdav_body<T: serde::de::DeserializeOwned>(
+    body: &[u8],
+) -> Result<Option<T>, (StatusCode, Json<ErrorBody>)> {
+    if body.is_empty() {
+        return Ok(None);
+    }
+    let invalid = || err(StatusCode::BAD_REQUEST, "invalid WebDAV request");
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| invalid())?;
+    if !value.is_object()
+        || value
+            .get("expected_target")
+            .is_some_and(|target| !target.is_object())
+    {
+        return Err(invalid());
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(|_| invalid())
 }
 
 async fn webdav_restore_handler(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    body: Option<Json<WebDavRestoreBody>>,
+    body: axum::body::Bytes,
 ) -> Result<
     Json<agent2ssh::desktop_webdav::DesktopWebDavRestoreResult>,
     (StatusCode, Json<ErrorBody>),
 > {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
+    let body = optional_webdav_body::<WebDavRestoreBody>(&body)?.unwrap_or_default();
     let download_id = body
-        .and_then(|Json(body)| body.download_id)
+        .download_id
+        .as_deref()
         .filter(|id| !id.trim().is_empty());
-    agent2ssh::desktop_webdav::desktop_restore(download_id.as_deref())
+    agent2ssh::desktop_webdav::desktop_restore(download_id, body.expected_target.as_ref())
         .await
         .map(Json)
         .map_err(webdav_error)
