@@ -77,14 +77,55 @@ struct HostSidebar: View {
             .padding(.horizontal, 12).padding(.vertical, compact ? 6 : 10)
             if hostsShown { searchField(results) }
             if results.sections.isEmpty {
-                VStack(spacing: 8) {
-                    Text(search.isEmpty ? (workspace.available ? "还没有主机" : "正在等待本地服务") : "没有匹配的主机")
-                        .foregroundStyle(.secondary)
-                    if !search.isEmpty {
+                if !search.isEmpty {
+                    VStack(spacing: 8) {
+                        Text("没有匹配的主机").foregroundStyle(.secondary)
                         Button("清除筛选") { search = "" }.buttonStyle(.link)
                     }
+                    .frame(maxWidth: .infinity).padding(.top, 18)
+                } else if !workspace.available {
+                    VStack(spacing: 8) {
+                        Text("正在等待本地服务").foregroundStyle(.secondary)
+                        Text(workspace.status)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity).padding(.top, 18)
+                    .accessibilityIdentifier("hosts-waiting-service")
+                } else if let error = workspace.hostsReadError {
+                    VStack(spacing: 8) {
+                        Label("读取主机列表失败", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                        Text(error)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("重试") { workspace.refresh() }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity).padding(.top, 18)
+                    .accessibilityIdentifier("hosts-read-failed")
+                } else if !workspace.hostsLoaded {
+                    VStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在读取主机列表…")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity).padding(.top, 18)
+                    .accessibilityIdentifier("hosts-loading")
+                } else if workspace.isFirstUse {
+                    // First use is only shown after a successful host read
+                    // returned an empty list; loading, offline and failed reads
+                    // are separate states above.
+                    HostOnboardingCard(workspace: workspace, action: $action)
+                } else {
+                    VStack(spacing: 8) {
+                        Text("还没有主机").foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity).padding(.top, 18)
                 }
-                .frame(maxWidth: .infinity).padding(.top, 18)
                 Spacer()
             } else {
                 hostList(results)

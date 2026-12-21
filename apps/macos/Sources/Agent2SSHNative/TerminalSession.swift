@@ -233,6 +233,7 @@ final class TerminalSession: Identifiable {
         guard phase != .closed else { return }
         visible = false
         phase = .closed
+        view.cancelPendingCopy()
         files.disconnect()
         status = "终端已关闭"
         receiveTask?.cancel()

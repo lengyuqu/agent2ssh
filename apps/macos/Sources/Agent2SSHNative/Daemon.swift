@@ -351,15 +351,16 @@ actor Daemon {
     }
 
     func get<T: Decodable & Sendable>(
-        _ type: T.Type, _ path: String, query: [URLQueryItem] = [], revision: UUID? = nil
+        _ type: T.Type, _ path: String, query: [URLQueryItem] = [], revision: UUID? = nil,
+        timeout: TimeInterval? = nil
     ) async throws -> T {
         let expected = revision ?? credentials?.health.revision
         do {
-            return try await read(type, path, query: query, revision: expected)
+            return try await read(type, path, query: query, revision: expected, timeout: timeout)
         } catch let error as DaemonError where error.status == 401 {
             let health = try await prepare()
             if expected != health.revision { throw Self.bindingChanged }
-            return try await read(type, path, query: query, revision: expected)
+            return try await read(type, path, query: query, revision: expected, timeout: timeout)
         }
     }
 
@@ -402,10 +403,12 @@ actor Daemon {
     }
 
     private func read<T: Decodable>(
-        _ type: T.Type, _ path: String, query: [URLQueryItem], revision: UUID?
+        _ type: T.Type, _ path: String, query: [URLQueryItem], revision: UUID?,
+        timeout: TimeInterval? = nil
     ) async throws -> T {
         try requireRevision(revision)
         var request = try authenticated(path)
+        if let timeout { request.timeoutInterval = timeout }
         if !query.isEmpty {
             var url = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
             url.queryItems = query
@@ -417,6 +420,68 @@ actor Daemon {
         try requireRevision(revision)
         try Self.check(response, data: data, traceId: request.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id"))
         return try Self.decode(type, from: data)
+    }
+
+    /// A GET whose body is kept verbatim instead of being decoded.
+    ///
+    /// Used by surfaces that hand the daemon's exact bytes to the user as a
+    /// file (team-config export). The instance binding and 401 retry match
+    /// `get`, so a stale instance can never be mistaken for the current one.
+    func getRaw(_ path: String, revision: UUID? = nil, timeout: TimeInterval = 30) async throws -> Data {
+        let expected = revision ?? credentials?.health.revision
+        do {
+            return try await readRaw(path, revision: expected, timeout: timeout)
+        } catch let error as DaemonError where error.status == 401 {
+            let health = try await prepare()
+            if expected != health.revision { throw Self.bindingChanged }
+            return try await readRaw(path, revision: expected, timeout: timeout)
+        }
+    }
+
+    private func readRaw(_ path: String, revision: UUID?, timeout: TimeInterval) async throws -> Data {
+        try requireRevision(revision)
+        var request = try authenticated(path)
+        request.timeoutInterval = timeout
+        let (data, response) = try await http.data(for: request)
+        try requireRevision(revision)
+        try Self.check(response, data: data, traceId: request.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id"))
+        return data
+    }
+
+    /// A POST whose body is sent byte-for-byte as already-validated JSON.
+    ///
+    /// Team-config import must send exactly the bytes that were previewed;
+    /// re-encoding a decoded tree could reorder or normalise fields. A 4xx is
+    /// the daemon's refusal; anything else is a lost reply and reported as
+    /// `resultUnknown` exactly like `mutate`.
+    func postRaw<T: Decodable & Sendable>(
+        _ type: T.Type, _ path: String, body: Data, revision: UUID? = nil,
+        timeout: TimeInterval = 60, preserveHTTPError: Bool = false
+    ) async throws -> T {
+        let expected = revision ?? credentials?.health.revision
+        try requireRevision(expected)
+        var request = try authenticated(path)
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeout
+        request.setValue("close", forHTTPHeaderField: "Connection")
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let trace = request.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id")
+        try Task.checkCancellation()
+        do {
+            let (data, response) = try await http.data(for: request)
+            try requireRevision(expected)
+            try Self.check(response, data: data, traceId: trace)
+            if type == EmptyResponse.self, data.isEmpty, let empty = EmptyResponse() as? T { return empty }
+            return try Self.decode(type, from: data)
+        } catch let error as DaemonError where error.kind == .response
+            && (preserveHTTPError || (400..<500).contains(error.status ?? 0)) {
+            throw error
+        } catch {
+            let server = error as? DaemonError
+            throw DaemonError(message: server?.message ?? error.localizedDescription, status: server?.status,
+                              traceId: server?.traceId ?? trace, kind: .resultUnknown)
+        }
     }
 
     func post<T: Decodable & Sendable>(
@@ -435,7 +500,8 @@ actor Daemon {
     /// byte-for-byte what the tree holds.
     func postJSON<T: Decodable & Sendable>(
         _ type: T.Type, _ path: String, body: JSONValue,
-        revision: UUID? = nil, timeout: TimeInterval = 15
+        revision: UUID? = nil, timeout: TimeInterval = 15,
+        preserveHTTPError: Bool = false
     ) async throws -> T {
         let expected = revision ?? credentials?.health.revision
         try requireRevision(expected)
@@ -453,7 +519,8 @@ actor Daemon {
             try requireRevision(expected)
             try Self.check(response, data: data, traceId: trace)
             return try Self.decode(type, from: data)
-        } catch let error as DaemonError where error.kind == .response && (400..<500).contains(error.status ?? 0) {
+        } catch let error as DaemonError where error.kind == .response
+            && (preserveHTTPError || (400..<500).contains(error.status ?? 0)) {
             throw error
         } catch {
             // The write may have reached the daemon. Only a read can tell.
@@ -477,6 +544,31 @@ actor Daemon {
     func mutate<T: Decodable & Sendable>(
         _ type: T.Type, _ path: String, method: String, body: (any Encodable & Sendable)? = nil,
         query: [URLQueryItem] = [], revision: UUID? = nil, timeout: TimeInterval = 8
+    ) async throws -> T {
+        try await mutateInternal(type, path, method: method, body: body, query: query,
+                                 revision: revision, timeout: timeout, preserveHTTPError: false)
+    }
+
+    /// A write where every HTTP error response from the daemon (including
+    /// 5xx) is a definitive answer that must be surfaced as-is.
+    ///
+    /// P3 management routes document their 500/502 failures with a JSON error
+    /// and a defined outcome (for example "test failed", "previous config
+    /// restored", "backup invalid"). Treating them as a lost reply would hide
+    /// the reason and claim the result is unknown. Only transport failures
+    /// remain `resultUnknown`.
+    func mutateDefinitive<T: Decodable & Sendable>(
+        _ type: T.Type, _ path: String, method: String, body: (any Encodable & Sendable)? = nil,
+        query: [URLQueryItem] = [], revision: UUID? = nil, timeout: TimeInterval = 8
+    ) async throws -> T {
+        try await mutateInternal(type, path, method: method, body: body, query: query,
+                                 revision: revision, timeout: timeout, preserveHTTPError: true)
+    }
+
+    private func mutateInternal<T: Decodable & Sendable>(
+        _ type: T.Type, _ path: String, method: String, body: (any Encodable & Sendable)? = nil,
+        query: [URLQueryItem] = [], revision: UUID? = nil, timeout: TimeInterval = 8,
+        preserveHTTPError: Bool
     ) async throws -> T {
         let expected = revision ?? credentials?.health.revision
         try requireRevision(expected)
@@ -506,7 +598,8 @@ actor Daemon {
             try Self.check(response, data: data, traceId: trace)
             if type == EmptyResponse.self, data.isEmpty, let empty = EmptyResponse() as? T { return empty }
             return try Self.decode(type, from: data)
-        } catch let error as DaemonError where error.kind == .response && (400..<500).contains(error.status ?? 0) {
+        } catch let error as DaemonError where error.kind == .response
+            && (preserveHTTPError || (400..<500).contains(error.status ?? 0)) {
             throw error
         } catch {
             // The write may have reached the daemon. A read can reconcile it.

@@ -10,6 +10,12 @@ enum AgentCapability: String, CaseIterable, Sendable {
     case mcp = "integrations.mcp"
     case cliPath = "cli.path"
     case skills = "integrations.skills"
+    // P3 capabilities, each judged on its own marker.
+    case configSnapshots = "config.snapshots"
+    case configTemplates = "config.templates"
+    case webdavSync = "webdav.sync"
+    case containersDiscover = "containers.discover"
+    case redactClipboard = "redact.clipboard"
 
     /// The section this capability enables, for the "why is this missing" line.
     var sectionTitle: String {
@@ -18,6 +24,11 @@ enum AgentCapability: String, CaseIterable, Sendable {
         case .mcp: "MCP 客户端"
         case .cliPath: "命令行工具"
         case .skills: "Skills"
+        case .configSnapshots: "本地配置快照"
+        case .configTemplates: "配置模板"
+        case .webdavSync: "WebDAV 同步"
+        case .containersDiscover: "容器发现"
+        case .redactClipboard: "复制脱敏"
         }
     }
 }

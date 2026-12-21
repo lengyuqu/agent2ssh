@@ -11,6 +11,22 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     /// Carries selected terminal text into the execution window as a draft,
     /// without executing it. Set by the workspace that owns the session.
     var runSelection: ((String) -> Void)?
+    /// Copy redaction pipeline and result reporting, wired by the workspace.
+    /// Without a center the copy fails closed and never places raw text on the
+    /// pasteboard.
+    var copyCenter: ClipboardCopyCenter?
+    var copyReport: ((String, Bool) -> Void)?
+    /// Identity of this terminal instance for clipboard request freezing.
+    let instanceId = UUID()
+    /// Terminal highlight rules (client-side rendering only). Never alters the
+    /// VT output bytes or selection/copy text.
+    var highlightRules: [HighlightRule] = [] {
+        didSet {
+            compiledHighlights = TerminalHighlightMatcher.compile(highlightRules)
+            refresh()
+        }
+    }
+    private var compiledHighlights: [CompiledHighlightRule] = []
     private(set) var terminalDimensions = (cols: 80, rows: 24)
     private var frameData: TerminalFrame?
     private var preedit = NSAttributedString(string: "")
@@ -164,6 +180,17 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
                         : cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
                     background.setFill()
                     box(x: x, y: y).fill()
+                }
+            }
+            // Highlight rules tint matched cells in the rendering layer only.
+            if !compiledHighlights.isEmpty {
+                let colors = TerminalHighlightMatcher.colors(cells: row, compiled: compiledHighlights)
+                for (column, color) in colors.sorted(by: { $0.key < $1.key }) {
+                    guard column >= 0, column < row.count else { continue }
+                    let span = row[column].width == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1
+                    NSColor(srgbRed: color.red, green: color.green, blue: color.blue, alpha: 0.42).setFill()
+                    NSRect(x: inset + CGFloat(column) * cellWidth, y: rowRect.minY,
+                           width: cellWidth * CGFloat(span), height: cellHeight).fill()
                 }
             }
             for (x, cell) in row.enumerated() where !cell.text.isEmpty && cell.style & (1 << 5) == 0 {
@@ -384,10 +411,37 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         refresh()
     }
 
+    /// The single terminal copy entry point: menu bar Edit → Copy and ⌘C
+    /// (`performKeyEquivalent`) and the context menu's 复制 item all reach this
+    /// method. The selection text and this view's identity are frozen before
+    /// the asynchronous `/redact/clipboard` call; the pasteboard is written
+    /// only after a successful redaction, and only if this request is still
+    /// the latest one and this pane is still open.
     @objc func copy(_ sender: Any?) {
         guard let text = terminal.copySelection() else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        guard let center = copyCenter else {
+            copyReport?("复制脱敏服务不可用，未写入剪贴板；原有剪贴板内容保持不变。", true)
+            return
+        }
+        let source = instanceId
+        Task { @MainActor [weak self] in
+            let result = await center.copy(text: text, sourceId: source)
+            guard let self else { return }
+            switch result {
+            case .copied(let original, let redacted):
+                self.copyReport?("已复制脱敏后的文本到剪贴板（原文 \(original) 字节 → 脱敏后 \(redacted) 字节）。", false)
+            case .superseded:
+                break
+            case .failed(let message):
+                self.copyReport?(message, true)
+            }
+        }
+    }
+
+    /// A pane closing abandons its in-flight copy so a late reply cannot
+    /// overwrite the clipboard after the pane is gone.
+    func cancelPendingCopy() {
+        copyCenter?.cancel(sourceId: instanceId)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

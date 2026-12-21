@@ -1,0 +1,755 @@
+import Foundation
+import Observation
+
+/// The configuration management routes (PA11 / PA12 + team export/import +
+/// SSH config sync), as one protocol so the store can be driven by a test
+/// double and by the real daemon through the same code path.
+@MainActor
+protocol ConfigSyncService: AnyObject {
+    func listSnapshots() async throws -> [ConfigSnapshotInfo]
+    func createSnapshot(label: String?) async throws -> ConfigSnapshotInfo
+    func restoreSnapshot(id: String) async throws -> ConfigSnapshotRestoreResponse
+    func deleteSnapshot(id: String) async throws -> Bool
+    func listTemplates() async throws -> [ConfigTemplateInfo]
+    func applyTemplate(id: String) async throws -> ConfigTemplateApplyResponse
+    func exportTeamConfig() async throws -> Data
+    func previewTeamImport(_ bundle: Data) async throws -> TeamConfigImportPreview
+    func importTeamConfig(_ bundle: Data) async throws -> TeamConfigImportResult
+    func sshSyncDiff() async throws -> SshSyncDiff
+    func sshSyncExport() async throws -> SshSyncExportResult
+}
+
+/// A confirmation frozen against one daemon instance and one concrete object.
+///
+/// Confirmations never re-resolve their target when accepted: the snapshot id,
+/// template id, file contents and instance epoch are captured here, and
+/// `confirmPending()` refuses to send anything if the instance changed or the
+/// target vanished from the current list.
+struct ConfigSyncConfirmation: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case restore
+        case undoRestore
+        case delete
+        case applyTemplate
+        case sshExport
+    }
+
+    let id: UUID
+    let kind: Kind
+    let epoch: UUID
+    let snapshot: ConfigSnapshotInfo?
+    let template: ConfigTemplateInfo?
+
+    var title: String {
+        switch kind {
+        case .restore:
+            return "恢复配置快照？"
+        case .undoRestore:
+            return "撤销这次恢复？"
+        case .delete:
+            return "删除配置快照？"
+        case .applyTemplate:
+            return "应用配置模板？"
+        case .sshExport:
+            return "导出 SSH 配置 include 文件？"
+        }
+    }
+
+    var message: String {
+        switch kind {
+        case .restore:
+            guard let snapshot else { return "" }
+            return "将用快照「\(snapshot.displayLabel)」（\(snapshot.id)）覆盖当前便携配置（主机、分组、代理、审批与风险规则、剧本、策略与执行限额等），并移除快照中不存在的便携配置文件。\n\n恢复前 daemon 会自动创建 pre-restore 快照，可用它撤销这次恢复。SSH 私钥、known_hosts 与终端录制不受影响。"
+        case .undoRestore:
+            guard let snapshot else { return "" }
+            return "将用自动快照「\(snapshot.displayLabel)」（\(snapshot.id)）回写恢复前的配置，相当于撤销刚才的恢复。\n\n撤销本身也会再次确认；当前配置会变成该快照的内容。"
+        case .delete:
+            guard let snapshot else { return "" }
+            return "删除快照「\(snapshot.displayLabel)」（\(snapshot.id)）？\n\n删除后无法再用它恢复配置，其他快照不受影响，当前生效配置不会被修改。此操作不可撤销。"
+        case .applyTemplate:
+            guard let template else { return "" }
+            let files = template.files.isEmpty ? "模板列出的文件" : template.files.joined(separator: "、")
+            return "应用模板「\(template.name)」？\n\n将覆盖：\(files)。\n应用前 daemon 会自动创建 pre-template 快照用于撤销。policy.toml 立即生效；execution_limits.toml 需重启 daemon 后才生效。"
+        case .sshExport:
+            return "将把 Agent2SSH 主机写入 SSH 配置 include 文件（默认 ~/.ssh/config.d/agent2ssh.conf，具体路径以 daemon 返回为准）。\n\n按当前策略为每台主机生成 Host 段并替换该 include 文件；不会直接覆盖 ~/.ssh/config 主文件。确认后才会写入。"
+        }
+    }
+
+    var confirmTitle: String {
+        switch kind {
+        case .restore: return "恢复快照"
+        case .undoRestore: return "撤销恢复"
+        case .delete: return "删除快照"
+        case .applyTemplate: return "应用模板"
+        case .sshExport: return "导出 include"
+        }
+    }
+}
+
+struct ConfigExportPayload: Equatable, Sendable {
+    let data: Data
+    let hostCount: Int
+    let digest: String
+}
+
+struct ConfigTemplateApplyRecord: Equatable, Sendable {
+    let template: ConfigTemplateInfo
+    let response: ConfigTemplateApplyResponse
+}
+
+/// PM18: snapshots, templates, team-config import/export and SSH config sync.
+///
+/// Every write is single-flight, bound to the daemon instance it started on,
+/// and followed by a daemon read-back. Confirmations freeze their target and
+/// go stale when the instance or the list changes; cancelling sends nothing.
+@MainActor @Observable
+final class ConfigSyncStore {
+    enum BusyAction: Equatable, Sendable {
+        case createSnapshot
+        case restoreSnapshot(String)
+        case deleteSnapshot(String)
+        case applyTemplate(String)
+        case exportConfig
+        case previewImport
+        case importConfig
+        case sshExport
+    }
+
+    @ObservationIgnored private var service: (any ConfigSyncService)?
+    private(set) var revision: UUID?
+    private(set) var capabilities: Set<String> = []
+    @ObservationIgnored private(set) var epoch = UUID()
+
+    /// Called after any write that may have changed hosts, policies or other
+    /// daemon state, so the workspace re-reads what the user sees.
+    @ObservationIgnored var onConfigChanged: (@MainActor () -> Void)?
+
+    var bound: Bool { service != nil }
+    var supportsSnapshots: Bool { bound && capabilities.contains("config.snapshots") }
+    var supportsTemplates: Bool { bound && capabilities.contains("config.templates") }
+
+    private(set) var busyAction: BusyAction?
+    private(set) var pendingConfirmation: ConfigSyncConfirmation?
+
+    // MARK: Snapshots
+
+    private(set) var snapshots: [ConfigSnapshotInfo] = []
+    private(set) var snapshotsLoaded = false
+    private(set) var snapshotsLoading = false
+    private(set) var snapshotsError: String?
+    /// The unsaved label draft. Typing into it survives a refresh.
+    var snapshotLabel = ""
+    private(set) var snapshotNotice: String?
+    private(set) var snapshotError: String?
+    private(set) var lastRestore: ConfigSnapshotRestoreResponse?
+
+    // MARK: Templates
+
+    private(set) var templates: [ConfigTemplateInfo] = []
+    private(set) var templatesLoaded = false
+    private(set) var templatesLoading = false
+    private(set) var templatesError: String?
+    private(set) var templateNotice: String?
+    private(set) var templateError: String?
+    private(set) var lastTemplateApply: ConfigTemplateApplyRecord?
+
+    // MARK: Team config export / import
+
+    private(set) var transportNotice: String?
+    private(set) var transportError: String?
+    private(set) var importPreview: TeamConfigImportPreview?
+    private(set) var importSourceName: String?
+    private(set) var importDigest: String?
+    private(set) var importResult: TeamConfigImportResult?
+    @ObservationIgnored private var importSourceURL: URL?
+    @ObservationIgnored private var importData: Data?
+
+    // MARK: SSH config sync
+
+    private(set) var sshDiff: SshSyncDiff?
+    private(set) var sshDiffLoaded = false
+    private(set) var sshDiffLoading = false
+    private(set) var sshDiffError: String?
+    private(set) var sshNotice: String?
+    private(set) var sshError: String?
+    private(set) var lastSshExport: SshSyncExportResult?
+
+    // MARK: Binding
+
+    func bind(_ service: (any ConfigSyncService)?, revision: UUID?, capabilities: Set<String>) {
+        guard let service, let revision else {
+            if self.service != nil || self.revision != nil { clearInstanceState() }
+            self.service = nil
+            self.revision = nil
+            self.capabilities = []
+            return
+        }
+        if self.revision != revision || self.service == nil {
+            clearInstanceState()
+            self.revision = revision
+        }
+        self.service = service
+        self.capabilities = capabilities
+    }
+
+    func reset() {
+        clearInstanceState()
+        service = nil
+        revision = nil
+        capabilities = []
+    }
+
+    private func clearInstanceState() {
+        epoch = UUID()
+        pendingConfirmation = nil
+        busyAction = nil
+        snapshots = []
+        snapshotsLoaded = false
+        snapshotsLoading = false
+        snapshotsError = nil
+        snapshotLabel = ""
+        snapshotNotice = nil
+        snapshotError = nil
+        lastRestore = nil
+        templates = []
+        templatesLoaded = false
+        templatesLoading = false
+        templatesError = nil
+        templateNotice = nil
+        templateError = nil
+        lastTemplateApply = nil
+        transportNotice = nil
+        transportError = nil
+        importPreview = nil
+        importSourceName = nil
+        importDigest = nil
+        importResult = nil
+        importSourceURL = nil
+        importData = nil
+        sshDiff = nil
+        sshDiffLoaded = false
+        sshDiffLoading = false
+        sshDiffError = nil
+        sshNotice = nil
+        sshError = nil
+        lastSshExport = nil
+    }
+
+    // MARK: - Loading
+
+    func loadIfNeeded() async {
+        async let snapshots: Void = loadSnapshots()
+        async let templates: Void = loadTemplates()
+        async let diff: Void = loadSshSyncDiff()
+        _ = await (snapshots, templates, diff)
+    }
+
+    func reloadAfterExternalChange() async {
+        guard bound else { return }
+        if supportsSnapshots, snapshotsLoaded { await loadSnapshots(force: true) }
+        if supportsTemplates, templatesLoaded { await loadTemplates(force: true) }
+    }
+
+    func loadSnapshots(force: Bool = false) async {
+        guard supportsSnapshots, let service, !snapshotsLoading else { return }
+        if snapshotsLoaded && !force { return }
+        let current = epoch
+        snapshotsLoading = true
+        defer { if current == epoch { snapshotsLoading = false } }
+        do {
+            let rows = try await service.listSnapshots()
+            guard current == epoch else { return }
+            snapshots = rows
+            snapshotsLoaded = true
+            snapshotsError = nil
+            // A confirmation that names a snapshot which is no longer listed
+            // has to be invalidated, not silently acted on later.
+            if let plan = pendingConfirmation, let snapshot = plan.snapshot,
+               !rows.contains(where: { $0.id == snapshot.id }) {
+                pendingConfirmation = nil
+                setError(for: plan, "快照列表已变化（「\(snapshot.displayLabel)」已不存在），旧确认已失效，未发送请求。请重新选择。")
+            }
+        } catch {
+            guard current == epoch else { return }
+            snapshotsError = describe(error, context: "读取快照列表")
+        }
+    }
+
+    func loadTemplates(force: Bool = false) async {
+        guard supportsTemplates, let service, !templatesLoading else { return }
+        if templatesLoaded && !force { return }
+        let current = epoch
+        templatesLoading = true
+        defer { if current == epoch { templatesLoading = false } }
+        do {
+            let rows = try await service.listTemplates()
+            guard current == epoch else { return }
+            templates = rows
+            templatesLoaded = true
+            templatesError = nil
+            if let plan = pendingConfirmation, let template = plan.template,
+               !rows.contains(where: { $0.id == template.id }) {
+                pendingConfirmation = nil
+                setError(for: plan, "模板列表已变化，旧确认已失效，未发送请求。请重新选择。")
+            }
+        } catch {
+            guard current == epoch else { return }
+            templatesError = describe(error, context: "读取模板列表")
+        }
+    }
+
+    // MARK: - Snapshots
+
+    func createSnapshot() async {
+        guard supportsSnapshots, let service, let current = begin(.createSnapshot) else { return }
+        snapshotNotice = nil
+        snapshotError = nil
+        let label = snapshotLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        defer { finish(current, .createSnapshot) }
+        do {
+            let created = try await service.createSnapshot(label: label.isEmpty ? nil : label)
+            guard current == epoch else { return }
+            snapshotLabel = ""
+            snapshotNotice = "已创建快照「\(created.displayLabel)」（\(created.id)），包含 \(created.files.count) 个文件。"
+            await loadSnapshots(force: true)
+        } catch {
+            guard current == epoch else { return }
+            let failure = P3RequestFailure.classify(error)
+            snapshotError = failure.message(context: "创建快照")
+            if failure.isUnknown {
+                await loadSnapshots(force: true)
+                snapshotNotice = "创建结果待确认：已重新读取快照列表供核对，未自动重发。"
+            }
+        }
+    }
+
+    func beginRestore(_ snapshot: ConfigSnapshotInfo, undo: Bool = false) {
+        guard supportsSnapshots, bound, busyAction == nil, pendingConfirmation == nil else { return }
+        guard snapshots.contains(where: { $0.id == snapshot.id }) else {
+            snapshotError = "快照「\(snapshot.displayLabel)」不在当前列表中，请刷新后再试。"
+            return
+        }
+        pendingConfirmation = ConfigSyncConfirmation(
+            id: UUID(), kind: undo ? .undoRestore : .restore, epoch: epoch,
+            snapshot: snapshot, template: nil)
+    }
+
+    func beginUndoLastRestore() {
+        guard let restore = lastRestore else { return }
+        guard snapshots.contains(where: { $0.id == restore.rollbackSnapshot.id }) else {
+            snapshotError = "自动快照「\(restore.rollbackSnapshotId)」尚未出现在列表中，请刷新快照列表后再试。"
+            return
+        }
+        beginRestore(restore.rollbackSnapshot, undo: true)
+    }
+
+    func beginDelete(_ snapshot: ConfigSnapshotInfo) {
+        guard supportsSnapshots, bound, busyAction == nil, pendingConfirmation == nil else { return }
+        guard snapshots.contains(where: { $0.id == snapshot.id }) else {
+            snapshotError = "快照「\(snapshot.displayLabel)」不在当前列表中，请刷新后再试。"
+            return
+        }
+        pendingConfirmation = ConfigSyncConfirmation(
+            id: UUID(), kind: .delete, epoch: epoch, snapshot: snapshot, template: nil)
+    }
+
+    // MARK: - Templates
+
+    func beginApplyTemplate(_ template: ConfigTemplateInfo) {
+        guard supportsTemplates, bound, busyAction == nil, pendingConfirmation == nil else { return }
+        guard templates.contains(where: { $0.id == template.id }) else {
+            templateError = "模板「\(template.name)」不在当前列表中，请刷新后再试。"
+            return
+        }
+        pendingConfirmation = ConfigSyncConfirmation(
+            id: UUID(), kind: .applyTemplate, epoch: epoch, snapshot: nil, template: template)
+    }
+
+    // MARK: - Confirmation
+
+    func cancelConfirmation() {
+        pendingConfirmation = nil
+    }
+
+    @discardableResult
+    func confirmPending() async -> Bool {
+        guard busyAction == nil else { return false }
+        guard let plan = pendingConfirmation else { return false }
+        pendingConfirmation = nil
+        guard plan.epoch == epoch else {
+            setError(for: plan, "daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。")
+            return false
+        }
+        switch plan.kind {
+        case .restore, .undoRestore:
+            guard let snapshot = plan.snapshot else { return false }
+            guard supportsSnapshots, let service else {
+                setError(for: plan, "当前 daemon 不支持本地配置快照，未发送请求。")
+                return false
+            }
+            guard snapshots.contains(where: { $0.id == snapshot.id }) else {
+                setError(for: plan, "快照列表已变化（目标不存在或已被删除），旧确认已失效，未发送请求。请刷新后重新选择。")
+                return false
+            }
+            await performRestore(snapshot, undo: plan.kind == .undoRestore, service: service)
+            return true
+        case .delete:
+            guard let snapshot = plan.snapshot else { return false }
+            guard supportsSnapshots, let service else {
+                setError(for: plan, "当前 daemon 不支持本地配置快照，未发送请求。")
+                return false
+            }
+            guard snapshots.contains(where: { $0.id == snapshot.id }) else {
+                setError(for: plan, "快照列表已变化（目标不存在或已被删除），旧确认已失效，未发送请求。请刷新后重新选择。")
+                return false
+            }
+            await performDelete(snapshot, service: service)
+            return true
+        case .applyTemplate:
+            guard let template = plan.template else { return false }
+            guard supportsTemplates, let service else {
+                setError(for: plan, "当前 daemon 不支持配置模板，未发送请求。")
+                return false
+            }
+            guard templates.contains(where: { $0.id == template.id }) else {
+                setError(for: plan, "模板列表已变化，旧确认已失效，未发送请求。请刷新后重新选择。")
+                return false
+            }
+            await performApplyTemplate(template, service: service)
+            return true
+        case .sshExport:
+            await performSshExport()
+            return true
+        }
+    }
+
+    private func setError(for plan: ConfigSyncConfirmation, _ message: String) {
+        switch plan.kind {
+        case .restore, .undoRestore, .delete:
+            snapshotError = message
+        case .applyTemplate:
+            templateError = message
+        case .sshExport:
+            sshError = message
+        }
+    }
+
+    private func performRestore(_ snapshot: ConfigSnapshotInfo, undo: Bool,
+                                service: any ConfigSyncService) async {
+        guard let current = begin(.restoreSnapshot(snapshot.id)) else { return }
+        snapshotNotice = nil
+        snapshotError = nil
+        defer { finish(current, .restoreSnapshot(snapshot.id)) }
+        do {
+            let response = try await service.restoreSnapshot(id: snapshot.id)
+            guard current == epoch else { return }
+            lastRestore = response
+            let prefix = undo ? "已撤销恢复，当前配置已回退到快照" : "已恢复快照"
+            snapshotNotice = "\(prefix)「\(response.restored.displayLabel)」。已生成自动快照「\(response.rollbackSnapshot.displayLabel)」（\(response.rollbackSnapshotId)），可用「撤销这次恢复」回退。配置已重新读取。"
+            onConfigChanged?()
+            await loadSnapshots(force: true)
+        } catch {
+            guard current == epoch else { return }
+            let failure = P3RequestFailure.classify(error)
+            snapshotError = failure.message(context: "恢复快照")
+            if failure.isUnknown {
+                snapshotNotice = "恢复结果待确认：已重新读取快照与配置供核对，未自动重发。"
+                onConfigChanged?()
+                await loadSnapshots(force: true)
+            } else if failure.isUnsupported {
+                await loadSnapshots(force: true)
+            }
+        }
+    }
+
+    private func performDelete(_ snapshot: ConfigSnapshotInfo,
+                               service: any ConfigSyncService) async {
+        guard let current = begin(.deleteSnapshot(snapshot.id)) else { return }
+        snapshotNotice = nil
+        snapshotError = nil
+        defer { finish(current, .deleteSnapshot(snapshot.id)) }
+        do {
+            let deleted = try await service.deleteSnapshot(id: snapshot.id)
+            guard current == epoch else { return }
+            if deleted {
+                snapshotNotice = "已删除快照「\(snapshot.displayLabel)」（\(snapshot.id)）。"
+            } else {
+                snapshotNotice = "快照「\(snapshot.id)」已不存在（可能已被删除），列表已刷新，配置未改变。"
+            }
+            if lastRestore?.rollbackSnapshot.id == snapshot.id { lastRestore = nil }
+            await loadSnapshots(force: true)
+        } catch {
+            guard current == epoch else { return }
+            let failure = P3RequestFailure.classify(error)
+            snapshotError = failure.message(context: "删除快照")
+            if failure.isUnknown {
+                await loadSnapshots(force: true)
+                if snapshots.contains(where: { $0.id == snapshot.id }) {
+                    snapshotNotice = "删除结果待确认：回查列表中仍能找到该快照，未自动重发。请刷新核对。"
+                } else {
+                    snapshotNotice = "删除结果待确认：回查列表已找不到该快照。未自动重发。"
+                }
+            }
+        }
+    }
+
+    private func performApplyTemplate(_ template: ConfigTemplateInfo,
+                                      service: any ConfigSyncService) async {
+        guard let current = begin(.applyTemplate(template.id)) else { return }
+        templateNotice = nil
+        templateError = nil
+        defer { finish(current, .applyTemplate(template.id)) }
+        do {
+            let response = try await service.applyTemplate(id: template.id)
+            guard current == epoch else { return }
+            lastTemplateApply = ConfigTemplateApplyRecord(template: template, response: response)
+            let files = response.appliedFiles.isEmpty ? "（无文件）" : response.appliedFiles.joined(separator: "、")
+            templateNotice = "已应用模板「\(template.name)」：写入 \(files)。自动快照「\(response.rollbackSnapshot.displayLabel)」（\(response.rollbackSnapshotId)）可用于撤销。policy.toml 即时生效；execution_limits.toml 需重启 daemon 后生效。配置与快照已回读。"
+            onConfigChanged?()
+            await loadSnapshots(force: true)
+            await loadTemplates(force: true)
+        } catch {
+            guard current == epoch else { return }
+            let failure = P3RequestFailure.classify(error)
+            templateError = failure.message(context: "应用模板")
+            if failure.isUnknown {
+                templateNotice = "模板应用结果待确认：已重新读取配置、模板与快照供核对，未自动重发。"
+                onConfigChanged?()
+                await loadSnapshots(force: true)
+                await loadTemplates(force: true)
+            } else if failure.isUnsupported {
+                await loadTemplates(force: true)
+            }
+        }
+    }
+
+    // MARK: - Export
+
+    func exportConfig() async -> ConfigExportPayload? {
+        guard bound, let service, let current = begin(.exportConfig) else { return nil }
+        transportNotice = nil
+        transportError = nil
+        defer { finish(current, .exportConfig) }
+        do {
+            let data = try await service.exportTeamConfig()
+            guard current == epoch else { return nil }
+            try TeamConfigExportSafety.validate(data)
+            guard current == epoch else { return nil }
+            let count = TeamConfigExportSafety.hostCount(data)
+            transportNotice = "已读取导出内容（\(count) 台主机）。请选择保存位置；导出不包含密码、私钥或 known_hosts。"
+            return ConfigExportPayload(data: data, hostCount: count, digest: P3Digest.sha256(data))
+        } catch {
+            guard current == epoch else { return nil }
+            if let unsafe = error as? TeamConfigExportSafety.UnsafeExport {
+                transportError = unsafe.reason
+            } else {
+                transportError = describe(error, context: "导出配置")
+            }
+            return nil
+        }
+    }
+
+    func noteExportSaved(to url: URL) {
+        transportNotice = "已导出到 \(url.path)（不含密码、私钥及 known_hosts）。"
+        transportError = nil
+    }
+
+    func noteExportWriteFailed(_ message: String) {
+        transportError = "写入导出文件失败：\(message)"
+        transportNotice = nil
+    }
+
+    func noteExportCancelled() {
+        transportNotice = "已取消保存导出文件，未写入任何文件。"
+        transportError = nil
+    }
+
+    // MARK: - Import
+
+    func previewImport(at url: URL) async {
+        guard bound, let service, let current = begin(.previewImport) else { return }
+        transportNotice = nil
+        transportError = nil
+        importPreview = nil
+        importSourceName = nil
+        importDigest = nil
+        importResult = nil
+        importSourceURL = nil
+        importData = nil
+        defer { finish(current, .previewImport) }
+        do {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let data = try Data(contentsOf: url)
+            let hostCount = try TeamConfigExportSafety.validateImport(data)
+            let digest = P3Digest.sha256(data)
+            let preview = try await service.previewTeamImport(data)
+            guard current == epoch else { return }
+            importPreview = preview
+            importSourceName = url.lastPathComponent
+            importDigest = digest
+            importSourceURL = url
+            importData = data
+            transportNotice = "已生成导入预览（文件含 \(hostCount) 台主机）。确认后才会写入；取消不会修改配置。"
+        } catch {
+            guard current == epoch else { return }
+            if let unsafe = error as? TeamConfigExportSafety.UnsafeExport {
+                transportError = unsafe.reason
+            } else {
+                let failure = P3RequestFailure.classify(error)
+                if failure.isUnknown {
+                    transportError = "读取导入预览时连接中断，未写入任何配置，请重试。"
+                } else {
+                    transportError = describe(error, context: "读取导入预览")
+                }
+            }
+        }
+    }
+
+    func cancelImportPreview() {
+        guard busyAction == nil else { return }
+        importPreview = nil
+        importSourceName = nil
+        importDigest = nil
+        importSourceURL = nil
+        importData = nil
+        transportNotice = "已取消导入预览，未写入任何配置。"
+        transportError = nil
+    }
+
+    @discardableResult
+    func confirmImport() async -> Bool {
+        guard busyAction == nil else { return false }
+        guard let url = importSourceURL, let digest = importDigest,
+              let frozen = importData, importPreview != nil else { return false }
+        guard bound, let service else {
+            transportError = "daemon 未连接，未发送导入请求。"
+            return false
+        }
+        // The confirmation must correspond to the bytes that were previewed.
+        let currentData: Data
+        do {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            currentData = try Data(contentsOf: url)
+        } catch {
+            clearImportPreview()
+            transportError = "无法重新读取导入文件：\(error.localizedDescription)。旧预览已作废，未写入任何配置。请重新选择并预览。"
+            return false
+        }
+        guard P3Digest.sha256(currentData) == digest else {
+            clearImportPreview()
+            transportError = "导入文件在预览后发生变化，旧预览已作废，未写入任何配置。请重新选择文件并预览。"
+            return false
+        }
+        guard let current = begin(.importConfig) else { return false }
+        transportNotice = nil
+        transportError = nil
+        importResult = nil
+        defer { finish(current, .importConfig) }
+        do {
+            let result = try await service.importTeamConfig(frozen)
+            guard current == epoch else { return true }
+            importResult = result
+            clearImportPreview()
+            let rules = result.riskRulesImported ? "风险规则已导入" : "风险规则未变更"
+            let playbooks = result.playbooksImported ? "剧本已导入" : "剧本未变更"
+            transportNotice = "导入完成：新增 \(result.hostsAdded) 台，覆盖 \(result.hostsUpdated) 台，跳过 \(result.hostsSkipped) 台；\(rules)，\(playbooks)。配置已重新读取。"
+            onConfigChanged?()
+        } catch {
+            guard current == epoch else { return true }
+            // The write was sent. Drop the preview so the same confirmation
+            // cannot be repeated blindly.
+            clearImportPreview()
+            let failure = P3RequestFailure.classify(error)
+            transportError = failure.message(context: "导入配置")
+            if failure.isUnknown {
+                transportNotice = "导入结果待确认：已重新读取主机与配置状态供核对，未自动重发。如需再次导入请重新选择文件并预览。"
+                onConfigChanged?()
+            }
+        }
+        return true
+    }
+
+    private func clearImportPreview() {
+        importPreview = nil
+        importSourceName = nil
+        importDigest = nil
+        importSourceURL = nil
+        importData = nil
+    }
+
+    // MARK: - SSH config sync
+
+    func loadSshSyncDiff(force: Bool = false) async {
+        guard bound, let service, !sshDiffLoading else { return }
+        if sshDiffLoaded && !force { return }
+        let current = epoch
+        sshDiffLoading = true
+        defer { if current == epoch { sshDiffLoading = false } }
+        do {
+            let diff = try await service.sshSyncDiff()
+            guard current == epoch else { return }
+            sshDiff = diff
+            sshDiffLoaded = true
+            sshDiffError = nil
+        } catch {
+            guard current == epoch else { return }
+            sshDiffError = describe(error, context: "读取 SSH 配置差异")
+        }
+    }
+
+    func beginSshExport() {
+        guard bound, busyAction == nil, pendingConfirmation == nil else { return }
+        pendingConfirmation = ConfigSyncConfirmation(
+            id: UUID(), kind: .sshExport, epoch: epoch, snapshot: nil, template: nil)
+    }
+
+    private func performSshExport() async {
+        guard let service, let current = begin(.sshExport) else { return }
+        sshNotice = nil
+        sshError = nil
+        defer { finish(current, .sshExport) }
+        do {
+            let result = try await service.sshSyncExport()
+            guard current == epoch else { return }
+            lastSshExport = result
+            sshNotice = "已导出 \(result.hostsExported) 台主机到 SSH include 文件：\(result.path)。未改写 ~/.ssh/config 主文件。"
+            await loadSshSyncDiff(force: true)
+        } catch {
+            guard current == epoch else { return }
+            let failure = P3RequestFailure.classify(error)
+            sshError = failure.message(context: "导出 SSH 配置")
+            if failure.isUnknown {
+                sshNotice = "导出结果待确认：未自动重发，请检查目标 include 文件或重新读取差异核对。"
+                await loadSshSyncDiff(force: true)
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func begin(_ action: BusyAction) -> UUID? {
+        guard busyAction == nil else { return nil }
+        busyAction = action
+        return epoch
+    }
+
+    private func finish(_ started: UUID, _ action: BusyAction) {
+        guard started == epoch else { return }
+        if busyAction == action { busyAction = nil }
+    }
+
+    private func describe(_ error: any Error, context: String) -> String {
+        P3RequestFailure.classify(error).message(context: context)
+    }
+}
+
+extension TeamConfigExportSafety {
+    /// Number of hosts in an already validated export bundle.
+    static func hostCount(_ data: Data) -> Int {
+        guard let value = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let hosts = value["hosts"]?.arrayValue else { return 0 }
+        return hosts.count
+    }
+}

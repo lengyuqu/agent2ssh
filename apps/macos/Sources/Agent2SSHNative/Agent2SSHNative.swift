@@ -333,7 +333,7 @@ struct MainWindow: View {
                 workspace.insertSnippet(snippet, from: .systemMenu, pageDisplayed: page == .terminal)
             },
             showSnippets: {
-                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                workspace.openSettings(.snippets)
             },
             openExecution: { workspace.execution.launch() },
             openPlaybooks: { workspace.playbooks.launch() },
@@ -695,48 +695,47 @@ struct SettingsView: View {
     let workspace: Workspace
     /// Presents the Netcatty sheet from the import tab.
     @State private var netcattyOpen = false
-    /// Mirrors the notifier's switch so the toggle has a binding, and so a
-    /// refused permission snaps back instead of looking enabled.
-    @State private var notificationsOn = false
 
-    private var needsManagementUpdate: Bool {
-        workspace.available && ![
-            workspace.canWriteHosts, workspace.canImportHosts, workspace.canCheckFingerprint,
-            workspace.canManageKeys, workspace.canCachePassphrase, workspace.canWriteGroups,
-            workspace.canWriteProxies, workspace.canDeleteKeys, workspace.canImportTrust,
-            workspace.canForgetSystemTrust, workspace.credentials.supported,
-            workspace.credentials.canChangePassword,
-        ].allSatisfy { $0 }
+    private var selection: Binding<SettingsSection> {
+        Binding(get: { workspace.settingsSection },
+                set: { workspace.settingsSection = $0 })
     }
 
     var body: some View {
-        TabView {
-            Form {
-                LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
-                LabeledContent("本地 daemon", value: workspace.status)
-                notificationSettings
-                if needsManagementUpdate {
-                    Label("使用缺少的管理功能前，请手动更新 daemon。重启 daemon 会中断活动终端、保持连接和转发，待审批请求也需先处理。",
-                          systemImage: "info.circle")
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("daemon-upgrade-guidance")
-                }
-                if let settings = try? DaemonSettings() {
-                    LabeledContent("服务地址", value: settings.address)
-                    LabeledContent("配置目录", value: settings.directory.path)
-                }
-            }
-            .textSelection(.enabled)
-            .padding(20)
-            .tabItem { Label("诊断", systemImage: "info.circle") }
+        TabView(selection: selection) {
+            DiagnosticsSettingsView(workspace: workspace)
+                .tabItem { Label("诊断", systemImage: "info.circle") }
+                .tag(SettingsSection.diagnostics)
             SnippetsSettingsView(workspace: workspace)
                 .tabItem { Label("命令片段", systemImage: "text.append") }
+                .tag(SettingsSection.snippets)
+            if workspace.available {
+                ConfigSyncSettingsView(workspace: workspace)
+                    .tabItem { Label("同步与配置", systemImage: "arrow.triangle.2.circlepath") }
+                    .tag(SettingsSection.configSync)
+                RecordingSettingsView(workspace: workspace)
+                    .tabItem { Label("录制", systemImage: "record.circle") }
+                    .tag(SettingsSection.recordings)
+                ConnectionAlgorithmSettingsView(workspace: workspace)
+                    .tabItem { Label("连接", systemImage: "lock.rotation") }
+                    .tag(SettingsSection.connection)
+                SecuritySettingsView(workspace: workspace)
+                    .tabItem { Label("安全", systemImage: "shield.lefthalf.filled") }
+                    .tag(SettingsSection.security)
+                NotificationWebhookSettingsView(workspace: workspace)
+                    .tabItem { Label("通知", systemImage: "bell.badge") }
+                    .tag(SettingsSection.notifications)
+                TerminalRulesSettingsView(workspace: workspace)
+                    .tabItem { Label("终端", systemImage: "terminal") }
+                    .tag(SettingsSection.terminalRules)
+            }
             // The second entry for the approval posture. It reads and writes the
             // same `workspace.approvalMode` the sidebar does, so the two cannot
             // disagree; only one of them is ever on screen at a time.
             if workspace.supports(.approvalMode) {
                 ReviewSettingsView(workspace: workspace)
                     .tabItem { Label("审阅", systemImage: "checkmark.shield") }
+                    .tag(SettingsSection.review)
             }
             // One tab for all three integration surfaces. It appears when the
             // daemon advertises any of them; each section then reports its own
@@ -745,26 +744,34 @@ struct SettingsView: View {
                 || workspace.supports(.skills) {
                 AgentIntegrationSettingsView(workspace: workspace)
                     .tabItem { Label("Agent 集成", systemImage: "puzzlepiece.extension") }
+                    .tag(SettingsSection.integrations)
             }
             if workspace.canManageKeys {
                 ManagedKeysView(workspace: workspace)
                     .tabItem { Label("SSH 密钥", systemImage: "key") }
+                    .tag(SettingsSection.keys)
             }
             if workspace.canWriteGroups {
                 ConnectionSettingsView(workspace: workspace, isProxy: false, revision: workspace.hostRevision)
                     .id("groups-\(workspace.hostRevision?.uuidString ?? "")")
                     .tabItem { Label("主机分组", systemImage: "folder") }
+                    .tag(SettingsSection.groups)
             }
             if workspace.canWriteProxies {
                 ConnectionSettingsView(workspace: workspace, isProxy: true, revision: workspace.hostRevision)
                     .id("proxies-\(workspace.hostRevision?.uuidString ?? "")")
                     .tabItem { Label("代理", systemImage: "network") }
+                    .tag(SettingsSection.proxies)
             }
             if workspace.canImportTrust || workspace.canForgetSystemTrust {
                 TrustSettingsView(workspace: workspace, revision: workspace.hostRevision)
                     .id("trust-\(workspace.hostRevision?.uuidString ?? "")")
                     .tabItem { Label("SSH 信任", systemImage: "checkmark.shield") }
+                    .tag(SettingsSection.trust)
             }
+            HelpAboutView(workspace: workspace)
+                .tabItem { Label("关于与帮助", systemImage: "questionmark.circle") }
+                .tag(SettingsSection.about)
             // Only when this daemon declares `netcatty.import`. An old daemon
             // keeps the OpenSSH import above and simply does not gain this tab.
             if workspace.canImportNetcatty {
@@ -787,49 +794,42 @@ struct SettingsView: View {
                     NetcattyImportSheet(workspace: workspace, revision: workspace.hostRevision)
                 }
                 .tabItem { Label("导入", systemImage: "square.and.arrow.down.on.square") }
+                .tag(SettingsSection.netcatty)
             }
         }
-        .frame(width: 590, height: workspace.canManageKeys || workspace.canWriteGroups || workspace.canWriteProxies
-               || workspace.canImportTrust || workspace.canForgetSystemTrust
-               || workspace.canImportNetcatty ? 475 : 240)
+        .frame(width: 700, height: 640)
+        .task(id: workspace.hostRevision) { validateSelection() }
+        .onChange(of: workspace.available) { _, _ in validateSelection() }
+        .onChange(of: workspace.hostCapabilities) { _, _ in validateSelection() }
     }
 
-    /// The only place notifications are turned on.
-    ///
-    /// Off by default, and the system prompt is only reached from this switch —
-    /// launching the app never asks. A refusal is explained here and the switch
-    /// stays off, because the system will not prompt twice: the user has to
-    /// allow it in System Settings and then come back.
-    @ViewBuilder private var notificationSettings: some View {
-        Section {
-            Toggle("用 macOS 通知提示新的审批与异常", isOn: $notificationsOn)
-                .accessibilityIdentifier("settings-notifications-toggle")
-                .onChange(of: notificationsOn) { _, on in
-                    guard on != workspace.notifier.enabled else { return }
-                    Task {
-                        await workspace.notifier.setEnabled(on)
-                        // A refusal must not leave the switch looking on.
-                        notificationsOn = workspace.notifier.enabled
-                    }
-                }
-                .onAppear { notificationsOn = workspace.notifier.enabled }
-            if let reason = workspace.notifier.refusalReason {
-                Text(reason)
-                    .font(.caption).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("settings-notifications-refusal")
-            } else {
-                Text("通知只提示「有新的审批」或「出现异常」，正文不含命令或凭据，也没有批准、拒绝或执行按钮。点按只会打开对应页面，不会做出任何决定。")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !workspace.notifier.isAttached {
-                Text("当前会话没有可用的通知中心，无法投递系统通知；窗口内的待办与异常提示不受影响。")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("settings-notifications-unavailable")
-            }
+    /// A requested tab may not exist for the connected daemon (for example
+    /// 生成密钥 on a daemon without `keys.manage`). Fall back to 诊断 instead
+    /// of showing a blank settings window.
+    private func validateSelection() {
+        let section = workspace.settingsSection
+        let valid: Bool
+        switch section {
+        case .diagnostics, .snippets, .about:
+            valid = true
+        case .configSync, .recordings, .connection, .security, .notifications, .terminalRules:
+            valid = workspace.available
+        case .review:
+            valid = workspace.supports(.approvalMode)
+        case .integrations:
+            valid = workspace.supports(.mcp) || workspace.supports(.cliPath) || workspace.supports(.skills)
+        case .keys:
+            valid = workspace.canManageKeys
+        case .groups:
+            valid = workspace.canWriteGroups
+        case .proxies:
+            valid = workspace.canWriteProxies
+        case .trust:
+            valid = workspace.canImportTrust || workspace.canForgetSystemTrust
+        case .netcatty:
+            valid = workspace.canImportNetcatty
         }
+        if !valid && section != .diagnostics { workspace.settingsSection = .diagnostics }
     }
 }
 

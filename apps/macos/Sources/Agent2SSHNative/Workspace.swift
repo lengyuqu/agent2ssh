@@ -2,6 +2,45 @@ import AppKit
 import Foundation
 import Observation
 
+/// Settings window tabs. Kept on the workspace so onboarding and help entries
+/// can open a specific page (for example 生成密钥 → SSH 密钥).
+enum SettingsSection: String, Hashable, Sendable {
+    case diagnostics
+    case snippets
+    case configSync
+    case recordings
+    case connection
+    case security
+    case notifications
+    case terminalRules
+    case review
+    case integrations
+    case keys
+    case groups
+    case proxies
+    case trust
+    case about
+    case netcatty
+}
+
+/// The four empty-sidebar situations, kept distinct so "no hosts yet" is
+/// never shown for a daemon that is offline, still loading or failed to read.
+enum HostSidebarState: Equatable, Sendable {
+    case waitingService(String)
+    case loading
+    case failed(String)
+    case empty
+    case hosts
+
+    static func resolve(available: Bool, status: String, hostsLoaded: Bool,
+                        hostsReadError: String?, hostCount: Int) -> HostSidebarState {
+        if !available { return .waitingService(status) }
+        if let error = hostsReadError, !error.isEmpty { return .failed(error) }
+        if !hostsLoaded { return .loading }
+        return hostCount == 0 ? .empty : .hosts
+    }
+}
+
 @MainActor @Observable
 final class Workspace {
     var hosts: [Host] = []
@@ -82,6 +121,27 @@ final class Workspace {
     /// so the three sections keep three independent states, and so a failed read in
     /// one never blanks another.
     let integrations = AgentIntegrationStore()
+    /// Settings → 同步与配置: local snapshots, templates, team export/import and
+    /// SSH config sync (PM18).
+    let configSync = ConfigSyncStore()
+    /// Settings → 同步与配置 → WebDAV: the desktop encrypted backup (PM19).
+    let webdav = WebDavStore()
+    /// Settings → 录制: the opt-in recording switch and local recordings (PM20).
+    let recordings = RecordingStore()
+    /// The single read-only recording playback window (PM20).
+    @ObservationIgnored let recordingPlayer = RecordingPlayerCoordinator()
+    /// Activity → 容器: read-only container discovery (PM21).
+    let containers = ContainerStore()
+    /// Settings → 连接/安全/通知/终端: algorithm prefs, redaction rules,
+    /// webhook and terminal highlight rules (PM22).
+    let rules = RulesStore()
+    /// The copy → `/redact/clipboard` → pasteboard pipeline shared by every
+    /// terminal pane (PM22 E).
+    let clipboard = ClipboardCopyCenter()
+    /// Settings → 诊断: app.log tail, export and clear (PM23 A).
+    let diagnostics = DiagnosticsLog()
+    /// Selected settings tab; onboarding and help entries can jump to one.
+    var settingsSection: SettingsSection = .diagnostics
 
     /// Whether the daemon advertises one of this batch's capabilities.
     func supports(_ capability: AgentCapability) -> Bool {
@@ -104,8 +164,34 @@ final class Workspace {
     @ObservationIgnored let playbooks = PlaybooksCoordinator()
     var terminal: TerminalSession? { tabs.current }
     private(set) var available = false
+    private(set) var daemonHealth: Health?
     private(set) var eventStreamOnline = false
     private(set) var status = "正在查找本地 daemon…"
+    /// The last successful `/health` this window bound to. Diagnostics shows
+    /// its version/PID/config dir even when an old daemon omits capabilities.
+    var daemonVersion: String? { available ? daemonHealth?.version : nil }
+    var daemonPID: Int? { available ? daemonHealth?.pid : nil }
+    var daemonConfigDir: String? { available ? daemonHealth?.configDir : nil }
+    /// True only after a `/hosts` read succeeded. A failed read or a daemon
+    /// that is still loading is never mistaken for "no hosts yet".
+    private(set) var hostsLoaded = false
+    private(set) var hostsReadError: String?
+    /// First-use onboarding appears only when a successful host read returned
+    /// an empty list while the daemon is online.
+    var hostSidebarState: HostSidebarState {
+        HostSidebarState.resolve(available: available, status: status, hostsLoaded: hostsLoaded,
+                                 hostsReadError: hostsReadError, hostCount: hosts.count)
+    }
+    var isFirstUse: Bool { hostSidebarState == .empty }
+    /// Read-only daemon lifecycle feedback for the diagnostics page.
+    private(set) var lifecycleBusy = false
+    private(set) var lifecycleNotice: String?
+    private(set) var lifecycleError: String?
+    /// Actual local daemon address derived from the same environment the
+    /// daemon client uses. The console URL never carries a token.
+    var daemonAddress: String { (try? DaemonSettings())?.address ?? "127.0.0.1:7722" }
+    var consoleURL: URL? { DiagnosticsReport.consoleURL() }
+    var consoleAddress: String? { consoleURL?.absoluteString }
     private(set) var syncedAt: Date?
     private(set) var eventError: String?
     private(set) var refreshError: String?
@@ -133,6 +219,16 @@ final class Workspace {
         self.broadcast = broadcast
         execution.attach(self)
         playbooks.attach(self)
+        recordingPlayer.attach(self)
+        configSync.onConfigChanged = { [weak self] in self?.configDidChange() }
+        webdav.onConfigChanged = { [weak self] in self?.configDidChange() }
+        rules.onHighlightRulesChanged = { [weak self] in self?.applyHighlightRulesToTerminals() }
+        clipboard.redact = { [weak self] text in
+            guard let self else {
+                throw DaemonError(message: "本地服务不可用：复制脱敏未执行。", kind: .diagnostic)
+            }
+            return try await self.redactClipboard(text)
+        }
     }
 
     func start() {
@@ -158,6 +254,75 @@ final class Workspace {
         }
     }
 
+    /// Open the Settings window, optionally on a specific page.
+    func openSettings(_ section: SettingsSection? = nil) {
+        if let section { settingsSection = section }
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+    }
+
+    /// Diagnostics → 重新发现: look for a running daemon without starting one.
+    func rediscoverDaemon() async {
+        guard !lifecycleBusy else { return }
+        if available {
+            refresh()
+            lifecycleNotice = "本地 daemon 已在线（\(daemonVersion ?? "版本未知")，PID \(daemonPID.map(String.init) ?? "—")），已刷新状态。"
+            lifecycleError = nil
+            return
+        }
+        lifecycleBusy = true
+        lifecycleNotice = nil
+        lifecycleError = nil
+        defer { lifecycleBusy = false }
+        do {
+            let daemon: Daemon
+            if let existing = self.daemon {
+                daemon = existing
+            } else {
+                daemon = Daemon(settings: try DaemonSettings())
+                self.daemon = daemon
+            }
+            let health = try await daemon.prepare(allowStart: false)
+            guard !Task.isCancelled else { return }
+            updateDaemon(health)
+            lifecycleNotice = "已发现本地 daemon \(health.version)（PID \(health.pid)），并已刷新状态。"
+            if lifecycle == nil { start() }
+        } catch {
+            lifecycleError = "未发现可用的本地 daemon：\(error.localizedDescription)"
+        }
+    }
+
+    /// Diagnostics → 启动本地服务: explicitly ask the daemon CLI to start a
+    /// local daemon if none is running. There is intentionally no stop or
+    /// restart control: this app does not own the shared daemon's lifecycle.
+    func startLocalDaemon() async {
+        guard !lifecycleBusy else { return }
+        if available {
+            lifecycleNotice = "本地 daemon 已在线（\(daemonVersion ?? "版本未知")），无需再次启动。"
+            lifecycleError = nil
+            return
+        }
+        lifecycleBusy = true
+        lifecycleNotice = nil
+        lifecycleError = nil
+        defer { lifecycleBusy = false }
+        do {
+            let daemon: Daemon
+            if let existing = self.daemon {
+                daemon = existing
+            } else {
+                daemon = Daemon(settings: try DaemonSettings())
+                self.daemon = daemon
+            }
+            let health = try await daemon.prepare(allowStart: true)
+            guard !Task.isCancelled else { return }
+            updateDaemon(health)
+            lifecycleNotice = "已启动并连接到本地 daemon \(health.version)（PID \(health.pid)）。"
+            if lifecycle == nil { start() }
+        } catch {
+            lifecycleError = "启动本地服务失败：\(error.localizedDescription)"
+        }
+    }
+
     func stop() {
         lifecycle?.cancel()
         periodicTask?.cancel()
@@ -169,6 +334,12 @@ final class Workspace {
         snippets.reset()
         tunnels.reset()
         execution.shutdown()
+        recordingPlayer.shutdown()
+        recordings.reset()
+        containers.reset()
+        rules.reset()
+        clipboard.invalidateAllPending()
+        diagnostics.invalidatePending()
         if let daemon { Task { await daemon.cancel() } }
     }
 
@@ -189,6 +360,7 @@ final class Workspace {
         } catch {
             guard !Task.isCancelled else { return }
             status = error.localizedDescription
+            daemonHealth = nil
             discovering = false
             return
         }
@@ -223,6 +395,11 @@ final class Workspace {
                 guard !Task.isCancelled else { return }
                 if available {
                     available = false
+                    daemonHealth = nil
+                    // A reconnect must re-read the host list before first-use
+                    // onboarding can appear again; old data is not "loaded".
+                    hostsLoaded = false
+                    hostsReadError = nil
                     invalidateInFlight()
                     tabs.endAll()
                 }
@@ -247,6 +424,14 @@ final class Workspace {
         // A lost connection invalidates the integration view too: the paths and the
         // in-flight writes belonged to that instance.
         integrations.bind(nil, revision: nil, capabilities: [])
+        configSync.reset()
+        webdav.reset()
+        recordings.reset()
+        containers.reset()
+        recordingPlayer.shutdown()
+        rules.reset()
+        clipboard.invalidateAllPending()
+        diagnostics.invalidatePending()
         gateChanging = false
         gateAwaitingSnapshot = false
         refreshTask?.cancel()
@@ -278,6 +463,8 @@ final class Workspace {
                 gate = nil
                 syncedAt = nil
                 actionNotice = nil
+                hostsLoaded = false
+                hostsReadError = nil
             }
             revision = health.revision
         }
@@ -323,12 +510,36 @@ final class Workspace {
             broadcast.daemonRevisionChanged(nil)
         }
         available = true
+        daemonHealth = health
         status = "daemon \(health.version) · 本地 HTTP 身份未绑定"
         // Bound *before* the reads below: `supports(_:)` consults `available`, so a
         // caller that checks a capability before this line would see the daemon as
         // ready while the store was still bound to nothing.
         integrations.bind(daemon, revision: revision, capabilities: hostCapabilities)
+        if let revision {
+            configSync.bind(self, revision: revision, capabilities: hostCapabilities)
+            webdav.bind(self, revision: revision, capabilities: hostCapabilities)
+            recordings.bind(self, revision: revision)
+            containers.bind(self, revision: revision, capabilities: hostCapabilities)
+            rules.bind(self, revision: revision, capabilities: hostCapabilities)
+        } else {
+            configSync.bind(nil, revision: nil, capabilities: [])
+            webdav.bind(nil, revision: nil, capabilities: [])
+            recordings.bind(nil, revision: nil)
+            containers.bind(nil, revision: nil, capabilities: [])
+            rules.bind(nil, revision: nil, capabilities: [])
+        }
         refresh()
+        // Warm the P3 stores once per binding so a reconnect re-populates
+        // them even if their settings view is not mounted, and so highlight
+        // rules reach existing terminals without opening Settings.
+        Task { [weak self] in
+            guard let self else { return }
+            await self.configSync.loadIfNeeded()
+            await self.webdav.loadIfNeeded()
+            await self.recordings.loadIfNeeded()
+            await self.rules.loadHighlightRulesForRendering()
+        }
         // The posture lives in the daemon's policy file, so it must be re-read on
         // every (re)connect: a restart may have changed it, and a previous
         // instance's value must never be presented as the current one.
@@ -436,6 +647,8 @@ final class Workspace {
                         if !pendingRefresh.contains(section) {
                             hosts = result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                             if let selected, !hosts.contains(where: { $0.name == selected }) { self.selected = nil }
+                            hostsLoaded = true
+                            hostsReadError = nil
                         }
                     case .groups:
                         if canWriteHosts {
@@ -473,6 +686,7 @@ final class Workspace {
                 } catch {
                     guard generation == self.generation else { return }
                     readErrors[section] = error.localizedDescription
+                    if section == .hosts { hostsReadError = error.localizedDescription }
                     if section == .approvals { checkingApprovals.removeAll() }
                 }
             }
@@ -668,6 +882,13 @@ final class Workspace {
     func noteAction(_ message: String) {
         actionError = nil
         actionNotice = message
+    }
+
+    /// A failure notice shown in the bottom strip (for example a refused
+    /// clipboard copy). Cleared by the next action.
+    func noteError(_ message: String) {
+        actionNotice = nil
+        actionError = message
     }
 
     // MARK: - Approval posture (PM11)
@@ -1114,6 +1335,12 @@ final class Workspace {
             guard let self, let session, tabs.focusFromView(session) else { return }
             selected = hosts.first(where: session.matches)?.name
         }
+        session.view.copyCenter = clipboard
+        session.view.copyReport = { [weak self] message, isError in
+            guard let self else { return }
+            if isError { self.noteError(message) } else { self.noteAction(message) }
+        }
+        session.view.highlightRules = rules.highlightRules
         // Selecting terminal output can carry that text into the execution
         // window as an unsubmitted draft; it never executes by itself.
         session.view.runSelection = { [weak self, weak session] text in
@@ -1138,6 +1365,38 @@ final class Workspace {
                 terminalId: id, host: session.host, address: session.address,
                 tabTitle: tab?.title ?? session.title,
                 paneNumber: session.number, revision: revision)
+        }
+    }
+
+    /// Push the current highlight rules into every live terminal pane. Only the
+    /// rendering layer changes; VT output and selection text are untouched.
+    func applyHighlightRulesToTerminals() {
+        let current = rules.highlightRules
+        for session in tabs.sessions {
+            session.view.highlightRules = current
+        }
+    }
+
+    /// Re-reads everything a configuration write (snapshot restore, template
+    /// apply, team import, cloud restore) can have changed.
+    ///
+    /// Hosts, groups, connections, approvals, gate, snippets, tunnels,
+    /// credentials, local environments and the integration views are all
+    /// daemon-owned and may have moved. Stores that cache configuration also
+    /// reload their own lists, so the UI shows what the daemon now holds rather
+    /// than what the client sent.
+    func configDidChange() {
+        refresh()
+        snippets.reload()
+        tunnels.reload()
+        credentials.refresh()
+        if supports(.approvalMode) { Task { [weak self] in await self?.refreshApprovalMode() } }
+        Task { [weak self] in await self?.refreshLocalEnvironments() }
+        Task { [weak self] in
+            guard let self, self.available else { return }
+            await self.integrations.refreshAll()
+            await self.configSync.reloadAfterExternalChange()
+            await self.webdav.loadConfig(force: true)
         }
     }
 
@@ -2004,5 +2263,357 @@ extension Workspace: PlaybookService {
         return try await daemon.postJSON(PlaybookRunResult.self, "/playbooks/run",
                                          body: request.jsonBody, revision: revision,
                                          timeout: PlaybookTimeouts.run(stepCount: stepCount))
+    }
+}
+
+// MARK: - Configuration management (PM18)
+
+extension Workspace: ConfigSyncService {
+    private func configSyncService() throws -> (Daemon, UUID) {
+        guard available, let daemon, let revision, revision == self.revision else {
+            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+        }
+        return (daemon, revision)
+    }
+
+    func listSnapshots() async throws -> [ConfigSnapshotInfo] {
+        let (daemon, revision) = try configSyncService()
+        return try await daemon.get([ConfigSnapshotInfo].self, "/config/snapshots", revision: revision)
+    }
+
+    func createSnapshot(label: String?) async throws -> ConfigSnapshotInfo {
+        let (daemon, revision) = try configSyncService()
+        return try await daemon.mutateDefinitive(
+            ConfigSnapshotInfo.self, "/config/snapshots", method: "POST",
+            body: ConfigSnapshotCreateRequest(label: label), revision: revision, timeout: 30)
+    }
+
+    func restoreSnapshot(id: String) async throws -> ConfigSnapshotRestoreResponse {
+        let (daemon, revision) = try configSyncService()
+        return try await daemon.mutateDefinitive(
+            ConfigSnapshotRestoreResponse.self,
+            "/config/snapshots/\(DaemonSettings.pathSegment(id))/restore",
+            method: "POST", revision: revision, timeout: 60)
+    }
+
+    func deleteSnapshot(id: String) async throws -> Bool {
+        let (daemon, revision) = try configSyncService()
+        let result = try await daemon.mutateDefinitive(
+            ConfigSnapshotDeleteResponse.self,
+            "/config/snapshots/\(DaemonSettings.pathSegment(id))",
+            method: "DELETE", revision: revision, timeout: 30)
+        return result.deleted
+    }
+
+    func listTemplates() async throws -> [ConfigTemplateInfo] {
+        let (daemon, revision) = try configSyncService()
+        return try await daemon.get([ConfigTemplateInfo].self, "/config/templates", revision: revision)
+    }
+
+    func applyTemplate(id: String) async throws -> ConfigTemplateApplyResponse {
+        let (daemon, revision) = try configSyncService()
+        // `templateId` is the primary wire name; `postJSON` keeps the key
+        // exactly as written instead of snake-casing it.
+        return try await daemon.postJSON(
+            ConfigTemplateApplyResponse.self, "/config/templates/apply",
+            body: .object(["templateId": .string(id)]), revision: revision, timeout: 30,
+            preserveHTTPError: true)
+    }
+
+    func exportTeamConfig() async throws -> Data {
+        let (daemon, revision) = try configSyncService()
+        return try await daemon.getRaw("/config/export", revision: revision, timeout: 30)
+    }
+
+    func previewTeamImport(_ bundle: Data) async throws -> TeamConfigImportPreview {
+        let (daemon, revision) = try configSyncService()
+        return try await daemon.postRaw(TeamConfigImportPreview.self, "/config/import/preview",
+                                        body: bundle, revision: revision, timeout: 30,
+                                        preserveHTTPError: true)
+    }
+
+    func importTeamConfig(_ bundle: Data) async throws -> TeamConfigImportResult {
+        let (daemon, revision) = try configSyncService()
+        return try await daemon.postRaw(TeamConfigImportResult.self, "/config/import",
+                                        body: bundle, revision: revision, timeout: 60,
+                                        preserveHTTPError: true)
+    }
+
+    func sshSyncDiff() async throws -> SshSyncDiff {
+        let (daemon, revision) = try configSyncService()
+        return try await daemon.get(SshSyncDiff.self, "/ssh-sync/diff", revision: revision)
+    }
+
+    func sshSyncExport() async throws -> SshSyncExportResult {
+        let (daemon, revision) = try configSyncService()
+        return try await daemon.mutateDefinitive(
+            SshSyncExportResult.self, "/ssh-sync/export", method: "POST",
+            revision: revision, timeout: 20)
+    }
+}
+
+// MARK: - Desktop WebDAV backup (PM19)
+
+extension Workspace: WebDavService {
+    private func webDavService() throws -> (Daemon, UUID) {
+        guard available, let daemon, let revision, revision == self.revision else {
+            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+        }
+        return (daemon, revision)
+    }
+
+    func config() async throws -> DesktopWebDavConfigView {
+        let (daemon, revision) = try webDavService()
+        return try await daemon.get(DesktopWebDavConfigView.self, "/webdav/config",
+                                    revision: revision)
+    }
+
+    func update(_ request: DesktopWebDavUpdateRequest) async throws -> DesktopWebDavConfigView {
+        let (daemon, revision) = try webDavService()
+        return try await daemon.mutateDefinitive(
+            DesktopWebDavConfigView.self, "/webdav/config",
+            method: "PUT", body: request, revision: revision, timeout: 30)
+    }
+
+    func test() async throws -> DesktopWebDavStatus {
+        let (daemon, revision) = try webDavService()
+        return try await daemon.mutateDefinitive(
+            DesktopWebDavStatus.self, "/webdav/test", method: "POST",
+            revision: revision, timeout: 45)
+    }
+
+    func push(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus {
+        let (daemon, revision) = try webDavService()
+        return try await daemon.mutateDefinitive(
+            DesktopWebDavStatus.self, "/webdav/push", method: "POST",
+            body: DesktopWebDavPushRequest(expectedTarget: expected),
+            revision: revision, timeout: 90)
+    }
+
+    func pull() async throws -> DesktopWebDavPullResult {
+        let (daemon, revision) = try webDavService()
+        return try await daemon.mutateDefinitive(
+            DesktopWebDavPullResult.self, "/webdav/pull", method: "POST",
+            revision: revision, timeout: 90)
+    }
+
+    func restore(downloadId: String?, expected: DesktopWebDavTarget?) async throws -> DesktopWebDavRestoreResult {
+        let (daemon, revision) = try webDavService()
+        // Cloud restores require a frozen destination. Local copies use their download ID.
+        guard downloadId != nil || expected != nil else {
+            throw DaemonError(message: "缺少已确认的 WebDAV 目标。", kind: .diagnostic)
+        }
+        return try await daemon.mutateDefinitive(
+            DesktopWebDavRestoreResult.self, "/webdav/restore",
+            method: "POST", body: DesktopWebDavRestoreRequest(expectedTarget: expected, downloadId: downloadId),
+            revision: revision, timeout: 120)
+    }
+}
+
+// MARK: - Terminal recordings (PM20)
+
+extension Workspace: RecordingService {
+    private func recordingService() throws -> (Daemon, UUID) {
+        guard available, let daemon, let revision, revision == self.revision else {
+            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+        }
+        return (daemon, revision)
+    }
+
+    func recordingConfig() async throws -> RecordingConfig {
+        let (daemon, revision) = try recordingService()
+        return try await daemon.get(RecordingConfig.self, "/recordings/config",
+                                    revision: revision, timeout: 15)
+    }
+
+    func setRecordingEnabled(_ enabled: Bool) async throws -> RecordingConfig {
+        let (daemon, revision) = try recordingService()
+        return try await daemon.mutateDefinitive(
+            RecordingConfig.self, "/recordings/config", method: "PUT",
+            body: RecordingConfig(enabled: enabled), revision: revision, timeout: 15)
+    }
+
+    func listRecordings() async throws -> [RecordingInfo] {
+        let (daemon, revision) = try recordingService()
+        return try await daemon.get([RecordingInfo].self, "/recordings",
+                                    revision: revision, timeout: 20)
+    }
+
+    func readRecording(id: String) async throws -> RecordingContent {
+        let (daemon, revision) = try recordingService()
+        return try await daemon.get(RecordingContent.self,
+                                    "/recordings/\(DaemonSettings.pathSegment(id))",
+                                    revision: revision, timeout: 60)
+    }
+
+    func deleteRecording(id: String) async throws -> RecordingInfo {
+        let (daemon, revision) = try recordingService()
+        // The daemon requires `confirm=delete`; without it the DELETE is refused.
+        return try await daemon.mutateDefinitive(
+            RecordingInfo.self, "/recordings/\(DaemonSettings.pathSegment(id))",
+            method: "DELETE", query: [URLQueryItem(name: "confirm", value: "delete")],
+            revision: revision, timeout: 20)
+    }
+}
+
+// MARK: - Container discovery (PM21)
+
+extension Workspace: ContainerService {
+    private func containerService() throws -> (Daemon, UUID) {
+        guard available, let daemon, let revision, revision == self.revision else {
+            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+        }
+        return (daemon, revision)
+    }
+
+    func containerRuntimes() async throws -> ContainerRuntimesResponse {
+        let (daemon, revision) = try containerService()
+        return try await daemon.get(ContainerRuntimesResponse.self, "/containers/runtimes",
+                                    revision: revision, timeout: 25)
+    }
+
+    func containers(includeStopped: Bool, runtime: String?) async throws -> ContainersResponse {
+        let (daemon, revision) = try containerService()
+        var query = [URLQueryItem(name: "includeStopped", value: includeStopped ? "true" : "false")]
+        if let runtime, !runtime.isEmpty {
+            query.append(URLQueryItem(name: "runtime", value: runtime))
+        }
+        return try await daemon.get(ContainersResponse.self, "/containers", query: query,
+                                    revision: revision, timeout: 30)
+    }
+
+    func startContainerService(runtime: String?) async throws -> ContainerServiceStart {
+        let (daemon, revision) = try containerService()
+        // The daemon reads `Json<ContainerStartBody>`, so `{}` is still a body.
+        return try await daemon.mutateDefinitive(
+            ContainerServiceStart.self, "/containers/start-service", method: "POST",
+            body: ContainerServiceStartBody(runtime: runtime), revision: revision, timeout: 45)
+    }
+}
+
+// MARK: - Settings rules and webhook (PM22)
+
+extension Workspace: RulesService {
+    private func rulesService() throws -> (Daemon, UUID) {
+        guard available, let daemon, let revision, revision == self.revision else {
+            throw DaemonError(message: "本地服务不可用：\(status)", kind: .diagnostic)
+        }
+        return (daemon, revision)
+    }
+
+    func algoPrefs() async throws -> AlgoPrefsState {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.get(AlgoPrefsState.self, "/algo/prefs", revision: revision)
+    }
+
+    func saveAlgoPrefs(_ prefs: SshAlgoPrefs) async throws -> AlgoPrefsState {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive(AlgoPrefsState.self, "/algo/prefs", method: "PUT",
+                                       body: prefs, revision: revision, timeout: 15)
+    }
+
+    func resetAlgoPrefs() async throws -> AlgoPrefsState {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive(AlgoPrefsState.self, "/algo/prefs", method: "DELETE",
+                                       revision: revision, timeout: 15)
+    }
+
+    func redactRules() async throws -> [RedactRuleInfo] {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.get([RedactRuleInfo].self, "/redact/rules", revision: revision)
+    }
+
+    func addRedactRule(pattern: String, replacement: String) async throws -> [RedactRuleInfo] {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive([RedactRuleInfo].self, "/redact/rules",
+                                     method: "POST",
+            body: RedactRuleCreateBody(pattern: pattern, replacement: replacement),
+            revision: revision, timeout: 15)
+    }
+
+    func updateRedactRule(pattern: String, replacement: String,
+                          newPattern: String?) async throws -> [RedactRuleInfo] {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive(
+            [RedactRuleInfo].self, "/redact/rules/update",
+            method: "POST",
+            body: RedactRuleUpdateBody(pattern: pattern, replacement: replacement, newPattern: newPattern),
+            revision: revision, timeout: 15)
+    }
+
+    func deleteRedactRule(pattern: String) async throws -> [RedactRuleInfo] {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive(
+            [RedactRuleInfo].self, "/redact/rules/delete",
+            method: "POST",
+            body: RedactRuleDeleteBody(pattern: pattern, force: true),
+            revision: revision, timeout: 15)
+    }
+
+    func resetRedactRules() async throws -> [RedactRuleInfo] {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive([RedactRuleInfo].self, "/redact/rules/reset",
+                                     method: "POST", revision: revision, timeout: 15)
+    }
+
+    func highlightRules() async throws -> [HighlightRule] {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.get([HighlightRule].self, "/highlight/rules", revision: revision)
+    }
+
+    func addHighlightRule(_ rule: HighlightRule) async throws -> [HighlightRule] {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive([HighlightRule].self, "/highlight/rules",
+                                     method: "POST", body: rule, revision: revision, timeout: 15)
+    }
+
+    func updateHighlightRule(keyword: String, rule: HighlightRule) async throws -> [HighlightRule] {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive([HighlightRule].self, "/highlight/rules/update",
+                                     method: "POST",
+            body: HighlightRuleUpdateBody(keyword: keyword, rule: rule),
+            revision: revision, timeout: 15)
+    }
+
+    func deleteHighlightRule(keyword: String) async throws -> [HighlightRule] {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive([HighlightRule].self, "/highlight/rules/delete",
+                                     method: "POST",
+            body: HighlightRuleDeleteBody(keyword: keyword, force: true),
+            revision: revision, timeout: 15)
+    }
+
+    func resetHighlightRules() async throws -> [HighlightRule] {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive([HighlightRule].self, "/highlight/rules/reset",
+                                     method: "POST", revision: revision, timeout: 15)
+    }
+
+    func webhookConfig() async throws -> WebhookConfig {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.get(WebhookConfig.self, "/webhook/config", revision: revision)
+    }
+
+    func saveWebhookConfig(_ config: WebhookConfig) async throws -> WebhookConfig {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive(WebhookConfig.self, "/webhook/config", method: "PUT",
+                                       body: config, revision: revision, timeout: 15)
+    }
+}
+
+extension Workspace: ClipboardRedactionService {
+    /// Copy redaction is a distinct rule set (`copy_redact_rules.json`),
+    /// reached only through `POST /redact/clipboard`; the audit redaction
+    /// routes (`/redact/rules`) are never used here.
+    func redactClipboard(_ text: String) async throws -> String {
+        guard supports(.redactClipboard) else {
+            throw DaemonError(message: "copy redaction is not advertised by this daemon (redact.clipboard)",
+                              status: 404, kind: .response)
+        }
+        let (daemon, revision) = try rulesService()
+        let response = try await daemon.mutateDefinitive(
+            ClipboardRedactResponse.self, "/redact/clipboard", method: "POST",
+            body: ClipboardRedactBody(text: text), revision: revision, timeout: 10)
+        return response.redacted
     }
 }
