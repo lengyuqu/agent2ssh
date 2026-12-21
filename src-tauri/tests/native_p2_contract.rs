@@ -184,6 +184,7 @@ fn p2_capabilities_are_declared() {
         .collect();
     for expected in [
         "playbooks.write",
+        "playbooks.run_expected",
         "integrations.mcp",
         "integrations.skills",
         "cli.path",
@@ -234,9 +235,23 @@ fn pa09_approval_mode_round_trip_behavior_persistence_and_admin_gate() {
         );
     }
 
+    // Harmless probes classified by temporary rules: no delete command is
+    // ever executed or constructed. `echo ...high` is escalated to high risk;
+    // `echo ...blocked` is classified blocked.
+    fs::write(
+        daemon.dir.join("risk_rules.toml"),
+        r#"[high]
+patterns = ["echo a2s-pa09-high*"]
+
+[blocked]
+patterns = ["echo a2s-pa09-blocked*"]
+"#,
+    )
+    .expect("write temporary risk rules");
+
     // Full posture: a high-risk command executes without creating an approval
-    // card. The probe path does not exist, so `rm -rf` exits 0 harmlessly.
-    let high = format!("rm -rf /tmp/a2s-pa09-probe-{}", std::process::id());
+    // card.
+    let high = "echo a2s-pa09-high-probe";
     let (status, result) = admin(
         daemon,
         "POST",
@@ -245,6 +260,13 @@ fn pa09_approval_mode_round_trip_behavior_persistence_and_admin_gate() {
     );
     assert_eq!(status, 200, "full posture still blocked: {result}");
     assert_eq!(result["exit_code"], 0, "{result}");
+    assert!(
+        result["stdout"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("a2s-pa09-high-probe"),
+        "{result}"
+    );
     let approvals = expect_ok(daemon, "GET", "/approvals", None);
     assert_eq!(
         approvals.as_array().map(Vec::len),
@@ -259,7 +281,7 @@ fn pa09_approval_mode_round_trip_behavior_persistence_and_admin_gate() {
             daemon,
             "POST",
             "/local-exec",
-            Some(json!({"host": "local", "command": "rm -rf /"})),
+            Some(json!({"host": "local", "command": "echo a2s-pa09-blocked-probe"})),
         );
         assert_eq!(status, 400, "{mode} allowed blocked command: {error}");
         assert!(
@@ -387,6 +409,199 @@ fn pa04_playbook_save_overwrite_delete_and_persistence() {
     let listed = expect_ok(daemon, "GET", "/playbooks", None);
     assert_eq!(listed.as_array().unwrap().len(), 1);
     assert_eq!(listed[0]["name"], "persisted");
+}
+
+#[test]
+fn playbook_run_verifies_the_expected_definition_and_runs_one_snapshot() {
+    let isolated = IsolatedDaemon::start("pbrun");
+    let daemon = &isolated.daemon;
+
+    // Seed an approval policy for one harmless marker command on host "poc".
+    fs::write(
+        daemon.dir.join("approval_policies.toml"),
+        r#"mode = "ask"
+
+[[policies]]
+name = "p2 playbook wait marker"
+hosts = ["poc"]
+command_pattern = "*A2S_P2_WAIT_*"
+requires_approval = true
+ttl_secs = 30
+"#,
+    )
+    .expect("write approval policies");
+
+    let defined = expect_ok(
+        daemon,
+        "POST",
+        "/playbooks",
+        Some(json!({
+            "name": "wait-snapshot",
+            "description": "expected-definition contract",
+            "steps": ["echo A2S_P2_WAIT_SNAPSHOT"]
+        })),
+    );
+    let listed = expect_ok(daemon, "GET", "/playbooks", None);
+    let expected = listed[0].clone();
+    assert_eq!(expected["name"], "wait-snapshot");
+
+    // 1. A mismatching expected_playbook is refused with 409 before any
+    // approval card or execution is created, and the stored copy is untouched.
+    let mut stale_expected = expected.clone();
+    stale_expected["steps"] = json!(["echo A2S_P2_WAIT_TAMPERED"]);
+    let (status, error) = admin(
+        daemon,
+        "POST",
+        "/playbooks/run",
+        Some(json!({
+            "playbook": "wait-snapshot",
+            "host": "poc",
+            "expected_playbook": stale_expected
+        })),
+    );
+    assert_eq!(status, 409, "{error}");
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("changed since the preview"),
+        "409 must explain the definition changed: {error}"
+    );
+    assert_eq!(
+        expect_ok(daemon, "GET", "/approvals", None)
+            .as_array()
+            .map(Vec::len),
+        Some(0),
+        "a version mismatch must be refused before requesting approval"
+    );
+    let after_refusal = expect_ok(daemon, "GET", "/playbooks", None);
+    assert_eq!(
+        after_refusal[0], defined,
+        "a refused run must leave the stored playbook alone"
+    );
+
+    // 2. Matching expected_playbook: wait on the approval card, replace the
+    // stored playbook while the card is pending, then approve. The run must
+    // execute the snapshot it verified, not the replaced definition.
+    let url = daemon.url("/playbooks/run");
+    let token = daemon.token.clone();
+    let body = json!({
+        "playbook": "wait-snapshot",
+        "host": "poc",
+        "expected_playbook": expected
+    });
+    let handle = std::thread::spawn(move || {
+        let response = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .expect("build run client")
+            .post(&url)
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .expect("POST /playbooks/run");
+        let status = response.status().as_u16();
+        let text = response.text().unwrap_or_default();
+        (
+            status,
+            serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)),
+        )
+    });
+
+    let mut card = None;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let approvals = expect_ok(daemon, "GET", "/approvals", None);
+        if let Some(found) = approvals.as_array().and_then(|rows| {
+            rows.iter().find(|row| {
+                row["status"] == "pending"
+                    && row["command"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("A2S_P2_WAIT_SNAPSHOT")
+            })
+        }) {
+            card = Some(found.clone());
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let card = card.expect("the matching run must raise an approval card");
+    assert_eq!(card["command"], "echo A2S_P2_WAIT_SNAPSHOT");
+
+    // Another client replaces the playbook while the approval wait is open.
+    expect_ok(
+        daemon,
+        "POST",
+        "/playbooks",
+        Some(json!({
+            "name": "wait-snapshot",
+            "description": "replaced during approval",
+            "steps": ["echo A2S_P2_REPLACED"]
+        })),
+    );
+    let approval_id = card["id"].as_str().expect("approval id");
+    expect_ok(
+        daemon,
+        "POST",
+        &format!("/approvals/{approval_id}/approve"),
+        None,
+    );
+    let (status, result) = handle.join().expect("run thread");
+    let steps = result["steps_completed"]
+        .as_array()
+        .expect("run result steps_completed");
+    assert!(
+        steps
+            .iter()
+            .any(|step| step["command"] == "echo A2S_P2_WAIT_SNAPSHOT"),
+        "the verified snapshot command must be the one executed: {result}"
+    );
+    assert!(
+        !steps
+            .iter()
+            .any(|step| step["command"] == "echo A2S_P2_REPLACED"),
+        "the replacement definition must never execute: {result}"
+    );
+    let _ = status;
+
+    // 3. Invalid expected_playbook is a 400, not silently ignored.
+    let (status, error) = admin(
+        daemon,
+        "POST",
+        "/playbooks/run",
+        Some(json!({
+            "playbook": "wait-snapshot",
+            "host": "poc",
+            "expected_playbook": "not-an-object"
+        })),
+    );
+    assert_eq!(status, 400, "{error}");
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("invalid expected_playbook"),
+        "{error}"
+    );
+
+    // 4. Backward compatibility: a request without expected_playbook is still
+    // accepted by the route (it fails later because the host is unknown, but
+    // no longer for schema/version reasons).
+    let (status, error) = admin(
+        daemon,
+        "POST",
+        "/playbooks/run",
+        Some(json!({"playbook": "wait-snapshot", "host": "poc"})),
+    );
+    assert_eq!(
+        status, 200,
+        "an older client omitting expected_playbook must not be rejected: {error}"
+    );
+    assert_eq!(
+        error["steps_completed"][0]["command"],
+        "echo A2S_P2_REPLACED"
+    );
 }
 
 #[test]
@@ -563,7 +778,8 @@ fn pa06_mcp_integration_status_configure_idempotence_restore_and_admin_gate() {
             "detected",
             "id",
             "name",
-            "needs_rebind"
+            "needs_rebind",
+            "recommended_command"
         ]
     );
     assert_eq!(claude["name"], "Claude Code");

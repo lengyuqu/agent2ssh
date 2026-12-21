@@ -12,7 +12,7 @@ use crate::{
 // ── Types ────────────────────────────────────────────────────────────────────
 
 /// A parameter for a playbook step.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaybookParam {
     pub name: String,
     #[serde(default)]
@@ -24,7 +24,7 @@ pub struct PlaybookParam {
 }
 
 /// A playbook step, now supporting inline parameters via template variables.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaybookStep {
     pub command: String,
     #[serde(default)]
@@ -33,7 +33,7 @@ pub struct PlaybookStep {
     pub params: Vec<PlaybookParam>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Playbook {
     pub name: String,
     pub description: String,
@@ -106,6 +106,18 @@ pub fn load_playbooks() -> Result<Vec<Playbook>> {
 /// List all configured playbooks.
 pub fn list_playbooks_core() -> Result<Vec<Playbook>> {
     load_playbooks()
+}
+
+/// Load one playbook as an in-memory snapshot.
+///
+/// The snapshot is what a preview, its risk analysis, any approval wait and the
+/// final execution must all share. Re-reading by name after an approval wait
+/// would let an edit made while the card was pending change what actually runs.
+pub fn load_playbook_core(name: &str) -> Result<Playbook> {
+    load_playbooks()?
+        .into_iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| anyhow!("playbook not found: '{name}'"))
 }
 
 fn save_playbooks(playbooks: &[Playbook]) -> Result<()> {
@@ -307,12 +319,17 @@ pub fn dry_run_playbook(
     playbook_name: &str,
     params: &HashMap<String, String>,
 ) -> Result<PlaybookDryRun> {
-    let playbooks = load_playbooks()?;
-    let playbook = playbooks
-        .iter()
-        .find(|p| p.name == playbook_name)
-        .ok_or_else(|| anyhow!("playbook not found: '{playbook_name}'"))?;
+    let playbook = load_playbook_core(playbook_name)?;
+    dry_run_playbook_definition(&playbook, params)
+}
 
+/// Resolve a playbook snapshot against `params` without reading the store
+/// again. The caller that verified a snapshot uses this so the resolved steps
+/// come from the same definition that will execute.
+pub fn dry_run_playbook_definition(
+    playbook: &Playbook,
+    params: &HashMap<String, String>,
+) -> Result<PlaybookDryRun> {
     let steps = effective_steps(playbook);
     let mut dry_steps = Vec::new();
 
@@ -400,13 +417,35 @@ pub async fn run_playbook_core_with_source_and_approved_steps(
     source: Option<String>,
     approved_steps: &[usize],
 ) -> Result<PlaybookRunResult> {
-    let playbooks = load_playbooks()?;
-    let playbook = playbooks
-        .iter()
-        .find(|p| p.name == playbook_name)
-        .ok_or_else(|| anyhow!("playbook not found: '{playbook_name}'"))?
-        .clone();
+    let playbook = load_playbook_core(playbook_name)?;
+    run_playbook_definition_with_source_and_approved_steps(
+        &playbook,
+        host,
+        force,
+        params,
+        reason,
+        change_id,
+        source,
+        approved_steps,
+    )
+    .await
+}
 
+/// Execute the exact playbook snapshot the caller already resolved and
+/// authorized. `approved_steps` are indexes into this snapshot's effective
+/// steps, so a definition swapped in while an approval card was pending can
+/// never repurpose an approval for different commands.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_playbook_definition_with_source_and_approved_steps(
+    playbook: &Playbook,
+    host: &str,
+    force: bool,
+    params: Option<&HashMap<String, String>>,
+    reason: Option<String>,
+    change_id: Option<String>,
+    source: Option<String>,
+    approved_steps: &[usize],
+) -> Result<PlaybookRunResult> {
     let empty_params = HashMap::new();
     let params_map = params.unwrap_or(&empty_params);
 
@@ -414,7 +453,7 @@ pub async fn run_playbook_core_with_source_and_approved_steps(
     let mut steps_completed: Vec<PlaybookStepResult> = Vec::new();
     let mut success = true;
 
-    let steps = effective_steps(&playbook);
+    let steps = effective_steps(playbook);
 
     for (idx, (template, param_defs)) in steps.iter().enumerate() {
         let (command, _) = resolve_command_template(template, params_map, param_defs)?;
@@ -460,7 +499,7 @@ pub async fn run_playbook_core_with_source_and_approved_steps(
     }
 
     Ok(PlaybookRunResult {
-        playbook: playbook.name,
+        playbook: playbook.name.clone(),
         host: host.to_string(),
         steps_completed,
         success,

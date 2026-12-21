@@ -1,0 +1,23 @@
+[
+  {
+    "id": "baseline",
+    "name": "Baseline security",
+    "description": "A sane default for most setups: escalates common service/package removal commands to high risk and requires approval above that.",
+    "policyToml": "[risk.high]\npatterns = [\"systemctl stop *\", \"systemctl disable *\", \"docker rm *\", \"docker rmi *\", \"kill -9 *\"]\n\n[risk.medium]\npatterns = [\"apt-get remove *\", \"npm uninstall -g *\", \"pip uninstall *\"]\n\n[[approval.policies]]\nname = \"Baseline: approve high risk and above\"\nhosts = []\ntags = []\nmin_risk = \"high\"\ncommand_pattern = \"*\"\nrequires_approval = true\nttl_secs = 600\n",
+    "limitsToml": "enabled = true\nwindow_secs = 60\ndefault_source_per_minute = 30\ndefault_host_per_minute = 20\ndefault_tag_per_minute = 20\ndefault_source_max_sessions = 5\ndefault_host_max_sessions = 3\ndefault_tag_max_sessions = 3\n"
+  },
+  {
+    "id": "development",
+    "name": "Development",
+    "description": "Minimal extra rules on top of the built-in classifier, no mandatory approval, generous rate limits — for a sandbox/dev fleet.",
+    "policyToml": "[risk.high]\npatterns = []\n\n[risk.medium]\npatterns = []\n",
+    "limitsToml": "enabled = true\nwindow_secs = 60\ndefault_source_per_minute = 120\ndefault_host_per_minute = 60\ndefault_tag_per_minute = 60\ndefault_source_max_sessions = 10\ndefault_host_max_sessions = 6\ndefault_tag_max_sessions = 6\n"
+  },
+  {
+    "id": "production",
+    "name": "Production operations",
+    "description": "Broad escalation for service/container/user/network-management commands, mandatory approval with a short TTL, and tight rate limits.",
+    "policyToml": "[risk.high]\npatterns = [\"systemctl *\", \"service *\", \"docker *\", \"kubectl delete *\", \"kubectl apply *\", \"iptables *\", \"ufw *\", \"useradd *\", \"userdel *\", \"usermod *\", \"passwd *\", \"crontab *\", \"mount *\", \"umount *\"]\n\n[risk.medium]\npatterns = [\"apt-get *\", \"yum *\", \"npm install *\", \"pip install *\"]\n\n[[approval.policies]]\nname = \"Production: approve high risk and above\"\nhosts = []\ntags = []\nmin_risk = \"high\"\ncommand_pattern = \"*\"\nrequires_approval = true\nttl_secs = 300\n",
+    "limitsToml": "enabled = true\nwindow_secs = 60\ndefault_source_per_minute = 10\ndefault_host_per_minute = 8\ndefault_tag_per_minute = 8\ndefault_source_max_sessions = 2\ndefault_host_max_sessions = 2\ndefault_tag_max_sessions = 2\n"
+  }
+]

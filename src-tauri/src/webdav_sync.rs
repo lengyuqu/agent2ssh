@@ -860,22 +860,18 @@ pub fn create_named_snapshot(label: &str) -> Result<ConfigSnapshotInfo> {
     read_backup_manifest(&dir)
 }
 
-/// V4-3: restore a config snapshot. Takes a fresh "pre-restore" safety
-/// snapshot of the CURRENT state first (so restoring is itself undoable), then
-/// restores both the contents and absence of files in the snapshot's scope.
-pub fn restore_config_snapshot(id: &str) -> Result<ConfigSnapshotInfo> {
-    // Phase 0: a snapshot restore overwrites hosts.json directly — it never
-    // goes through `save_config`. Take the same lock as every other writer so
-    // it cannot interleave with a host edit's read-modify-write.
-    let _guard = hosts_file_lock()?;
-    restore_config_snapshot_unlocked(id)
+/// Result of restoring a snapshot: the snapshot that was restored and the
+/// automatic "pre-restore" snapshot that can undo it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfigSnapshotRestoreResult {
+    pub restored: ConfigSnapshotInfo,
+    pub rollback_snapshot: ConfigSnapshotInfo,
 }
 
-/// Lock-free body of [`restore_config_snapshot`], for a caller that already
-/// holds `.hosts.lock` for the whole attempt (the desktop restore's rollback).
-pub(crate) fn restore_config_snapshot_unlocked(id: &str) -> Result<ConfigSnapshotInfo> {
-    let source_dir = backup_dir_for_id(id)?;
-    let info = read_backup_manifest(&source_dir)?;
+fn read_snapshot_contents(
+    source_dir: &Path,
+    info: &ConfigSnapshotInfo,
+) -> Result<Vec<(String, Vec<u8>)>> {
     // Verify and read the entire snapshot before touching live configuration.
     // A missing captured file is corruption, not an instruction to delete it.
     let mut contents = Vec::with_capacity(info.files.len());
@@ -891,9 +887,16 @@ pub(crate) fn restore_config_snapshot_unlocked(id: &str) -> Result<ConfigSnapsho
         }
         let bytes = fs::read(&source)
             .with_context(|| format!("failed to read snapshot file {}", source.display()))?;
-        contents.push((rel, bytes));
+        contents.push((rel.clone(), bytes));
     }
-    let dest_dir = config_dir()?;
+    Ok(contents)
+}
+
+fn apply_snapshot_contents_unlocked(
+    dest_dir: &Path,
+    info: &ConfigSnapshotInfo,
+    contents: &[(String, Vec<u8>)],
+) -> Result<()> {
     let scope = SYNCABLE_FILES
         .iter()
         .copied()
@@ -928,10 +931,9 @@ pub(crate) fn restore_config_snapshot_unlocked(id: &str) -> Result<ConfigSnapsho
     {
         crate::config_pair::guard_restore(bytes, "restore config snapshot")?;
     }
-    create_sync_backup(Some("pre-restore"))?;
     for (rel, bytes) in contents {
         let dest = dest_dir.join(rel);
-        write_private_bytes(&dest, &bytes)
+        write_private_bytes(&dest, bytes)
             .with_context(|| format!("failed to restore {}", dest.display()))?;
     }
     for dest in removals {
@@ -942,7 +944,98 @@ pub(crate) fn restore_config_snapshot_unlocked(id: &str) -> Result<ConfigSnapsho
             )
         })?;
     }
-    Ok(info)
+    Ok(())
+}
+
+/// Best-effort restore of a snapshot that was just created by this process;
+/// used to roll back a partially applied multi-file write. Unlike a normal
+/// restore it rewrites every captured file first and ignores non-regular
+/// entries outside the snapshot (such as the failing destination that caused
+/// the rollback), so one bad path cannot block restoring the others.
+fn restore_new_snapshot_unlocked(info: &ConfigSnapshotInfo, dest_dir: &Path) -> Result<()> {
+    let source_dir = backup_dir_for_id(&info.id)?;
+    let contents = read_snapshot_contents(&source_dir, info)?;
+    ensure_config_dir()?;
+    for (rel, bytes) in &contents {
+        let dest = dest_dir.join(rel);
+        write_private_bytes(&dest, bytes)
+            .with_context(|| format!("failed to roll back {}", dest.display()))?;
+    }
+    for rel in SYNCABLE_FILES
+        .iter()
+        .copied()
+        .chain(std::iter::once(SYNC_VERSION_FILE))
+    {
+        if info.files.iter().any(|name| name == rel) {
+            continue;
+        }
+        let dest = dest_dir.join(rel);
+        if let Ok(metadata) = fs::symlink_metadata(&dest) {
+            if metadata.file_type().is_file() {
+                let _ = fs::remove_file(&dest);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// V4-3: restore a config snapshot. Takes a fresh "pre-restore" safety
+/// snapshot of the CURRENT state first (so restoring is itself undoable), then
+/// restores both the contents and absence of files in the snapshot's scope.
+/// A failure part-way through restores the pre-restore snapshot again.
+pub fn restore_config_snapshot(id: &str) -> Result<ConfigSnapshotInfo> {
+    // Phase 0: a snapshot restore overwrites hosts.json directly — it never
+    // goes through `save_config`. Take the same lock as every other writer so
+    // it cannot interleave with a host edit's read-modify-write.
+    let _guard = hosts_file_lock()?;
+    restore_config_snapshot_unlocked(id)
+}
+
+/// Same as [`restore_config_snapshot`] but returns both the restored snapshot
+/// and the automatic rollback snapshot created before the overwrite.
+pub fn restore_config_snapshot_with_rollback(id: &str) -> Result<ConfigSnapshotRestoreResult> {
+    let _guard = hosts_file_lock()?;
+    restore_config_snapshot_detailed_unlocked(id)
+}
+
+/// Lock-free body of [`restore_config_snapshot`], for a caller that already
+/// holds `.hosts.lock` for the whole attempt (the desktop restore's rollback).
+pub(crate) fn restore_config_snapshot_unlocked(id: &str) -> Result<ConfigSnapshotInfo> {
+    restore_config_snapshot_detailed_unlocked(id).map(|result| result.restored)
+}
+
+fn restore_config_snapshot_detailed_unlocked(id: &str) -> Result<ConfigSnapshotRestoreResult> {
+    let source_dir = backup_dir_for_id(id)?;
+    let info = read_backup_manifest(&source_dir)?;
+    // Verify and read the entire snapshot before touching live configuration.
+    let contents = read_snapshot_contents(&source_dir, &info)?;
+    let dest_dir = config_dir()?;
+    // Validate destinations and the config pair before creating the rollback
+    // snapshot, so a clearly invalid restore leaves neither files nor snapshots.
+    if let Some((_, bytes)) = contents
+        .iter()
+        .find(|(rel, _)| rel.as_str() == "hosts.json")
+    {
+        crate::config_pair::guard_restore(bytes, "restore config snapshot")?;
+    }
+    let rollback_dir = create_sync_backup(Some("pre-restore"))?;
+    let rollback_snapshot = read_backup_manifest(&rollback_dir)?;
+    if let Err(error) = apply_snapshot_contents_unlocked(&dest_dir, &info, &contents) {
+        let rollback = restore_new_snapshot_unlocked(&rollback_snapshot, &dest_dir);
+        return match rollback {
+            Ok(()) => Err(anyhow!(
+                "restore snapshot failed; previous configuration restored: {error:#}"
+            )),
+            Err(rollback_error) => Err(anyhow!(
+                "restore snapshot failed: {error:#}; rollback failed: {rollback_error:#}; rollback snapshot: {}",
+                rollback_snapshot.id
+            )),
+        };
+    }
+    Ok(ConfigSnapshotRestoreResult {
+        restored: info,
+        rollback_snapshot,
+    })
 }
 
 pub fn delete_config_snapshot(id: &str) -> Result<()> {
@@ -980,10 +1073,24 @@ pub fn apply_config_template(files: &[(String, String)]) -> Result<ConfigSnapsho
     let pre_apply = create_named_snapshot("pre-template")?;
     ensure_config_dir()?;
     let dir = config_dir()?;
-    for (name, content) in files {
-        let dest = dir.join(name);
-        write_private_bytes(&dest, content.as_bytes())
-            .with_context(|| format!("failed to write {}", dest.display()))?;
+    let applied = (|| -> Result<()> {
+        for (name, content) in files {
+            let dest = dir.join(name);
+            write_private_bytes(&dest, content.as_bytes())
+                .with_context(|| format!("failed to write {}", dest.display()))?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = applied {
+        return match restore_new_snapshot_unlocked(&pre_apply, &dir) {
+            Ok(()) => Err(anyhow!(
+                "apply config template failed; previous configuration restored: {error:#}"
+            )),
+            Err(rollback_error) => Err(anyhow!(
+                "apply config template failed: {error:#}; rollback failed: {rollback_error:#}; rollback snapshot: {}",
+                pre_apply.id
+            )),
+        };
     }
     Ok(pre_apply)
 }
