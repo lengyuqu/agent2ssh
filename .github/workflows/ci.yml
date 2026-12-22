@@ -511,8 +511,8 @@ jobs:
           cp "src-tauri/target/${{ matrix.target }}/release/agent2ssh${EXT}" "dist/package-${{ matrix.target }}/agent2ssh${EXT}"
           cp "src-tauri/target/${{ matrix.target }}/release/agent2ssh-mcp${EXT}" "dist/package-${{ matrix.target }}/agent2ssh-mcp${EXT}"
           cp "src-tauri/target/${{ matrix.target }}/release/agent2ssh-daemon${EXT}" "dist/package-${{ matrix.target }}/agent2ssh-daemon${EXT}"
-          # MIT requires the copyright notice to travel with every copy that is
-          # distributed, and the tarball is the copy a server operator unpacks.
+          # Apache-2.0 requires the license text to travel with every copy that
+          # is redistributed, and the tarball is the copy a server operator unpacks.
           cp LICENSE "dist/package-${{ matrix.target }}/LICENSE"
           tar -czf "dist/agent2ssh-${{ matrix.target }}.tar.gz" -C "dist/package-${{ matrix.target }}" .
           rm -rf "dist/package-${{ matrix.target }}"

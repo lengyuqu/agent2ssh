@@ -77,6 +77,6 @@ The binaries land in `src-tauri/target/release/` by default. Match the MCP binar
 
 ## License and acknowledgements
 
-Agent2SSH is released under the [MIT License](LICENSE).
+Agent2SSH is released under the [Apache License 2.0](LICENSE).
 
 russh provides the SSH transport. RSSH informed the terminal model and several execution and configuration components. Ghostty VT powers the native terminals. The cross-platform desktop app uses Tauri, React, and xterm.js. [russh](https://github.com/warp-tech/russh) · [Ghostty license](apps/macos/LICENSE-Ghostty.txt)

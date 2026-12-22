@@ -77,6 +77,6 @@ cargo build --locked --manifest-path src-tauri/Cargo.toml --release --no-default
 
 ## 许可证与致谢
 
-Agent2SSH 使用 [MIT 许可证](LICENSE)。
+Agent2SSH 使用 [Apache 2.0 许可证](LICENSE)。
 
 russh 提供 SSH 传输。项目的终端模型以及部分执行和配置组件参考了 RSSH。原生终端使用 Ghostty VT，跨平台桌面版使用 Tauri、React 和 xterm.js。 [russh](https://github.com/warp-tech/russh) · [Ghostty 许可证](apps/macos/LICENSE-Ghostty.txt)
