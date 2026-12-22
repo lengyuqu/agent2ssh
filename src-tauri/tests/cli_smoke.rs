@@ -15,9 +15,9 @@ fn cli_bin() -> std::path::PathBuf {
 }
 
 /// How many tools a default `tools/list` offers: the `core` group.
-const DEFAULT_LISTED_TOOLS: usize = 28;
+const DEFAULT_LISTED_TOOLS: usize = 35;
 /// How many the registry holds, and `AGENT2SSH_MCP_TOOLS=all` lists.
-const ALL_TOOLS: usize = 78;
+const ALL_TOOLS: usize = 85;
 
 fn mcp_bin() -> std::path::PathBuf {
     env!("CARGO_BIN_EXE_agent2ssh-mcp").into()
@@ -436,7 +436,7 @@ async fn mcp_stdio_end_to_end_initialize_tools_and_risk() {
     .unwrap();
     let tool_count = tools["result"]["tools"].as_array().unwrap().len();
     // A second, independent place the tool count is pinned: `daemon_integration`
-    // counts the registry text and `docs/skills.md` (78, everything), this one
+    // counts the registry text and `docs/skills.md` (85, everything), this one
     // counts what a real `tools/list` returns over stdio *by default* — the core
     // group (see `agent2ssh_mcp/catalog.rs`). Both have to move together: the
     // daemon suite passing is not evidence that this one will.
@@ -1714,4 +1714,122 @@ async fn mcp_initialize_negotiates_the_protocol_revision() {
     assert_eq!(version(4), "2025-06-18", "no revision gets the newest");
 
     let _ = std::fs::remove_dir_all(config_dir);
+}
+
+#[tokio::test]
+async fn mcp_dynamic_group_load_refreshes_only_its_own_stdio_session() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::process::Command;
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path();
+    write_mcp_test_binding(config, "cli_smoke", "test-binding-key");
+    let spawn = || {
+        let mut command = Command::new(mcp_bin());
+        command
+            .env(CONFIG_DIR_ENV, config)
+            .env("AGENT2SSH_SOURCE", "cli_smoke")
+            .env("AGENT2SSH_BINDING_KEY", "test-binding-key")
+            .env_remove("AGENT2SSH_MCP_TOOLS")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        command.spawn().unwrap()
+    };
+    let mut child = spawn();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut other = spawn();
+    let mut other_stdin = other.stdin.take().unwrap();
+    let mut other_lines = BufReader::new(other.stdout.take().unwrap()).lines();
+    async fn send(stdin: &mut tokio::process::ChildStdin, request: serde_json::Value) {
+        stdin
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+    async fn read(
+        lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    ) -> serde_json::Value {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+    send(&mut stdin,serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).await;
+    assert_eq!(
+        read(&mut lines).await["result"]["capabilities"]["tools"]["listChanged"],
+        true
+    );
+    send(
+        &mut stdin,
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    assert_eq!(
+        read(&mut lines).await["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        DEFAULT_LISTED_TOOLS
+    );
+    send(&mut stdin,serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ssh_load_tools","arguments":{"groups":["ops"]}}})).await;
+    let notice = read(&mut lines).await;
+    assert_eq!(notice["method"], "notifications/tools/list_changed");
+    let result = read(&mut lines).await;
+    assert_eq!(result["result"]["structuredContent"]["added_count"], 14);
+    send(
+        &mut stdin,
+        serde_json::json!({"jsonrpc":"2.0","id":4,"method":"tools/list"}),
+    )
+    .await;
+    let refreshed = read(&mut lines).await;
+    assert_eq!(
+        refreshed["result"]["tools"].as_array().unwrap().len(),
+        DEFAULT_LISTED_TOOLS + 14
+    );
+    assert!(refreshed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["name"] == "ssh_forward_list"));
+    send(&mut stdin,serde_json::json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ssh_load_tools","arguments":{"groups":["ops"]}}})).await;
+    let again = read(&mut lines).await;
+    assert_eq!(again["id"], 5);
+    assert_eq!(again["result"]["structuredContent"]["added_count"], 0);
+    send(&mut stdin,serde_json::json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"ssh_load_tools","arguments":{"groups":["rules","unknown"]}}})).await;
+    let invalid = read(&mut lines).await;
+    assert_eq!(invalid["id"], 6);
+    assert_eq!(invalid["result"]["isError"], true);
+    send(
+        &mut stdin,
+        serde_json::json!({"jsonrpc":"2.0","id":7,"method":"tools/list"}),
+    )
+    .await;
+    assert_eq!(
+        read(&mut lines).await["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        DEFAULT_LISTED_TOOLS + 14
+    );
+    send(
+        &mut other_stdin,
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+    )
+    .await;
+    assert_eq!(
+        read(&mut other_lines).await["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        DEFAULT_LISTED_TOOLS
+    );
+    send(&mut stdin,serde_json::json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"ssh_forward_list","arguments":{}}})).await;
+    assert_ne!(read(&mut lines).await["result"]["isError"], true);
+    drop(stdin);
+    drop(other_stdin);
+    assert!(child.wait().await.unwrap().success());
+    assert!(other.wait().await.unwrap().success());
 }

@@ -280,12 +280,14 @@ agent2ssh sftp get <host> <remote> <local> [--json]
 
 ```bash
 agent2ssh sftp ls <host> <path> [--json]
+agent2ssh sftp ls <host> <path> --metadata --offset 0 --limit 100
 ```
 
 ### 查看远程文件信息
 
 ```bash
 agent2ssh sftp stat <host> <path> [--json]
+agent2ssh sftp stat <host> <path> --metadata
 ```
 
 ### 创建远程目录

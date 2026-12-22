@@ -31,6 +31,10 @@ pub enum ErrorKind {
     /// returns [`std::io::ErrorKind::WouldBlock`] wrapped in `io::Error`, which
     /// never passes through this enum.
     WouldBlock,
+    /// The peer explicitly refused a channel request; no command was accepted.
+    RequestRejected,
+    /// Original SFTP v3 status code, when the server supplied one.
+    SftpStatus(u32),
     /// Anything the facade does not need to name.
     Other,
 }

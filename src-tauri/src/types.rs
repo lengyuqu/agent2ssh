@@ -407,6 +407,9 @@ pub struct ExecMultiResult {
     pub host: String,
     pub result: Option<ExecResult>,
     pub error: Option<String>,
+    /// Typed evidence for a failed SSH execution, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_details: Option<serde_json::Value>,
 }
 
 /// Strategy for batch multi-host execution
@@ -537,6 +540,55 @@ impl ExecResult {
         ExecTarget::from_host(&self.host)
     }
 }
+
+/// A remote execution failure with evidence about whether dispatch happened
+/// and whether the server confirmed the process exited.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExecFailure {
+    pub host: String,
+    pub command: String,
+    pub reason: String,
+    pub dispatched: bool,
+    pub outcome_unknown: bool,
+    pub cancelled: bool,
+    pub shutdown: bool,
+    pub output_complete: bool,
+    pub process_stopped: bool,
+    pub exit_code: Option<i32>,
+    pub exit_signal: Option<String>,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+    pub dropped_bytes: usize,
+    pub duration_ms: u128,
+}
+
+impl ExecFailure {
+    pub fn code(&self) -> &'static str {
+        if self.outcome_unknown {
+            "remote_outcome_unknown"
+        } else if self.cancelled {
+            "exec_cancelled"
+        } else if self.exit_signal.is_some() {
+            "remote_exit_signal"
+        } else {
+            match crate::error_codes::code_for_message(&self.reason) {
+                "tool_error" if !self.dispatched => "ssh_dispatch_failed",
+                code => code,
+            }
+        }
+    }
+}
+impl std::fmt::Display for ExecFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.outcome_unknown {
+            write!(f, "remote command outcome unknown: {}", self.reason)
+        } else {
+            f.write_str(&self.reason)
+        }
+    }
+}
+impl std::error::Error for ExecFailure {}
 
 /// A command that outlived its deadline, with whatever it printed before then.
 ///
@@ -789,6 +841,94 @@ pub struct SftpDownloadRequest {
     /// artifacts, and an agent silently pulling them is hostile.
     #[serde(default)]
     pub max_mb: Option<u64>,
+}
+
+/// A file-operation failure with the paths and server status intact. SFTP v3
+/// uses status 4 for several distinct failures; keep that generic status rather
+/// than guessing an errno from the operation or English text.
+#[derive(Debug, Clone, Serialize)]
+pub struct SftpOperationError {
+    pub operation: String,
+    pub path: String,
+    pub target_path: Option<String>,
+    pub status_code: Option<u32>,
+    pub reason: String,
+}
+impl SftpOperationError {
+    pub fn code(&self) -> &'static str {
+        match self.status_code {
+            Some(2) => "sftp_not_found",
+            Some(3) => "sftp_permission_denied",
+            Some(4) => "sftp_failure",
+            Some(5) => "sftp_bad_message",
+            Some(6 | 7) => "sftp_connection_lost",
+            Some(8) => "sftp_unsupported",
+            _ if self.reason.starts_with("remote path is not a directory:") => "sftp_not_directory",
+            _ if self.reason.contains("remote file content conflict:")
+                || self
+                    .reason
+                    .contains("remote file creation or replacement conflict:") =>
+            {
+                "sftp_conflict"
+            }
+            _ => match crate::error_codes::code_for_message(&self.reason) {
+                "tool_error" => "sftp_failed",
+                code => code,
+            },
+        }
+    }
+}
+impl std::fmt::Display for SftpOperationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SFTP {} '{}'", self.operation, self.path)?;
+        if let Some(target) = &self.target_path {
+            write!(f, " -> '{target}'")?;
+        }
+        write!(f, ": {}", self.reason)
+    }
+}
+impl std::error::Error for SftpOperationError {}
+
+/// Rich SFTP metadata uses raw attributes and remote names. On SFTP v3 textual
+/// owner/group names are unavailable; numeric identifiers remain optional.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SftpFileMetadata {
+    pub name: String,
+    pub path: String,
+    pub file_type: String,
+    pub size: Option<u64>,
+    pub mode: Option<u32>,
+    pub permissions: String,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub owner: Option<String>,
+    pub group: Option<String>,
+    pub modified_unix: Option<u64>,
+    pub modified_at: Option<String>,
+    pub link_target: Option<String>,
+    pub link_target_type: Option<String>,
+    pub link_dangling: Option<bool>,
+    pub link_error: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SftpMetadataRequest {
+    pub host: String,
+    pub path: String,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SftpListPage {
+    pub path: String,
+    pub offset: usize,
+    pub next_offset: usize,
+    pub total: usize,
+    pub truncated: bool,
+    pub entries: Vec<SftpFileMetadata>,
 }
 
 /// Direct file content operations share a bounded byte-oriented wire format.

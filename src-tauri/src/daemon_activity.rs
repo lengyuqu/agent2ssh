@@ -159,6 +159,7 @@ pub struct DaemonActivity {
     pub resident_sessions: usize,
     pub forwards: usize,
     pub pending_approvals: usize,
+    pub ssh_tasks: usize,
 }
 
 impl DaemonActivity {
@@ -196,6 +197,7 @@ pub fn summarize_activity(
         pending_approvals: count_listed(approvals, |item| {
             item.get("status").and_then(|status| status.as_str()) == Some("pending")
         })?,
+        ssh_tasks: 0,
     })
 }
 
@@ -212,17 +214,54 @@ pub fn fetch_daemon_activity() -> Option<DaemonActivity> {
         let response = local_daemon_request("GET", path, Some(&token), ACTIVITY_TIMEOUT).ok()?;
         (response.status == 200).then_some(response.body)
     };
-    summarize_activity(
+    let mut activity = summarize_activity(
         &get("/sessions")?,
         &get("/resident-sessions")?,
         &get("/forwards")?,
         &get("/approvals")?,
-    )
+    )?;
+    let response = local_daemon_request("GET", "/tasks", Some(&token), ACTIVITY_TIMEOUT).ok()?;
+    activity.ssh_tasks = count_active_tasks(response.status, &response.body)?;
+    Some(activity)
+}
+
+// Older daemons have no task route. For a daemon that supports it, malformed
+// or missing task states make the count unknown.
+fn count_active_tasks(status: u16, body: &str) -> Option<usize> {
+    match status {
+        404 => Some(0),
+        200 => {
+            let value: serde_json::Value = serde_json::from_str(body).ok()?;
+            value
+                .get("tasks")?
+                .as_array()?
+                .iter()
+                .try_fold(0, |count, task| {
+                    Some(count + usize::from(!task.get("finished")?.as_bool()?))
+                })
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_only_active_ssh_tasks_and_accepts_older_daemons() {
+        assert_eq!(count_active_tasks(404, ""), Some(0));
+        assert_eq!(
+            count_active_tasks(200, r#"{"tasks":[{"finished":false},{"finished":true}]}"#),
+            Some(1)
+        );
+        assert_eq!(count_active_tasks(200, r#"{"tasks":[{}]}"#), None);
+        assert!(!DaemonActivity {
+            ssh_tasks: 1,
+            ..DaemonActivity::default()
+        }
+        .is_idle());
+    }
 
     #[test]
     fn empty_lists_are_idle() {
@@ -246,6 +285,7 @@ mod tests {
                 resident_sessions: 1,
                 forwards: 1,
                 pending_approvals: 2,
+                ssh_tasks: 0,
             }
         );
         assert!(!activity.is_idle());

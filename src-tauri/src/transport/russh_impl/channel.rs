@@ -187,6 +187,7 @@ struct State {
     eof: bool,
     closed: bool,
     exit_status: Option<i32>,
+    exit_signal: Option<String>,
     request_replies: VecDeque<bool>,
 }
 
@@ -319,9 +320,10 @@ impl Shared {
                     return if accepted {
                         Ok(())
                     } else {
-                        Err(super::other(format!(
-                            "the SSH server rejected the {request} request"
-                        )))
+                        Err(Error::new(
+                            crate::transport::types::ErrorKind::RequestRejected,
+                            format!("the SSH server rejected the {request} request"),
+                        ))
                     };
                 }
                 if state.closed {
@@ -460,6 +462,36 @@ where
     }
 }
 
+/// In-flight command acknowledgement and stdin delivery. The capture loop
+/// continues draining both output streams while this task awaits SSH windows.
+/// Dropping the operation cancels future input delivery, not the connection.
+pub(crate) struct ExecInput {
+    task: Option<tokio::task::JoinHandle<Result<(), Error>>>,
+}
+impl ExecInput {
+    pub(crate) fn take_result(&mut self) -> Option<Result<(), Error>> {
+        if !self.task.as_ref().is_some_and(|task| task.is_finished()) {
+            return None;
+        }
+        let task = self.task.take().expect("finished input task");
+        Some(
+            block_on(task)
+                .map_err(|error| super::other(format!("SSH input task failed: {error}")))
+                .and_then(|result| result),
+        )
+    }
+    pub(crate) fn cancel(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+impl Drop for ExecInput {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
 impl Channel {
     fn request<F>(&mut self, request: &str, send: F) -> Result<(), Error>
     where
@@ -501,19 +533,28 @@ impl Channel {
             })
     }
 
+    /// An SSH EXIT_SIGNAL is a server-confirmed process exit, distinct from
+    /// closing a channel without an exit status.
+    pub fn exit_signal(&self) -> Option<String> {
+        self.shared.state.lock().unwrap().exit_signal.clone()
+    }
+
+    /// A channel-scoped TERM request. Sending is not proof of termination.
+    pub fn request_term(&self) -> Result<(), Error> {
+        let writer = Arc::clone(&self.writer);
+        block_on(async move {
+            tokio::time::timeout(Duration::from_secs(1), writer.signal(russh::Sig::TERM))
+                .await
+                .map_err(|_| super::other("SSH signal request timed out"))?
+                .map_err(Error::from)
+        })
+    }
+
     /// Wait for the server to close the channel. The configured timeout is a
     /// separate budget from a preceding `close()` call; callers that need a
     /// combined deadline must account for both operations.
     pub fn wait_close(&mut self) -> Result<(), Error> {
         self.shared.wait_closed(None).map(|_| ())
-    }
-
-    /// Returns false if cancellation interrupts the close wait.
-    pub(crate) fn wait_close_cancellable(
-        &mut self,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<bool, Error> {
-        self.shared.wait_closed(Some(cancelled))
     }
 
     pub fn close(&mut self) -> Result<(), Error> {
@@ -528,6 +569,43 @@ impl Channel {
         self.shared.settings.run("channel EOF", async move {
             writer.eof().await.map_err(Error::from)
         })
+    }
+
+    pub(crate) fn start_exec_input(&mut self, command: &str, input: Option<&[u8]>) -> ExecInput {
+        let writer = Arc::clone(&self.writer);
+        let shared = Arc::clone(&self.shared);
+        let command = command.to_owned();
+        let input = input.unwrap_or_default().to_vec();
+        let work = super::runtime().spawn(async move {
+            writer.exec(true, command).await?;
+            shared.wait_request_reply("exec").await?;
+            // Keep chunks modest so cancellation does not leave an entire
+            // multi-MiB input queued behind a closed remote window.
+            for chunk in input.chunks(64 * 1024) {
+                {
+                    let state = shared.state.lock().unwrap();
+                    if state.closed || state.exit_status.is_some() || state.exit_signal.is_some() {
+                        return Ok(());
+                    }
+                }
+                writer.data(chunk).await?;
+            }
+            {
+                let state = shared.state.lock().unwrap();
+                if state.closed || state.exit_status.is_some() || state.exit_signal.is_some() {
+                    return Ok(());
+                }
+            }
+            writer.eof().await?;
+            Ok(())
+        });
+        ExecInput { task: Some(work) }
+    }
+
+    /// EOF closes one data direction. Only a channel CLOSE (or loss of the
+    /// channel reader) prevents further command status or input processing.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.shared.state.lock().unwrap().closed
     }
 
     pub fn exec(&mut self, command: &str) -> Result<(), Error> {
@@ -611,6 +689,11 @@ pub(super) fn open(channel: russh::Channel<Msg>, settings: Arc<Settings>) -> Cha
                 ChannelMsg::ExtendedData { data, ext: 1 } => task_shared.push(Side::Stderr, &data),
                 ChannelMsg::Eof => task_shared.mark_eof(),
                 ChannelMsg::ExitStatus { exit_status } => task_shared.mark_exit_status(exit_status),
+                ChannelMsg::ExitSignal { signal_name, .. } => {
+                    task_shared.state.lock().unwrap().exit_signal =
+                        Some(format!("{signal_name:?}"));
+                    task_shared.changed.notify_all();
+                }
                 ChannelMsg::Success => task_shared.request_reply(true),
                 ChannelMsg::Failure => task_shared.request_reply(false),
                 ChannelMsg::Close => {

@@ -38,9 +38,15 @@ impl Daemon {
     }
 
     fn start_with_env(label: &str, extra_env: Vec<(String, String)>) -> Self {
+        // The macOS daemon publishes an authenticated Unix socket in its
+        // config directory; the system TMPDIR can exceed sockaddr_un limits.
+        #[cfg(target_os = "macos")]
+        let temp_root = PathBuf::from("/tmp");
+        #[cfg(not(target_os = "macos"))]
+        let temp_root = std::env::temp_dir();
         let root = tempfile::Builder::new()
             .prefix(&format!("a2s-webhook-{label}-"))
-            .tempdir_in(std::env::temp_dir())
+            .tempdir_in(temp_root)
             .expect("create temp root")
             .keep();
         let dir = root.join("config");
@@ -148,25 +154,36 @@ impl Daemon {
         .expect("write scoped tokens");
     }
 
-    /// Normal shutdown through the authenticated `/shutdown` route, then
-    /// respawn on the same config dir with a fresh port and verify health.
+    /// Shut down the owned process normally, then respawn on the same config
+    /// directory with a fresh port and verify health.
     fn restart(&mut self) {
         let previous_pid = self.child.id();
-        let response = self.request_raw(
-            "POST",
-            "/shutdown",
-            Some(&self.token),
-            Some(json!({"expect_pid": previous_pid})),
-        );
-        let status = response.status();
-        let body = response.text().unwrap_or_default();
-        assert!(
-            status.is_success(),
-            "POST /shutdown for pid {previous_pid} refused ({status}): {body}"
-        );
-        let receipt: Value = serde_json::from_str(&body).expect("shutdown JSON receipt");
-        assert_eq!(receipt["ok"], true, "{receipt}");
-        assert_eq!(receipt["checked_pid"], json!(previous_pid), "{receipt}");
+        #[cfg(target_os = "macos")]
+        {
+            // macOS disables unbound HTTP shutdown. This test owns the child.
+            assert_eq!(
+                unsafe { libc::kill(previous_pid as libc::pid_t, libc::SIGTERM) },
+                0
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let response = self.request_raw(
+                "POST",
+                "/shutdown",
+                Some(&self.token),
+                Some(json!({"expect_pid": previous_pid})),
+            );
+            let status = response.status();
+            let body = response.text().unwrap_or_default();
+            assert!(
+                status.is_success(),
+                "POST /shutdown for pid {previous_pid} refused ({status}): {body}"
+            );
+            let receipt: Value = serde_json::from_str(&body).expect("shutdown JSON receipt");
+            assert_eq!(receipt["ok"], true, "{receipt}");
+            assert_eq!(receipt["checked_pid"], json!(previous_pid), "{receipt}");
+        }
 
         let deadline = Instant::now() + Duration::from_secs(10);
         let exit = loop {
@@ -179,7 +196,7 @@ impl Daemon {
                     let stderr =
                         std::fs::read_to_string(self.dir.join("daemon.stderr")).unwrap_or_default();
                     panic!(
-                        "daemon pid {previous_pid} did not exit within 10s of /shutdown; stderr: {}",
+                        "daemon pid {previous_pid} did not exit within 10s of shutdown; stderr: {}",
                         stderr.trim()
                     );
                 }

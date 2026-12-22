@@ -42,6 +42,7 @@ use russh::client::{Config, Handle};
 use russh::Disconnect;
 
 pub use agent::{Agent, PublicKey};
+pub(crate) use channel::ExecInput;
 pub use channel::{Channel, Stderr};
 pub use forward::Listener;
 pub use sftp::{File, Sftp};

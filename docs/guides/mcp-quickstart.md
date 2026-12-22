@@ -2,7 +2,7 @@
 
 ## 概述
 
-Agent2SSH 通过 MCP (Model Context Protocol) stdio 协议暴露 **78 个工具**，使任何兼容 MCP 的 AI Agent 都能直接管理 SSH 主机、命令片段、执行远程命令、传输文件、管理会话、端口转发、Playbook、审计、健康检查、指标、远程 daemon、本机执行与常驻会话，以及脱敏/高亮/算法三类本地配置。
+Agent2SSH 通过 MCP (Model Context Protocol) stdio 协议暴露 **85 个工具**，使任何兼容 MCP 的 AI Agent 都能直接管理 SSH 主机、命令片段、执行远程命令、传输文件、管理会话、端口转发、Playbook、审计、健康检查、指标、远程 daemon、本机执行与常驻会话，以及脱敏/高亮/算法三类本地配置。
 
 MCP 服务器以 `agent2ssh-mcp` 二进制运行，通过标准输入/输出与 Agent 通信，遵循 JSON-RPC 2.0 协议，无需网络端口或 HTTP 服务。
 
@@ -44,7 +44,7 @@ MCP 服务器以 `agent2ssh-mcp` 二进制运行，通过标准输入/输出与 
 
 `AGENT2SSH_SOURCE` 会写入 audit 和 Live Activity 的来源字段。不同客户端应使用不同值，例如 `qoder`、`qoder_cn`、`trae`、`trae_cn`、`codex` 或 `claude_desktop`。
 
-配置完成后，Agent 将自动发现并调用 SSH 工具。为了不让工具定义占满上下文，`tools/list` 默认只列出 28 个 **core** 工具（约 17 KB schema JSON；全部 78 个约 41 KB）：主机列表、`ssh_exec` / `ssh_exec_multi`、SFTP、会话、连接保留、`local_exec` 和常驻会话。其余工具分组（`ops` 转发/playbook/片段、`admin` 主机与审批管理、`rules` 脱敏/高亮/算法规则、`diagnostics` 诊断与指标）在 MCP 服务器的环境变量里设置 `AGENT2SSH_MCP_TOOLS=all`（或 `rules,diagnostics` 这样的分组列表）后才会列出。未列出的工具仍可按名字调用，只是不再被自动发现；`initialize` 返回的 `instructions` 会告诉模型还有多少工具未列出。分组表见 [MCP Tools Reference](../skills.md)。
+配置完成后，Agent 将自动发现并调用 SSH 工具。为了不让工具定义占满上下文，`tools/list` 默认只列出 35 个 **core** 工具：主机列表、`ssh_exec` / `ssh_exec_multi`、SFTP、会话、连接保留、`local_exec` 和常驻会话。其余工具分组（`ops` 转发/playbook/片段、`admin` 主机与审批管理、`rules` 脱敏/高亮/算法规则、`diagnostics` 诊断与指标）在 MCP 服务器的环境变量里设置 `AGENT2SSH_MCP_TOOLS=all`（或 `rules,diagnostics` 这样的分组列表）后才会列出。未列出的工具仍可按名字调用，`ssh_load_tools` 可在本会话加载分组并通知 SDK 刷新，`initialize` 返回的 `instructions` 会告诉模型还有多少工具未列出。分组表见 [MCP Tools Reference](../skills.md)。
 
 ---
 
@@ -662,7 +662,7 @@ token_env = "AGENT2SSH_CI_TOKEN"
 
 ## 常用工具摘录
 
-完整 78 个工具列表与权威描述以 [MCP Tools Reference](../skills.md) 为准。下表只列出最常用的基础入口，编号对应全量 `tools/list` 返回顺序的前 37 个。
+完整 85 个工具列表与权威描述以 [MCP Tools Reference](../skills.md) 为准。下表只列出最常用的基础入口，编号对应全量 `tools/list` 返回顺序的前 44 个。
 
 | # | 工具名称 | 说明 |
 |---|----------|------|
@@ -671,37 +671,44 @@ token_env = "AGENT2SSH_CI_TOKEN"
 | 3 | `ssh_import_config` | 从 `~/.ssh/config` 导入 |
 | 4 | `ssh_add_host` | 创建或更新主机配置 |
 | 5 | `ssh_remove_host` | 删除主机配置 |
-| 6 | `ssh_exec` | 执行远程命令（支持 `daemon_alias` 路由到远程 daemon） |
-| 7 | `ssh_ping` | 检测连通性和延迟 |
-| 8 | `ssh_exec_multi` | 多主机并发执行（支持批量策略） |
-| 9 | `ssh_exec_compare` | 跨主机比较执行结果 |
-| 10 | `ssh_audit` | 查询审计日志 |
-| 11 | `ssh_audit_export` | 导出审计日志（JSONL / CSV） |
-| 12 | `ssh_sftp_read` | 直接读取文件字节区间 |
-| 13 | `ssh_sftp_write` | 直接创建文件或按摘要条件覆盖 |
-| 14 | `ssh_sftp_ls` | 列出远程目录 |
-| 15 | `ssh_sftp_stat` | 查看远程文件信息 |
-| 16 | `ssh_sftp_mkdir` | 创建远程目录 |
-| 17 | `ssh_sftp_rename` | 重命名/移动远程文件或目录（中等风险） |
-| 18 | `ssh_sftp_rm` | 删除单个远程文件 |
-| 19 | `ssh_sftp_rmdir` | 删除空的远程目录（非空会失败） |
-| 20 | `ssh_sftp_rm_rf` | 递归删除远程目录树（高风险，`/` 与 `/*` 直接阻断） |
-| 21 | `ssh_sftp_upload` | 上传文件 |
-| 22 | `ssh_sftp_download` | 下载文件 |
-| 23 | `ssh_session_open` | 打开 PTY 会话 |
-| 24 | `ssh_session_write` | 向会话写入输入 |
-| 25 | `ssh_session_read` | 读取会话输出 |
-| 26 | `ssh_session_close` | 关闭会话 |
-| 27 | `ssh_session_list` | 列出所有会话 |
-| 28 | `ssh_forward_add` | 添加端口转发 |
-| 29 | `ssh_forward_list` | 列出转发隧道 |
-| 30 | `ssh_forward_remove` | 删除端口转发 |
-| 31 | `ssh_risk_check` | 检查命令风险等级 |
-| 32 | `ssh_gate_status` | 读取本地 daemon 执行门状态（active / paused） |
-| 33 | `ssh_approval_list` | 列出审批请求 |
-| 34 | `ssh_approval_respond` | 批准或拒绝审批 |
-| 35 | `ssh_playbook_list` | 列出 Playbook |
-| 36 | `ssh_playbook_run` | 执行 Playbook |
-| 37 | `ssh_playbook_dry_run` | 预览 Playbook 步骤（不执行） |
+| 6 | `ssh_load_tools` | 会话内发现和加载工具组 |
+| 7 | `ssh_task_start` | 启动 daemon 所持有的 SSH 任务 |
+| 8 | `ssh_task_poll` | 按字节偏移读取任务输出 |
+| 9 | `ssh_task_status` | 查看任务状态 |
+| 10 | `ssh_task_stop` | 请求任务停止 |
+| 11 | `ssh_task_list` | 列出可见任务 |
+| 12 | `ssh_task_result` | 读取最终任务结果 |
+| 13 | `ssh_exec` | 执行远程命令（支持 `daemon_alias` 路由到远程 daemon） |
+| 14 | `ssh_ping` | 检测连通性和延迟 |
+| 15 | `ssh_exec_multi` | 多主机并发执行（支持批量策略） |
+| 16 | `ssh_exec_compare` | 跨主机比较执行结果 |
+| 17 | `ssh_audit` | 查询审计日志 |
+| 18 | `ssh_audit_export` | 导出审计日志（JSONL / CSV） |
+| 19 | `ssh_sftp_read` | 直接读取文件字节区间 |
+| 20 | `ssh_sftp_write` | 直接创建文件或按摘要条件覆盖 |
+| 21 | `ssh_sftp_ls` | 列出远程目录 |
+| 22 | `ssh_sftp_stat` | 查看远程文件信息 |
+| 23 | `ssh_sftp_mkdir` | 创建远程目录 |
+| 24 | `ssh_sftp_rename` | 重命名/移动远程文件或目录（中等风险） |
+| 25 | `ssh_sftp_rm` | 删除单个远程文件 |
+| 26 | `ssh_sftp_rmdir` | 删除空的远程目录（非空会失败） |
+| 27 | `ssh_sftp_rm_rf` | 递归删除远程目录树（高风险，`/` 与 `/*` 直接阻断） |
+| 28 | `ssh_sftp_upload` | 上传文件 |
+| 29 | `ssh_sftp_download` | 下载文件 |
+| 30 | `ssh_session_open` | 打开 PTY 会话 |
+| 31 | `ssh_session_write` | 向会话写入输入 |
+| 32 | `ssh_session_read` | 读取会话输出 |
+| 33 | `ssh_session_close` | 关闭会话 |
+| 34 | `ssh_session_list` | 列出所有会话 |
+| 35 | `ssh_forward_add` | 添加端口转发 |
+| 36 | `ssh_forward_list` | 列出转发隧道 |
+| 37 | `ssh_forward_remove` | 删除端口转发 |
+| 38 | `ssh_risk_check` | 检查命令风险等级 |
+| 39 | `ssh_gate_status` | 读取本地 daemon 执行门状态（active / paused） |
+| 40 | `ssh_approval_list` | 列出审批请求 |
+| 41 | `ssh_approval_respond` | 批准或拒绝审批 |
+| 42 | `ssh_playbook_list` | 列出 Playbook |
+| 43 | `ssh_playbook_run` | 执行 Playbook |
+| 44 | `ssh_playbook_dry_run` | 预览 Playbook 步骤（不执行） |
 
 其余工具涵盖连接保留、Webhook、配置导入/导出/预览、Doctor、Metrics、Preview、审批策略、健康快照、远程 Daemon 诊断、Metrics 趋势、事件订阅、与 `~/.ssh/config` 同步等。请直接阅读 [MCP Tools Reference](../skills.md) 了解参数与返回。

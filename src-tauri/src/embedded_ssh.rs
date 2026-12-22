@@ -1710,6 +1710,56 @@ fn write_all_channel(
 // deadlock below was measured; the health path had the same latent bug, so it
 // calls in here instead of keeping a second, broken copy.
 
+/// Daemon jobs can observe the shared capture loop without introducing another
+/// SSH execution implementation. `begin_dispatch` checks cancellation atomically.
+pub trait ExecObserver: Send + Sync {
+    fn begin_dispatch(&self) -> bool;
+    fn stop_requested(&self) -> bool;
+    fn output(&self, stderr: bool, bytes: &[u8]);
+}
+
+#[derive(Debug)]
+pub(crate) struct ExecTransportFailure {
+    pub(crate) reason: String,
+    pub(crate) dispatched: bool,
+    pub(crate) cancelled: bool,
+    pub(crate) shutdown: bool,
+    pub(crate) output_complete: bool,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) exit_signal: Option<String>,
+    pub(crate) partial: crate::exec_capture::PartialCapture,
+}
+impl std::fmt::Display for ExecTransportFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+impl std::error::Error for ExecTransportFailure {}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_transport_failure(
+    reason: impl ToString,
+    dispatched: bool,
+    cancelled: bool,
+    shutdown: bool,
+    output_complete: bool,
+    channel: Option<&crate::transport::Channel>,
+    stdout: BoundedCapture,
+    stderr: BoundedCapture,
+) -> anyhow::Error {
+    ExecTransportFailure {
+        reason: reason.to_string(),
+        dispatched,
+        cancelled,
+        shutdown,
+        output_complete,
+        exit_code: channel.and_then(|channel| channel.exit_status().ok()),
+        exit_signal: channel.and_then(|channel| channel.exit_signal()),
+        partial: crate::exec_capture::PartialCapture::from_captures(stdout, stderr),
+    }
+    .into()
+}
+
 /// Marks a command that outlived its own deadline, so a caller can report a
 /// timeout rather than a generic I/O failure.
 #[derive(Debug)]
@@ -1782,10 +1832,6 @@ const DRAIN_IDLE_PASSES_AFTER_EOF: u8 = 2;
 
 /// Sleep between non-productive drain passes.
 const DRAIN_IDLE_SLEEP: Duration = Duration::from_millis(5);
-
-/// Bound on the blocking teardown exchange (`wait_close`) that runs after a
-/// command has already been drained to EOF. Without it libssh2 blocks forever.
-pub(crate) const TEARDOWN_TIMEOUT_MS: u32 = 30_000;
 
 /// How long a borrowed connection gets to open a channel before it is taken for
 /// dead. Opening one is a single round trip to a live server, so five seconds is
@@ -1922,152 +1968,195 @@ pub(crate) fn run_command_capture_on(
     shutdown: Option<crate::ws_drain::ShutdownToken>,
     reuse: Option<Session>,
 ) -> Result<CapturedExec> {
-    if shutdown
-        .as_ref()
-        .is_some_and(|token| token.is_cancelled_now())
-    {
+    run_command_capture_observed(
+        host,
+        command,
+        stdin,
+        timeout_secs,
+        max_bytes,
+        shutdown,
+        reuse,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_command_capture_observed(
+    host: &HostProfile,
+    command: &str,
+    stdin: Option<&[u8]>,
+    timeout_secs: u64,
+    max_bytes: usize,
+    shutdown: Option<crate::ws_drain::ShutdownToken>,
+    reuse: Option<Session>,
+    observer: Option<&dyn ExecObserver>,
+) -> Result<CapturedExec> {
+    let mut stdout = BoundedCapture::new(max_bytes);
+    let mut stderr = BoundedCapture::new(max_bytes);
+    let stopping = || observer.is_some_and(|observer| observer.stop_requested());
+    let shutting_down = || {
+        shutdown
+            .as_ref()
+            .is_some_and(|token| token.is_cancelled_now())
+    };
+    if shutting_down() {
         return Err(ExecShutdown::BEFORE_DISPATCH.into());
     }
-    let mut exec = open_exec_channel(host, timeout_secs, shutdown.as_ref(), reuse)?;
-    if shutdown
-        .as_ref()
-        .is_some_and(|token| token.is_cancelled_now())
-    {
+    if stopping() {
+        return Err(exec_transport_failure(
+            "cancelled before dispatch",
+            false,
+            true,
+            false,
+            true,
+            None,
+            stdout,
+            stderr,
+        ));
+    }
+    // Reject an unrepresentable deadline before authentication or dispatch.
+    let timeout = Duration::from_secs(timeout_secs);
+    if Instant::now().checked_add(timeout).is_none() {
+        return Err(exec_transport_failure(
+            "timeout_secs is out of range",
+            false,
+            false,
+            false,
+            true,
+            None,
+            stdout,
+            stderr,
+        ));
+    }
+    let mut exec = match open_exec_channel(host, timeout_secs, shutdown.as_ref(), reuse) {
+        Ok(exec) => exec,
+        Err(error) if error.is::<ExecShutdown>() => return Err(error),
+        Err(error) => {
+            return Err(exec_transport_failure(
+                error,
+                false,
+                stopping(),
+                shutting_down(),
+                true,
+                None,
+                stdout,
+                stderr,
+            ))
+        }
+    };
+    if shutting_down() {
         exec.abandon();
         return Err(ExecShutdown::BEFORE_DISPATCH.into());
     }
-    exec.channel
-        .exec(command)
-        .map_err(|error| map_shutdown_error(error, shutdown.as_ref(), Some(&exec.session), true))?;
-    if let Some(data) = stdin {
-        if let Err(error) = exec.channel.write_all(data) {
-            // A command such as head can exit while the input is still being
-            // written. A received exit status is authoritative; drain the
-            // remaining output instead of converting a completed exec to a
-            // transport error.
-            if exec.channel.exit_status().is_err() {
-                return Err(map_shutdown_error(
-                    error,
-                    shutdown.as_ref(),
-                    Some(&exec.session),
-                    true,
-                ));
-            }
-        }
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        exec.abandon();
+        return Err(exec_transport_failure(
+            "timeout_secs is out of range",
+            false,
+            false,
+            false,
+            true,
+            None,
+            stdout,
+            stderr,
+        ));
+    };
+    if observer.is_some_and(|observer| !observer.begin_dispatch()) {
+        exec.abandon();
+        return Err(exec_transport_failure(
+            "cancelled before dispatch",
+            false,
+            true,
+            false,
+            true,
+            None,
+            stdout,
+            stderr,
+        ));
     }
-    // A capture has no interactive input producer. Close only the sending
-    // direction even when the caller supplied no bytes, unless the server
-    // has already confirmed that the command exited.
-    if exec.channel.exit_status().is_err() {
-        if let Err(error) = exec.channel.send_eof() {
-            if exec.channel.exit_status().is_err() {
-                return Err(map_shutdown_error(
-                    error,
-                    shutdown.as_ref(),
-                    Some(&exec.session),
-                    true,
-                ));
-            }
-        }
-    }
-
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-    let mut stdout = BoundedCapture::new(max_bytes);
-    let mut stderr = BoundedCapture::new(max_bytes);
-
-    // Non-blocking I/O is only safe for the drain: `wait_close` needs a
-    // request/confirm exchange, so blocking is restored once the command is
-    // known to have finished.
+    // Pump input and the exec acknowledgement on the transport runtime while
+    // draining output here. A server that stops reading stdin or has not yet
+    // acknowledged exec must not prevent a stop/deadline from taking effect.
     exec.session.set_blocking(false);
+    let mut input = exec.channel.start_exec_input(command, stdin);
+    let mut stop_sent = false;
     let drained = drain_channel_output(
         &mut exec.channel,
+        &mut input,
         &mut stdout,
         &mut stderr,
         deadline,
         timeout_secs,
         shutdown.as_ref(),
+        observer,
+        &mut stop_sent,
     );
-
+    input.cancel();
     if let Err(error) = drained {
-        // Abort the owned socket directly. Sending SSH close/disconnect frames
-        // can itself wait on a backpressured peer, including in nonblocking mode.
-        //
-        // Measured against OpenSSH 9.7 this does **not** kill the remote
-        // command: a pty-less exec channel's process group is only reaped on
-        // the pty path. Stopping it for real needs a PTY or a server-side
-        // `timeout` wrapper — see `ExecRequest::timeout_secs`.
-        //
-        // A borrowed connection is not ours to abort: only this channel is
-        // closed (by `ExecChannel::drop`) and the connection carries on.
-        let interrupted = error.is::<ExecShutdown>()
-            || shutdown
-                .as_ref()
-                .is_some_and(|token| token.is_cancelled_now());
+        // Preserve bytes already buffered at interruption. Do not wait for new
+        // output, as the peer may continue writing or never answer at all.
+        for _ in 0..128 {
+            if !capture_channel_pass(&mut exec.channel, &mut stdout, &mut stderr, observer)
+                .unwrap_or(false)
+            {
+                break;
+            }
+        }
+        let dispatched = !error
+            .downcast_ref::<crate::transport::Error>()
+            .is_some_and(|error| error.kind() == crate::transport::ErrorKind::RequestRejected);
+        let shutdown_interrupted = error.is::<ExecShutdown>() || shutting_down();
         exec.abandon();
-        return if interrupted {
-            Err(ExecShutdown::OUTCOME_UNKNOWN.into())
-        } else if error.is::<ExecTimeout>() {
-            // The accumulators still hold everything read before the deadline.
-            // Hand it back with the timeout instead of dropping it: what a hung
-            // command printed last is what the caller needs to see.
-            Err(ExecTimeout {
+        if error.is::<ExecTimeout>()
+            && !stop_sent
+            && !shutdown_interrupted
+            && exec.channel.exit_status().is_err()
+            && exec.channel.exit_signal().is_none()
+        {
+            return Err(ExecTimeout {
                 timeout_secs,
                 partial: Some(crate::exec_capture::PartialCapture::from_captures(
                     stdout, stderr,
                 )),
             }
-            .into())
+            .into());
+        }
+        return Err(exec_transport_failure(
+            error,
+            dispatched,
+            stop_sent || stopping(),
+            shutdown_interrupted,
+            !dispatched,
+            Some(&exec.channel),
+            stdout,
+            stderr,
+        ));
+    }
+    // The drain now waits for either a channel close or confirmed exit plus
+    // drained EOF. It does not block for another 30s after a one-way EOF.
+    exec.finished = exec.channel.is_closed();
+    if stop_sent || exec.channel.exit_signal().is_some() || exec.channel.exit_status().is_err() {
+        let reason = if stop_sent {
+            "remote stop requested"
+        } else if exec.channel.exit_signal().is_some() {
+            "remote command exited by signal"
         } else {
-            Err(error)
+            "no exit status received"
         };
+        let confirmed = exec.channel.exit_status().is_ok() || exec.channel.exit_signal().is_some();
+        return Err(exec_transport_failure(
+            reason,
+            true,
+            stop_sent,
+            false,
+            confirmed,
+            Some(&exec.channel),
+            stdout,
+            stderr,
+        ));
     }
-
-    // Cancellation can arrive after the last output poll but before the
-    // blocking close exchange. Do not enter that exchange in this case.
-    if shutdown
-        .as_ref()
-        .is_some_and(|token| token.is_cancelled_now())
-    {
-        exec.abandon();
-        return Err(ExecShutdown::OUTCOME_UNKNOWN.into());
-    }
-
-    // The command has been drained to EOF, so the remaining blocking exchanges
-    // (CHANNEL_CLOSE, `exit_status`) complete without a further wait. This is a
-    // teardown guard only — it bounds a wedged peer, it is not part of the
-    // command's own budget, so it is deliberately not derived from
-    // `timeout_secs`.
-    exec.session.set_blocking(true);
-    exec.session.set_timeout(TEARDOWN_TIMEOUT_MS);
-    let closed = if let Some(token) = shutdown.as_ref() {
-        exec.channel
-            .wait_close_cancellable(&|| token.is_cancelled_now())
-    } else {
-        exec.channel.wait_close().map(|()| true)
-    };
-    match closed {
-        Ok(true) => exec.finished = true,
-        Ok(false) => {
-            exec.abandon();
-            return Err(ExecShutdown::OUTCOME_UNKNOWN.into());
-        }
-        Err(error) => {
-            exec.abandon();
-            return if shutdown
-                .as_ref()
-                .is_some_and(|token| token.is_cancelled_now())
-            {
-                Err(ExecShutdown::OUTCOME_UNKNOWN.into())
-            } else {
-                Err(error.into())
-            };
-        }
-    }
-
     Ok(CapturedExec {
-        exit_code: Some(exec.channel.exit_status().map_err(|error| {
-            map_shutdown_error(error, shutdown.as_ref(), Some(&exec.session), true)
-        })?),
+        exit_code: Some(exec.channel.exit_status()?),
         truncated: stdout.truncated() || stderr.truncated(),
         dropped_bytes: stdout.dropped_bytes() + stderr.dropped_bytes(),
         stdout: stdout.into_bytes(),
@@ -2089,63 +2178,106 @@ pub(crate) fn run_command_capture_on(
 /// * **The deadline is enforced here.** On expiry the caller tears the
 ///   connection down so the local worker returns promptly. That does not stop
 ///   a pty-less remote command — see `ExecRequest::timeout_secs`.
+fn capture_channel_pass(
+    channel: &mut crate::transport::Channel,
+    stdout: &mut BoundedCapture,
+    stderr: &mut BoundedCapture,
+    observer: Option<&dyn ExecObserver>,
+) -> Result<bool> {
+    let mut stdout_buf = [0u8; 8192];
+    let mut stderr_buf = [0u8; 8192];
+    let mut progressed = false;
+    match channel.read(&mut stdout_buf) {
+        Ok(0) => {}
+        Ok(read) => {
+            stdout.push(&stdout_buf[..read]);
+            if let Some(observer) = observer {
+                observer.output(false, &stdout_buf[..read]);
+            }
+            progressed = true;
+        }
+        Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+        Err(error) => return Err(error.into()),
+    }
+    match channel.stderr().read(&mut stderr_buf) {
+        Ok(0) => {}
+        Ok(read) => {
+            stderr.push(&stderr_buf[..read]);
+            if let Some(observer) = observer {
+                observer.output(true, &stderr_buf[..read]);
+            }
+            progressed = true;
+        }
+        Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(progressed)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn drain_channel_output(
     channel: &mut crate::transport::Channel,
+    input: &mut crate::transport::ExecInput,
     stdout: &mut BoundedCapture,
     stderr: &mut BoundedCapture,
     deadline: Instant,
     timeout_secs: u64,
     shutdown: Option<&crate::ws_drain::ShutdownToken>,
+    observer: Option<&dyn ExecObserver>,
+    stop_sent: &mut bool,
 ) -> Result<()> {
-    let mut stdout_buf = [0u8; 8192];
-    let mut stderr_buf = [0u8; 8192];
     let mut idle_after_eof = 0u8;
-
+    let mut stop_deadline = None;
+    let mut delivery_error = None;
     loop {
+        if let Some(Err(error)) = input.take_result() {
+            if error.kind() == crate::transport::ErrorKind::RequestRejected {
+                return Err(error.into());
+            }
+            // Early-exiting commands can close stdin while a write is pending.
+            // Keep collecting output/exit evidence rather than failing early.
+            delivery_error = Some(error);
+        }
+        let progressed = capture_channel_pass(channel, stdout, stderr, observer)?;
         if shutdown.is_some_and(|token| token.is_cancelled_now()) {
             return Err(ExecShutdown::OUTCOME_UNKNOWN.into());
         }
-        let mut progressed = false;
-
-        match channel.read(&mut stdout_buf) {
-            Ok(0) => {}
-            Ok(read) => {
-                stdout.push(&stdout_buf[..read]);
-                progressed = true;
+        let confirmed = channel.exit_status().is_ok() || channel.exit_signal().is_some();
+        if !*stop_sent
+            && observer.is_some_and(|observer| observer.stop_requested())
+            && !confirmed
+            && !channel.is_closed()
+        {
+            *stop_sent = true;
+            input.cancel();
+            stop_deadline = Some(Instant::now() + Duration::from_secs(5));
+            if let Err(error) = channel.request_term() {
+                delivery_error = Some(error);
             }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error.into()),
         }
-
-        match channel.stderr().read(&mut stderr_buf) {
-            Ok(0) => {}
-            Ok(read) => {
-                stderr.push(&stderr_buf[..read]);
-                progressed = true;
-            }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error.into()),
-        }
-
-        // `eof()` stays false while stderr data is still buffered, so this is the
-        // normal exit; the extra idle passes absorb a trailing packet.
-        if channel.eof() && !progressed {
+        if channel.eof() && (channel.is_closed() || confirmed) && !progressed {
             idle_after_eof += 1;
             if idle_after_eof >= DRAIN_IDLE_PASSES_AFTER_EOF {
+                if !confirmed {
+                    if let Some(error) = delivery_error {
+                        return Err(error.into());
+                    }
+                }
                 return Ok(());
             }
         } else {
             idle_after_eof = 0;
         }
-
-        if Instant::now() >= deadline {
+        if stop_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(anyhow!("remote stop confirmation timed out"));
+        }
+        if stop_deadline.is_none() && Instant::now() >= deadline {
             return Err(ExecTimeout {
                 timeout_secs,
                 partial: None,
             }
             .into());
         }
-
         if !progressed {
             thread::sleep(DRAIN_IDLE_SLEEP);
         }

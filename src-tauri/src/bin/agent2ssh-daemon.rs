@@ -99,6 +99,8 @@ mod identity_macos;
 mod agent2ssh_daemon_auth;
 #[path = "agent2ssh_daemon/trace.rs"]
 mod agent2ssh_daemon_trace;
+#[path = "agent2ssh_daemon/exec_tasks.rs"]
+mod exec_tasks;
 #[path = "agent2ssh_daemon/terminal_input.rs"]
 mod terminal_input;
 #[path = "agent2ssh_daemon/terminal_sftp.rs"]
@@ -413,6 +415,7 @@ struct AppState {
     drain_registry: agent2ssh::ws_drain::DrainRegistry,
     /// T2-16: Prompt waiter for 2FA/OTP keyboard-interactive responses.
     prompt_waiter: agent2ssh::prompt_waiter::PromptWaiter,
+    tasks: Arc<exec_tasks::Registry>,
 }
 
 #[derive(Clone)]
@@ -471,9 +474,9 @@ struct ErrorBody {
     timed_out: Option<bool>,
     /// What the command printed before the deadline, bounded like any capture.
     #[serde(skip_serializing_if = "Option::is_none")]
-    partial_stdout: Option<String>,
+    partial_stdout: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    partial_stderr: Option<String>,
+    partial_stderr: Option<Box<str>>,
     /// False for an SSH target: closing the channel does not stop the remote
     /// process. True for a local target, whose process tree was reaped.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -489,6 +492,8 @@ struct ErrorBody {
     /// English message.
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<Box<serde_json::Value>>,
 }
 
 impl ErrorBody {
@@ -515,6 +520,17 @@ fn err(status: StatusCode, msg: impl ToString) -> (StatusCode, Json<ErrorBody>) 
 /// [`err`] for the exec routes: a timeout keeps the output captured before the
 /// deadline, so a client is not left with the bare sentence "timed out".
 fn exec_err(status: StatusCode, error: anyhow::Error) -> (StatusCode, Json<ErrorBody>) {
+    if let Some(failure) = error.downcast_ref::<agent2ssh::ExecFailure>() {
+        return (
+            status,
+            Json(ErrorBody {
+                error: error.to_string(),
+                code: Some(failure.code().into()),
+                details: serde_json::to_value(failure).ok().map(Box::new),
+                ..ErrorBody::default()
+            }),
+        );
+    }
     let Some(timed_out) = error.downcast_ref::<agent2ssh::ExecTimedOut>() else {
         return err(status, error);
     };
@@ -523,12 +539,30 @@ fn exec_err(status: StatusCode, error: anyhow::Error) -> (StatusCode, Json<Error
         Json(ErrorBody {
             error: error.to_string(),
             timed_out: Some(true),
-            partial_stdout: Some(timed_out.stdout.clone()),
-            partial_stderr: Some(timed_out.stderr.clone()),
+            partial_stdout: Some(timed_out.stdout.clone().into_boxed_str()),
+            partial_stderr: Some(timed_out.stderr.clone().into_boxed_str()),
             process_stopped: Some(timed_out.process_stopped),
+            details: Some(Box::new(
+                serde_json::json!({"truncated":timed_out.truncated,"dropped_bytes":timed_out.dropped_bytes,"host":timed_out.host,"outcome_unknown": !timed_out.process_stopped}),
+            )),
             ..ErrorBody::default()
         }),
     )
+}
+
+fn sftp_err(error: anyhow::Error) -> (StatusCode, Json<ErrorBody>) {
+    if let Some(failure) = error.downcast_ref::<SftpOperationError>() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: error.to_string(),
+                code: Some(failure.code().into()),
+                details: serde_json::to_value(failure).ok().map(Box::new),
+                ..ErrorBody::default()
+            }),
+        );
+    }
+    err(StatusCode::BAD_REQUEST, format!("{error:#}"))
 }
 
 fn locked_status() -> StatusCode {
@@ -736,7 +770,7 @@ async fn preflight_guarded_request(
         force,
         reason,
         change_id,
-        false,
+        AuthorizationUse::Exec { rewritable: false },
     )
     .await
 }
@@ -768,7 +802,7 @@ async fn preflight_rewritable_request(
         force,
         reason,
         change_id,
-        true,
+        AuthorizationUse::Exec { rewritable: true },
     )
     .await
 }
@@ -785,7 +819,7 @@ async fn preflight_guarded_request_inner(
     force: bool,
     reason: Option<String>,
     change_id: Option<String>,
-    rewritable: bool,
+    use_case: AuthorizationUse,
 ) -> Result<PreflightResult, (StatusCode, Json<ErrorBody>)> {
     reject_if_gate_paused(&source, host, command)?;
     let targets = vec![(host.to_string(), tags)];
@@ -800,7 +834,7 @@ async fn preflight_guarded_request_inner(
         force,
         reason,
         change_id,
-        AuthorizationUse::Exec { rewritable },
+        use_case,
     )
     .await?;
     Ok(PreflightResult {
@@ -814,6 +848,7 @@ async fn preflight_guarded_request_inner(
 async fn request_and_wait_for_approval(
     prompt: ApprovalPrompt,
     rewritable: bool,
+    task_cancel: Option<agent2ssh::ws_drain::ShutdownToken>,
 ) -> Result<ApprovalOutcome, String> {
     APPROVAL_COUNT.fetch_add(1, Ordering::Relaxed);
     let approval_ctx = build_approval_context_with_effective_risk(
@@ -874,27 +909,30 @@ async fn request_and_wait_for_approval(
         }
     });
 
-    let status = if let Some(shutdown) = DAEMON_SHUTDOWN.get() {
-        tokio::select! {
-            biased;
-            _ = shutdown.cancelled() => {
-                // Invalidate the pending card so it cannot later appear to
-                // authorize a request which no longer has a caller.
-                let result = approval_respond(approval_id, false).await;
-                append_rejected_exec_audit(
-                    &prompt.source, &prompt.host, &prompt.command, prompt.risk,
-                    "daemon shutting down; approval wait cancelled", prompt.change_id.as_deref(),
-                );
-                let _ = append_diagnostic_log(
-                    "info", "daemon", "approval wait cancelled during shutdown",
-                    Some(serde_json::json!({ "approval_id": approval_id.to_string(), "rejected": result.is_ok() })),
-                );
-                return Err("daemon shutting down; approval wait cancelled".to_string());
-            }
-            status = approval_wait(approval_id) => status,
+    let wait_cancel = |token: Option<agent2ssh::ws_drain::ShutdownToken>| async move {
+        if let Some(token) = token {
+            token.cancelled().await;
+        } else {
+            std::future::pending::<()>().await;
         }
-    } else {
-        approval_wait(approval_id).await
+    };
+    let cancellation = async {
+        tokio::select! {
+            _ = wait_cancel(DAEMON_SHUTDOWN.get().cloned()) => "daemon shutting down; approval wait cancelled",
+            _ = wait_cancel(task_cancel) => "task cancelled before approval",
+        }
+    };
+    let status = tokio::select! {
+        biased;
+        reason = cancellation => {
+            let result = approval_respond(approval_id, false).await;
+            append_rejected_exec_audit(&prompt.source, &prompt.host, &prompt.command, prompt.risk, reason, prompt.change_id.as_deref());
+            let message = if reason.starts_with("daemon shutting down") { "approval wait cancelled during shutdown" } else { reason };
+            let _ = append_diagnostic_log("info", "daemon", message,
+                Some(serde_json::json!({"approval_id": approval_id.to_string(), "rejected": result.is_ok()})));
+            return Err(reason.to_string());
+        }
+        status = approval_wait(approval_id) => status,
     };
     match status {
         ApprovalStatus::Approved => Ok(match approval_rewritten_command(approval_id).await {
@@ -954,6 +992,7 @@ async fn authorize_command(
 
 enum AuthorizationUse {
     Exec { rewritable: bool },
+    Task { task: Arc<exec_tasks::Task> },
     TerminalFrame,
 }
 
@@ -987,10 +1026,28 @@ async fn authorize_command_inner(
         human_approved: false,
     };
 
-    let rewritable = matches!(use_case, AuthorizationUse::Exec { rewritable: true });
-    let approval = move |prompt| request_and_wait_for_approval(prompt, rewritable);
+    let rewritable = matches!(
+        &use_case,
+        AuthorizationUse::Exec { rewritable: true } | AuthorizationUse::Task { .. }
+    );
+    let task = match &use_case {
+        AuthorizationUse::Task { task } => Some(task.clone()),
+        _ => None,
+    };
+    let approval = move |prompt| {
+        if let Some(task) = &task {
+            task.awaiting_approval();
+        }
+        request_and_wait_for_approval(
+            prompt,
+            rewritable,
+            task.as_ref().map(|task| task.cancel_token()),
+        )
+    };
     let result = match use_case {
-        AuthorizationUse::Exec { .. } => authorize_command_with_approval(input, approval).await,
+        AuthorizationUse::Exec { .. } | AuthorizationUse::Task { .. } => {
+            authorize_command_with_approval(input, approval).await
+        }
         AuthorizationUse::TerminalFrame => authorize_terminal_command(input, approval).await,
     };
     match result {
@@ -1626,7 +1683,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "netcatty.import", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content",
+                         "secrets.change-password", "forwards.stats", "netcatty.import", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "exec.tasks",
                          "playbooks.write", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
@@ -2874,7 +2931,17 @@ async fn exec(
         approval_id: None,
         risk_level: None,
         exit_code,
-        remote_outcome_unknown: shutdown_outcome,
+        remote_outcome_unknown: shutdown_outcome.or_else(|| {
+            result.as_ref().err().and_then(|error| {
+                if let Some(failure) = error.downcast_ref::<ExecFailure>() {
+                    Some(failure.outcome_unknown)
+                } else {
+                    error
+                        .downcast_ref::<ExecTimedOut>()
+                        .map(|timeout| !timeout.process_stopped)
+                }
+            })
+        }),
     };
     tokio::spawn(async move {
         if let Err(e) = fire_webhook(evt).await {
@@ -2889,6 +2956,51 @@ async fn exec(
         };
         exec_err(status, e)
     })
+}
+
+// Task ownership and execution live in exec_tasks. Keep route signatures at
+// the daemon boundary so the contract scanner sees request body/query shapes.
+async fn task_start(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<exec_tasks::StartBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    exec_tasks::start_task(State(s), Extension(auth), Json(body)).await
+}
+async fn task_list(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Json<serde_json::Value> {
+    exec_tasks::list_tasks(State(s), Extension(auth)).await
+}
+async fn task_status(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    exec_tasks::task_status(State(s), Extension(auth), Path(id)).await
+}
+async fn task_poll(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+    Json(query): Json<exec_tasks::PollQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    exec_tasks::poll_task(State(s), Extension(auth), Path(id), Json(query)).await
+}
+async fn task_result(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    exec_tasks::task_result(State(s), Extension(auth), Path(id)).await
+}
+async fn task_stop(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    exec_tasks::stop_task(State(s), Extension(auth), Path(id)).await
 }
 
 /// Run a command on the machine the daemon itself is running on.
@@ -3237,6 +3349,59 @@ struct SftpContentBody<T> {
     #[serde(default)]
     source: Option<String>,
 }
+async fn sftp_entries(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<SftpContentBody<SftpMetadataRequest>>,
+) -> Result<Json<SftpListPage>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    let req = body.request;
+    let command = format!("sftp ls {}", req.path);
+    let pf = preflight_guarded_request(
+        &s,
+        &auth,
+        &req.host,
+        host_tags(&req.host),
+        source_or_env_for_request(body.source, "daemon")?,
+        &command,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await?;
+    sftp_list_metadata(req, Some(pf.source))
+        .await
+        .map(Json)
+        .map_err(sftp_err)
+}
+async fn sftp_metadata(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<SftpContentBody<SftpMetadataRequest>>,
+) -> Result<Json<SftpFileMetadata>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    let req = body.request;
+    let command = format!("sftp stat {}", req.path);
+    let pf = preflight_guarded_request(
+        &s,
+        &auth,
+        &req.host,
+        host_tags(&req.host),
+        source_or_env_for_request(body.source, "daemon")?,
+        &command,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await?;
+    sftp_stat_metadata(req, Some(pf.source))
+        .await
+        .map(Json)
+        .map_err(sftp_err)
+}
+
 async fn sftp_read_content(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -3261,7 +3426,7 @@ async fn sftp_read_content(
     sftp_read_content_core(req, Some(pf.source))
         .await
         .map(Json)
-        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))
+        .map_err(sftp_err)
 }
 
 async fn sftp_write_content(
@@ -3288,7 +3453,7 @@ async fn sftp_write_content(
     sftp_write_content_core(req, Some(pf.source))
         .await
         .map(Json)
-        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))
+        .map_err(sftp_err)
 }
 
 async fn sftp_upload(
@@ -3316,7 +3481,7 @@ async fn sftp_upload(
     sftp_upload_core_with_options(req, Some(source), body.timeout_secs)
         .await
         .map(Json)
-        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))
+        .map_err(sftp_err)
 }
 async fn sftp_download(
     State(s): State<AppState>,
@@ -3343,7 +3508,7 @@ async fn sftp_download(
     sftp_download_core_with_options(req, Some(source), body.timeout_secs)
         .await
         .map(Json)
-        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))
+        .map_err(sftp_err)
 }
 async fn sftp_ls(
     State(s): State<AppState>,
@@ -3589,9 +3754,7 @@ async fn sftp_rm_rf_authorize(
 fn finish_sftp_operation(
     outcome: anyhow::Result<ExecResult>,
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
-    outcome
-        .map(Json)
-        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))
+    outcome.map(Json).map_err(sftp_err)
 }
 
 // ── Sessions ─────────────────────────────────────────────────────────────────
@@ -7706,6 +7869,7 @@ async fn main() -> anyhow::Result<()> {
         shutdown,
         drain_registry: agent2ssh::ws_drain::DrainRegistry::new(),
         prompt_waiter,
+        tasks: Arc::new(exec_tasks::Registry::persistent(&config_dir)),
     };
 
     // T2-15: Clone shutdown token & drain registry before state is moved into axum Router
@@ -7721,6 +7885,17 @@ async fn main() -> anyhow::Result<()> {
         }))
         .allow_methods(Any)
         .allow_headers(Any);
+
+    let jobs = state.tasks.clone();
+    let shutdown = state.shutdown.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => jobs.reap(),
+            }
+        }
+    });
 
     let app = Router::new()
         .route(
@@ -7789,6 +7964,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/exec-multi", post(exec_multi))
         .route("/exec/compare", post(exec_compare))
         .route("/exec/stream", get(exec_stream))
+        .route("/tasks", post(task_start).get(task_list))
+        .route("/tasks/{id}", get(task_status))
+        .route("/tasks/{id}/output", post(task_poll))
+        .route("/tasks/{id}/result", get(task_result))
+        .route("/tasks/{id}/stop", post(task_stop))
         .route("/terminal", get(terminal_attach))
         .route(
             "/terminal/broadcast/preview",
@@ -7812,6 +7992,8 @@ async fn main() -> anyhow::Result<()> {
             get(terminal_sftp_progress).post(terminal_sftp_cancel),
         )
         .route("/sftp/read", post(sftp_read_content))
+        .route("/sftp/entries", post(sftp_entries))
+        .route("/sftp/metadata", post(sftp_metadata))
         .route(
             "/sftp/write",
             post(sftp_write_content).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
@@ -8592,6 +8774,7 @@ mod tests {
             shutdown: agent2ssh::ws_drain::ShutdownToken::new(),
             drain_registry: agent2ssh::ws_drain::DrainRegistry::new(),
             prompt_waiter: agent2ssh::prompt_waiter::PromptWaiter::new(),
+            tasks: Arc::new(exec_tasks::Registry::new()),
         }
     }
 

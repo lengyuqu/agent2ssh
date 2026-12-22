@@ -30,6 +30,7 @@
 //! code above it.
 
 mod russh_impl;
+pub(crate) use russh_impl::ExecInput;
 pub use russh_impl::{Agent, Channel, File, Listener, PublicKey, Session, Sftp, Stderr};
 
 mod types;

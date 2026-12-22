@@ -204,7 +204,9 @@ impl Serialize for CodedError {
 pub fn code_for_message(message: &str) -> &'static str {
     let message = message.to_ascii_lowercase();
     let has = |needle: &str| message.contains(needle);
-    if has("unknown host profile") {
+    if has("remote command outcome unknown") {
+        "remote_outcome_unknown"
+    } else if has("unknown host profile") {
         ErrorCode::HostNotFound.as_str()
     } else if has("requires force=true") {
         "force_required"

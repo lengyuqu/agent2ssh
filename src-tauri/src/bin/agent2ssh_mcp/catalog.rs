@@ -2,7 +2,7 @@
 //!
 //! Every tool in a `tools/list` answer is paid for in the model's context on
 //! every turn of every session, whether or not it is ever called. The registry
-//! holds 78 tools — about 36 KB, roughly 10k tokens — and an agent that runs
+//! holds 85 tools — about 36 KB, roughly 10k tokens — and an agent that runs
 //! commands and moves files uses a couple of dozen of them. The rest (redaction
 //! and highlight rules, SSH algorithm preferences, team-config sync, webhook
 //! setup, metrics) are configuration a person does in the desktop app.
@@ -93,6 +93,13 @@ const CATALOG: &[(&str, Group, u8)] = &[
     ("ssh_list_hosts", Core, RO | LOCAL),
     ("ssh_add_host", Core, ADD | IDEM | LOCAL),
     ("ssh_exec", Core, 0),
+    ("ssh_load_tools", Core, ADD | IDEM | LOCAL),
+    ("ssh_task_start", Core, ADD),
+    ("ssh_task_poll", Core, RO),
+    ("ssh_task_status", Core, RO),
+    ("ssh_task_stop", Core, IDEM),
+    ("ssh_task_list", Core, RO),
+    ("ssh_task_result", Core, RO),
     ("ssh_exec_multi", Core, 0),
     ("ssh_ping", Core, RO),
     ("ssh_risk_check", Core, RO | LOCAL),
@@ -217,6 +224,49 @@ impl Profile {
         Self::parse(std::env::var(PROFILE_ENV).ok().as_deref())
     }
 
+    pub(super) fn load(&mut self, requested: &[String]) -> Result<(Value, bool), String> {
+        let mut groups = Vec::new();
+        for raw in requested {
+            let name = raw.trim().to_ascii_lowercase();
+            let group = Group::parse(&name).ok_or_else(|| {
+                format!(
+                    "unknown tool group '{raw}'; valid groups are {}",
+                    Group::ALL.map(Group::name).join(", ")
+                )
+            })?;
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        let mut added = Vec::new();
+        let mut already_loaded = Vec::new();
+        for group in groups {
+            if self.lists(group) {
+                already_loaded.push(group.name());
+            } else {
+                self.groups.push(group);
+                added.push(group.name());
+            }
+        }
+        let added_tools = CATALOG
+            .iter()
+            .filter(|(_, group, _)| added.contains(&group.name()))
+            .count();
+        let remaining = CATALOG
+            .iter()
+            .filter(|(_, group, _)| !self.lists(*group))
+            .count();
+        let groups = Group::ALL.iter().map(|group| json!({
+            "name": group.name(), "description": group.summary(), "loaded": self.lists(*group),
+            "tool_count": CATALOG.iter().filter(|(_, known, _)| known == group).count()
+        })).collect::<Vec<_>>();
+        Ok((
+            json!({"groups":groups,"added_groups":added,"already_loaded":already_loaded,
+            "added_count":added_tools,"remaining_count":remaining}),
+            added_tools != 0,
+        ))
+    }
+
     fn lists(&self, group: Group) -> bool {
         self.groups.contains(&group)
     }
@@ -310,7 +360,7 @@ pub(super) fn instructions(profile: &Profile, hidden_tools: usize) -> String {
             .join("; ");
         text.push_str(&format!(
             "\n- {hidden_tools} more tools are not listed: {groups}. They still work if called by \
-             name; the user lists them by setting {PROFILE_ENV}=all (or a comma-separated list of \
+             name. Call ssh_load_tools to discover and list groups during this session, or set {PROFILE_ENV}=all (or a comma-separated list of \
              those group names) for this MCP server."
         ));
     }
@@ -420,7 +470,7 @@ mod tests {
             .any(|tool| tool["name"] == "ssh_forward_list"));
         assert_eq!(
             listed_tools(definitions, &Profile::parse(Some("all"))).len(),
-            78
+            85
         );
     }
 

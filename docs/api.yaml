@@ -308,6 +308,7 @@ components:
         host:   { type: string }
         result: { $ref: "#/components/schemas/ExecResult", nullable: true }
         error:  { type: string, nullable: true }
+        error_details: { type: object, nullable: true, description: "Typed per-host SSH failure or timeout evidence, including partial output and remote outcome." }
 
     ExecMultiRequest:
       type: object
@@ -581,6 +582,70 @@ components:
         resume:      { type: boolean, default: false, description: "K6: continue an interrupted download from the bytes already on disk instead of re-fetching from byte 0. The partial file is `<local_path>.part`; when there is none, a `<local_path>` left by an earlier run is renamed to it and continued. When the bytes on disk already reach or exceed the remote size, the transfer restarts from 0 rather than appending a corrupt tail." }
         transfer_id: { type: string, nullable: true, description: "K6: opaque id that registers a cancel flag inside the process running the transfer. Simultaneous duplicate IDs are rejected. As with uploads, only the desktop app's `sftp_cancel` IPC in that same process can flip it; there is no HTTP cancel route, so passing an id here does not make the download cancellable." }
         max_mb:      { type: integer, nullable: true, description: "G8: hard cap on the remote file size in MiB (100 when absent); larger files are refused with advice to use scp/rsync" }
+
+    ExecTaskStatus:
+      type: object
+      required: [task_id, host, command, status, finished, dispatched, outcome_unknown, stdout_bytes, stderr_bytes]
+      properties:
+        task_id: { type: string, description: Daemon-instance qualified task identifier }
+        host: { type: string }
+        source: { type: string }
+        command: { type: string }
+        request_id: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        created: { type: boolean, description: Present on start; false for a retained duplicate request }
+        status: { type: string, enum: [queued, waiting_approval, running, cancelling, succeeded, failed, rejected, timed_out, cancelled, unknown] }
+        finished: { type: boolean }
+        dispatched: { type: boolean }
+        outcome_unknown: { type: boolean }
+        stdout_bytes: { type: integer }
+        stderr_bytes: { type: integer }
+    ExecTaskOutputPage:
+      type: object
+      required: [offset, next_offset, retained_from, total_bytes, gap, truncated, has_more, content_base64]
+      properties:
+        requested_offset: { type: integer }
+        offset: { type: integer }
+        next_offset: { type: integer }
+        retained_from: { type: integer }
+        total_bytes: { type: integer }
+        gap: { type: boolean }
+        truncated: { type: boolean }
+        has_more: { type: boolean }
+        content_base64: { type: string }
+        text: { type: string, nullable: true }
+    SftpFileMetadata:
+      type: object
+      required: [name, path, file_type, permissions]
+      properties:
+        name: { type: string }
+        path: { type: string }
+        file_type: { type: string }
+        size: { type: integer, nullable: true }
+        mode: { type: integer, nullable: true }
+        permissions: { type: string }
+        uid: { type: integer, nullable: true }
+        gid: { type: integer, nullable: true }
+        owner: { type: string, nullable: true }
+        group: { type: string, nullable: true }
+        modified_unix: { type: integer, nullable: true }
+        modified_at: { type: string, nullable: true }
+        link_target: { type: string, nullable: true }
+        link_target_type: { type: string, nullable: true }
+        link_dangling: { type: boolean, nullable: true }
+        link_error: { type: string, nullable: true }
+    SftpListPage:
+      type: object
+      required: [path, offset, next_offset, total, truncated, entries]
+      properties:
+        path: { type: string }
+        offset: { type: integer }
+        next_offset: { type: integer }
+        total: { type: integer }
+        truncated: { type: boolean }
+        entries:
+          type: array
+          items: { $ref: "#/components/schemas/SftpFileMetadata" }
 
     SftpReadResult:
       type: object
@@ -1038,6 +1103,8 @@ components:
       type: object
       properties:
         error: { type: string }
+        code: { type: string, description: "Machine-readable error category when available" }
+        details: { type: object, description: "Typed failure information, including dispatch/outcome or original SFTP status and paths when available" }
         timed_out:
           type: boolean
           description: "Present and true only when `/exec` or `/local-exec` answers for a command that outlived `timeout_secs`. The three fields below accompany it."
@@ -2179,6 +2246,7 @@ paths:
                       `sftp.retained` advertises daemon-owned ordinary SFTP on matching retained
                       connections with caller source and transport timeouts. `sftp.content`
                       adds direct bounded byte reads and exclusive creation or conditional replacement.
+                      `exec.tasks` advertises asynchronous daemon-owned SSH tasks. `sftp.metadata` advertises structured and paged remote-file metadata.
                       An absent array advertises no capabilities.
                     example: [secrets.unlock, hosts.write, hosts.import_path, hosts.fingerprint, keys.manage, passphrase-cache.write]
                   config_dir_available: { type: boolean }
@@ -4072,6 +4140,237 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /tasks:
+    post:
+      summary: Start a daemon-owned SSH task
+      description: Authorizes once through the shared gate, limits, scope, risk and approval chain. Returns a task ID immediately; request_id deduplicates identical requests from the same source and bearer while a task is retained and for 24 hours from reservation, including across daemon restarts. If its task is unavailable, the request conflicts rather than dispatching again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ExecRequest"
+                - type: object
+                  properties:
+                    request_id: { type: string }
+      responses:
+        "200":
+          description: Task started or existing task returned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecTaskStatus" }
+        "400":
+          description: Invalid task request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Target is outside token scope
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Request ID identifies a different command or a task whose result is no longer available
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Task registry or receipt capacity reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: Invalid JSON fields
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The durable request receipt could not be read or reserved; no command dispatched
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    get:
+      summary: List tasks visible to the bearer
+      responses:
+        "200":
+          description: Retained tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tasks:
+                    type: array
+                    items: { $ref: "#/components/schemas/ExecTaskStatus" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/{id}:
+    get:
+      summary: Inspect task status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Task information
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecTaskStatus" }
+        "400":
+          description: Invalid ID or offset
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Task expired, unknown, or from another daemon instance
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/{id}/output:
+    post:
+      summary: Poll byte-offset output pages
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stdout_offset: { type: integer, minimum: 0 }
+                stderr_offset: { type: integer, minimum: 0 }
+                max_bytes: { type: integer, minimum: 1, maximum: 65536 }
+      responses:
+        "200":
+          description: Task information
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ExecTaskStatus"
+                  - type: object
+                    properties:
+                      stdout: { $ref: "#/components/schemas/ExecTaskOutputPage" }
+                      stderr: { $ref: "#/components/schemas/ExecTaskOutputPage" }
+        "400":
+          description: Invalid ID or offset
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Task expired, unknown, or from another daemon instance
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: Invalid JSON fields
+          content:
+            text/plain:
+              schema: { type: string }
+
+  /tasks/{id}/result:
+    get:
+      summary: Read terminal task result or failure
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Task information
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ExecTaskStatus"
+                  - type: object
+                    properties:
+                      result: { type: object, nullable: true }
+                      error: { type: object, nullable: true }
+        "400":
+          description: Invalid ID or offset
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Task expired, unknown, or from another daemon instance
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/{id}/stop:
+    post:
+      summary: Request idempotent channel-scoped cancellation
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Task information
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecTaskStatus" }
+        "400":
+          description: Invalid ID or offset
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Task expired, unknown, or from another daemon instance
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /exec/stream:
     get:
       summary: WebSocket streaming exec
@@ -4994,6 +5293,134 @@ paths:
               schema: { $ref: "#/components/schemas/SftpResult" }
         "400":
           description: The transfer request is invalid, or the SFTP transfer failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval timed out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution gate paused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit exceeded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /sftp/entries:
+    post:
+      summary: List remote metadata page
+      description: Applies the shared SFTP authorization chain. Requires sftp.metadata capability.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, path]
+              properties:
+                host: { type: string }
+                path: { type: string }
+                source: { type: string, nullable: true }
+                timeout_secs: { type: integer }
+                offset: { type: integer, minimum: 0 }
+                limit: { type: integer, minimum: 1, maximum: 1000 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SftpListPage" }
+        "400":
+          description: The listing request is invalid, or the directory could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval timed out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution gate paused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit exceeded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /sftp/metadata:
+    post:
+      summary: Stat a remote entry without following a symlink
+      description: Applies the shared SFTP authorization chain. Requires sftp.metadata capability.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, path]
+              properties:
+                host: { type: string }
+                path: { type: string }
+                source: { type: string, nullable: true }
+                timeout_secs: { type: integer }
+                offset: { type: integer, minimum: 0 }
+                limit: { type: integer, minimum: 1, maximum: 1000 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SftpFileMetadata" }
+        "400":
+          description: The listing request is invalid, or the directory could not be read.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
