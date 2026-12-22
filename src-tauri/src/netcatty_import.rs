@@ -161,6 +161,23 @@ pub struct ImportOptions {
     pub skip_credentials: bool,
 }
 
+/// One planned/applied disposition per source record, including records that
+/// share a label or source ID. Contains connection metadata, never key bytes
+/// or passwords.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostImportDisposition {
+    pub source_id: String,
+    pub source_label: String,
+    pub hostname: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub alias: String,
+    pub disposition: &'static str,
+    pub key_id: Option<String>,
+    pub jump_alias: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportReport {
@@ -168,7 +185,8 @@ pub struct ImportReport {
     pub hosts_planned: usize,
     pub hosts_imported: Vec<String>,
     pub hosts_skipped_existing: Vec<String>,
-    /// Imported under a suffixed name because the backup repeated a label.
+    pub hosts_dispositions: Vec<HostImportDisposition>,
+    /// Imported under a suffixed name because the alias was occupied.
     pub hosts_renamed: Vec<(String, String)>,
     pub keys_written: Vec<String>,
     pub keys_skipped_existing: Vec<String>,
@@ -192,10 +210,9 @@ pub struct ImportReport {
 
 /// Read `path`, decode it, and merge it into the configuration.
 ///
-/// Existing hosts win: a host whose name is already taken is skipped, the same
-/// contract `import_ssh_config_core` follows. Names repeated *within* the
-/// backup are suffixed (`name-2`) rather than dropped, because Netcatty keys
-/// hosts by id and allows the same label in two groups.
+/// Existing hosts win. An alias with the same destination is skipped; a
+/// conflicting alias and repeated labels get deterministic suffixes so no
+/// distinct source destination is silently omitted.
 pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<ImportReport> {
     let payload = read_backup(path, options)?;
 
@@ -206,21 +223,34 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
         ..ImportReport::default()
     };
 
-    let key_plan = plan_keys(&payload, options, &mut report)?;
+    // Actual imports plan and apply under the same host/key locks so two
+    // concurrent imports cannot claim the same alias or managed key filename.
+    // Preview takes no write lock and must not create the config/key directory.
+    let config_dir = store::config_dir()?;
+    let _config_lock = if options.dry_run {
+        None
+    } else {
+        Some(store_write_lock()?)
+    };
+    let _keys_lock = if options.dry_run || options.skip_credentials {
+        None
+    } else {
+        Some(store::lock_config_file(".keys.lock")?)
+    };
+    let existing_config = if config_dir.exists() {
+        store::load_config()?
+    } else {
+        crate::types::AppConfig::default()
+    };
+    let key_plan = plan_keys(&payload, options, &mut report, &config_dir.join("keys"))?;
 
-    let existing_config = store::load_config()?;
-    let existing_names: HashSet<String> = existing_config
-        .hosts
-        .iter()
-        .map(|h| h.name.clone())
-        .collect();
-    let existing_keys: HashSet<String> = crate::keys::list_keys_core()?
-        .into_iter()
-        .map(|k| k.name)
-        .collect();
-
-    let (hosts, id_to_name) =
-        plan_hosts(&payload, &key_plan, &existing_names, options, &mut report);
+    let (hosts, id_to_name) = plan_hosts(
+        &payload,
+        &key_plan,
+        &existing_config.hosts,
+        options,
+        &mut report,
+    );
     let groups = plan_groups(&payload, &hosts, &existing_config.groups);
     report.groups_created = groups.iter().map(|g| g.id.clone()).collect();
     let snippet_plan = plan_snippets(&payload, &mut report);
@@ -231,14 +261,22 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
         report.hosts_imported = hosts.iter().map(|h| h.name.clone()).collect();
         report.keys_written = key_plan
             .iter()
-            .filter(|k| !existing_keys.contains(&k.name))
-            .map(|k| k.name.clone())
+            .filter(|key| key.write)
+            .map(|key| key.name.clone())
             .collect();
-        report.snippets_imported = snippet_plan
+        report.keys_skipped_existing = key_plan
             .iter()
-            .filter(|s| !existing_snippet_names().contains(&s.name))
-            .map(|s| s.name.clone())
+            .filter(|key| !key.write && key.source_path.is_none())
+            .map(|key| key.name.clone())
             .collect();
+        let snippets = existing_snippet_names();
+        for snippet in &snippet_plan {
+            if snippets.contains(&snippet.name) {
+                report.snippets_skipped_existing.push(snippet.name.clone());
+            } else {
+                report.snippets_imported.push(snippet.name.clone());
+            }
+        }
         return Ok(report);
     }
 
@@ -267,18 +305,21 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
     // does not exist yet. A failure here leaves orphan key files at worst —
     // harmless, and re-running the import skips names that already exist.
     for key in &key_plan {
-        if existing_keys.contains(&key.name) {
-            report.keys_skipped_existing.push(key.name.clone());
+        if key.source_path.is_some() {
+            // A reference to an external key is not an embedded private key.
             continue;
         }
-        write_key(key)?;
-        report.keys_written.push(key.name.clone());
+        if key.write {
+            write_key(key)?;
+            report.keys_written.push(key.name.clone());
+        } else {
+            report.keys_skipped_existing.push(key.name.clone());
+        }
     }
 
     let imported_names: Vec<String> = hosts.iter().map(|h| h.name.clone()).collect();
     {
-        let _guard = store_write_lock()?;
-        let mut config = store::load_config()?;
+        let mut config = existing_config;
         // Groups first: the normalizer runs over hosts *and* groups together.
         for group in &groups {
             if !config.groups.iter().any(|existing| existing.id == group.id) {
@@ -321,6 +362,8 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
         report.passwords_sealed = with_password;
     }
 
+    drop(_keys_lock);
+    drop(_config_lock);
     merge_snippets(&snippet_plan, &mut report)?;
 
     Ok(report)
@@ -849,21 +892,52 @@ struct PlannedKey {
     public_key: Option<String>,
     /// Set when the backup referenced an on-disk key instead of embedding it.
     source_path: Option<PathBuf>,
+    write: bool,
+}
+
+/// Existing aliases with numbered suffixes are considered even across gaps.
+/// This keeps an unchanged source idempotent after an intermediate alias is removed.
+fn suffixed_aliases<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut matches: Vec<_> = names
+        .filter_map(|name| {
+            if name == base {
+                return Some((1, name));
+            }
+            let suffix = name.strip_prefix(base)?.strip_prefix('-')?;
+            let number: usize = suffix.parse().ok()?;
+            (number >= 2 && suffix == number.to_string()).then_some((number, name))
+        })
+        .collect();
+    matches.sort_unstable_by_key(|(number, _)| *number);
+    matches.into_iter().map(|(_, name)| name).collect()
 }
 
 fn plan_keys(
     payload: &SyncPayload,
     options: &ImportOptions,
     report: &mut ImportReport,
+    directory: &Path,
 ) -> Result<Vec<PlannedKey>> {
     if options.skip_credentials {
         return Ok(Vec::new());
     }
-    let mut used: HashSet<String> = HashSet::new();
+    let existing: HashSet<String> = match std::fs::read_dir(directory) {
+        Ok(entries) => entries
+            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+            .collect::<std::io::Result<_>>()?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashSet::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let mut occupied = existing.clone();
+    // An orphan public half also occupies its pair's alias.
+    for name in &existing {
+        if let Some(name) = name.strip_suffix(".pub") {
+            occupied.insert(name.to_owned());
+        }
+    }
+    let mut assigned = HashSet::new();
     let mut planned = Vec::new();
     for key in &payload.keys {
-        // A filePath reference means the private half lives outside the backup;
-        // pointing at it is better than writing a copy.
         let embedded = !key.private_key.trim().is_empty();
         if !embedded && key.file_path.is_none() {
             report.warnings.push(format!(
@@ -872,8 +946,41 @@ fn plan_keys(
             ));
             continue;
         }
-        let name = unique_name(&sanitize_name(&key.label, "netcatty-key"), &used);
-        used.insert(name.clone());
+        let base = sanitize_name(&key.label, "netcatty-key");
+        if !embedded
+            && key
+                .file_path
+                .as_ref()
+                .is_some_and(|path| !Path::new(&crate::path_resolver::expand_tilde(path)).is_file())
+        {
+            report.warnings.push(format!(
+                "key '{}' references a file that is unavailable on this machine",
+                key.label
+            ));
+        }
+        let (name, write) = if embedded {
+            let matching = suffixed_aliases(&base, existing.iter().map(String::as_str))
+                .into_iter()
+                .find(|name| {
+                    !assigned.contains(*name)
+                        && std::fs::read_to_string(directory.join(name))
+                            .is_ok_and(|current| current.trim() == key.private_key.trim())
+                });
+            let chosen = matching
+                .map(str::to_owned)
+                .unwrap_or_else(|| unique_name(&base, &occupied));
+            if chosen != base && matching.is_none() {
+                report.warnings.push(format!(
+                    "key '{}' conflicts with an existing name; imported as '{}'",
+                    key.label, chosen
+                ));
+            }
+            occupied.insert(chosen.clone());
+            assigned.insert(chosen.clone());
+            (chosen, matching.is_none())
+        } else {
+            (base, false)
+        };
         planned.push(PlannedKey {
             id: key.id.clone(),
             name,
@@ -884,6 +991,7 @@ fn plan_keys(
             } else {
                 key.file_path.as_ref().map(PathBuf::from)
             },
+            write,
         });
     }
     Ok(planned)
@@ -903,12 +1011,86 @@ fn write_key(key: &PlannedKey) -> Result<()> {
     Ok(())
 }
 
+/// Compare the first represented jump hop recursively, as well as a source
+/// key reference when present. Distinct connection routes must not be skipped
+/// merely because they share an alias, endpoint and login name.
+#[allow(clippy::too_many_arguments)]
+fn host_route_matches<'a>(
+    mut source: &'a NetcattyHost,
+    mut existing: &'a HostProfile,
+    payload: &'a SyncPayload,
+    by_name: &HashMap<&str, &'a HostProfile>,
+    options: &ImportOptions,
+    keys: &HashMap<&str, &PlannedKey>,
+    key_dir: Option<&Path>,
+) -> bool {
+    let mut seen = HashSet::new();
+    loop {
+        if existing.host != source.hostname
+            || existing.port.unwrap_or(22) != source.port.unwrap_or(22)
+            || existing.user != non_empty(&source.username)
+            || existing.proxy_id.is_some()
+        {
+            return false;
+        }
+        if !options.skip_credentials {
+            let source_key = source.identity_file_paths.first().cloned().or_else(|| {
+                source
+                    .identity_file_id
+                    .as_deref()
+                    .and_then(|id| keys.get(id))
+                    .map(|key| {
+                        key.source_path
+                            .as_ref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|| {
+                                key_dir
+                                    .map(|directory| {
+                                        directory.join(&key.name).display().to_string()
+                                    })
+                                    .unwrap_or_else(|| key.name.clone())
+                            })
+                    })
+            });
+            if source_key.is_some() && existing.key_path != source_key {
+                return false;
+            }
+        }
+        // A cyclic/overlong source route is still the same imported record
+        // when re-imported; connection validation rejects unusable chains.
+        if !seen.insert((source.id.as_str(), existing.name.as_str())) {
+            return true;
+        }
+        let source_jump = source
+            .host_chain
+            .as_ref()
+            .and_then(|chain| chain.host_ids.first())
+            .and_then(|id| {
+                payload
+                    .hosts
+                    .iter()
+                    .find(|host| !host.id.is_empty() && host.id == *id)
+            });
+        match (source_jump, existing.jump_host.as_deref()) {
+            (None, None) => return true,
+            (Some(jump), Some(alias)) => {
+                let Some(existing_jump) = by_name.get(alias) else {
+                    return false;
+                };
+                source = jump;
+                existing = existing_jump;
+            }
+            _ => return false,
+        }
+    }
+}
+
 /// Build the host profiles and the id→final-name map a jump host resolves
 /// through.
 fn plan_hosts(
     payload: &SyncPayload,
     keys: &[PlannedKey],
-    existing: &HashSet<String>,
+    existing: &[HostProfile],
     options: &ImportOptions,
     report: &mut ImportReport,
 ) -> (Vec<HostProfile>, HashMap<String, String>) {
@@ -918,34 +1100,61 @@ fn plan_hosts(
         .collect();
     let key_dir = store::config_dir().map(|d| d.join("keys")).ok();
 
-    // Pass 1: names, so pass 2 can point `jump_host` at a final name.
+    // A matching destination is an existing import; an alias alone is not
+    // enough. Reserve each name once per source record so repeated labels
+    // and repeated imports get the same deterministic suffixes.
     let mut id_to_name: HashMap<String, String> = HashMap::new();
-    let mut taken: HashSet<String> = existing.clone();
+    let by_name: HashMap<_, _> = existing
+        .iter()
+        .map(|host| (host.name.as_str(), host))
+        .collect();
+    let mut assigned = HashSet::new();
+    let mut planned_names = Vec::with_capacity(payload.hosts.len());
     for host in &payload.hosts {
         let base = sanitize_name(&host.label, "netcatty-host");
-        if taken.contains(&base) && !existing.contains(&base) {
-            let renamed = unique_name(&base, &taken);
+        let matching = suffixed_aliases(&base, by_name.keys().copied())
+            .into_iter()
+            .find(|name| {
+                !assigned.contains(*name)
+                    && host_route_matches(
+                        host,
+                        by_name[*name],
+                        payload,
+                        &by_name,
+                        options,
+                        &key_by_id,
+                        key_dir.as_deref(),
+                    )
+            });
+        let name = if let Some(existing) = matching {
+            existing.to_owned()
+        } else {
+            let mut taken: HashSet<String> = by_name.keys().map(|name| name.to_string()).collect();
+            taken.extend(assigned.iter().cloned());
+            unique_name(&base, &taken)
+        };
+        assigned.insert(name.clone());
+        if name != base && !by_name.contains_key(name.as_str()) {
             report
                 .hosts_renamed
-                .push((host.label.clone(), renamed.clone()));
-            taken.insert(renamed.clone());
-            id_to_name.insert(host.id.clone(), renamed);
-        } else {
-            taken.insert(base.clone());
-            id_to_name.insert(host.id.clone(), base);
+                .push((host.label.clone(), name.clone()));
         }
+        if !host.id.is_empty() {
+            if id_to_name.contains_key(&host.id) {
+                report.warnings.push(format!(
+                    "duplicate source host id '{}' (label '{}'); dependencies use its first record",
+                    host.id, host.label
+                ));
+            } else {
+                id_to_name.insert(host.id.clone(), name.clone());
+            }
+        }
+        planned_names.push(name);
     }
 
     let mut profiles = Vec::new();
-    for host in &payload.hosts {
-        let Some(name) = id_to_name.get(&host.id).cloned() else {
-            continue;
-        };
-        if existing.contains(&name) {
-            report.hosts_skipped_existing.push(name);
-            continue;
-        }
-
+    for (host, name) in payload.hosts.iter().zip(planned_names) {
+        let existing = by_name.contains_key(name.as_str());
         let mut key_path = None;
         if !options.skip_credentials {
             // An explicit path wins: it is what the user's own ssh setup reads.
@@ -975,10 +1184,16 @@ fn plan_hosts(
             .as_ref()
             .and_then(|chain| chain.host_ids.first())
             .and_then(|id| id_to_name.get(id).cloned());
-        if jump_host.is_some() {
+        if jump_host.is_some() && !existing {
             report.jump_hosts_linked += 1;
         }
         if let Some(chain) = &host.host_chain {
+            if let Some(id) = chain.host_ids.first().filter(|_| jump_host.is_none()) {
+                report.warnings.push(format!(
+                    "host '{}' references missing jump host id '{id}'",
+                    host.label
+                ));
+            }
             if chain.host_ids.len() > 1 {
                 report.warnings.push(format!(
                     "host '{}' has a {}-hop chain; only the first hop was kept \
@@ -989,6 +1204,25 @@ fn plan_hosts(
             }
         }
 
+        report.hosts_dispositions.push(HostImportDisposition {
+            source_id: host.id.clone(),
+            source_label: host.label.clone(),
+            hostname: host.hostname.clone(),
+            port: host.port.unwrap_or(22),
+            username: non_empty(&host.username),
+            alias: name.clone(),
+            disposition: if existing {
+                "skipped_existing"
+            } else {
+                "imported"
+            },
+            key_id: host.identity_file_id.clone(),
+            jump_alias: jump_host.clone(),
+        });
+        if existing {
+            report.hosts_skipped_existing.push(name);
+            continue;
+        }
         profiles.push(HostProfile {
             ai_allowed: true,
             name,
@@ -1186,13 +1420,13 @@ fn unique_name(base: &str, taken: &HashSet<String>) -> String {
     if !taken.contains(base) {
         return base.to_string();
     }
-    for suffix in 2..1000 {
+    for suffix in 2usize.. {
         let candidate = format!("{base}-{suffix}");
         if !taken.contains(&candidate) {
             return candidate;
         }
     }
-    format!("{base}-{}", uuid::Uuid::new_v4())
+    unreachable!("a finite set cannot occupy every alias suffix")
 }
 
 #[cfg(test)]

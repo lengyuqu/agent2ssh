@@ -105,6 +105,8 @@ Explain the exact command and its effect first.
 | Run on many hosts | `agent2ssh exec-multi h1 h2 --command "..."` / `ssh_exec_multi` |
 | Upload file | `agent2ssh sftp put <host> <local> <remote>` / `ssh_sftp_upload` |
 | Download file | `agent2ssh sftp get <host> <remote> <local>` / `ssh_sftp_download` |
+| Read file bytes | `agent2ssh sftp read <host> <path>` / `ssh_sftp_read` |
+| Create/replace file bytes | `agent2ssh sftp write <host> <path>` (stdin) / `ssh_sftp_write` |
 | List remote dir | `agent2ssh sftp ls <host> <path>` / `ssh_sftp_ls` |
 | Stat remote path | `agent2ssh sftp stat <host> <path>` / `ssh_sftp_stat` |
 | Make remote dir | `agent2ssh sftp mkdir <host> <path>` / `ssh_sftp_mkdir` |

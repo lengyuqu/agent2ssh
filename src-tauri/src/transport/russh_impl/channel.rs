@@ -60,6 +60,7 @@ pub(super) struct Settings {
     blocking: AtomicBool,
     timeout_ms: AtomicU64,
     link: Arc<Link>,
+    abort_on_timeout: bool,
 }
 
 impl Settings {
@@ -67,6 +68,7 @@ impl Settings {
         Self {
             blocking: AtomicBool::new(true),
             timeout_ms: AtomicU64::new(0),
+            abort_on_timeout: true,
             link: Arc::new(Link {
                 aborted: AtomicBool::new(false),
                 socket: Mutex::new(None),
@@ -81,6 +83,7 @@ impl Settings {
             blocking: AtomicBool::new(true),
             timeout_ms: AtomicU64::new(u64::from(timeout_ms)),
             link: Arc::clone(&self.link),
+            abort_on_timeout: false,
         }
     }
 
@@ -164,7 +167,7 @@ impl Settings {
                 Some(limit) => match tokio::time::timeout(limit, future).await {
                     Ok(result) => result,
                     Err(_) => {
-                        if abort_connection {
+                        if abort_connection && self.abort_on_timeout {
                             self.abort();
                         }
                         Err(super::other(format!(
@@ -449,7 +452,9 @@ where
         Err(_) => {
             // The peer may have received part of the write. Never reuse this
             // connection after an indeterminate partial send.
-            settings.abort();
+            if settings.abort_on_timeout {
+                settings.abort();
+            }
             Err(timed_out())
         }
     }

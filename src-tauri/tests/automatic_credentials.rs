@@ -203,3 +203,234 @@ fn old_global_key_is_migrated_without_destroying_it_or_requiring_a_password() {
     std::fs::remove_file(legacy).unwrap();
     assert_eq!(status(&mut cli(root, "legacy"))["unlocked"], true);
 }
+
+#[test]
+fn netcatty_conflicting_aliases_have_one_disposition_and_repeat_without_duplicates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    keychain(root);
+    let config = root.join("reconcile");
+    std::fs::create_dir_all(&config).unwrap();
+    let original = serde_json::json!({"schema_version":1,"hosts":[
+        {"name":"同名","host":"192.0.2.1","user":"original"},
+        {"name":"bastion","host":"192.0.2.2","user":"jump"}
+    ]});
+    std::fs::write(config.join("hosts.json"), original.to_string()).unwrap();
+    let backup = root.join("reconcile.json");
+    let payload = serde_json::json!({"hosts":[
+        {"id":"one","label":"同名","hostname":"192.0.2.10","username":"worker"},
+        {"id":"two","label":"同名","hostname":"192.0.2.10","username":"other"},
+        {"id":"jump","label":"bastion","hostname":"192.0.2.2","username":"jump"},
+        {"id":"target","label":"目标","hostname":"192.0.2.20","username":"worker","hostChain":{"hostIds":["one"]}},
+        {"id":"missing","label":"缺失依赖","hostname":"192.0.2.30","username":"worker","hostChain":{"hostIds":["absent"]}}
+    ]});
+    std::fs::write(&backup, payload.to_string()).unwrap();
+    let run = |dry: bool| -> Value {
+        let mut cmd = cli(root, "reconcile");
+        cmd.args(["host", "import-netcatty"])
+            .arg(&backup)
+            .args(["--skip-credentials", "--json"]);
+        if dry {
+            cmd.arg("--dry-run");
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let before = std::fs::read(config.join("hosts.json")).unwrap();
+    let preview = run(true);
+    assert_eq!(std::fs::read(config.join("hosts.json")).unwrap(), before);
+    assert_eq!(preview["hostsPlanned"], 5);
+    assert_eq!(
+        preview["hostsImported"],
+        serde_json::json!(["同名-2", "同名-3", "目标", "缺失依赖"])
+    );
+    assert_eq!(
+        preview["hostsSkippedExisting"],
+        serde_json::json!(["bastion"])
+    );
+    assert!(preview["warnings"].to_string().contains("absent"));
+    let applied = run(false);
+    assert_eq!(applied["hostsImported"], preview["hostsImported"]);
+    assert_eq!(
+        applied["hostsSkippedExisting"],
+        preview["hostsSkippedExisting"]
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(config.join("hosts.json")).unwrap()).unwrap();
+    let hosts = saved["hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 6);
+    assert_eq!(
+        hosts.iter().find(|h| h["name"] == "同名").unwrap()["host"],
+        "192.0.2.1"
+    );
+    assert_eq!(
+        hosts.iter().find(|h| h["name"] == "同名-3").unwrap()["user"],
+        "other"
+    );
+    assert_eq!(
+        hosts.iter().find(|h| h["name"] == "目标").unwrap()["jump_host"],
+        "同名-2"
+    );
+    let again = run(false);
+    assert_eq!(again["hostsImported"], serde_json::json!([]));
+    assert_eq!(again["hostsSkippedExisting"].as_array().unwrap().len(), 5);
+    let reread: Value =
+        serde_json::from_slice(&std::fs::read(config.join("hosts.json")).unwrap()).unwrap();
+    assert_eq!(reread["hosts"], saved["hosts"]);
+}
+
+#[test]
+fn netcatty_preview_and_import_preserve_key_identity_and_jump_routes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    keychain(root);
+    let config = root.join("key-reconcile");
+    let keys = config.join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    std::fs::write(keys.join("shared"), "synthetic-old-private-key\n").unwrap();
+    let imported_key = "synthetic-distinct-private-key\n";
+    let external = root.join("external-key");
+    std::fs::write(&external, "synthetic-referenced-key\n").unwrap();
+    let seed = serde_json::json!({"schema_version":1,"hosts":[
+        {"name":"old-hop","host":"192.0.2.1","user":"jump"},
+        {"name":"service","host":"192.0.2.20","user":"worker","jump_host":"old-hop","key_path":keys.join("shared")},
+        {"name":"gap-3","host":"192.0.2.30","user":"worker"}
+    ]});
+    std::fs::write(config.join("hosts.json"), seed.to_string()).unwrap();
+    let backup = root.join("key-reconcile.json");
+    let payload = serde_json::json!({"keys":[
+        {"id":"k","label":"shared","privateKey":imported_key},
+        {"id":"external","label":"external-reference","filePath":external}
+    ],"hosts":[
+        {"id":"new-hop","label":"new-hop","hostname":"192.0.2.2","username":"jump"},
+        {"id":"service","label":"service","hostname":"192.0.2.20","username":"worker","identityFileId":"k","hostChain":{"hostIds":["new-hop"]}},
+        {"id":"gap","label":"gap","hostname":"192.0.2.30","username":"worker"},
+        {"id":"external","label":"reference","hostname":"192.0.2.40","username":"worker","identityFileId":"external"}
+    ]});
+    std::fs::write(&backup, payload.to_string()).unwrap();
+    let run = |dry: bool| -> Value {
+        let mut cmd = cli(root, "key-reconcile");
+        cmd.args(["host", "import-netcatty"])
+            .arg(&backup)
+            .arg("--json");
+        if dry {
+            cmd.arg("--dry-run");
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let snapshot = || {
+        std::fs::read_dir(&config)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = snapshot();
+    let preview = run(true);
+    assert_eq!(snapshot(), before, "preview created config/key lock files");
+    assert_eq!(preview["keysWritten"], serde_json::json!(["shared-2"]));
+    let dispositions = preview["hostsDispositions"].as_array().unwrap();
+    assert_eq!(dispositions.len(), 4);
+    assert_eq!(dispositions[1]["sourceId"], "service");
+    assert_eq!(dispositions[1]["jumpAlias"], "new-hop");
+    assert_eq!(dispositions[2]["disposition"], "skipped_existing");
+
+    assert_eq!(
+        preview["hostsImported"],
+        serde_json::json!(["new-hop", "service-2", "reference"])
+    );
+    assert_eq!(
+        preview["hostsSkippedExisting"],
+        serde_json::json!(["gap-3"])
+    );
+    let applied = run(false);
+    assert_eq!(applied["hostsImported"], preview["hostsImported"]);
+    assert_eq!(applied["keysWritten"], preview["keysWritten"]);
+    assert_eq!(applied["hostsDispositions"], preview["hostsDispositions"]);
+    assert_eq!(
+        std::fs::read_to_string(keys.join("shared")).unwrap(),
+        "synthetic-old-private-key\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(keys.join("shared-2")).unwrap(),
+        imported_key
+    );
+    assert!(!keys.join("external-reference").exists());
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(config.join("hosts.json")).unwrap()).unwrap();
+    let hosts = saved["hosts"].as_array().unwrap();
+    let service = hosts
+        .iter()
+        .find(|host| host["name"] == "service-2")
+        .unwrap();
+    assert_eq!(service["jump_host"], "new-hop");
+    assert_eq!(
+        service["key_path"],
+        serde_json::json!(keys.join("shared-2"))
+    );
+    assert_eq!(
+        hosts
+            .iter()
+            .find(|host| host["name"] == "reference")
+            .unwrap()["key_path"],
+        serde_json::json!(external)
+    );
+    let repeated = run(false);
+    assert_eq!(repeated["hostsImported"], serde_json::json!([]));
+    assert_eq!(repeated["keysWritten"], serde_json::json!([]));
+    assert_eq!(
+        repeated["keysSkippedExisting"],
+        serde_json::json!(["shared-2"])
+    );
+}
+
+#[test]
+fn netcatty_concurrent_imports_do_not_overwrite_the_same_new_alias_or_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    keychain(root);
+    let mut children = Vec::new();
+    for i in [1, 2] {
+        let file = root.join(format!("source-{i}.json"));
+        std::fs::write(&file,serde_json::json!({"keys":[{"id":"key","label":"shared","privateKey":format!("synthetic-key-{i}\n")}],"hosts":[{"id":"host","label":"shared","hostname":format!("192.0.2.{i}"),"username":"fixture","identityFileId":"key"}]}).to_string()).unwrap();
+        let child = cli(root, "concurrent")
+            .args(["host", "import-netcatty"])
+            .arg(&file)
+            .arg("--json")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        children.push(child);
+    }
+    for child in children {
+        let result = child.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let config: Value =
+        serde_json::from_slice(&std::fs::read(root.join("concurrent/hosts.json")).unwrap())
+            .unwrap();
+    let hosts = config["hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 2);
+    for host in hosts {
+        let i = host["host"].as_str().unwrap().rsplit('.').next().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(host["key_path"].as_str().unwrap()).unwrap(),
+            format!("synthetic-key-{i}\n")
+        );
+    }
+}

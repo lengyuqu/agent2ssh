@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::{
     app_state::app_state,
-    embedded_ssh::{connect_embedded_ssh, session_timeout_ms},
+    embedded_ssh::{connect_embedded_ssh_with_config, session_timeout_ms},
     session::resolve_host,
     store::load_config,
     types::{ConnectionStatus, HostProfile},
@@ -22,14 +22,23 @@ use crate::{
 
 /// How often the supervisor probes each retained connection's liveness (K5).
 const PROBE_INTERVAL: Duration = Duration::from_secs(30);
-/// libssh2-level keepalive interval requested on each session, so the protocol
-/// injects its own keepalives between our probes.
-const SSH_KEEPALIVE_SECS: u32 = 15;
+/// Maximum wait for an acknowledged supervisor probe.
+const PROBE_TIMEOUT_MS: u32 = 5_000;
 /// Reconnect backoff bounds (K5): first retry after BASE, doubling up to MAX.
 const RECONNECT_BACKOFF_BASE: Duration = Duration::from_secs(5);
 const RECONNECT_BACKOFF_MAX: Duration = Duration::from_secs(300);
 /// Timeout (seconds) for a reconnect attempt.
 const RECONNECT_TIMEOUT_SECS: u64 = 30;
+const DEFAULT_RETAINED_IDLE_TTL_SECS: u64 = 1800;
+
+fn retained_idle_ttl() -> Duration {
+    Duration::from_secs(
+        std::env::var("AGENT2SSH_RETAINED_IDLE_TTL_SECS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(DEFAULT_RETAINED_IDLE_TTL_SECS),
+    )
+}
 
 /// T2-11: Connection drop signal.
 /// When a connection is dropped, the watch channel sends `false` to all
@@ -66,6 +75,7 @@ pub struct RetainedConnection {
     /// What the connection was made to, so a later edit of the host profile
     /// (another address, user, key or jump host) stops it being lent out.
     profile_key: [u8; 32],
+    last_used: Instant,
 }
 
 /// The parts of a host profile that decide where a connection goes and who it
@@ -91,6 +101,63 @@ fn profile_key(host: &HostProfile) -> [u8; 32] {
         }
     }
     digest.finalize().into()
+}
+
+/// Include all jump profiles and proxy endpoints, as changing either can
+/// change the actual connection without editing the final host profile.
+fn connection_key(host: &HostProfile) -> Result<[u8; 32]> {
+    connection_key_for_config(host, &load_config()?)
+}
+
+fn connection_key_for_config(
+    host: &HostProfile,
+    config: &crate::types::AppConfig,
+) -> Result<[u8; 32]> {
+    let mut digest = Sha256::new();
+    let mut current = host;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        if !seen.insert(&current.name) {
+            return Err(anyhow!("cyclic jump host chain"));
+        }
+        if seen.len() > 5 {
+            return Err(anyhow!("too many nested jump hosts"));
+        }
+        digest.update(profile_key(current));
+        if let Some(id) = current
+            .proxy_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            let proxy = config
+                .proxies
+                .iter()
+                .find(|proxy| proxy.id == id)
+                .ok_or_else(|| anyhow!("unknown proxy profile: {id}"))?;
+            digest.update(serde_json::to_vec(&(
+                &proxy.protocol,
+                &proxy.host,
+                proxy.port,
+                &proxy.username,
+                &proxy.password,
+            ))?);
+        }
+        let Some(jump) = current
+            .jump_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|jump| !jump.is_empty())
+        else {
+            break;
+        };
+        current = config
+            .hosts
+            .iter()
+            .find(|profile| profile.name == jump)
+            .ok_or_else(|| anyhow!("unknown jump host profile: {jump}"))?;
+    }
+    Ok(digest.finalize().into())
 }
 
 type ConnectionHandleSnapshot = (
@@ -128,13 +195,6 @@ async fn per_host_lock(host_name: &str) -> Arc<Mutex<()>> {
         .clone()
 }
 
-/// Apply libssh2 keepalive settings to a freshly established session.
-fn configure_keepalive(session: &Session) {
-    // want_reply=true asks the server to acknowledge, so a dead peer surfaces
-    // sooner via the next `keepalive_send`.
-    session.set_keepalive(true, SSH_KEEPALIVE_SECS);
-}
-
 /// List configured hosts and whether Agent2SSH currently holds an embedded SSH
 /// session for them, including liveness/reconnect state (K5).
 pub async fn list_active_connections() -> Vec<ConnectionStatus> {
@@ -159,9 +219,16 @@ pub async fn list_active_connections() -> Vec<ConnectionStatus> {
                 Some(conn) => {
                     let session_present = conn.session.lock().map(|s| s.is_some()).unwrap_or(false);
                     let health = conn.health.lock().ok();
-                    let healthy = health.as_ref().map(|h| h.healthy).unwrap_or(false);
-                    let reconnecting = health.as_ref().map(|h| h.reconnecting).unwrap_or(false);
-                    let last_error = health.as_ref().and_then(|h| h.last_error.clone());
+                    let usable = conn.session.try_lock().ok().and_then(|slot| slot.as_ref().map(Session::accepts_new_leases)).unwrap_or(false);
+                    let current = config.hosts.iter().find(|host| host.name == name)
+                        .and_then(|host| connection_key_for_config(host, &config).ok()) == Some(conn.profile_key);
+                    let healthy = health.as_ref().is_some_and(|h| h.healthy) && usable && current;
+                    let reconnecting = current && health.as_ref().is_some_and(|h| h.reconnecting);
+                    let last_error = if !current {
+                        Some("host profile changed or was removed; connect again to retain the current profile".into())
+                    } else {
+                        health.as_ref().and_then(|h| h.last_error.clone()).or_else(|| (!usable).then(|| "retained connection is unavailable".into()))
+                    };
                     (session_present, healthy, reconnecting, last_error)
                 }
                 None => (false, false, false, None),
@@ -194,36 +261,56 @@ pub async fn list_active_connections() -> Vec<ConnectionStatus> {
 /// asked to keep open with `ssh_connect` / `agent2ssh` connect is ever lent — so
 /// a caller that never retains a connection behaves exactly as before.
 pub(crate) async fn lease_session(host: &HostProfile, timeout_secs: u64) -> Option<Session> {
-    let (session, health, key) = {
-        let store = connections().lock().await;
-        let conn = store.get(&host.name)?;
-        (conn.session.clone(), conn.health.clone(), conn.profile_key)
-    };
-    if key != profile_key(host) {
+    if !connections().lock().await.contains_key(&host.name) {
+        return None;
+    }
+    let key = connection_key(host).ok()?;
+    let mut store = connections().lock().await;
+    let entry = store.get_mut(&host.name)?;
+    if entry.profile_key != key {
         return None;
     }
     {
-        let health = health.lock().ok()?;
+        let health = entry.health.lock().ok()?;
         if !health.healthy || health.reconnecting {
             return None;
         }
     }
-    // `try_lock`, never `lock`: this runs on an async worker, and a blocking wait
-    // here is a stalled runtime thread. The lock is only ever held to clone the
-    // handle out, so a miss costs one fresh connection, not a wait.
-    let live = session.try_lock().ok()?.as_ref()?.clone();
-    live.authenticated()
-        .then(|| live.lease(session_timeout_ms(timeout_secs)))
+    let live = entry.session.try_lock().ok()?.as_ref()?.clone();
+    if !live.accepts_new_leases() {
+        return None;
+    }
+    entry.last_used = Instant::now();
+    Some(live.lease(session_timeout_ms(timeout_secs)))
 }
 
 /// Manually establish and retain an embedded SSH connection to a specific host.
 pub async fn connect_host(host_name: &str) -> Result<()> {
-    let host = resolve_host(host_name)?;
-    let lock = per_host_lock(&host.name).await;
+    let lock = per_host_lock(host_name).await;
     let _guard = lock.lock().await;
-
-    if connections().lock().await.contains_key(&host.name) {
-        return Ok(());
+    let config = load_config()?;
+    let host = config
+        .hosts
+        .iter()
+        .find(|host| host.name == host_name)
+        .cloned()
+        .ok_or_else(|| anyhow!("unknown host profile: {host_name}"))?;
+    let key = connection_key_for_config(&host, &config)?;
+    {
+        let store = connections().lock().await;
+        if let Some(entry) = store.get(&host.name) {
+            let healthy = entry
+                .health
+                .lock()
+                .is_ok_and(|health| health.healthy && !health.reconnecting);
+            let authenticated = entry
+                .session
+                .try_lock()
+                .is_ok_and(|slot| slot.as_ref().is_some_and(Session::accepts_new_leases));
+            if entry.profile_key == key && healthy && authenticated {
+                return Ok(());
+            }
+        }
     }
 
     // Reserve a lifecycle entry for this connection.
@@ -240,10 +327,15 @@ pub async fn connect_host(host_name: &str) -> Result<()> {
     .map_err(|e| anyhow!("lifecycle reserve failed: {e}"))?;
 
     let host_for_task = host.clone();
-    let session = tokio::task::spawn_blocking(move || connect_embedded_ssh(&host_for_task, 60))
-        .await
-        .map_err(|e| anyhow!("embedded connection task failed: {e}"))??;
-    configure_keepalive(&session);
+    let session = tokio::task::spawn_blocking(move || {
+        connect_embedded_ssh_with_config(&host_for_task, 60, &config)
+    })
+    .await
+    .map_err(|e| anyhow!("embedded connection task failed: {e}"))??;
+    if connection_key(&resolve_host(host_name)?).ok() != Some(key) {
+        session.abort();
+        return Err(anyhow!("connection profile changed while connecting"));
+    }
 
     // Connection is ready — activate the lifecycle entry.
     reservation
@@ -253,7 +345,7 @@ pub async fn connect_host(host_name: &str) -> Result<()> {
     // T2-11: Create drop signal channel (true = connected, false = dropped)
     let (drop_tx, _drop_rx) = watch::channel(true);
 
-    connections().lock().await.insert(
+    let previous = connections().lock().await.insert(
         host.name.clone(),
         RetainedConnection {
             session: Arc::new(StdMutex::new(Some(session))),
@@ -263,9 +355,17 @@ pub async fn connect_host(host_name: &str) -> Result<()> {
             })),
             drop_tx,
             lifecycle_id,
-            profile_key: profile_key(&host),
+            profile_key: key,
+            last_used: Instant::now(),
         },
     );
+    if let Some(old) = previous {
+        // A new explicit connect has replaced the retained owner. Existing
+        // channels keep their old handle until completion; future requests
+        // borrow only the newly authenticated connection.
+        old.drop_tx.send_replace(false);
+        crate::lifecycle::close_and_log(&old.lifecycle_id.to_string(), None);
+    }
 
     ensure_supervisor_running();
     Ok(())
@@ -275,11 +375,18 @@ pub async fn connect_host(host_name: &str) -> Result<()> {
 pub async fn disconnect_host(host_name: &str) -> Result<()> {
     // Remove the connection and retrieve its lifecycle ID so we can
     // close the lifecycle entry by the correct UUID.
-    let lifecycle_id = connections()
-        .lock()
-        .await
-        .remove(host_name)
-        .map(|conn| conn.lifecycle_id);
+    let lock = per_host_lock(host_name).await;
+    let _guard = lock.lock().await;
+    let entry = connections().lock().await.remove(host_name);
+    let lifecycle_id = entry.map(|conn| {
+        conn.drop_tx.send_replace(false);
+        if let Ok(mut slot) = conn.session.lock() {
+            if let Some(session) = slot.take() {
+                session.abort();
+            }
+        }
+        conn.lifecycle_id
+    });
     // Mark the lifecycle entry as Closed (real failures are logged, not
     // swallowed).
     if let Some(id) = lifecycle_id {
@@ -306,8 +413,42 @@ fn ensure_supervisor_running() {
     });
 }
 
+/// Retained sessions are reclaimed after an idle interval. A connection with
+/// an active borrower is refreshed until that borrower releases its handle.
+async fn reap_idle_connections() {
+    reap_idle_connections_at(Instant::now(), retained_idle_ttl()).await;
+}
+
+async fn reap_idle_connections_at(now: Instant, ttl: Duration) {
+    if ttl.is_zero() {
+        return;
+    }
+    let mut store = connections().lock().await;
+    store.retain(|_, entry| retain_if_active(entry, now, ttl));
+}
+
+fn retain_if_active(entry: &mut RetainedConnection, now: Instant, ttl: Duration) -> bool {
+    let Ok(mut slot) = entry.session.try_lock() else {
+        return true;
+    };
+    if slot.as_ref().is_some_and(Session::has_other_handles) {
+        entry.last_used = now;
+        return true;
+    }
+    if now.saturating_duration_since(entry.last_used) < ttl {
+        return true;
+    }
+    if let Some(session) = slot.take() {
+        session.abort();
+    }
+    entry.drop_tx.send_replace(false);
+    crate::lifecycle::close_and_log(&entry.lifecycle_id.to_string(), None);
+    false
+}
+
 /// One supervision pass over all retained connections.
 async fn supervise_all() {
+    reap_idle_connections().await;
     // Snapshot host names + handles so we don't hold the map lock across awaits.
     let handles: Vec<ConnectionHandleSnapshot> = {
         let store = connections().lock().await;
@@ -348,6 +489,22 @@ async fn supervise_one(
     drop_tx: DropSignal,
     key: [u8; 32],
 ) {
+    if !connection_still_retained(name, &session).await {
+        return;
+    }
+    if resolve_host(name)
+        .and_then(|host| connection_key(&host))
+        .ok()
+        != Some(key)
+    {
+        if let Ok(mut state) = health.lock() {
+            state.healthy = false;
+            state.reconnecting = false;
+            state.last_error = Some("host profile changed or was removed".into());
+        }
+        drop_tx.send_replace(false);
+        return;
+    }
     // Probe liveness with a keepalive in a blocking task.
     let probe_session = session.clone();
     let probe = tokio::task::spawn_blocking(move || {
@@ -359,7 +516,12 @@ async fn supervise_one(
             .as_ref()
             .cloned();
         match live {
-            Some(s) => s.keepalive_send().map(|_| ()).map_err(|e| e.to_string()),
+            Some(s) if s.accepts_new_leases() => s
+                .lease(PROBE_TIMEOUT_MS)
+                .keepalive_send()
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            Some(_) => Err("retained connection is no longer eligible for borrowing".into()),
             None => Err("no live session".to_string()),
         }
     })
@@ -384,7 +546,7 @@ async fn supervise_one(
         Ok(Ok(())) => unreachable!(),
     };
     // T2-11: Broadcast connection drop to all subscribers
-    let _ = drop_tx.send(false);
+    drop_tx.send_replace(false);
     let attempt_due = {
         let Ok(mut h) = health.lock() else { return };
         h.healthy = false;
@@ -401,50 +563,60 @@ async fn supervise_one(
         return;
     }
 
-    // Attempt one reconnect (blocking) using the current host profile.
-    let host = match resolve_host(name) {
-        Ok(h) => h,
-        Err(e) => {
-            finish_reconnect(&health, Err(format!("host profile gone: {e}")));
+    // Reconnect using the very snapshot whose identity is checked, so a
+    // jump/proxy edit during authentication cannot mix two configurations.
+    let config = match load_config() {
+        Ok(config) => config,
+        Err(error) => {
+            finish_reconnect(&health, Err(error.to_string()));
             return;
         }
     };
-    if key != profile_key(&host) {
+    let Some(host) = config.hosts.iter().find(|host| host.name == name).cloned() else {
+        finish_reconnect(&health, Err("host profile gone".into()));
+        return;
+    };
+    if connection_key_for_config(&host, &config).ok() != Some(key) {
         finish_reconnect(
             &health,
-            Err("host profile changed; disconnect before retaining it again".into()),
+            Err("host profile changed; connect again to retain it".into()),
         );
         return;
     }
-    let new_session =
-        tokio::task::spawn_blocking(move || connect_embedded_ssh(&host, RECONNECT_TIMEOUT_SECS))
-            .await;
+    let new_session = tokio::task::spawn_blocking(move || {
+        connect_embedded_ssh_with_config(&host, RECONNECT_TIMEOUT_SECS, &config)
+    })
+    .await;
 
     match new_session {
         Ok(Ok(s)) => {
-            configure_keepalive(&s);
             // The entry may have been removed by `disconnect_host` (or replaced
             // by a fresh `connect_host`) while the reconnect was in flight.
             // Writing into the orphaned slot would leak the fresh session and
             // the `restored` signal would contradict the explicit disconnect.
-            if connection_still_retained(name, &session).await {
-                if let Ok(mut guard) = session.lock() {
-                    *guard = Some(s);
+            let current = resolve_host(name)
+                .and_then(|host| connection_key(&host))
+                .ok()
+                == Some(key);
+            let mut candidate = Some(s);
+            if current {
+                let store = connections().lock().await;
+                if store
+                    .get(name)
+                    .is_some_and(|entry| Arc::ptr_eq(&entry.session, &session))
+                {
+                    if let Ok(mut guard) = session.lock() {
+                        *guard = candidate.take();
+                        drop_tx.send_replace(true);
+                        finish_reconnect(&health, Ok(()));
+                    }
                 }
-                // T2-11: Broadcast connection restored
-                let _ = drop_tx.send(true);
-                finish_reconnect(&health, Ok(()));
-            } else {
-                // Disconnect the fresh session outside the map lock so it
-                // doesn't linger until the Arc chain is torn down.
-                let _ = tokio::task::spawn_blocking(move || {
-                    s.set_timeout(500);
-                    let _ = s.disconnect(None, "connection removed", None);
-                })
-                .await;
+            }
+            if let Some(unused) = candidate {
+                unused.abort();
                 finish_reconnect(
                     &health,
-                    Err("connection removed during reconnect".to_string()),
+                    Err("connection removed or changed during reconnect".to_string()),
                 );
             }
         }
@@ -536,6 +708,74 @@ mod tests {
         }
     }
 
+    #[test]
+    fn changing_a_jump_or_proxy_changes_the_retained_identity() {
+        let mut final_host = host("target");
+        final_host.jump_host = Some("jump".into());
+        let mut jump = host("jump");
+        jump.proxy_id = Some("proxy".into());
+        let mut config = crate::types::AppConfig::default();
+        config.hosts.push(jump);
+        config.proxies.push(crate::types::ProxyProfile {
+            id: "proxy".into(),
+            name: "local".into(),
+            protocol: crate::types::ProxyProtocol::Socks5,
+            host: "127.0.0.1".into(),
+            port: 1080,
+            username: None,
+            password: None,
+        });
+        let base = connection_key_for_config(&final_host, &config).unwrap();
+        config.proxies[0].port = 1081;
+        assert_ne!(
+            connection_key_for_config(&final_host, &config).unwrap(),
+            base
+        );
+        config.proxies[0].port = 1080;
+        config.hosts[0].user = Some("another".into());
+        assert_ne!(
+            connection_key_for_config(&final_host, &config).unwrap(),
+            base
+        );
+        config.hosts[0].jump_host = Some("jump".into());
+        assert!(connection_key_for_config(&final_host, &config).is_err());
+    }
+
+    #[tokio::test]
+    async fn idle_reaper_keeps_a_borrower_then_reclaims_its_connection() {
+        let session = Session::new().unwrap();
+        let borrowed = session.lease(1000);
+        let now = Instant::now();
+        let (drop_tx, mut drop_rx) = watch::channel(true);
+        let lifecycle_id = Uuid::new_v4();
+        let lifecycle = crate::app_state::lifecycle();
+        crate::lifecycle::LifecycleRegistry::reserve(
+            &lifecycle,
+            &lifecycle_id.to_string(),
+            crate::app_state::ResourceKind::Connection,
+            crate::app_state::ResourceOwner::Headless(Uuid::new_v4()),
+        )
+        .unwrap()
+        .activate()
+        .unwrap();
+        let mut entry = RetainedConnection {
+            session: Arc::new(StdMutex::new(Some(session))),
+            health: Arc::new(StdMutex::new(ConnectionHealth::default())),
+            drop_tx,
+            lifecycle_id,
+            profile_key: [0; 32],
+            last_used: now - Duration::from_secs(60),
+        };
+        assert!(retain_if_active(&mut entry, now, Duration::from_secs(30)));
+        drop(borrowed);
+        assert!(!retain_if_active(
+            &mut entry,
+            now + Duration::from_secs(31),
+            Duration::from_secs(30)
+        ));
+        assert!(!*drop_rx.borrow_and_update());
+    }
+
     #[tokio::test]
     async fn nothing_is_lent_for_a_host_that_was_never_retained() {
         assert!(lease_session(&host("never-retained-xyz"), 30)
@@ -560,11 +800,11 @@ mod tests {
         assert!(*rx.borrow(), "initial state should be connected");
 
         // Simulate connection drop
-        let _ = tx.send(false);
+        tx.send_replace(false);
         assert!(!*rx.borrow(), "should reflect drop after send(false)");
 
         // Simulate reconnection
-        let _ = tx.send(true);
+        tx.send_replace(true);
         assert!(*rx.borrow(), "should reflect restore after send(true)");
     }
 
@@ -592,6 +832,7 @@ mod tests {
                 // Any stable value: this test exercises the map/session-Arc
                 // race, not the profile-change guard.
                 profile_key: [0u8; 32],
+                last_used: Instant::now(),
             },
         );
         assert!(
@@ -616,6 +857,7 @@ mod tests {
                 drop_tx: watch::channel(true).0,
                 lifecycle_id: Uuid::new_v4(),
                 profile_key: [0u8; 32],
+                last_used: Instant::now(),
             },
         );
         assert!(

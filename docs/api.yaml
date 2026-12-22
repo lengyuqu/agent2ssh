@@ -562,21 +562,49 @@ components:
       required: [host, local_path, remote_path]
       properties:
         host:        { type: string }
+        source: { type: string, nullable: true }
+        timeout_secs: { type: integer, default: 60, description: "Connection and individual SFTP request timeout in seconds" }
         local_path:  { type: string }
         remote_path: { type: string }
         resume:      { type: boolean, default: false, description: "K6: append from the remote file's current length instead of re-sending from byte 0" }
-        transfer_id: { type: string, nullable: true, description: "K6: opaque id that registers a cancel flag inside the process running the transfer. Nothing in this API can flip that flag — the only entry point is the desktop app's `sftp_cancel` IPC, in the same process — so an id passed to this route does not make the upload cancellable over HTTP. Absent means no flag is registered at all." }
+        transfer_id: { type: string, nullable: true, description: "K6: opaque id that registers a cancel flag inside the process running the transfer. Simultaneous duplicate IDs are rejected. Nothing in this API can flip that flag — the only entry point is the desktop app's `sftp_cancel` IPC, in the same process — so an id passed to this route does not make the upload cancellable over HTTP. Absent means no flag is registered at all." }
 
     SftpDownloadRequest:
       type: object
       required: [host, remote_path, local_path]
       properties:
         host:        { type: string }
+        source: { type: string, nullable: true }
+        timeout_secs: { type: integer, default: 60, description: "Connection and individual SFTP request timeout in seconds" }
         remote_path: { type: string }
         local_path:  { type: string }
         resume:      { type: boolean, default: false, description: "K6: continue an interrupted download from the bytes already on disk instead of re-fetching from byte 0. The partial file is `<local_path>.part`; when there is none, a `<local_path>` left by an earlier run is renamed to it and continued. When the bytes on disk already reach or exceed the remote size, the transfer restarts from 0 rather than appending a corrupt tail." }
-        transfer_id: { type: string, nullable: true, description: "K6: opaque id that registers a cancel flag inside the process running the transfer. As with uploads, only the desktop app's `sftp_cancel` IPC in that same process can flip it; there is no HTTP cancel route, so passing an id here does not make the download cancellable." }
+        transfer_id: { type: string, nullable: true, description: "K6: opaque id that registers a cancel flag inside the process running the transfer. Simultaneous duplicate IDs are rejected. As with uploads, only the desktop app's `sftp_cancel` IPC in that same process can flip it; there is no HTTP cancel route, so passing an id here does not make the download cancellable." }
         max_mb:      { type: integer, nullable: true, description: "G8: hard cap on the remote file size in MiB (100 when absent); larger files are refused with advice to use scp/rsync" }
+
+    SftpReadResult:
+      type: object
+      required: [path, offset, next_offset, truncated, content_base64, encoding, utf8_text, sha256]
+      properties:
+        path: { type: string }
+        offset: { type: integer }
+        next_offset: { type: integer }
+        truncated: { type: boolean, description: "More file bytes are available after next_offset" }
+        size: { type: integer, nullable: true }
+        modified_unix: { type: integer, nullable: true }
+        content_base64: { type: string }
+        encoding: { type: string, enum: [base64] }
+        utf8_text: { type: boolean, description: "Page is valid UTF-8 and contains no NUL bytes; a split multibyte sequence can make it false" }
+        sha256: { type: string, description: "Digest of this returned page" }
+
+    SftpWriteResult:
+      type: object
+      required: [path, size, sha256, replaced]
+      properties:
+        path: { type: string }
+        size: { type: integer }
+        sha256: { type: string }
+        replaced: { type: boolean }
 
     SftpResult:
       type: object
@@ -2148,6 +2176,9 @@ paths:
                       latest test and business delivery results for the current
                       revision (both null after a daemon restart). The two
                       capabilities are independent.
+                      `sftp.retained` advertises daemon-owned ordinary SFTP on matching retained
+                      connections with caller source and transport timeouts. `sftp.content`
+                      adds direct bounded byte reads and exclusive creation or conditional replacement.
                       An absent array advertises no capabilities.
                     example: [secrets.unlock, hosts.write, hosts.import_path, hosts.fingerprint, keys.manage, passphrase-cache.write]
                   config_dir_available: { type: boolean }
@@ -3295,6 +3326,21 @@ paths:
                   hostsPlanned: { type: integer }
                   hostsImported: { type: array, items: { type: string } }
                   hostsSkippedExisting: { type: array, items: { type: string } }
+                  hostsDispositions:
+                    type: array
+                    description: One planned or applied disposition per source record. Source ordering and duplicate labels are preserved.
+                    items:
+                      type: object
+                      properties:
+                        sourceId: { type: string }
+                        sourceLabel: { type: string }
+                        hostname: { type: string }
+                        port: { type: integer }
+                        username: { type: string, nullable: true }
+                        alias: { type: string }
+                        disposition: { type: string, enum: [imported, skipped_existing] }
+                        keyId: { type: string, nullable: true }
+                        jumpAlias: { type: string, nullable: true }
                   hostsRenamed: { type: array, items: { type: array, items: { type: string } } }
                   keysWritten: { type: array, items: { type: string } }
                   keysSkippedExisting: { type: array, items: { type: string } }
@@ -4877,17 +4923,10 @@ paths:
       description: |
         Applies bearer-token scope, execution gate, execution limits, effective
         risk, and approval policy using an `sftp upload ...` operation string.
-        The transfer that follows has no caller-facing timeout parameter —
-        `SftpUploadRequest` carries no `timeout_secs`, unlike `SftpDirBody` — and
-        runs on an implicit 60-second connection budget that
-        `connect_embedded_ssh` splits into a 30-second cap on dialling
-        (`timeout_secs.min(30)`), a 60-second TCP read/write socket timeout, and
-        a 60-second SSH request timeout. A transfer that outlives that budget
-        surfaces as this operation's 400 carrying the transport error, not as a
-        status of its own. `transfer_id` is accepted and registered, but buys
-        nothing over HTTP today: the only cancellation entry point is the
-        desktop `sftp_cancel` command, so a daemon caller cannot cancel an upload
-        in flight and `resume` is the only way back into a partial transfer.
+        The operation borrows a retained matching SSH connection when available.
+        `timeout_secs` bounds connection/subsystem opening and individual request waits.
+        `transfer_id` is registered within the daemon. Ordinary transfers have no
+        HTTP cancellation endpoint; `resume` can continue a partial transfer.
       requestBody:
         required: true
         content:
@@ -4994,6 +5033,139 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /sftp/read:
+    post:
+      summary: Read a bounded remote file byte range
+      description: Applies the shared execution gate, scope, risk and approval policy. Requires sftp.content capability. Base64 preserves arbitrary bytes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, path]
+              properties:
+                host: { type: string }
+                path: { type: string }
+                source: { type: string, nullable: true }
+                timeout_secs: { type: integer, default: 60 }
+                offset: { type: integer, minimum: 0, default: 0 }
+                max_bytes: { type: integer, minimum: 1, maximum: 5242880, default: 262144 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SftpReadResult" }
+        "400":
+          description: The request is invalid or the file operation failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval timed out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution gate paused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit exceeded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /sftp/write:
+    post:
+      summary: Create or replace a remote file directly
+      description: Applies the shared execution gate, scope, risk and approval policy. Requires sftp.content capability. Base64 preserves arbitrary bytes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, path, content_base64]
+              properties:
+                host: { type: string }
+                path: { type: string }
+                source: { type: string, nullable: true }
+                timeout_secs: { type: integer, default: 60 }
+                content_base64: { type: string, description: "Base64 of at most 5 MiB of bytes" }
+                expected_sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$', description: "Prior full-file SHA-256 for overwrite; omit for exclusive creation" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SftpWriteResult" }
+        "400":
+          description: The request is invalid or the file operation failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval timed out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Encoded request exceeds the 8 MiB HTTP body limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "415":
+          description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match this schema. Rejected by the `Json` extractor before the handler runs; a syntax error instead arrives as 400.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution gate paused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit exceeded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /sftp/ls:
     post:
       summary: List a remote directory
@@ -5007,7 +5179,9 @@ paths:
               required: [host, path]
               properties:
                 host: { type: string }
+                source: { type: string, nullable: true }
                 path: { type: string }
+                timeout_secs: { type: integer, default: 60 }
       responses:
         "200":
           content:
@@ -5067,7 +5241,9 @@ paths:
               required: [host, path]
               properties:
                 host: { type: string }
+                source: { type: string, nullable: true }
                 path: { type: string }
+                timeout_secs: { type: integer, default: 60 }
       responses:
         "200":
           content:
@@ -5127,7 +5303,9 @@ paths:
               required: [host, path]
               properties:
                 host: { type: string }
+                source: { type: string, nullable: true }
                 path: { type: string }
+                timeout_secs: { type: integer, default: 60 }
       responses:
         "200":
           content:
@@ -5187,8 +5365,10 @@ paths:
               required: [host, old_path, new_path]
               properties:
                 host: { type: string }
+                source: { type: string, nullable: true }
                 old_path: { type: string }
                 new_path: { type: string }
+                timeout_secs: { type: integer, default: 60 }
       responses:
         "200":
           content:
@@ -5248,7 +5428,9 @@ paths:
               required: [host, path]
               properties:
                 host: { type: string }
+                source: { type: string, nullable: true }
                 path: { type: string }
+                timeout_secs: { type: integer, default: 60 }
       responses:
         "200":
           content:
@@ -5308,7 +5490,9 @@ paths:
               required: [host, path]
               properties:
                 host: { type: string }
+                source: { type: string, nullable: true }
                 path: { type: string }
+                timeout_secs: { type: integer, default: 60 }
       responses:
         "200":
           content:
@@ -5377,6 +5561,7 @@ paths:
               required: [host, path]
               properties:
                 host: { type: string }
+                source: { type: string, nullable: true }
                 path: { type: string }
                 timeout_secs:
                   type: integer

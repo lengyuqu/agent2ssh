@@ -16,6 +16,8 @@ pub(super) enum McpTool {
     SshExecCompare,
     SshAudit,
     SshAuditExport,
+    SshSftpRead,
+    SshSftpWrite,
     SshSftpLs,
     SshSftpStat,
     SshSftpMkdir,
@@ -129,6 +131,8 @@ fn tool_kind(name: &str) -> Option<McpTool> {
         "ssh_exec_compare" => Some(McpTool::SshExecCompare),
         "ssh_audit" => Some(McpTool::SshAudit),
         "ssh_audit_export" => Some(McpTool::SshAuditExport),
+        "ssh_sftp_read" => Some(McpTool::SshSftpRead),
+        "ssh_sftp_write" => Some(McpTool::SshSftpWrite),
         "ssh_sftp_ls" => Some(McpTool::SshSftpLs),
         "ssh_sftp_stat" => Some(McpTool::SshSftpStat),
         "ssh_sftp_mkdir" => Some(McpTool::SshSftpMkdir),
@@ -390,6 +394,31 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     }
                 },
                 {
+                    "name": "ssh_sftp_read",
+                    "description": "Read a bounded byte range directly over SFTP. Base64 is lossless across UTF-8 and binary page boundaries; sha256 describes the returned bytes.",
+                    "inputSchema": {
+                        "type": "object", "required": ["host", "path"],
+                        "properties": {
+                            "host": { "type": "string" }, "path": { "type": "string" },
+                            "offset": { "type": "integer", "minimum": 0 },
+                            "max_bytes": { "type": "integer", "minimum": 1, "maximum": 5242880, "default": 262144 },
+                            "timeout_secs": { "type": "integer", "minimum": 1 }
+                        }
+                    }
+                },
+                {
+                    "name": "ssh_sftp_write",
+                    "description": "Write up to 5 MiB directly over SFTP using base64. Create exclusively, or replace with the expected full-file SHA-256; preserves prior permissions on replacement.",
+                    "inputSchema": {
+                        "type": "object", "required": ["host", "path", "content_base64"],
+                        "properties": {
+                            "host": { "type": "string" }, "path": { "type": "string" },
+                            "content_base64": { "type": "string" }, "expected_sha256": { "type": "string" },
+                            "timeout_secs": { "type": "integer", "minimum": 1 }
+                        }
+                    }
+                },
+                {
                     "name": "ssh_sftp_ls",
                     "description": "List a remote directory via embedded SFTP.",
                     "inputSchema": {
@@ -490,7 +519,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "properties": {
                             "host":        { "type": "string", "description": "Host profile alias." },
                             "local_path":  { "type": "string", "description": "Local file path to upload." },
-                            "remote_path": { "type": "string", "description": "Destination path on the remote host." }
+                            "remote_path": { "type": "string", "description": "Destination path on the remote host." },
+                            "resume": { "type": "boolean" }, "transfer_id": { "type": "string" }, "timeout_secs": { "type": "integer" }
                         }
                     }
                 },
@@ -504,6 +534,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "host":        { "type": "string", "description": "Host profile alias." },
                             "remote_path": { "type": "string", "description": "Remote file path to download." },
                             "local_path":  { "type": "string", "description": "Local destination path." },
+                            "resume": { "type": "boolean" }, "transfer_id": { "type": "string" }, "timeout_secs": { "type": "integer" },
                             "max_mb":      { "type": "integer", "description": "Hard cap on the remote file size in MiB (default 100). Larger files are rejected with guidance to use scp/rsync." }
                         }
                     }

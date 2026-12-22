@@ -1334,6 +1334,8 @@ fn derive_audit_action(command: &str) -> Option<String> {
         Some("sftp_stat".into())
     } else if lower.starts_with("sftp read") {
         Some("sftp_read".into())
+    } else if lower.starts_with("sftp write") {
+        Some("sftp_write".into())
     } else if lower.starts_with("sftp walk") {
         Some("sftp_walk".into())
     } else if lower.starts_with("forward add") || lower.starts_with("forward add-multi") {

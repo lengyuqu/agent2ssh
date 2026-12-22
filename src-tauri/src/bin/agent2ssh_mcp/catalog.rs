@@ -2,7 +2,7 @@
 //!
 //! Every tool in a `tools/list` answer is paid for in the model's context on
 //! every turn of every session, whether or not it is ever called. The registry
-//! holds 76 tools — about 36 KB, roughly 10k tokens — and an agent that runs
+//! holds 78 tools — about 36 KB, roughly 10k tokens — and an agent that runs
 //! commands and moves files uses a couple of dozen of them. The rest (redaction
 //! and highlight rules, SSH algorithm preferences, team-config sync, webhook
 //! setup, metrics) are configuration a person does in the desktop app.
@@ -97,6 +97,8 @@ const CATALOG: &[(&str, Group, u8)] = &[
     ("ssh_ping", Core, RO),
     ("ssh_risk_check", Core, RO | LOCAL),
     ("ssh_audit", Core, RO | LOCAL),
+    ("ssh_sftp_read", Core, RO),
+    ("ssh_sftp_write", Core, 0),
     ("ssh_sftp_ls", Core, RO),
     ("ssh_sftp_stat", Core, RO),
     ("ssh_sftp_mkdir", Core, ADD | IDEM),
@@ -391,6 +393,35 @@ mod tests {
         ] {
             assert!(names.contains(must), "{must} is not in the default list");
         }
+    }
+
+    // Feasibility check for F04: a session-owned profile can be updated and
+    // re-enumerated without mutating another session or requiring a second registry.
+    #[test]
+    fn a_session_profile_can_merge_groups_without_changing_another_profile() {
+        let definitions = super::super::agent2ssh_mcp_tools::tool_definitions();
+        let mut session = Profile::parse(None);
+        let another = Profile::parse(None);
+        let old = listed_tools(definitions.clone(), &session);
+        for raw in ["ops", "ops", "unknown"] {
+            if let Some(group) = Group::parse(raw).filter(|group| !session.lists(*group)) {
+                session.groups.push(group);
+            }
+        }
+        let updated = listed_tools(definitions.clone(), &session);
+        assert_eq!(
+            updated,
+            listed_tools(definitions.clone(), &Profile::parse(Some("ops")))
+        );
+        assert_eq!(updated.len() - old.len(), 14);
+        assert_eq!(listed_tools(definitions.clone(), &another), old);
+        assert!(updated
+            .iter()
+            .any(|tool| tool["name"] == "ssh_forward_list"));
+        assert_eq!(
+            listed_tools(definitions, &Profile::parse(Some("all"))).len(),
+            78
+        );
     }
 
     #[test]

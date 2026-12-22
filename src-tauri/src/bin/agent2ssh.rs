@@ -740,6 +740,28 @@ enum HostCommands {
 
 #[derive(Debug, Subcommand)]
 enum SftpCommands {
+    /// Read an exact byte range directly. Outputs JSON with base64 content and offsets.
+    Read {
+        #[arg(add = ArgValueCandidates::new(host_candidates))]
+        host: String,
+        path: String,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        #[arg(long)]
+        max_bytes: Option<usize>,
+        #[arg(long)]
+        timeout_secs: Option<u64>,
+    },
+    /// Create a remote file using raw bytes from stdin, or replace with its expected SHA-256.
+    Write {
+        #[arg(add = ArgValueCandidates::new(host_candidates))]
+        host: String,
+        path: String,
+        #[arg(long)]
+        expected_sha256: Option<String>,
+        #[arg(long)]
+        timeout_secs: Option<u64>,
+    },
     /// Upload a local file to the remote host
     Put {
         #[arg(add = ArgValueCandidates::new(host_candidates))]
@@ -2307,7 +2329,7 @@ async fn async_main() -> Result<()> {
                     );
                     if !report.hosts_renamed.is_empty() {
                         for (from, to) in &report.hosts_renamed {
-                            println!("  renamed {from} → {to} (label repeated in the backup)");
+                            println!("  renamed {from} → {to} (alias occupied)");
                         }
                     }
                     println!(
@@ -2604,6 +2626,62 @@ async fn async_main() -> Result<()> {
             }
         }
         Commands::Sftp { command } => match command {
+            SftpCommands::Read {
+                host,
+                path,
+                offset,
+                max_bytes,
+                timeout_secs,
+            } => {
+                let source = source_from_transport();
+                authorize_local_operation(&host, &format!("sftp read {path}"), false, &source)
+                    .await?;
+                let result = agent2ssh::core::sftp_read_content_core(
+                    agent2ssh::types::SftpReadRequest {
+                        host,
+                        path,
+                        offset,
+                        max_bytes,
+                        timeout_secs,
+                    },
+                    Some(source),
+                )
+                .await?;
+                println!("{}", serde_json::to_string(&result)?);
+            }
+            SftpCommands::Write {
+                host,
+                path,
+                expected_sha256,
+                timeout_secs,
+            } => {
+                use base64::Engine;
+                use std::io::Read;
+                let source = source_from_transport();
+                authorize_local_operation(&host, &format!("sftp write {path}"), false, &source)
+                    .await?;
+                let cap = agent2ssh::types::SFTP_CONTENT_MAX_BYTES;
+                let mut data = Vec::new();
+                std::io::stdin()
+                    .take(cap as u64 + 1)
+                    .read_to_end(&mut data)?;
+                if data.len() > cap {
+                    return Err(anyhow::anyhow!("content exceeds the {cap}-byte limit"));
+                }
+                let result = agent2ssh::core::sftp_write_content_core(
+                    agent2ssh::types::SftpWriteRequest {
+                        host,
+                        path,
+                        content_base64: base64::engine::general_purpose::STANDARD.encode(&data),
+                        expected_sha256,
+                        timeout_secs,
+                    },
+                    Some(source),
+                )
+                .await?;
+                println!("{}", serde_json::to_string(&result)?);
+            }
+
             SftpCommands::Put {
                 host,
                 local,

@@ -1444,6 +1444,8 @@ struct SftpDirBody {
     host: String,
     path: String,
     #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
     timeout_secs: Option<u64>,
 }
 /// Body for `/sftp/rename`, which needs both endpoints.
@@ -1452,6 +1454,19 @@ struct SftpRenameBody {
     host: String,
     old_path: String,
     new_path: String,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+}
+#[derive(Deserialize)]
+struct SftpTransferBody<T> {
+    #[serde(flatten)]
+    request: T,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
 }
 #[derive(Deserialize)]
 struct SessionOpenBody {
@@ -1611,7 +1626,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "netcatty.import", "sftp.terminal.read", "sftp.terminal.resume",
+                         "secrets.change-password", "forwards.stats", "netcatty.import", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content",
                          "playbooks.write", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
@@ -3215,19 +3230,81 @@ async fn terminal_sftp_operation(
     outcome.map(Json).map_err(terminal_sftp::operation_failure)
 }
 
+#[derive(Deserialize)]
+struct SftpContentBody<T> {
+    #[serde(flatten)]
+    request: T,
+    #[serde(default)]
+    source: Option<String>,
+}
+async fn sftp_read_content(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<SftpContentBody<SftpReadRequest>>,
+) -> Result<Json<SftpReadResult>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    let req = body.request;
+    let command = format!("sftp read {}", req.path);
+    let pf = preflight_guarded_request(
+        &s,
+        &auth,
+        &req.host,
+        host_tags(&req.host),
+        source_or_env_for_request(body.source, "daemon")?,
+        &command,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await?;
+    sftp_read_content_core(req, Some(pf.source))
+        .await
+        .map(Json)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))
+}
+
+async fn sftp_write_content(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<SftpContentBody<SftpWriteRequest>>,
+) -> Result<Json<SftpWriteResult>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    let req = body.request;
+    let command = format!("sftp write {}", req.path);
+    let pf = preflight_guarded_request(
+        &s,
+        &auth,
+        &req.host,
+        host_tags(&req.host),
+        source_or_env_for_request(body.source, "daemon")?,
+        &command,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await?;
+    sftp_write_content_core(req, Some(pf.source))
+        .await
+        .map(Json)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))
+}
+
 async fn sftp_upload(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(req): Json<SftpUploadRequest>,
+    Json(body): Json<SftpTransferBody<SftpUploadRequest>>,
 ) -> Result<Json<SftpResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    let req = body.request;
     let command = format!("sftp upload {} -> {}", req.local_path, req.remote_path);
     let pf = preflight_guarded_request(
         &s,
         &auth,
         &req.host,
         host_tags(&req.host),
-        source_from_transport(),
+        source_or_env_for_request(body.source.clone(), "daemon")?,
         &command,
         None,
         false,
@@ -3236,24 +3313,25 @@ async fn sftp_upload(
     )
     .await?;
     let source = pf.source;
-    sftp_upload_core_with_source(req, Some(source))
+    sftp_upload_core_with_options(req, Some(source), body.timeout_secs)
         .await
         .map(Json)
-        .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))
 }
 async fn sftp_download(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(req): Json<SftpDownloadRequest>,
+    Json(body): Json<SftpTransferBody<SftpDownloadRequest>>,
 ) -> Result<Json<SftpResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    let req = body.request;
     let command = format!("sftp download {} -> {}", req.remote_path, req.local_path);
     let pf = preflight_guarded_request(
         &s,
         &auth,
         &req.host,
         host_tags(&req.host),
-        source_from_transport(),
+        source_or_env_for_request(body.source.clone(), "daemon")?,
         &command,
         None,
         false,
@@ -3262,10 +3340,10 @@ async fn sftp_download(
     )
     .await?;
     let source = pf.source;
-    sftp_download_core_with_source(req, Some(source))
+    sftp_download_core_with_options(req, Some(source), body.timeout_secs)
         .await
         .map(Json)
-        .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))
 }
 async fn sftp_ls(
     State(s): State<AppState>,
@@ -3274,12 +3352,12 @@ async fn sftp_ls(
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let command = format!("sftp ls {}", body.path);
-    let PreflightResult { source, risk, .. } = preflight_guarded_request(
+    let PreflightResult { source, .. } = preflight_guarded_request(
         &s,
         &auth,
         &body.host,
         host_tags(&body.host),
-        source_from_transport(),
+        source_or_env_for_request(body.source.clone(), "daemon")?,
         &command,
         None,
         false,
@@ -3287,34 +3365,9 @@ async fn sftp_ls(
         None,
     )
     .await?;
-    let started = Instant::now();
-    match sftp_ls_core_with_source(&body.host, &body.path, None, Some(source.clone())).await {
-        Ok(result) => {
-            append_operation_audit(
-                &source,
-                &body.host,
-                &command,
-                risk,
-                result.exit_code,
-                started.elapsed().as_millis(),
-                None,
-            );
-            Ok(Json(result))
-        }
-        Err(e) => {
-            let message = e.to_string();
-            append_operation_audit(
-                &source,
-                &body.host,
-                &command,
-                risk,
-                None,
-                started.elapsed().as_millis(),
-                Some(&message),
-            );
-            Err(err(StatusCode::BAD_REQUEST, e))
-        }
-    }
+    finish_sftp_operation(
+        sftp_ls_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source)).await,
+    )
 }
 async fn sftp_stat(
     State(s): State<AppState>,
@@ -3323,12 +3376,12 @@ async fn sftp_stat(
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let command = format!("sftp stat {}", body.path);
-    let PreflightResult { source, risk, .. } = preflight_guarded_request(
+    let PreflightResult { source, .. } = preflight_guarded_request(
         &s,
         &auth,
         &body.host,
         host_tags(&body.host),
-        source_from_transport(),
+        source_or_env_for_request(body.source.clone(), "daemon")?,
         &command,
         None,
         false,
@@ -3336,34 +3389,9 @@ async fn sftp_stat(
         None,
     )
     .await?;
-    let started = Instant::now();
-    match sftp_stat_core_with_source(&body.host, &body.path, None, Some(source.clone())).await {
-        Ok(result) => {
-            append_operation_audit(
-                &source,
-                &body.host,
-                &command,
-                risk,
-                result.exit_code,
-                started.elapsed().as_millis(),
-                None,
-            );
-            Ok(Json(result))
-        }
-        Err(e) => {
-            let message = e.to_string();
-            append_operation_audit(
-                &source,
-                &body.host,
-                &command,
-                risk,
-                None,
-                started.elapsed().as_millis(),
-                Some(&message),
-            );
-            Err(err(StatusCode::BAD_REQUEST, e))
-        }
-    }
+    finish_sftp_operation(
+        sftp_stat_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source)).await,
+    )
 }
 async fn sftp_mkdir(
     State(s): State<AppState>,
@@ -3372,12 +3400,12 @@ async fn sftp_mkdir(
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let command = format!("sftp mkdir {}", body.path);
-    let PreflightResult { source, risk, .. } = preflight_guarded_request(
+    let PreflightResult { source, .. } = preflight_guarded_request(
         &s,
         &auth,
         &body.host,
         host_tags(&body.host),
-        source_from_transport(),
+        source_or_env_for_request(body.source.clone(), "daemon")?,
         &command,
         None,
         false,
@@ -3385,34 +3413,9 @@ async fn sftp_mkdir(
         None,
     )
     .await?;
-    let started = Instant::now();
-    match sftp_mkdir_core_with_source(&body.host, &body.path, None, Some(source.clone())).await {
-        Ok(result) => {
-            append_operation_audit(
-                &source,
-                &body.host,
-                &command,
-                risk,
-                result.exit_code,
-                started.elapsed().as_millis(),
-                None,
-            );
-            Ok(Json(result))
-        }
-        Err(e) => {
-            let message = e.to_string();
-            append_operation_audit(
-                &source,
-                &body.host,
-                &command,
-                risk,
-                None,
-                started.elapsed().as_millis(),
-                Some(&message),
-            );
-            Err(err(StatusCode::BAD_REQUEST, e))
-        }
-    }
+    finish_sftp_operation(
+        sftp_mkdir_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source)).await,
+    )
 }
 
 /// Shared body of the four destructive SFTP handlers below.
@@ -3430,12 +3433,12 @@ async fn sftp_rename(
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let command = format!("sftp rename {} -> {}", body.old_path, body.new_path);
-    let PreflightResult { source, risk, .. } = preflight_guarded_request(
+    let PreflightResult { source, .. } = preflight_guarded_request(
         &s,
         &auth,
         &body.host,
         host_tags(&body.host),
-        source_from_transport(),
+        source_or_env_for_request(body.source.clone(), "daemon")?,
         &command,
         None,
         false,
@@ -3443,16 +3446,15 @@ async fn sftp_rename(
         None,
     )
     .await?;
-    let started = Instant::now();
     let outcome = sftp_rename_core_with_source(
         &body.host,
         &body.old_path,
         &body.new_path,
-        None,
+        body.timeout_secs,
         Some(source.clone()),
     )
     .await;
-    finish_sftp_operation(outcome, &source, &body.host, &command, risk, started)
+    finish_sftp_operation(outcome)
 }
 
 async fn sftp_rm(
@@ -3462,12 +3464,12 @@ async fn sftp_rm(
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let command = format!("sftp rm {}", body.path);
-    let PreflightResult { source, risk, .. } = preflight_guarded_request(
+    let PreflightResult { source, .. } = preflight_guarded_request(
         &s,
         &auth,
         &body.host,
         host_tags(&body.host),
-        source_from_transport(),
+        source_or_env_for_request(body.source.clone(), "daemon")?,
         &command,
         None,
         false,
@@ -3475,10 +3477,14 @@ async fn sftp_rm(
         None,
     )
     .await?;
-    let started = Instant::now();
-    let outcome =
-        sftp_remove_file_core_with_source(&body.host, &body.path, None, Some(source.clone())).await;
-    finish_sftp_operation(outcome, &source, &body.host, &command, risk, started)
+    let outcome = sftp_remove_file_core_with_source(
+        &body.host,
+        &body.path,
+        body.timeout_secs,
+        Some(source.clone()),
+    )
+    .await;
+    finish_sftp_operation(outcome)
 }
 
 async fn sftp_rmdir(
@@ -3488,12 +3494,12 @@ async fn sftp_rmdir(
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let command = format!("sftp rmdir {}", body.path);
-    let PreflightResult { source, risk, .. } = preflight_guarded_request(
+    let PreflightResult { source, .. } = preflight_guarded_request(
         &s,
         &auth,
         &body.host,
         host_tags(&body.host),
-        source_from_transport(),
+        source_or_env_for_request(body.source.clone(), "daemon")?,
         &command,
         None,
         false,
@@ -3501,10 +3507,14 @@ async fn sftp_rmdir(
         None,
     )
     .await?;
-    let started = Instant::now();
-    let outcome =
-        sftp_remove_dir_core_with_source(&body.host, &body.path, None, Some(source.clone())).await;
-    finish_sftp_operation(outcome, &source, &body.host, &command, risk, started)
+    let outcome = sftp_remove_dir_core_with_source(
+        &body.host,
+        &body.path,
+        body.timeout_secs,
+        Some(source.clone()),
+    )
+    .await;
+    finish_sftp_operation(outcome)
 }
 
 async fn sftp_rm_rf(
@@ -3513,9 +3523,7 @@ async fn sftp_rm_rf(
     Json(body): Json<SftpDirBody>,
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    let (command, PreflightResult { source, risk, .. }) =
-        preflight_sftp_rm_rf(&s, &auth, &body).await?;
-    let started = Instant::now();
+    let (_, PreflightResult { source, .. }) = preflight_sftp_rm_rf(&s, &auth, &body).await?;
     let outcome = sftp_remove_dir_all_core_with_source(
         &body.host,
         &body.path,
@@ -3523,7 +3531,7 @@ async fn sftp_rm_rf(
         Some(source.clone()),
     )
     .await;
-    finish_sftp_operation(outcome, &source, &body.host, &command, risk, started)
+    finish_sftp_operation(outcome)
 }
 
 /// Both executing and authorizing a recursive delete use exactly the same
@@ -3539,7 +3547,7 @@ async fn preflight_sftp_rm_rf(
         auth,
         &body.host,
         host_tags(&body.host),
-        source_from_transport(),
+        source_or_env_for_request(body.source.clone(), "daemon")?,
         &command,
         None,
         false,
@@ -3576,43 +3584,14 @@ async fn sftp_rm_rf_authorize(
     }))
 }
 
-/// Record the audit entry and shape the HTTP result for the destructive SFTP
-/// handlers above, which all share the same success/failure contract.
+/// The shared core owns the single execution audit, including failures after
+/// dispatch. These handlers only translate its result into the HTTP contract.
 fn finish_sftp_operation(
     outcome: anyhow::Result<ExecResult>,
-    source: &str,
-    host: &str,
-    command: &str,
-    risk: RiskLevel,
-    started: Instant,
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
-    match outcome {
-        Ok(result) => {
-            append_operation_audit(
-                source,
-                host,
-                command,
-                risk,
-                result.exit_code,
-                started.elapsed().as_millis(),
-                None,
-            );
-            Ok(Json(result))
-        }
-        Err(e) => {
-            let message = e.to_string();
-            append_operation_audit(
-                source,
-                host,
-                command,
-                risk,
-                None,
-                started.elapsed().as_millis(),
-                Some(&message),
-            );
-            Err(err(StatusCode::BAD_REQUEST, e))
-        }
-    }
+    outcome
+        .map(Json)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))
 }
 
 // ── Sessions ─────────────────────────────────────────────────────────────────
@@ -7831,6 +7810,11 @@ async fn main() -> anyhow::Result<()> {
         .route(
             "/sftp/terminal/{id}/transfers/{transfer_id}",
             get(terminal_sftp_progress).post(terminal_sftp_cancel),
+        )
+        .route("/sftp/read", post(sftp_read_content))
+        .route(
+            "/sftp/write",
+            post(sftp_write_content).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
         .route("/sftp/upload", post(sftp_upload))
         .route("/sftp/download", post(sftp_download))

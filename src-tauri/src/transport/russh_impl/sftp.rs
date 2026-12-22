@@ -32,7 +32,11 @@ impl From<RhError> for Error {
         // `russh-sftp` reports both protocol-level status codes and transport
         // failures through one type; neither maps onto the facade's four named
         // kinds, so the message carries the detail.
-        Error::new(ErrorKind::Other, error.to_string())
+        let message = match error {
+            RhError::Timeout => "SFTP request timed out".to_owned(),
+            other => other.to_string(),
+        };
+        Error::new(ErrorKind::Other, message)
     }
 }
 
@@ -250,6 +254,14 @@ impl File {
         Ok(block_on(
             self.inner.set_metadata(attributes_with_mode(mode as i32)),
         )?)
+    }
+
+    pub fn set_owner_group(&self, uid: u32, gid: u32) -> Result<(), Error> {
+        let mut attributes = attributes_with_mode(0);
+        attributes.permissions = None;
+        attributes.uid = Some(uid);
+        attributes.gid = Some(gid);
+        Ok(block_on(self.inner.set_metadata(attributes))?)
     }
 
     pub fn stat(&mut self) -> Result<FileStat, Error> {

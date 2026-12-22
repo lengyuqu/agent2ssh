@@ -249,14 +249,41 @@ fn registry() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
     &app_state().transfer_cancels
 }
 
-/// Register a cancellable transfer, returning its shared cancel flag. The copy
-/// loop is handed this flag; [`cancel_transfer`] flips it.
-pub fn register(transfer_id: &str) -> Arc<AtomicBool> {
+/// A registration owns the transfer ID until its worker finishes, including
+/// unwinding after a panic. The flag is visible to the copy loop.
+pub struct TransferRegistration {
+    id: String,
+    cancel: Arc<AtomicBool>,
+}
+
+impl std::ops::Deref for TransferRegistration {
+    type Target = AtomicBool;
+    fn deref(&self) -> &Self::Target {
+        &self.cancel
+    }
+}
+
+impl Drop for TransferRegistration {
+    fn drop(&mut self) {
+        // Finish the lifecycle before releasing the name for a retry.
+        crate::lifecycle::close_and_log(&self.id, None);
+        registry().lock().unwrap().remove(&self.id);
+    }
+}
+
+/// Register a cancellable transfer, rejecting a simultaneous duplicate ID.
+pub fn register(transfer_id: &str) -> io::Result<TransferRegistration> {
     let flag = Arc::new(AtomicBool::new(false));
-    registry()
-        .lock()
-        .unwrap()
-        .insert(transfer_id.to_string(), flag.clone());
+    {
+        let mut entries = registry().lock().unwrap();
+        if entries.contains_key(transfer_id) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "transfer ID is already active",
+            ));
+        }
+        entries.insert(transfer_id.to_string(), flag.clone());
+    }
 
     // Reserve + activate a lifecycle entry so this transfer is tracked.
     let lifecycle = crate::app_state::lifecycle();
@@ -269,16 +296,10 @@ pub fn register(transfer_id: &str) -> Arc<AtomicBool> {
         let _ = reservation.activate();
     }
 
-    flag
-}
-
-/// Remove a transfer from the registry once it finishes (success or failure).
-pub fn unregister(transfer_id: &str) {
-    registry().lock().unwrap().remove(transfer_id);
-
-    // Mark the lifecycle entry as Closed (real failures are logged, not
-    // swallowed).
-    crate::lifecycle::close_and_log(transfer_id, None);
+    Ok(TransferRegistration {
+        id: transfer_id.to_owned(),
+        cancel: flag,
+    })
 }
 
 /// Request cancellation of an in-flight transfer. Returns true if a transfer
@@ -455,6 +476,25 @@ pub fn copy_cancellable<R: Read, W: Write>(
     cancel: &AtomicBool,
 ) -> io::Result<u64> {
     copy_cancellable_with_chunk(reader, writer, cancel, COPY_CHUNK)
+}
+
+/// Copy no more than the byte limit, then probe one byte without writing it.
+/// The boolean indicates the source had additional data beyond the cap.
+pub fn copy_cancellable_bounded<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    cancel: &AtomicBool,
+    limit: u64,
+) -> io::Result<(u64, bool)> {
+    let copied = copy_cancellable(&mut (&mut *reader).take(limit), writer, cancel)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "transfer cancelled",
+        ));
+    }
+    let exceeds = copied == limit && reader.read(&mut [0; 1])? != 0;
+    Ok((copied, exceeds))
 }
 
 /// [`copy_cancellable`] with an explicit chunk size, for peers that need smaller
@@ -659,14 +699,42 @@ mod tests {
     }
 
     #[test]
+    fn bounded_copy_never_writes_the_over_limit_probe_byte() {
+        let cancel = AtomicBool::new(false);
+        for (source, limit, copied, exceeds) in [
+            (b"abcd".as_slice(), 3, 3, true),
+            (b"abc".as_slice(), 3, 3, false),
+            (b"ab".as_slice(), 3, 2, false),
+            (b"a".as_slice(), 0, 0, true),
+            (b"".as_slice(), 0, 0, false),
+        ] {
+            let mut destination = Vec::new();
+            assert_eq!(
+                copy_cancellable_bounded(
+                    &mut Cursor::new(source),
+                    &mut destination,
+                    &cancel,
+                    limit
+                )
+                .unwrap(),
+                (copied, exceeds)
+            );
+            assert_eq!(destination, source[..copied as usize]);
+        }
+    }
+
+    #[test]
     fn registry_cancel_roundtrip() {
         let id = "k6-test-transfer";
-        let flag = register(id);
+        let flag = register(id).unwrap();
+        assert!(register(id).is_err());
         assert!(!flag.load(Ordering::SeqCst));
         assert!(cancel_transfer(id));
         assert!(flag.load(Ordering::SeqCst));
-        unregister(id);
-        assert!(!cancel_transfer(id)); // gone after unregister
+        drop(flag);
+        assert!(!cancel_transfer(id));
+        let next = register(id).unwrap();
+        assert!(!next.load(Ordering::SeqCst));
     }
 
     #[test]
