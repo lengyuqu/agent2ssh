@@ -6,7 +6,7 @@
 
 ## Skill 概述
 
-Agent2SSH 以 `agent2ssh-mcp` 二进制形式暴露 MCP stdio 服务器，将 SSH 操作能力（主机管理、命令片段、命令执行、SFTP、会话、端口转发、Playbook、审计、审批、健康检查、指标、execution gate、remote daemon、本地执行与常驻会话，以及脱敏/高亮/算法三类本地配置）封装为 85 个 MCP 工具，供任何支持 MCP 协议的 AI 客户端（Claude Desktop、Cursor、Codex 等）直接调用。
+Agent2SSH 以 `agent2ssh-mcp` 二进制形式暴露 MCP stdio 服务器，将 SSH 操作能力（主机管理、命令片段、命令执行、SFTP、会话、端口转发、Playbook、审计、审批、健康检查、指标、execution gate、remote daemon、本地执行与常驻会话，以及脱敏/高亮/算法三类本地配置）封装为 94 个 MCP 工具，供任何支持 MCP 协议的 AI 客户端（Claude Desktop、Cursor、Codex 等）直接调用。
 
 **工作原理**：
 
@@ -91,7 +91,7 @@ Agent2SSH 的所有组件（CLI、MCP server、daemon、Tauri 桌面应用）共
 
 ## 最小权限建议
 
-在授予 AI 客户端 Agent2SSH 访问权限时，需了解不同工具的副作用范围。完整 85 个工具定义见 [MCP Tools Reference](skills.md)，以下按风险级别分类：
+在授予 AI 客户端 Agent2SSH 访问权限时，需了解不同工具的副作用范围。完整 94 个工具定义见 [MCP Tools Reference](skills.md)，以下按风险级别分类：
 
 ### 只读类（Read-only）
 
@@ -116,7 +116,7 @@ ssh_gate_status
 ssh_daemon_diagnose     ssh_daemon_version_check
 ssh_daemons_view        ssh_events_subscribe
 ssh_sync_diff
-ssh_snippet_list
+ssh_snippet_list ssh_session_usage ssh_playbook_status
 ssh_redact_rule_list    ssh_highlight_rule_list
 ssh_algo_prefs_get
 ```
@@ -141,6 +141,9 @@ ssh_connect             ssh_disconnect
 ssh_approval_respond    ssh_playbook_run
 ssh_webhook_config (set)  ssh_config_import
 ssh_snippet_save         ssh_snippet_delete
+ssh_snippet_run          ssh_playbook_save ssh_playbook_delete
+ssh_sftp_file            ssh_forward_control
+ssh_transfer             ssh_task_start_multi
 ssh_redact_rule_add      ssh_redact_rule_update
 ssh_redact_rule_remove   ssh_redact_rule_reset
 ssh_highlight_rule_add   ssh_highlight_rule_update

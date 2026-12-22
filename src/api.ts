@@ -155,6 +155,8 @@ export interface QuitConfirmLabels {
   forwards: string;
   pendingApprovals: string;
   sshTasks: string;
+  fileTransfers?: string;
+  playbookRuns?: string;
   unknownMessage: string;
 }
 

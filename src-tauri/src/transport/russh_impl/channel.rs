@@ -39,6 +39,8 @@ use crate::transport::types::Error;
 /// reach all of them — a connection that one caller gave up on is gone for
 /// everyone, and a caller that did not abort must still see that it is.
 struct Link {
+    active_channels: std::sync::atomic::AtomicUsize,
+    reused_channels: AtomicU64,
     aborted: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
 }
@@ -63,13 +65,38 @@ pub(super) struct Settings {
     abort_on_timeout: bool,
 }
 
+pub(super) struct ChannelCount(Arc<Link>);
+impl Drop for ChannelCount {
+    fn drop(&mut self) {
+        self.0.active_channels.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl Settings {
+    pub(super) fn track_channel(&self) -> ChannelCount {
+        self.link.active_channels.fetch_add(1, Ordering::Relaxed);
+        if !self.abort_on_timeout {
+            self.link.reused_channels.fetch_add(1, Ordering::Relaxed);
+        }
+        ChannelCount(self.link.clone())
+    }
+
+    pub(super) fn reused_channels(&self) -> u64 {
+        self.link.reused_channels.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn active_channels(&self) -> usize {
+        self.link.active_channels.load(Ordering::Relaxed)
+    }
+
     pub(super) fn new() -> Self {
         Self {
             blocking: AtomicBool::new(true),
             timeout_ms: AtomicU64::new(0),
             abort_on_timeout: true,
             link: Arc::new(Link {
+                active_channels: std::sync::atomic::AtomicUsize::new(0),
+                reused_channels: AtomicU64::new(0),
                 aborted: AtomicBool::new(false),
                 socket: Mutex::new(None),
             }),
@@ -676,11 +703,13 @@ impl Read for Stderr<'_> {
 
 /// Open a channel and start the task that fills its two queues.
 pub(super) fn open(channel: russh::Channel<Msg>, settings: Arc<Settings>) -> Channel {
+    let count = settings.track_channel();
     let shared = Arc::new(Shared::new(settings));
     let (mut reader, writer) = channel.split();
 
     let task_shared = Arc::clone(&shared);
     super::runtime().spawn(async move {
+        let _count = count;
         while let Some(message) = reader.wait().await {
             match message {
                 ChannelMsg::Data { data } => task_shared.push(Side::Stdout, &data),

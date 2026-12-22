@@ -433,6 +433,8 @@ pub struct BatchStrategy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecMultiBatchResult {
     pub results: Vec<ExecMultiResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ExecMultiGroup>,
     pub total_hosts: usize,
     pub successful: usize,
     pub failed: usize,
@@ -440,6 +442,15 @@ pub struct ExecMultiBatchResult {
     pub stopped_early: bool,
     pub batches_executed: usize,
     pub total_duration_ms: u128,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecMultiGroup {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    /// Restore each member's stdout/stderr from the shared streams.
+    pub members: Vec<ExecMultiResult>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -945,6 +956,15 @@ pub struct SftpReadRequest {
     pub max_bytes: Option<usize>,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// Optional byte-tail or one-based line selection. Exclusive with offset.
+    #[serde(default)]
+    pub tail_bytes: Option<u64>,
+    #[serde(default)]
+    pub tail_lines: Option<usize>,
+    #[serde(default)]
+    pub start_line: Option<u64>,
+    #[serde(default)]
+    pub line_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -974,6 +994,11 @@ pub struct SftpWriteRequest {
     pub expected_sha256: Option<String>,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// Append atomically to the expected existing content.
+    #[serde(default)]
+    pub append: bool,
+    #[serde(default)]
+    pub verify: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -982,6 +1007,69 @@ pub struct SftpWriteResult {
     pub size: u64,
     pub sha256: String,
     pub replaced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SftpFileAction {
+    Home,
+    Resolve,
+    Chmod,
+    Readlink,
+    Copy,
+    Checksum,
+    Search,
+}
+
+impl SftpFileAction {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Resolve => "resolve",
+            Self::Chmod => "chmod",
+            Self::Readlink => "readlink",
+            Self::Copy => "copy",
+            Self::Checksum => "checksum",
+            Self::Search => "search",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SftpFileRequest {
+    pub host: String,
+    pub action: SftpFileAction,
+    #[serde(default = "default_sftp_path")]
+    pub path: String,
+    pub target_path: Option<String>,
+    pub mode: Option<u32>,
+    pub pattern: Option<String>,
+    pub limit: Option<usize>,
+    pub timeout_secs: Option<u64>,
+}
+
+fn default_sftp_path() -> String {
+    ".".into()
+}
+
+impl SftpFileRequest {
+    pub fn command(&self) -> String {
+        match self.action {
+            SftpFileAction::Copy => format!(
+                "sftp copy {} -> {}",
+                self.path,
+                self.target_path.as_deref().unwrap_or("")
+            ),
+            SftpFileAction::Chmod => {
+                format!("sftp chmod {} {:o}", self.path, self.mode.unwrap_or(0))
+            }
+            _ => format!("sftp {} {}", self.action.name(), self.path),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1064,7 +1152,7 @@ impl std::fmt::Display for ForwardDirection {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForwardRule {
     pub id: uuid::Uuid,
     pub host: String,
@@ -1104,6 +1192,21 @@ pub struct ConnectionStatus {
     /// unhealthy connection (K5).
     #[serde(default)]
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub active_channels: usize,
+    #[serde(default)]
+    pub reuse_count: u64,
+    /// Channels actually opened over the current retained transport.
+    #[serde(default)]
+    pub reused_channels: u64,
+    #[serde(default)]
+    pub last_use_age_secs: Option<u64>,
+    #[serde(default)]
+    pub last_contact_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub attempt: Option<crate::connection_diagnostics::ConnectionAttempt>,
 }
 
 /// B24: Terminal highlight rule. Each rule defines a regex pattern to match

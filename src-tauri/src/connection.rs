@@ -53,6 +53,7 @@ struct ConnectionHealth {
     healthy: bool,
     reconnecting: bool,
     last_error: Option<String>,
+    last_contact_at: Option<chrono::DateTime<chrono::Utc>>,
     consecutive_failures: u32,
     /// Earliest instant at which the next reconnect attempt may run (backoff).
     next_attempt: Option<Instant>,
@@ -76,6 +77,7 @@ pub struct RetainedConnection {
     /// (another address, user, key or jump host) stops it being lent out.
     profile_key: [u8; 32],
     last_used: Instant,
+    reuse_count: u64,
 }
 
 /// The parts of a host profile that decide where a connection goes and who it
@@ -105,7 +107,7 @@ fn profile_key(host: &HostProfile) -> [u8; 32] {
 
 /// Include all jump profiles and proxy endpoints, as changing either can
 /// change the actual connection without editing the final host profile.
-fn connection_key(host: &HostProfile) -> Result<[u8; 32]> {
+pub fn connection_identity(host: &HostProfile) -> Result<[u8; 32]> {
     connection_key_for_config(host, &load_config()?)
 }
 
@@ -233,13 +235,28 @@ pub async fn list_active_connections() -> Vec<ConnectionStatus> {
                 }
                 None => (false, false, false, None),
             };
+            let attempt = crate::connection_diagnostics::newest_attempt(name);
+            let health = store.get(name).and_then(|entry| entry.health.lock().ok());
+            let state = if reconnecting { "recovering".to_owned() }
+                else if healthy { "connected".to_owned() }
+                else if health.as_ref().is_some_and(|health| health.consecutive_failures > 0) { "recovery_failed".to_owned() }
+                else if connected { "unhealthy".to_owned() }
+                else if attempt.as_ref().is_some_and(|attempt| !attempt.finished) {
+                    attempt.as_ref().map(|attempt| attempt.phase.clone()).unwrap_or_else(|| "connecting".into())
+                } else if attempt.as_ref().is_some_and(|attempt| attempt.phase=="disconnected") { "disconnected".to_owned() }
+                else if attempt.as_ref().is_some_and(|attempt| attempt.error.is_some()) { "failed".to_owned() }
+                else if attempt.is_none() { "not_connected".to_owned() }
+                else { "disconnected".to_owned() };
+            let entry = store.get(name);
+            let active_channels = entry.and_then(|entry| entry.session.try_lock().ok())
+                .and_then(|session| session.as_ref().map(Session::active_channels)).unwrap_or(0);
+            let reused_channels=entry.and_then(|entry|entry.session.try_lock().ok()).and_then(|session|session.as_ref().map(Session::reused_channels)).unwrap_or(0);
+            let last_error=last_error.or_else(||if state=="failed" {attempt.as_ref().and_then(|attempt|attempt.error.clone())}else{None});
             ConnectionStatus {
-                host: name.to_owned(),
-                connected,
-                socket_path: None,
-                healthy,
-                reconnecting,
-                last_error,
+                host: name.to_owned(), connected, socket_path: None, healthy, reconnecting, last_error,
+                state, active_channels, reuse_count: entry.map_or(0, |entry| entry.reuse_count),reused_channels,
+                last_use_age_secs: entry.map(|entry| entry.last_used.elapsed().as_secs()),
+                last_contact_at: health.as_ref().and_then(|health| health.last_contact_at), attempt,
             }
         })
         .collect()
@@ -264,7 +281,7 @@ pub(crate) async fn lease_session(host: &HostProfile, timeout_secs: u64) -> Opti
     if !connections().lock().await.contains_key(&host.name) {
         return None;
     }
-    let key = connection_key(host).ok()?;
+    let key = connection_identity(host).ok()?;
     let mut store = connections().lock().await;
     let entry = store.get_mut(&host.name)?;
     if entry.profile_key != key {
@@ -281,11 +298,22 @@ pub(crate) async fn lease_session(host: &HostProfile, timeout_secs: u64) -> Opti
         return None;
     }
     entry.last_used = Instant::now();
+    entry.reuse_count = entry.reuse_count.saturating_add(1);
     Some(live.lease(session_timeout_ms(timeout_secs)))
 }
 
 /// Manually establish and retain an embedded SSH connection to a specific host.
 pub async fn connect_host(host_name: &str) -> Result<()> {
+    connect_host_inner(host_name, false).await
+}
+
+/// Replace a retained transport explicitly; its old borrowers keep their
+/// own handles until they finish.
+pub async fn reconnect_host(host_name: &str) -> Result<()> {
+    connect_host_inner(host_name, true).await
+}
+
+async fn connect_host_inner(host_name: &str, force_reconnect: bool) -> Result<()> {
     let lock = per_host_lock(host_name).await;
     let _guard = lock.lock().await;
     let config = load_config()?;
@@ -307,7 +335,7 @@ pub async fn connect_host(host_name: &str) -> Result<()> {
                 .session
                 .try_lock()
                 .is_ok_and(|slot| slot.as_ref().is_some_and(Session::accepts_new_leases));
-            if entry.profile_key == key && healthy && authenticated {
+            if !force_reconnect && entry.profile_key == key && healthy && authenticated {
                 return Ok(());
             }
         }
@@ -332,7 +360,7 @@ pub async fn connect_host(host_name: &str) -> Result<()> {
     })
     .await
     .map_err(|e| anyhow!("embedded connection task failed: {e}"))??;
-    if connection_key(&resolve_host(host_name)?).ok() != Some(key) {
+    if connection_identity(&resolve_host(host_name)?).ok() != Some(key) {
         session.abort();
         return Err(anyhow!("connection profile changed while connecting"));
     }
@@ -351,12 +379,14 @@ pub async fn connect_host(host_name: &str) -> Result<()> {
             session: Arc::new(StdMutex::new(Some(session))),
             health: Arc::new(StdMutex::new(ConnectionHealth {
                 healthy: true,
+                last_contact_at: Some(chrono::Utc::now()),
                 ..Default::default()
             })),
             drop_tx,
             lifecycle_id,
             profile_key: key,
             last_used: Instant::now(),
+            reuse_count: 0,
         },
     );
     if let Some(old) = previous {
@@ -396,6 +426,7 @@ pub async fn disconnect_host(host_name: &str) -> Result<()> {
         // a retained connection to release. A removed alias can still be released.
         resolve_host(host_name)?;
     }
+    crate::connection_diagnostics::mark_disconnected(host_name);
     Ok(())
 }
 
@@ -493,7 +524,7 @@ async fn supervise_one(
         return;
     }
     if resolve_host(name)
-        .and_then(|host| connection_key(&host))
+        .and_then(|host| connection_identity(&host))
         .ok()
         != Some(key)
     {
@@ -531,6 +562,7 @@ async fn supervise_one(
     if probe_ok {
         if let Ok(mut h) = health.lock() {
             h.healthy = true;
+            h.last_contact_at = Some(chrono::Utc::now());
             h.reconnecting = false;
             h.last_error = None;
             h.consecutive_failures = 0;
@@ -595,7 +627,7 @@ async fn supervise_one(
             // Writing into the orphaned slot would leak the fresh session and
             // the `restored` signal would contradict the explicit disconnect.
             let current = resolve_host(name)
-                .and_then(|host| connection_key(&host))
+                .and_then(|host| connection_identity(&host))
                 .ok()
                 == Some(key);
             let mut candidate = Some(s);
@@ -633,6 +665,7 @@ fn finish_reconnect(health: &Arc<StdMutex<ConnectionHealth>>, result: Result<(),
     match result {
         Ok(()) => {
             h.healthy = true;
+            h.last_contact_at = Some(chrono::Utc::now());
             h.last_error = None;
             h.consecutive_failures = 0;
             h.next_attempt = None;
@@ -765,6 +798,7 @@ mod tests {
             lifecycle_id,
             profile_key: [0; 32],
             last_used: now - Duration::from_secs(60),
+            reuse_count: 0,
         };
         assert!(retain_if_active(&mut entry, now, Duration::from_secs(30)));
         drop(borrowed);
@@ -833,6 +867,7 @@ mod tests {
                 // race, not the profile-change guard.
                 profile_key: [0u8; 32],
                 last_used: Instant::now(),
+                reuse_count: 0,
             },
         );
         assert!(
@@ -858,6 +893,7 @@ mod tests {
                 lifecycle_id: Uuid::new_v4(),
                 profile_key: [0u8; 32],
                 last_used: Instant::now(),
+                reuse_count: 0,
             },
         );
         assert!(

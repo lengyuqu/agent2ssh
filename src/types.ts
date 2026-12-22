@@ -650,6 +650,27 @@ export type ConnectionStatus = {
   healthy?: boolean;
   reconnecting?: boolean;
   last_error?: string | null;
+  state?: string;
+  active_channels?: number;
+  reuse_count?: number;
+  reused_channels?: number;
+  last_use_age_secs?: number | null;
+  last_contact_at?: string | null;
+  attempt?: ConnectionAttempt | null;
+};
+
+export type ConnectionAttempt = {
+  id: string;
+  host: string;
+  address?: string;
+  started_at: string;
+  phase: string;
+  hop: number;
+  hop_host: string;
+  finished: boolean;
+  error?: string | null;
+  total_ms: number;
+  phases: {host: string; address?: string; hop: number; phase: string; duration_ms: number; error?: string | null}[];
 };
 
 // Rust: playbook.rs — Playbook
@@ -674,6 +695,7 @@ export type PlaybookStepDefinition = {
   command: string;
   description?: string | null;
   params: PlaybookParam[];
+  capture_stdout_as?: string | null;
 };
 
 // Rust: playbook.rs — PlaybookStepResult
@@ -687,6 +709,7 @@ export type PlaybookStepResult = {
 // Rust: playbook.rs — PlaybookRunResult
 // total_duration_ms is u128 in Rust; safe as JS number for realistic values.
 export type PlaybookRunResult = {
+  run_id?: string | null;
   playbook: string;
   host: string;
   steps_completed: PlaybookStepResult[];
@@ -782,6 +805,8 @@ export type Snippet = {
   name: string;
   command: string;
   description?: string | null;
+  favorite?: boolean | null;
+  params?: PlaybookParam[] | null;
 };
 
 // Rust: container_discovery.rs — ContainerDiscoveryTarget

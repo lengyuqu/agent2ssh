@@ -58,6 +58,7 @@ pub enum RuleState {
 /// without locking.
 #[derive(Debug, Clone)]
 pub struct RuleControl {
+    pub target_probe: Arc<Mutex<Option<TargetProbe>>>,
     /// Bytes sent from local → remote (client → SSH target).
     pub bytes_tx: Arc<AtomicU64>,
     /// Bytes sent from remote → local (SSH target → client).
@@ -72,6 +73,23 @@ pub struct RuleControl {
     pub connected: Arc<AtomicBool>,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TargetProbe {
+    pub reachable: bool,
+    pub checked_at: chrono::DateTime<chrono::Utc>,
+    pub error: Option<String>,
+}
+
+fn record_target_probe(control: &RuleControl, result: Result<()>) -> TargetProbe {
+    let probe = TargetProbe {
+        reachable: result.is_ok(),
+        checked_at: chrono::Utc::now(),
+        error: result.err().map(|e| e.to_string()),
+    };
+    *control.target_probe.lock().unwrap() = Some(probe.clone());
+    probe
+}
+
 impl Default for RuleControl {
     fn default() -> Self {
         Self::new()
@@ -81,6 +99,7 @@ impl Default for RuleControl {
 impl RuleControl {
     pub fn new() -> Self {
         Self {
+            target_probe: Arc::new(Mutex::new(None)),
             bytes_tx: Arc::new(AtomicU64::new(0)),
             bytes_rx: Arc::new(AtomicU64::new(0)),
             connections: Arc::new(AtomicU32::new(0)),
@@ -191,6 +210,7 @@ const DROP_GRACE_PERIOD: Duration = Duration::from_secs(2);
 
 pub struct ForwardHandle {
     rule: ForwardRule,
+    saved: Option<ForwardPolicy>,
     stop: Arc<AtomicBool>,
     /// A3: Per-rule atomic counters for observability.
     pub control: RuleControl,
@@ -230,19 +250,30 @@ impl ForwardHandle {
         }
 
         // Join the worker thread with a grace period.
-        if let Some(worker) = self.worker.take() {
-            // `join_timeout` cannot report whether the thread actually ended, so
-            // the state set below describes intent, not the socket: a worker
-            // parked in a blocking connect keeps its listener bound for up to
-            // that connect's own timeout after this returns.
-            worker.join_timeout(DROP_GRACE_PERIOD);
+        let deadline = std::time::Instant::now() + DROP_GRACE_PERIOD;
+        while self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+            && std::time::Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let worker_pending = self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished());
+        if !worker_pending {
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
         }
 
         // Update state — same logic as Drop.
         let current_state = *self.control.state.lock().unwrap();
-        if current_state == RuleState::Error {
+        if current_state == RuleState::Error && !worker_pending && !disconnect_failed {
             // Worker already errored — preserve that state.
-        } else if disconnect_failed {
+        } else if disconnect_failed || worker_pending {
             self.control.set_state(RuleState::StoppingError);
         } else {
             self.control.set_state(RuleState::Stopped);
@@ -428,6 +459,15 @@ async fn start_forward_worker(host: HostProfile, rule: ForwardRule) -> Result<Fo
         .map_err(|e| anyhow!("forward SSH task failed: {e}"))??;
 
     let stop = Arc::new(AtomicBool::new(false));
+    struct StopOnDrop(Arc<AtomicBool>, bool);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            if self.1 {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    let mut startup_guard = StopOnDrop(stop.clone(), true);
     let session_slot: Arc<Mutex<Option<crate::transport::Session>>> = Arc::new(Mutex::new(None));
     let control = RuleControl::new();
     let worker_stop = stop.clone();
@@ -478,13 +518,17 @@ async fn start_forward_worker(host: HostProfile, rule: ForwardRule) -> Result<Fo
         .await
         .map_err(|e| anyhow!("forward readiness task failed: {e}"))?;
     match ready {
-        Ok(Ok(())) => Ok(ForwardHandle {
-            rule,
-            stop,
-            control,
-            session: session_slot,
-            worker: Some(worker),
-        }),
+        Ok(Ok(())) => {
+            startup_guard.1 = false;
+            Ok(ForwardHandle {
+                rule,
+                saved: None,
+                stop,
+                control,
+                session: session_slot,
+                worker: Some(worker),
+            })
+        }
         Ok(Err(message)) => {
             stop.store(true, Ordering::SeqCst);
             worker.join_timeout(DROP_GRACE_PERIOD);
@@ -618,10 +662,28 @@ fn handle_local_connection(
         return Ok(());
     }
     let started = std::time::Instant::now();
-    let session = connect_embedded_ssh(&host, 60)?;
+    let session = match connect_embedded_ssh(&host, 60) {
+        Ok(session) => session,
+        Err(error) => {
+            record_target_probe(
+                control,
+                Err(anyhow!("SSH connection could not reach target: {error}")),
+            );
+            return Err(error);
+        }
+    };
     let connect_ms = started.elapsed().as_millis();
     let channel_started = std::time::Instant::now();
-    let channel = session.channel_direct_tcpip(&target_host, target_port, None)?;
+    let channel = match session.channel_direct_tcpip(&target_host, target_port, None) {
+        Ok(channel) => {
+            record_target_probe(control, Ok(()));
+            channel
+        }
+        Err(error) => {
+            record_target_probe(control, Err(anyhow!("{error}")));
+            return Err(error.into());
+        }
+    };
     let _ = crate::diagnostics::append_diagnostic_log(
         "debug",
         "embedded_ssh_forward",
@@ -683,6 +745,7 @@ fn run_remote_forward(
                 thread::spawn(
                     move || match connect_tcp_address(&target_host, target_port, 5) {
                         Ok(stream) => {
+                            record_target_probe(&control, Ok(()));
                             if let Err(error) = bridge_tcp_and_channel(
                                 stream,
                                 channel,
@@ -698,6 +761,7 @@ fn run_remote_forward(
                             }
                         }
                         Err(error) => {
+                            record_target_probe(&control, Err(anyhow!("{error}")));
                             let _ = crate::diagnostics::append_diagnostic_log(
                                 "warn",
                                 "embedded_ssh_forward",
@@ -751,6 +815,167 @@ impl BridgeCounters for RuleBridgeCounters<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct ForwardPolicy {
+    pub auto_start: bool,
+    pub desired_running: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct SavedForwardRule {
+    rule: ForwardRule,
+    policy: ForwardPolicy,
+}
+
+fn saved_forwards_path() -> Result<std::path::PathBuf> {
+    Ok(crate::store::config_dir()?.join("forward_rules.json"))
+}
+
+fn load_saved_forwards() -> Result<Vec<SavedForwardRule>> {
+    match std::fs::read(saved_forwards_path()?) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn persist_forward(rule: &ForwardRule, policy: Option<ForwardPolicy>) -> Result<()> {
+    let _guard = crate::store::lock_config_file(".forward_rules.lock")?;
+    let mut rules = load_saved_forwards()?;
+    rules.retain(|saved| saved.rule.id != rule.id);
+    if let Some(policy) = policy {
+        rules.push(SavedForwardRule {
+            rule: rule.clone(),
+            policy,
+        });
+    }
+    crate::store::write_private_json(&saved_forwards_path()?, &rules)
+}
+
+fn configured_forward(rule: ForwardRule, policy: ForwardPolicy) -> ForwardHandle {
+    let control = RuleControl::new();
+    control.set_state(RuleState::Stopped);
+    ForwardHandle {
+        rule,
+        saved: Some(policy),
+        stop: Arc::new(AtomicBool::new(true)),
+        control,
+        session: Arc::new(Mutex::new(None)),
+        worker: None,
+    }
+}
+
+/// Serialize mutations of one rule even while its worker is opening/closing.
+/// Other rules retain independent control operations.
+fn forward_operation_lock(id: Uuid) -> Arc<TokioMutex<()>> {
+    static LOCKS: std::sync::OnceLock<Mutex<HashMap<Uuid, std::sync::Weak<TokioMutex<()>>>>> =
+        std::sync::OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(&id).and_then(std::sync::Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(TokioMutex::new(()));
+    locks.insert(id, Arc::downgrade(&lock));
+    lock
+}
+
+pub async fn forward_save_core(rule: ForwardRule, auto_start: bool) -> Result<ForwardRule> {
+    tokio::spawn(async move {
+        resolve_host_with_jump(&rule.host, rule.via.as_deref())?;
+        if rule.target_port == 0 || rule.target_host.trim().is_empty() {
+            return Err(anyhow!("target host and nonzero port required"));
+        }
+        if rule.direction == ForwardDirection::Remote
+            && !remote_forward_target_allowed(&rule.target_host)
+        {
+            return Err(anyhow!("remote forward target_host must be loopback"));
+        }
+        let lock = forward_operation_lock(rule.id);
+        let _guard = lock.lock().await;
+        {
+            let store = forwards().lock().await;
+            if let Some(handle) = store.get(&rule.id) {
+                if handle
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| !worker.is_finished())
+                    || !matches!(
+                        handle.control.snapshot().state,
+                        RuleState::Stopped | RuleState::Error
+                    )
+                {
+                    return Err(anyhow!("stop the forward before editing its definition"));
+                }
+            }
+        }
+        let policy = ForwardPolicy {
+            auto_start,
+            desired_running: false,
+        };
+        persist_forward(&rule, Some(policy))?;
+        let replaced = forwards()
+            .lock()
+            .await
+            .insert(rule.id, configured_forward(rule.clone(), policy));
+        drop(replaced);
+        Ok(rule)
+    })
+    .await
+    .context("forward save worker failed")?
+}
+/// Load saved definitions as stopped. The daemon can subsequently authorize
+/// and start the explicitly enabled rules without resurrecting manual stops.
+pub async fn restore_saved_forwards() -> Result<Vec<Uuid>> {
+    let saved = load_saved_forwards()?;
+    let mut store = forwards().lock().await;
+    let mut startup = Vec::new();
+    for entry in saved {
+        if entry.policy.auto_start && entry.policy.desired_running {
+            startup.push(entry.rule.id);
+        }
+        store
+            .entry(entry.rule.id)
+            .or_insert_with(|| configured_forward(entry.rule, entry.policy));
+    }
+    Ok(startup)
+}
+
+pub async fn forward_probe_core(id: Uuid) -> Result<TargetProbe> {
+    forward_probe_checked(id, None).await
+}
+pub async fn forward_probe_checked(id: Uuid, expected: Option<ForwardRule>) -> Result<TargetProbe> {
+    let (rule, control) = {
+        let store = forwards().lock().await;
+        let handle = store
+            .get(&id)
+            .ok_or_else(|| anyhow!("unknown forward: {id}"))?;
+        check_forward_rule(handle, expected.as_ref())?;
+        (handle.rule.clone(), handle.control.clone())
+    };
+    tokio::task::spawn_blocking(move || {
+        let result = match rule.direction {
+            ForwardDirection::Remote => {
+                connect_tcp_address(&rule.target_host, rule.target_port, 5).map(|_| ())
+            }
+            ForwardDirection::Local => (|| {
+                let host = resolve_host_with_jump(&rule.host, rule.via.as_deref())?;
+                let session = connect_embedded_ssh(&host, 10)?;
+                let mut channel =
+                    session.channel_direct_tcpip(&rule.target_host, rule.target_port, None)?;
+                let _ = channel.close();
+                Ok(())
+            })(),
+        };
+        record_target_probe(&control, result)
+    })
+    .await
+    .context("forward target probe failed")
+}
+
 pub async fn forward_list_core() -> Vec<ForwardRule> {
     forwards()
         .lock()
@@ -780,6 +1005,9 @@ pub async fn forward_stats_core() -> HashMap<Uuid, RuleStats> {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ForwardRuleStatus {
     pub id: Uuid,
+    pub configured: bool,
+    pub saved: Option<ForwardPolicy>,
+    pub target_probe: Option<TargetProbe>,
     pub host: String,
     pub state: RuleState,
     pub connected: bool,
@@ -797,6 +1025,9 @@ fn forward_status_of(id: Uuid, rule: &ForwardRule, control: &RuleControl) -> For
     let listening = stats.state == RuleState::Active && stats.connected;
     ForwardRuleStatus {
         id,
+        configured: true,
+        saved: None,
+        target_probe: control.target_probe.lock().unwrap().clone(),
         host: rule.host.clone(),
         state: stats.state,
         connected: stats.connected,
@@ -818,72 +1049,170 @@ pub async fn forward_status_core() -> Vec<ForwardRuleStatus> {
         .lock()
         .await
         .iter()
-        .map(|(id, handle)| forward_status_of(*id, &handle.rule, &handle.control))
+        .map(|(id, handle)| {
+            let mut status = forward_status_of(*id, &handle.rule, &handle.control);
+            status.saved = handle.saved;
+            status
+        })
         .collect()
 }
 
-pub async fn forward_remove_core(id: Uuid) -> Result<()> {
-    let handle = {
-        let mut store = forwards().lock().await;
-        store
-            .remove(&id)
-            .ok_or_else(|| anyhow!("unknown forward: {id}"))?
-    };
-    // The handle's Drop stops the worker and joins it (up to
-    // DROP_GRACE_PERIOD); run it outside the lock so other forward operations
-    // don't stall behind the removal.
-    drop(handle);
-    // Mark the lifecycle entry as Closed (real failures are logged, not
-    // swallowed).
-    crate::lifecycle::close_and_log(&id.to_string(), None);
+fn check_forward_rule(handle: &ForwardHandle, expected: Option<&ForwardRule>) -> Result<()> {
+    if expected.is_some_and(|rule| rule != &handle.rule) {
+        return Err(anyhow!(
+            "forward definition changed during authorization; no operation performed"
+        ));
+    }
     Ok(())
 }
 
-// ── Finding 17: Single-rule start/stop ─────────────────────────────────────
-//
-// Stop a forward rule's worker without removing it from the store. The rule
-// can be restarted later with `forward_start_core`. This is useful for
-// temporarily pausing traffic without losing the rule configuration.
+pub async fn forward_remove_core(id: Uuid) -> Result<()> {
+    forward_remove_checked(id, None).await
+}
 
-/// Stop a single forward rule by its ID. The rule remains in the store and
-/// can be restarted with `forward_start_core`.
-pub async fn forward_stop_core(id: Uuid) -> Result<()> {
-    // Take the handle out of the store so `stop_worker` (which joins the
-    // worker for up to DROP_GRACE_PERIOD) runs without the global forwards
-    // lock held — otherwise every other forward operation stalls behind it.
-    // The rule is put back before returning, so it stays configured.
-    let mut handle = {
-        let mut store = forwards().lock().await;
-        store
+pub async fn forward_remove_checked(id: Uuid, expected: Option<ForwardRule>) -> Result<()> {
+    tokio::spawn(async move {
+        let lock = forward_operation_lock(id);
+        let _guard = lock.lock().await;
+        forward_stop_locked(id, expected.as_ref()).await?;
+        let (rule, saved) = {
+            let store = forwards().lock().await;
+            let handle = store
+                .get(&id)
+                .ok_or_else(|| anyhow!("unknown forward: {id}"))?;
+            (handle.rule.clone(), handle.saved)
+        };
+        if saved.is_some() {
+            persist_forward(&rule, None)?;
+        }
+        let handle = forwards()
+            .lock()
+            .await
             .remove(&id)
-            .ok_or_else(|| anyhow!("unknown forward: {id}"))?
-    };
-    // Don't stop if already stopped.
+            .ok_or_else(|| anyhow!("unknown forward: {id}"))?;
+        drop(handle);
+        if crate::app_state::lifecycle()
+            .lock()
+            .unwrap()
+            .get(&id.to_string())
+            .is_some()
+        {
+            crate::lifecycle::close_and_log(&id.to_string(), None);
+        }
+        Ok(())
+    })
+    .await
+    .context("forward removal worker failed")?
+}
+
+pub async fn forward_stop_core(id: Uuid) -> Result<()> {
+    forward_stop_checked(id, None).await
+}
+
+pub async fn forward_stop_checked(id: Uuid, expected: Option<ForwardRule>) -> Result<()> {
+    tokio::spawn(async move {
+        let lock = forward_operation_lock(id);
+        let _guard = lock.lock().await;
+        forward_stop_locked(id, expected.as_ref()).await
+    })
+    .await
+    .context("forward stop worker failed")?
+}
+
+async fn forward_stop_locked(id: Uuid, expected: Option<&ForwardRule>) -> Result<()> {
+    {
+        let mut store = forwards().lock().await;
+        let handle = store
+            .get_mut(&id)
+            .ok_or_else(|| anyhow!("unknown forward: {id}"))?;
+        check_forward_rule(handle, expected)?;
+        if let Some(mut policy) = handle.saved {
+            policy.desired_running = false;
+            persist_forward(&handle.rule, Some(policy))?;
+            handle.saved = Some(policy);
+        }
+    }
+    let mut handle = forwards()
+        .lock()
+        .await
+        .remove(&id)
+        .ok_or_else(|| anyhow!("unknown forward: {id}"))?;
     let state = *handle.control.state.lock().unwrap();
-    if state != RuleState::Stopped && state != RuleState::StoppingError {
+    if state != RuleState::Stopped {
         handle.stop_worker();
     }
+    let stopped = handle.control.snapshot().state != RuleState::StoppingError;
     forwards().lock().await.insert(id, handle);
+    if !stopped {
+        return Err(anyhow!(
+            "forward stop could not be confirmed; retry stop before starting"
+        ));
+    }
     Ok(())
 }
 
-/// Restart a previously stopped forward rule by its ID.
 pub async fn forward_start_core(id: Uuid) -> Result<()> {
+    forward_start_checked(id, None, false).await.map(|_| ())
+}
+
+pub async fn forward_start_checked(
+    id: Uuid,
+    expected: Option<ForwardRule>,
+    automatic: bool,
+) -> Result<bool> {
+    tokio::spawn(async move {
+        let lock = forward_operation_lock(id);
+        let _guard = lock.lock().await;
+        forward_start_locked(id, expected.as_ref(), automatic).await
+    })
+    .await
+    .context("forward start worker failed")?
+}
+
+pub async fn forward_restart_checked(id: Uuid, expected: ForwardRule) -> Result<()> {
+    tokio::spawn(async move {
+        let lock = forward_operation_lock(id);
+        let _guard = lock.lock().await;
+        forward_stop_locked(id, Some(&expected)).await?;
+        forward_start_locked(id, Some(&expected), false)
+            .await
+            .map(|_| ())
+    })
+    .await
+    .context("forward restart worker failed")?
+}
+
+async fn forward_start_locked(
+    id: Uuid,
+    expected: Option<&ForwardRule>,
+    automatic: bool,
+) -> Result<bool> {
     // Read the rule under a short lock, then connect WITHOUT holding the
     // forwards lock: `start_forward_worker` performs a full SSH connect that
     // can block for the connect timeout on an unreachable host, and every
     // other forward operation would stall behind it.
-    let rule = {
+    let (rule, saved) = {
         let store = forwards().lock().await;
         let handle = store
             .get(&id)
             .ok_or_else(|| anyhow!("unknown forward: {id}"))?;
         // Only restart if currently stopped.
-        let state = *handle.control.state.lock().unwrap();
-        if state == RuleState::Active || state == RuleState::Starting {
-            return Ok(());
+        check_forward_rule(handle, expected)?;
+        if automatic
+            && !handle
+                .saved
+                .is_some_and(|policy| policy.auto_start && policy.desired_running)
+        {
+            return Ok(false);
         }
-        handle.rule().clone()
+        let state = *handle.control.state.lock().unwrap();
+        if state == RuleState::StoppingError {
+            return Err(anyhow!("forward is still stopping; wait before restarting"));
+        }
+        if state == RuleState::Active || state == RuleState::Starting {
+            return Ok(false);
+        }
+        (handle.rule().clone(), handle.saved)
     };
     // Q2: Use resolve_host_with_jump so a stored jump-host override (from
     // `--via` at creation time) is reapplied on restart. Without this, a
@@ -891,7 +1220,44 @@ pub async fn forward_start_core(id: Uuid) -> Result<()> {
     // would silently fall back to the profile's own jump_host (or none).
     let host = resolve_host_with_jump(&rule.host, rule.via.as_deref())?;
     // Start a new worker with the same rule.
-    let new_handle = start_forward_worker(host, rule).await?;
+    let lifecycle = crate::app_state::lifecycle();
+    let needs_reservation = lifecycle
+        .lock()
+        .unwrap()
+        .get(&id.to_string())
+        .is_none_or(|record| record.phase == crate::app_state::ResourcePhase::Closed);
+    let reservation = if needs_reservation {
+        Some(
+            crate::lifecycle::LifecycleRegistry::reserve(
+                &lifecycle,
+                &id.to_string(),
+                crate::app_state::ResourceKind::Forward,
+                crate::app_state::ResourceOwner::Headless(Uuid::new_v4()),
+            )
+            .map_err(|error| anyhow!("lifecycle reserve failed: {error}"))?,
+        )
+    } else {
+        None
+    };
+    let mut new_handle = match start_forward_worker(host, rule.clone()).await {
+        Ok(handle) => handle,
+        Err(error) => {
+            if let Some(handle) = forwards().lock().await.get(&id) {
+                handle.control.set_state(RuleState::Error);
+            }
+            return Err(error);
+        }
+    };
+    if let Some(mut policy) = saved {
+        policy.desired_running = true;
+        persist_forward(&rule, Some(policy))?;
+        new_handle.saved = Some(policy);
+    }
+    if let Some(reservation) = reservation {
+        reservation
+            .activate()
+            .map_err(|error| anyhow!("lifecycle activate failed: {error}"))?;
+    }
     // Replace the old handle with the new one.
     let old_handle = {
         let mut store = forwards().lock().await;
@@ -906,7 +1272,7 @@ pub async fn forward_start_core(id: Uuid) -> Result<()> {
     // The replaced handle's Drop stops/joins the old worker (up to
     // DROP_GRACE_PERIOD); run it outside the lock.
     drop(old_handle);
-    Ok(())
+    Ok(true)
 }
 
 // ── B25: Multi-rule forward (single Forward, multiple -L/-R rules) ──────

@@ -13,6 +13,8 @@ pub(super) enum McpTool {
     SshExec,
     SshLoadTools,
     SshTaskStart,
+    SshTaskStartMulti,
+    SshTransfer,
     SshTaskPoll,
     SshTaskStatus,
     SshTaskStop,
@@ -25,6 +27,7 @@ pub(super) enum McpTool {
     SshAuditExport,
     SshSftpRead,
     SshSftpWrite,
+    SshSftpFile,
     SshSftpLs,
     SshSftpStat,
     SshSftpMkdir,
@@ -35,11 +38,13 @@ pub(super) enum McpTool {
     SshSftpUpload,
     SshSftpDownload,
     SshSessionOpen,
+    SshSessionUsage,
     SshSessionWrite,
     SshSessionRead,
     SshSessionClose,
     SshSessionList,
     SshForwardAdd,
+    SshForwardControl,
     SshForwardList,
     SshForwardRemove,
     SshRiskCheck,
@@ -47,7 +52,11 @@ pub(super) enum McpTool {
     SshApprovalList,
     SshApprovalRespond,
     SshPlaybookList,
+    SshSnippetRun,
+    SshPlaybookDelete,
+    SshPlaybookSave,
     SshPlaybookRun,
+    SshPlaybookStatus,
     SshPlaybookDryRun,
     SshSnippetList,
     SshSnippetSave,
@@ -152,6 +161,8 @@ fn tool_kind(name: &str) -> Option<McpTool> {
         "ssh_remove_host" => Some(McpTool::SshRemoveHost),
         "ssh_exec" => Some(McpTool::SshExec),
         "ssh_load_tools" => Some(McpTool::SshLoadTools),
+        "ssh_task_start_multi" => Some(McpTool::SshTaskStartMulti),
+        "ssh_transfer" => Some(McpTool::SshTransfer),
         "ssh_task_start" => Some(McpTool::SshTaskStart),
         "ssh_task_poll" => Some(McpTool::SshTaskPoll),
         "ssh_task_status" => Some(McpTool::SshTaskStatus),
@@ -165,6 +176,7 @@ fn tool_kind(name: &str) -> Option<McpTool> {
         "ssh_audit_export" => Some(McpTool::SshAuditExport),
         "ssh_sftp_read" => Some(McpTool::SshSftpRead),
         "ssh_sftp_write" => Some(McpTool::SshSftpWrite),
+        "ssh_sftp_file" => Some(McpTool::SshSftpFile),
         "ssh_sftp_ls" => Some(McpTool::SshSftpLs),
         "ssh_sftp_stat" => Some(McpTool::SshSftpStat),
         "ssh_sftp_mkdir" => Some(McpTool::SshSftpMkdir),
@@ -174,11 +186,13 @@ fn tool_kind(name: &str) -> Option<McpTool> {
         "ssh_sftp_rm_rf" => Some(McpTool::SshSftpRmRf),
         "ssh_sftp_upload" => Some(McpTool::SshSftpUpload),
         "ssh_sftp_download" => Some(McpTool::SshSftpDownload),
+        "ssh_session_usage" => Some(McpTool::SshSessionUsage),
         "ssh_session_open" => Some(McpTool::SshSessionOpen),
         "ssh_session_write" => Some(McpTool::SshSessionWrite),
         "ssh_session_read" => Some(McpTool::SshSessionRead),
         "ssh_session_close" => Some(McpTool::SshSessionClose),
         "ssh_session_list" => Some(McpTool::SshSessionList),
+        "ssh_forward_control" => Some(McpTool::SshForwardControl),
         "ssh_forward_add" => Some(McpTool::SshForwardAdd),
         "ssh_forward_list" => Some(McpTool::SshForwardList),
         "ssh_forward_remove" => Some(McpTool::SshForwardRemove),
@@ -186,7 +200,11 @@ fn tool_kind(name: &str) -> Option<McpTool> {
         "ssh_gate_status" => Some(McpTool::SshGateStatus),
         "ssh_approval_list" => Some(McpTool::SshApprovalList),
         "ssh_approval_respond" => Some(McpTool::SshApprovalRespond),
+        "ssh_playbook_save" => Some(McpTool::SshPlaybookSave),
+        "ssh_playbook_delete" => Some(McpTool::SshPlaybookDelete),
+        "ssh_snippet_run" => Some(McpTool::SshSnippetRun),
         "ssh_playbook_list" => Some(McpTool::SshPlaybookList),
+        "ssh_playbook_status" => Some(McpTool::SshPlaybookStatus),
         "ssh_playbook_run" => Some(McpTool::SshPlaybookRun),
         "ssh_playbook_dry_run" => Some(McpTool::SshPlaybookDryRun),
         "ssh_snippet_list" => Some(McpTool::SshSnippetList),
@@ -316,6 +334,22 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "inputSchema": {"type":"object","properties":{"groups":{"type":"array","items":{"type":"string","enum":["core","ops","admin","rules","diagnostics"]}}}}
                 },
                 {
+                    "name": "ssh_task_start_multi","description":"Preflight every target and start independent daemon SSH tasks. Poll each returned task_id for incremental progress; no automatic retries.",
+                    "inputSchema":{"type":"object","required":["hosts","command"],"properties":{
+                        "hosts":{"type":"array","items":{"type":"string"}},"tags":{"type":"array","items":{"type":"string"}},"command":{"type":"string"},
+                        "force":{"type":"boolean"},"timeout_secs":{"type":"integer"},"request_id":{"type":"string"},"reason":{"type":"string"}
+                    }}
+                },
+                {
+                    "name": "ssh_transfer","description":"Start a daemon-managed verified resumable SFTP file upload/download, observe the same task IDs as terminal transfers, pause, resume or list recent results.",
+                    "inputSchema":{"type":"object","required":["action"],"properties":{
+                        "action":{"type":"string","enum":["start","list","status","pause","resume"]},
+                        "host":{"type":"string"},"operation":{"type":"string","enum":["upload","download"]},
+                        "path":{"type":"string","description":"Absolute remote file path"},"local_path":{"type":"string","description":"Absolute local path on daemon machine"},
+                        "transfer_id":{"type":"string","format":"uuid"},"replace":{"type":"boolean"}
+                    }}
+                },
+                {
                     "name": "ssh_task_start", "description": "Start a daemon-owned SSH task; returns task_id immediately, including while awaiting approval. Optional request_id prevents duplicate dispatch while the task is retained and for 24 hours across daemon restarts.",
                     "inputSchema": {"type":"object","required":["host","command"],"properties":{
                         "host":{"type":"string"},"command":{"type":"string"},"force":{"type":"boolean"},"stdin":{"type":"string"},
@@ -388,6 +422,9 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "force":        { "type": "boolean" },
                             "timeout_secs": { "type": "integer" },
                             "tags":         { "type": "array", "items": { "type": "string" }, "description": "Expand hosts by tag." },
+                            "strict_preflight":{"type":"boolean","description":"Resolve every target before any dispatch."},
+                            "grouped":{"type":"boolean","description":"Store identical complete output streams once with member results."},
+                            "only_anomalies":{"type":"boolean","description":"Group successful results and emit failures separately."},
                             "strategy":     {
                                 "type": "object",
                                 "description": "Optional batch execution strategy.",
@@ -469,6 +506,10 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "host": { "type": "string" }, "path": { "type": "string" },
                             "offset": { "type": "integer", "minimum": 0 },
                             "max_bytes": { "type": "integer", "minimum": 1, "maximum": 5242880, "default": 262144 },
+                            "tail_bytes": {"type":"integer","minimum":1},
+                            "tail_lines": {"type":"integer","minimum":1},
+                            "start_line": {"type":"integer","minimum":1},
+                            "line_count": {"type":"integer","minimum":1},
                             "timeout_secs": { "type": "integer", "minimum": 1 }
                         }
                     }
@@ -481,9 +522,20 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "properties": {
                             "host": { "type": "string" }, "path": { "type": "string" },
                             "content_base64": { "type": "string" }, "expected_sha256": { "type": "string" },
+                            "append":{"type":"boolean","description":"Append once using the expected prior digest."},
+                            "verify":{"type":"boolean","description":"Verify the published content digest."},
                             "timeout_secs": { "type": "integer", "minimum": 1 }
                         }
                     }
+                },
+                {
+                    "name": "ssh_sftp_file",
+                    "description":"Perform remote file operations over SFTP: home, resolve, chmod, readlink, exclusive verified copy, checksum, or bounded filename glob search.",
+                    "inputSchema":{"type":"object","required":["host","action"],"properties":{
+                        "host":{"type":"string"},"action":{"type":"string","enum":["home","resolve","chmod","readlink","copy","checksum","search"]},
+                        "path":{"type":"string","default":"."},"target_path":{"type":"string"},"mode":{"type":"integer","minimum":0,"maximum":4095},
+                        "pattern":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000},"timeout_secs":{"type":"integer","minimum":1}
+                    }}
                 },
                 {
                     "name": "ssh_sftp_ls",
@@ -588,6 +640,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "type": "object",
                         "required": ["host", "local_path", "remote_path"],
                         "properties": {
+                            "managed":{"type":"boolean","description":"Start a daemon-managed verified resumable transfer and return transfer_id."},
+                            "replace":{"type":"boolean","description":"Managed mode only: replace an existing regular destination explicitly."},
                             "host":        { "type": "string", "description": "Host profile alias." },
                             "local_path":  { "type": "string", "description": "Local file path to upload." },
                             "remote_path": { "type": "string", "description": "Destination path on the remote host." },
@@ -602,6 +656,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "type": "object",
                         "required": ["host", "remote_path", "local_path"],
                         "properties": {
+                            "managed":{"type":"boolean","description":"Start a daemon-managed verified resumable transfer and return transfer_id."},
+                            "replace":{"type":"boolean","description":"Managed mode only: replace an existing regular destination explicitly."},
                             "host":        { "type": "string", "description": "Host profile alias." },
                             "remote_path": { "type": "string", "description": "Remote file path to download." },
                             "local_path":  { "type": "string", "description": "Local destination path." },
@@ -611,12 +667,17 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     }
                 },
                 {
+                    "name": "ssh_session_usage","description":"Inspect daemon session limits and live occupancy by source, host and tag with age and idle time. Reuse an existing session id through session_read/write; close only the selected session.",
+                    "inputSchema":{"type":"object","properties":{}}
+                },
+                {
                     "name": "ssh_session_open",
                     "description": "Open a persistent interactive PTY session to a host. Returns a session_id for subsequent write/read/close calls.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["host"],
                         "properties": {
+                            "reuse_session_id":{"type":"string","format":"uuid","description":"Return the existing session on this host without allocating another slot."},
                             "host": { "type": "string", "description": "Host profile alias." }
                         }
                     }
@@ -660,6 +721,15 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "name": "ssh_session_list",
                     "description": "List open PTY sessions. Defaults to the local daemon registry and includes MCP process-local fallback sessions when present.",
                     "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "ssh_forward_control","description":"Inspect daemon forward state and target health; save/edit stopped rules, start/stop/restart/remove/probe one or many rules.",
+                    "inputSchema":{"type":"object","required":["action"],"properties":{
+                        "action":{"type":"string","enum":["status","save","start","stop","restart","remove","probe"]},
+                        "ids":{"type":"array","items":{"type":"string","format":"uuid"}},
+                        "rule":{"type":"object","required":["host","direction","bind_port","target_host","target_port"],"properties":{"id":{"type":"string","format":"uuid"},"host":{"type":"string"},"direction":{"type":"string","enum":["local","remote"]},"bind_port":{"type":"integer"},"target_host":{"type":"string"},"target_port":{"type":"integer"},"name":{"type":"string"},"group_id":{"type":"string"},"via":{"type":"string"}}},
+                        "auto_start":{"type":"boolean","description":"Restore on next daemon launch only when explicitly started and not manually stopped."}
+                    }}
                 },
                 {
                     "name": "ssh_forward_add",
@@ -729,7 +799,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 {
                     "name": "ssh_playbook_list",
                     "description": "List all configured playbooks (command templates) from ~/.agent2ssh/playbooks.toml.",
-                    "inputSchema": { "type": "object", "properties": {} }
+                    "inputSchema": { "type": "object", "properties": {"include_definitions":{"type":"boolean"}} }
                 },
                 {
                     "name": "ssh_playbook_run",
@@ -738,7 +808,10 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "type": "object",
                         "required": ["playbook", "host"],
                         "properties": {
+                            "background":{"type":"boolean","description":"Start a daemon-owned playbook run immediately and inspect it through ssh_playbook_status."},
+                            "expected_playbook":{"type":"object"},
                             "playbook": { "type": "string", "description": "Name of the playbook to run." },
+                            "run_id":{"type":"string","format":"uuid"},
                             "host":     { "type": "string", "description": "Target host profile alias." },
                             "force":    { "type": "boolean", "description": "Set true to allow high-risk steps within the playbook." },
                             "params":   { "type": "object", "description": "Key-value parameters to substitute into step command templates ({{param_name}} syntax)." },
@@ -748,16 +821,33 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     }
                 },
                 {
+                    "name": "ssh_playbook_status","description":"Read incremental audit and outcome for a playbook run, or list recent runs when run_id is omitted.",
+                    "inputSchema":{"type":"object","properties":{"run_id":{"type":"string","format":"uuid"}}}
+                },
+                {
                     "name": "ssh_playbook_dry_run",
                     "description": "Preview a playbook without executing. Resolves template parameters and returns the commands that would be run.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["playbook"],
                         "properties": {
+                            "expected_playbook":{"type":"object"},
                             "playbook": { "type": "string", "description": "Name of the playbook to preview." },
                             "params":   { "type": "object", "description": "Key-value parameters to substitute into step command templates." }
                         }
                     }
+                },
+                {
+                    "name": "ssh_playbook_save","description":"Create or update a playbook definition.",
+                    "inputSchema":{"type":"object","required":["definition"],"properties":{"definition":{"type":"object","required":["name","description","steps"],"properties":{"name":{"type":"string"},"description":{"type":"string"},"steps":{"type":"array","items":{"type":"string"}},"advanced_steps":{"type":"array","items":{"type":"object"}},"tags":{"type":"array","items":{"type":"string"}},"risk_override":{"type":"string"}}}}}
+                },
+                {
+                    "name": "ssh_playbook_delete","description":"Delete a named playbook definition.",
+                    "inputSchema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}
+                },
+                {
+                    "name": "ssh_snippet_run","description":"Preview or execute a parameterized snippet across SSH hosts through the daemon. Preview binds a definition for expected_snippet.",
+                    "inputSchema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"hosts":{"type":"array","items":{"type":"string"}},"params":{"type":"object","additionalProperties":{"type":"string"}},"preview":{"type":"boolean"},"expected_snippet":{"type":"object"},"force":{"type":"boolean"},"timeout_secs":{"type":"integer"},"reason":{"type":"string"}}}
                 },
                 {
                     "name": "ssh_snippet_list",
@@ -773,6 +863,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "properties": {
                             "name": { "type": "string", "description": "Unique snippet name (maximum 128 characters)." },
                             "command": { "type": "string", "description": "Command text to save; it is not executed." },
+                            "favorite":{"type":"boolean"},"params":{"type":"array","items":{"type":"object"}},
                             "description": { "type": "string", "description": "Optional human-readable note." }
                         }
                     }
@@ -800,6 +891,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "type": "object",
                         "required": ["host"],
                         "properties": {
+                            "reconnect":{"type":"boolean","description":"Establish a replacement transport even when the retained connection is healthy."},
                             "host": { "type": "string", "description": "Host profile alias to connect to." }
                         }
                     }

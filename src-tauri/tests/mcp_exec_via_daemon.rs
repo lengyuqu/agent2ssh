@@ -1711,3 +1711,973 @@ fn multi_exec_summary_preserves_per_host_timeout_evidence() {
         .get("stdout")
         .is_none());
 }
+
+fn batch3_value(response: Value) -> Value {
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    response["result"]["structuredContent"].clone()
+}
+
+fn batch3_loopback() -> bool {
+    std::env::var("AGENT2SSH_TEST_FORWARD_LOOPBACK").as_deref() == Ok("1")
+}
+
+#[test]
+fn batch3_sftp_line_tail_append_copy_and_file_operations() {
+    use base64::Engine;
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(mut rig) = Rig::new("b3-file-ops") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("中文 lines.txt");
+    let copy = dir.path().join("copy.txt");
+    let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+    let decode = |result: &Value| {
+        String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(result["content_base64"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let first = batch3_value(rig.call(1,"ssh_sftp_write",json!({"host":"fixture","path":path,"content_base64":encode("一\nsecond\nthird\n"),"verify":true})));
+    assert_eq!(first["verified"], true);
+    let range = batch3_value(rig.call(
+        2,
+        "ssh_sftp_read",
+        json!({"host":"fixture","path":path,"start_line":2,"line_count":1}),
+    ));
+    assert_eq!(decode(&range), "second\n");
+    let tail = batch3_value(rig.call(
+        3,
+        "ssh_sftp_read",
+        json!({"host":"fixture","path":path,"tail_lines":1}),
+    ));
+    assert_eq!(decode(&tail), "third\n");
+    let append = json!({"host":"fixture","path":path,"content_base64":encode("fourth"),"append":true,"expected_sha256":first["sha256"],"verify":true});
+    let appended = batch3_value(rig.call(4, "ssh_sftp_write", append.clone()));
+    assert_eq!(appended["verified"], true);
+    assert_eq!(
+        rig.call(5, "ssh_sftp_write", append)["result"]["isError"],
+        true
+    );
+    let copied = batch3_value(rig.call(
+        6,
+        "ssh_sftp_file",
+        json!({"host":"fixture","action":"copy","path":path,"target_path":copy}),
+    ));
+    assert_eq!(copied["sha256"], appended["sha256"]);
+    assert_eq!(copied["verified"], true);
+    let chmod = batch3_value(rig.call(
+        7,
+        "ssh_sftp_file",
+        json!({"host":"fixture","action":"chmod","path":copy,"mode":384}),
+    ));
+    assert_eq!(chmod["mode"], 384);
+    let found = batch3_value(rig.call(
+        8,
+        "ssh_sftp_file",
+        json!({"host":"fixture","action":"search","path":dir.path(),"pattern":"*.txt"}),
+    ));
+    assert_eq!(found["entries"].as_array().unwrap().len(), 2);
+    let home = batch3_value(rig.call(
+        9,
+        "ssh_sftp_file",
+        json!({"host":"fixture","action":"home"}),
+    ));
+    assert!(home["path"].as_str().unwrap().starts_with('/'));
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink("copy.txt", &link).unwrap();
+        let linked = batch3_value(rig.call(
+            10,
+            "ssh_sftp_file",
+            json!({"host":"fixture","action":"readlink","path":link}),
+        ));
+        assert_eq!(linked["link_target"], "copy.txt");
+        assert_eq!(linked["link_target_type"], "file");
+    }
+}
+
+#[test]
+fn batch3_grouped_exec_preflight_and_multi_task_progress() {
+    let Some(mut rig) = Rig::new("b3-batch") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let config = rig.daemon.dir.join("hosts.json");
+    let mut hosts: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    let mut alias = hosts["hosts"][0].clone();
+    alias["name"] = json!("fixture2");
+    hosts["hosts"].as_array_mut().unwrap().push(alias);
+    std::fs::write(&config, serde_json::to_vec(&hosts).unwrap()).unwrap();
+    let before = rig.proxy.accepted();
+    let invalid = rig.call(
+        1,
+        "ssh_exec_multi",
+        json!({"hosts":["fixture","absent"],"command":"echo marker","strict_preflight":true}),
+    );
+    assert_eq!(invalid["result"]["isError"], true);
+    assert_eq!(rig.proxy.accepted(), before);
+    let grouped=batch3_value(rig.call(2,"ssh_exec_multi",json!({"hosts":["fixture","fixture2","fixture"],"command":"printf grouped","strict_preflight":true,"grouped":true})));
+    assert_eq!(grouped["total_hosts"], 2);
+    assert_eq!(grouped["groups"][0]["stdout"], "grouped");
+    assert_eq!(grouped["groups"][0]["members"].as_array().unwrap().len(), 2);
+    let started=batch3_value(rig.call(3,"ssh_task_start_multi",json!({"hosts":["fixture","fixture2"],"command":"printf start; sleep 1; printf end","request_id":"multi-fixture"})));
+    for entry in started["results"].as_array().unwrap() {
+        let id = entry["task"]["task_id"].as_str().unwrap();
+        assert_eq!(
+            wait_task(&mut rig, id, Duration::from_secs(8))["status"],
+            "succeeded"
+        );
+    }
+    let nonzero=batch3_value(rig.call(4,"ssh_exec_multi",json!({"hosts":["fixture","fixture2"],"command":"exit 7","strategy":{"batch_size":1,"max_failures":1}})));
+    assert_eq!(nonzero["failed"], 1);
+    assert_eq!(nonzero["skipped"], 1);
+}
+
+#[test]
+fn batch3_snippet_and_playbook_runtime_output_workflow() {
+    let Some(mut rig) = Rig::new("b3-playbook") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let snippet = json!({"name":"example","command":"printf '%s' {{arg}}","favorite":true,"params":[{"name":"arg","required":true}]});
+    batch3_value(rig.call(1, "ssh_snippet_save", snippet.clone()));
+    let before = rig.proxy.accepted();
+    let missing = rig.call(
+        2,
+        "ssh_snippet_run",
+        json!({"name":"example","hosts":["fixture"],"preview":true}),
+    );
+    assert_eq!(missing["result"]["isError"], true);
+    assert_eq!(rig.proxy.accepted(), before);
+    let preview = batch3_value(rig.call(
+        3,
+        "ssh_snippet_run",
+        json!({"name":"example","params":{"arg":"hello"},"preview":true}),
+    ));
+    assert_eq!(preview["command"], "printf '%s' hello");
+    let actual=batch3_value(rig.call(4,"ssh_snippet_run",json!({"name":"example","hosts":["fixture"],"params":{"arg":"hello"},"expected_snippet":preview["snippet"]})));
+    assert_eq!(actual["result"]["results"][0]["result"]["stdout"], "hello");
+    let definition = json!({"name":"output-chain","description":"test","steps":[],"advanced_steps":[
+        {"command":"printf 'hello world'","capture_stdout_as":"value"},
+        {"command":"printf '%s' {{value}}; exit 7"},
+        {"command":"printf should-not-run"}
+    ]});
+    let saved = batch3_value(rig.call(5, "ssh_playbook_save", json!({"definition":definition})));
+    let preview = batch3_value(rig.call(
+        6,
+        "ssh_playbook_dry_run",
+        json!({"playbook":"output-chain","expected_playbook":saved}),
+    ));
+    assert_eq!(preview["steps"][1]["runtime_variables"][0], "value");
+    let result = batch3_value(rig.call(
+        7,
+        "ssh_playbook_run",
+        json!({"playbook":"output-chain","host":"fixture","expected_playbook":saved}),
+    ));
+    assert_eq!(result["success"], false);
+    assert_eq!(result["steps_completed"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        result["steps_completed"][1]["result"]["stdout"],
+        "hello world"
+    );
+    assert_eq!(result["steps_completed"][1]["result"]["exit_code"], 7);
+    let audit = batch3_value(rig.call(
+        8,
+        "ssh_audit",
+        json!({"search":result["run_id"],"limit":20}),
+    ));
+    assert!(audit.to_string().contains("hello world"), "{audit}");
+    let started = batch3_value(rig.call(81, "ssh_playbook_run", json!({"playbook":"output-chain","host":"fixture","expected_playbook":saved,"background":true})));
+    let id = started["run_id"].as_str().unwrap().to_owned();
+    rig.mcp = McpSession::start(&rig.daemon);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let status = batch3_value(rig.call(82, "ssh_playbook_status", json!({"run_id":id})));
+        if status["finished"] == true {
+            assert_eq!(
+                status["outcome"]["result"]["steps_completed"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
+            assert!(status["progress"].as_array().unwrap().len() >= 2);
+            break;
+        }
+        assert!(Instant::now() < deadline, "{status}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    batch3_value(rig.call(9, "ssh_playbook_delete", json!({"name":"output-chain"})));
+    batch3_value(rig.call(10, "ssh_snippet_delete", json!({"name":"example"})));
+    batch3_value(rig.call(11,"ssh_playbook_save",json!({"definition":{"name":"approval-test","description":"test","steps":["printf before","echo needs-approval-marker","printf after"]}})));
+    let before = rig.proxy.accepted();
+    rig.mcp.call(
+        12,
+        "ssh_playbook_run",
+        json!({"playbook":"approval-test","host":"fixture"}),
+    );
+    let approval = rig.pending_approval();
+    assert!(rig
+        .api(
+            reqwest::Method::POST,
+            &format!("/approvals/{}/reject", approval["id"].as_str().unwrap())
+        )
+        .status()
+        .is_success());
+    let denied = rig.mcp.next_response();
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    assert_eq!(rig.proxy.accepted(), before);
+}
+
+#[test]
+fn batch3_transfer_can_pause_and_resume_after_real_transport_loss() {
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(mut rig) = Rig::new("b3-transfer") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let remote = dir.path().join("remote-data");
+    let bytes = vec![b'X'; 4 * 1024 * 1024];
+    std::fs::write(&remote, &bytes).unwrap();
+    for reset in [false, true] {
+        let local = dir.path().join(if reset {
+            "resumed-reset"
+        } else {
+            "resumed-pause"
+        });
+        // Keep the transport slow until a nonzero partial definitely exists.
+        rig.proxy.set_delay_ms(2);
+        let start=batch3_value(rig.call(1,"ssh_transfer",json!({"action":"start","operation":"download","host":"fixture","path":remote,"local_path":local})));
+        let id = start["transfer_id"].as_str().unwrap().to_owned();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let progress = batch3_value(rig.call(
+                2,
+                "ssh_transfer",
+                json!({"action":"status","transfer_id":id}),
+            ));
+            if progress["bytes"].as_u64().unwrap_or(0) > 0 && progress["status"] == "running" {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline && progress["status"] == "running",
+                "{progress}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if reset {
+            rig.proxy.sever_all();
+        } else {
+            batch3_value(rig.call(
+                3,
+                "ssh_transfer",
+                json!({"action":"pause","transfer_id":id}),
+            ));
+        }
+        let failed = loop {
+            let p = batch3_value(rig.call(
+                4,
+                "ssh_transfer",
+                json!({"action":"status","transfer_id":id}),
+            ));
+            if p["status"] != "running" {
+                break p;
+            }
+            assert!(Instant::now() < deadline, "{p}");
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        assert_eq!(
+            failed["status"],
+            if reset { "failed" } else { "paused" },
+            "{failed}"
+        );
+        assert!(!local.exists(), "partial must not publish");
+        rig.proxy.set_delay_ms(0);
+        rig.mcp = McpSession::start(&rig.daemon);
+        batch3_value(rig.call(
+            5,
+            "ssh_transfer",
+            json!({"action":"resume","transfer_id":id}),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let done = loop {
+            let p = batch3_value(rig.call(
+                6,
+                "ssh_transfer",
+                json!({"action":"status","transfer_id":id}),
+            ));
+            if p["status"] != "running" {
+                break p;
+            }
+            assert!(Instant::now() < deadline, "{p}");
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        assert_eq!(done["status"], "succeeded", "{done}");
+        assert!(done["resumed_from"].as_u64().unwrap() > 0, "{done}");
+        assert!(done["sha256"].as_str().is_some());
+        assert_eq!(std::fs::read(&local).unwrap(), bytes);
+        assert!(!dir
+            .path()
+            .join(format!(".agent2ssh-{id}.resume.part"))
+            .exists());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn batch3_saved_forward_manual_stop_and_target_probe() {
+    let Some(mut rig) = Rig::new("b3-forward") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = target.local_addr().unwrap().port();
+    let saved=batch3_value(rig.call(1,"ssh_forward_control",json!({"action":"save","auto_start":true,"rule":{"host":"fixture","direction":"local","bind_port":0,"target_host":"127.0.0.1","target_port":port}})));
+    let id = saved["rule"]["id"].as_str().unwrap().to_owned();
+    let started = batch3_value(rig.call(
+        2,
+        "ssh_forward_control",
+        json!({"action":"start","ids":[id]}),
+    ));
+    assert_eq!(started["results"][0]["result"]["ok"], true, "{started}");
+    let status = batch3_value(rig.call(3, "ssh_forward_control", json!({"action":"status"})));
+    assert_eq!(status["result"][0]["listening"], true);
+    if batch3_loopback() {
+        let probe = batch3_value(rig.call(
+            4,
+            "ssh_forward_control",
+            json!({"action":"probe","ids":[id]}),
+        ));
+        assert_eq!(
+            probe["results"][0]["result"]["target_probe"]["reachable"], true,
+            "{probe}"
+        );
+    }
+    batch3_value(rig.call(
+        5,
+        "ssh_forward_control",
+        json!({"action":"stop","ids":[id]}),
+    ));
+    let pid = rig.daemon.child.id() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    assert!(rig.daemon.child.wait().unwrap().success());
+    rig.daemon.child = TestDaemon::spawn(&rig.daemon.dir, &rig.daemon.addr);
+    rig.daemon.wait_until_serving().unwrap();
+    rig.mcp = McpSession::start(&rig.daemon);
+    let status = batch3_value(rig.call(6, "ssh_forward_control", json!({"action":"status"})));
+    let stopped = &status["result"][0];
+    assert_eq!(stopped["id"], id);
+    assert_eq!(stopped["saved"]["desired_running"], false);
+    assert_eq!(stopped["listening"], false);
+    let started = batch3_value(rig.call(
+        7,
+        "ssh_forward_control",
+        json!({"action":"start","ids":[id]}),
+    ));
+    assert_eq!(started["results"][0]["result"]["ok"], true);
+    let pid = rig.daemon.child.id() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    assert!(rig.daemon.child.wait().unwrap().success());
+    rig.daemon.child = TestDaemon::spawn(&rig.daemon.dir, &rig.daemon.addr);
+    rig.daemon.wait_until_serving().unwrap();
+    rig.mcp = McpSession::start(&rig.daemon);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let status = batch3_value(rig.call(8, "ssh_forward_control", json!({"action":"status"})));
+        if status["result"][0]["listening"] == true {
+            assert_eq!(status["result"][0]["saved"]["desired_running"], true);
+            break;
+        }
+        assert!(Instant::now() < deadline, "{status}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    drop(target);
+    if batch3_loopback() {
+        let probe = batch3_value(rig.call(
+            9,
+            "ssh_forward_control",
+            json!({"action":"probe","ids":[id]}),
+        ));
+        assert_eq!(
+            probe["results"][0]["result"]["target_probe"]["reachable"], false,
+            "{probe}"
+        );
+        let status = batch3_value(rig.call(10, "ssh_forward_control", json!({"action":"status"})));
+        assert_eq!(status["result"][0]["listening"], true);
+        assert_eq!(status["result"][0]["target_probe"]["reachable"], false);
+    }
+    batch3_value(rig.call(
+        11,
+        "ssh_forward_control",
+        json!({"action":"remove","ids":[id]}),
+    ));
+}
+
+#[test]
+fn batch3_middle_jump_reset_reopens_the_current_chain() {
+    let Some(mut rig) = Rig::new("b3-middle-jump") else {
+        return;
+    };
+    let fixture = target().unwrap();
+    let middle = Proxy::start(&fixture.host, fixture.port);
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    std::fs::write(rig.daemon.dir.join("hosts.json"),serde_json::to_vec(&json!({"hosts":[
+        {"name":"jump1","host":"127.0.0.1","port":rig.proxy.port,"user":fixture.user,"key_path":fixture.key},
+        {"name":"jump2","host":"127.0.0.1","port":middle.port,"user":fixture.user,"key_path":fixture.key,"jump_host":"jump1"},
+        {"name":"fixture","host":"127.0.0.1","port":fixture.port,"user":fixture.user,"key_path":fixture.key,"jump_host":"jump2"}
+    ]})).unwrap()).unwrap();
+    // A double chain reaches the target on the SSH server's loopback namespace.
+    if !batch3_loopback() {
+        return;
+    }
+    batch3_value(rig.call(1, "ssh_connect", json!({"host":"fixture"})));
+    let status = batch3_value(rig.call(2, "ssh_connection_status", json!({})));
+    let first = status["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["host"] == "fixture")
+        .unwrap();
+    let phases = first["attempt"]["phases"].as_array().unwrap();
+    assert_eq!(
+        phases.iter().filter(|p| p["phase"] == "handshake").count(),
+        3
+    );
+    let accepted = middle.accepted();
+    for _ in 0..2 {
+        assert_eq!(
+            batch3_value(rig.call(
+                3,
+                "ssh_exec",
+                json!({"host":"fixture","command":"printf retained"})
+            ))["stdout"],
+            "retained"
+        );
+    }
+    assert_eq!(middle.accepted(), accepted);
+    let status = batch3_value(rig.call(31, "ssh_connection_status", json!({})));
+    let retained = status["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["host"] == "fixture")
+        .unwrap();
+    assert_eq!(retained["reused_channels"], 2, "{retained}");
+    middle.sever_all();
+    // A dead lease may be retired, but a request that has dispatched is never replayed.
+    let after = rig.call(
+        4,
+        "ssh_exec",
+        json!({"host":"fixture","command":"printf recovered","timeout_secs":10}),
+    );
+    if after["result"]["isError"] == true {
+        batch3_value(rig.call(5, "ssh_connect", json!({"host":"fixture"})));
+        assert_eq!(
+            batch3_value(rig.call(
+                6,
+                "ssh_exec",
+                json!({"host":"fixture","command":"printf recovered"})
+            ))["stdout"],
+            "recovered"
+        );
+    } else {
+        assert_eq!(after["result"]["structuredContent"]["stdout"], "recovered");
+    }
+    assert!(middle.accepted() > accepted);
+    let before_reconnect = middle.accepted();
+    batch3_value(rig.call(7, "ssh_connect", json!({"host":"fixture","reconnect":true})));
+    assert!(middle.accepted() > before_reconnect);
+}
+
+#[test]
+fn review_batch_targets_stay_frozen_after_waiting_for_human_approval() {
+    let Some(mut rig) = Rig::new("review-batch-targets") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let path = rig.daemon.dir.join("hosts.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["hosts"][0]["tags"] = json!(["batch"]);
+    let mut second = config["hosts"][0].clone();
+    second["name"] = json!("fixture2");
+    second["tags"] = json!(["other"]);
+    config["hosts"].as_array_mut().unwrap().push(second);
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    rig.mcp.call(
+        1,
+        "ssh_exec_multi",
+        json!({"hosts":[],"tags":["batch"],"strict_preflight":true,"command":NEEDS_APPROVAL}),
+    );
+    let approval = rig.pending_approval();
+    let before = rig.proxy.accepted();
+    config["hosts"][1]["tags"] = json!(["batch"]);
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    assert!(rig
+        .api(
+            reqwest::Method::POST,
+            &format!("/approvals/{}/approve", approval["id"].as_str().unwrap())
+        )
+        .status()
+        .is_success());
+    let finished = batch3_value(rig.mcp.next_response());
+    assert_eq!(finished["total_hosts"], 1);
+    assert_eq!(finished["results"][0]["host"], "fixture");
+    assert_eq!(rig.proxy.accepted(), before + 1);
+    let batch = batch3_value(rig.call(
+        2,
+        "ssh_task_start_multi",
+        json!({"hosts":["fixture"],"command":"printf reserved","request_id":"stable-batch"}),
+    ));
+    let id = batch["results"][0]["task"]["task_id"].as_str().unwrap();
+    assert_eq!(
+        wait_task(&mut rig, id, Duration::from_secs(8))["status"],
+        "succeeded"
+    );
+    let before = rig.proxy.accepted();
+    let different=rig.call(3,"ssh_task_start_multi",json!({"hosts":["fixture","fixture2"],"command":"printf reserved","request_id":"stable-batch"}));
+    assert_eq!(different["result"]["isError"], true);
+    assert_eq!(rig.proxy.accepted(), before);
+}
+
+#[test]
+#[cfg(unix)]
+fn review_playbook_run_id_survives_mcp_loss_and_daemon_restart_without_replay() {
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(mut rig) = Rig::new("review-playbook-id") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("marker");
+    let definition = json!({"name":"once","description":"test","steps":[format!("echo once >> '{}'; sleep 1",marker.display()),"printf end"]});
+    batch3_value(rig.call(1, "ssh_playbook_save", json!({"definition":definition})));
+    let id = uuid::Uuid::new_v4().to_string();
+    let args = json!({"playbook":"once","host":"fixture","background":true,"run_id":id});
+    let started = batch3_value(rig.call(2, "ssh_playbook_run", args.clone()));
+    assert_eq!(started["run_id"], id);
+    rig.mcp = McpSession::start(&rig.daemon);
+    let duplicate = batch3_value(rig.call(3, "ssh_playbook_run", args.clone()));
+    assert_eq!(duplicate["created"], false);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = batch3_value(rig.call(4, "ssh_playbook_status", json!({"run_id":id})));
+        if status["finished"] == true {
+            assert_eq!(status["outcome"]["result"]["success"], true, "{status}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{status}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(std::fs::read(&marker).unwrap(), b"once\n");
+    let sync_id = uuid::Uuid::new_v4().to_string();
+    let sync_args = json!({"playbook":"once","host":"fixture","run_id":sync_id});
+    rig.mcp.call(41, "ssh_playbook_run", sync_args.clone());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while std::fs::read(&marker).unwrap() != b"once\nonce\n" {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Disconnect before receiving the synchronous result. The next session
+    // joins the existing daemon-owned run rather than executing its steps again.
+    rig.mcp = McpSession::start(&rig.daemon);
+    let result = batch3_value(rig.call(42, "ssh_playbook_run", sync_args));
+    assert_eq!(result["run_id"], sync_id);
+    assert_eq!(result["success"], true);
+    let before = std::fs::read(&marker).unwrap();
+    assert_eq!(before, b"once\nonce\n");
+    let pid = rig.daemon.child.id() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    assert!(rig.daemon.child.wait().unwrap().success());
+    rig.daemon.child = TestDaemon::spawn(&rig.daemon.dir, &rig.daemon.addr);
+    rig.daemon.wait_until_serving().unwrap();
+    rig.mcp = McpSession::start(&rig.daemon);
+    let replay = rig.call(5, "ssh_playbook_run", args);
+    assert_eq!(error_code(&replay), "playbook_run_unavailable");
+    assert_eq!(std::fs::read(&marker).unwrap(), before);
+}
+
+#[test]
+#[cfg(unix)]
+fn review_transfer_receipt_blocks_completed_replay_after_restart() {
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(mut rig) = Rig::new("review-transfer-id") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let dest = dir.path().join("dest");
+    std::fs::write(&source, b"original").unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let body = json!({"action":"start","operation":"download","host":"fixture","path":source,"local_path":dest,"transfer_id":id});
+    batch3_value(rig.call(1,"ssh_sftp_download",json!({"host":"fixture","remote_path":source,"local_path":dest,"transfer_id":id,"managed":true})));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let result = batch3_value(rig.call(
+            2,
+            "ssh_transfer",
+            json!({"action":"status","transfer_id":id}),
+        ));
+        if result["status"] != "running" {
+            assert_eq!(result["status"], "succeeded", "{result}");
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let pid = rig.daemon.child.id() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    assert!(rig.daemon.child.wait().unwrap().success());
+    rig.daemon.child = TestDaemon::spawn(&rig.daemon.dir, &rig.daemon.addr);
+    rig.daemon.wait_until_serving().unwrap();
+    rig.mcp = McpSession::start(&rig.daemon);
+    let mut changed = body;
+    changed["replace"] = json!(true);
+    std::fs::write(&source, b"changed").unwrap();
+    let replay = rig.call(3, "ssh_transfer", changed);
+    assert_eq!(error_code(&replay), "work_result_unavailable");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+}
+
+#[test]
+fn review_resume_rejects_changed_destination_even_with_same_size() {
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(mut rig) = Rig::new("review-destination") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let dest = dir.path().join("dest");
+    std::fs::write(&source, vec![b'x'; 4 * 1024 * 1024]).unwrap();
+    std::fs::write(&dest, b"AAAA").unwrap();
+    rig.proxy.set_delay_ms(2);
+    let result=batch3_value(rig.call(1,"ssh_transfer",json!({"action":"start","operation":"download","host":"fixture","path":source,"local_path":dest,"replace":true})));
+    let id = result["transfer_id"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let status = batch3_value(rig.call(
+            2,
+            "ssh_transfer",
+            json!({"action":"status","transfer_id":id}),
+        ));
+        if status["bytes"].as_u64().unwrap_or(0) > 0 && status["status"] == "running" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline && status["status"] == "running",
+            "{status}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    batch3_value(rig.call(
+        3,
+        "ssh_transfer",
+        json!({"action":"pause","transfer_id":id}),
+    ));
+    loop {
+        let status = batch3_value(rig.call(
+            4,
+            "ssh_transfer",
+            json!({"action":"status","transfer_id":id}),
+        ));
+        if status["status"] != "running" {
+            assert_eq!(status["status"], "paused", "{status}");
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(&dest, b"BBBB").unwrap();
+    rig.proxy.set_delay_ms(0);
+    batch3_value(rig.call(
+        5,
+        "ssh_transfer",
+        json!({"action":"resume","transfer_id":id}),
+    ));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = batch3_value(rig.call(
+            6,
+            "ssh_transfer",
+            json!({"action":"status","transfer_id":id}),
+        ));
+        if status["status"] != "running" {
+            assert_eq!(status["status"], "failed", "{status}");
+            assert!(
+                status["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("destination changed"),
+                "{status}"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read(&dest).unwrap(), b"BBBB");
+}
+
+#[test]
+#[cfg(unix)]
+fn review_forward_startup_approval_cannot_override_newer_manual_stop() {
+    let Some(mut rig) = Rig::new("review-forward-startup") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = target.local_addr().unwrap().port();
+    let saved=batch3_value(rig.call(1,"ssh_forward_control",json!({"action":"save","auto_start":true,"rule":{"host":"fixture","direction":"local","bind_port":0,"target_host":"127.0.0.1","target_port":port}})));
+    let id = saved["rule"]["id"].as_str().unwrap().to_owned();
+    let started = batch3_value(rig.call(
+        2,
+        "ssh_forward_control",
+        json!({"action":"start","ids":[id]}),
+    ));
+    assert_eq!(started["results"][0]["result"]["ok"], true, "{started}");
+    std::fs::write(
+        rig.daemon.dir.join("approval_policies.toml"),
+        r#"[[policies]]
+name = "restart check"
+hosts = ["fixture"]
+command_pattern = "forward start *"
+requires_approval = true
+"#,
+    )
+    .unwrap();
+    let pid = rig.daemon.child.id() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    assert!(rig.daemon.child.wait().unwrap().success());
+    rig.daemon.child = TestDaemon::spawn(&rig.daemon.dir, &rig.daemon.addr);
+    rig.daemon.wait_until_serving().unwrap();
+    rig.mcp = McpSession::start(&rig.daemon);
+    let card = rig.pending_approval();
+    let stopped = batch3_value(rig.call(
+        3,
+        "ssh_forward_control",
+        json!({"action":"stop","ids":[id]}),
+    ));
+    assert_eq!(stopped["results"][0]["result"]["ok"], true, "{stopped}");
+    let before = rig.proxy.accepted();
+    assert!(rig
+        .api(
+            reqwest::Method::POST,
+            &format!("/approvals/{}/approve", card["id"].as_str().unwrap())
+        )
+        .status()
+        .is_success());
+    std::thread::sleep(Duration::from_millis(500));
+    let status = batch3_value(rig.call(4, "ssh_forward_control", json!({"action":"status"})));
+    let rule = &status["result"][0];
+    assert_eq!(rule["listening"], false);
+    assert_eq!(rule["saved"]["desired_running"], false);
+    assert_eq!(
+        rig.proxy.accepted(),
+        before,
+        "obsolete startup must not authenticate"
+    );
+    batch3_value(rig.call(
+        5,
+        "ssh_forward_control",
+        json!({"action":"remove","ids":[id]}),
+    ));
+}
+
+#[test]
+fn review_cli_exposes_third_batch_sftp_file_and_selection_operations() {
+    use base64::Engine;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(rig) = Rig::new("review-cli-file") else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("review.txt");
+    std::fs::write(&path, "一\nsecond\nthird").unwrap();
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent2ssh"));
+        cmd.env("AGENT2SSH_CONFIG_DIR", &rig.daemon.dir)
+            .env("AGENT2SSH_SECRETS_BACKEND", "memory");
+        cmd
+    };
+    let path = path.to_str().unwrap();
+    let tail = cli()
+        .args(["sftp", "read", "fixture", path, "--tail-lines", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        tail.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tail.stderr)
+    );
+    let tail: Value = serde_json::from_slice(&tail.stdout).unwrap();
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(tail["content_base64"].as_str().unwrap())
+            .unwrap(),
+        b"third"
+    );
+    let digest = cli()
+        .args(["sftp", "file", "fixture", "checksum", path])
+        .output()
+        .unwrap();
+    assert!(
+        digest.status.success(),
+        "{}",
+        String::from_utf8_lossy(&digest.stderr)
+    );
+    let digest: Value = serde_json::from_slice(&digest.stdout).unwrap();
+    let mut append = cli()
+        .args([
+            "sftp",
+            "write",
+            "fixture",
+            path,
+            "--append",
+            "--expected-sha256",
+            digest["sha256"].as_str().unwrap(),
+            "--verify",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    append.stdin.take().unwrap().write_all(b"\nfourth").unwrap();
+    let output = append.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let written: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(written["verified"], true);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "一\nsecond\nthird\nfourth"
+    );
+}
+
+#[test]
+fn review_unused_static_playbook_approval_cannot_label_a_later_exec() {
+    let Some(mut rig) = Rig::new("review-playbook-approval") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let second = "echo needs-approval-marker-second";
+    let definition =
+        json!({"name":"two-approvals","description":"test","steps":[NEEDS_APPROVAL,second]});
+    batch3_value(rig.call(1, "ssh_playbook_save", json!({"definition":definition})));
+    let before = rig.proxy.accepted();
+    rig.mcp.call(
+        2,
+        "ssh_playbook_run",
+        json!({"playbook":"two-approvals","host":"fixture"}),
+    );
+    let first = rig.pending_approval();
+    assert!(rig
+        .api(
+            reqwest::Method::POST,
+            &format!("/approvals/{}/approve", first["id"].as_str().unwrap())
+        )
+        .status()
+        .is_success());
+    let second = rig.pending_approval();
+    assert_ne!(first["id"], second["id"]);
+    assert!(rig
+        .api(
+            reqwest::Method::POST,
+            &format!("/approvals/{}/reject", second["id"].as_str().unwrap())
+        )
+        .status()
+        .is_success());
+    let denied = rig.mcp.next_response();
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    assert_eq!(rig.proxy.accepted(), before);
+    std::fs::write(rig.daemon.dir.join("approval_policies.toml"), "").unwrap();
+    batch3_value(rig.call(
+        3,
+        "ssh_exec",
+        json!({"host":"fixture","command":NEEDS_APPROVAL}),
+    ));
+    let audit = batch3_value(rig.call(
+        4,
+        "ssh_audit",
+        json!({"host":"fixture","search":"needs-approval-marker","limit":20}),
+    ));
+    let ran = audit["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["exit_code"] == 0)
+        .unwrap();
+    assert_eq!(ran["decision"], "auto_allowed", "{ran}");
+}

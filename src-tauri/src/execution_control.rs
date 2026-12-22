@@ -221,7 +221,11 @@ pub fn expand_exec_authorization_targets(
 ) -> Result<Vec<CommandAuthorizationTarget>> {
     let config = load_config()?;
     let mut expanded: Vec<CommandAuthorizationTarget> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for host in hosts {
+        if !seen.insert(host) {
+            continue;
+        }
         if let Some(profile) = config.hosts.iter().find(|profile| profile.name == *host) {
             expanded.push(CommandAuthorizationTarget {
                 host: profile.name.clone(),

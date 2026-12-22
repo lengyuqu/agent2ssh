@@ -36,6 +36,10 @@ pub struct Snippet {
     /// Optional description/notes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favorite: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Vec<crate::playbook::PlaybookParam>>,
 }
 
 fn snippet_write_lock() -> Result<FileLockGuard> {
@@ -139,20 +143,66 @@ fn save_snippets_unlocked(snippets: &[Snippet]) -> Result<()> {
 
 /// Add a snippet, or update if the name already exists.
 pub fn add_snippet(name: &str, command: &str, description: Option<&str>) -> Result<Vec<Snippet>> {
-    let snippet = validate_snippet(Snippet {
+    upsert_snippet(Snippet {
         name: name.to_string(),
         command: command.to_string(),
         description: description.map(str::to_string),
-    })?;
+        favorite: None,
+        params: None,
+    })
+}
+
+pub fn upsert_snippet(snippet: Snippet) -> Result<Vec<Snippet>> {
+    let mut snippet = validate_snippet(snippet)?;
     let _guard = snippet_write_lock()?;
     let mut snippets = load_snippets()?;
     if let Some(existing) = snippets.iter_mut().find(|item| item.name == snippet.name) {
+        if snippet.favorite.is_none() {
+            snippet.favorite = existing.favorite;
+        }
+        if snippet.params.is_none() {
+            snippet.params = existing.params.clone();
+        }
         *existing = snippet;
     } else {
         snippets.push(snippet);
     }
     save_snippets_unlocked(&snippets)?;
     Ok(snippets)
+}
+
+/// Resolve a named snippet from one store snapshot. Missing placeholders
+/// must fail before any SSH request rather than reaching a remote shell.
+pub fn resolve_snippet(
+    name: &str,
+    params: &std::collections::HashMap<String, String>,
+) -> Result<(Snippet, String)> {
+    let snippet = load_snippets()?
+        .into_iter()
+        .find(|snippet| snippet.name == name)
+        .ok_or_else(|| anyhow!("unknown snippet: {name}"))?;
+    let definitions = snippet.params.as_deref().unwrap_or(&[]);
+    let mut remaining = snippet.command.as_str();
+    while let Some(start) = remaining.find("{{") {
+        let end = remaining[start + 2..]
+            .find("}}")
+            .ok_or_else(|| anyhow!("unclosed snippet parameter"))?
+            + start
+            + 2;
+        let key = remaining[start + 2..end].trim();
+        if !params.contains_key(key)
+            && !definitions
+                .iter()
+                .any(|param| param.name == key && param.default.is_some())
+        {
+            return Err(anyhow!("missing snippet parameter '{key}'"));
+        }
+        remaining = &remaining[end + 2..];
+    }
+    let (command, _) =
+        crate::playbook::resolve_command_template(&snippet.command, params, definitions)?;
+    crate::core::validate_command_length(&command)?;
+    Ok((snippet, command))
 }
 
 /// Remove a snippet by name. Returns true if a snippet was removed.
@@ -210,11 +260,17 @@ mod tests {
                 name: "check-logs".into(),
                 command: "tail -f /var/log/syslog".into(),
                 description: Some("Follow syslog".into()),
+
+                favorite: None,
+                params: None,
             },
             Snippet {
                 name: "disk-usage".into(),
                 command: "df -h".into(),
                 description: None,
+
+                favorite: None,
+                params: None,
             },
         ];
         save_snippets(&snippets).unwrap();
@@ -288,17 +344,26 @@ mod tests {
             name: "a".into(),
             command: "cmd-a".into(),
             description: None,
+
+            favorite: None,
+            params: None,
         }];
         let incoming = vec![
             Snippet {
                 name: "a".into(),
                 command: "cmd-a-updated".into(),
                 description: Some("updated".to_string()),
+
+                favorite: None,
+                params: None,
             },
             Snippet {
                 name: "b".into(),
                 command: "cmd-b".into(),
                 description: None,
+
+                favorite: None,
+                params: None,
             },
         ];
         let merged = merge_snippets(&local, &incoming);
@@ -316,17 +381,26 @@ mod tests {
                 name: "local-only".into(),
                 command: "cmd-local".into(),
                 description: None,
+
+                favorite: None,
+                params: None,
             },
             Snippet {
                 name: "shared".into(),
                 command: "old".into(),
                 description: None,
+
+                favorite: None,
+                params: None,
             },
         ];
         let incoming = vec![Snippet {
             name: "shared".into(),
             command: "new".into(),
             description: None,
+
+            favorite: None,
+            params: None,
         }];
         let merged = merge_snippets(&local, &incoming);
         assert_eq!(merged.len(), 2);
@@ -342,6 +416,9 @@ mod tests {
             name: "test".into(),
             command: "echo test".into(),
             description: Some("A test".into()),
+
+            favorite: None,
+            params: None,
         };
         let json = serde_json::to_string(&s).unwrap();
         let back: Snippet = serde_json::from_str(&json).unwrap();
@@ -356,6 +433,9 @@ mod tests {
             name: "test".into(),
             command: "echo test".into(),
             description: None,
+
+            favorite: None,
+            params: None,
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(
@@ -370,6 +450,9 @@ mod tests {
             name: "  disk  ".into(),
             command: "df -h".into(),
             description: Some("  Disk usage  ".into()),
+
+            favorite: None,
+            params: None,
         })
         .unwrap();
         assert_eq!(normalized.name, "disk");
@@ -380,16 +463,25 @@ mod tests {
                 name: "".into(),
                 command: "true".into(),
                 description: None,
+
+                favorite: None,
+                params: None,
             },
             Snippet {
                 name: "bad\nname".into(),
                 command: "true".into(),
                 description: None,
+
+                favorite: None,
+                params: None,
             },
             Snippet {
                 name: "ok".into(),
                 command: "   ".into(),
                 description: None,
+
+                favorite: None,
+                params: None,
             },
         ] {
             assert!(validate_snippet(snippet).is_err());

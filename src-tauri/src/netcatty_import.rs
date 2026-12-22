@@ -1316,6 +1316,8 @@ fn plan_snippets(
             name,
             command: snippet.command.clone(),
             description: snippet.description.clone().filter(|d| !d.trim().is_empty()),
+            favorite: None,
+            params: None,
         });
     }
     planned

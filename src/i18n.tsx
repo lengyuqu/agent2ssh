@@ -123,6 +123,8 @@ export const zh: Record<string, string> = {
   "Resident shells: {n}": "常驻 shell：{n}",
   "Port forwards: {n}": "端口转发：{n}",
   "Pending approvals: {n}": "待审批：{n}",
+  "File transfers: {n}": "文件传输：{n}",
+  "Playbook runs: {n}": "剧本运行：{n}",
   "SSH tasks: {n}": "SSH 任务：{n}",
   "Daemon activity could not be determined. Quitting may stop the daemon and interrupt active work.": "无法确认 daemon 的活动状态。退出可能停止 daemon 并中断正在进行的任务。",
   "Exiting...": "退出中...",
@@ -1172,6 +1174,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
         forwards: label("Port forwards: {n}"),
         pendingApprovals: label("Pending approvals: {n}"),
         sshTasks: label("SSH tasks: {n}"),
+        fileTransfers: label("File transfers: {n}"),
+        playbookRuns: label("Playbook runs: {n}"),
         unknownMessage: label("Daemon activity could not be determined. Quitting may stop the daemon and interrupt active work."),
       },
     }).catch(() => {

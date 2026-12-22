@@ -749,6 +749,14 @@ enum SftpCommands {
         offset: u64,
         #[arg(long)]
         max_bytes: Option<usize>,
+        #[arg(long, conflicts_with_all = ["tail_lines","start_line","line_count"])]
+        tail_bytes: Option<u64>,
+        #[arg(long, conflicts_with_all = ["start_line","line_count"])]
+        tail_lines: Option<usize>,
+        #[arg(long)]
+        start_line: Option<u64>,
+        #[arg(long)]
+        line_count: Option<usize>,
         #[arg(long)]
         timeout_secs: Option<u64>,
     },
@@ -759,6 +767,30 @@ enum SftpCommands {
         path: String,
         #[arg(long)]
         expected_sha256: Option<String>,
+        #[arg(long, requires = "expected_sha256")]
+        append: bool,
+        #[arg(long)]
+        verify: bool,
+        #[arg(long)]
+        timeout_secs: Option<u64>,
+    },
+    /// Resolve remote paths, inspect links, checksum/copy, search or chmod.
+    File {
+        #[arg(add=ArgValueCandidates::new(host_candidates))]
+        host: String,
+        #[arg(value_parser=["home","resolve","chmod","readlink","copy","checksum","search"])]
+        action: String,
+        #[arg(default_value = ".")]
+        path: String,
+        #[arg(long)]
+        target_path: Option<String>,
+        /// Permission bits in octal (e.g. 600).
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long)]
+        pattern: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
         #[arg(long)]
         timeout_secs: Option<u64>,
     },
@@ -2645,6 +2677,10 @@ async fn async_main() -> Result<()> {
                 path,
                 offset,
                 max_bytes,
+                tail_bytes,
+                tail_lines,
+                start_line,
+                line_count,
                 timeout_secs,
             } => {
                 let source = source_from_transport();
@@ -2657,6 +2693,10 @@ async fn async_main() -> Result<()> {
                         offset,
                         max_bytes,
                         timeout_secs,
+                        tail_bytes,
+                        tail_lines,
+                        start_line,
+                        line_count,
                     },
                     Some(source),
                 )
@@ -2667,6 +2707,8 @@ async fn async_main() -> Result<()> {
                 host,
                 path,
                 expected_sha256,
+                append,
+                verify,
                 timeout_secs,
             } => {
                 use base64::Engine;
@@ -2689,6 +2731,8 @@ async fn async_main() -> Result<()> {
                         content_base64: base64::engine::general_purpose::STANDARD.encode(&data),
                         expected_sha256,
                         timeout_secs,
+                        append,
+                        verify,
                     },
                     Some(source),
                 )
@@ -2696,6 +2740,41 @@ async fn async_main() -> Result<()> {
                 println!("{}", serde_json::to_string(&result)?);
             }
 
+            SftpCommands::File {
+                host,
+                action,
+                path,
+                target_path,
+                mode,
+                pattern,
+                limit,
+                timeout_secs,
+            } => {
+                let action: agent2ssh::types::SftpFileAction =
+                    serde_json::from_value(serde_json::json!(action))?;
+                let mode = mode
+                    .map(|mode| u32::from_str_radix(mode.trim_start_matches("0o"), 8))
+                    .transpose()?;
+                let request = agent2ssh::types::SftpFileRequest {
+                    host,
+                    action,
+                    path,
+                    target_path,
+                    mode,
+                    pattern,
+                    limit,
+                    timeout_secs,
+                };
+                let source = source_from_transport();
+                authorize_local_operation(&request.host, &request.command(), false, &source)
+                    .await?;
+                println!(
+                    "{}",
+                    serde_json::to_string(
+                        &agent2ssh::core::sftp_file_operation_core(request, Some(source)).await?
+                    )?
+                );
+            }
             SftpCommands::Put {
                 host,
                 local,
@@ -4384,6 +4463,8 @@ async fn async_main() -> Result<()> {
                     name,
                     command,
                     description,
+                    favorite: None,
+                    params: None,
                 };
                 let snippets = if let Some(alias) = daemon_alias.as_deref() {
                     if alias != "localhost" {

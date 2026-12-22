@@ -1177,54 +1177,60 @@ fn format_host_port(host: &str, port: u16) -> String {
 
 pub(crate) fn connect_tcp_address(host: &str, port: u16, timeout_secs: u64) -> Result<TcpStream> {
     let address = format_host_port(host, port);
-    let socket_addrs = address
-        .to_socket_addrs()
-        .with_context(|| format!("failed to resolve {address}"))?
-        .collect::<Vec<_>>();
-    if socket_addrs.is_empty() {
-        return Err(anyhow!("failed to resolve {address}"));
-    }
-
-    // Try every resolved address within one total budget, capped at 30 s so a
-    // caller asking for a longer SSH timeout does not spend all of it on a
-    // single unreachable address. This handles the common case where an
-    // unreachable AAAA record precedes a usable A record.
-    let budget = Duration::from_secs(timeout_secs.min(30)).max(Duration::from_millis(1));
-    let started = std::time::Instant::now();
-    let mut failures = Vec::new();
-    let mut skipped = 0usize;
-    for socket_addr in socket_addrs {
-        let elapsed = started.elapsed();
-        if elapsed >= budget {
-            skipped += 1;
-            continue;
-        }
-        let remaining = budget - elapsed;
-        match TcpStream::connect_timeout(&socket_addr, remaining) {
-            Ok(tcp) => {
-                let io_timeout = Duration::from_secs(timeout_secs).max(Duration::from_millis(1));
-                tcp.set_read_timeout(Some(io_timeout))?;
-                tcp.set_write_timeout(Some(io_timeout))?;
-                return Ok(tcp);
+    let socket_addrs =
+        crate::connection_diagnostics::measure_address("dns", Some(&address), || {
+            let addresses = address
+                .to_socket_addrs()
+                .with_context(|| format!("failed to resolve {address}"))?
+                .collect::<Vec<_>>();
+            if addresses.is_empty() {
+                return Err(anyhow!("failed to resolve {address}"));
             }
-            Err(error) => failures.push(format!("{socket_addr}: {error}")),
+            Ok(addresses)
+        })?;
+    crate::connection_diagnostics::measure_address("tcp", Some(&address), || {
+        // Try every resolved address within one total budget, capped at 30 s so a
+        // caller asking for a longer SSH timeout does not spend all of it on a
+        // single unreachable address. This handles the common case where an
+        // unreachable AAAA record precedes a usable A record.
+        let budget = Duration::from_secs(timeout_secs.min(30)).max(Duration::from_millis(1));
+        let started = std::time::Instant::now();
+        let mut failures = Vec::new();
+        let mut skipped = 0usize;
+        for socket_addr in socket_addrs {
+            let elapsed = started.elapsed();
+            if elapsed >= budget {
+                skipped += 1;
+                continue;
+            }
+            let remaining = budget - elapsed;
+            match TcpStream::connect_timeout(&socket_addr, remaining) {
+                Ok(tcp) => {
+                    let io_timeout =
+                        Duration::from_secs(timeout_secs).max(Duration::from_millis(1));
+                    tcp.set_read_timeout(Some(io_timeout))?;
+                    tcp.set_write_timeout(Some(io_timeout))?;
+                    return Ok(tcp);
+                }
+                Err(error) => failures.push(format!("{socket_addr}: {error}")),
+            }
         }
-    }
 
-    // Report every attempt. A host that resolves to both an A and an AAAA
-    // record usually fails for a different reason on each, and keeping only the
-    // last one hides the address whose error explains the outage.
-    let mut detail = if failures.is_empty() {
-        "connection timed out".to_string()
-    } else {
-        failures.join("; ")
-    };
-    if skipped > 0 {
-        detail.push_str(&format!(
-            "; {skipped} further address(es) not attempted after the {budget:?} connect budget"
-        ));
-    }
-    Err(anyhow!("failed to connect to {address}: {detail}"))
+        // Report every attempt. A host that resolves to both an A and an AAAA
+        // record usually fails for a different reason on each, and keeping only the
+        // last one hides the address whose error explains the outage.
+        let mut detail = if failures.is_empty() {
+            "connection timed out".to_string()
+        } else {
+            failures.join("; ")
+        };
+        if skipped > 0 {
+            detail.push_str(&format!(
+                "; {skipped} further address(es) not attempted after the {budget:?} connect budget"
+            ));
+        }
+        Err(anyhow!("failed to connect to {address}: {detail}"))
+    })
 }
 
 fn connect_direct_tcp(host: &HostProfile, timeout_secs: u64) -> Result<TcpStream> {
@@ -1298,14 +1304,16 @@ fn connect_via_jump_to(
     let (jump_session, _) = connect_embedded_ssh_inner(&jump, timeout_secs, depth + 1, snapshot)
         .with_context(|| format!("failed to connect jump host '{jump_name}'"))?;
     jump_session.set_blocking(true);
-    let channel = jump_session
-        .channel_direct_tcpip(target_host, target_port, None)
-        .with_context(|| {
-            format!(
-                "failed to open direct-tcpip channel via '{jump_name}' to {}:{}",
-                target_host, target_port
-            )
-        })?;
+    let channel = crate::connection_diagnostics::measure("jump_channel", || {
+        jump_session
+            .channel_direct_tcpip(target_host, target_port, None)
+            .with_context(|| {
+                format!(
+                    "failed to open direct-tcpip channel via '{jump_name}' to {}:{}",
+                    target_host, target_port
+                )
+            })
+    })?;
     // TCP self-connect idiom: bind a loopback listener, connect to it, accept
     // the other side. This looks wasteful (three syscalls + a real handshake)
     // but is the simplest way to get two connected TcpStreams — which we need
@@ -2298,6 +2306,11 @@ fn connect_embedded_ssh_inner(
     depth: usize,
     snapshot: Option<&crate::types::AppConfig>,
 ) -> Result<(Session, String)> {
+    let _hop = crate::connection_diagnostics::hop(
+        &host.name,
+        depth,
+        format_host_port(&host.host, host.port.unwrap_or(22)),
+    );
     if depth > 4 {
         return Err(anyhow!(
             "too many nested jump hosts while connecting '{}'",
@@ -2322,7 +2335,9 @@ fn connect_embedded_ssh_inner(
         .map(ToOwned::to_owned);
 
     let mut session = Session::new()?;
-    let tcp = connect_transport(host, timeout_secs, depth, snapshot)?;
+    let tcp = crate::connection_diagnostics::measure("transport", || {
+        connect_transport(host, timeout_secs, depth, snapshot)
+    })?;
     tcp.set_read_timeout(Some(Duration::from_secs(timeout_secs)))?;
     tcp.set_write_timeout(Some(Duration::from_secs(timeout_secs)))?;
     session.set_tcp_stream(tcp);
@@ -2336,7 +2351,9 @@ fn connect_embedded_ssh_inner(
     // session the same budget the socket has so blocking calls fail instead.
     session.set_timeout(session_timeout_ms(timeout_secs));
     crate::ssh_algo::apply_algo_prefs(&session, crate::ssh_algo::load_algo_prefs().as_ref())?;
-    handshake_with_hint(&mut session, host)?;
+    crate::connection_diagnostics::measure("handshake", || {
+        handshake_with_hint(&mut session, host)
+    })?;
 
     let host_address = format_host_port(&host.host, host.port.unwrap_or(22));
     let (host_key_algorithm, host_key_fingerprint) = match session.host_key() {
@@ -2347,15 +2364,19 @@ fn connect_embedded_ssh_inner(
         ),
         None => return Err(anyhow!("SSH server did not provide a host key")),
     };
-    trust_or_verify_host_fingerprint(
-        host,
-        &host_address,
-        &host_key_algorithm,
-        &host_key_fingerprint,
-    )?;
+    crate::connection_diagnostics::measure("host_key", || {
+        trust_or_verify_host_fingerprint(
+            host,
+            &host_address,
+            &host_key_algorithm,
+            &host_key_fingerprint,
+        )
+    })?;
 
     let username = resolved_username(host);
-    let auth_method = authenticate(&session, host, &username, timeout_secs)?;
+    let auth_method = crate::connection_diagnostics::measure("authentication", || {
+        authenticate(&session, host, &username, timeout_secs)
+    })?;
 
     if !session.authenticated() {
         return Err(anyhow!("SSH authentication failed for '{}'", host.name));
@@ -2380,7 +2401,12 @@ fn connect_embedded_ssh_inner(
 }
 
 pub fn connect_embedded_ssh(host: &HostProfile, timeout_secs: u64) -> Result<Session> {
-    connect_embedded_ssh_inner(host, timeout_secs, 0, None).map(|(session, _)| session)
+    crate::connection_diagnostics::record_attempt(
+        &host.name,
+        format_host_port(&host.host, host.port.unwrap_or(22)),
+        || connect_embedded_ssh_inner(host, timeout_secs, 0, None),
+    )
+    .map(|(session, _)| session)
 }
 
 /// Retained connections are identified by the same immutable routing profile
@@ -2390,7 +2416,12 @@ pub(crate) fn connect_embedded_ssh_with_config(
     timeout_secs: u64,
     config: &crate::types::AppConfig,
 ) -> Result<Session> {
-    connect_embedded_ssh_inner(host, timeout_secs, 0, Some(config)).map(|(session, _)| session)
+    crate::connection_diagnostics::record_attempt(
+        &host.name,
+        format_host_port(&host.host, host.port.unwrap_or(22)),
+        || connect_embedded_ssh_inner(host, timeout_secs, 0, Some(config)),
+    )
+    .map(|(session, _)| session)
 }
 
 // The daemon publishes challenges from its blocking SSH workers. The transport

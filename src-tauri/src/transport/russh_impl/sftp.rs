@@ -107,12 +107,14 @@ fn attributes_with_mode(mode: i32) -> FileAttributes {
 /// An SFTP session.
 pub struct Sftp {
     session: Arc<SftpSession>,
+    _count: super::channel::ChannelCount,
 }
 
 impl Sftp {
-    pub(super) fn new(session: SftpSession) -> Self {
+    pub(super) fn new(session: SftpSession, count: super::channel::ChannelCount) -> Self {
         Self {
             session: Arc::new(session),
+            _count: count,
         }
     }
 
@@ -193,6 +195,13 @@ impl Sftp {
 
     pub fn close(self) -> Result<(), Error> {
         Ok(block_on(self.session.close())?)
+    }
+
+    pub fn set_mode(&self, path: &Path, mode: u32) -> Result<(), Error> {
+        Ok(block_on(self.session.set_metadata(
+            path_string(path),
+            attributes_with_mode(mode as i32),
+        ))?)
     }
 
     pub fn readlink(&self, path: &Path) -> Result<String, Error> {

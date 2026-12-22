@@ -59,7 +59,26 @@ struct ExecutionEvent {
 struct SessionLimitRecord {
     source: String,
     host: String,
+    display_source: String,
+    display_host: String,
     tags: Vec<String>,
+    kind: String,
+    pending: bool,
+    owner: Option<[u8; 32]>,
+    opened_at: Instant,
+    last_activity: Instant,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionUsage {
+    pub id: Uuid,
+    pub source: String,
+    pub host: String,
+    pub tags: Vec<String>,
+    pub kind: String,
+    pub pending: bool,
+    pub age_secs: u64,
+    pub idle_secs: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -202,6 +221,9 @@ impl ExecutionLimiter {
     ) -> std::result::Result<(), ExecutionLimitRejection> {
         self.check_session_open(source, host, tags)?;
         self.register_session(id, source, host, tags);
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.pending = true;
+        }
         Ok(())
     }
 
@@ -211,9 +233,67 @@ impl ExecutionLimiter {
             SessionLimitRecord {
                 source: normalize_key(source),
                 host: normalize_key(host),
+                display_source: source.to_owned(),
+                display_host: host.to_owned(),
                 tags: normalize_keys(tags),
+                kind: "agent".into(),
+                pending: false,
+                owner: None,
+                opened_at: Instant::now(),
+                last_activity: Instant::now(),
             },
         );
+    }
+
+    pub fn mark_owner(&mut self, id: Uuid, owner: [u8; 32]) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.owner = Some(owner);
+        }
+    }
+
+    pub fn session_owner(&self, id: Uuid) -> Option<[u8; 32]> {
+        self.sessions.get(&id)?.owner
+    }
+
+    pub fn mark_ready(&mut self, id: Uuid) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.pending = false;
+        }
+    }
+
+    pub fn mark_terminal(&mut self, id: Uuid) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.kind = "terminal".into();
+        }
+    }
+
+    pub fn touch_session(&mut self, id: Uuid) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.last_activity = Instant::now();
+        }
+    }
+
+    pub fn session_usage(&self) -> Vec<SessionUsage> {
+        let mut sessions: Vec<_> = self
+            .sessions
+            .iter()
+            .map(|(id, session)| SessionUsage {
+                id: *id,
+                source: session.display_source.clone(),
+                host: session.display_host.clone(),
+                tags: session.tags.clone(),
+                kind: session.kind.clone(),
+                pending: session.pending,
+                age_secs: session.opened_at.elapsed().as_secs(),
+                idle_secs: session.last_activity.elapsed().as_secs(),
+            })
+            .collect();
+        sessions.sort_by(|a, b| b.idle_secs.cmp(&a.idle_secs).then_with(|| a.id.cmp(&b.id)));
+        sessions
+    }
+
+    pub fn config(&self) -> &ExecutionLimitConfig {
+        &self.config
     }
 
     pub fn unregister_session(&mut self, id: &Uuid) {
@@ -223,7 +303,7 @@ impl ExecutionLimiter {
     pub fn session_target(&self, id: &Uuid) -> Option<(String, Vec<String>)> {
         self.sessions
             .get(id)
-            .map(|session| (session.host.clone(), session.tags.clone()))
+            .map(|session| (session.display_host.clone(), session.tags.clone()))
     }
 
     fn check_event_limits(

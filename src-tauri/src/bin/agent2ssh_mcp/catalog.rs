@@ -2,7 +2,7 @@
 //!
 //! Every tool in a `tools/list` answer is paid for in the model's context on
 //! every turn of every session, whether or not it is ever called. The registry
-//! holds 85 tools — about 36 KB, roughly 10k tokens — and an agent that runs
+//! holds 94 tools — about 36 KB, roughly 10k tokens — and an agent that runs
 //! commands and moves files uses a couple of dozen of them. The rest (redaction
 //! and highlight rules, SSH algorithm preferences, team-config sync, webhook
 //! setup, metrics) are configuration a person does in the desktop app.
@@ -128,13 +128,22 @@ const CATALOG: &[(&str, Group, u8)] = &[
     // ── Ops ─────────────────────────────────────────────────────────────────
     ("ssh_exec_compare", Ops, 0),
     ("ssh_preview_exec", Ops, RO | LOCAL),
+    ("ssh_task_start_multi", Ops, 0),
+    ("ssh_transfer", Ops, 0),
+    ("ssh_session_usage", Ops, RO),
+    ("ssh_sftp_file", Ops, 0),
     ("ssh_sftp_rmdir", Ops, 0),
     ("ssh_sftp_rm_rf", Ops, 0),
+    ("ssh_forward_control", Ops, 0),
     ("ssh_forward_add", Ops, ADD),
     ("ssh_forward_list", Ops, RO | LOCAL),
     ("ssh_forward_remove", Ops, ADD | IDEM),
+    ("ssh_playbook_save", Ops, ADD | IDEM),
+    ("ssh_playbook_delete", Ops, IDEM),
+    ("ssh_snippet_run", Ops, 0),
     ("ssh_playbook_list", Ops, RO | LOCAL),
     ("ssh_playbook_run", Ops, 0),
+    ("ssh_playbook_status", Ops, RO),
     ("ssh_playbook_dry_run", Ops, RO | LOCAL),
     ("ssh_snippet_list", Ops, RO | LOCAL),
     ("ssh_snippet_save", Ops, ADD | IDEM | LOCAL),
@@ -463,14 +472,14 @@ mod tests {
             updated,
             listed_tools(definitions.clone(), &Profile::parse(Some("ops")))
         );
-        assert_eq!(updated.len() - old.len(), 14);
+        assert_eq!(updated.len() - old.len(), 23);
         assert_eq!(listed_tools(definitions.clone(), &another), old);
         assert!(updated
             .iter()
             .any(|tool| tool["name"] == "ssh_forward_list"));
         assert_eq!(
             listed_tools(definitions, &Profile::parse(Some("all"))).len(),
-            85
+            94
         );
     }
 

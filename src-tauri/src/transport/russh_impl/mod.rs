@@ -666,6 +666,14 @@ impl Session {
         }
     }
 
+    pub(crate) fn reused_channels(&self) -> u64 {
+        self.ops.reused_channels()
+    }
+
+    pub(crate) fn active_channels(&self) -> usize {
+        self.ops.active_channels()
+    }
+
     pub(crate) fn has_other_handles(&self) -> bool {
         Arc::strong_count(&self.inner) > 1
     }
@@ -1079,7 +1087,7 @@ impl Session {
                 .await?,
             )
         })?;
-        Ok(Sftp::new(session))
+        Ok(Sftp::new(session, self.ops.track_channel()))
     }
 
     fn open_raw_session_channel(&self) -> Result<russh::Channel<russh::client::Msg>, Error> {

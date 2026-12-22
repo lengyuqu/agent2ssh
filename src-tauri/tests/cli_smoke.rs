@@ -17,7 +17,7 @@ fn cli_bin() -> std::path::PathBuf {
 /// How many tools a default `tools/list` offers: the `core` group.
 const DEFAULT_LISTED_TOOLS: usize = 35;
 /// How many the registry holds, and `AGENT2SSH_MCP_TOOLS=all` lists.
-const ALL_TOOLS: usize = 85;
+const ALL_TOOLS: usize = 94;
 
 fn mcp_bin() -> std::path::PathBuf {
     env!("CARGO_BIN_EXE_agent2ssh-mcp").into()
@@ -436,7 +436,7 @@ async fn mcp_stdio_end_to_end_initialize_tools_and_risk() {
     .unwrap();
     let tool_count = tools["result"]["tools"].as_array().unwrap().len();
     // A second, independent place the tool count is pinned: `daemon_integration`
-    // counts the registry text and `docs/skills.md` (85, everything), this one
+    // counts the registry text and `docs/skills.md` (94, everything), this one
     // counts what a real `tools/list` returns over stdio *by default* — the core
     // group (see `agent2ssh_mcp/catalog.rs`). Both have to move together: the
     // daemon suite passing is not evidence that this one will.
@@ -1778,7 +1778,7 @@ async fn mcp_dynamic_group_load_refreshes_only_its_own_stdio_session() {
     let notice = read(&mut lines).await;
     assert_eq!(notice["method"], "notifications/tools/list_changed");
     let result = read(&mut lines).await;
-    assert_eq!(result["result"]["structuredContent"]["added_count"], 14);
+    assert_eq!(result["result"]["structuredContent"]["added_count"], 23);
     send(
         &mut stdin,
         serde_json::json!({"jsonrpc":"2.0","id":4,"method":"tools/list"}),
@@ -1787,7 +1787,7 @@ async fn mcp_dynamic_group_load_refreshes_only_its_own_stdio_session() {
     let refreshed = read(&mut lines).await;
     assert_eq!(
         refreshed["result"]["tools"].as_array().unwrap().len(),
-        DEFAULT_LISTED_TOOLS + 14
+        DEFAULT_LISTED_TOOLS + 23
     );
     assert!(refreshed["result"]["tools"]
         .as_array()
@@ -1812,7 +1812,7 @@ async fn mcp_dynamic_group_load_refreshes_only_its_own_stdio_session() {
             .as_array()
             .unwrap()
             .len(),
-        DEFAULT_LISTED_TOOLS + 14
+        DEFAULT_LISTED_TOOLS + 23
     );
     send(
         &mut other_stdin,
