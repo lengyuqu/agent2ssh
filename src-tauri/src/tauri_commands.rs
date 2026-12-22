@@ -1913,12 +1913,23 @@ pub struct QuitConfirmLabels {
     pub pending_approvals: String,
     #[serde(default = "default_ssh_tasks_label")]
     pub ssh_tasks: String,
+    #[serde(default = "default_file_transfers_label")]
+    pub file_transfers: String,
+    #[serde(default = "default_playbook_runs_label")]
+    pub playbook_runs: String,
     #[serde(default = "default_unknown_quit_message")]
     pub unknown_message: String,
 }
 
 fn default_ssh_tasks_label() -> String {
     "SSH tasks: {n}".into()
+}
+
+fn default_file_transfers_label() -> String {
+    "File transfers: {n}".into()
+}
+fn default_playbook_runs_label() -> String {
+    "Playbook runs: {n}".into()
 }
 
 fn default_unknown_quit_message() -> String {
@@ -1937,6 +1948,8 @@ impl Default for QuitConfirmLabels {
             forwards: "Port forwards: {n}".into(),
             pending_approvals: "Pending approvals: {n}".into(),
             ssh_tasks: default_ssh_tasks_label(),
+            file_transfers: default_file_transfers_label(),
+            playbook_runs: default_playbook_runs_label(),
             unknown_message: default_unknown_quit_message(),
         }
     }
@@ -1970,6 +1983,8 @@ fn quit_confirm_message(
         (activity.forwards, &labels.forwards),
         (activity.pending_approvals, &labels.pending_approvals),
         (activity.ssh_tasks, &labels.ssh_tasks),
+        (activity.file_transfers, &labels.file_transfers),
+        (activity.playbook_runs, &labels.playbook_runs),
     ]
     .into_iter()
     .filter(|(count, _)| *count > 0)
@@ -3055,6 +3070,8 @@ mod tests {
             forwards,
             pending_approvals: approvals,
             ssh_tasks: 0,
+            file_transfers: 0,
+            playbook_runs: 0,
         }
     }
 

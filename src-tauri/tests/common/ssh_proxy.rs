@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 pub struct Proxy {
     pub port: u16,
     accepted: Arc<AtomicUsize>,
+    delay_ms: Arc<AtomicUsize>,
     /// Connections numbered at or below this stop forwarding, silently.
     silenced_through: Arc<AtomicUsize>,
     streams: Arc<Mutex<Vec<TcpStream>>>,
@@ -27,12 +28,14 @@ impl Proxy {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the proxy");
         let port = listener.local_addr().unwrap().port();
         let accepted = Arc::new(AtomicUsize::new(0));
+        let delay_ms = Arc::new(AtomicUsize::new(0));
         let silenced_through = Arc::new(AtomicUsize::new(0));
         let streams = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let upstream = format!("{upstream_host}:{upstream_port}");
         {
             let accepted = Arc::clone(&accepted);
+            let delay_ms = Arc::clone(&delay_ms);
             let silenced = Arc::clone(&silenced_through);
             let streams = Arc::clone(&streams);
             let stop = Arc::clone(&stop);
@@ -56,7 +59,8 @@ impl Proxy {
                         (server, client),
                     ] {
                         let silenced = Arc::clone(&silenced);
-                        std::thread::spawn(move || pump(from, to, id, &silenced));
+                        let delay = Arc::clone(&delay_ms);
+                        std::thread::spawn(move || pump(from, to, id, &silenced, &delay));
                     }
                 }
             });
@@ -64,10 +68,16 @@ impl Proxy {
         Self {
             port,
             accepted,
+            delay_ms,
             silenced_through,
             streams,
             stop,
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_delay_ms(&self, delay: usize) {
+        self.delay_ms.store(delay, Ordering::Relaxed);
     }
 
     pub fn accepted(&self) -> usize {
@@ -99,7 +109,13 @@ impl Drop for Proxy {
     }
 }
 
-fn pump(mut from: TcpStream, mut to: TcpStream, id: usize, silenced_through: &AtomicUsize) {
+fn pump(
+    mut from: TcpStream,
+    mut to: TcpStream,
+    id: usize,
+    silenced_through: &AtomicUsize,
+    delay: &AtomicUsize,
+) {
     let mut buf = [0u8; 16 * 1024];
     loop {
         match from.read(&mut buf) {
@@ -110,6 +126,10 @@ fn pump(mut from: TcpStream, mut to: TcpStream, id: usize, silenced_through: &At
             Ok(n) => {
                 if silenced_through.load(Ordering::SeqCst) >= id {
                     continue;
+                }
+                let millis = delay.load(Ordering::Relaxed);
+                if millis > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(millis as u64));
                 }
                 if to.write_all(&buf[..n]).is_err() {
                     return;

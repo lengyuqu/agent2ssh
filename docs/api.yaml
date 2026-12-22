@@ -324,6 +324,9 @@ components:
           type: array
           nullable: true
           items: { type: string }
+        strict_preflight: { type: boolean, default: false, description: "Reject invalid hosts before any dispatch" }
+        grouped: { type: boolean, default: false }
+        only_anomalies: { type: boolean, default: false }
         strategy:
           type: object
           nullable: true
@@ -362,6 +365,18 @@ components:
         results:
           type: array
           items: { $ref: "#/components/schemas/ExecMultiResult" }
+        groups:
+          type: array
+          description: Identical complete output is stored once; each member retains its non-stream result fields.
+          items:
+            type: object
+            properties:
+              exit_code: { type: integer, nullable: true }
+              stdout: { type: string }
+              stderr: { type: string }
+              members:
+                type: array
+                items: { $ref: "#/components/schemas/ExecMultiResult" }
         total_hosts:       { type: integer }
         successful:        { type: integer }
         failed:            { type: integer }
@@ -654,7 +669,7 @@ components:
         path: { type: string }
         offset: { type: integer }
         next_offset: { type: integer }
-        truncated: { type: boolean, description: "More file bytes are available after next_offset" }
+        truncated: { type: boolean, description: "Byte page or requested line/tail selection was clipped by the byte limit" }
         size: { type: integer, nullable: true }
         modified_unix: { type: integer, nullable: true }
         content_base64: { type: string }
@@ -669,6 +684,8 @@ components:
         path: { type: string }
         size: { type: integer }
         sha256: { type: string }
+        verified: { type: boolean, description: "Present when post-publication verification was requested" }
+        verification_error: { type: string, description: "The write was published but could not be verified" }
         replaced: { type: boolean }
 
     SftpResult:
@@ -748,6 +765,13 @@ components:
         # K5 connection self-healing: liveness/reconnect state from the supervisor.
         healthy:      { type: boolean, description: "Last keepalive probe succeeded (distinct from connected)." }
         reconnecting: { type: boolean, description: "Supervisor is re-establishing a dropped connection." }
+        state: { type: string }
+        active_channels: { type: integer }
+        reuse_count: { type: integer, description: "Lease attempts on the retained connection" }
+        reused_channels: { type: integer, description: "Successfully opened borrower channels on the current retained transport" }
+        last_use_age_secs: { type: integer, nullable: true }
+        last_contact_at: { type: string, format: date-time, nullable: true }
+        attempt: { type: object, nullable: true, description: "Latest connection attempt and hop timings" }
         last_error:   { type: string, nullable: true, description: "Last keepalive/reconnect error." }
 
     ApprovalRequest:
@@ -938,6 +962,7 @@ components:
       properties:
         command:     { type: string, description: "Command text; `{{name}}` placeholders are filled from `params`." }
         description: { type: string, nullable: true }
+        capture_stdout_as: { type: string, nullable: true, description: "Capture complete stdout as a runtime variable for later steps" }
         params:
           type: array
           items: { $ref: "#/components/schemas/PlaybookParam" }
@@ -992,6 +1017,7 @@ components:
     PlaybookRunResult:
       type: object
       properties:
+        run_id: { type: string, format: uuid }
         playbook:          { type: string }
         host:              { type: string }
         steps_completed:
@@ -1294,6 +1320,11 @@ components:
       properties:
         name:        { type: string, description: "Identity: trimmed, at most 128 characters, no control characters." }
         command:     { type: string, description: "At most 64 KiB. Deliberately kept out of error messages, because snippets often carry credentials." }
+        favorite: { type: boolean, nullable: true }
+        params:
+          type: array
+          nullable: true
+          items: { $ref: "#/components/schemas/PlaybookParam" }
         description: { type: string, description: "At most 4 KiB. Omitted from responses when unset." }
 
     RedactRuleInfo:
@@ -3883,6 +3914,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Target definition changed during preflight; no dispatch
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "401":
           description: Missing or invalid bearer token.
           content:
@@ -5476,6 +5512,10 @@ paths:
                 path: { type: string }
                 source: { type: string, nullable: true }
                 timeout_secs: { type: integer, default: 60 }
+                tail_bytes: { type: integer, minimum: 1 }
+                tail_lines: { type: integer, minimum: 1 }
+                start_line: { type: integer, minimum: 1 }
+                line_count: { type: integer, minimum: 1 }
                 offset: { type: integer, minimum: 0, default: 0 }
                 max_bytes: { type: integer, minimum: 1, maximum: 5242880, default: 262144 }
       responses:
@@ -5541,6 +5581,8 @@ paths:
                 source: { type: string, nullable: true }
                 timeout_secs: { type: integer, default: 60 }
                 content_base64: { type: string, description: "Base64 of at most 5 MiB of bytes" }
+                append: { type: boolean, default: false }
+                verify: { type: boolean, default: false }
                 expected_sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$', description: "Prior full-file SHA-256 for overwrite; omit for exclusive creation" }
       responses:
         "200":
@@ -6142,6 +6184,16 @@ paths:
                   id: { type: string, format: uuid }
         "400":
           description: The host is unknown, or the session could not be opened.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Requested reuse_session_id is not active on this host
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Session worker failed
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -7452,6 +7504,16 @@ paths:
               schema: { $ref: "#/components/schemas/PlaybookRunResult" }
         "400":
           description: The playbook is unknown, is not a playbook for this host, or its steps failed to start.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Run result no longer available; do not replay
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Playbook worker or result storage failed
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -10195,6 +10257,738 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "500":
           description: The discovery worker failed to run.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /sftp/file:
+    post:
+      summary: Perform a remote file operation
+      description: Requires sftp.file_ops. Copy verifies content before exclusive publication.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, action]
+              properties:
+                host: { type: string }
+                action: { type: string, enum: [home, resolve, chmod, readlink, copy, checksum, search] }
+                path: { type: string }
+                target_path: { type: string }
+                mode: { type: integer }
+                pattern: { type: string }
+                limit: { type: integer }
+                source: { type: string }
+                timeout_secs: { type: integer }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Invalid request or operation failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown task or rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Operation conflict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval timed out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "423":
+          description: Execution gate paused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: Invalid request fields
+          content:
+            text/plain:
+              schema: { type: string }
+
+  /tasks/multi:
+    post:
+      summary: Start individual SSH tasks for all resolved hosts
+      description: All host aliases and scope are checked before starting any task. Returns per-host task IDs. request_id binds the entire ordered resolved target set and request for 24 hours.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hosts, command]
+              properties:
+                hosts: { type: array, items: { type: string } }
+                tags: { type: array, items: { type: string } }
+                command: { type: string }
+                source: { type: string }
+                request_id: { type: string }
+                force: { type: boolean }
+                timeout_secs: { type: integer }
+                reason: { type: string }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Invalid request or operation failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Durable batch receipt could not be reserved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown task or rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Operation conflict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: Invalid request fields
+          content:
+            text/plain:
+              schema: { type: string }
+
+  /transfers:
+    get:
+      summary: List managed and terminal transfers
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Invalid request or operation failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown task or rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Operation conflict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    post:
+      summary: Start a verified resumable managed transfer
+      description: Returns immediately after authorization and reservation. Durable receipts retain 24 hours of dispatch evidence. A matching sidecar allows explicit retry of an interrupted ID; completed IDs cannot republish.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, operation, path, local_path, transfer_id]
+              properties:
+                host: { type: string }
+                operation: { type: string, enum: [upload, download] }
+                path: { type: string }
+                local_path: { type: string }
+                transfer_id: { type: string, format: uuid }
+                replace: { type: boolean }
+                source: { type: string }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Invalid request or operation failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown task or rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Operation conflict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: Invalid request fields
+          content:
+            text/plain:
+              schema: { type: string }
+
+  /transfers/{id}:
+    get:
+      summary: Read transfer progress and result
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Invalid request or operation failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown task or rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Operation conflict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /transfers/{id}/pause:
+    post:
+      summary: Request transfer pause
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Invalid request or operation failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown task or rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Operation conflict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /transfers/{id}/resume:
+    post:
+      summary: Resume a paused or failed transfer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Invalid request or operation failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown task or rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Operation conflict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /sessions/usage:
+    get:
+      summary: Inspect session occupancy and configured limits
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Invalid request or operation failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown task or rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Operation conflict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /forwards/control:
+    post:
+      summary: Save or operate one or many forward rules
+      description: Save requires admin. Saved rules start on restart only if they ran before shutdown and were not manually stopped. Batch control returns each rule outcome.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [save, start, stop, restart, remove, probe] }
+                ids: { type: array, items: { type: string, format: uuid } }
+                rule: { $ref: "#/components/schemas/ForwardRule" }
+                auto_start: { type: boolean }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Invalid request or operation failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown task or rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Operation conflict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval timed out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "423":
+          description: Execution gate paused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: Invalid request fields
+          content:
+            text/plain:
+              schema: { type: string }
+
+  /snippets/run:
+    post:
+      summary: Preview or run a parameterized snippet
+      description: Preview does not dispatch. Execution validates the definition and all hosts before dispatch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                hosts: { type: array, items: { type: string } }
+                params: { type: object, additionalProperties: { type: string } }
+                preview: { type: boolean }
+                expected_snippet: { type: object }
+                source: { type: string }
+                force: { type: boolean }
+                timeout_secs: { type: integer }
+                reason: { type: string }
+      responses:
+        "200":
+          description: Successful response
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Invalid request or operation failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown task or rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Operation conflict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: Invalid request fields
+          content:
+            text/plain:
+              schema: { type: string }
+
+
+  /connections/{host}/reconnect:
+    post:
+      summary: Establish a replacement retained SSH connection
+      description: Runs the shared connect preflight and preserves existing channel borrowers until they finish.
+      parameters:
+        - name: host
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Connected
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean } } }
+        "400":
+          description: Connection failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied or approval rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval timed out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "423":
+          description: Execution gate paused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limit reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Internal preflight error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /playbooks/runs:
+    post:
+      summary: Start a daemon-owned playbook run
+      description: Binds the stored definition and returns a run ID for progress and result polling. Identical reserved IDs cannot replay the run during the 24-hour receipt window. A missing result is never automatically replayed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [playbook, host]
+              properties:
+                run_id: { type: string, format: uuid, description: "Optional client ID for retry-safe reservation and status recovery" }
+                playbook: { type: string }
+                host: { type: string }
+                params: { type: object, additionalProperties: { type: string } }
+                expected_playbook: { $ref: "#/components/schemas/Playbook" }
+                force: { type: boolean }
+                reason: { type: string }
+                source: { type: string }
+      responses:
+        "200":
+          description: Run started
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Invalid host or definition
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scope denied
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Definition changed since preview
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: Invalid request fields
+          content:
+            text/plain:
+              schema: { type: string }
+        "429":
+          description: Run registry capacity reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Failed to serialize definition
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+    get:
+      summary: List recent playbook runs visible to this bearer
+      responses:
+        "200":
+          description: Recent daemon-owned runs
+          content:
+            application/json:
+              schema: { type: object, properties: { runs: { type: array, items: { type: object } } } }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /playbooks/runs/{id}:
+    get:
+      summary: Read background playbook step progress and returned outcome
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Current progress or completed outcome
+          content:
+            application/json:
+              schema: { type: object }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Run expired or unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Failed to read audit progress
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

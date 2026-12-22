@@ -160,6 +160,8 @@ pub struct DaemonActivity {
     pub forwards: usize,
     pub pending_approvals: usize,
     pub ssh_tasks: usize,
+    pub file_transfers: usize,
+    pub playbook_runs: usize,
 }
 
 impl DaemonActivity {
@@ -198,6 +200,8 @@ pub fn summarize_activity(
             item.get("status").and_then(|status| status.as_str()) == Some("pending")
         })?,
         ssh_tasks: 0,
+        file_transfers: 0,
+        playbook_runs: 0,
     })
 }
 
@@ -222,7 +226,55 @@ pub fn fetch_daemon_activity() -> Option<DaemonActivity> {
     )?;
     let response = local_daemon_request("GET", "/tasks", Some(&token), ACTIVITY_TIMEOUT).ok()?;
     activity.ssh_tasks = count_active_tasks(response.status, &response.body)?;
+    let stats =
+        local_daemon_request("GET", "/forwards/stats", Some(&token), ACTIVITY_TIMEOUT).ok()?;
+    if stats.status != 404 {
+        if stats.status != 200 {
+            return None;
+        }
+        activity.forwards = count_listed(&stats.body, |item| {
+            matches!(
+                item["state"].as_str(),
+                Some("active" | "starting" | "stopping_error")
+            )
+        })?;
+    }
+    let transfers =
+        local_daemon_request("GET", "/transfers", Some(&token), ACTIVITY_TIMEOUT).ok()?;
+    activity.file_transfers =
+        count_collection(transfers.status, &transfers.body, "transfers", |item| {
+            item.get("status")?
+                .as_str()
+                .map(|status| status == "running")
+        })?;
+    let runs =
+        local_daemon_request("GET", "/playbooks/runs", Some(&token), ACTIVITY_TIMEOUT).ok()?;
+    activity.playbook_runs = count_collection(runs.status, &runs.body, "runs", |item| {
+        item.get("finished")?.as_bool().map(|finished| !finished)
+    })?;
     Some(activity)
+}
+
+fn count_collection(
+    status: u16,
+    body: &str,
+    key: &str,
+    active: impl Fn(&serde_json::Value) -> Option<bool>,
+) -> Option<usize> {
+    match status {
+        404 | 405 => Some(0),
+        200 => {
+            let value: serde_json::Value = serde_json::from_str(body).ok()?;
+            value
+                .get(key)?
+                .as_array()?
+                .iter()
+                .try_fold(0, |count, item| {
+                    active(item).map(|yes| count + usize::from(yes))
+                })
+        }
+        _ => None,
+    }
 }
 
 // Older daemons have no task route. For a daemon that supports it, malformed
@@ -286,6 +338,8 @@ mod tests {
                 forwards: 1,
                 pending_approvals: 2,
                 ssh_tasks: 0,
+                file_transfers: 0,
+                playbook_runs: 0,
             }
         );
         assert!(!activity.is_idle());

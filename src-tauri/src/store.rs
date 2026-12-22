@@ -1104,23 +1104,47 @@ static GRANTED_APPROVALS: std::sync::Mutex<Vec<GrantedApproval>> =
 // Jobs authorize and execute in the same owned asynchronous task. Keep their
 // approval evidence with that task, so identical concurrent requests (including
 // one cancelled after approval) cannot consume each other's audit verdict.
-struct ExecTaskAudit {
-    id: String,
-    approval: std::cell::RefCell<Option<GrantedApproval>>,
+#[derive(Clone)]
+pub struct ExecAuditContext {
+    note: Option<String>,
+    approvals: std::sync::Arc<std::sync::Mutex<Vec<GrantedApproval>>>,
 }
 
-tokio::task_local! { static EXEC_TASK_AUDIT: ExecTaskAudit; }
+impl ExecAuditContext {
+    pub fn new(note: Option<String>) -> Self {
+        Self {
+            note,
+            approvals: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        }
+    }
+}
+
+tokio::task_local! { static EXEC_TASK_AUDIT: ExecAuditContext; }
+
+pub async fn with_exec_audit_context<F: std::future::Future>(
+    context: ExecAuditContext,
+    future: F,
+) -> F::Output {
+    EXEC_TASK_AUDIT.scope(context, future).await
+}
 
 pub async fn with_exec_task_audit<F: std::future::Future>(id: String, future: F) -> F::Output {
-    EXEC_TASK_AUDIT
-        .scope(
-            ExecTaskAudit {
-                id,
-                approval: std::cell::RefCell::new(None),
-            },
-            future,
-        )
-        .await
+    with_exec_audit_context(ExecAuditContext::new(Some(format!("task_id={id}"))), future).await
+}
+
+/// Tokio task locals do not propagate through spawn. Capture the invocation's
+/// approval evidence before spawning a worker, and scope that worker to it.
+pub fn inherit_exec_audit<F: std::future::Future>(
+    future: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let context = EXEC_TASK_AUDIT.try_with(Clone::clone).ok();
+    async move {
+        if let Some(context) = context {
+            with_exec_audit_context(context, future).await
+        } else {
+            future.await
+        }
+    }
 }
 
 /// An approval nobody audited within this window is dropped, so a command that
@@ -1147,7 +1171,13 @@ fn note_granted(host: &str, command: &str, original: Option<String>) {
         at: std::time::Instant::now(),
     });
     if EXEC_TASK_AUDIT
-        .try_with(|scope| *scope.approval.borrow_mut() = entry.take())
+        .try_with(|scope| {
+            scope
+                .approvals
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(entry.take().expect("approval entry"))
+        })
         .is_ok()
     {
         return;
@@ -1161,15 +1191,11 @@ fn note_granted(host: &str, command: &str, original: Option<String>) {
 /// waiting (`original` is the requested command if it was rewritten).
 fn take_human_approval(host: &str, command: &str) -> Option<Option<String>> {
     if let Ok(approval) = EXEC_TASK_AUDIT.try_with(|scope| {
-        let mut grant = scope.approval.borrow_mut();
-        if grant
-            .as_ref()
-            .is_some_and(|entry| entry.host == host && entry.command == command)
-        {
-            grant.take().map(|entry| entry.original)
-        } else {
-            None
-        }
+        let mut grants = scope.approvals.lock().unwrap_or_else(|e| e.into_inner());
+        let index = grants
+            .iter()
+            .position(|entry| entry.host == host && entry.command == command)?;
+        Some(grants.remove(index).original)
     }) {
         return approval;
     }
@@ -1267,14 +1293,14 @@ fn append_audit_record(
         risk_level,
         reason: EXEC_TASK_AUDIT
             .try_with(|scope| {
-                let task_note = format!("task_id={}", scope.id);
-                match reason {
-                    Some(reason) if reason.contains(&task_note) => reason.to_owned(),
-                    Some(reason) if !reason.is_empty() => format!("{reason}; {task_note}"),
-                    _ => task_note,
-                }
+                scope.note.as_ref().map(|note| match reason {
+                    Some(reason) if reason.contains(note) => reason.to_owned(),
+                    Some(reason) if !reason.is_empty() => format!("{reason}; {note}"),
+                    _ => note.clone(),
+                })
             })
             .ok()
+            .flatten()
             .or_else(|| reason.map(str::to_string)),
         change_id: change_id.map(str::to_string),
         side_effect: result.side_effect.clone(),
@@ -1970,6 +1996,18 @@ pub fn list_audit_raw(filter: &AuditFilter) -> Result<Vec<AuditEntry>> {
             if !e.command.to_lowercase().contains(needle)
                 && !e.host.to_lowercase().contains(needle)
                 && !e
+                    .reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(needle)
+                && !e
+                    .change_id
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(needle)
+                && !e
                     .source
                     .as_deref()
                     .unwrap_or("")
@@ -2178,6 +2216,26 @@ mod tests {
             assert_eq!(take_human_approval(host, command), None);
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn batch_approval_evidence_is_inherited_by_workers_and_never_leaks() {
+        let context = ExecAuditContext::new(None);
+        with_exec_audit_context(context, async {
+            note_human_rewrite("review-one", "echo identical", "first");
+            note_human_rewrite("review-two", "echo identical", "second");
+            let one = tokio::spawn(inherit_exec_audit(async {
+                take_human_approval("review-one", "echo identical")
+            }));
+            let two = tokio::spawn(inherit_exec_audit(async {
+                take_human_approval("review-two", "echo identical")
+            }));
+            assert_eq!(one.await.unwrap(), Some(Some("first".into())));
+            assert_eq!(two.await.unwrap(), Some(Some("second".into())));
+            note_human_approval("review-one", "echo unused");
+        })
+        .await;
+        assert_eq!(take_human_approval("review-one", "echo unused"), None);
     }
 
     #[test]

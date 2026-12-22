@@ -8,6 +8,7 @@ pub mod config_pair;
 pub mod config_repair;
 pub mod config_templates;
 pub mod connection;
+pub mod connection_diagnostics;
 pub mod container_discovery;
 pub mod container_runtime;
 pub mod container_terminal;

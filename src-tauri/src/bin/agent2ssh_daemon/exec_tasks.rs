@@ -404,8 +404,8 @@ type HttpError = (StatusCode, Json<ErrorBody>);
 #[derive(Deserialize)]
 pub(super) struct StartBody {
     #[serde(flatten)]
-    request: ExecRequest,
-    request_id: Option<String>,
+    pub(super) request: ExecRequest,
+    pub(super) request_id: Option<String>,
 }
 
 pub(super) async fn start_task(

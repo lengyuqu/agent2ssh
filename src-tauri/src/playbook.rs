@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::{
-    core::exec_ssh_core_with_risk_override,
     store::{config_dir, write_private_text},
     types::{source_from_env, ExecRequest, ExecResult, RiskLevel},
 };
@@ -12,7 +11,7 @@ use crate::{
 // ── Types ────────────────────────────────────────────────────────────────────
 
 /// A parameter for a playbook step.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybookParam {
     pub name: String,
     #[serde(default)]
@@ -31,6 +30,9 @@ pub struct PlaybookStep {
     pub description: Option<String>,
     #[serde(default)]
     pub params: Vec<PlaybookParam>,
+    /// Store the previous step's complete stdout as a shell-quoted argument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_stdout_as: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,6 +64,8 @@ pub struct PlaybookStepResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaybookRunResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<uuid::Uuid>,
     pub playbook: String,
     pub host: String,
     pub steps_completed: Vec<PlaybookStepResult>,
@@ -81,6 +85,8 @@ pub struct DryRunStep {
     pub command_template: String,
     pub command_resolved: String,
     pub params_used: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtime_variables: Vec<String>,
 }
 
 // ── Loading ──────────────────────────────────────────────────────────────────
@@ -168,6 +174,7 @@ fn normalize_playbook(mut playbook: Playbook) -> Result<Playbook> {
         return Err(anyhow!("playbook must contain at least one step"));
     }
 
+    captured_variables(&playbook)?;
     Ok(playbook)
 }
 
@@ -265,7 +272,11 @@ pub fn resolve_command_template(
 /// definitions from a playbook.  Uses `advanced_steps` when present, otherwise
 /// falls back to the plain `steps` string list.
 fn effective_steps(playbook: &Playbook) -> Vec<(String, Vec<PlaybookParam>)> {
-    if let Some(ref advanced) = playbook.advanced_steps {
+    if let Some(advanced) = playbook
+        .advanced_steps
+        .as_ref()
+        .filter(|steps| !steps.is_empty())
+    {
         advanced
             .iter()
             .map(|s| (s.command.clone(), s.params.clone()))
@@ -323,6 +334,151 @@ pub fn dry_run_playbook(
     dry_run_playbook_definition(&playbook, params)
 }
 
+fn captured_variables(playbook: &Playbook) -> Result<HashMap<String, usize>> {
+    let mut variables = HashMap::new();
+    for (index, step) in playbook.advanced_steps.iter().flatten().enumerate() {
+        if let Some(name) = &step.capture_stdout_as {
+            if name.is_empty()
+                || !name
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                || variables.insert(name.clone(), index).is_some()
+            {
+                return Err(anyhow!(
+                    "invalid or duplicate capture_stdout_as variable '{name}'"
+                ));
+            }
+        }
+    }
+    Ok(variables)
+}
+
+pub fn has_runtime_variables(playbook: &Playbook) -> bool {
+    playbook
+        .advanced_steps
+        .iter()
+        .flatten()
+        .any(|step| step.capture_stdout_as.is_some())
+}
+
+fn runtime_dependencies(
+    template: &str,
+    captures: &HashMap<String, usize>,
+    step: usize,
+) -> Result<Vec<String>> {
+    let mut dependencies = Vec::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        let tail = &rest[start + 2..];
+        let Some(end) = tail.find("}}") else { break };
+        let key = tail[..end].trim();
+        if let Some(producer) = captures.get(key) {
+            if *producer >= step {
+                return Err(anyhow!(
+                    "output variable '{key}' is not available before step {}",
+                    step + 1
+                ));
+            }
+            if !dependencies.iter().any(|name| name == key) {
+                dependencies.push(key.to_owned());
+            }
+        }
+        rest = &tail[end + 2..];
+    }
+    Ok(dependencies)
+}
+
+/// Verify that a captured value occupies an entire unquoted argument word.
+/// Merely shell-quoting a value substituted inside an existing quoted word
+/// would allow its content to change shell syntax.
+fn validate_runtime_arguments(
+    template: &str,
+    params: &HashMap<String, String>,
+    definitions: &[PlaybookParam],
+    runtime: &[String],
+) -> Result<()> {
+    if runtime.is_empty() {
+        return Ok(());
+    }
+    let mut params = params.clone();
+    let mut markers = Vec::new();
+    for key in runtime {
+        let marker = format!("__agent2ssh_value_{}__", uuid::Uuid::new_v4().simple());
+        params.insert(key.clone(), marker.clone());
+        markers.push((key, marker));
+    }
+    let (resolved, _) = resolve_command_template(template, &params, definitions)?;
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&tree_sitter_bash::LANGUAGE.into())?;
+    let tree = parser
+        .parse(&resolved, None)
+        .ok_or_else(|| anyhow!("could not parse runtime command template"))?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return Err(anyhow!("runtime command template has invalid shell syntax"));
+    }
+    for (key, marker) in markers {
+        for (start, _) in resolved.match_indices(&marker) {
+            let end = start + marker.len();
+            let valid = root
+                .descendant_for_byte_range(start, end)
+                .is_some_and(|node| {
+                    node.kind() == "word"
+                        && node.start_byte() == start
+                        && node.end_byte() == end
+                        && node.parent().is_some_and(|parent| {
+                            if parent.kind() != "command" {
+                                return false;
+                            }
+                            let mut cursor = parent.walk();
+                            let is_argument = parent
+                                .children_by_field_name("argument", &mut cursor)
+                                .any(|argument| argument.id() == node.id());
+                            is_argument
+                        })
+                });
+            if !valid {
+                return Err(anyhow!(
+                    "output variable '{key}' must be a standalone unquoted shell argument"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_step_parameters(
+    template: &str,
+    params: &HashMap<String, String>,
+    definitions: &[PlaybookParam],
+) -> Result<()> {
+    let available = |key: &str| {
+        params.contains_key(key)
+            || definitions
+                .iter()
+                .any(|definition| definition.name == key && definition.default.is_some())
+    };
+    for definition in definitions {
+        if definition.required && !available(&definition.name) {
+            return Err(anyhow!(
+                "required parameter '{}' not provided and has no default",
+                definition.name
+            ));
+        }
+    }
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        let tail = &rest[start + 2..];
+        let Some(end) = tail.find("}}") else { break };
+        let key = tail[..end].trim();
+        if !available(key) {
+            return Err(anyhow!("missing playbook parameter '{key}'"));
+        }
+        rest = &tail[end + 2..];
+    }
+    Ok(())
+}
+
 /// Resolve a playbook snapshot against `params` without reading the store
 /// again. The caller that verified a snapshot uses this so the resolved steps
 /// come from the same definition that will execute.
@@ -331,15 +487,36 @@ pub fn dry_run_playbook_definition(
     params: &HashMap<String, String>,
 ) -> Result<PlaybookDryRun> {
     let steps = effective_steps(playbook);
+    if steps.is_empty() {
+        return Err(anyhow!("playbook must contain at least one step"));
+    }
+    let captures = captured_variables(playbook)?;
+    if params.keys().any(|key| captures.contains_key(key)) {
+        return Err(anyhow!(
+            "runtime output variables cannot be supplied as input parameters"
+        ));
+    }
     let mut dry_steps = Vec::new();
-
+    let mut preview_params = params.clone();
     for (idx, (template, param_defs)) in steps.iter().enumerate() {
-        let (resolved, params_used) = resolve_command_template(template, params, param_defs)?;
+        let runtime_variables = runtime_dependencies(template, &captures, idx)?;
+        for key in &runtime_variables {
+            preview_params.insert(key.clone(), format!("'{{{{output:{key}}}}}'"));
+        }
+        validate_step_parameters(template, &preview_params, param_defs)?;
+        validate_runtime_arguments(template, &preview_params, param_defs, &runtime_variables)?;
+        let (resolved, params_used) =
+            resolve_command_template(template, &preview_params, param_defs)?;
+        if resolved.trim().is_empty() {
+            return Err(anyhow!("playbook step {} is empty", idx + 1));
+        }
+        crate::core::validate_command_length(&resolved)?;
         dry_steps.push(DryRunStep {
             step: idx,
             command_template: template.clone(),
             command_resolved: resolved,
             params_used,
+            runtime_variables,
         });
     }
 
@@ -446,8 +623,54 @@ pub async fn run_playbook_definition_with_source_and_approved_steps(
     source: Option<String>,
     approved_steps: &[usize],
 ) -> Result<PlaybookRunResult> {
+    if has_runtime_variables(playbook) {
+        return Err(anyhow!(
+            "playbooks with captured output require the daemon for per-step authorization"
+        ));
+    }
+    run_playbook_guarded(
+        playbook,
+        host,
+        force,
+        params,
+        reason,
+        change_id,
+        source,
+        approved_steps,
+        None,
+        None,
+        |_, _, dynamic| async move {
+            if dynamic {
+                Err(anyhow!("runtime parameter requires authorization"))
+            } else {
+                Ok(false)
+            }
+        },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_playbook_guarded<F, Fut>(
+    playbook: &Playbook,
+    host: &str,
+    force: bool,
+    params: Option<&HashMap<String, String>>,
+    reason: Option<String>,
+    change_id: Option<String>,
+    source: Option<String>,
+    approved_steps: &[usize],
+    shutdown: Option<crate::ws_drain::ShutdownToken>,
+    audit_contexts: Option<&[crate::store::ExecAuditContext]>,
+    mut authorize_dynamic: F,
+) -> Result<PlaybookRunResult>
+where
+    F: FnMut(usize, String, bool) -> Fut,
+    Fut: std::future::Future<Output = Result<bool>>,
+{
     let empty_params = HashMap::new();
-    let params_map = params.unwrap_or(&empty_params);
+    let mut params_map = params.unwrap_or(&empty_params).clone();
+    let preview = dry_run_playbook_definition(playbook, &params_map)?;
 
     let started = Instant::now();
     let mut steps_completed: Vec<PlaybookStepResult> = Vec::new();
@@ -456,31 +679,76 @@ pub async fn run_playbook_definition_with_source_and_approved_steps(
     let steps = effective_steps(playbook);
 
     for (idx, (template, param_defs)) in steps.iter().enumerate() {
-        let (command, _) = resolve_command_template(template, params_map, param_defs)?;
-
-        let request = ExecRequest {
-            host: host.to_string(),
-            command: command.clone(),
-            force: force || approved_steps.contains(&idx),
-            timeout_secs: None,
-            stdin: None,
-            max_output_bytes: None,
-            reason: reason.clone(),
-            change_id: change_id.clone(),
-            side_effect: None,
-            source: source.clone(),
+        let (command, _) = resolve_command_template(template, &params_map, param_defs)?;
+        let execution = async {
+            let dynamically_approved = authorize_dynamic(
+                idx,
+                command.clone(),
+                !preview.steps[idx].runtime_variables.is_empty(),
+            )
+            .await?;
+            let request = ExecRequest {
+                host: host.to_string(),
+                command: command.clone(),
+                force: force || approved_steps.contains(&idx) || dynamically_approved,
+                timeout_secs: None,
+                stdin: None,
+                max_output_bytes: None,
+                reason: reason.clone(),
+                change_id: change_id.clone(),
+                side_effect: None,
+                source: source.clone(),
+            };
+            crate::core::exec_ssh_core_with_risk_and_shutdown(
+                request,
+                playbook.risk_override,
+                shutdown.clone(),
+            )
+            .await
         };
-
-        match exec_ssh_core_with_risk_override(request, playbook.risk_override).await {
+        let outcome = match audit_contexts.and_then(|contexts| contexts.get(idx)) {
+            Some(context) => {
+                crate::store::with_exec_audit_context(context.clone(), execution).await
+            }
+            None => execution.await,
+        };
+        match outcome {
             Ok(result) => {
                 let exit_ok = result.exit_code == Some(0);
+                let mut capture_error = None;
+                if exit_ok {
+                    if let Some(variable) = playbook
+                        .advanced_steps
+                        .as_ref()
+                        .and_then(|steps| steps.get(idx))
+                        .and_then(|step| step.capture_stdout_as.as_ref())
+                    {
+                        if result.truncated
+                            || result.stdout.contains(['�', '\0'])
+                            || result.stdout.len() > 16384
+                        {
+                            capture_error = Some(format!(
+                                "output for variable '{variable}' is incomplete or exceeds 16 KiB"
+                            ));
+                        } else {
+                            // A captured value is passed as one shell argument,
+                            // never interpreted as shell syntax from stdout.
+                            let value = result
+                                .stdout
+                                .trim_end_matches(['\r', '\n'])
+                                .replace('\'', "'\"'\"'");
+                            params_map.insert(variable.clone(), format!("'{value}'"));
+                        }
+                    }
+                }
+                let capture_failed = capture_error.is_some();
                 steps_completed.push(PlaybookStepResult {
                     step: idx,
                     command,
                     result: Some(result),
-                    error: None,
+                    error: capture_error,
                 });
-                if !exit_ok {
+                if !exit_ok || capture_failed {
                     success = false;
                     break;
                 }
@@ -499,6 +767,7 @@ pub async fn run_playbook_definition_with_source_and_approved_steps(
     }
 
     Ok(PlaybookRunResult {
+        run_id: None,
         playbook: playbook.name.clone(),
         host: host.to_string(),
         steps_completed,
@@ -509,6 +778,39 @@ pub async fn run_playbook_definition_with_source_and_approved_steps(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn playbook_review_rejects_missing_params_and_non_argument_runtime_slots() {
+        fn definition(command: &str) -> Playbook {
+            serde_json::from_value(serde_json::json!({"name":"review","description":"test","steps":[],"advanced_steps":[
+                {"command":"printf value","capture_stdout_as":"value"},{"command":command}
+            ]})).unwrap()
+        }
+        for command in [
+            r#"printf x"{{value}}""#,
+            "printf 'prefix {{value}}'",
+            "printf prefix{{value}}",
+            "{{value}} arg",
+            "printf {{undefined}}",
+        ] {
+            assert!(
+                dry_run_playbook_definition(&definition(command), &HashMap::new()).is_err(),
+                "{command}"
+            );
+        }
+        let accepted =
+            dry_run_playbook_definition(&definition("printf '%s' {{value}}"), &HashMap::new())
+                .unwrap();
+        assert_eq!(accepted.steps[1].runtime_variables, vec!["value"]);
+        let empty_advanced:Playbook=serde_json::from_value(serde_json::json!({"name":"legacy","description":"test","steps":["echo old"],"advanced_steps":[]})).unwrap();
+        assert_eq!(
+            dry_run_playbook_definition(&empty_advanced, &HashMap::new())
+                .unwrap()
+                .steps
+                .len(),
+            1
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -665,11 +967,13 @@ description = "Check uptime"
                         default: Some("hello".to_string()),
                         required: false,
                     }],
+                    capture_stdout_as: None,
                 },
                 PlaybookStep {
                     command: "uptime".to_string(),
                     description: Some("Check uptime".to_string()),
                     params: vec![],
+                    capture_stdout_as: None,
                 },
             ]),
         };

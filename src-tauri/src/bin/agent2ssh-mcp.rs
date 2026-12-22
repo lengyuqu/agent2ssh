@@ -24,14 +24,13 @@ use agent2ssh::risk_config::classify_with_user_rules;
 use agent2ssh::ssh_algo::{reset_algo_prefs, save_algo_prefs, AlgoPrefsState, SshAlgoPrefs};
 use agent2ssh::store::{audit_path, compute_metrics_trend, TrendPeriod};
 use agent2ssh::{
-    add_host_core, add_snippet, append_diagnostic_log, collect_health_snapshot,
-    compare_exec_results, compare_ssh_configs, connect_host, disconnect_host, dry_run_playbook,
-    effective_command_risk, exec_local_core, exec_multi_core, exec_multi_with_strategy,
-    exec_ssh_core, export_audit_csv, export_audit_jsonl, export_team_config, export_to_ssh_config,
-    forward_add_core, forward_list_core, forward_remove_core, import_ssh_config_core,
-    import_team_config, list_active_connections, list_audit_core, list_hosts_core,
-    list_playbooks_core, load_snippets, ping_hosts_core, preview_exec, preview_exec_multi,
-    preview_team_config_import, remove_host_core, remove_snippet,
+    add_host_core, append_diagnostic_log, collect_health_snapshot, compare_exec_results,
+    compare_ssh_configs, connect_host, disconnect_host, effective_command_risk, exec_local_core,
+    exec_multi_core, exec_multi_with_strategy, exec_ssh_core, export_audit_csv, export_audit_jsonl,
+    export_team_config, export_to_ssh_config, forward_add_core, forward_list_core,
+    forward_remove_core, import_ssh_config_core, import_team_config, list_active_connections,
+    list_audit_core, list_hosts_core, list_playbooks_core, load_snippets, ping_hosts_core,
+    preview_exec, preview_exec_multi, preview_team_config_import, remove_host_core, remove_snippet,
     run_playbook_core_with_source_and_approved_steps, session_close_core, session_list_core,
     session_open_core, session_read_core, session_write_core, sftp_ls_core_with_source,
     sftp_mkdir_core_with_source, sftp_remove_dir_all_core_with_source,
@@ -401,6 +400,14 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
                 )
             }
             Some("task_expired_or_unknown") => return error.with_kind("task_expired_or_unknown"),
+            Some("task_request_conflict") => return error.with_kind("task_request_conflict"),
+            Some("playbook_request_conflict") => return error.with_kind("playbook_request_conflict"),
+            Some("playbook_run_unavailable") => return error.with_kind("playbook_run_unavailable").with_hint("Query the retained result or audit before retrying; the run ID must not be replayed."),
+            Some("work_request_conflict") => return error.with_kind("work_request_conflict"),
+            Some("work_result_unavailable") => return error.with_kind("work_result_unavailable").with_hint("Inspect the existing transfer result or staging state before starting another operation."),
+            Some("work_receipt_unavailable") => return error.with_kind("work_receipt_unavailable"),
+            Some("transfer_result_unavailable") => return error.with_kind("transfer_result_unavailable").with_details(body["details"].as_object().cloned().unwrap_or_default()),
+            Some("session_limit") => return error.with_kind("session_limit").with_details(body["details"].as_object().cloned().unwrap_or_default()),
             _ => {}
         }
         if let Some(details) = body["details"]
@@ -569,6 +576,70 @@ async fn daemon_request<T: DeserializeOwned>(
     ))
 }
 
+async fn require_daemon_feature(capability: &str) -> std::result::Result<(), McpError> {
+    if let DaemonAttempt::Handled(health) =
+        daemon_request::<Value>(reqwest::Method::GET, &["health"], None, "/health").await?
+    {
+        if !health["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == capability))
+        {
+            return Err(McpError::invalid_args(format!(
+                "daemon lacks {capability}; update it before sending this operation"
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn start_managed_transfer(mut body: Value) -> std::result::Result<Value, McpError> {
+    require_daemon_feature("sftp.transfer_receipts").await?;
+    if body["transfer_id"].is_null() {
+        body["transfer_id"] = json!(uuid::Uuid::new_v4());
+    }
+    let id = body["transfer_id"]
+        .as_str()
+        .ok_or_else(|| McpError::invalid_args("transfer_id must be a UUID"))?
+        .to_owned();
+    uuid::Uuid::parse_str(&id).map_err(|_| McpError::invalid_args("transfer_id must be a UUID"))?;
+    if let Some(path) = body["local_path"].as_str() {
+        body["local_path"] = json!(std::path::absolute(agent2ssh::path_resolver::expand_tilde(
+            path
+        ))
+        .map_err(McpError::internal)?);
+    }
+    body["source"] = json!(mcp_source());
+    match daemon_request::<Value>(
+        reqwest::Method::POST,
+        &["transfers"],
+        Some(&body),
+        "/transfers",
+    )
+    .await
+    .map_err(|mut error| {
+        if error
+            .details
+            .as_ref()
+            .is_some_and(|details| details.get("outcome_unknown") == Some(&json!(true)))
+        {
+            error
+                .details
+                .get_or_insert_with(Default::default)
+                .insert("transfer_id".into(), json!(id));
+            error.hint = Some(
+                "Query ssh_transfer status with transfer_id before requesting another operation."
+                    .into(),
+            );
+        }
+        error
+    })? {
+        DaemonAttempt::Handled(result) => Ok(result),
+        DaemonAttempt::Fallback => Err(McpError::invalid_args(
+            "managed file transfers require a running daemon",
+        )),
+    }
+}
+
 /// Discover the ordinary SFTP contract before dispatch. An older daemon may
 /// have the routes but ignore source/timeout fields; preserve the previous
 /// in-process behavior in that case, before any file operation is sent.
@@ -578,6 +649,15 @@ async fn sftp_daemon_request(
     source: &str,
 ) -> std::result::Result<DaemonAttempt<Value>, McpError> {
     let capability = match route {
+        "file" => "sftp.file_ops",
+        "read"
+            if ["tail_bytes", "tail_lines", "start_line", "line_count"]
+                .iter()
+                .any(|key| args.get(key).is_some_and(|value| !value.is_null())) =>
+        {
+            "sftp.file_ops"
+        }
+        "write" if args["append"] == true || args["verify"] == true => "sftp.file_ops",
         "read" | "write" => "sftp.content",
         "entries" | "metadata" => "sftp.metadata",
         _ => "sftp.retained",
@@ -635,6 +715,34 @@ async fn sftp_daemon_request(
     )
     .await?;
     if let DaemonAttempt::Handled(payload) = &dispatched {
+        if route == "file" {
+            let action = args["action"].as_str().unwrap_or_default();
+            let valid = payload["path"].is_string()
+                && match action {
+                    "home" | "resolve" => true,
+                    "readlink" | "chmod" => serde_json::from_value::<
+                        agent2ssh::types::SftpFileMetadata,
+                    >(payload.clone())
+                    .is_ok(),
+                    "checksum" => payload["size"].is_u64() && payload["sha256"].is_string(),
+                    "copy" => {
+                        payload["target_path"].is_string()
+                            && payload["size"].is_u64()
+                            && payload["sha256"].is_string()
+                            && payload["verified"] == true
+                    }
+                    "search" => payload["entries"].is_array() && payload["truncated"].is_boolean(),
+                    _ => false,
+                };
+            if !valid {
+                return Err(McpError::internal(
+                    "local daemon returned an invalid SFTP file operation result",
+                )
+                .with_kind("daemon_error")
+                .with_hint("The file operation may have run; check ssh_audit before retrying."));
+            }
+            return Ok(dispatched);
+        }
         // A successful HTTP status alone is not evidence of a completed file
         // operation. A broken response is ambiguous and must never be replayed.
         match route {
@@ -720,28 +828,39 @@ async fn daemon_only_request(
 
 async fn try_daemon_session_open(
     host: &str,
+    reuse: Option<&str>,
 ) -> std::result::Result<DaemonAttempt<Value>, McpError> {
-    let Some((client, base_url, token)) = local_daemon_client()? else {
-        return Ok(DaemonAttempt::Fallback);
-    };
     let source = mcp_source();
-    let response = match client
-        .post(format!("{base_url}/sessions"))
-        .bearer_auth(token)
-        .json(&json!({ "host": host, "source": source }))
-        .send()
-        .await
+    if reuse.is_some() {
+        match daemon_request::<Value>(reqwest::Method::GET, &["health"], None, "/health").await? {
+            DaemonAttempt::Handled(health)
+                if health["capabilities"]
+                    .as_array()
+                    .is_some_and(|caps| caps.iter().any(|cap| cap == "sessions.usage")) => {}
+            _ => {
+                return Err(McpError::invalid_args(
+                    "session reuse requires a daemon with sessions.usage capability",
+                ))
+            }
+        }
+    }
+    let body = json!({"host":host,"source":source,"reuse_session_id":reuse});
+    match daemon_request::<DaemonIdBody>(
+        reqwest::Method::POST,
+        &["sessions"],
+        Some(&body),
+        "/sessions",
+    )
+    .await?
     {
-        Ok(response) => response,
-        Err(_) => return Ok(DaemonAttempt::Fallback),
-    };
-    let body: DaemonIdBody = response_json(response, "local daemon /sessions").await?;
-    Ok(DaemonAttempt::Handled(json!({
-        "session_id": body.id,
-        "host": host,
-        "backend": "daemon",
-        "source": source,
-    })))
+        DaemonAttempt::Handled(body) => Ok(DaemonAttempt::Handled(
+            json!({"session_id":body.id,"host":host,"backend":"daemon","source":source}),
+        )),
+        DaemonAttempt::Fallback if reuse.is_some() => Err(McpError::invalid_args(
+            "daemon unavailable; existing session was not replaced",
+        )),
+        DaemonAttempt::Fallback => Ok(DaemonAttempt::Fallback),
+    }
 }
 
 async fn try_daemon_gate_status() -> std::result::Result<Value, McpError> {
@@ -1296,6 +1415,101 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             }
             result
         }
+        McpTool::SshTaskStartMulti => {
+            require_daemon_feature("exec.multi_task_receipts").await?;
+            let mut body = args.clone();
+            body["source"] = json!(mcp_source());
+            if body["request_id"].is_null() {
+                body["request_id"] = json!(uuid::Uuid::new_v4().to_string());
+            }
+            match daemon_request::<Value>(
+                reqwest::Method::POST,
+                &["tasks", "multi"],
+                Some(&body),
+                "/tasks/multi",
+            )
+            .await
+            .map_err(|mut error| {
+                if error
+                    .details
+                    .as_ref()
+                    .is_some_and(|details| details.get("outcome_unknown") == Some(&json!(true)))
+                {
+                    error
+                        .details
+                        .get_or_insert_with(Default::default)
+                        .insert("request_id".into(), body["request_id"].clone());
+                    error.hint = Some(
+                        "Use ssh_task_list or retry only the identical batch with this request_id."
+                            .into(),
+                    );
+                }
+                error
+            })? {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => {
+                    return Err(McpError::invalid_args(
+                        "multi-host SSH tasks require a running daemon",
+                    ))
+                }
+            }
+        }
+        McpTool::SshTransfer => {
+            let action = args["action"]
+                .as_str()
+                .ok_or_else(|| McpError::invalid_args("action required"))?;
+            let body = args.clone();
+            let result = match action {
+                "list" => {
+                    daemon_request::<Value>(
+                        reqwest::Method::GET,
+                        &["transfers"],
+                        None,
+                        "/transfers",
+                    )
+                    .await?
+                }
+                "start" => {
+                    let value = start_managed_transfer(body).await?;
+                    DaemonAttempt::Handled(value)
+                }
+                "status" | "pause" | "resume" => {
+                    let id = args["transfer_id"]
+                        .as_str()
+                        .ok_or_else(|| McpError::invalid_args("transfer_id required"))?;
+                    if action == "status" {
+                        daemon_request(
+                            reqwest::Method::GET,
+                            &["transfers", id],
+                            None,
+                            "/transfers/status",
+                        )
+                        .await?
+                    } else {
+                        daemon_request(
+                            reqwest::Method::POST,
+                            &["transfers", id, action],
+                            None,
+                            "/transfers/control",
+                        )
+                        .await?
+                    }
+                }
+                _ => {
+                    return Err(McpError::invalid_args(
+                        "action must be start, list, status, pause or resume",
+                    ))
+                }
+            };
+            match result {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => {
+                    return Err(McpError::invalid_args(
+                        "managed SFTP transfers require a running daemon",
+                    ))
+                }
+            }
+        }
         McpTool::SshTaskStart
         | McpTool::SshTaskPoll
         | McpTool::SshTaskStatus
@@ -1509,7 +1723,23 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                         .and_then(|v| v.as_u64()),
                 });
 
+            let strict_preflight = args["strict_preflight"].as_bool().unwrap_or(false);
+            let grouped = args["grouped"].as_bool().unwrap_or(false);
+            let only_anomalies = args["only_anomalies"].as_bool().unwrap_or(false);
             let source = mcp_source();
+            if strict_preflight || grouped || only_anomalies {
+                if let DaemonAttempt::Handled(health) =
+                    daemon_request::<Value>(reqwest::Method::GET, &["health"], None, "/health")
+                        .await?
+                {
+                    if !health["capabilities"]
+                        .as_array()
+                        .is_some_and(|caps| caps.iter().any(|cap| cap == "exec.multi_grouped"))
+                    {
+                        return Err(McpError::invalid_args("daemon does not support requested batch options; update daemon before execution"));
+                    }
+                }
+            }
             // The daemon, when it is running, authorizes every host — approval
             // cards included — and runs the batch; see `daemon_request`.
             let body = json!({
@@ -1519,6 +1749,9 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 "timeout_secs": timeout_secs,
                 "tags": tags,
                 "strategy": strategy,
+                "strict_preflight": strict_preflight,
+                "grouped": grouped,
+                "only_anomalies": only_anomalies,
                 "reason": reason,
                 "change_id": change_id,
                 "source": source,
@@ -1533,6 +1766,14 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             {
                 DaemonAttempt::Handled(result) => result,
                 DaemonAttempt::Fallback => {
+                    if strict_preflight {
+                        agent2ssh::core::validate_exec_multi_targets(hosts.clone(), tags.clone())
+                            .map_err(McpError::from)?;
+                    }
+                    let targets = agent2ssh::execution_control::expand_exec_targets(&hosts, &tags)
+                        .map_err(McpError::from)?;
+                    let hosts: Vec<_> = targets.into_iter().map(|(host, _)| host).collect();
+                    let tags = None;
                     let approved_hosts = authorize_local_mcp_exec_targets(
                         &hosts,
                         &tags,
@@ -1544,7 +1785,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                     )
                     .await?;
 
-                    let batch_result = exec_multi_with_strategy(ExecMultiBatchRequest {
+                    let mut batch_result = exec_multi_with_strategy(ExecMultiBatchRequest {
                         request: ExecMultiRequest {
                             hosts,
                             command,
@@ -1560,6 +1801,12 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                     })
                     .await
                     .map_err(McpError::from)?;
+                    if grouped || only_anomalies {
+                        agent2ssh::core::group_exec_multi_results(
+                            &mut batch_result,
+                            only_anomalies,
+                        );
+                    }
                     serde_json::to_value(batch_result)?
                 }
             }
@@ -1584,6 +1831,10 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             });
 
             let source = mcp_source();
+            let targets = agent2ssh::execution_control::expand_exec_targets(&hosts, &tags)
+                .map_err(McpError::from)?;
+            let hosts: Vec<_> = targets.into_iter().map(|(host, _)| host).collect();
+            let tags = None;
             let approved_hosts = authorize_local_mcp_exec_targets(
                 &hosts, &tags, &command, force, None, None, &source,
             )
@@ -1636,6 +1887,26 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                             .await
                             .map_err(McpError::from)?,
                     )?
+                }
+            }
+        }
+        McpTool::SshSftpFile => {
+            let request: agent2ssh::types::SftpFileRequest =
+                serde_json::from_value(args.clone()).map_err(McpError::internal)?;
+            let source = mcp_source();
+            match sftp_daemon_request("file", &args, &source).await? {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => {
+                    authorize_local_mcp_operation(
+                        &request.host,
+                        &request.command(),
+                        false,
+                        &source,
+                    )
+                    .await?;
+                    agent2ssh::core::sftp_file_operation_core(request, Some(source))
+                        .await
+                        .map_err(McpError::from)?
                 }
             }
         }
@@ -1932,6 +2203,28 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             json!({ "format": format, "data": exported })
         }
         McpTool::SshSftpUpload => {
+            if args["managed"] == true {
+                if args["timeout_secs"].is_number()
+                    || args["max_mb"].as_u64().is_some_and(|cap| cap != 100)
+                {
+                    return Err(McpError::invalid_args("managed transfer uses the resumable daemon protocol and its download cap; omit legacy timeout_secs/max_mb"));
+                }
+                if args["resume"] == true && args["transfer_id"].is_null() {
+                    return Err(McpError::invalid_args(
+                        "managed resume requires the original transfer_id",
+                    ));
+                }
+                let body = json!({"host":args["host"],"operation":"upload","path":args["remote_path"],"local_path":args["local_path"],"transfer_id":args["transfer_id"],"replace":args["replace"].as_bool().unwrap_or(false)});
+                let result = start_managed_transfer(body).await?;
+                return agent2ssh_mcp_output::tool_success_formatted(
+                    false,
+                    result,
+                    inline_cap,
+                    output_format,
+                )
+                .map_err(McpError::from);
+            }
+
             let request: SftpUploadRequest =
                 serde_json::from_value(args.clone()).map_err(McpError::internal)?;
             let source = mcp_source();
@@ -1958,6 +2251,28 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             )?
         }
         McpTool::SshSftpDownload => {
+            if args["managed"] == true {
+                if args["timeout_secs"].is_number()
+                    || args["max_mb"].as_u64().is_some_and(|cap| cap != 100)
+                {
+                    return Err(McpError::invalid_args("managed transfer uses the resumable daemon protocol and its download cap; omit legacy timeout_secs/max_mb"));
+                }
+                if args["resume"] == true && args["transfer_id"].is_null() {
+                    return Err(McpError::invalid_args(
+                        "managed resume requires the original transfer_id",
+                    ));
+                }
+                let body = json!({"host":args["host"],"operation":"download","path":args["remote_path"],"local_path":args["local_path"],"transfer_id":args["transfer_id"],"replace":args["replace"].as_bool().unwrap_or(false)});
+                let result = start_managed_transfer(body).await?;
+                return agent2ssh_mcp_output::tool_success_formatted(
+                    false,
+                    result,
+                    inline_cap,
+                    output_format,
+                )
+                .map_err(McpError::from);
+            }
+
             let request: SftpDownloadRequest =
                 serde_json::from_value(args.clone()).map_err(McpError::internal)?;
             let source = mcp_source();
@@ -1983,11 +2298,26 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 .map_err(McpError::from)?,
             )?
         }
+        McpTool::SshSessionUsage => {
+            match daemon_request::<Value>(
+                reqwest::Method::GET,
+                &["sessions", "usage"],
+                None,
+                "/sessions/usage",
+            )
+            .await?
+            {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => {
+                    return Err(McpError::invalid_args("session occupancy requires daemon"))
+                }
+            }
+        }
         McpTool::SshSessionOpen => {
             let host = args["host"]
                 .as_str()
                 .ok_or_else(|| McpError::invalid_args("host required"))?;
-            match try_daemon_session_open(host).await? {
+            match try_daemon_session_open(host, args["reuse_session_id"].as_str()).await? {
                 DaemonAttempt::Handled(value) => value,
                 DaemonAttempt::Fallback => {
                     let source = mcp_source();
@@ -2136,6 +2466,48 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             }));
             json!(items)
         }
+        McpTool::SshForwardControl => {
+            if args["action"] == "status" {
+                match daemon_request::<Value>(
+                    reqwest::Method::GET,
+                    &["forwards", "stats"],
+                    None,
+                    "/forwards/stats",
+                )
+                .await?
+                {
+                    DaemonAttempt::Handled(result) => result,
+                    DaemonAttempt::Fallback => {
+                        serde_json::to_value(agent2ssh::forward::forward_status_core().await)?
+                    }
+                }
+            } else {
+                let mut body = args.clone();
+                if body["action"] == "save" {
+                    if !body["rule"].is_object() {
+                        return Err(McpError::invalid_args("rule required"));
+                    }
+                    if body["rule"]["id"].is_null() {
+                        body["rule"]["id"] = json!(uuid::Uuid::new_v4());
+                    }
+                }
+                match daemon_request::<Value>(
+                    reqwest::Method::POST,
+                    &["forwards", "control"],
+                    Some(&body),
+                    "/forwards/control",
+                )
+                .await?
+                {
+                    DaemonAttempt::Handled(result) => result,
+                    DaemonAttempt::Fallback => {
+                        return Err(McpError::invalid_args(
+                            "forward controls require the daemon",
+                        ))
+                    }
+                }
+            }
+        }
         McpTool::SshForwardRemove => {
             let id: uuid::Uuid = args["forward_id"]
                 .as_str()
@@ -2191,7 +2563,13 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             json!({ "ok": true, "id": id, "approved": approved })
         }
         McpTool::SshPlaybookList => {
-            let playbooks = list_playbooks_core().map_err(McpError::from)?;
+            let playbooks: Vec<agent2ssh::playbook::Playbook> =
+                match daemon_request(reqwest::Method::GET, &["playbooks"], None, "/playbooks")
+                    .await?
+                {
+                    DaemonAttempt::Handled(value) => value,
+                    DaemonAttempt::Fallback => list_playbooks_core().map_err(McpError::from)?,
+                };
             let summaries: Vec<Value> = playbooks
                 .iter()
                 .map(|p| {
@@ -2203,7 +2581,11 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                     })
                 })
                 .collect();
-            serde_json::to_value(summaries)?
+            if args["include_definitions"] == true {
+                serde_json::to_value(playbooks)?
+            } else {
+                serde_json::to_value(summaries)?
+            }
         }
         McpTool::SshPlaybookRun => {
             let playbook = args["playbook"]
@@ -2221,32 +2603,102 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 });
             let reason = args["reason"].as_str().map(str::to_string);
             let change_id = args["change_id"].as_str().map(str::to_string);
+            if agent2ssh::playbook::load_playbook_core(playbook)
+                .is_ok_and(|definition| agent2ssh::playbook::has_runtime_variables(&definition))
+            {
+                require_daemon_feature("playbooks.runtime_variables").await?;
+            }
             let source = mcp_source();
-            let empty_params = HashMap::new();
-            let params_for_auth = params_map.as_ref().unwrap_or(&empty_params);
-            let approved_steps = authorize_local_mcp_playbook_run(
-                playbook,
-                host,
-                force,
-                params_for_auth,
-                reason.clone(),
-                change_id.clone(),
-                &source,
+            let mut body = args.clone();
+            body["source"] = json!(source);
+            let background = args["background"].as_bool().unwrap_or(false);
+            let explicit_run_id = args.get("run_id").is_some_and(|value| !value.is_null());
+            if background || explicit_run_id {
+                require_daemon_feature("playbooks.run_receipts").await?;
+            }
+            if body["run_id"].is_null() {
+                body["run_id"] = json!(uuid::Uuid::new_v4());
+            }
+            let route = if background { "runs" } else { "run" };
+            match daemon_request::<Value>(
+                reqwest::Method::POST,
+                &["playbooks", route],
+                Some(&body),
+                "/playbooks/run",
             )
-            .await?;
-            let result = run_playbook_core_with_source_and_approved_steps(
-                playbook,
-                host,
-                force,
-                params_map.as_ref(),
-                reason,
-                change_id,
-                Some(source),
-                &approved_steps,
+            .await.map_err(|mut error| {
+                if error.details.as_ref().is_some_and(|details| details.get("outcome_unknown") == Some(&json!(true))) {
+                    error.details.get_or_insert_with(Default::default).insert("run_id".into(),body["run_id"].clone());
+                    error.hint = Some("Query ssh_playbook_status with run_id on a daemon supporting run receipts, or inspect ssh_audit; do not replay an unknown outcome.".into());
+                }
+                error
+            })?
+            {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => {
+                    if background || explicit_run_id {
+                        return Err(McpError::invalid_args(
+                            "background or retry-keyed playbook runs require the daemon",
+                        ));
+                    }
+                    if args
+                        .get("expected_playbook")
+                        .is_some_and(|value| !value.is_null())
+                    {
+                        return Err(McpError::invalid_args(
+                            "expected playbook execution requires the daemon snapshot-binding path",
+                        ));
+                    }
+                    let empty_params = HashMap::new();
+                    let params_for_auth = params_map.as_ref().unwrap_or(&empty_params);
+                    let approved_steps = authorize_local_mcp_playbook_run(
+                        playbook,
+                        host,
+                        force,
+                        params_for_auth,
+                        reason.clone(),
+                        change_id.clone(),
+                        &source,
+                    )
+                    .await?;
+                    let result = run_playbook_core_with_source_and_approved_steps(
+                        playbook,
+                        host,
+                        force,
+                        params_map.as_ref(),
+                        reason,
+                        change_id,
+                        Some(source),
+                        &approved_steps,
+                    )
+                    .await
+                    .map_err(McpError::from)?;
+                    serde_json::to_value(result)?
+                }
+            }
+        }
+        McpTool::SshPlaybookStatus => {
+            let id = args["run_id"].as_str();
+            let segments = if let Some(id) = id {
+                vec!["playbooks", "runs", id]
+            } else {
+                vec!["playbooks", "runs"]
+            };
+            match daemon_request::<Value>(
+                reqwest::Method::GET,
+                &segments,
+                None,
+                "/playbooks/runs/status",
             )
-            .await
-            .map_err(McpError::from)?;
-            serde_json::to_value(result)?
+            .await?
+            {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => {
+                    return Err(McpError::invalid_args(
+                        "playbook run status requires the daemon",
+                    ))
+                }
+            }
         }
         McpTool::SshPlaybookDryRun => {
             let playbook = args["playbook"]
@@ -2260,26 +2712,148 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let result = dry_run_playbook(playbook, &params_map).map_err(McpError::from)?;
-            serde_json::to_value(result)?
+            match daemon_request::<Value>(
+                reqwest::Method::POST,
+                &["playbooks", playbook, "dry-run"],
+                Some(&args),
+                "/playbooks/dry-run",
+            )
+            .await?
+            {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => {
+                    let definition = agent2ssh::playbook::load_playbook_core(playbook)
+                        .map_err(McpError::from)?;
+                    if let Some(expected) = args.get("expected_playbook") {
+                        if serde_json::to_value(&definition)? != *expected {
+                            return Err(McpError::invalid_args("playbook changed since preview"));
+                        }
+                    }
+                    serde_json::to_value(
+                        agent2ssh::playbook::dry_run_playbook_definition(&definition, &params_map)
+                            .map_err(McpError::from)?,
+                    )?
+                }
+            }
         }
-        McpTool::SshSnippetList => serde_json::to_value(load_snippets().map_err(McpError::from)?)?,
-        McpTool::SshSnippetSave => {
+        McpTool::SshPlaybookSave => {
+            let playbook: agent2ssh::playbook::Playbook =
+                serde_json::from_value(args["definition"].clone()).map_err(McpError::internal)?;
+            if agent2ssh::playbook::has_runtime_variables(&playbook) {
+                require_daemon_feature("playbooks.runtime_variables").await?;
+            }
+            let payload = serde_json::to_value(&playbook)?;
+            match daemon_request::<Value>(
+                reqwest::Method::POST,
+                &["playbooks"],
+                Some(&payload),
+                "/playbooks",
+            )
+            .await?
+            {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => serde_json::to_value(
+                    agent2ssh::playbook::save_playbook_core(playbook).map_err(McpError::from)?,
+                )?,
+            }
+        }
+        McpTool::SshPlaybookDelete => {
             let name = args["name"]
                 .as_str()
                 .ok_or_else(|| McpError::invalid_args("name required"))?;
-            let command = args["command"]
-                .as_str()
-                .ok_or_else(|| McpError::invalid_args("command required"))?;
-            let description = args["description"].as_str();
-            serde_json::to_value(add_snippet(name, command, description).map_err(McpError::from)?)?
+            match daemon_request::<Value>(
+                reqwest::Method::DELETE,
+                &["playbooks", name],
+                None,
+                "/playbooks",
+            )
+            .await?
+            {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => {
+                    json!({"deleted":agent2ssh::playbook::delete_playbook_core(name).map_err(McpError::from)?})
+                }
+            }
+        }
+        McpTool::SshSnippetList => {
+            match daemon_request::<Value>(reqwest::Method::GET, &["snippets"], None, "/snippets")
+                .await?
+            {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => {
+                    serde_json::to_value(load_snippets().map_err(McpError::from)?)?
+                }
+            }
+        }
+        McpTool::SshSnippetSave => {
+            let snippet: agent2ssh::snippets::Snippet =
+                serde_json::from_value(args.clone()).map_err(McpError::internal)?;
+            if snippet.favorite.is_some() || snippet.params.is_some() {
+                require_daemon_feature("snippets.params").await?;
+            }
+            match daemon_request::<Value>(
+                reqwest::Method::POST,
+                &["snippets"],
+                Some(&args),
+                "/snippets",
+            )
+            .await?
+            {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => serde_json::to_value(
+                    agent2ssh::snippets::upsert_snippet(snippet).map_err(McpError::from)?,
+                )?,
+            }
         }
         McpTool::SshSnippetDelete => {
             let name = args["name"]
                 .as_str()
                 .ok_or_else(|| McpError::invalid_args("name required"))?;
-            let removed = remove_snippet(name).map_err(McpError::from)?;
-            json!({ "removed": removed, "name": name })
+            let removed = match daemon_request::<bool>(
+                reqwest::Method::DELETE,
+                &["snippets", name],
+                None,
+                "/snippets",
+            )
+            .await?
+            {
+                DaemonAttempt::Handled(value) => value,
+                DaemonAttempt::Fallback => remove_snippet(name).map_err(McpError::from)?,
+            };
+            json!({"removed":removed,"name":name})
+        }
+        McpTool::SshSnippetRun => {
+            let mut body = args.clone();
+            body["source"] = json!(mcp_source());
+            match daemon_request::<Value>(
+                reqwest::Method::POST,
+                &["snippets", "run"],
+                Some(&body),
+                "/snippets/run",
+            )
+            .await?
+            {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback if args["preview"] == true => {
+                    let name = args["name"]
+                        .as_str()
+                        .ok_or_else(|| McpError::invalid_args("name required"))?;
+                    let params = args
+                        .get("params")
+                        .map(|p| serde_json::from_value(p.clone()))
+                        .transpose()
+                        .map_err(McpError::internal)?
+                        .unwrap_or_default();
+                    let (snippet, command) = agent2ssh::snippets::resolve_snippet(name, &params)
+                        .map_err(McpError::from)?;
+                    json!({"snippet":snippet,"command":command,"preview":true})
+                }
+                DaemonAttempt::Fallback => {
+                    return Err(McpError::invalid_args(
+                        "snippet execution requires daemon approval and audit flow",
+                    ))
+                }
+            }
         }
         McpTool::SshConnectionStatus => {
             // The daemon's connections are the ones an exec will use, so they are
@@ -2300,12 +2874,14 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             let host = args["host"]
                 .as_str()
                 .ok_or_else(|| McpError::invalid_args("host required"))?;
+            let reconnect = args["reconnect"].as_bool().unwrap_or(false);
+            let route = if reconnect { "reconnect" } else { "connect" };
             // Through the daemon when it is running: that is where `ssh_exec`
             // goes, and a retained connection is only reused by the process that
             // holds it.
             match daemon_request::<Value>(
                 reqwest::Method::POST,
-                &["connections", host, "connect"],
+                &["connections", host, route],
                 None,
                 "connect",
             )
@@ -2317,7 +2893,13 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 DaemonAttempt::Fallback => {
                     let source = mcp_source();
                     authorize_local_mcp_operation(host, "connect", false, &source).await?;
-                    connect_host(host).await.map_err(McpError::from)?;
+                    if reconnect {
+                        agent2ssh::connection::reconnect_host(host)
+                            .await
+                            .map_err(McpError::from)?;
+                    } else {
+                        connect_host(host).await.map_err(McpError::from)?;
+                    }
                     json!({ "ok": true, "host": host, "backend": "process" })
                 }
             }

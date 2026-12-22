@@ -1,4 +1,5 @@
 //! File operations on an authenticated terminal's own SSH transport.
+use super::work_receipts::{ReceiptState, Receipts};
 use super::{err, AppState, AuthContext, ErrorBody};
 use agent2ssh::{
     session::resolve_host,
@@ -10,6 +11,8 @@ use anyhow::{bail, ensure, Context, Result};
 use axum::{http::StatusCode, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -27,15 +30,17 @@ type Failure = (StatusCode, Json<ErrorBody>);
 pub(super) struct Attachment {
     pub(super) profile: HostProfile,
     session: Session,
+    route: [u8; 32],
     closed: AtomicBool,
     transferring: Mutex<Option<Arc<Transfer>>>,
 }
 
 impl Attachment {
-    pub(super) fn new(profile: HostProfile, session: Session) -> Self {
+    pub(super) fn new(profile: HostProfile, session: Session, route: [u8; 32]) -> Self {
         Self {
             profile,
             session,
+            route,
             closed: AtomicBool::new(false),
             transferring: Mutex::new(None),
         }
@@ -51,6 +56,10 @@ impl Attachment {
     pub(super) fn check(&self) -> Result<()> {
         ensure!(!self.closed.load(Ordering::SeqCst), "terminal has closed");
         let current = resolve_host(&self.profile.name)?;
+        ensure!(
+            agent2ssh::connection::connection_identity(&current)? == self.route,
+            "the host or jump connection settings changed; open a new terminal"
+        );
         let original = &self.profile;
         ensure!(
             current.host == original.host
@@ -99,7 +108,7 @@ impl Attachment {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub(super) enum Operation {
     List {
@@ -207,6 +216,76 @@ impl Operation {
         })
     }
 
+    fn resumable(mut self) -> Result<Self> {
+        match &mut self {
+            Self::Upload { resume, .. } | Self::Download { resume, .. } => *resume = true,
+            _ => bail!("managed transfers require upload or download"),
+        }
+        self.command()?;
+        Ok(self)
+    }
+
+    fn receipt_identity(&self, route: [u8; 32]) -> Result<[u8; 32], Failure> {
+        match self {
+            Self::Upload {
+                path, local_path, ..
+            } => super::work_receipts::fingerprint(&("upload", route, path, local_path)),
+            Self::Download {
+                path, local_path, ..
+            } => super::work_receipts::fingerprint(&("download", route, path, local_path)),
+            _ => Err(err(StatusCode::BAD_REQUEST, "transfer operation required")),
+        }
+    }
+
+    fn is_resumable(&self) -> bool {
+        matches!(
+            self,
+            Self::Upload { resume: true, .. } | Self::Download { resume: true, .. }
+        )
+    }
+
+    fn same_transfer(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Upload {
+                    path,
+                    local_path,
+                    transfer_id,
+                    ..
+                },
+                Self::Upload {
+                    path: other_path,
+                    local_path: other_local,
+                    transfer_id: other_id,
+                    ..
+                },
+            )
+            | (
+                Self::Download {
+                    path,
+                    local_path,
+                    transfer_id,
+                    ..
+                },
+                Self::Download {
+                    path: other_path,
+                    local_path: other_local,
+                    transfer_id: other_id,
+                    ..
+                },
+            ) => path == other_path && local_path == other_local && transfer_id == other_id,
+            _ => false,
+        }
+    }
+
+    fn destination(&self, host: &str) -> String {
+        match self {
+            Self::Upload { path, .. } => format!("remote:{host}:{path}"),
+            Self::Download { local_path, .. } => format!("local:{local_path}"),
+            _ => String::new(),
+        }
+    }
+
     pub(super) fn transfer_id(&self) -> Option<Uuid> {
         match self {
             Self::Upload { transfer_id, .. } | Self::Download { transfer_id, .. } => {
@@ -234,6 +313,10 @@ pub(super) struct Transfer {
     pub(super) cancelled: AtomicBool,
     /// Non-zero when a resumed transfer continued from an existing partial.
     pub(super) resumed_from: AtomicU64,
+    require_existing_partial: AtomicBool,
+    publication_started: AtomicBool,
+    published: AtomicBool,
+    sha256: Mutex<Option<String>>,
 }
 
 pub(super) struct Reservation {
@@ -245,6 +328,463 @@ impl Drop for Reservation {
     fn drop(&mut self) {
         self.attachment.transferring.lock().unwrap().take();
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TransferStatus {
+    Running,
+    Paused,
+    Failed,
+    Succeeded,
+    Unknown,
+}
+
+struct TransferFinish {
+    status: TransferStatus,
+    error: Option<String>,
+    result: Option<Value>,
+    finished_at: Option<Instant>,
+}
+
+pub(super) struct TransferRecord {
+    host: String,
+    source: String,
+    owner: [u8; 32],
+    route: [u8; 32],
+    receipts: Arc<Receipts>,
+    operation: Operation,
+    transfer: Arc<Transfer>,
+    terminal_id: Option<Uuid>,
+    started: Instant,
+    attempt: u32,
+    state: Mutex<TransferFinish>,
+}
+
+impl TransferRecord {
+    fn visible(&self, auth: &AuthContext) -> bool {
+        (auth.scope.is_none() || self.owner == auth.principal)
+            && super::scope_allows_observe_host(auth, &self.host)
+    }
+
+    pub(super) fn snapshot(&self) -> Value {
+        let state = self.state.lock().unwrap();
+        let bytes = self.transfer.bytes.load(Ordering::Relaxed);
+        let total = *self.transfer.total.lock().unwrap();
+        let resumed_from = self.transfer.resumed_from.load(Ordering::Relaxed);
+        let elapsed = state
+            .finished_at
+            .unwrap_or_else(Instant::now)
+            .duration_since(self.started)
+            .as_secs_f64();
+        let rate = if elapsed > 0.0 {
+            bytes.saturating_sub(resumed_from) as f64 / elapsed
+        } else {
+            0.0
+        };
+        let eta = if state.status == TransferStatus::Running && rate > 0.0 {
+            total.map(|total| total.saturating_sub(bytes) as f64 / rate)
+        } else {
+            None
+        };
+        json!({"transfer_id":self.transfer.id,"host":self.host,"source":self.source,
+            "operation":self.operation,"terminal_id":self.terminal_id,"attempt":self.attempt,
+            "status":state.status,"pause_requested":state.status == TransferStatus::Running && self.transfer.cancelled.load(Ordering::Relaxed),
+            "bytes":bytes,"total":total,"resumed_from":resumed_from,"bytes_per_second":rate,"eta_secs":eta,
+            "sha256":self.transfer.sha256.lock().unwrap().clone(),"result":state.result,"error":state.error})
+    }
+
+    pub(super) fn finish(&self, result: &Result<Value>) {
+        let mut state = self.state.lock().unwrap();
+        state.status = match result {
+            Ok(_) => TransferStatus::Succeeded,
+            Err(error)
+                if self.transfer.publication_started.load(Ordering::SeqCst)
+                    && !self.transfer.published.load(Ordering::SeqCst)
+                    && !error.is::<Conflict>()
+                    && !error.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<agent2ssh::transport::Error>()
+                            .is_some_and(|error| {
+                                matches!(
+                                    error.kind(),
+                                    agent2ssh::transport::ErrorKind::SftpStatus(_)
+                                )
+                            })
+                    })
+                    && !error.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<io::Error>()
+                            .is_some_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
+                    }) =>
+            {
+                TransferStatus::Unknown
+            }
+            Err(error)
+                if error
+                    .chain()
+                    .any(|cause| cause.is::<tokio::task::JoinError>()) =>
+            {
+                TransferStatus::Unknown
+            }
+            Err(error)
+                if self.transfer.cancelled.load(Ordering::Relaxed)
+                    && error.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<io::Error>()
+                            .is_some_and(|error| error.kind() == io::ErrorKind::Interrupted)
+                    }) =>
+            {
+                TransferStatus::Paused
+            }
+            Err(_) => TransferStatus::Failed,
+        };
+        let receipt_state = match state.status {
+            TransferStatus::Running => ReceiptState::Active,
+            TransferStatus::Succeeded => ReceiptState::Succeeded,
+            TransferStatus::Failed => ReceiptState::Failed,
+            TransferStatus::Paused => ReceiptState::Paused,
+            TransferStatus::Unknown => ReceiptState::Unknown,
+        };
+        self.receipts.finish(self.transfer.id, receipt_state);
+        state.error = result.as_ref().err().map(|e| format!("{e:#}"));
+        state.result = result.as_ref().ok().cloned();
+        state.finished_at = Some(Instant::now());
+    }
+}
+
+pub(super) struct TransferRegistry {
+    records: Mutex<HashMap<Uuid, Arc<TransferRecord>>>,
+    receipts: Arc<Receipts>,
+}
+
+impl TransferRegistry {
+    #[cfg(test)]
+    pub(super) fn new() -> Self {
+        Self {
+            records: Mutex::new(HashMap::new()),
+            receipts: Arc::new(Receipts::memory()),
+        }
+    }
+
+    pub(super) fn persistent(config_dir: &Path) -> Self {
+        Self {
+            records: Mutex::new(HashMap::new()),
+            receipts: Arc::new(Receipts::persistent(config_dir, "transfer_receipts.json")),
+        }
+    }
+
+    pub(super) fn begin(
+        &self,
+        auth: &AuthContext,
+        host: String,
+        source: String,
+        operation: Operation,
+        transfer: Arc<Transfer>,
+        terminal_id: Option<Uuid>,
+    ) -> Result<Arc<TransferRecord>, Failure> {
+        let mut records = self.records.lock().unwrap();
+        let id = transfer.id;
+        let route = agent2ssh::connection::connection_identity(
+            &resolve_host(&host).map_err(|error| err(StatusCode::BAD_REQUEST, error))?,
+        )
+        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
+        let fingerprint = operation.receipt_identity(route)?;
+        records.retain(|_, record| {
+            record
+                .state
+                .lock()
+                .unwrap()
+                .finished_at
+                .is_none_or(|at| at.elapsed() < Duration::from_secs(3600))
+        });
+        let attempt = match records.get(&id) {
+            Some(previous) => {
+                if !previous.visible(auth)
+                    || previous.host != host
+                    || !previous.operation.same_transfer(&operation)
+                {
+                    return Err(err(
+                        StatusCode::CONFLICT,
+                        "transfer ID belongs to a different operation",
+                    ));
+                }
+                let previous_status = previous.state.lock().unwrap().status;
+                if matches!(
+                    previous_status,
+                    TransferStatus::Running | TransferStatus::Succeeded
+                ) {
+                    return Err(err(
+                        StatusCode::CONFLICT,
+                        "transfer is already running or completed",
+                    ));
+                }
+                previous.attempt + 1
+            }
+            None => 1,
+        };
+        let destination = operation.destination(&host);
+        if records.values().any(|record| {
+            record.state.lock().unwrap().status == TransferStatus::Running
+                && record.operation.destination(&record.host) == destination
+        }) {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "another transfer is active for this destination",
+            ));
+        }
+        if records.len() >= 128 && !records.contains_key(&id) {
+            let oldest = records
+                .iter()
+                .filter_map(|(id, record)| {
+                    record.state.lock().unwrap().finished_at.map(|at| (*id, at))
+                })
+                .min_by_key(|(_, at)| *at);
+            if let Some((id, _)) = oldest {
+                records.remove(&id);
+            } else {
+                return Err(err(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "transfer capacity reached",
+                ));
+            }
+        }
+        if let Some(previous) = self.receipts.lookup(id)? {
+            if matches!(previous.state, ReceiptState::Active | ReceiptState::Unknown)
+                && !operation.is_resumable()
+            {
+                return Err(err(
+                    StatusCode::CONFLICT,
+                    "transfer outcome is unknown; only a matching staged resume is allowed",
+                ));
+            }
+        }
+        let previous = self.receipts.reserve(id, auth, &host, fingerprint, true)?;
+        transfer.require_existing_partial.store(
+            matches!(previous, Some(ReceiptState::Active | ReceiptState::Unknown)),
+            Ordering::SeqCst,
+        );
+        let record = Arc::new(TransferRecord {
+            host,
+            source,
+            owner: auth.principal,
+            route,
+            receipts: self.receipts.clone(),
+            operation,
+            transfer,
+            terminal_id,
+            started: Instant::now(),
+            attempt,
+            state: Mutex::new(TransferFinish {
+                status: TransferStatus::Running,
+                error: None,
+                result: None,
+                finished_at: None,
+            }),
+        });
+        records.insert(id, record.clone());
+        Ok(record)
+    }
+
+    fn reap(&self) {
+        self.records.lock().unwrap().retain(|_, record| {
+            record
+                .state
+                .lock()
+                .unwrap()
+                .finished_at
+                .is_none_or(|at| at.elapsed() < Duration::from_secs(3600))
+        });
+    }
+
+    pub(super) fn get(&self, auth: &AuthContext, id: Uuid) -> Result<Arc<TransferRecord>, Failure> {
+        self.reap();
+        let record = self.records.lock().unwrap().get(&id).cloned();
+        if let Some(record) = record.filter(|record| record.visible(auth)) {
+            return Ok(record);
+        }
+        if let Some(receipt) = self
+            .receipts
+            .lookup(id)?
+            .filter(|receipt| receipt.visible(auth))
+        {
+            let mut error = ErrorBody::coded(
+                "transfer_result_unavailable",
+                "transfer history expired or daemon restarted; check receipt before retrying",
+            );
+            error.details = Some(Box::new(
+                json!({"transfer_id":id,"previous_status":receipt.state}),
+            ));
+            return Err((StatusCode::NOT_FOUND, Json(error)));
+        }
+        Err(missing_transfer())
+    }
+
+    pub(super) fn list(&self, auth: &AuthContext) -> Vec<Value> {
+        self.reap();
+        self.records
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|record| record.visible(auth))
+            .map(|record| record.snapshot())
+            .collect()
+    }
+}
+
+impl Reservation {
+    pub(super) fn track(&self) -> Arc<Transfer> {
+        self.transfer.clone()
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ManagedTransferBody {
+    host: String,
+    #[serde(flatten)]
+    operation: Operation,
+    source: Option<String>,
+}
+
+pub(super) async fn start_managed(
+    s: AppState,
+    auth: AuthContext,
+    body: ManagedTransferBody,
+) -> Result<Json<Value>, Failure> {
+    let operation = body
+        .operation
+        .resumable()
+        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
+    let command = operation
+        .command()
+        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
+    let host = body.host;
+    let source = super::source_or_env_for_request(body.source, "daemon")?;
+    let pf = super::preflight_guarded_request(
+        &s,
+        &auth,
+        &host,
+        super::host_tags(&host),
+        source,
+        &command,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await?;
+    let id = operation
+        .transfer_id()
+        .expect("managed operation is transfer");
+    let transfer = Arc::new(Transfer {
+        id,
+        ..Default::default()
+    });
+    let drain = s.drain_registry.register().await;
+    let reservation = s.transfers.begin(
+        &auth,
+        host.clone(),
+        pf.source.clone(),
+        operation.clone(),
+        transfer.clone(),
+        None,
+    );
+    let record = match reservation {
+        Ok(record) => record,
+        Err(error) => {
+            drain.unregister().await;
+            return Err(error);
+        }
+    };
+    let response = record.snapshot();
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let shutdown = s.shutdown.clone();
+        let stop = transfer.clone();
+        let shutdown_watch = tokio::spawn(async move {
+            shutdown.cancelled().await;
+            stop.cancelled.store(true, Ordering::SeqCst);
+        });
+        let result = async {
+            check_cancelled(&transfer)?;
+            let (profile, session, sftp) = agent2ssh::core::open_managed_sftp(&host, 10).await?;
+            let record_route = record.route;
+            ensure!(
+                agent2ssh::connection::connection_identity(&profile)? == record_route,
+                "transfer host routing changed; reopen with the current host"
+            );
+            check_cancelled(&transfer)?;
+            tokio::task::spawn_blocking(move || {
+                let attachment = Attachment::new(profile, session, record_route);
+                let result = run(&attachment, &sftp, operation, Some(&transfer));
+                let _ = sftp.close();
+                result
+            })
+            .await
+            .context("managed SFTP transfer worker failed")?
+        }
+        .await;
+        shutdown_watch.abort();
+        let reason = format!(
+            "transfer_id={id} {}",
+            result
+                .as_ref()
+                .err()
+                .map(|error| format!("{error:#}"))
+                .unwrap_or_default()
+        );
+        agent2ssh::store::append_operation_audit(
+            &pf.source,
+            &host,
+            &command,
+            pf.risk,
+            result.is_ok().then_some(0),
+            started.elapsed().as_millis(),
+            Some(&reason),
+        );
+        record.finish(&result);
+        drain.unregister().await;
+    });
+    Ok(Json(response))
+}
+
+pub(super) async fn resume_managed(
+    s: AppState,
+    auth: AuthContext,
+    id: Uuid,
+) -> Result<Json<Value>, Failure> {
+    let record = s.transfers.get(&auth, id)?;
+    if !matches!(
+        record.state.lock().unwrap().status,
+        TransferStatus::Paused | TransferStatus::Failed
+    ) {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "only a paused or failed transfer may resume",
+        ));
+    }
+    start_managed(
+        s,
+        auth,
+        ManagedTransferBody {
+            host: record.host.clone(),
+            operation: record.operation.clone(),
+            source: Some(record.source.clone()),
+        },
+    )
+    .await
+}
+
+pub(super) fn pause_managed(
+    s: &AppState,
+    auth: &AuthContext,
+    id: Uuid,
+) -> Result<Json<Value>, Failure> {
+    let record = s.transfers.get(auth, id)?;
+    if record.state.lock().unwrap().status == TransferStatus::Running {
+        record.transfer.cancelled.store(true, Ordering::SeqCst);
+    }
+    Ok(Json(record.snapshot()))
 }
 
 struct ProgressWriter<'a, W> {
@@ -417,16 +957,26 @@ fn run(
         } => {
             let track = transfer.context("no active transfer")?;
             let chunk = upload_chunk_for_server(attachment.session.banner().as_deref());
-            let bytes = upload(
-                attachment,
+            let bytes = agent2ssh::core::with_sftp_destination_lock(
+                &attachment.profile,
                 sftp,
-                Path::new(&local_path),
                 Path::new(&path),
-                replace,
-                track,
-                chunk,
-                resume,
-                transfer_id,
+                true,
+                60,
+                &track.cancelled,
+                || {
+                    upload(
+                        attachment,
+                        sftp,
+                        Path::new(&local_path),
+                        Path::new(&path),
+                        replace,
+                        track,
+                        chunk,
+                        resume,
+                        transfer_id,
+                    )
+                },
             )?;
             return Ok(json!({
                 "ok": true,
@@ -442,15 +992,25 @@ fn run(
             resume,
         } => {
             let track = transfer.context("no active transfer")?;
-            let bytes = download(
-                attachment,
+            let bytes = agent2ssh::core::with_sftp_destination_lock(
+                &attachment.profile,
                 sftp,
-                Path::new(&path),
                 Path::new(&local_path),
-                replace,
-                track,
-                resume,
-                transfer_id,
+                false,
+                60,
+                &track.cancelled,
+                || {
+                    download(
+                        attachment,
+                        sftp,
+                        Path::new(&path),
+                        Path::new(&local_path),
+                        replace,
+                        track,
+                        resume,
+                        transfer_id,
+                    )
+                },
             )?;
             return Ok(json!({
                 "ok": true,
@@ -475,13 +1035,113 @@ fn check_cancelled(transfer: &Transfer) -> Result<()> {
     Ok(())
 }
 
-fn remote_destination_mode(sftp: &Sftp, path: &Path, replace: bool) -> Result<Option<u32>> {
+fn remote_destination_mode(
+    sftp: &Sftp,
+    path: &Path,
+    replace: bool,
+) -> Result<Option<agent2ssh::core::SftpWriteMetadata>> {
     match sftp.lstat_optional(path)? {
         Some(stat) if replace && kind(&stat) == EntryKind::Regular => {
-            Ok(stat.perm.map(|mode| mode & 0o777))
+            Ok(Some(agent2ssh::core::SftpWriteMetadata::from_stat(&stat)?))
         }
         None if !replace => Ok(None),
         _ => Err(Conflict.into()),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum DestinationVersion {
+    Missing,
+    Existing {
+        size: Option<u64>,
+        modified: Option<(u64, u32)>,
+        mode: Option<u32>,
+        uid: Option<u32>,
+        gid: Option<u32>,
+        sha256: String,
+    },
+}
+
+fn remote_destination_version(
+    sftp: &Sftp,
+    path: &Path,
+    replace: bool,
+    transfer: &Transfer,
+) -> Result<DestinationVersion> {
+    let stat = match sftp.lstat_optional(path)? {
+        None if !replace => return Ok(DestinationVersion::Missing),
+        Some(stat) if replace && kind(&stat) == EntryKind::Regular => stat,
+        _ => return Err(Conflict.into()),
+    };
+    let mut file = sftp.open(path)?;
+    let digest = digest_reader(&mut file, transfer)?;
+    file.close()?;
+    let current = sftp
+        .lstat_optional(path)?
+        .context("destination disappeared while checking content")?;
+    ensure!(
+        stat.size == current.size
+            && stat.mtime == current.mtime
+            && stat.perm == current.perm
+            && stat.uid == current.uid
+            && stat.gid == current.gid,
+        "remote destination changed while checking content"
+    );
+    Ok(DestinationVersion::Existing {
+        size: stat.size,
+        modified: stat.mtime.map(|secs| (secs, 0)),
+        mode: stat.perm,
+        uid: stat.uid,
+        gid: stat.gid,
+        sha256: digest,
+    })
+}
+
+fn local_destination_version(
+    path: &Path,
+    replace: bool,
+    transfer: &Transfer,
+) -> Result<DestinationVersion> {
+    let stat = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !replace => {
+            return Ok(DestinationVersion::Missing)
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        Ok(stat) if replace && stat.is_file() => stat,
+        _ => return Err(Conflict.into()),
+    };
+    let digest = digest_reader(File::open(path)?, transfer)?;
+    let current = fs::symlink_metadata(path)?;
+    ensure!(
+        current.is_file()
+            && current.len() == stat.len()
+            && local_mtime(&current) == local_mtime(&stat)
+            && current.permissions() == stat.permissions(),
+        "local destination changed while checking content"
+    );
+    #[cfg(unix)]
+    let (mode, uid, gid) = {
+        use std::os::unix::fs::MetadataExt;
+        (Some(stat.mode()), Some(stat.uid()), Some(stat.gid()))
+    };
+    #[cfg(not(unix))]
+    let (mode, uid, gid) = (Some(u32::from(stat.permissions().readonly())), None, None);
+    Ok(DestinationVersion::Existing {
+        size: Some(stat.len()),
+        modified: local_mtime(&stat),
+        mode,
+        uid,
+        gid,
+        sha256: digest,
+    })
+}
+
+fn ensure_destination(original: &DestinationVersion, current: DestinationVersion) -> Result<()> {
+    if *original == current {
+        Ok(())
+    } else {
+        Err(resume_rejected("destination changed before publication"))
     }
 }
 
@@ -596,6 +1256,8 @@ struct ResumeMeta {
     source_size: u64,
     source_mtime_secs: u64,
     source_mtime_nanos: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination_version: Option<DestinationVersion>,
 }
 
 /// Where a resume request starts. A validated partial file of length zero is
@@ -784,6 +1446,35 @@ fn publish_local_noclobber(part: &Path, local: &Path) -> Result<()> {
     }
 }
 
+fn digest_reader(mut reader: impl Read, transfer: &Transfer) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        check_cancelled(transfer)?;
+        let size = reader.read(&mut buffer)?;
+        if size == 0 {
+            break;
+        }
+        hash.update(&buffer[..size]);
+    }
+    Ok(hex::encode(hash.finalize()))
+}
+
+fn verify_transfer(sftp: &Sftp, remote: &Path, local: &Path, transfer: &Transfer) -> Result<()> {
+    let mut file = sftp.open(remote)?;
+    let remote_hash = digest_reader(&mut file, transfer)?;
+    file.close()?;
+    let local_hash = digest_reader(File::open(local)?, transfer)?;
+    if remote_hash != local_hash {
+        return Err(resume_rejected(
+            "staged content verification failed; formal destination was not published",
+        ));
+    }
+    *transfer.sha256.lock().unwrap() = Some(local_hash);
+    Ok(())
+}
+
 fn require_resume_size(size: Option<u64>) -> Result<u64> {
     size.ok_or_else(|| resume_rejected("the source size is unknown"))
 }
@@ -800,7 +1491,9 @@ fn upload(
     resume: bool,
     transfer_id: Uuid,
 ) -> Result<u64> {
-    remote_destination_mode(sftp, remote, replace)?;
+    attachment.check()?;
+    let destination_version = remote_destination_version(sftp, remote, replace, transfer)?;
+    let destination_metadata = remote_destination_mode(sftp, remote, replace)?;
     let source_meta = fs::symlink_metadata(local)?;
     ensure!(
         source_meta.is_file(),
@@ -840,21 +1533,24 @@ fn upload(
                 bytes == size,
                 "the upload source changed size during the transfer"
             );
-            let mode = remote_destination_mode(sftp, remote, replace)?;
+            ensure_destination(
+                &destination_version,
+                remote_destination_version(sftp, remote, replace, transfer)?,
+            )?;
             check_cancelled(transfer)?;
-            if let Some(mode) = mode {
-                output
-                    .set_mode(mode)
-                    .context("could not apply the destination file permissions")?;
+            if let Some(metadata) = destination_metadata {
+                metadata.preserve_on(&mut output)?;
             }
             output.close()?;
             attachment.check()?;
             check_cancelled(transfer)?;
+            transfer.publication_started.store(true, Ordering::SeqCst);
             if replace {
                 sftp.replace_file(stage, remote)?;
             } else {
                 sftp.rename(stage, remote, false)?;
             }
+            transfer.published.store(true, Ordering::SeqCst);
             Ok(bytes)
         })();
         if copied.is_err() {
@@ -871,8 +1567,18 @@ fn upload(
     let meta_value = read_remote_resume_meta(sftp, &meta_name)?;
     let source_path = local.to_string_lossy().into_owned();
     let resume_state = match (part_stat, meta_value) {
-        (None, None) => ResumeState::Fresh,
+        (None, None) => {
+            if transfer.require_existing_partial.load(Ordering::SeqCst) {
+                return Err(resume_rejected(
+                    "previous transfer outcome is unknown and no matching partial exists",
+                ));
+            }
+            ResumeState::Fresh
+        }
         (Some(part_stat), Some(meta)) => {
+            if let Some(original) = &meta.destination_version {
+                ensure_destination(original, destination_version.clone())?;
+            }
             if kind(&part_stat) != EntryKind::Regular {
                 return Err(resume_rejected("the partial file is not a regular file"));
             }
@@ -926,6 +1632,7 @@ fn upload(
                 source_size: size,
                 source_mtime_secs: source_mtime.0,
                 source_mtime_nanos: source_mtime.1,
+                destination_version: Some(destination_version.clone()),
             };
             if let Err(error) = write_remote_resume_meta(sftp, &meta_name, &meta) {
                 let _ = sftp.unlink(part);
@@ -956,21 +1663,32 @@ fn upload(
             "the upload source changed during the transfer",
         ));
     }
-    let mode = remote_destination_mode(sftp, remote, replace)?;
-    check_cancelled(transfer)?;
-    if let Some(mode) = mode {
-        output
-            .set_mode(mode)
-            .context("could not apply the destination file permissions")?;
-    }
     output.close()?;
+    verify_transfer(sftp, part, local, transfer)?;
+    let after_verify = fs::symlink_metadata(local)?;
+    if after_verify.len() != size || local_mtime(&after_verify) != Some(source_mtime) {
+        return Err(resume_rejected(
+            "the upload source changed during verification",
+        ));
+    }
+    ensure_destination(
+        &destination_version,
+        remote_destination_version(sftp, remote, replace, transfer)?,
+    )?;
+    if let Some(metadata) = destination_metadata {
+        let mut staged = sftp.open_mode(part, OpenFlags::WRITE, 0, OpenType::File)?;
+        metadata.preserve_on(&mut staged)?;
+        staged.close()?;
+    }
     attachment.check()?;
     check_cancelled(transfer)?;
+    transfer.publication_started.store(true, Ordering::SeqCst);
     if replace {
         sftp.replace_file(part, remote)?;
     } else {
         sftp.rename(part, remote, false)?;
     }
+    transfer.published.store(true, Ordering::SeqCst);
     let _ = sftp.unlink(Path::new(&meta_name));
     Ok(copied)
 }
@@ -987,7 +1705,8 @@ fn download(
     transfer_id: Uuid,
 ) -> Result<u64> {
     const MAX_DOWNLOAD: u64 = 100 * 1024 * 1024;
-    local_destination_permissions(local, replace)?;
+    attachment.check()?;
+    let destination_version = local_destination_version(local, replace, transfer)?;
     ensure!(
         sftp.lstat_optional(remote)?
             .is_some_and(|stat| kind(&stat) == EntryKind::Regular),
@@ -1025,6 +1744,10 @@ fn download(
             bytes == size,
             "the download source changed size during the transfer"
         );
+        ensure_destination(
+            &destination_version,
+            local_destination_version(local, replace, transfer)?,
+        )?;
         let permissions = local_destination_permissions(local, replace)?;
         check_cancelled(transfer)?;
         if let Some(permissions) = permissions {
@@ -1035,11 +1758,13 @@ fn download(
         }
         attachment.check()?;
         check_cancelled(transfer)?;
+        transfer.publication_started.store(true, Ordering::SeqCst);
         if replace {
             stage.persist(local)?;
         } else {
             stage.persist_noclobber(local)?;
         }
+        transfer.published.store(true, Ordering::SeqCst);
         return Ok(bytes);
     }
 
@@ -1057,8 +1782,18 @@ fn download(
     };
     let meta_value = read_local_resume_meta(&meta_path)?;
     let resume_state = match (part_stat, meta_value) {
-        (None, None) => ResumeState::Fresh,
+        (None, None) => {
+            if transfer.require_existing_partial.load(Ordering::SeqCst) {
+                return Err(resume_rejected(
+                    "previous transfer outcome is unknown and no matching partial exists",
+                ));
+            }
+            ResumeState::Fresh
+        }
         (Some(stat), Some(meta)) => {
+            if let Some(original) = &meta.destination_version {
+                ensure_destination(original, destination_version.clone())?;
+            }
             if !stat.is_file() {
                 return Err(resume_rejected(
                     "the local partial file is not a regular file",
@@ -1107,6 +1842,7 @@ fn download(
                 source_size: size,
                 source_mtime_secs: source_mtime.0,
                 source_mtime_nanos: source_mtime.1,
+                destination_version: Some(destination_version.clone()),
             };
             if let Err(error) = write_local_resume_meta(&meta_path, &meta) {
                 let _ = fs::remove_file(&part);
@@ -1141,21 +1877,34 @@ fn download(
             "the download source changed size during the transfer",
         ));
     }
+    drop(stage);
+    verify_transfer(sftp, remote, &part, transfer)?;
+    let after = sftp
+        .lstat_optional(remote)?
+        .context("download source disappeared during transfer")?;
+    if after.size != Some(size) || after.mtime.map(|secs| (secs, 0u32)) != Some(source_mtime) {
+        return Err(resume_rejected(
+            "the download source changed during transfer",
+        ));
+    }
+    ensure_destination(
+        &destination_version,
+        local_destination_version(local, replace, transfer)?,
+    )?;
     let permissions = local_destination_permissions(local, replace)?;
     check_cancelled(transfer)?;
     if let Some(permissions) = permissions {
-        stage
-            .set_permissions(permissions)
-            .context("could not apply the destination file permissions")?;
+        fs::set_permissions(&part, permissions)?;
     }
-    drop(stage);
     attachment.check()?;
     check_cancelled(transfer)?;
+    transfer.publication_started.store(true, Ordering::SeqCst);
     if replace {
         agent2ssh::store::replace_file_atomic(&part, local)?;
     } else {
         publish_local_noclobber(&part, local)?;
     }
+    transfer.published.store(true, Ordering::SeqCst);
     let _ = fs::remove_file(&meta_path);
     Ok(bytes)
 }
@@ -1188,6 +1937,7 @@ mod tests {
             source_size: 1000,
             source_mtime_secs: 1_700_000_000,
             source_mtime_nanos: 123,
+            destination_version: None,
         }
     }
 

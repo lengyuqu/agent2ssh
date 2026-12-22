@@ -1001,7 +1001,7 @@ async fn http_hosts_list_returns_valid_json_array() {
 /// requires a full process lifecycle. Instead we treat the source as the
 /// canonical tool registry and assert on its structure.
 #[test]
-fn mcp_tool_list_contains_exactly_85_tools() {
+fn mcp_tool_list_contains_exactly_94_tools() {
     let registry = include_str!("../src/bin/agent2ssh_mcp/tools.rs");
     // Every tool entry carries a top-level `"name": "..."`; nothing else in the
     // file uses that exact shape (property schemas name their fields without
@@ -1009,8 +1009,8 @@ fn mcp_tool_list_contains_exactly_85_tools() {
     let tool_count = registry.matches("\"name\": \"").count();
 
     assert_eq!(
-        tool_count, 85,
-        "Expected exactly 85 MCP tools, found {tool_count}. \
+        tool_count, 94,
+        "Expected exactly 94 MCP tools, found {tool_count}. \
          If you added or removed a tool, update this count and the expected list below."
     );
 }
@@ -1106,6 +1106,15 @@ fn mcp_tool_list_contains_all_expected_names() {
         "resident_session_exec",
         "resident_session_close",
         "containers_start_service",
+        "ssh_playbook_status",
+        "ssh_task_start_multi",
+        "ssh_transfer",
+        "ssh_sftp_file",
+        "ssh_session_usage",
+        "ssh_forward_control",
+        "ssh_playbook_save",
+        "ssh_playbook_delete",
+        "ssh_snippet_run",
     ];
 
     for tool_name in &expected_tools {
@@ -1208,6 +1217,15 @@ fn mcp_call_tool_handler_covers_all_tools() {
         "resident_session_exec",
         "resident_session_close",
         "containers_start_service",
+        "ssh_playbook_status",
+        "ssh_task_start_multi",
+        "ssh_transfer",
+        "ssh_sftp_file",
+        "ssh_session_usage",
+        "ssh_forward_control",
+        "ssh_playbook_save",
+        "ssh_playbook_delete",
+        "ssh_snippet_run",
     ];
 
     // Find the call_tool function body
@@ -1889,6 +1907,15 @@ fn mcp_tools_match_skills_md_documentation() {
         "resident_session_exec",
         "resident_session_close",
         "containers_start_service",
+        "ssh_playbook_status",
+        "ssh_task_start_multi",
+        "ssh_transfer",
+        "ssh_sftp_file",
+        "ssh_session_usage",
+        "ssh_forward_control",
+        "ssh_playbook_save",
+        "ssh_playbook_delete",
+        "ssh_snippet_run",
     ];
 
     assert_eq!(
@@ -1989,7 +2016,7 @@ fn risk_tiers_match_mcp_tool_registry() {
     // The published read-only tier. `ssh_webhook_config` is the only tool that
     // also appears in `WRITE`, because it exposes both a `(get)` and a `(set)`
     // form.
-    const READ_ONLY: [&str; 39] = [
+    const READ_ONLY: [&str; 41] = [
         "ssh_task_poll",
         "ssh_task_status",
         "ssh_task_list",
@@ -2003,6 +2030,8 @@ fn risk_tiers_match_mcp_tool_registry() {
         "ssh_sftp_ls",
         "ssh_sftp_stat",
         "ssh_session_list",
+        "ssh_session_usage",
+        "ssh_playbook_status",
         "ssh_session_read",
         "ssh_forward_list",
         "ssh_risk_check",
@@ -2032,9 +2061,16 @@ fn risk_tiers_match_mcp_tool_registry() {
     ];
 
     // The published write tier.
-    const WRITE: [&str; 42] = [
+    const WRITE: [&str; 49] = [
         "ssh_load_tools",
         "ssh_task_start",
+        "ssh_task_start_multi",
+        "ssh_transfer",
+        "ssh_sftp_file",
+        "ssh_forward_control",
+        "ssh_playbook_save",
+        "ssh_playbook_delete",
+        "ssh_snippet_run",
         "ssh_task_stop",
         "ssh_sftp_write",
         "ssh_exec",
@@ -5585,6 +5621,7 @@ fn exec_multi_batch_result_schema_matches_contract() {
             error: None,
             error_details: None,
         }],
+        groups: vec![],
         total_hosts: 1,
         successful: 1,
         failed: 0,

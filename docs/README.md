@@ -19,7 +19,7 @@ This tree keeps documents that describe the current product. Completed plans, de
 - [Daemon identity and safe stop](guides/daemon-identity.md) — instance records, the stop path each platform actually takes, refusal and recovery rules
 - [MCP client templates](guides/mcp-client-templates.md)
 - [Architecture](architecture.md) — components, safety model, transport matrix, control plane
-- [MCP tools](skills.md) — the 85 tools; `tools/list` offers the 35 `core` tools unless `AGENT2SSH_MCP_TOOLS=all`
+- [MCP tools](skills.md) — the 94 tools; `tools/list` offers the 35 `core` tools unless `AGENT2SSH_MCP_TOOLS=all`
 - [Skill distribution](skill-distribution.md) — install, update, and uninstall the bundled Agent Skill
 - [API contract](api.yaml) — daemon HTTP and WebSocket. A new daemon route and its `paths:` entry land together
 - [Known issues](KNOWN-ISSUES.md) — current limits and unverified ranges

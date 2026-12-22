@@ -1277,6 +1277,16 @@ fn pa02_pa03_terminal_preview_and_resume() {
         "local partial/meta cleaned after publish"
     );
     assert_eq!(sha256_bytes(&fs::read(&download_dest).unwrap()), upload_sha);
+    let (status, history) = api(
+        &daemon,
+        reqwest::Method::GET,
+        &format!("/transfers/{download_id}"),
+        None,
+    );
+    assert_eq!(status, 200, "{history}");
+    assert_eq!(history["status"], "succeeded");
+    assert_eq!(history["transfer_id"], download_id.to_string());
+    assert_eq!(history["bytes"], upload_size as u64);
 
     // ── PA03: source changed after interruption is rejected ───────────
     let changed_size = 32 * 1024 * 1024usize;
@@ -1693,6 +1703,29 @@ fn pa03_r1_upload_resume_matrix() {
         b"hello"
     );
     assert_eq!(upload_clean(key), (false, false));
+
+    // A matching size/mtime sidecar alone cannot establish the integrity
+    // of an existing partial. The remote prefix has been overwritten.
+    let key = Uuid::new_v4();
+    let src = source("corrupted-prefix", b"hello");
+    let dest_name = "corrupted-prefix-dest.bin";
+    let dest = format!("{remote_root}/{dest_name}");
+    seed_remote(&format!(".agent2ssh-{key}.resume.part"), b"XX");
+    let meta = serde_json::to_vec(&resume_meta_json(
+        key,
+        "upload",
+        &src.to_string_lossy(),
+        &dest,
+        5,
+        local_mtime_parts(&src),
+    ))
+    .unwrap();
+    seed_remote(&format!(".agent2ssh-{key}.resume.json"), &meta);
+    let (status, reply) = upload_resume_request(&daemon, &id, &src, &dest, key, false);
+    assert_eq!(status, 409, "{reply}");
+    assert_resume_rejected(&reply, "staged content verification failed");
+    assert!(remote_entry(&daemon, &id, &remote_root, dest_name).is_none());
+    assert_eq!(upload_clean(key), (true, true));
 
     // 3. Valid one-byte partial.
     let key = Uuid::new_v4();

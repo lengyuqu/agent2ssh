@@ -49,8 +49,7 @@ use agent2ssh::notify::{
 };
 use agent2ssh::playbook::{
     delete_playbook_core, dry_run_playbook_definition, list_playbooks_core, load_playbook_core,
-    run_playbook_definition_with_source_and_approved_steps, save_playbook_core, validate_playbook,
-    Playbook, PlaybookDryRun, PlaybookRunResult,
+    save_playbook_core, validate_playbook, Playbook, PlaybookDryRun, PlaybookRunResult,
 };
 use agent2ssh::redaction::{
     delete_rule as delete_redact_rule, insert_rule as insert_redact_rule,
@@ -63,10 +62,11 @@ use agent2ssh::remote::{
 };
 use agent2ssh::risk_config::classify_with_user_rules;
 use agent2ssh::session::*;
-use agent2ssh::snippets::{add_snippet, load_snippets, remove_snippet, Snippet};
+use agent2ssh::snippets::{load_snippets, remove_snippet, Snippet};
 use agent2ssh::ssh_algo::{reset_algo_prefs, save_algo_prefs, AlgoPrefsState, SshAlgoPrefs};
 use agent2ssh::store::*;
 use agent2ssh::types::*;
+use anyhow::Context;
 
 use axum::{
     body::Bytes,
@@ -105,6 +105,8 @@ mod exec_tasks;
 mod terminal_input;
 #[path = "agent2ssh_daemon/terminal_sftp.rs"]
 mod terminal_sftp;
+#[path = "agent2ssh_daemon/work_receipts.rs"]
+mod work_receipts;
 
 use agent2ssh_daemon_auth::{auth_middleware, AuthContext};
 #[cfg(test)]
@@ -416,6 +418,10 @@ struct AppState {
     /// T2-16: Prompt waiter for 2FA/OTP keyboard-interactive responses.
     prompt_waiter: agent2ssh::prompt_waiter::PromptWaiter,
     tasks: Arc<exec_tasks::Registry>,
+    transfers: Arc<terminal_sftp::TransferRegistry>,
+    playbook_runs: Arc<Mutex<HashMap<Uuid, PlaybookRunRecord>>>,
+    playbook_receipts: Arc<work_receipts::Receipts>,
+    batch_receipts: Arc<work_receipts::Receipts>,
 }
 
 #[derive(Clone)]
@@ -465,7 +471,7 @@ fn load_or_create_daemon_token(config_dir: &std::path::Path) -> anyhow::Result<S
 
 // ── Error type ───────────────────────────────────────────────────────────────
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct ErrorBody {
     error: String,
     /// Present (and true) only when an exec route answers for a command that
@@ -1440,6 +1446,7 @@ async fn reject_if_rate_limited(
 
 async fn register_limited_session_for_command(
     state: &AppState,
+    auth: Option<&AuthContext>,
     source: &str,
     host: &str,
     tags: &[String],
@@ -1450,13 +1457,55 @@ async fn register_limited_session_for_command(
     refresh_execution_limits(&mut limiter);
     if let Err(rejection) = limiter.try_register_session(id, source, host, tags) {
         write_limit_rejection_audit(&rejection, source, host, command);
-        return Err(err(
+        let visible: Vec<_> = limiter
+            .session_usage()
+            .into_iter()
+            .filter(|session| {
+                auth.is_none_or(|auth| scope_allows_observe_host(auth, &session.host))
+            })
+            .collect();
+        let host_sessions: Vec<_> = visible
+            .iter()
+            .filter(|session| session.host.eq_ignore_ascii_case(host))
+            .collect();
+        let matching_sessions: Vec<_> = visible
+            .iter()
+            .filter(|session| {
+                let scope = rejection
+                    .scope
+                    .strip_suffix(" sessions")
+                    .unwrap_or(&rejection.scope);
+                match scope.split_once(':') {
+                    Some(("source", source)) => session.source.eq_ignore_ascii_case(source),
+                    Some(("host", host)) => session.host.eq_ignore_ascii_case(host),
+                    Some(("tag", tag)) => session
+                        .tags
+                        .iter()
+                        .any(|value| value.eq_ignore_ascii_case(tag)),
+                    _ => false,
+                }
+            })
+            .collect();
+        return Err((
             too_many_requests_status(),
-            format!(
-                "execution limit exceeded: {} current={} limit={}",
-                rejection.scope, rejection.current, rejection.limit
-            ),
+            Json(ErrorBody {
+                error: format!(
+                    "execution limit exceeded: {} current={} limit={}",
+                    rejection.scope, rejection.current, rejection.limit
+                ),
+                code: Some("session_limit".into()),
+                details: Some(Box::new(
+                    serde_json::json!({"scope":rejection.scope,"current":rejection.current,"limit":rejection.limit,"host_sessions":host_sessions,"matching_sessions":matching_sessions}),
+                )),
+                ..Default::default()
+            }),
         ));
+    }
+    if let Some(auth) = auth {
+        limiter.mark_owner(id, auth.principal);
+    }
+    if command == "terminal_open" {
+        limiter.mark_terminal(id);
     }
     Ok(id)
 }
@@ -1479,6 +1528,12 @@ struct ExecMultiBody {
     tags: Option<Vec<String>>,
     #[serde(default)]
     strategy: Option<BatchStrategy>,
+    #[serde(default)]
+    strict_preflight: bool,
+    #[serde(default)]
+    grouped: bool,
+    #[serde(default)]
+    only_anomalies: bool,
     #[serde(default)]
     reason: Option<String>,
     #[serde(default)]
@@ -1530,6 +1585,8 @@ struct SessionOpenBody {
     host: String,
     #[serde(default)]
     source: Option<String>,
+    #[serde(default)]
+    reuse_session_id: Option<Uuid>,
 }
 #[derive(Deserialize)]
 struct SessionWriteBody {
@@ -1589,7 +1646,7 @@ struct RiskCheckBody {
     #[allow(dead_code)]
     host: Option<String>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Serialize)]
 struct PlaybookRunBody {
     playbook: String,
     host: String,
@@ -1603,11 +1660,15 @@ struct PlaybookRunBody {
     change_id: Option<String>,
     #[serde(default)]
     source: Option<String>,
+    #[serde(default)]
+    run_id: Option<Uuid>,
     /// Optional expected definition from a client that previewed and confirmed
     /// a specific version (capability `playbooks.run_expected`). When present,
     /// the run is refused with 409 unless the stored definition is identical.
     #[serde(default)]
     expected_playbook: Option<serde_json::Value>,
+    #[serde(skip)]
+    route_key: Option<[u8; 32]>,
 }
 #[derive(Deserialize, Default)]
 struct PlaybookDryRunBody {
@@ -1683,7 +1744,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "netcatty.import", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "exec.tasks",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "netcatty.import", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
                          "playbooks.write", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
@@ -2583,18 +2644,80 @@ async fn save_snippet(
 ) -> Result<Json<Vec<Snippet>>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    add_snippet(
-        &snippet.name,
-        &snippet.command,
-        snippet.description.as_deref(),
+    agent2ssh::snippets::upsert_snippet(snippet)
+        .map(Json)
+        .map_err(|error| {
+            err(
+                StatusCode::BAD_REQUEST,
+                format!("failed to save snippet: {error}"),
+            )
+        })
+}
+
+#[derive(Deserialize)]
+struct SnippetRunBody {
+    name: String,
+    #[serde(default)]
+    hosts: Vec<String>,
+    #[serde(default)]
+    params: HashMap<String, String>,
+    #[serde(default)]
+    preview: bool,
+    #[serde(default)]
+    force: bool,
+    timeout_secs: Option<u64>,
+    source: Option<String>,
+    reason: Option<String>,
+    expected_snippet: Option<Snippet>,
+}
+
+async fn snippet_run(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<SnippetRunBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let (snippet, command) = agent2ssh::snippets::resolve_snippet(&body.name, &body.params)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    if body
+        .expected_snippet
+        .as_ref()
+        .is_some_and(|expected| expected != &snippet)
+    {
+        return Err(err(StatusCode::CONFLICT, "snippet changed since preview"));
+    }
+    if body.preview {
+        return Ok(Json(
+            serde_json::json!({"snippet":snippet,"command":command,"preview":true}),
+        ));
+    }
+    let run_id = Uuid::new_v4();
+    let reason = format!(
+        "snippet={} run_id={run_id} {}",
+        snippet.name,
+        body.reason.unwrap_or_default()
+    );
+    let Json(result) = exec_multi(
+        State(s),
+        Extension(auth),
+        Json(ExecMultiBody {
+            hosts: body.hosts,
+            command,
+            force: body.force,
+            timeout_secs: body.timeout_secs,
+            tags: None,
+            strategy: None,
+            strict_preflight: true,
+            grouped: false,
+            only_anomalies: false,
+            reason: Some(reason),
+            change_id: None,
+            source: body.source,
+        }),
     )
-    .map(Json)
-    .map_err(|error| {
-        err(
-            StatusCode::BAD_REQUEST,
-            format!("failed to save snippet: {error}"),
-        )
-    })
+    .await?;
+    Ok(Json(
+        serde_json::json!({"run_id":run_id,"snippet":snippet.name,"result":result}),
+    ))
 }
 
 async fn delete_snippet(
@@ -2967,6 +3090,113 @@ async fn task_start(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     exec_tasks::start_task(State(s), Extension(auth), Json(body)).await
 }
+#[derive(Deserialize)]
+struct MultiTaskBody {
+    hosts: Vec<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    command: String,
+    #[serde(default)]
+    force: bool,
+    timeout_secs: Option<u64>,
+    request_id: Option<String>,
+    source: Option<String>,
+    reason: Option<String>,
+}
+
+async fn task_start_multi(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<MultiTaskBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    use sha2::{Digest, Sha256};
+    ensure_command_length(&body.command)?;
+    let targets = agent2ssh::core::validate_exec_multi_targets(body.hosts, body.tags)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let source = source_or_env_for_request(body.source, "daemon")?;
+    for host in &targets {
+        check_daemon_scope(&auth.scope, host, &host_tags(host), &body.command)
+            .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
+    }
+    if body
+        .request_id
+        .as_ref()
+        .is_some_and(|key| key.trim().is_empty() || key.len() > 128)
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "request_id must be 1–128 bytes",
+        ));
+    }
+    let request_id = body
+        .request_id
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let digest = Sha256::digest(
+        serde_json::to_vec(&(auth.principal, &source, &request_id))
+            .map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
+    );
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    let batch_id = Uuid::from_bytes(bytes);
+    let fingerprint = work_receipts::fingerprint(&(
+        &targets,
+        &body.command,
+        body.force,
+        body.timeout_secs,
+        &body.reason,
+    ))?;
+    let drain = s.drain_registry.register().await;
+    // Bind the entire target set before creating any per-host task. A
+    // retry after a tag edit cannot silently add a new target to this batch.
+    if let Err(error) = s
+        .batch_receipts
+        .reserve(batch_id, &auth, "batch", fingerprint, true)
+    {
+        drain.unregister().await;
+        return Err(error);
+    }
+    tokio::spawn(async move {
+        let mut results = Vec::new();
+        for host in targets {
+            let key = Some(hex::encode(Sha256::digest(
+                serde_json::to_vec(&(&request_id, &host)).expect("serialize request key"),
+            )));
+            let request = ExecRequest {
+                host: host.clone(),
+                command: body.command.clone(),
+                force: body.force,
+                timeout_secs: body.timeout_secs,
+                stdin: None,
+                max_output_bytes: None,
+                reason: body.reason.clone(),
+                change_id: None,
+                side_effect: None,
+                source: Some(source.clone()),
+            };
+            match exec_tasks::start_task(
+                State(s.clone()),
+                Extension(auth.clone()),
+                Json(exec_tasks::StartBody {
+                    request,
+                    request_id: key,
+                }),
+            )
+            .await
+            {
+                Ok(Json(task)) => results.push(serde_json::json!({"host":host,"task":task})),
+                Err((status, Json(error))) => results
+                    .push(serde_json::json!({"host":host,"status":status.as_u16(),"error":error})),
+            }
+        }
+        drain.unregister().await;
+        Ok(Json(
+            serde_json::json!({"request_id":request_id,"results":results}),
+        ))
+    })
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+}
+
 async fn task_list(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -3100,11 +3330,20 @@ async fn exec_multi(
     Extension(auth): Extension<AuthContext>,
     Json(body): Json<ExecMultiBody>,
 ) -> Result<Json<ExecMultiBatchResult>, (StatusCode, Json<ErrorBody>)> {
+    agent2ssh::store::with_exec_audit_context(agent2ssh::store::ExecAuditContext::new(None), async move {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     tracing::info!(hosts = ?body.hosts, command = %body.command, "exec-multi handler invoked");
     let source = source_or_env_for_request(body.source, "daemon")?;
     ensure_command_length(&body.command)?;
-    let targets = targets_for_exec_multi(&body.hosts, &body.tags);
+    if body.strict_preflight {
+        agent2ssh::core::validate_exec_multi_targets(body.hosts.clone(), body.tags.clone())
+            .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    }
+    let targets = expand_exec_targets(&body.hosts, &body.tags).map_err(|e| err(StatusCode::BAD_REQUEST,e))?;
+    if targets.is_empty() { return Err(err(StatusCode::BAD_REQUEST,"no hosts matched the requested hosts or tags")); }
+    let checked_profiles=if body.strict_preflight {
+        Some(targets.iter().map(|(name,_)|agent2ssh::session::resolve_host(name)).collect::<anyhow::Result<Vec<_>>>().map_err(|e|err(StatusCode::BAD_REQUEST,e))?)
+    } else {None};
     let target_label = target_host_label(&body.hosts, &body.tags);
     reject_if_gate_paused(&source, &target_label, &body.command)?;
     reject_if_rate_limited(&s, &source, &targets, &body.command).await?;
@@ -3120,14 +3359,20 @@ async fn exec_multi(
         body.change_id.clone(),
     )
     .await?;
-    let batch_result = exec_multi_with_strategy(ExecMultiBatchRequest {
+    let current = expand_exec_targets(&targets.iter().map(|(host,_)| host.clone()).collect::<Vec<_>>(),&None).map_err(|e|err(StatusCode::BAD_REQUEST,e))?;
+    if current != targets { return Err(err(StatusCode::CONFLICT,"target tags changed during preflight; no commands dispatched")); }
+    if let Some(profiles)=checked_profiles {
+        let actual=targets.iter().map(|(name,_)|agent2ssh::session::resolve_host(name)).collect::<anyhow::Result<Vec<_>>>().map_err(|e|err(StatusCode::BAD_REQUEST,e))?;
+        if profiles!=actual {return Err(err(StatusCode::CONFLICT,"target profile changed during preflight; no commands dispatched"));}
+    }
+    let mut batch_result = exec_multi_with_strategy(ExecMultiBatchRequest {
         request: ExecMultiRequest {
-            hosts: body.hosts,
+            hosts: targets.iter().map(|(host,_)| host.clone()).collect(),
             command: body.command,
             force,
             approved_hosts,
             timeout_secs: body.timeout_secs,
-            tags: body.tags,
+            tags: None,
             reason: body.reason,
             change_id: body.change_id,
             source: Some(source),
@@ -3136,7 +3381,11 @@ async fn exec_multi(
     })
     .await
     .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    if body.grouped || body.only_anomalies {
+        agent2ssh::core::group_exec_multi_results(&mut batch_result, body.only_anomalies);
+    }
     Ok(Json(batch_result))
+    }).await
 }
 
 async fn exec_compare(
@@ -3144,11 +3393,13 @@ async fn exec_compare(
     Extension(auth): Extension<AuthContext>,
     Json(body): Json<ExecCompareBody>,
 ) -> Result<Json<ExecComparison>, (StatusCode, Json<ErrorBody>)> {
+    agent2ssh::store::with_exec_audit_context(agent2ssh::store::ExecAuditContext::new(None), async move {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     tracing::info!(hosts = ?body.hosts, command = %body.command, "exec-compare handler invoked");
     ensure_command_length(&body.command)?;
     let source = source_from_transport();
-    let targets = targets_for_exec_multi(&body.hosts, &body.tags);
+    let targets = expand_exec_targets(&body.hosts, &body.tags).map_err(|e| err(StatusCode::BAD_REQUEST,e))?;
+    if targets.is_empty() {return Err(err(StatusCode::BAD_REQUEST,"no hosts matched the requested hosts or tags"));}
     let target_label = target_host_label(&body.hosts, &body.tags);
     reject_if_gate_paused(&source, &target_label, &body.command)?;
     reject_if_rate_limited(&s, &source, &targets, &body.command).await?;
@@ -3165,12 +3416,12 @@ async fn exec_compare(
     )
     .await?;
     let results = exec_multi_core(ExecMultiRequest {
-        hosts: body.hosts,
+        hosts: targets.iter().map(|(host,_)| host.clone()).collect(),
         command: body.command,
         force,
         approved_hosts,
         timeout_secs: body.timeout_secs,
-        tags: body.tags,
+        tags: None,
         reason: None,
         change_id: None,
         source: Some(source),
@@ -3178,6 +3429,7 @@ async fn exec_compare(
     .await
     .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     Ok(Json(compare_exec_results(&results)))
+    }).await
 }
 
 async fn audit(
@@ -3325,21 +3577,98 @@ async fn terminal_sftp_operation(
         }
         (status, body)
     })?;
-    let started = Instant::now();
-    let outcome = tokio::task::spawn_blocking(move || attachment.run(body, reservation))
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let failure = outcome.as_ref().err().map(|e| format!("{e:#}"));
-    append_operation_audit(
-        &preflight.source,
-        &host,
-        &command,
-        preflight.risk,
-        outcome.is_ok().then_some(0),
-        started.elapsed().as_millis(),
-        failure.as_deref(),
-    );
-    outcome.map(Json).map_err(terminal_sftp::operation_failure)
+    let drain = s.drain_registry.register().await;
+    let tracked = reservation
+        .as_ref()
+        .map(|reservation| {
+            s.transfers.begin(
+                &auth,
+                host.clone(),
+                preflight.source.clone(),
+                body.clone(),
+                reservation.track(),
+                Some(id),
+            )
+        })
+        .transpose();
+    let tracked = match tracked {
+        Ok(tracked) => tracked,
+        Err(error) => {
+            drain.unregister().await;
+            return Err(error);
+        }
+    };
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let outcome = tokio::task::spawn_blocking(move || attachment.run(body, reservation))
+            .await
+            .context("terminal transfer worker failed")
+            .and_then(|result| result);
+        let failure = outcome.as_ref().err().map(|e| format!("{e:#}"));
+        let reason = tracked
+            .as_ref()
+            .map(|record| {
+                format!(
+                    "transfer_id={} {}",
+                    record.snapshot()["transfer_id"]
+                        .as_str()
+                        .unwrap_or_default(),
+                    failure.as_deref().unwrap_or("")
+                )
+            })
+            .or(failure);
+        append_operation_audit(
+            &preflight.source,
+            &host,
+            &command,
+            preflight.risk,
+            outcome.is_ok().then_some(0),
+            started.elapsed().as_millis(),
+            reason.as_deref(),
+        );
+        if let Some(record) = tracked {
+            record.finish(&outcome);
+        }
+        drain.unregister().await;
+        outcome.map(Json).map_err(terminal_sftp::operation_failure)
+    })
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+}
+
+async fn managed_transfer_start(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<terminal_sftp::ManagedTransferBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    terminal_sftp::start_managed(s, auth, body).await
+}
+async fn managed_transfer_list(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Json<serde_json::Value> {
+    Json(serde_json::json!({"transfers":s.transfers.list(&auth)}))
+}
+async fn managed_transfer_status(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    Ok(Json(s.transfers.get(&auth, id)?.snapshot()))
+}
+async fn managed_transfer_pause(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    terminal_sftp::pause_managed(&s, &auth, id)
+}
+async fn managed_transfer_resume(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    terminal_sftp::resume_managed(s, auth, id).await
 }
 
 #[derive(Deserialize)]
@@ -3451,6 +3780,32 @@ async fn sftp_write_content(
     )
     .await?;
     sftp_write_content_core(req, Some(pf.source))
+        .await
+        .map(Json)
+        .map_err(sftp_err)
+}
+
+async fn sftp_file_operation(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<SftpContentBody<agent2ssh::types::SftpFileRequest>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    let req = body.request;
+    let pf = preflight_guarded_request(
+        &s,
+        &auth,
+        &req.host,
+        host_tags(&req.host),
+        source_or_env_for_request(body.source, "daemon")?,
+        &req.command(),
+        None,
+        false,
+        None,
+        None,
+    )
+    .await?;
+    agent2ssh::core::sftp_file_operation_core(req, Some(pf.source))
         .await
         .map(Json)
         .map_err(sftp_err)
@@ -3759,6 +4114,44 @@ fn finish_sftp_operation(
 
 // ── Sessions ─────────────────────────────────────────────────────────────────
 
+async fn session_usage(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Json<serde_json::Value> {
+    let mut limiter = s.limiter.lock().await;
+    refresh_execution_limits(&mut limiter);
+    let sessions: Vec<_> = limiter
+        .session_usage()
+        .into_iter()
+        .filter(|session| scope_allows_observe_host(&auth, &session.host))
+        .collect();
+    let mut config = limiter.config().clone();
+    if auth.scope.is_some() {
+        let visible_hosts = load_config()
+            .unwrap_or_default()
+            .hosts
+            .into_iter()
+            .filter(|host| scope_allows_observe_host(&auth, &host.name))
+            .collect::<Vec<_>>();
+        config.host.retain(|name, _| {
+            visible_hosts
+                .iter()
+                .any(|host| host.name.eq_ignore_ascii_case(name))
+        });
+        config.tag.retain(|name, _| {
+            visible_hosts
+                .iter()
+                .any(|host| host.tags.iter().any(|tag| tag.eq_ignore_ascii_case(name)))
+        });
+        config.source.retain(|name, _| {
+            sessions
+                .iter()
+                .any(|session| session.source.eq_ignore_ascii_case(name))
+        });
+    }
+    Json(serde_json::json!({"sessions":sessions,"limits":config}))
+}
+
 async fn session_open(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -3771,74 +4164,106 @@ async fn session_open(
     reject_if_gate_paused(&source, &body.host, "session_open")?;
     check_daemon_scope(&auth.scope, &body.host, &tags, "session_open")
         .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
-    let reservation_id =
-        register_limited_session_for_command(&s, &source, &body.host, &tags, "session_open")
-            .await?;
-    let (risk, _) = match authorize_command(
-        &auth.scope,
-        &source,
-        &body.host,
-        &tags,
-        None,
-        "session_open",
-        false,
-        None,
-        None,
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => {
-            s.limiter.lock().await.unregister_session(&reservation_id);
-            return Err(error);
+    if let Some(id) = body.reuse_session_id {
+        let exists = session_list_core()
+            .await
+            .iter()
+            .any(|(session, host)| *session == id && host == &body.host);
+        let owned = auth.scope.is_none()
+            || s.limiter.lock().await.session_owner(id) == Some(auth.principal);
+        if !exists || !owned {
+            return Err(err(
+                StatusCode::NOT_FOUND,
+                "session is not active for the requested host",
+            ));
         }
-    };
-    let started = Instant::now();
-    match session_open_core(&body.host).await {
-        Ok(id) => {
-            {
-                let mut limiter = s.limiter.lock().await;
-                limiter.unregister_session(&reservation_id);
-                limiter.register_session(id, &source, &body.host, &tags);
-            }
-            s.session_input_buffers
-                .lock()
-                .await
-                .insert(id, String::new());
-            append_operation_audit(
-                &source,
-                &body.host,
-                "session_open",
-                risk,
-                Some(0),
-                started.elapsed().as_millis(),
-                None,
-            );
-            publish_event(
-                EventType::SessionOpened,
-                serde_json::json!({
-                    "source": source,
-                    "host": body.host,
-                    "session_id": id.to_string(),
-                }),
-            );
-            Ok(Json(IdBody { id: id.to_string() }))
-        }
-        Err(e) => {
-            s.limiter.lock().await.unregister_session(&reservation_id);
-            let message = e.to_string();
-            append_operation_audit(
-                &source,
-                &body.host,
-                "session_open",
-                risk,
-                None,
-                started.elapsed().as_millis(),
-                Some(&message),
-            );
-            Err(err(StatusCode::BAD_REQUEST, e))
-        }
+        return Ok(Json(IdBody { id: id.to_string() }));
     }
+    let drain = s.drain_registry.register().await;
+    tokio::spawn(async move {
+        let outcome = async {
+            let reservation_id = register_limited_session_for_command(
+                &s,
+                Some(&auth),
+                &source,
+                &body.host,
+                &tags,
+                "session_open",
+            )
+            .await?;
+            let (risk, _) = match authorize_command(
+                &auth.scope,
+                &source,
+                &body.host,
+                &tags,
+                None,
+                "session_open",
+                false,
+                None,
+                None,
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    s.limiter.lock().await.unregister_session(&reservation_id);
+                    return Err(error);
+                }
+            };
+            let started = Instant::now();
+            match session_open_core(&body.host).await {
+                Ok(id) => {
+                    {
+                        let mut limiter = s.limiter.lock().await;
+                        limiter.unregister_session(&reservation_id);
+                        limiter.register_session(id, &source, &body.host, &tags);
+                        limiter.mark_owner(id, auth.principal);
+                    }
+                    s.session_input_buffers
+                        .lock()
+                        .await
+                        .insert(id, String::new());
+                    append_operation_audit(
+                        &source,
+                        &body.host,
+                        "session_open",
+                        risk,
+                        Some(0),
+                        started.elapsed().as_millis(),
+                        None,
+                    );
+                    publish_event(
+                        EventType::SessionOpened,
+                        serde_json::json!({
+                            "source": source,
+                            "host": body.host,
+                            "session_id": id.to_string(),
+                        }),
+                    );
+                    Ok(Json(IdBody { id: id.to_string() }))
+                }
+                Err(e) => {
+                    s.limiter.lock().await.unregister_session(&reservation_id);
+                    let message = e.to_string();
+                    append_operation_audit(
+                        &source,
+                        &body.host,
+                        "session_open",
+                        risk,
+                        None,
+                        started.elapsed().as_millis(),
+                        Some(&message),
+                    );
+                    Err(err(StatusCode::BAD_REQUEST, e))
+                }
+            }
+        }
+        .await;
+        drain.unregister().await;
+        outcome
+    })
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
 }
 async fn session_write(
     State(s): State<AppState>,
@@ -3892,6 +4317,7 @@ async fn session_write(
     let started = Instant::now();
     match session_write_core(uuid, &body.input).await {
         Ok(()) => {
+            s.limiter.lock().await.touch_session(uuid);
             s.session_input_buffers
                 .lock()
                 .await
@@ -3964,26 +4390,30 @@ async fn session_read(
         .unwrap_or_else(|| (format!("session:{id}"), Vec::new()));
     check_daemon_scope(&auth.scope, &session_host, &session_tags, "session_read")
         .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
-    agent2ssh::session::session_read_core_with_shutdown(
+    let read_result = agent2ssh::session::session_read_core_with_shutdown(
         uuid,
         q.timeout_ms.unwrap_or(2000),
         s.shutdown.clone(),
     )
-    .await
-    .map(|output| {
-        if !output.is_empty() {
-            publish_event(
-                EventType::SessionOutput,
-                serde_json::json!({
-                    "source": source,
-                    "session_id": id,
-                    "output_bytes": output.len(),
-                }),
-            );
-        }
-        Json(OutputBody { output })
-    })
-    .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+    .await;
+    if read_result.as_ref().is_ok_and(|output| !output.is_empty()) {
+        s.limiter.lock().await.touch_session(uuid);
+    }
+    read_result
+        .map(|output| {
+            if !output.is_empty() {
+                publish_event(
+                    EventType::SessionOutput,
+                    serde_json::json!({
+                        "source": source,
+                        "session_id": id,
+                        "output_bytes": output.len(),
+                    }),
+                );
+            }
+            Json(OutputBody { output })
+        })
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))
 }
 async fn session_close(
     State(s): State<AppState>,
@@ -4440,6 +4870,188 @@ async fn forward_stats(
     )
 }
 
+#[derive(Deserialize)]
+struct ForwardControlBody {
+    action: String,
+    #[serde(default)]
+    ids: Vec<Uuid>,
+    rule: Option<ForwardRule>,
+    #[serde(default)]
+    auto_start: bool,
+}
+
+async fn forward_control(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<ForwardControlBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    if body.action == "save" {
+        require_admin(&auth)?;
+        let rule = body
+            .rule
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "rule required"))?;
+        let command = format!(
+            "forward save {} {}:{} -> {}:{}",
+            rule.direction, rule.bind_port, rule.target_host, rule.host, rule.target_port
+        );
+        let pf = preflight_guarded_request(
+            &s,
+            &auth,
+            &rule.host,
+            host_tags(&rule.host),
+            source_from_transport(),
+            &command,
+            None,
+            false,
+            None,
+            None,
+        )
+        .await?;
+        let result = agent2ssh::forward::forward_save_core(rule.clone(), body.auto_start)
+            .await
+            .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+        append_operation_audit(&pf.source, &rule.host, &command, pf.risk, Some(0), 0, None);
+        return Ok(Json(
+            serde_json::json!({"rule":result,"auto_start":body.auto_start}),
+        ));
+    }
+    if !matches!(
+        body.action.as_str(),
+        "start" | "stop" | "restart" | "remove" | "probe"
+    ) || body.ids.is_empty()
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "choose a control action and one or more ids",
+        ));
+    }
+    let mut ids = body.ids;
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    let mut results = Vec::new();
+    for id in ids {
+        let outcome = async {
+            match body.action.as_str() {
+                "start" => {
+                    let _ = forward_start(
+                        State(s.clone()),
+                        Extension(auth.clone()),
+                        Path(id.to_string()),
+                    )
+                    .await?;
+                    Ok(serde_json::json!({"ok":true}))
+                }
+                "stop" => {
+                    let _ = forward_stop(
+                        State(s.clone()),
+                        Extension(auth.clone()),
+                        Path(id.to_string()),
+                    )
+                    .await?;
+                    Ok(serde_json::json!({"ok":true}))
+                }
+                "restart" => {
+                    let rule = forward_list_core()
+                        .await
+                        .into_iter()
+                        .find(|rule| rule.id == id)
+                        .ok_or_else(|| err(StatusCode::NOT_FOUND, "unknown forward"))?;
+                    let command = format!(
+                        "forward restart {} {}:{} -> {}:{}",
+                        rule.direction,
+                        rule.bind_port,
+                        rule.target_host,
+                        rule.host,
+                        rule.target_port
+                    );
+                    let pf = preflight_guarded_request(
+                        &s,
+                        &auth,
+                        &rule.host,
+                        host_tags(&rule.host),
+                        source_from_transport(),
+                        &command,
+                        None,
+                        false,
+                        None,
+                        None,
+                    )
+                    .await?;
+                    let started = Instant::now();
+                    let result =
+                        agent2ssh::forward::forward_restart_checked(id, rule.clone()).await;
+                    let error = result.as_ref().err().map(|error| error.to_string());
+                    append_operation_audit(
+                        &pf.source,
+                        &rule.host,
+                        &command,
+                        pf.risk,
+                        result.is_ok().then_some(0),
+                        started.elapsed().as_millis(),
+                        error.as_deref(),
+                    );
+                    result.map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+                    Ok(serde_json::json!({"ok":true}))
+                }
+                "remove" => {
+                    let _ = forward_remove(
+                        State(s.clone()),
+                        Extension(auth.clone()),
+                        Path(id.to_string()),
+                    )
+                    .await?;
+                    Ok(serde_json::json!({"ok":true}))
+                }
+                "probe" => {
+                    let rule = forward_list_core()
+                        .await
+                        .into_iter()
+                        .find(|rule| rule.id == id)
+                        .ok_or_else(|| err(StatusCode::NOT_FOUND, "unknown forward"))?;
+                    let command =
+                        format!("forward probe {}:{}", rule.target_host, rule.target_port);
+                    let pf = preflight_guarded_request(
+                        &s,
+                        &auth,
+                        &rule.host,
+                        host_tags(&rule.host),
+                        source_from_transport(),
+                        &command,
+                        None,
+                        false,
+                        None,
+                        None,
+                    )
+                    .await?;
+                    let probe = agent2ssh::forward::forward_probe_checked(id, Some(rule.clone()))
+                        .await
+                        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+                    append_operation_audit(
+                        &pf.source,
+                        &rule.host,
+                        &command,
+                        pf.risk,
+                        Some(0),
+                        0,
+                        probe.error.as_deref(),
+                    );
+                    Ok(serde_json::json!({"ok":true,"target_probe":probe}))
+                }
+                _ => unreachable!(),
+            }
+        }
+        .await;
+        results.push(match outcome {
+            Ok(value) => serde_json::json!({"id":id,"result":value}),
+            Err((status, Json(error))) => {
+                serde_json::json!({"id":id,"status":status.as_u16(),"error":error})
+            }
+        });
+    }
+    Ok(Json(serde_json::json!({"results":results})))
+}
+
 async fn forward_remove(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -4476,7 +5088,7 @@ async fn forward_remove(
         )
         .await?;
         let started = Instant::now();
-        forward_remove_core(uuid)
+        agent2ssh::forward::forward_remove_checked(uuid, Some(rule.clone()))
             .await
             .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
         append_operation_audit(
@@ -4490,10 +5102,7 @@ async fn forward_remove(
         );
         return Ok(Json(OkBody { ok: true }));
     }
-    forward_remove_core(uuid)
-        .await
-        .map(|_| Json(OkBody { ok: true }))
-        .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+    Err(err(StatusCode::BAD_REQUEST, "unknown forward"))
 }
 
 // ── Finding 17: Single-rule start/stop ───────────────────────────────────────
@@ -4534,7 +5143,7 @@ async fn forward_stop(
         )
         .await?;
         let started = Instant::now();
-        forward_stop_core(uuid)
+        agent2ssh::forward::forward_stop_checked(uuid, Some(rule.clone()))
             .await
             .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
         append_operation_audit(
@@ -4548,10 +5157,7 @@ async fn forward_stop(
         );
         return Ok(Json(OkBody { ok: true }));
     }
-    forward_stop_core(uuid)
-        .await
-        .map(|_| Json(OkBody { ok: true }))
-        .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+    Err(err(StatusCode::BAD_REQUEST, "unknown forward"))
 }
 
 async fn forward_start(
@@ -4590,7 +5196,7 @@ async fn forward_start(
         )
         .await?;
         let started = Instant::now();
-        forward_start_core(uuid)
+        agent2ssh::forward::forward_start_checked(uuid, Some(rule.clone()), false)
             .await
             .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
         append_operation_audit(
@@ -4604,10 +5210,7 @@ async fn forward_start(
         );
         return Ok(Json(OkBody { ok: true }));
     }
-    forward_start_core(uuid)
-        .await
-        .map(|_| Json(OkBody { ok: true }))
-        .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+    Err(err(StatusCode::BAD_REQUEST, "unknown forward"))
 }
 
 // ── B25: Multi-rule forward ──────────────────────────────────────────────────
@@ -5010,6 +5613,41 @@ async fn ssh_connect(
         }
     }
 }
+async fn ssh_reconnect(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(host): Path<String>,
+) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
+    let pf = preflight_guarded_request(
+        &s,
+        &auth,
+        &host,
+        host_tags(&host),
+        source_from_transport(),
+        "connect",
+        None,
+        false,
+        Some("manual reconnect".into()),
+        None,
+    )
+    .await?;
+    let started = Instant::now();
+    let result = agent2ssh::connection::reconnect_host(&host).await;
+    let failure = result.as_ref().err().map(|error| format!("{error:#}"));
+    append_operation_audit(
+        &pf.source,
+        &host,
+        "connect",
+        pf.risk,
+        result.is_ok().then_some(0),
+        started.elapsed().as_millis(),
+        failure.as_deref().or(Some("manual reconnect")),
+    );
+    result
+        .map(|_| Json(OkBody { ok: true }))
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+}
+
 async fn ssh_disconnect(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -5373,13 +6011,20 @@ async fn list_playbooks(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
-async fn run_playbook(
+async fn run_playbook_owned(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Json(body): Json<PlaybookRunBody>,
 ) -> Result<Json<PlaybookRunResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let source = source_or_env_for_request(body.source, "daemon")?;
+    let run_id = body.run_id.unwrap_or_else(Uuid::new_v4);
+    let change_id = body.change_id.or_else(|| Some(run_id.to_string()));
+    let reason = Some(format!(
+        "playbook={} run_id={run_id} {}",
+        body.playbook,
+        body.reason.as_deref().unwrap_or_default()
+    ));
     reject_if_gate_paused(&source, &body.host, &format!("playbook:{}", body.playbook))?;
     let targets = vec![(body.host.clone(), host_tags(&body.host))];
     reject_if_rate_limited(
@@ -5413,14 +6058,39 @@ async fn run_playbook(
     let params_for_dry_run = body.params.clone().unwrap_or_default();
     let dry_run = dry_run_playbook_definition(&playbook, &params_for_dry_run)
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let route_key = body
+        .route_key
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "playbook routing snapshot missing"))?;
+    let current = agent2ssh::session::resolve_host(&body.host)
+        .and_then(|host| agent2ssh::connection::connection_identity(&host))
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    if current != route_key {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "playbook host routing changed; no commands dispatched",
+        ));
+    }
     let playbook_risk_override = playbook.risk_override;
     let force = body.force;
     let mut approved_steps = Vec::new();
+    let audit_contexts: Vec<_> = dry_run
+        .steps
+        .iter()
+        .map(|step| {
+            agent2ssh::store::ExecAuditContext::new(Some(format!(
+                "run_id={run_id} step={}",
+                step.step + 1
+            )))
+        })
+        .collect();
     let tags = targets
         .first()
         .map(|(_, tags)| tags.clone())
         .unwrap_or_default();
     for step in &dry_run.steps {
+        if !step.runtime_variables.is_empty() {
+            continue;
+        }
         let base_risk = effective_command_risk(&step.command_resolved).await;
         let step_risk = apply_risk_override(base_risk, playbook_risk_override);
         if step_risk == RiskLevel::Blocked {
@@ -5430,7 +6100,7 @@ async fn run_playbook(
                 &step.command_resolved,
                 step_risk,
                 "playbook step blocked by risk policy",
-                body.change_id.as_deref(),
+                change_id.as_deref(),
             );
             return Err(err(
                 StatusCode::BAD_REQUEST,
@@ -5440,35 +6110,371 @@ async fn run_playbook(
                 ),
             ));
         }
-        let (risk, approved) = authorize_command(
-            &auth.scope,
-            &source,
-            &body.host,
-            &tags,
-            playbook_risk_override,
-            &step.command_resolved,
-            force,
-            body.reason.clone(),
-            body.change_id.clone(),
+        let (risk, approved) = agent2ssh::store::with_exec_audit_context(
+            audit_contexts[step.step].clone(),
+            authorize_command(
+                &auth.scope,
+                &source,
+                &body.host,
+                &tags,
+                playbook_risk_override,
+                &step.command_resolved,
+                force,
+                reason.clone(),
+                change_id.clone(),
+            ),
         )
         .await?;
         if approved && risk == RiskLevel::High {
             approved_steps.push(step.step);
         }
     }
-    run_playbook_definition_with_source_and_approved_steps(
+    let dynamic_scope = auth.scope.clone();
+    let dynamic_host = body.host.clone();
+    let dynamic_source = source.clone();
+    let dynamic_reason = reason.clone();
+    let dynamic_change = change_id.clone();
+    agent2ssh::playbook::run_playbook_guarded(
         &playbook,
         &body.host,
         force,
         body.params.as_ref(),
-        body.reason,
-        body.change_id,
+        reason,
+        change_id,
         Some(source),
         &approved_steps,
+        Some(s.shutdown.clone()),
+        Some(&audit_contexts),
+        move |_, command, dynamic| {
+            let scope = dynamic_scope.clone();
+            let host = dynamic_host.clone();
+            let source = dynamic_source.clone();
+            let reason = dynamic_reason.clone();
+            let change = dynamic_change.clone();
+            let tags = tags.clone();
+            async move {
+                agent2ssh::core::validate_command_length(&command)?;
+                let current = agent2ssh::connection::connection_identity(
+                    &agent2ssh::session::resolve_host(&host)?,
+                )?;
+                if current != route_key {
+                    return Err(anyhow::anyhow!(
+                        "playbook host routing changed before dispatch"
+                    ));
+                }
+                check_daemon_scope(&scope, &host, &host_tags(&host), &command)
+                    .map_err(anyhow::Error::msg)?;
+                reject_if_gate_paused(&source, &host, &command)
+                    .map_err(|(_, Json(error))| anyhow::anyhow!(error.error))?;
+                if !dynamic {
+                    return Ok(false);
+                }
+                let (risk, approved) = authorize_command(
+                    &scope,
+                    &source,
+                    &host,
+                    &tags,
+                    playbook_risk_override,
+                    &command,
+                    force,
+                    reason,
+                    change,
+                )
+                .await
+                .map_err(|(_, Json(error))| anyhow::anyhow!(error.error))?;
+                Ok(approved && risk == RiskLevel::High)
+            }
+        },
     )
     .await
-    .map(Json)
+    .map(|mut result| {
+        result.run_id = Some(run_id);
+        Json(result)
+    })
     .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+}
+
+/// Synchronous callers wait on the same daemon-owned job as background
+/// callers. Disconnecting the client cannot abandon an in-flight step or
+/// change what executes next.
+async fn run_playbook(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<PlaybookRunBody>,
+) -> Result<Json<PlaybookRunResult>, (StatusCode, Json<ErrorBody>)> {
+    let Json(start) = playbook_start(State(s.clone()), Extension(auth.clone()), Json(body)).await?;
+    let id = serde_json::from_value::<Uuid>(start["run_id"].clone())
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let completion = s
+        .playbook_runs
+        .lock()
+        .await
+        .get(&id)
+        .map(|record| record.completion.clone())
+        .ok_or_else(|| {
+            err(
+                StatusCode::NOT_FOUND,
+                "playbook result unavailable; do not replay",
+            )
+        })?;
+    loop {
+        let notified = completion.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if let Some(outcome) = completion.result.get() {
+            if let Some(result) = outcome.get("result") {
+                return serde_json::from_value(result.clone())
+                    .map(Json)
+                    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e));
+            }
+            let status = outcome["status"]
+                .as_u64()
+                .and_then(|status| StatusCode::from_u16(status as u16).ok())
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let body = serde_json::from_value(outcome["error"].clone())
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            return Err((status, Json(body)));
+        }
+        notified.await;
+    }
+}
+
+#[derive(Default)]
+struct PlaybookCompletion {
+    result: std::sync::OnceLock<serde_json::Value>,
+    notify: tokio::sync::Notify,
+}
+
+struct PlaybookRunRecord {
+    fingerprint: [u8; 32],
+    host: String,
+    owner: [u8; 32],
+    name: String,
+    completion: Arc<PlaybookCompletion>,
+    finished: Option<Instant>,
+}
+
+async fn playbook_start(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(mut body): Json<PlaybookRunBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    use work_receipts::ReceiptState;
+    let id = body.run_id.unwrap_or_else(Uuid::new_v4);
+    body.run_id = Some(id);
+    body.source = Some(source_or_env_for_request(body.source.take(), "daemon")?);
+    let fingerprint = work_receipts::fingerprint(&body)?;
+    if !scope_allows_observe_host(&auth, &body.host) {
+        return Err(err(StatusCode::FORBIDDEN, "scope denied for host"));
+    }
+    let host = body.host.clone();
+    let drain = s.drain_registry.register().await;
+    let reservation = {
+        let mut runs = s.playbook_runs.lock().await;
+        // The duplicate check precedes definition lookup; the approved job
+        // cannot be replayed just because the stored definition was edited.
+        (|| -> Result<bool, (StatusCode, Json<ErrorBody>)> {
+            runs.retain(|_, record| {
+                record
+                    .finished
+                    .is_none_or(|at| at.elapsed() < std::time::Duration::from_secs(3600))
+            });
+            if let Some(record) = runs.get(&id) {
+                if record.owner != auth.principal || record.fingerprint != fingerprint {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        Json(ErrorBody::coded(
+                            "playbook_request_conflict",
+                            "run_id belongs to another request",
+                        )),
+                    ));
+                }
+                return Ok(false);
+            }
+            if let Some(receipt) = s.playbook_receipts.lookup(id)? {
+                let code = if receipt.matches(&auth, &host, fingerprint) {
+                    "playbook_run_unavailable"
+                } else {
+                    "playbook_request_conflict"
+                };
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(ErrorBody::coded(
+                        code,
+                        "run ID was already reserved; do not replay",
+                    )),
+                ));
+            }
+            let profile = agent2ssh::session::resolve_host(&host)
+                .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+            body.route_key = Some(
+                agent2ssh::connection::connection_identity(&profile)
+                    .map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
+            );
+            let definition =
+                load_playbook_core(&body.playbook).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+            if body.expected_playbook.as_ref().is_some_and(|expected| {
+                serde_json::from_value::<Playbook>(expected.clone())
+                    .ok()
+                    .as_ref()
+                    != Some(&definition)
+            }) {
+                return Err(err(StatusCode::CONFLICT, "playbook changed since preview"));
+            }
+            dry_run_playbook_definition(&definition, &body.params.clone().unwrap_or_default())
+                .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+            body.expected_playbook = Some(
+                serde_json::to_value(definition)
+                    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?,
+            );
+            let oldest = if runs.len() >= 64 {
+                Some(
+                    runs.iter()
+                        .filter_map(|(id, record)| record.finished.map(|at| (*id, at)))
+                        .min_by_key(|(_, at)| *at)
+                        .ok_or_else(|| {
+                            err(
+                                StatusCode::TOO_MANY_REQUESTS,
+                                "playbook task capacity reached",
+                            )
+                        })?
+                        .0,
+                )
+            } else {
+                None
+            };
+            s.playbook_receipts
+                .reserve(id, &auth, &host, fingerprint, false)?;
+            if let Some(oldest) = oldest {
+                runs.remove(&oldest);
+            }
+            runs.insert(
+                id,
+                PlaybookRunRecord {
+                    fingerprint,
+                    host: host.clone(),
+                    owner: auth.principal,
+                    name: body.playbook.clone(),
+                    completion: Arc::new(PlaybookCompletion::default()),
+                    finished: None,
+                },
+            );
+            Ok(true)
+        })()
+    };
+    match reservation {
+        Err(error) => {
+            drain.unregister().await;
+            return Err(error);
+        }
+        Ok(false) => {
+            drain.unregister().await;
+            let finished = s
+                .playbook_runs
+                .lock()
+                .await
+                .get(&id)
+                .is_some_and(|record| record.finished.is_some());
+            return Ok(Json(
+                serde_json::json!({"run_id":id,"finished":finished,"created":false}),
+            ));
+        }
+        Ok(true) => {}
+    }
+    tokio::spawn(async move {
+        let result = run_playbook_owned(State(s.clone()), Extension(auth), Json(body)).await;
+        let outcome = match &result {
+            Ok(Json(result)) if result.success => ReceiptState::Succeeded,
+            _ => ReceiptState::Failed,
+        };
+        s.playbook_receipts.finish(id, outcome);
+        if let Some(record) = s.playbook_runs.lock().await.get_mut(&id) {
+            let _ = record.completion.result.set(match result {
+                Ok(Json(result)) => serde_json::json!({"result":result}),
+                Err((status, Json(error))) => {
+                    serde_json::json!({"status":status.as_u16(),"error":error})
+                }
+            });
+            record.finished = Some(Instant::now());
+            record.completion.notify.notify_waiters();
+        }
+        drain.unregister().await;
+    });
+    Ok(Json(
+        serde_json::json!({"run_id":id,"finished":false,"created":true}),
+    ))
+}
+
+async fn playbook_list_runs(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Json<serde_json::Value> {
+    let mut runs = s.playbook_runs.lock().await;
+    runs.retain(|_, record| {
+        record
+            .finished
+            .is_none_or(|at| at.elapsed() < std::time::Duration::from_secs(3600))
+    });
+    let entries:Vec<_>=runs.iter().filter(|(_,record)|(auth.scope.is_none()||record.owner==auth.principal)&&scope_allows_observe_host(&auth,&record.host)).map(|(id,record)|
+        serde_json::json!({"run_id":id,"host":record.host,"playbook":record.name,"finished":record.finished.is_some()})).collect();
+    Json(serde_json::json!({"runs":entries}))
+}
+
+async fn playbook_run_status(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let (host, name, finished, result) = {
+        let mut runs = s.playbook_runs.lock().await;
+        runs.retain(|_, record| {
+            record
+                .finished
+                .is_none_or(|at| at.elapsed() < std::time::Duration::from_secs(3600))
+        });
+        let record = runs
+            .get(&id)
+            .filter(|record| {
+                (auth.scope.is_none() || record.owner == auth.principal)
+                    && scope_allows_observe_host(&auth, &record.host)
+            })
+            .ok_or_else(|| {
+                let receipt = s
+                    .playbook_receipts
+                    .lookup(id)
+                    .ok()
+                    .flatten()
+                    .filter(|receipt| receipt.visible(&auth));
+                let mut body = ErrorBody::coded(
+                    "playbook_run_unavailable",
+                    "playbook run expired or unavailable; do not replay",
+                );
+                if let Some(receipt) = receipt {
+                    body.details = Some(Box::new(
+                        serde_json::json!({"run_id":id,"previous_status":receipt.state}),
+                    ));
+                }
+                (StatusCode::NOT_FOUND, Json(body))
+            })?;
+        (
+            record.host.clone(),
+            record.name.clone(),
+            record.finished.is_some(),
+            record.completion.result.get().cloned(),
+        )
+    };
+    // Reuse the task-correlated execution audit for incremental progress; it
+    // contains one entry for each completed step and any explicit refusal.
+    let progress = list_audit_raw(&AuditFilter {
+        host: Some(host.clone()),
+        search: Some(id.to_string()),
+        limit: 1000,
+        ..Default::default()
+    })
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        serde_json::json!({"run_id":id,"host":host,"playbook":name,"finished":finished,"progress":progress,"outcome":result}),
+    ))
 }
 
 async fn dry_run_playbook_handler(
@@ -6730,6 +7736,7 @@ async fn terminal_attach(
     };
     let terminal_id = match register_limited_session_for_command(
         &s,
+        Some(&auth),
         &source,
         &params.host,
         &tags,
@@ -6741,7 +7748,17 @@ async fn terminal_attach(
         Err(e) => return e.into_response(),
     };
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    ws.on_upgrade(move |socket| handle_terminal(socket, host, auth, tags, source, s, terminal_id))
+    let failed_state = s.clone();
+    ws.on_failed_upgrade(move |_| {
+        tokio::spawn(async move {
+            failed_state
+                .limiter
+                .lock()
+                .await
+                .unregister_session(&terminal_id);
+        });
+    })
+    .on_upgrade(move |socket| handle_terminal(socket, host, auth, tags, source, s, terminal_id))
 }
 
 async fn handle_terminal(
@@ -6806,6 +7823,7 @@ async fn handle_terminal(
 
     // T2-15: Register this WS connection for drain tracking
     let drain_handle = state.drain_registry.register().await;
+    let terminal_route = agent2ssh::connection::connection_identity(&host).ok();
     let shutdown_token = state.shutdown.clone();
     let (broadcast_tx, mut broadcast_rx) = mpsc::channel::<Vec<u8>>(8);
     state.terminal_inputs.lock().await.insert(
@@ -6870,10 +7888,11 @@ async fn handle_terminal(
             event = event_rx.recv() => {
                 match event {
                     Some(TerminalEvent::Connected(info)) => {
+                        state.limiter.lock().await.mark_ready(terminal_id);
                         if let Ok(session) = attachment_rx.try_recv() {
-                            if let Some(endpoint) = state.terminal_inputs.lock().await.get_mut(&terminal_id) {
+                            if let (Some(route),Some(endpoint)) = (terminal_route,state.terminal_inputs.lock().await.get_mut(&terminal_id)) {
                                 endpoint.files = Some(Arc::new(terminal_sftp::Attachment::new(
-                                    host.clone().redacted_for_transport(), session,
+                                    host.clone().redacted_for_transport(), session,route,
                                 )));
                             }
                         }
@@ -6897,6 +7916,7 @@ async fn handle_terminal(
                         )).await;
                     }
                     Some(TerminalEvent::Output(data)) => {
+                        state.limiter.lock().await.touch_session(terminal_id);
                         if let Some(active) = recorder.as_mut() {
                             if let Err(error) = active.record_output(&data) {
                                 let _ = append_diagnostic_log(
@@ -7870,7 +8890,91 @@ async fn main() -> anyhow::Result<()> {
         drain_registry: agent2ssh::ws_drain::DrainRegistry::new(),
         prompt_waiter,
         tasks: Arc::new(exec_tasks::Registry::persistent(&config_dir)),
+        transfers: Arc::new(terminal_sftp::TransferRegistry::persistent(&config_dir)),
+        playbook_runs: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        batch_receipts: Arc::new(work_receipts::Receipts::persistent(
+            &config_dir,
+            "batch_task_receipts.json",
+        )),
+        playbook_receipts: Arc::new(work_receipts::Receipts::persistent(
+            &config_dir,
+            "playbook_run_receipts.json",
+        )),
     };
+
+    // Load saved rules even when no automatic start is requested. Auto-start
+    // uses the same gate, limits and approval path as an explicit start.
+    match agent2ssh::forward::restore_saved_forwards().await {
+        Ok(ids) => {
+            let state = state.clone();
+            tokio::spawn(async move {
+                let auth = AuthContext {
+                    scope: None,
+                    principal: [0; 32],
+                };
+                for id in ids {
+                    if state.shutdown.is_cancelled_now() {
+                        break;
+                    }
+                    let Some(rule) = forward_list_core()
+                        .await
+                        .into_iter()
+                        .find(|rule| rule.id == id)
+                    else {
+                        continue;
+                    };
+                    let command = format!(
+                        "forward start {} {}:{} -> {}:{}",
+                        rule.direction,
+                        rule.bind_port,
+                        rule.target_host,
+                        rule.host,
+                        rule.target_port
+                    );
+                    let result = async {
+                        let pf = preflight_guarded_request(
+                            &state,
+                            &auth,
+                            &rule.host,
+                            host_tags(&rule.host),
+                            source_from_transport(),
+                            &command,
+                            None,
+                            false,
+                            None,
+                            None,
+                        )
+                        .await?;
+                        let started = Instant::now();
+                        let result =
+                            agent2ssh::forward::forward_start_checked(id, Some(rule.clone()), true)
+                                .await;
+                        let error = result.as_ref().err().map(|error| error.to_string());
+                        if matches!(&result, Ok(false)) {
+                            return Ok(());
+                        }
+                        append_operation_audit(
+                            &pf.source,
+                            &rule.host,
+                            &command,
+                            pf.risk,
+                            result.is_ok().then_some(0),
+                            started.elapsed().as_millis(),
+                            error.as_deref(),
+                        );
+                        result
+                            .map(|_| ())
+                            .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+                    }
+                    .await;
+                    if let Err((_, Json(error))) = result {
+                        tracing::warn!(forward_id=%id,error=%error.error,"saved forward did not start");
+                    }
+                }
+            });
+        }
+        Err(error) => tracing::warn!(error = %error, "saved forward definitions could not load"),
+    }
 
     // T2-15: Clone shutdown token & drain registry before state is moved into axum Router
     let shutdown_clone = state.shutdown.clone();
@@ -7937,6 +9041,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/hosts/{name}/policy", get(host_policy))
         .route("/snippets", get(list_snippets).post(save_snippet))
         .route("/snippets/{name}", delete(delete_snippet))
+        .route("/snippets/run", post(snippet_run))
         .route(
             "/redact/rules",
             get(redact_rules_list).post(redact_rules_add),
@@ -7965,6 +9070,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/exec/compare", post(exec_compare))
         .route("/exec/stream", get(exec_stream))
         .route("/tasks", post(task_start).get(task_list))
+        .route("/tasks/multi", post(task_start_multi))
         .route("/tasks/{id}", get(task_status))
         .route("/tasks/{id}/output", post(task_poll))
         .route("/tasks/{id}/result", get(task_result))
@@ -7991,7 +9097,15 @@ async fn main() -> anyhow::Result<()> {
             "/sftp/terminal/{id}/transfers/{transfer_id}",
             get(terminal_sftp_progress).post(terminal_sftp_cancel),
         )
+        .route(
+            "/transfers",
+            get(managed_transfer_list).post(managed_transfer_start),
+        )
+        .route("/transfers/{id}", get(managed_transfer_status))
+        .route("/transfers/{id}/pause", post(managed_transfer_pause))
+        .route("/transfers/{id}/resume", post(managed_transfer_resume))
         .route("/sftp/read", post(sftp_read_content))
+        .route("/sftp/file", post(sftp_file_operation))
         .route("/sftp/entries", post(sftp_entries))
         .route("/sftp/metadata", post(sftp_metadata))
         .route(
@@ -8010,6 +9124,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/sftp/rm-rf/authorize", post(sftp_rm_rf_authorize))
         .route("/shutdown", post(daemon_shutdown))
         .route("/sessions", post(session_open).get(session_list))
+        .route("/sessions/usage", get(session_usage))
         .route("/sessions/{id}/write", post(session_write))
         .route("/sessions/{id}/read", get(session_read))
         .route("/sessions/{id}", delete(session_close))
@@ -8025,6 +9140,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/forwards", post(forward_add).get(forward_list))
         .route("/forwards/multi", post(forward_add_multi))
         .route("/forwards/stats", get(forward_stats))
+        .route("/forwards/control", post(forward_control))
         .route("/forwards/{id}", delete(forward_remove))
         .route("/forwards/{id}/stop", post(forward_stop))
         .route("/forwards/{id}/start", post(forward_start))
@@ -8042,9 +9158,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/exec/preview", post(exec_preview))
         .route("/connections", get(connection_status))
         .route("/connections/{host}/connect", post(ssh_connect))
+        .route("/connections/{host}/reconnect", post(ssh_reconnect))
         .route("/connections/{host}/disconnect", post(ssh_disconnect))
         .route("/playbooks", get(list_playbooks).post(playbook_save))
         .route("/playbooks/run", post(run_playbook))
+        .route(
+            "/playbooks/runs",
+            post(playbook_start).get(playbook_list_runs),
+        )
+        .route("/playbooks/runs/{id}", get(playbook_run_status))
         .route("/playbooks/{name}", delete(playbook_delete))
         .route("/playbooks/{name}/dry-run", post(dry_run_playbook_handler))
         .route("/local-environments", get(local_environments_list))
@@ -8775,6 +9897,10 @@ mod tests {
             drain_registry: agent2ssh::ws_drain::DrainRegistry::new(),
             prompt_waiter: agent2ssh::prompt_waiter::PromptWaiter::new(),
             tasks: Arc::new(exec_tasks::Registry::new()),
+            transfers: Arc::new(terminal_sftp::TransferRegistry::new()),
+            playbook_runs: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            batch_receipts: Arc::new(work_receipts::Receipts::memory()),
+            playbook_receipts: Arc::new(work_receipts::Receipts::memory()),
         }
     }
 
@@ -9020,6 +10146,7 @@ mod tests {
                 );
                 let err = register_limited_session_for_command(
                     &state,
+                    None,
                     "cli",
                     "test-host",
                     &[],
@@ -9050,6 +10177,7 @@ mod tests {
                 );
                 let err = register_limited_session_for_command(
                     &state,
+                    None,
                     "daemon_terminal",
                     "test-host",
                     &[],
@@ -9084,6 +10212,7 @@ mod tests {
 
                 let id = register_limited_session_for_command(
                     &state,
+                    None,
                     "daemon_terminal",
                     "test-host",
                     &[],
@@ -9094,6 +10223,7 @@ mod tests {
 
                 let err = register_limited_session_for_command(
                     &state,
+                    None,
                     "daemon_terminal",
                     "test-host",
                     &[],
@@ -9106,6 +10236,7 @@ mod tests {
                 state.limiter.lock().await.unregister_session(&id);
                 register_limited_session_for_command(
                     &state,
+                    None,
                     "daemon_terminal",
                     "test-host",
                     &[],
