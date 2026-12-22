@@ -1,4 +1,6 @@
 using System;
+using System.Net;
+using System.Net.Http;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,7 +19,7 @@ public sealed partial class MainWindow
 {
     private DesktopWebDavConfigView? webDavView;
     private DesktopWebDavPullResult? lastWebDavPull;
-    private bool webDavBusy, webDavUnavailable;
+    private bool webDavBusy, webDavUnavailable, webDavNeedsRefresh;
     private int webDavRead;
     private string? webDavNotice;
 
@@ -27,6 +29,7 @@ public sealed partial class MainWindow
         lastWebDavPull = null;
         webDavBusy = false;
         webDavUnavailable = false;
+        webDavNeedsRefresh = false;
         webDavRead++;
         webDavNotice = null;
         if (closed || WebDavStatusText == null) return;
@@ -42,8 +45,11 @@ public sealed partial class MainWindow
         if (WebDavStatusText == null) return;
         bool connected = client != null;
         bool supported = connected && client!.Supports("webdav.sync") && !webDavUnavailable;
-        WebDavMissingNote.Visibility = connected && !supported ? Visibility.Visible : Visibility.Collapsed;
-        WebDavMissingNote.Text = "当前 daemon 未声明 webdav.sync 能力（旧版本），WebDAV 备份配置与操作已禁用。";
+        bool canBind = supported && client!.Supports("webdav.expected_target");
+        WebDavMissingNote.Visibility = connected && !canBind ? Visibility.Visible : Visibility.Collapsed;
+        WebDavMissingNote.Text = supported
+            ? "当前 daemon 不支持校验确认目标（webdav.expected_target）。请升级后再上传或恢复。"
+            : "当前 daemon 未声明 webdav.sync 能力（旧版本），WebDAV 备份配置与操作已禁用。";
         WebDavControls.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
         if (!supported)
         {
@@ -53,19 +59,20 @@ public sealed partial class MainWindow
             return;
         }
         var view = webDavView;
-        bool ready = supported && !webDavBusy;
+        bool ready = !webDavBusy && !webDavNeedsRefresh;
+        bool canWrite = ready && canBind && view != null;
         bool hasPull = lastWebDavPull is { } pull && !string.IsNullOrWhiteSpace(pull.Id);
         WebDavSave.IsEnabled = ready;
-        WebDavRefresh.IsEnabled = ready;
+        WebDavRefresh.IsEnabled = !webDavBusy;
         WebDavTest.IsEnabled = ready && view?.Configured == true;
-        WebDavPush.IsEnabled = ready && view is { Enabled: true, Configured: true, SyncPasswordConfigured: true };
+        WebDavPush.IsEnabled = canWrite && view is { Enabled: true, Configured: true, SyncPasswordConfigured: true };
         WebDavPull.IsEnabled = ready && view is { Configured: true, SyncPasswordConfigured: true };
-        WebDavRestoreDownload.IsEnabled = ready && hasPull;
-        WebDavRestoreLatest.IsEnabled = ready && view is { Configured: true, SyncPasswordConfigured: true };
+        WebDavRestoreDownload.IsEnabled = canWrite && hasPull;
+        WebDavRestoreLatest.IsEnabled = canWrite && view is { Configured: true, SyncPasswordConfigured: true };
         WebDavEnabled.IsEnabled = WebDavUrl.IsEnabled = WebDavUsername.IsEnabled = WebDavRemotePath.IsEnabled =
             WebDavPassword.IsEnabled = WebDavSyncPassword.IsEnabled = WebDavClearPassword.IsEnabled =
             WebDavClearSyncPassword.IsEnabled = ready;
-        ShowText(WebDavStatusText, view == null
+        ShowText(WebDavStatusText, webDavNeedsRefresh ? "目标已变更，请刷新配置。" : view == null
             ? "正在读取 WebDAV 备份配置…"
             : WebDavModel.DescribeConfig(view) + "\n" + WebDavModel.DescribeStatus(view.Status));
         ShowText(WebDavSecretsState, view == null ? "" :
@@ -112,6 +119,7 @@ public sealed partial class MainWindow
             var view = await source.WebDavConfig(CancellationToken.None);
             if (closed || client != source || request != webDavRead) return;
             webDavUnavailable = false;
+            webDavNeedsRefresh = false;
             webDavView = view;
             webDavNotice = null;
             FillWebDavFields(view);
@@ -131,8 +139,11 @@ public sealed partial class MainWindow
         }
         finally
         {
-            webDavBusy = false;
-            if (!closed) PaintWebDav();
+            if (!closed && client == source && request == webDavRead)
+            {
+                webDavBusy = false;
+                PaintWebDav();
+            }
         }
     }
 
@@ -216,54 +227,8 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void PushWebDavClick(object sender, RoutedEventArgs e)
-    {
-        if (client is not { } source || webDavBusy || webDavView is not { } view || !source.Supports("webdav.sync")) return;
-        webDavBusy = true;
-        PaintWebDav();
-        DesktopWebDavStatus? result = null;
-        bool applied = false, attempted = false, stopped = false;
-        CancellationToken lifecycle = review?.Token ?? CancellationToken.None;
-        string target = $"{view.Url} · 远端 {view.RemotePath}";
-        try
-        {
-            applied = await ConfirmManagement("上传加密备份到 WebDAV？", "上传备份",
-                $"将把本机便携配置打包为加密备份并上传到：\n{view.Url}\n远端路径：{view.RemotePath}\n\n" +
-                "远端同名备份会被覆盖；上传前本地配置不会改变。取消不会上传。",
-                async () =>
-                {
-                    attempted = true;
-                    try { result = await source.PushWebDav(CancellationToken.None); }
-                    catch (OperationCanceledException)
-                    {
-                        if (!lifecycle.IsCancellationRequested) stopped = true;
-                        throw;
-                    }
-                }, lifecycle, target: target);
-            if (applied && !closed && client == source)
-            {
-                webDavNotice = "上传成功（备份已写入远端）。" + (result == null ? "" : WebDavModel.DescribeStatus(result));
-            }
-            else if (!closed)
-            {
-                if (lifecycle.IsCancellationRequested || client != source)
-                    webDavNotice = "daemon 实例在确认上传期间已更换：上传请求可能已发送并生效，结果未知；未向新实例重放，请重新连接后核对。";
-                else if (stopped)
-                    webDavNotice = "已停止等待上传：请求可能已发送并生效，结果未知；不会自动重试，正在刷新 WebDAV 状态供核对。";
-                else if (attempted)
-                    webDavNotice = "上传未确认：请求可能已发送并生效，请刷新状态核对实际结果（不会自动重试）。";
-                else
-                    webDavNotice = "已取消上传，未修改远端备份。";
-            }
-        }
-        finally
-        {
-            if (!closed && client == source && !lifecycle.IsCancellationRequested)
-                await RefreshWebDavAfterAction(source);
-            webDavBusy = false;
-            if (!closed) PaintWebDav();
-        }
-    }
+    private async void PushWebDavClick(object sender, RoutedEventArgs e) =>
+        await ConfirmWebDavWrite(WebDavWrite.Upload);
 
     private async void PullWebDavClick(object sender, RoutedEventArgs e)
     {
@@ -290,132 +255,145 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RestoreWebDavDownloadClick(object sender, RoutedEventArgs e)
+    private async void RestoreWebDavDownloadClick(object sender, RoutedEventArgs e) =>
+        await ConfirmWebDavWrite(WebDavWrite.RestoreDownload);
+
+    private async void RestoreWebDavLatestClick(object sender, RoutedEventArgs e) =>
+        await ConfirmWebDavWrite(WebDavWrite.RestoreLatest);
+
+    private enum WebDavWrite { Upload, RestoreDownload, RestoreLatest }
+
+    private async Task ConfirmWebDavWrite(WebDavWrite operation)
     {
-        if (client is not { } source || webDavBusy || !source.Supports("webdav.sync")) return;
-        string? id = lastWebDavPull?.Id;
-        if (!WebDavModel.RestoreDownloadIdUsable(id, out string? idError) || lastWebDavPull is not { } pull)
+        if (client is not { } source || webDavBusy || webDavNeedsRefresh || webDavView is not { } view ||
+            !source.Supports("webdav.sync") || !source.Supports("webdav.expected_target")) return;
+
+        // Freeze the exact saved values before opening the dialog. A later read must never
+        // substitute another client's settings for the destination the operator saw.
+        var target = view.Target;
+        if (WebDavUrl.Text != target.Url || WebDavUsername.Text != target.Username ||
+            WebDavRemotePath.Text != target.RemotePath || WebDavEnabled.IsChecked != target.Enabled ||
+            WebDavPassword.Password.Length != 0 || WebDavSyncPassword.Password.Length != 0 ||
+            WebDavClearPassword.IsChecked == true || WebDavClearSyncPassword.IsChecked == true)
         {
-            webDavNotice = idError;
+            webDavNotice = "表单与已保存的 WebDAV 配置不同。请先保存修改或刷新配置，再确认上传或恢复。";
             PaintWebDav();
             return;
         }
-        string downloadId = id!;
-        webDavBusy = true;
-        PaintWebDav();
-        DesktopWebDavRestoreResult? restored = null;
-        bool applied = false, attempted = false, stopped = false;
-        CancellationToken lifecycle = review?.Token ?? CancellationToken.None;
-        string target = $"已下载备份 {downloadId} · {pull.Path}";
-        try
-        {
-            applied = await ConfirmManagement($"恢复已下载的备份 {downloadId}？", "恢复此备份",
-                $"来源：本次会话下载的备份（download_id {downloadId}）\n本地文件：{pull.Path}\n" +
-                $"远端路径：{pull.RemotePath} · {pull.FileCount} 个配置文件 · {pull.Bytes} 字节\n\n" +
-                "恢复将覆盖本机便携配置（主机、规则、Playbook、策略与执行限额等），并移除备份中不存在的便携文件。" +
-                "恢复前会自动创建 pre-cloud-restore 回退快照，成功后可用它撤销恢复。\n" +
-                "如果此 download_id 已不可用，daemon 会拒绝，不会改为恢复云端最新备份。取消不会写入任何内容。",
-                async () =>
-                {
-                    attempted = true;
-                    try { restored = await source.RestoreWebDav(downloadId, CancellationToken.None); }
-                    catch (OperationCanceledException)
-                    {
-                        if (!lifecycle.IsCancellationRequested) stopped = true;
-                        throw;
-                    }
-                }, lifecycle, target: target);
-            if (applied && restored is { } outcome && !closed && client == source)
-            {
-                lastRollbackId = outcome.BackupId;
-                lastRollbackReason = $"WebDAV 恢复（已下载 {downloadId}）";
-                await AfterConfigDataChanged(source);
-                webDavNotice = WebDavModel.DescribeRestore(outcome) + " 可在「配置与同步」中用回退快照撤销。";
-            }
-            else if (!closed)
-            {
-                if (lifecycle.IsCancellationRequested || client != source)
-                    webDavNotice = "daemon 实例在确认恢复期间已更换：恢复请求可能已发送并生效，结果未知；未向新实例重放，请重新连接后核对当前配置与快照。";
-                else if (stopped)
-                {
-                    webDavNotice = "已停止等待恢复：请求可能已发送并可能已修改本机配置，结果未知；不会自动重试，正在刷新配置与回退快照供核对。";
-                    _ = DiscoverHosts();
-                    await LoadSnapshots(source);
-                }
-                else if (attempted)
-                {
-                    webDavNotice = "恢复未确认：请求可能已发送并生效，请核对当前配置与回退快照（不会自动重试）。";
-                    await LoadSnapshots(source);
-                }
-                else webDavNotice = "已取消恢复，本机配置未改变。";
-            }
-        }
-        finally
-        {
-            if (!closed && client == source && !lifecycle.IsCancellationRequested)
-                await RefreshWebDavAfterAction(source);
-            webDavBusy = false;
-            if (!closed) { PaintWebDav(); PaintConfig(); }
-        }
-    }
 
-    private async void RestoreWebDavLatestClick(object sender, RoutedEventArgs e)
-    {
-        if (client is not { } source || webDavBusy || webDavView is not { } view || !source.Supports("webdav.sync")) return;
+        string targetText = $"{target.Url}\n远端路径：{target.RemotePath}\n用户名：" +
+            (target.Username.Length == 0 ? "（未设置）" : target.Username) +
+            (target.Enabled ? " · 已启用" : " · 未启用");
+        const string restoreWarning = "恢复将覆盖本机便携配置，并移除备份中不存在的便携文件。" +
+            "恢复前会自动创建 pre-cloud-restore 回退快照，成功后可撤销。取消不会写入任何内容。";
+        string title, primary, body;
+        string? downloadId = null;
+        bool upload = operation == WebDavWrite.Upload;
+        if (upload)
+        {
+            title = "上传加密备份到 WebDAV？";
+            primary = "上传备份";
+            body = $"将把本机便携配置打包为加密备份并上传到：\n{targetText}\n\n" +
+                "远端同名备份会被覆盖；上传前本地配置不会改变。取消不会上传。";
+        }
+        else if (operation == WebDavWrite.RestoreDownload)
+        {
+            if (!WebDavModel.RestoreDownloadIdUsable(lastWebDavPull?.Id, out string? error) ||
+                lastWebDavPull is not { } pull)
+            {
+                webDavNotice = error;
+                PaintWebDav();
+                return;
+            }
+            downloadId = pull.Id;
+            title = $"恢复已下载的备份 {downloadId}？";
+            primary = "恢复此备份";
+            body = $"来源：本次会话下载的备份（download_id {downloadId}）\n本地文件：{pull.Path}\n" +
+                $"下载路径：{pull.RemotePath} · {pull.FileCount} 个配置文件 · {pull.Bytes} 字节\n" +
+                $"核对已保存的目标：{targetText}\n\n" + restoreWarning +
+                "如果此 download_id 已不可用，daemon 会拒绝，不会改为恢复云端最新备份。";
+        }
+        else
+        {
+            title = "恢复云端最新备份？";
+            primary = "下载并恢复";
+            body = $"将重新从以下地址下载云端当前最新备份并恢复：\n{targetText}\n\n" +
+                "这不是已下载的指定版本。" + restoreWarning +
+                "如需恢复之前下载校验过的指定版本，请使用「恢复已下载备份…」。";
+        }
+
         webDavBusy = true;
         PaintWebDav();
+        DesktopWebDavStatus? uploaded = null;
         DesktopWebDavRestoreResult? restored = null;
-        bool applied = false, attempted = false, stopped = false;
+        bool attempted = false, stopped = false, targetChanged = false;
         CancellationToken lifecycle = review?.Token ?? CancellationToken.None;
-        string target = $"云端最新备份 · {view.Url} / {view.RemotePath}";
         try
         {
-            applied = await ConfirmManagement("恢复云端最新备份？", "下载并恢复",
-                $"将重新从以下地址下载云端当前最新备份并恢复：\n{view.Url}\n远端路径：{view.RemotePath}\n\n" +
-                "这不是已下载的指定版本：会使用云端现在的内容覆盖本机便携配置（主机、规则、Playbook、策略与执行限额等），" +
-                "并移除备份中不存在的便携文件。恢复前会自动创建 pre-cloud-restore 回退快照，成功后可用它撤销。\n" +
-                "如需恢复之前下载校验过的指定版本，请使用「恢复已下载备份…」。取消不会写入任何内容。",
-                async () =>
-                {
-                    attempted = true;
-                    try { restored = await source.RestoreWebDav(null, CancellationToken.None); }
-                    catch (OperationCanceledException)
-                    {
-                        if (!lifecycle.IsCancellationRequested) stopped = true;
-                        throw;
-                    }
-                }, lifecycle, target: target);
-            if (applied && restored is { } outcome && !closed && client == source)
+            bool accepted = await ConfirmManagement(title, primary, body, async () =>
             {
-                lastRollbackId = outcome.BackupId;
-                lastRollbackReason = "WebDAV 恢复（云端最新）";
-                await AfterConfigDataChanged(source);
-                webDavNotice = WebDavModel.DescribeRestore(outcome) + " 可在「配置与同步」中用回退快照撤销。";
+                attempted = true;
+                try
+                {
+                    if (upload) uploaded = await source.PushWebDav(target, CancellationToken.None);
+                    else restored = await source.RestoreWebDav(target, downloadId, CancellationToken.None);
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.PreconditionFailed)
+                {
+                    // A definitive refusal. Dismiss this stale confirmation instead of offering
+                    // to retry it or reporting the result of the last successful transfer.
+                    targetChanged = true;
+                }
+                catch (OperationCanceledException)
+                {
+                    if (!lifecycle.IsCancellationRequested) stopped = true;
+                    throw;
+                }
+            }, lifecycle, target: downloadId == null ? targetText : $"已下载备份 {downloadId}");
+
+            if (closed || client != source) return;
+            string action = upload ? "上传" : "恢复";
+            if (targetChanged)
+            {
+                webDavNeedsRefresh = true;
+                webDavView = null;
+                webDavNotice = $"WebDAV 目标已变更（412），本次未{action}。请刷新配置，核对目标后重新确认。";
             }
-            else if (!closed)
+            else if (lifecycle.IsCancellationRequested)
+                webDavNotice = $"daemon 实例在确认{action}期间已更换，请重新连接后核对。不会自动重试。";
+            else if (accepted && uploaded != null)
+                webDavNotice = "上传成功（备份已写入远端）。" + WebDavModel.DescribeStatus(uploaded);
+            else if (accepted && restored != null)
             {
-                if (lifecycle.IsCancellationRequested || client != source)
-                    webDavNotice = "daemon 实例在确认恢复期间已更换：恢复请求可能已发送并生效，结果未知；未向新实例重放，请重新连接后核对当前配置与快照。";
-                else if (stopped)
+                lastRollbackId = restored.BackupId;
+                lastRollbackReason = downloadId == null ? "WebDAV 恢复（云端最新）" : $"WebDAV 恢复（已下载 {downloadId}）";
+                await AfterConfigDataChanged(source);
+                if (!closed && client == source)
+                    webDavNotice = WebDavModel.DescribeRestore(restored) + " 可在「配置与同步」中用回退快照撤销。";
+            }
+            else if (!attempted)
+                webDavNotice = upload ? "已取消上传，未修改远端备份。" : "已取消恢复，本机配置未改变。";
+            else
+            {
+                webDavNotice = (stopped ? $"已停止等待{action}" : $"{action}未确认") +
+                    "：请求可能已发送并生效，结果未知。请刷新核对实际状态，不会自动重试。";
+                if (!upload)
                 {
-                    webDavNotice = "已停止等待恢复：请求可能已发送并可能已修改本机配置，结果未知；不会自动重试，正在刷新配置与回退快照供核对。";
-                    _ = DiscoverHosts();
+                    if (stopped) _ = DiscoverHosts();
                     await LoadSnapshots(source);
                 }
-                else if (attempted)
-                {
-                    webDavNotice = "恢复未确认：请求可能已发送并生效，请核对当前配置与回退快照（不会自动重试）。";
-                    await LoadSnapshots(source);
-                }
-                else webDavNotice = "已取消恢复，本机配置未改变。";
             }
         }
         finally
         {
-            if (!closed && client == source && !lifecycle.IsCancellationRequested)
+            if (!closed && client == source && !lifecycle.IsCancellationRequested && !targetChanged)
                 await RefreshWebDavAfterAction(source);
-            webDavBusy = false;
-            if (!closed) { PaintWebDav(); PaintConfig(); }
+            if (!closed && client == source)
+            {
+                webDavBusy = false;
+                PaintWebDav();
+                if (!upload) PaintConfig();
+            }
         }
     }
 }

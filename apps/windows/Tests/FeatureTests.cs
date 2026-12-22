@@ -849,6 +849,29 @@ internal static class FeatureTests
         Check(WebDavModel.SecretState(true, "", false).Contains("留空保留"), "secret kept when blank");
         Check(WebDavModel.SecretState(false, "abc", false).Contains("替换") == false, "typed new secret shows set");
 
+        // Binding is exact: use the saved target, never the draft or either write-only secret.
+        var saved = new DesktopWebDavConfigView(true, true, "https://dav.example", null, "a.json", true, true,
+            new DesktopWebDavStatus(true, true, null, null, null, null, null, null, null, null, null));
+        var confirmed = saved.Target;
+        var changed = saved with { Username = "alice", RemotePath = "b.json", Enabled = false };
+        var push = confirmed.Request();
+        var expected = push["expected_target"]!.AsObject();
+        Equal("only target sent for push/latest", 1, push.Count);
+        Equal("only four target fields", 4, expected.Count);
+        Equal("confirmed url", saved.Url, expected["url"]!.GetValue<string>());
+        Equal("missing username maps to empty", "", expected["username"]!.GetValue<string>());
+        Equal("confirmed path", "a.json", expected["remote_path"]!.GetValue<string>());
+        Check(expected["enabled"]!.GetValue<bool>(), "confirmed enabled flag");
+        var download = confirmed.Request("download-1");
+        Equal("download_id retained", "download-1", download["download_id"]!.GetValue<string>());
+        Check(System.Text.Json.Nodes.JsonNode.DeepEquals(expected, download["expected_target"]), "same target for download restore");
+        var next = changed.Target.Request()["expected_target"]!;
+        Equal("saved account", "alice", next["username"]!.GetValue<string>());
+        Check(!next["enabled"]!.GetValue<bool>(), "disabled is not omitted");
+        bool rejectedBlank = false;
+        try { _ = confirmed.Request(" "); } catch (ArgumentException) { rejectedBlank = true; }
+        Check(rejectedBlank, "blank download id must not request latest");
+
         // ---- Containers: per-argument PowerShell quoting ----
         Equal("ps quote space", "'C:\\Program Files\\Docker\\docker.exe'",
             ContainerModel.PowerShellQuote("C:\\Program Files\\Docker\\docker.exe"));

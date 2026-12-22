@@ -1,12 +1,8 @@
 #requires -Version 7.3
 <#
-  WebDAV expected_target compatibility probe (68号 §4).
-
-  Starts an isolated packaged daemon, the loopback WebDAV fixture and the packaged WinUI client.
-  It reproduces what happens when another client changes the saved WebDAV target after the
-  Windows client opened a confirmation dialog, for both upload and restore-from-download-id, and
-  compares the Windows client's requests (which currently omit expected_target) with direct API
-  requests that send it. Loopback fixture and synthetic data only.
+  Exercise the packaged WinUI client against an isolated daemon and loopback WebDAV fixture.
+  Change the saved target after confirmation opens. A stale upload or either restore must be
+  refused without any DAV access or local changes. Run an unchanged-target control as well.
 #>
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory)
@@ -14,17 +10,13 @@ param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
 $OutputEncoding = [System.Text.UTF8Encoding]::new()
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing,System.Windows.Forms
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class WebDavProbe {
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr x);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int z, uint flags);
 }
 '@
 [void][WebDavProbe]::SetProcessDpiAwarenessContext(-4)
@@ -98,38 +90,62 @@ function Invoke-Ctl($window, [string]$Id, [int]$Seconds = 12) {
     } while ($sw.Elapsed.TotalSeconds -lt $Seconds)
     throw "TIMEOUT: control unavailable $Id"
 }
-function Click-Rect($rect) {
-    if ($rect.Width -lt 2 -or $rect.Height -lt 2) { throw "cannot click empty rect $rect" }
-    [void][WebDavProbe]::SetForegroundWindow($script:hw)
-    Start-Sleep -Milliseconds 120
-    $x = [int]($rect.X + $rect.Width / 2); $y = [int]($rect.Y + $rect.Height / 2)
-    [void][WebDavProbe]::SetCursorPos($x, $y)
-    Start-Sleep -Milliseconds 100
-    [WebDavProbe]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 70
-    [WebDavProbe]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 300
-}
-function Send-Keys([string]$Keys) {
-    [void][WebDavProbe]::SetForegroundWindow($script:hw)
-    Start-Sleep -Milliseconds 150
-    [System.Windows.Forms.SendKeys]::SendWait($Keys)
-    Start-Sleep -Milliseconds 250
-}
 function Dav-State { Invoke-RestMethod "http://127.0.0.1:$davPort/__ctl/state" -NoProxy -TimeoutSec 5 }
-function Dav-Has([string]$Path) {
-    $st = Dav-State
-    $want = $Path.TrimStart('/')
-    return @($st.objects.PSObject.Properties.Name | Where-Object { $_.TrimStart('/') -eq $want }).Count -gt 0
-}
 function Save-WebDav([string]$RemotePath, [string]$Password = '', [string]$SyncPassword = '') {
     $body = @{ enabled = $true; url = "http://127.0.0.1:$davPort"; username = 'davuser'; remote_path = $RemotePath }
     if ($Password.Length -gt 0) { $body.password = $Password }
     if ($SyncPassword.Length -gt 0) { $body.sync_password = $SyncPassword }
     return Api 'Put' 'webdav/config' $body
 }
-function Expected([string]$RemotePath) {
-    return @{ url = "http://127.0.0.1:$davPort"; username = 'davuser'; remote_path = $RemotePath; enabled = $true }
+function Refresh-Target {
+    Invoke-Ctl $win 'WebDavRefresh'
+    Wait-Until { (Get-Ctl $win 'WebDavPush').Current.IsEnabled } 'refresh saved target'
+}
+function Open-Confirmation([string]$Button) {
+    Invoke-Ctl $win $Button
+    Wait-Until { (Get-CtlText $win 'ManagementDialogBody') -like '*target-a.json*' } "$Button must show A"
+    if ($Button -eq 'WebDavRestoreDownload' -and (Get-CtlText $win 'ManagementDialogBody') -notlike "*$downloadId*") {
+        throw 'download confirmation lost the selected id'
+    }
+}
+function Finish-Confirmation([string]$Button = 'PrimaryButton') {
+    Invoke-Ctl $win $Button
+    Wait-Until { $null -eq (Get-Ctl $win 'PrimaryButton') } 'confirmation closed'
+    Wait-Until { (Get-Ctl $win 'WebDavRefresh').Current.IsEnabled } 'write completed'
+}
+function Snapshot-Ids {
+    return (@(Api 'Get' 'config/snapshots' | ForEach-Object { $_.id }) | Sort-Object) -join ','
+}
+function Assert-NoChange([string]$Button, [switch]$Cancel) {
+    $before = (Dav-State).requests.Count
+    $snapshots = Snapshot-Ids
+    $hash = (Get-FileHash -LiteralPath (Join-Path $cfg 'hosts.json')).Hash
+    Open-Confirmation $Button
+    if ($Cancel) {
+        Finish-Confirmation 'CloseButton'
+    } else {
+        [void](Save-WebDav '/p3c/target-b.json')
+        Finish-Confirmation
+    }
+    $after = Dav-State
+    if ($after.requests.Count -ne $before) {
+        throw "$Button unexpectedly contacted DAV: $($after.requests | ConvertTo-Json -Compress)"
+    }
+    if ((Snapshot-Ids) -ne $snapshots -or (Get-FileHash -LiteralPath (Join-Path $cfg 'hosts.json')).Hash -ne $hash) {
+        throw "$Button changed local hosts or snapshots"
+    }
+    if (!$Cancel) {
+        $notice = Get-CtlText $win 'WebDavNotice'
+        if ($notice -notlike '*目标已变更*412*刷新*' -or $notice -like '*结果未知*') {
+            throw "$Button missing definite target conflict: $notice"
+        }
+        foreach ($id in 'WebDavPush','WebDavRestoreDownload','WebDavRestoreLatest') {
+            if ((Get-Ctl $win $id).Current.IsEnabled) { throw "$id still enabled before refresh" }
+        }
+        [void](Save-WebDav '/p3c/target-a.json')
+        Refresh-Target
+    }
+    Log "PASS $Button cancel=$($Cancel.IsPresent): no DAV request, no host change, no new snapshot"
 }
 
 try {
@@ -195,81 +211,48 @@ try {
     $cat = (Wait-Ctl $win 'SettingsCategories').FindFirst([System.Windows.Automation.TreeScope]::Descendants, $catCond)
     $cat.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Until { (Get-CtlText $win 'WebDavStatusText') -like '*配置*' } 'webdav pane loaded' 10
-    $initial = Save-WebDav '/p3c/target-a.json' 'davpass' 'sync-secret-1'
-    Log "initial webdav config: enabled=$($initial.enabled) configured=$($initial.configured) pw=$($initial.password_configured) sync=$($initial.sync_password_configured)"
-    Invoke-Ctl $win 'WebDavRefresh'
-    Wait-Until { (Get-Ctl $win 'WebDavPush').Current.IsEnabled } 'webdav push enabled after config' 10
+    if ($health.capabilities -notcontains 'webdav.expected_target') { throw 'packaged daemon lacks target checks' }
+    [void](Save-WebDav '/p3c/target-a.json' 'davpass' 'sync-secret-1')
+    Refresh-Target
+    Assert-NoChange 'WebDavPush' -Cancel
+    Assert-NoChange 'WebDavPush'
 
-    # --- A. Other client changes the target while the upload confirmation is open ---
-    Invoke-Ctl $win 'WebDavPush'
-    Wait-Ctl $win 'ManagementDialogBody' 8 | Out-Null
-    Wait-Until { $b = Get-CtlText $win 'ManagementDialogBody'; $b.Length -gt 10 } 'upload confirm body' 5
-    $uploadBody = Get-CtlText $win 'ManagementDialogBody'
-    $confirmA = $uploadBody -like '*target-a.json*'
-    Log "A upload confirm shows target A: $confirmA body=[$($uploadBody -replace '\s+',' ')]"
-    $changed = Save-WebDav '/p3c/target-b.json'
-    Log "A external target change: remote_path now /p3c/target-b.json"
-    Invoke-Ctl $win 'PrimaryButton'
-    Start-Sleep -Milliseconds 2000
-    Log "A after primary: primary=$([bool](Get-Ctl $win 'PrimaryButton')) message=[$((Get-CtlText $win 'ManagementDialogMessage') -replace '\s+',' ')] notice=[$((Get-CtlText $win 'WebDavNotice') -replace '\s+',' ')]"
-    Wait-Until { $null -eq (Get-Ctl $win 'PrimaryButton') } 'upload dialog closed' 15
-    Wait-Until { $t = Get-CtlText $win 'WebDavNotice'; $t -like '*上传成功*' -or $t -like '*失败*' -or $t -like '*未确认*' } 'upload outcome' 10
-    Start-Sleep -Milliseconds 300
-    $uploadedA = Dav-Has '/p3c/target-a.json'
-    $uploadedB = Dav-Has '/p3c/target-b.json'
-    $lastRemote = (Api 'Get' 'webdav/config').status.last_remote_path
-    Log "A upload result: notice=[$((Get-CtlText $win 'WebDavNotice') -replace '\s+',' ')]; DAV target-a=$uploadedA target-b=$uploadedB; daemon last_remote_path=$lastRemote"
-    if ($uploadedB -and -not $uploadedA) {
-        Log 'A FINDING: confirmed upload to /p3c/target-a.json actually wrote /p3c/target-b.json after another client changed the saved target (wrong-target risk; WinUI PushWebDav sends an empty body without expected_target)'
-    } else {
-        Log 'A no wrong-target upload observed'
-    }
-
-    # Backend guard comparison: the same operation with expected_target A is refused with 412.
-    $guardRaw = Api-Raw 'Post' 'webdav/push' @{ expected_target = (Expected '/p3c/target-a.json') }
-    Log "A backend guard: POST /webdav/push expected_target=/p3c/target-a.json against saved /p3c/target-b.json -> HTTP $($guardRaw.StatusCode) [$($guardRaw.Content -replace '\s+',' ')]"
-    $legacyRaw = Api-Raw 'Post' 'webdav/push' '{}'
-    Log "A legacy client shape: POST /webdav/push {} (no expected_target) against saved /p3c/target-b.json -> HTTP $($legacyRaw.StatusCode) (accepted as legacy; daemon uses the current saved target)"
-
-    # --- B. Restore a specific download id after the target changed ---
-    [void](Save-WebDav '/p3c/restore-a.json')
-    [void](Api 'Put' 'hosts' @{ intent = 'create'; host = @{ name = 'wdav-target-sentinel'; host = '127.0.0.2'; port = 22; user = 'u' } })
-    Invoke-Ctl $win 'WebDavRefresh'
-    Wait-Until { (Get-Ctl $win 'WebDavPush').Current.IsEnabled } 'webdav push enabled for restore base' 10
-    Invoke-Ctl $win 'WebDavPush'
-    Wait-Ctl $win 'ManagementDialogBody' 8 | Out-Null
-    Invoke-Ctl $win 'PrimaryButton'
-    Wait-Until { $null -eq (Get-Ctl $win 'PrimaryButton') } 'restore base upload dialog closed' 15
-    Wait-Until { (Get-CtlText $win 'WebDavNotice') -like '*上传成功*' } 'restore base uploaded' 10
-    if (-not (Dav-Has '/p3c/restore-a.json')) { throw 'restore base not present on DAV fixture' }
-    [void](Api 'Delete' 'hosts/wdav-target-sentinel')
-    if (@(Api 'Get' 'hosts' | Where-Object { $_.name -eq 'wdav-target-sentinel' }).Count -ne 0) { throw 'sentinel delete failed' }
+    # Upload version 1 and retain a specific local download. The next upload, to the same
+    # destination, includes an extra host so the two restore sources are distinguishable.
+    Open-Confirmation 'WebDavPush'
+    Finish-Confirmation
+    Wait-Until { (Get-CtlText $win 'WebDavNotice') -like '*上传成功*' } 'first upload'
+    if ((Dav-State).objects.'/p3c/target-a.json' -le 0) { throw 'first upload missing' }
     Invoke-Ctl $win 'WebDavPull'
-    Wait-Until { (Get-CtlText $win 'WebDavNotice') -like '*已下载并校验备份*' } 'pull done' 10
-    $pullText = Get-CtlText $win 'WebDavPullText'
-    if ($pullText -notmatch '(download-[0-9A-Za-z-]+)') { throw "no download id in [$pullText]" }
+    Wait-Until { (Get-CtlText $win 'WebDavNotice') -like '*已下载并校验备份*' } 'pull done'
+    if ((Get-CtlText $win 'WebDavPullText') -notmatch '(download-[0-9A-Za-z-]+)') { throw 'missing download id' }
     $downloadId = $Matches[1]
-    Log "B pulled download id=$downloadId from /p3c/restore-a.json; sentinel host removed"
-    [void](Save-WebDav '/p3c/restore-b.json')
-    Invoke-Ctl $win 'WebDavRestoreDownload'
-    Wait-Ctl $win 'ManagementDialogBody' 8 | Out-Null
-    Wait-Until { $b = Get-CtlText $win 'ManagementDialogBody'; $b.Length -gt 10 } 'restore download confirm body' 5
-    $restoreBody = Get-CtlText $win 'ManagementDialogBody'
-    Log "B restore-download confirm names the download id: $($restoreBody -like "*$downloadId*"); body=[$($restoreBody -replace '\s+',' ')]"
-    Invoke-Ctl $win 'PrimaryButton'
-    Wait-Until { $null -eq (Get-Ctl $win 'PrimaryButton') } 'restore download dialog closed' 15
-    Wait-Until { $t = Get-CtlText $win 'WebDavNotice'; $t -like '*已下载备份*' -or $t -like '*失败*' -or $t -like '*未确认*' } 'restore download outcome' 10
-    $sentinelBack = @(Api 'Get' 'hosts' | Where-Object { $_.name -eq 'wdav-target-sentinel' }).Count
-    $remoteBFetched = Dav-Has '/p3c/restore-b.json'
-    $downloadRaw = Api-Raw 'Post' 'webdav/restore' @{ download_id = $downloadId; expected_target = (Expected '/p3c/restore-a.json') }
-    Log "B restore specified download id: sentinel restored=$sentinelBack; remote /p3c/restore-b.json fetched=$remoteBFetched; notice=[$((Get-CtlText $win 'WebDavNotice') -replace '\s+',' ')]"
-    Log "B backend guard for download restore: POST /webdav/restore {download_id, expected_target=/p3c/restore-a.json} against saved /p3c/restore-b.json -> HTTP $($downloadRaw.StatusCode) [$($downloadRaw.Content -replace '\s+',' ')]"
-    if ($sentinelBack -eq 1 -and -not $remoteBFetched) {
-        Log 'B note: restore used the specified local download (not remote target B), so data source stayed correct; however WinUI omitted expected_target so the daemon did not return 412 for the changed target'
+    [void](Api 'Put' 'hosts' @{ intent = 'create'; host = @{ name = 'wdav-version-two'; host = '127.0.0.2'; port = 22; user = 'u' } })
+    Open-Confirmation 'WebDavPush'
+    Finish-Confirmation
+    Wait-Until { (Get-CtlText $win 'WebDavNotice') -like '*上传成功*' } 'second upload'
+    $puts = @((Dav-State).requests | Where-Object { $_[0] -eq 'PUT' })
+    if ($puts.Count -ne 2) { throw "expected two PUTs, got $($puts.Count)" }
+    Log "PASS confirmed uploads: two PUTs, retained download $downloadId"
+
+    foreach ($id in 'WebDavRestoreLatest','WebDavRestoreDownload') {
+        Assert-NoChange $id -Cancel
+        Assert-NoChange $id
     }
 
-    # --- C. Old daemon binary behavior note ---
-    Log 'C old binary check: the first-batch old daemon package (P3 build 20261221-3) returns 404 for /webdav/config, so it has no desktop WebDAV sync routes; legacy behavior here is the new daemon accepting an old client that omits expected_target (A legacy shape HTTP 200).'
+    $before = (Dav-State).requests.Count
+    Open-Confirmation 'WebDavRestoreDownload'
+    Finish-Confirmation
+    Wait-Until { (Get-CtlText $win 'WebDavNotice') -like '*已从已下载备份*' } 'download restored'
+    if ((Dav-State).requests.Count -ne $before) { throw 'download restore contacted DAV' }
+    if (@(Api 'Get' 'hosts' | Where-Object { $_.name -eq 'wdav-version-two' }).Count -ne 0) { throw 'wrong downloaded content' }
+    Log 'PASS specified download restored version 1 without a remote request'
+
+    Open-Confirmation 'WebDavRestoreLatest'
+    Finish-Confirmation
+    Wait-Until { (Get-CtlText $win 'WebDavNotice') -like '*云端最新备份*' } 'latest restored'
+    if (@(Api 'Get' 'hosts' | Where-Object { $_.name -eq 'wdav-version-two' }).Count -ne 1) { throw 'latest backup not restored' }
+    Log 'PASS latest restore loaded version 2'
     $result = 0
 }
 catch {

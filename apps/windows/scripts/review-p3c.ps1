@@ -2093,9 +2093,31 @@ try {
             Proxy-Reset
             Proxy-Set @{ '/health' = @{ exact = $true; mode = 'respond'; status = 200; method = 'GET'; content_type = 'application/json'; body = $json } }
             Stop-AppProcess
-            $script:step = "V3 simulated playbooks $Label"
+            $script:step = "V3 simulated $Label"
             return Start-AppAgainst "127.0.0.1:$proxyPort" $cfg
         }
+        # A daemon can support desktop backups but silently ignore expected_target. Even
+        # with a usable saved config and a downloaded backup, no write can be confirmed.
+        [void](Api 'Put' 'webdav/config' @{
+            enabled = $true; url = $davBase; remote_path = 'p3c/legacy.json'
+            username = 'davuser'; password = 'davpass'; sync_password = 'sync-secret-1'
+        })
+        [void](Api 'Post' 'webdav/push' @{})
+        $win = Start-AppWithCapabilities @('webdav.expected_target') 'webdav.sync only'
+        Wait-Text $win 'FocusLabel' '*终端已聚焦*' 'WebDAV legacy app ready'
+        Open-Settings 'WebDAV 备份'
+        Wait-Text $win 'WebDavMissingNote' '*webdav.expected_target*' 'WebDAV target upgrade notice'
+        Invoke-Ctl $win 'WebDavPull'
+        Wait-Text $win 'WebDavNotice' '*已下载并校验备份*' 'legacy WebDAV download remains available'
+        Wait-Until { (Get-Ctl $win 'WebDavRefresh').Current.IsEnabled } 'download complete'
+        foreach ($id in 'WebDavPush','WebDavRestoreDownload','WebDavRestoreLatest') {
+            if ((Wait-Ctl $win $id).Current.IsEnabled) { throw "unguarded WebDAV action enabled: $id" }
+        }
+        if ((Proxy-Count '/webdav/push' 'POST') -or (Proxy-Count '/webdav/restore' 'POST')) {
+            throw 'unguarded WebDAV write sent'
+        }
+        Log 'V3 webdav.sync without expected_target: downloaded successfully, upload and both restores disabled'
+        Close-Settings
         foreach ($combo in @(
             @{ Label = 'dry-missing'; Remove = @('playbooks.dry_run_expected'); ExpectMissing = 'playbooks.dry_run_expected'; ExpectOther = 'playbooks.run_expected' },
             @{ Label = 'run-missing'; Remove = @('playbooks.run_expected'); ExpectMissing = 'playbooks.run_expected'; ExpectOther = 'playbooks.dry_run_expected' }

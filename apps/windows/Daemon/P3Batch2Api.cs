@@ -64,7 +64,31 @@ internal sealed record DesktopWebDavConfigView(
     [property: JsonPropertyName("remote_path")] string RemotePath,
     [property: JsonPropertyName("password_configured")] bool PasswordConfigured,
     [property: JsonPropertyName("sync_password_configured")] bool SyncPasswordConfigured,
-    DesktopWebDavStatus Status);
+    DesktopWebDavStatus Status)
+{
+    internal WebDavTarget Target => new(Url, Username ?? "", RemotePath, Enabled);
+}
+
+// Only the four non-secret, saved values compared by desktop_webdav::confirmed_config.
+internal sealed record WebDavTarget(string Url, string Username, string RemotePath, bool Enabled)
+{
+    internal JsonObject Request(string? downloadId = null)
+    {
+        var body = new JsonObject
+        {
+            ["expected_target"] = new JsonObject
+            {
+                ["url"] = Url, ["username"] = Username, ["remote_path"] = RemotePath, ["enabled"] = Enabled
+            }
+        };
+        if (downloadId != null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(downloadId);
+            body["download_id"] = downloadId;
+        }
+        return body;
+    }
+}
 
 internal sealed record DesktopWebDavPullResult(
     string Id,
@@ -162,21 +186,16 @@ internal sealed partial class DaemonClient
     internal Task<DesktopWebDavStatus> TestWebDav(CancellationToken ct) =>
         Manage<DesktopWebDavStatus>(HttpMethod.Post, "webdav/test", new JsonObject(), ct, readOnly: true);
 
-    internal Task<DesktopWebDavStatus> PushWebDav(CancellationToken ct) =>
-        Manage<DesktopWebDavStatus>(HttpMethod.Post, "webdav/push", new JsonObject(), ct);
+    internal Task<DesktopWebDavStatus> PushWebDav(WebDavTarget target, CancellationToken ct) =>
+        Manage<DesktopWebDavStatus>(HttpMethod.Post, "webdav/push", target.Request(), ct);
 
     internal Task<DesktopWebDavPullResult> PullWebDav(CancellationToken ct) =>
         Manage<DesktopWebDavPullResult>(HttpMethod.Post, "webdav/pull", new JsonObject(), ct);
 
     /// <summary>With a download id restores that exact pulled backup; with null re-fetches the
     /// current remote backup. Never fall back to the remote backup when an id was selected.</summary>
-    internal Task<DesktopWebDavRestoreResult> RestoreWebDav(string? downloadId, CancellationToken ct)
-    {
-        var body = string.IsNullOrEmpty(downloadId)
-            ? new JsonObject()
-            : new JsonObject { ["download_id"] = downloadId };
-        return Manage<DesktopWebDavRestoreResult>(HttpMethod.Post, "webdav/restore", body, ct);
-    }
+    internal Task<DesktopWebDavRestoreResult> RestoreWebDav(WebDavTarget target, string? downloadId, CancellationToken ct) =>
+        Manage<DesktopWebDavRestoreResult>(HttpMethod.Post, "webdav/restore", target.Request(downloadId), ct);
 
     internal Task<ContainerRuntimesResponse> ContainerRuntimes(CancellationToken ct) =>
         ReadReview<ContainerRuntimesResponse>("containers/runtimes", ct);
