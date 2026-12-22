@@ -60,6 +60,43 @@ fn add(cmd: &mut Command, alias: &str) -> bool {
 }
 
 #[test]
+fn netcatty_import_accepts_tagged_passwords_on_first_save_and_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    keychain(root);
+    let backup = root.join("backup.json");
+    let marker = "synthetic-import-only";
+    for alias in ["first", "second"] {
+        let payload = serde_json::json!({
+            "hosts": [{"id": alias, "label": alias, "hostname": "127.0.0.1",
+                       "username": "fixture", "password": marker}],
+            "snippets": [{"id": alias, "label": alias, "command": "echo ok"}]
+        });
+        std::fs::write(&backup, payload.to_string()).unwrap();
+        let out = cli(root, "import")
+            .args(["host", "import-netcatty"])
+            .arg(&backup)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "import failed for {alias}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["passwordsSealed"], 1);
+        assert_eq!(report["snippetsImported"], serde_json::json!([alias]));
+        assert_eq!(status(&mut cli(root, "import"))["unlocked"], true);
+    }
+    let disk = std::fs::read_to_string(root.join("import/hosts.json")).unwrap();
+    assert!(!disk.contains(marker));
+    let config: Value = serde_json::from_str(&disk).unwrap();
+    let hosts = config["hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 2);
+    for host in hosts {
+        let reference = host["password"].as_str().unwrap();
+        assert!(reference.starts_with("$agent2ssh-secret$:"));
+    }
+}
+
+#[test]
 fn os_slots_are_independent_and_read_only_commands_do_not_create_stores() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

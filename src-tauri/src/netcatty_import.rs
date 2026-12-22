@@ -3,7 +3,7 @@
 //! ## What the input actually is
 //!
 //! Netcatty is an Electron app. Its "vault backup" file is an envelope whose
-//! `payloadData` holds the real `SyncPayload` JSON in one of two encodings:
+//! `payloadData` holds the real `SyncPayload` JSON in one of three encodings:
 //!
 //! - `plain-json-v1` — the JSON verbatim.
 //! - `safeStorage-v1` — `safeStorage.encryptString(raw)` from Electron's main
@@ -11,6 +11,8 @@
 //!   with a version tag (`v10` on macOS/Windows, `v11` on Linux) and is
 //!   encrypted with a key the OS credential store holds, not with anything in
 //!   the file.
+//! - `safeStorage-gzip-v1` — the same envelope, but the string passed to
+//!   safeStorage is base64(gzip(UTF-8 JSON)) rather than raw JSON.
 //!
 //! A bare `SyncPayload` JSON is accepted too, which is what a user gets after
 //! decrypting the envelope elsewhere.
@@ -57,7 +59,9 @@ use anyhow::{anyhow, Context, Result};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
 
 /// Default Keychain/libsecret service name. Electron derives it from
 /// `app.getName()`, which for this app is the lowercase package name.
@@ -291,7 +295,7 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
 
     // Verify against the file, not against `load_config`: that function resolves
     // `SECRET_REF` back to plaintext on load, so it cannot tell a sealed value
-    // from a leaked one. On disk a sealed password must be the marker.
+    // from a leaked one. Both legacy and content-tagged references are valid.
     if with_password > 0 {
         let path = store::config_dir()?.join("hosts.json");
         let on_disk = std::fs::read_to_string(&path)
@@ -304,7 +308,7 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
             .filter(|h| {
                 h.password
                     .as_deref()
-                    .is_some_and(|value| value != crate::secrets::SECRET_REF)
+                    .is_some_and(|value| !crate::secrets::is_resolvable_secret_ref(value))
             })
             .count();
         if leaked > 0 {
@@ -324,18 +328,59 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
 
 // ── Decoding ─────────────────────────────────────────────────────────────────
 
+// Match the limits of Netcatty's vaultBackupBridge.cjs. A valid backup
+// containing history may expand far beyond the compressed size limit.
+const MAX_GZIP_BYTES: usize = 25 * 1024 * 1024;
+const MAX_JSON_BYTES: usize = 128 * 1024 * 1024;
+
+fn expand_backup(encoded: &[u8], limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+    let too_large = || anyhow!("Netcatty compressed payload exceeds 25 MiB");
+    if encoded.len() > MAX_GZIP_BYTES.div_ceil(3) * 4 {
+        return Err(too_large());
+    }
+    let compressed = Zeroizing::new(
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .context("invalid base64 in compressed Netcatty payload")?,
+    );
+    if compressed.len() > MAX_GZIP_BYTES {
+        return Err(too_large());
+    }
+    // Read through EOF to check gzip integrity, even if the JSON ends earlier.
+    let mut json = Zeroizing::new(Vec::new());
+    flate2::read::MultiGzDecoder::new(compressed.as_slice())
+        .take(limit as u64 + 1)
+        .read_to_end(&mut json)
+        .context("invalid or truncated gzip data in Netcatty backup")?;
+    if json.len() > limit {
+        return Err(anyhow!("expanded Netcatty payload exceeds {limit} bytes"));
+    }
+    Ok(json)
+}
+
 fn read_backup(path: &Path, options: &ImportOptions) -> Result<SyncPayload> {
+    read_backup_with(path, |bytes| decode_safe_storage(bytes, options))
+}
+
+fn read_backup_with(
+    path: &Path,
+    decrypt: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<SyncPayload> {
     let raw = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
     let value: serde_json::Value = serde_json::from_str(&raw)
         .with_context(|| format!("{} is not valid JSON", path.display()))?;
 
-    // A bare SyncPayload has no payloadData; an envelope always does.
-    let Some(data) = value.get("payloadData").and_then(|v| v.as_str()) else {
+    // A broken envelope must not be accepted as an empty bare SyncPayload.
+    if value.get("payloadData").is_none() && value.get("payloadEncoding").is_none() {
         return serde_json::from_value(value).with_context(|| {
             format!("{} is not a Netcatty backup or SyncPayload", path.display())
         });
-    };
+    }
+    let data = value
+        .get("payloadData")
+        .and_then(|v| v.as_str())
+        .context("Netcatty backup requires a string payloadData")?;
 
     let encoding = value
         .get("payloadEncoding")
@@ -343,22 +388,26 @@ fn read_backup(path: &Path, options: &ImportOptions) -> Result<SyncPayload> {
         .unwrap_or("plain-json-v1");
 
     let json = match encoding {
-        "plain-json-v1" => data.to_string(),
-        "safeStorage-v1" => {
+        "plain-json-v1" => Zeroizing::new(data.as_bytes().to_vec()),
+        "safeStorage-v1" | "safeStorage-gzip-v1" => {
             let ciphertext = base64::engine::general_purpose::STANDARD
                 .decode(data)
                 .context("payloadData is not valid base64")?;
-            let plain = decode_safe_storage(&ciphertext, options)?;
-            String::from_utf8(plain).context("the decrypted payload is not UTF-8")?
+            let plain = Zeroizing::new(decrypt(&ciphertext)?);
+            if encoding == "safeStorage-gzip-v1" {
+                expand_backup(&plain, MAX_JSON_BYTES)?
+            } else {
+                plain
+            }
         }
         other => {
             return Err(anyhow!(
-                "unsupported payloadEncoding '{other}' (expected plain-json-v1 or safeStorage-v1)"
+                "unsupported payloadEncoding '{other}' (expected plain-json-v1, safeStorage-v1 or safeStorage-gzip-v1)"
             ))
         }
     };
 
-    serde_json::from_str(&json).context("the decoded payload is not a Netcatty SyncPayload")
+    serde_json::from_slice(&json).context("the decoded payload is not a Netcatty SyncPayload")
 }
 
 /// Decrypt Chromium OSCrypt output. Each platform has its own key source but
@@ -1231,6 +1280,78 @@ mod tests {
         assert_eq!(decoded.hosts.len(), 1);
         assert_eq!(decoded.hosts[0].label, "db");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        writer.write_all(data).unwrap();
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn encrypted_envelopes_use_the_same_payload_mapping() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.json");
+        let payload = serde_json::json!({
+            "hosts": [{"label": "测试机", "hostname": "127.0.0.1", "port": 2222}],
+            "snippets": [{"label": "检查", "command": "echo ok"}],
+            "customGroups": ["测试"]
+        })
+        .to_string();
+        let b64 = base64::engine::general_purpose::STANDARD;
+        for encoding in ["safeStorage-v1", "safeStorage-gzip-v1"] {
+            let record = serde_json::json!({
+                "payloadEncoding": encoding,
+                "payloadData": b64.encode(b"synthetic-envelope")
+            });
+            std::fs::write(&path, record.to_string()).unwrap();
+            let decoded = read_backup_with(&path, |ciphertext| {
+                assert_eq!(ciphertext, b"synthetic-envelope");
+                Ok(if encoding == "safeStorage-gzip-v1" {
+                    b64.encode(gzip(payload.as_bytes())).into_bytes()
+                } else {
+                    payload.as_bytes().to_vec()
+                })
+            })
+            .unwrap();
+            assert_eq!(decoded.hosts[0].label, "测试机");
+            assert_eq!(decoded.hosts[0].port, Some(2222));
+            assert_eq!(decoded.custom_groups, ["测试"]);
+            assert_eq!(decoded.snippets[0].command, "echo ok");
+        }
+    }
+
+    #[test]
+    fn gzip_checks_the_trailer_and_limits_actual_output() {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let mut bytes = gzip(b"12345678");
+        assert_eq!(
+            expand_backup(b64.encode(&bytes).as_bytes(), 8)
+                .unwrap()
+                .as_slice(),
+            b"12345678"
+        );
+        assert!(expand_backup(b64.encode(&bytes).as_bytes(), 7).is_err());
+        assert!(expand_backup(b"bad base64!", 8).is_err());
+        assert!(expand_backup(b64.encode(b"not gzip").as_bytes(), 8).is_err());
+        bytes.pop();
+        assert!(expand_backup(b64.encode(&bytes).as_bytes(), 8).is_err());
+    }
+
+    #[test]
+    fn malformed_compressed_envelope_cannot_import_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.json");
+        for data in [serde_json::Value::Null, serde_json::json!("not!base64")] {
+            let record =
+                serde_json::json!({"payloadEncoding":"safeStorage-gzip-v1","payloadData":data});
+            std::fs::write(&path, record.to_string()).unwrap();
+            assert!(
+                read_backup_with(&path, |_| panic!("invalid envelope reached safeStorage"))
+                    .is_err()
+            );
+        }
     }
 
     #[test]

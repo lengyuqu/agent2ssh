@@ -3255,13 +3255,18 @@ paths:
       description: >-
         Requires the unrestricted admin token. The body names an absolute path
         readable on the daemon machine and mirrors the desktop Netcatty import
-        options. With `dryRun` true the daemon decodes, plans and counts
+        options. Accepts a bare SyncPayload or a Netcatty envelope encoded as
+        `plain-json-v1`, `safeStorage-v1` or `safeStorage-gzip-v1`. Compressed
+        backups use the same OS credential store as older encrypted backups.
+        The gzip data is limited to 25 MiB and the expanded JSON to 128 MiB.
+        With `dryRun` true the daemon decodes, plans and counts
         without writing config, hosts or key files. A real import skips hosts
         whose alias already exists and keys whose name already exists (reported
         in `hostsSkippedExisting` and `keysSkippedExisting`), renames repeated
         labels inside the backup, and validates the backup before writing. If
-        the backup carries passwords and the credential store is locked or not
-        initialized, the response is 409 and nothing is written; pass
+        the backup carries passwords and credential storage is unavailable,
+        the response is 409 and nothing is written. An uninitialized store
+        in automatic mode can be created on first save. Pass
         `skipCredentials` true to import without passwords and referenced
         keys. Clients must check the `netcatty.import` capability before
         offering this route; an older daemon answers 404.
