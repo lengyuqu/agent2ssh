@@ -139,9 +139,16 @@ internal sealed partial class DaemonClient
         return body;
     }
 
+    /// <summary>Token of the confirmation dialog currently invoking an apply closure. Calls that
+    /// pass CancellationToken.None (most action dialogs) inherit it inside Manage, so stopping
+    /// the wait aborts the in-flight write instead of only hiding the dialog.</summary>
+    internal static readonly AsyncLocal<CancellationToken> DialogCancellation = new();
+
     private async Task<T> Manage<T>(HttpMethod method, string path, object? body, CancellationToken ct,
         bool readOnly = false, HttpClient? transport = null)
     {
+        if (ct == CancellationToken.None && DialogCancellation.Value is { CanBeCanceled: true } dialogToken)
+            ct = dialogToken;
         await Verify(ct).ConfigureAwait(false);
         // A body object and disabled Expect: 100-continue keep an empty write
         // from being replayed by the HTTP/1.1 handler on a lost response.

@@ -50,12 +50,6 @@ public sealed partial class MainWindow
         UpdateBatchBar();
     }
 
-    private void BatchSelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!batchMode) return;
-        UpdateBatchBar();
-    }
-
     private void UpdateBatchBar()
     {
         if (HostBatchBar == null) return;

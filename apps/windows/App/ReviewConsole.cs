@@ -47,6 +47,8 @@ public sealed partial class MainWindow
     private readonly DispatcherTimer reviewClock = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly Brush cardBackground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 35, 48));
     private ReviewConnection? review;
+    private Guid? locatedApprovalId;
+    private readonly Brush locatedBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 114, 227, 192));
 
     // The activity page now holds only the activity and audit panes; approvals live in
     // their own sidebar. Named indices keep call sites from drifting with the Pivot.
@@ -94,6 +96,10 @@ public sealed partial class MainWindow
         reviewClock.Stop();
         review?.Dispose();
         review = null;
+        locatedApprovalId = null;
+        // The tool windows hold the old daemon client and previews bound to it.
+        PlaybooksWindow.CloseIfOpen();
+        ExecutionWindow.CloseIfOpen();
         ResetManagement();
         if (closed) return;
         cards.Clear();
@@ -123,6 +129,12 @@ public sealed partial class MainWindow
         // holds for the agent integration lists, which describe the old daemon's config.
         ResetApprovalMode();
         ResetAgentIntegration();
+        // The same reasoning applies to every per-daemon list: sessions, snippets and tunnels
+        // all describe the daemon that reported them.
+        ResetSessions();
+        ResetSnippets();
+        ResetTunnels();
+        ResetRecordings();
         RebuildList();
         ReviewConnectionStatus.Text = "原 daemon 实例或认证已失效，正在重新发现…";
         _ = DiscoverHosts(allowStart: false);
@@ -431,13 +443,41 @@ public sealed partial class MainWindow
         // PW08: the filter narrows the rendered list only. The heading and the batch action keep
         // working from the real pending set, so filtering can never hide an undecided request
         // from the count or make the batch reject touch something the user cannot see.
-        var pending = allPending.Where(MatchesApprovalFilter).ToArray();
+        var pending = allPending.Where(MatchesApprovalFilter)
+            .OrderBy(item => locatedApprovalId == item.Id ? 0 : 1)
+            .ThenBy(item => item.ExpiresAt).ToArray();
+        if (locatedApprovalId is { } located && !allPending.Any(item => item.Id == located))
+            locatedApprovalId = null;
         var decided = distinct.Where(item => item.Status != "pending").OrderByDescending(item => item.RequestedAt).Take(20);
         var visible = pending.Concat(decided).ToArray();
         foreach (var id in cards.Keys.Except(visible.Select(item => item.Id)).ToArray()) RemoveCard(id);
         PlaceCards(PendingCards, pending);
         PlaceCards(DecidedCards, decided);
         UpdateApprovalFilter(allPending.Length, pending.Length);
+        HighlightLocatedApproval();
+    }
+
+    /// <summary>Marks only the exact request selected in the command palette and brings its card
+    /// into view; other requests of the same host are not highlighted.</summary>
+    private void HighlightLocatedApproval()
+    {
+        foreach (var pair in cards)
+        {
+            bool hit = locatedApprovalId == pair.Key;
+            pair.Value.View.BorderBrush = hit ? locatedBorder : null;
+            pair.Value.View.BorderThickness = hit ? new Thickness(2) : new Thickness(0);
+        }
+        if (locatedApprovalId is { } id && cards.TryGetValue(id, out var card))
+        {
+            card.View.StartBringIntoView();
+            // Cards were just reordered; scroll again after the layout pass so the selected
+            // request is on screen even when two cards overflow the sidebar viewport.
+            Root.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!closed && locatedApprovalId == id && cards.TryGetValue(id, out var again))
+                    again.View.StartBringIntoView();
+            });
+        }
     }
 
     /// <summary>A request matches when the term appears in its host, address, source or command.</summary>
@@ -465,6 +505,7 @@ public sealed partial class MainWindow
 
     private void ApprovalFilterChanged(object sender, TextChangedEventArgs e)
     {
+        locatedApprovalId = null;
         if (review?.Snapshot is { } snapshot) RenderCards(snapshot.Approvals);
         else UpdateApprovalFilter(0, 0);
     }
@@ -640,6 +681,7 @@ public sealed partial class MainWindow
         // Tunnels are read from their own route, so the shared refresh has to ask for them too.
         if (ReviewTabs.SelectedIndex == TunnelPaneIndex && client is { } source) _ = LoadTunnels(source);
         if (ReviewTabs.SelectedIndex == SessionPaneIndex && client is { } sessionSource) _ = LoadSessions(sessionSource);
+        if (ReviewTabs.SelectedIndex == ContainerPaneIndex && client is { } containerSource) _ = LoadContainers(containerSource);
     }
 
     private void ReviewTabChanged(object sender, SelectionChangedEventArgs e)
@@ -648,6 +690,7 @@ public sealed partial class MainWindow
         if (ReviewTabs.SelectedIndex == ActivityPaneIndex) RenderEvents(connection);
         if (ReviewTabs.SelectedIndex == AuditPaneIndex) _ = ReadAudit(connection);
         if (ReviewTabs.SelectedIndex == TunnelPaneIndex && client is { } source) _ = LoadTunnels(source);
+        if (ReviewTabs.SelectedIndex == ContainerPaneIndex && client is { } containerSource) _ = LoadContainers(containerSource);
     }
 
     private async void RefreshAudit(object sender, RoutedEventArgs e)

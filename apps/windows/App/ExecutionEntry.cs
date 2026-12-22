@@ -29,20 +29,18 @@ public sealed partial class MainWindow
     }
 
     /// <summary>The sidebar's selection, so the window opens on the host the user was looking at.</summary>
-    private void ShowExecutionForSelectedHost(object sender, RoutedEventArgs e) =>
-        ShowExecutionForHost((HostList.SelectedItem as Item)?.Host);
+    private void ShowExecutionForSelectedHost(object sender, RoutedEventArgs e)
+    {
+        // A terminal selection prefills the command; without one this is the host-only entry.
+        string? selected = SelectionText();
+        ShowExecutionForHost((HostList.SelectedItem as Item)?.Host ?? currentPane?.Host);
+        if (selected is { Length: > 0 } && ExecutionWindow.Open is { } window) window.Prefill(selected);
+    }
 
     /// <summary>
     /// A terminal selection prefills the command: the user pointed at text, so the window opens
     /// with it rather than making them retype it. Nothing is executed by this path.
     /// </summary>
-    private void ShowExecutionForSelection(object sender, RoutedEventArgs e)
-    {
-        string? selected = SelectionText();
-        ShowExecutionForHost(currentPane?.Host);
-        if (selected is { Length: > 0 } && ExecutionWindow.Open is { } window) window.Prefill(selected);
-    }
-
     /// <summary>The selected terminal text, read the same way the copy command reads it.</summary>
     private string? SelectionText()
     {

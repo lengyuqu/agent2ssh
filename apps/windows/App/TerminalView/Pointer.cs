@@ -114,19 +114,52 @@ public sealed partial class MainWindow
         Refresh();
     }
 
-    private void Copy(object sender, RoutedEventArgs e)
+    private int copyGeneration;
+
+    /// <summary>PW22 / F23. Every terminal copy entry (Ctrl+Shift+C, toolbar, title menu) ends
+    /// here. The text only reaches the clipboard after the daemon's copy-redaction endpoint
+    /// returns `redacted`; any failure keeps the existing clipboard and says so. A stale reply
+    /// from an earlier copy or another pane is discarded instead of overwriting a newer copy.</summary>
+    private async void Copy(object sender, RoutedEventArgs e)
     {
         FocusTerminal();
         if (terminal == null || selection is not { } range) { Bytes.Text = "请先拖选终端文本"; return; }
+        string text;
         try
         {
-            string text = terminal.SelectScreen((ushort)(range.Start % columns), (uint)(range.Start / columns),
+            text = terminal.SelectScreen((ushort)(range.Start % columns), (uint)(range.Start / columns),
                 (ushort)(range.End % columns), (uint)(range.End / columns));
-            var data = new DataPackage();
-            data.SetText(text);
-            Clipboard.SetContent(data);
-            Bytes.Text = "已复制选区";
         }
-        catch (Exception error) { Bytes.Text = error.Message; }
+        catch (Exception error) { Bytes.Text = error.Message; return; }
+        int generation = ++copyGeneration;
+        var pane = currentPane;
+        var source = client;
+        if (source == null || !source.Supports("redact.clipboard"))
+        {
+            Bytes.Text = "未复制：当前 daemon 不支持复制脱敏（redact.clipboard）；剪贴板保持不变，不会静默复制原文。";
+            return;
+        }
+        Bytes.Text = "正在按复制脱敏规则处理选区…";
+        try
+        {
+            var result = await source.RedactClipboard(text, System.Threading.CancellationToken.None);
+            if (closed || generation != copyGeneration || currentPane != pane || client != source)
+            {
+                if (!closed && generation == copyGeneration)
+                    Bytes.Text = "复制已取消：窗格或 daemon 已切换；剪贴板保持不变。";
+                return;
+            }
+            var data = new DataPackage();
+            data.SetText(result.Redacted);
+            Clipboard.SetContent(data);
+            Bytes.Text = result.Redacted == text
+                ? "已复制选区（已按复制脱敏规则检查，文本未变化）"
+                : "已复制选区（已按复制脱敏规则替换敏感内容）";
+        }
+        catch (Exception error)
+        {
+            if (!closed && generation == copyGeneration && currentPane == pane && client == source)
+                Bytes.Text = $"复制已取消：脱敏失败（{error.Message}）；未写入剪贴板，剪贴板保持不变。";
+        }
     }
 }

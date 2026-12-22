@@ -26,6 +26,10 @@ public sealed partial class RecordingWindow : Window
     private readonly TerminalSurface surface = new();
     private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromMilliseconds(50) };
     private double position;
+    // Monotonic wall clock for the play timeline. A DispatcherTimer fires late under load, so
+    // accumulating its nominal interval makes a long replay drift behind real time.
+    private readonly System.Diagnostics.Stopwatch elapsed = new();
+    private double timelineBase;
     private double lastFed;
     private double speed = 1;
     private bool playing, closed;
@@ -80,7 +84,9 @@ public sealed partial class RecordingWindow : Window
         if (closed || !playing) return;
         // The tick is wall-clock; the recording advances by the playback rate, so a 2x replay
         // consumes twice the recorded time per tick without changing the frame order.
-        position += clock.Interval.TotalSeconds * speed;
+        // The recorded position follows real elapsed time times the rate, so a late tick is
+        // absorbed by the next one instead of shortening the replay.
+        position = timelineBase + elapsed.Elapsed.TotalSeconds * speed;
         double total = CastModel.Total(frames);
         if (position >= total)
         {
@@ -108,6 +114,10 @@ public sealed partial class RecordingWindow : Window
         if (closed) return;
         double total = CastModel.Total(frames);
         position = Math.Clamp(target, 0, total);
+        // Re-anchor: the timeline is measured from wherever the user dropped the handle. This has
+        // to happen while paused too, or the next play would start from a stale anchor.
+        timelineBase = position;
+        if (playing) elapsed.Restart();
         FeedTo(position);
         UpdatePosition();
     }
@@ -118,15 +128,20 @@ public sealed partial class RecordingWindow : Window
     /// </summary>
     private void SpeedChanged(object sender, SelectionChangedEventArgs e)
     {
-        speed = SpeedPicker.SelectedIndex switch
+        // Read the selected item, not the index: during SelectionChanged the index may still be
+        // the outgoing one, which silently keeps the previous rate.
+        speed = SpeedPicker.SelectedItem as string switch
         {
-            0 => 0.5,
-            2 => 1.5,
-            3 => 2.0,
-            4 => 4.0,
+            "0.5x" => 0.5,
+            "1.5x" => 1.5,
+            "2x" => 2.0,
+            "4x" => 4.0,
             _ => 1.0
         };
         if (closed) return;
+        // Re-anchor at the current position: the new rate applies from now on, not retroactively.
+        timelineBase = position;
+        if (playing) elapsed.Restart();
         Status.Text = playing ? $"回放中 · {speed}x" : $"已暂停 · {speed}x";
     }
 
@@ -141,7 +156,19 @@ public sealed partial class RecordingWindow : Window
         playing = !playing;
         PlayPause.Content = playing ? "暂停" : "播放";
         Status.Text = playing ? "回放中" : "已暂停";
-        if (playing) clock.Start(); else clock.Stop();
+        if (playing)
+        {
+            // Anchor the timeline at the current position and restart the clock, so pausing and
+            // resuming never loses or repeats time.
+            timelineBase = position;
+            elapsed.Restart();
+            clock.Start();
+        }
+        else
+        {
+            elapsed.Stop();
+            clock.Stop();
+        }
     }
 
     private void UpdatePosition()

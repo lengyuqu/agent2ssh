@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,8 +11,10 @@ using System.Threading.Tasks;
 namespace Agent2SSHNative;
 
 /// <summary>
-/// One playbook as the daemon stores it. `steps` is the simple form (one command per line) and
-/// `advanced_steps` the parameterised form; a playbook uses one or the other, never both.
+/// One playbook as the editor sends it. `steps` is the simple form (one command per line) and
+/// `advanced_steps` the parameterised form. Reading uses <see cref="PlaybookDocument"/>, which
+/// keeps the daemon's raw JSON so `expected_playbook` is byte-faithful for the fields the daemon
+/// compares.
 /// </summary>
 internal sealed record Playbook(
     string Name,
@@ -30,11 +33,16 @@ internal sealed record PlaybookStep(string Command, string? Description, Playboo
 
 internal sealed record PlaybookParam(string Name, string? Description, string? Default, bool Required);
 
-/// <summary>One step's outcome from a run.</summary>
-internal sealed record PlaybookStepResult(
-    string Command, bool Success, int? ExitCode, string? Stdout, string? Stderr, ulong DurationMs)
+/// <summary>One step's outcome from a run: `{step, command, result, error}` as the daemon returns it.</summary>
+internal sealed record PlaybookStepResult(int Step, string Command, ExecResult? Result, string? Error)
 {
-    internal string Detail => $"{(Success ? "成功" : "失败")} · 退出码 {ExitCode?.ToString() ?? "—"} · {DurationMs} ms";
+    internal bool Success => Error == null && Result is { Ok: true };
+    internal string Detail => Error != null
+        ? $"失败：{Error}"
+        : Result == null ? "未返回结果"
+        : $"{Result.Outcome} · {Result.DurationMs} ms" +
+          (string.IsNullOrEmpty(Result.Stdout) ? "" : $" · 输出 {Result.Stdout.Length} 字符") +
+          (string.IsNullOrEmpty(Result.Stderr) ? "" : " · 错误输出 " + Result.Stderr.Length + " 字符");
 }
 
 internal sealed record PlaybookRunResult(
@@ -45,9 +53,7 @@ internal sealed record PlaybookRunResult(
 }
 
 /// <summary>
-/// A dry run: the playbook's steps with their templates resolved, and nothing executed. The
-/// daemon does not classify risk here — it only shows what each step would become — so this model
-/// carries exactly the fields the route returns and no invented ones.
+/// A dry run: the playbook's steps with their templates resolved, and nothing executed.
 /// </summary>
 internal sealed record PlaybookDryRun(string Playbook, DryRunStep[] Steps);
 
@@ -58,19 +64,25 @@ internal sealed record DryRunStep(
     [property: JsonPropertyName("params_used")] string[] ParamsUsed);
 
 /// <summary>
-/// PW14 / F37, F38. Reading and running already exist in the daemon; saving and deleting are the
-/// PW14 contract. `playbooks.write` gates only the writing half, so a daemon without it still
-/// lists and runs.
+/// PW14 / F37, F38. Reading and running exist in the daemon; saving and deleting are gated by
+/// `playbooks.write`. Preview and run accept the same complete `expected_playbook` definition
+/// (advertised by `playbooks.dry_run_expected` and `playbooks.run_expected`), so the daemon
+/// refuses with 409 instead of executing a version the user did not preview.
 /// </summary>
 internal sealed partial class DaemonClient
 {
     internal Task<Playbook[]> Playbooks(CancellationToken ct) => ReadReview<Playbook[]>("playbooks", ct);
 
-    /// <summary>Saves (creates or overwrites) one playbook. A validation failure is a 400.</summary>
+    /// <summary>The daemon's stored definitions as raw JSON — used as `expected_playbook`.</summary>
+    internal async Task<PlaybookDocument[]> PlaybookDocuments(CancellationToken ct)
+    {
+        var raw = await ReadReview<JsonElement>("playbooks", ct).ConfigureAwait(false);
+        return PlaybookDocument.ParseArray(raw);
+    }
+
     internal Task<Playbook> SavePlaybook(Playbook playbook, CancellationToken ct) =>
         Manage<Playbook>(HttpMethod.Post, "playbooks", playbook, ct);
 
-    /// <summary>Deletes by name. A name that is not there answers `deleted: false`, not a 404.</summary>
     internal async Task<bool> DeletePlaybook(string name, CancellationToken ct)
     {
         var answer = await Manage<JsonElement>(HttpMethod.Delete,
@@ -80,12 +92,36 @@ internal sealed partial class DaemonClient
             && deleted.ValueKind == JsonValueKind.True;
     }
 
-    /// <summary>Runs a playbook against one host. Approval and audit stay with the daemon.</summary>
-    internal Task<PlaybookRunResult> RunPlaybook(string name, string host, bool force, CancellationToken ct) =>
-        Manage<PlaybookRunResult>(HttpMethod.Post, "playbooks/run",
-            new { playbook = name, host, force }, ct);
+    internal Task<PlaybookRunResult> RunPlaybook(string name, string host, bool force,
+        IReadOnlyDictionary<string, string>? parameters, JsonElement? expected, CancellationToken ct)
+    {
+        var body = new JsonObject
+        {
+            ["playbook"] = name,
+            ["host"] = host,
+            ["force"] = force
+        };
+        if (parameters != null)
+        {
+            var map = new JsonObject();
+            foreach (var pair in parameters) map[pair.Key] = pair.Value;
+            body["params"] = map;
+        }
+        if (expected is { } definition) body["expected_playbook"] = JsonNode.Parse(definition.GetRawText());
+        return Manage<PlaybookRunResult>(HttpMethod.Post, "playbooks/run", body, ct);
+    }
 
-    internal Task<PlaybookDryRun> DryRunPlaybook(string name, CancellationToken ct) =>
-        Manage<PlaybookDryRun>(HttpMethod.Post, $"playbooks/{Uri.EscapeDataString(name)}/dry-run",
-            new { }, ct, readOnly: true);
+    internal Task<PlaybookDryRun> DryRunPlaybook(string name, IReadOnlyDictionary<string, string>? parameters,
+        JsonElement? expected, CancellationToken ct)
+    {
+        var body = new JsonObject();
+        if (parameters != null)
+        {
+            var map = new JsonObject();
+            foreach (var pair in parameters) map[pair.Key] = pair.Value;
+            body["params"] = map;
+        }
+        if (expected is { } definition) body["expected_playbook"] = JsonNode.Parse(definition.GetRawText());
+        return Manage<PlaybookDryRun>(HttpMethod.Post, $"playbooks/{Uri.EscapeDataString(name)}/dry-run", body, ct, readOnly: true);
+    }
 }

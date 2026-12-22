@@ -111,6 +111,7 @@ public sealed partial class MainWindow
                     inventory = snapshot;
                     UpdateService();
                     RebuildList();
+                    if (paletteOpen) RefreshPaletteEntries();
                     if (client != null) _ = LoadManagement(client, directoryOnly: ManagementPage.Visibility != Visibility.Visible);
                     break;
                 }

@@ -4,7 +4,7 @@
 param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture,
       [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
       [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture, [switch]$SwitchFixture,
-      [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$LargeFixture, [switch]$BroadcastFixture, [switch]$BroadcastUiFixture, [switch]$SessionFixture, [switch]$RecordingFixture, [switch]$DiagnosticsFixture, [switch]$PostureFixture, [switch]$PlaybookFixture, [switch]$LocalEnvFixture, [switch]$AgentFixture, [switch]$SpeedFixture, [switch]$ApprovalPathFixture, [string]$SwitchOutput)
+      [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$LargeFixture, [switch]$BroadcastFixture, [switch]$BroadcastUiFixture, [switch]$SessionFixture, [switch]$RecordingFixture, [switch]$DiagnosticsFixture, [switch]$PostureFixture, [switch]$PlaybookFixture, [switch]$LocalEnvFixture, [switch]$AgentFixture, [switch]$SpeedFixture, [switch]$ApprovalPathFixture, [switch]$P3Fixture, [string]$SwitchOutput)
 
 $ErrorActionPreference = 'Stop'
 $path = (Resolve-Path -LiteralPath "$Package/Agent2SSHNative.exe").Path
@@ -200,6 +200,25 @@ function Send-PtyLine([string]$text) {
     Activate-TestWindow
     (Get-Control Input).SetFocus()
     Send-Keys '{ENTER}'
+}
+
+
+# Per-terminal evidence helpers: switch to the Nth session tab, run a command in it, and read
+# back what the terminal itself shows. Used to prove each broadcast target acted on its own.
+function Select-SessionTab([int]$index) {
+    $tabs = (Get-Control SshTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition) |
+        Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::TabItem }
+    if (@($tabs).Count -le $index) { throw "Select-SessionTab: only $(@($tabs).Count) tabs, wanted index $index" }
+    @($tabs)[$index].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Ui 600
+}
+
+function Get-TerminalText {
+    # The terminal body is a canvas with no text peer; the status line reports whether output
+    # arrived, so the evidence is the command echo the shell prints into the pane.
+    $info = Get-Label SessionInfo
+    return $info
 }
 
 function Assert-Fixture {
@@ -508,7 +527,21 @@ function Test-Review {
         $command = 'echo W4CHECK_approved'
         $job = Start-Exec $command
         $id = Wait-Card $command
-        $button = (Get-Control "Approve-$id").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        # The card is rebuilt whenever the daemon reports a changed approval, so the button can
+        # be a moment old between two renders. Poll for it instead of reading it once.
+        $approveButton = $null
+        for ($i = 0; $i -lt 40 -and !$approveButton; $i++) {
+            $approveButton = Get-Control "Approve-$id"
+            if (!$approveButton) { Wait-Ui 100 }
+        }
+        if (!$approveButton) {
+            $cardIds = @(Get-Control "Approval-$id")
+            $status = (Get-Label "Decision-$id")
+            $approvalState = @(Review-Get 'approvals' | Where-Object { $_.id -eq $id } | Select-Object id,status,command |
+                ConvertTo-Json -Compress)
+            throw "Approve button missing for $id (card=$($cardIds.Count) status=[$status] daemon=$approvalState)"
+        }
+        $button = $approveButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
         $button.Invoke()
         try { $button.Invoke() } catch [System.Windows.Automation.ElementNotEnabledException] {} catch [System.Windows.Automation.ElementNotAvailableException] {}
         Check-Exec $job ('W4CHECK_approved' + [char]10)
@@ -657,6 +690,7 @@ if ($AgentFixture) { . "$PSScriptRoot/review-agent-integration.ps1" }
 if ($SpeedFixture) { . "$PSScriptRoot/review-replay-speed.ps1" }
 if ($ApprovalPathFixture) { . "$PSScriptRoot/review-broadcast-approval.ps1" }
 if ($SessionFixture) { . "$PSScriptRoot/review-session-accept.ps1" }
+if ($P3Fixture) { . "$PSScriptRoot/review-p3-features.ps1" }
 if ($P1Fixture) {
     # The file panel helpers live with the SFTP view; the P1 cards reuse them.
     . "$PSScriptRoot/sftp-view.ps1"
@@ -679,6 +713,19 @@ $layoutStart.Environment['AGENT2SSH_LAYOUT_DIR'] = $layoutState
 if ($env:AGENT2SSH_CONFIG_DIR) {
     $layoutStart.Environment['HOME'] = $env:AGENT2SSH_CONFIG_DIR
     $layoutStart.Environment['USERPROFILE'] = $env:AGENT2SSH_CONFIG_DIR
+    # The only integration path the daemon lets a caller redirect: codebuddy reads this instead
+    # of asking the shell for the user profile, so an isolated write can be tested for real.
+    $isolatedCodebuddy = Join-Path $env:AGENT2SSH_CONFIG_DIR 'codebuddy'
+    # Pin the test process too so the daemon, the app and review-agent-integration.ps1 all
+    # compute the same isolated absolute directory and never inherit a daily CodeBuddy path.
+    $env:CODEBUDDY_CONFIG_DIR = $isolatedCodebuddy
+    if ($AgentFixture) {
+        # The write-isolation test seeds an original .mcp.json before the first configure; the
+        # daemon expects the directory to exist. Create only the directory (no config files), so
+        # the "original file did not exist" first-install assertions still hold.
+        [void][IO.Directory]::CreateDirectory($isolatedCodebuddy)
+    }
+    $layoutStart.Environment['CODEBUDDY_CONFIG_DIR'] = $isolatedCodebuddy
 }
 $app=[Diagnostics.Process]::Start($layoutStart)
 $viewFailed = $false
@@ -712,6 +759,7 @@ try {
     if ($SplitFixture) { Test-SplitView; return }
     if ($WorkspaceFixture) { Test-WorkspaceView; return }
     if ($SessionFixture) { Test-SessionSemantics; return }
+    if ($P3Fixture) { Test-P3Features; return }
     if ($ApprovalPathFixture) { Test-BroadcastApprovalPaths; return }
     if ($SpeedFixture) { Test-ReplaySpeed; return }
     if ($AgentFixture) { Test-AgentIntegration; return }

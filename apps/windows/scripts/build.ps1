@@ -20,11 +20,16 @@ try {
               '--target-dir', "$root/.build/rust", '--no-default-features')
     cargo @rust --bin agent2ssh
     cargo @rust --features daemon --bin agent2ssh-daemon
+    # The MCP server is built here too. Copying it from the target directory without this line
+    # shipped whatever binary happened to be lying there, which is not the current source.
+    cargo @rust --bin agent2ssh-mcp
     # Stamp the build with the commit it came from. Without this the assembly carries only the
     # csproj version, so a package built from an older tree looks identical to a current one —
     # which is exactly how a delivered package once reported the wrong base commit.
-    $commit = (git rev-parse HEAD).Trim()
-    $dirty = [bool](git status --porcelain)
+    # A source tree copied out of a checkout has no .git, and a build must still work there.
+    $commit = try { (git rev-parse HEAD 2>$null).Trim() } catch { '' }
+    if (!$commit) { $commit = 'nogit' }
+    $dirty = try { [bool](git status --porcelain 2>$null) } catch { $false }
     $buildVersion = if ($dirty) { "0.6.0-w10+$commit.dirty" } else { "0.6.0-w10+$commit" }
     dotnet publish $project -c Release --no-restore -o $out `
         -p:Version="$buildVersion" -p:InformationalVersion="$buildVersion"
@@ -32,7 +37,10 @@ try {
 
     $tools = New-Item -ItemType Directory -Path "$out/tools"
     $licenses = New-Item -ItemType Directory -Path "$out/licenses"
-    foreach ($tool in 'agent2ssh','agent2ssh-daemon') {
+    # The MCP server ships too: the Agent integration page registers it into a client's config,
+    # and the daemon resolves its path next to itself, so a package without it cannot configure
+    # any client at all.
+    foreach ($tool in 'agent2ssh','agent2ssh-daemon','agent2ssh-mcp') {
         Copy-Item -LiteralPath ".build/rust/release/$tool.exe" -Destination $tools.FullName
     }
     $vt = '.build/ghostty-vt-1.1.0-x86_64-windows-gnu'

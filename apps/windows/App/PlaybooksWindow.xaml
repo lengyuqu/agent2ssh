@@ -60,6 +60,7 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="名称" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
                     <TextBox Grid.Column="1" x:Name="PlaybookName" AutomationProperties.AutomationId="PlaybookName"
+                             TextChanged="PlaybookFieldChanged"
                              AutomationProperties.Name="Playbook 名称"/>
                 </Grid>
                 <Grid Grid.Row="1" ColumnSpacing="8">
@@ -70,6 +71,7 @@
                     <TextBlock Text="描述" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
                     <TextBox Grid.Column="1" x:Name="PlaybookDescription"
                              AutomationProperties.AutomationId="PlaybookDescription"
+                             TextChanged="PlaybookFieldChanged"
                              AutomationProperties.Name="Playbook 描述"/>
                 </Grid>
                 <Grid Grid.Row="2" ColumnSpacing="8">
@@ -80,6 +82,7 @@
                     <TextBlock Text="标签" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
                     <TextBox Grid.Column="1" x:Name="PlaybookTags" PlaceholderText="逗号分隔"
                              AutomationProperties.AutomationId="PlaybookTags"
+                             TextChanged="PlaybookFieldChanged"
                              AutomationProperties.Name="Playbook 标签"/>
                 </Grid>
                 <Grid Grid.Row="3" RowSpacing="4">
@@ -99,36 +102,49 @@
                         <Button Grid.Column="2" x:Name="PlaybookDryRun" Content="预览风险" Click="DryRunPlaybook"
                                 IsEnabled="False" AutomationProperties.AutomationId="PlaybookDryRun"/>
                     </Grid>
-                    <TextBox Grid.Row="1" x:Name="PlaybookSteps" AcceptsReturn="True" TextWrapping="NoWrap"
+                        <TextBox Grid.Row="1" x:Name="PlaybookSteps" AcceptsReturn="True" TextWrapping="NoWrap"
                              FontFamily="Cascadia Mono" FontSize="12" IsSpellCheckEnabled="False"
+                             TextChanged="PlaybookFieldChanged"
                              AutomationProperties.AutomationId="PlaybookSteps"
                              AutomationProperties.Name="Playbook 步骤"/>
                 </Grid>
-                <Grid Grid.Row="4" ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="主机" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
-                    <ComboBox Grid.Column="1" x:Name="PlaybookHost" HorizontalAlignment="Stretch"
-                              AutomationProperties.AutomationId="PlaybookHost"
-                              AutomationProperties.Name="运行目标主机"/>
-                    <CheckBox Grid.Column="2" x:Name="PlaybookForce" Content="强制"
-                              AutomationProperties.AutomationId="PlaybookForce"/>
-                    <Button Grid.Column="3" x:Name="PlaybookRun" Content="运行" Click="RunPlaybook"
-                            IsEnabled="False" AutomationProperties.AutomationId="PlaybookRun"/>
-                </Grid>
+                <StackPanel Grid.Row="4" Spacing="6">
+                    <TextBox x:Name="PlaybookParams" PlaceholderText="参数（可选）：每行一个 key=value；留空则由 daemon 使用默认值或报缺参"
+                             AutomationProperties.AutomationId="PlaybookParams"
+                             TextChanged="PlaybookFieldChanged"
+                             AutomationProperties.Name="Playbook 参数"/>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="主机" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
+                        <ComboBox Grid.Column="1" x:Name="PlaybookHost" HorizontalAlignment="Stretch"
+                                  AutomationProperties.AutomationId="PlaybookHost"
+                                  AutomationProperties.Name="运行目标主机"/>
+                        <CheckBox Grid.Column="2" x:Name="PlaybookForce" Content="强制"
+                                  AutomationProperties.AutomationId="PlaybookForce"/>
+                        <Button Grid.Column="3" x:Name="PlaybookRun" Content="运行" Click="RunPlaybook"
+                                IsEnabled="False" AutomationProperties.AutomationId="PlaybookRun"/>
+                    </Grid>
+                </StackPanel>
             </Grid>
         </Grid>
         <Border Grid.Row="2" Background="#121822" BorderThickness="0,1,0,0" BorderBrush="#2B3545" Padding="14,8">
-            <ScrollViewer MaxHeight="140" VerticalScrollBarVisibility="Auto">
-                <TextBox x:Name="PlaybookResult" FontFamily="Cascadia Mono" FontSize="11" TextWrapping="Wrap"
+            <StackPanel Spacing="4">
+                <TextBox x:Name="PlaybookBindingStatus" FontSize="11" Foreground="#F0B67F" TextWrapping="Wrap"
                          IsReadOnly="True" BorderThickness="0" Background="Transparent"
-                         AcceptsReturn="True" AutomationProperties.AutomationId="PlaybookResult"
-                         AutomationProperties.Name="Playbook 结果"/>
-            </ScrollViewer>
+                         AutomationProperties.AutomationId="PlaybookBindingStatus"
+                         AutomationProperties.Name="Playbook 预览绑定状态"/>
+                <ScrollViewer MaxHeight="120" VerticalScrollBarVisibility="Auto">
+                    <TextBox x:Name="PlaybookResult" FontFamily="Cascadia Mono" FontSize="11" TextWrapping="Wrap"
+                             IsReadOnly="True" BorderThickness="0" Background="Transparent"
+                             AcceptsReturn="True" AutomationProperties.AutomationId="PlaybookResult"
+                             AutomationProperties.Name="Playbook 结果"/>
+                </ScrollViewer>
+            </StackPanel>
         </Border>
     </Grid>
 </Window>

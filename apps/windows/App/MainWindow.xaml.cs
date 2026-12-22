@@ -59,6 +59,7 @@ public sealed partial class MainWindow : Window
         TerminalLayoutHost.SizeChanged += (_, _) => LayoutPaneSurfaces();
         RenderPaneLayout();
         BindInput();
+        BindPalette();
         BindRemote();
         Root.SizeChanged += (_, _) => OnShellResized();
         reviewClock.Tick += (_, _) => TickReview();

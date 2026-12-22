@@ -85,13 +85,16 @@ public sealed partial class MainWindow
             FilesPanel.Visibility = files ? Visibility.Visible : Visibility.Collapsed;
             bool review = set.Shows(LayoutRegion.Review);
             ReviewSidebar.Visibility = review ? Visibility.Visible : Visibility.Collapsed;
-            ReviewColumn.Width = review && ContentArea.ActualWidth >= 900 ? new GridLength(360) : new GridLength(0);
-            if (review && ReviewColumn.Width.Value == 0)
-            {
-                // Too narrow to dock: overlay the review sidebar over the page instead.
-                ReviewSidebar.Width = Math.Min(360, Math.Max(260, ContentArea.ActualWidth * .8));
-            }
-            else ReviewSidebar.Width = 360;
+            // Dock beside the page only when there is room. Narrow windows overlay the sidebar
+            // across both columns (right aligned) instead of squeezing it into the zero-width
+            // second column, which placed it outside the window.
+            bool docked = review && ContentArea.ActualWidth >= 900;
+            Grid.SetColumn(ReviewSidebar, docked ? 1 : 0);
+            Grid.SetColumnSpan(ReviewSidebar, docked ? 1 : 2);
+            Canvas.SetZIndex(ReviewSidebar, docked ? 1 : 8);
+            ReviewSidebar.HorizontalAlignment = docked ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+            ReviewColumn.Width = docked ? new GridLength(360) : new GridLength(0);
+            ReviewSidebar.Width = docked ? 360 : Math.Min(360, Math.Max(260, ContentArea.ActualWidth * .8));
 
             ModeName.Text = ModeTitle(mode);
             ToolTipService.SetToolTip(LayoutButton, $"布局与工具栏 · Ctrl+Shift+L · 当前{ModeTitle(mode)}模式");

@@ -17,6 +17,15 @@
     <Compile Include="../App/ExecutionModel.cs" LinkBase="App" />
     <!-- The asciicast parser and the broadcast verdicts are pure logic worth pinning. -->
     <Compile Include="../App/AuditCharts.cs" LinkBase="App" />
+    <!-- PW18 / PW25 pure logic: import read-back wording and palette filtering. -->
+    <Compile Include="../App/ConfigSyncModel.cs" LinkBase="App" />
+    <Compile Include="../App/CommandPaletteModel.cs" LinkBase="App" />
+    <!-- P3 batch 2 pure models: WebDAV update rules, container quoting/playbook binding, algo warnings. -->
+    <Compile Include="../App/WebDavModel.cs" LinkBase="App" />
+    <Compile Include="../App/ContainerModel.cs" LinkBase="App" />
+    <Compile Include="../App/SettingsModel.cs" LinkBase="App" />
+    <!-- U5 webhook wording/redaction and draft/result rules. -->
+    <Compile Include="../App/WebhookModel.cs" LinkBase="App" />
     <Content Include="../Fixtures/*.json" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

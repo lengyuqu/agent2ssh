@@ -40,6 +40,7 @@ public sealed partial class MainWindow
     private void ShowManagement(object sender, RoutedEventArgs e)
     {
         Page(ManagementPage);
+        SyncManagementSectionPicker();
         if (client is { } source) _ = LoadManagement(source);
         else if (finding == null) _ = DiscoverHosts();
     }
@@ -55,6 +56,7 @@ public sealed partial class MainWindow
         // The Pivot reports the changed item as the source, not the Pivot itself, so comparing
         // against ManagementTabs would drop every selection change and no page would load.
         if (sender is not Pivot) return;
+        SyncManagementSectionPicker();
         // Paint the newly selected page before the read returns, so its empty state and its
         // controls are readable immediately instead of after a round trip.
         if (ManagementTabs.SelectedIndex == SnippetPaneIndex) PaintSnippets();
@@ -67,6 +69,29 @@ public sealed partial class MainWindow
     }
 
     private void ManagementSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateManagementActions();
+
+    private bool syncingManagementPicker;
+
+    /// <summary>Visible overflow/jump menu for the management sections: at narrow width or high
+    /// DPI the Pivot header scrolls and can hide the first/last tabs. Selecting here changes the
+    /// same Pivot selection, so page state, focus and every PivotItem AutomationId stay intact.</summary>
+    private void ManagementSectionPickerChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (syncingManagementPicker || ManagementTabs == null) return;
+        int index = ManagementSectionPicker.SelectedIndex;
+        if (index >= 0 && index < ManagementTabs.Items.Count && ManagementTabs.SelectedIndex != index)
+            ManagementTabs.SelectedIndex = index;
+    }
+
+    private void SyncManagementSectionPicker()
+    {
+        if (ManagementSectionPicker == null || ManagementTabs == null) return;
+        int index = ManagementTabs.SelectedIndex;
+        if (index < 0 || ManagementSectionPicker.SelectedIndex == index) return;
+        syncingManagementPicker = true;
+        try { ManagementSectionPicker.SelectedIndex = index; }
+        finally { syncingManagementPicker = false; }
+    }
 
     private void ResetManagement()
     {
@@ -84,6 +109,8 @@ public sealed partial class MainWindow
         PassphraseHost.ItemsSource = null;
         HostManagementNotice.Text = "";
         ManagementStatus.Text = "尚未连接本地 daemon";
+        ResetSettings();
+        ResetContainers();
         UpdateManagementActions();
     }
 
@@ -336,13 +363,14 @@ public sealed partial class MainWindow
     }
 
     private async Task<bool> EditDialog(string title, string primary, FrameworkElement fields, Func<Task> apply,
-        CancellationToken ct)
+        CancellationToken ct, string? target = null)
     {
         // Two ContentDialogs on one XamlRoot crash the window inside combase (E_UNEXPECTED), so a
         // second request is refused rather than allowed to race the first. The flag is released
         // only after ShowAsync has returned, which is when the dialog is really gone.
         if (editDialogOpen || closeDialog) return false;
         editDialogOpen = true;
+        string targetText = string.IsNullOrWhiteSpace(target) ? title : target!;
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         AutomationProperties.SetAutomationId(message, "ManagementDialogMessage");
         // A TextBlock's text is not its automation Name; publishing it as help text makes the
@@ -352,59 +380,212 @@ public sealed partial class MainWindow
         var stack = new StackPanel { Spacing = 10 };
         stack.Children.Add(fields);
         stack.Children.Add(message);
+        // In-content stop button: a footer SecondaryButton whose text changes after the dialog
+        // is shown did not reliably deliver SecondaryButtonClick on WinUI 3, and this button
+        // keeps a stable AutomationId while the dialog is open.
+        var stopWait = new Button
+        {
+            Content = "停止等待", Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Left
+        };
+        AutomationProperties.SetAutomationId(stopWait, "ManagementDialogStopWait");
+        AutomationProperties.SetName(stopWait, "停止等待");
+        stack.Children.Add(stopWait);
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot, Title = title, PrimaryButtonText = primary, CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
             Content = new ScrollViewer { Content = stack, Padding = new Thickness(0, 0, 10, 0), MaxHeight = 430 }
         };
-        bool submitting = false, needsRefresh = false;
-        dialog.Closing += (_, args) => args.Cancel = submitting;
-        dialog.PrimaryButtonClick += async (_, args) =>
+        // The confirmation window observes the current daemon connection even when a caller
+        // passed CancellationToken.None: switching daemon/disconnecting cancels the attempt and
+        // is reported differently from an operator choosing to stop waiting.
+        CancellationToken lifecycle = ct.CanBeCanceled ? ct : (review?.Token ?? CancellationToken.None);
+        bool submitting = false, needsRefresh = false, stopRequested = false, closeAfterStop = false, instanceLost = false;
+        bool succeeded = false;
+        CancellationTokenSource? attemptCts = null;
+        int attemptSerial = 0;
+        void RequestStop(bool close)
         {
+            if (!submitting || stopRequested) return;
+            stopRequested = true;
+            closeAfterStop |= close;
+            message.Text = ManagementDialogModel.Stopping();
+            try { attemptCts?.Cancel(); } catch (ObjectDisposedException) { }
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!submitting) return;
+                try
+                {
+                    stopWait.IsEnabled = false;
+                    stopWait.Content = "正在停止…";
+                }
+                catch { }
+            });
+        }
+        stopWait.Click += (_, _) => RequestStop(close: true);
+        dialog.Closing += (_, args) =>
+        {
+            if (!submitting) return;
+            // Clicking close/Esc while a write is in flight is an alternative stop-wait path,
+            // not a silent veto: cancel the local wait, then close once the outcome is known.
+            args.Cancel = true;
+            RequestStop(close: true);
+        };
+        dialog.PrimaryButtonClick += async (sender, args) =>
+        {
+            if (submitting)
+            {
+                args.Cancel = true;
+                return;
+            }
             var deferral = args.GetDeferral();
             args.Cancel = true;
+            succeeded = false;
             submitting = true;
+            needsRefresh = false;
+            stopRequested = false;
+            closeAfterStop = false;
+            int serial = ++attemptSerial;
+            attemptCts?.Dispose();
+            var localCts = CancellationTokenSource.CreateLinkedTokenSource(lifecycle);
+            attemptCts = localCts;
+            var started = Environment.TickCount64;
             dialog.IsPrimaryButtonEnabled = false;
+            stopWait.Content = "停止等待";
+            stopWait.IsEnabled = true;
+            stopWait.Visibility = Visibility.Visible;
+            dialog.CloseButtonText = "关闭";
             fields.IsHitTestVisible = false;
-            message.Text = "正在处理…";
+            message.Text = ManagementDialogModel.Waiting(title, targetText);
+            _ = PumpWait();
+            async Task PumpWait()
+            {
+                try
+                {
+                    while (!localCts.IsCancellationRequested && !stopRequested)
+                    {
+                        await Task.Delay(500, localCts.Token);
+                        if (!submitting || attemptSerial != serial || localCts.IsCancellationRequested || stopRequested) break;
+                        long elapsed = (Environment.TickCount64 - started) / 1000;
+                        if (elapsed < 1) continue;
+                        string text = ManagementDialogModel.WaitingElapsed(title, targetText, elapsed);
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            if (submitting && attemptSerial == serial && !localCts.IsCancellationRequested && !stopRequested)
+                                message.Text = text;
+                        });
+                    }
+                }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+            }
+            bool closeAfter = false;
             try
             {
-                ct.ThrowIfCancellationRequested();
-                await apply();
-                args.Cancel = false;
+                lifecycle.ThrowIfCancellationRequested();
+                localCts.Token.ThrowIfCancellationRequested();
+                var previousAmbient = DaemonClient.DialogCancellation.Value;
+                try
+                {
+                    // Calls made by the apply closure with CancellationToken.None pick this up in
+                    // DaemonClient.Manage, so stopping the wait aborts the HTTP request itself.
+                    DaemonClient.DialogCancellation.Value = localCts.Token;
+                    await apply().WaitAsync(localCts.Token);
+                }
+                finally
+                {
+                    DaemonClient.DialogCancellation.Value = previousAmbient;
+                }
+                if (lifecycle.IsCancellationRequested)
+                {
+                    needsRefresh = true;
+                    closeAfter = true;
+                    args.Cancel = false;
+                    message.Text = ManagementDialogModel.InstanceChanged(title, targetText);
+                }
+                else if (stopRequested || localCts.IsCancellationRequested)
+                {
+                    needsRefresh = true;
+                    args.Cancel = false;
+                    message.Text = ManagementDialogModel.StoppedWaiting(title, targetText);
+                }
+                else
+                {
+                    args.Cancel = false;
+                    succeeded = true;
+                }
             }
             catch (ManagementResultUnknownException ex)
             {
                 needsRefresh = true;
-                message.Text = ex.Message;
+                message.Text = ManagementDialogModel.UnknownResult(ex.Message, title, targetText);
             }
             catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
             {
                 needsRefresh = true;
                 message.Text = $"{ex.Message}\n请关闭窗口并刷新后再核对。";
             }
+            catch (OperationCanceledException) when (localCts.IsCancellationRequested)
+            {
+                needsRefresh = true;
+                closeAfter = closeAfterStop || stopRequested || lifecycle.IsCancellationRequested;
+                args.Cancel = false;
+                message.Text = lifecycle.IsCancellationRequested
+                    ? ManagementDialogModel.InstanceChanged(title, targetText)
+                    : ManagementDialogModel.StoppedWaiting(title, targetText);
+            }
+            catch (DaemonInstanceChangedException)
+            {
+                needsRefresh = true;
+                instanceLost = true;
+                closeAfter = true;
+                args.Cancel = false;
+                message.Text = ManagementDialogModel.InstanceChanged(title, targetText);
+            }
             catch (Exception ex)
             {
-                message.Text = ct.IsCancellationRequested ? "服务已变更，请关闭后重新发现" : ex.Message;
+                needsRefresh = lifecycle.IsCancellationRequested || closeAfterStop;
+                message.Text = lifecycle.IsCancellationRequested ? "服务已变更，请关闭后重新发现" : ex.Message;
+                if (needsRefresh) { closeAfter = lifecycle.IsCancellationRequested || closeAfterStop; args.Cancel = false; }
             }
             finally
             {
+                submitting = false;
                 fields.IsHitTestVisible = true;
-                dialog.IsPrimaryButtonEnabled = !needsRefresh && !ct.IsCancellationRequested;
+                stopWait.Visibility = Visibility.Collapsed;
+                stopWait.IsEnabled = false;
+                dialog.IsPrimaryButtonEnabled = !needsRefresh && !lifecycle.IsCancellationRequested;
+                dialog.CloseButtonText = needsRefresh || lifecycle.IsCancellationRequested ? "关闭" : "取消";
                 // The Closing handler vetoes while a submission is in flight. Clear that flag
                 // before completing the deferral, or the dialog stays up after a successful
                 // apply and every later read of the window fails.
-                submitting = false;
+                if (attemptCts == localCts)
+                {
+                    attemptCts = null;
+                    localCts.Dispose();
+                }
                 deferral.Complete();
+                if (instanceLost && !closed)
+                {
+                    // Rediscover after the dialog callback has released; StopReview cancels the
+                    // connection token and clears every per-instance state.
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (review is { } connection && IsCurrentReview(connection)) RediscoverReview(connection);
+                    });
+                }
             }
         };
-        try { return await dialog.ShowAsync() == ContentDialogResult.Primary; }
+        try
+        {
+            bool accepted = await dialog.ShowAsync() == ContentDialogResult.Primary;
+            return succeeded && accepted;
+        }
         finally { editDialogOpen = false; }
     }
 
     private Task<bool> ConfirmManagement(string title, string primary, string text, Func<Task> apply, CancellationToken ct,
-        FrameworkElement? content = null)
+        FrameworkElement? content = null, string? target = null)
     {
         // The body goes in the dialog's own message block, which is what the error path writes
         // into and what carries the accessible text; `content` adds a table or form above it.
@@ -413,7 +594,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(body, text);
         body.Text = text;
         var fields = content == null ? (FrameworkElement)body : Form(content, body);
-        return EditDialog(title, primary, fields, apply, ct);
+        return EditDialog(title, primary, fields, apply, ct, target);
     }
 
     private static TextBox Field(string id, string header, string? text = null)

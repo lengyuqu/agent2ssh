@@ -70,13 +70,20 @@ public sealed partial class MainWindow
         AgentSkillBlock.Visibility = skills ? Visibility.Visible : Visibility.Collapsed;
         AgentCliBlock.Visibility = cli ? Visibility.Visible : Visibility.Collapsed;
 
-        if (AgentMcpList.ItemsSource is not McpIntegration[] currentMcp || !currentMcp.SequenceEqual(mcpIntegrations))
-            AgentMcpList.ItemsSource = mcpIntegrations.OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
+        var selectedMcpId = (AgentMcpList.SelectedItem as McpIntegration)?.Id;
+        var orderedMcp = mcpIntegrations.OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
+        if (AgentMcpList.ItemsSource is not McpIntegration[] currentMcp || !currentMcp.SequenceEqual(orderedMcp))
+        {
+            AgentMcpList.ItemsSource = orderedMcp;
+            if (selectedMcpId != null)
+                AgentMcpList.SelectedItem = orderedMcp.FirstOrDefault(item => item.Id == selectedMcpId);
+        }
         if (AgentSkillList.ItemsSource is not SkillIntegration[] currentSkill || !currentSkill.SequenceEqual(skillIntegrations))
             AgentSkillList.ItemsSource = skillIntegrations.OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
 
         AgentMcpInstall.IsEnabled = mcp && !agentBusy && AgentMcpList.SelectedItem is McpIntegration;
         AgentMcpRemove.IsEnabled = mcp && !agentBusy && AgentMcpList.SelectedItem is McpIntegration { Configured: true };
+        AgentMcpCopyCommand.IsEnabled = mcp && !agentBusy && AgentMcpList.SelectedItem is McpIntegration;
         AgentSkillInstall.IsEnabled = skills && !agentBusy && AgentSkillList.SelectedItem is SkillIntegration { Detected: true };
         AgentSkillRemove.IsEnabled = skills && !agentBusy && AgentSkillList.SelectedItem is SkillIntegration { Installed: true };
         AgentCliInstall.IsEnabled = cli && !agentBusy && cliPath?.Installed != true;
@@ -95,8 +102,21 @@ public sealed partial class MainWindow
                 ? $"不可用：{string.Join("、", missing)}（daemon 未声明对应能力）"
                 : $"{mcpIntegrations.Length} 个 MCP 客户端 · {skillIntegrations.Length} 个 harness · CLI {cliPath?.State ?? "未知"}");
         AgentMcpDetail.Text = AgentMcpList.SelectedItem is McpIntegration mcpItem
-            ? $"配置文件 {mcpItem.ConfigPath}" + Environment.NewLine + $"状态 {mcpItem.State}" + Environment.NewLine + $"备份 {(mcpItem.BackupPath ?? "（尚未写入，无备份）")}"
+            ? $"配置文件 {mcpItem.ConfigPath}" + Environment.NewLine + $"状态 {mcpItem.State}" + Environment.NewLine + $"备份 {(mcpItem.BackupPath ?? "（原文件不存在，无原始备份；卸载只移除 agent2ssh 条目）")}"
             : "";
+        if (AgentMcpList.SelectedItem is McpIntegration selectedMcp)
+        {
+            string cliPath = System.IO.Path.Combine(AppContext.BaseDirectory, "tools", "agent2ssh.exe");
+            string command = McpRegistrationModel.RegistrationCommand(cliPath, selectedMcp.Id);
+            AgentMcpRecommended.Text = McpRegistrationModel.DescribeRecommended(selectedMcp.RecommendedCommand) + Environment.NewLine +
+                $"注册命令（随包 CLI，PowerShell 引用；仅复制，不自动执行，不含密钥）：{command}";
+        }
+        else
+        {
+            AgentMcpRecommended.Text = "";
+        }
+        ShowText(AgentMcpRecommended, AgentMcpRecommended.Text);
+        AutomationProperties.SetHelpText(AgentMcpDetail, AgentMcpDetail.Text);
         AgentSkillDetail.Text = AgentSkillList.SelectedItem is SkillIntegration skill
             ? $"版本 {skill.Version}\n安装路径 {skill.InstallPath ?? "（尚未安装）"}"
             : "";
@@ -125,14 +145,39 @@ public sealed partial class MainWindow
     private async void RemoveMcp(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || agentBusy || AgentMcpList.SelectedItem is not McpIntegration chosen) return;
-        if (!await ConfirmAgent($"移除 {chosen.Name} 的 MCP 注册？", "移除",
-                $"将从 {chosen.ConfigPath} 中移除 agent2ssh 条目，其他配置保持不变。")) return;
+        string detail = chosen.BackupPath is { } backup
+            ? $"配置文件：{chosen.ConfigPath}\n\n" +
+              $"daemon 保存有首次写入前的原始备份：{backup}\n" +
+              "卸载会恢复该备份的完整原始字节。安装后向同一文件新增的其他 MCP 服务或设置会被覆盖丢失（不是合并式移除）。\n" +
+              "如需保留安装后新增的内容，请先备份该文件，或取消后手动移除 agent2ssh 条目。取消不会修改配置。"
+            : $"配置文件：{chosen.ConfigPath}\n\n" +
+              "安装前该文件不存在（没有原始备份），卸载只移除 agent2ssh 自己的条目；文件中的其他服务与键会保留，空文件才删除。";
+        if (!await ConfirmAgent($"移除 {chosen.Name} 的 MCP 注册？", "移除", detail)) return;
         await RunAgentAction(source, async () =>
         {
             await source.UninstallMcp(chosen.Id, CancellationToken.None);
             mcpIntegrations = await source.McpIntegrations(CancellationToken.None);
             agentNotice = $"已移除 {chosen.Name}";
         });
+    }
+
+    private void CopyMcpCommandClick(object sender, RoutedEventArgs e)
+    {
+        if (agentBusy || AgentMcpList.SelectedItem is not McpIntegration chosen) return;
+        string cliPath = System.IO.Path.Combine(AppContext.BaseDirectory, "tools", "agent2ssh.exe");
+        string command = McpRegistrationModel.RegistrationCommand(cliPath, chosen.Id);
+        try
+        {
+            var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            data.SetText(command);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+            agentNotice = $"已复制 {chosen.Id} 的注册命令（未执行；请在终端手动运行，不含密钥）。";
+        }
+        catch (Exception error)
+        {
+            agentNotice = $"复制注册命令失败 · {error.Message}";
+        }
+        PaintAgentIntegration();
     }
 
     private async void InstallSkill(object sender, RoutedEventArgs e)
@@ -202,15 +247,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task<bool> ConfirmAgent(string title, string confirm, string detail)
-    {
-        if (closeDialog) return false;
-        var accepted = false;
-        await EditDialog(title, confirm, new TextBlock
-        {
-            Text = detail, TextWrapping = TextWrapping.Wrap
-        }, () => { accepted = true; return Task.CompletedTask; }, CancellationToken.None);
-        return accepted;
-    }
+    private Task<bool> ConfirmAgent(string title, string confirm, string detail) =>
+        ConfirmManagement(title, confirm, detail, () => Task.CompletedTask, CancellationToken.None);
 
 }

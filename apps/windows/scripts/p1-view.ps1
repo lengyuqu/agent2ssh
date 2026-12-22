@@ -678,6 +678,10 @@ function Test-P2Surfaces {
     # PW08: the approval sidebar gained a filter row and a batch reject.
     Invoke-Button ApprovalsTab
     Wait-Review { $null -ne (Get-Control ApprovalFilter) } 'PW08: approval filter row'
+    # The posture load repaints the sidebar once it returns; wait for the filter to settle so the
+    # element read a moment ago is still the one on screen.
+    Wait-Ui 1200
+    Wait-Review { $null -ne (Get-Control ApprovalFilter) } 'PW08: approval filter row after settle'
     P1-SetText $window 'ApprovalFilter' 'no-such-host'
     Wait-Ui 500
     $summary = (P1-Control $window 'ApprovalFilterSummary').Current.HelpText
@@ -793,6 +797,47 @@ function Test-P3Surfaces {
     Write-Host 'PASS PW20 recording section and PW23 diagnostics/help surfaces'
 }
 
+
+# Every management section must stay reachable when the window is narrow. The pivot header
+# scrolls, so the check is that each section can be selected and its content becomes visible.
+function Test-NarrowManagementSections {
+    Assert-Fixture
+    $scale = [WindowProbe]::GetDpiForWindow($hw) / 96.0
+    # 970 logical pixels: the default size, and the narrowest this shell is designed for.
+    [void][WindowProbe]::MoveWindow($hw, 40, 30, [int](970 * $scale), [int](690 * $scale), $true)
+    Wait-Ui 1200
+    Invoke-Button ManagementTab
+    Wait-Review { $null -ne (Get-Control ManagementTabs) } 'NM: management page'
+    Wait-Ui 900
+
+    $items = (Get-Control ManagementTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition) |
+        Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::TabItem }
+    $names = @($items | ForEach-Object { $_.Current.Name })
+    Write-Host "NM sections at 970px: $($names -join ' | ')"
+    Assert-View ($names.Count -ge 9) "NM: only $($names.Count) sections are reachable at 970px"
+
+    $reached = 0
+    foreach ($item in $items) {
+        $name = $item.Current.Name
+        try {
+            $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            Wait-Ui 500
+            if ($item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+                $reached++
+            } else {
+                Write-Host "NM: section '$name' could not be selected"
+            }
+        } catch {
+            Write-Host "NM: section '$name' threw: $($_.Exception.Message)"
+        }
+    }
+    Write-Host "NM reachable: $reached / $($names.Count)"
+    Assert-View ($reached -eq $names.Count) "NM: only $reached of $($names.Count) sections were reachable"
+    P1-Snapshot '14-management-narrow'
+    Write-Host "NM PASS all $($names.Count) management sections are reachable at 970px"
+}
+
 function Test-P1View {
     Assert-Fixture
     Test-P1Snippets
@@ -805,6 +850,7 @@ function Test-P1View {
     # import path rebuilds the host list and can move focus.
     Test-P2Surfaces
     Test-P3Surfaces
+    Test-NarrowManagementSections
     Test-P1Contracts
     # Leave nothing live: the shared teardown then closes the window without a confirmation
     # it cannot reliably answer after the assertions have finished.

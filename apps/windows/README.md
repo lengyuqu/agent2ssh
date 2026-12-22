@@ -107,6 +107,24 @@ Win11 x64 原生控制台。WinUI 3 提供窗口和输入法宿主，Ghostty VT 
 
 `Daemon/PtySession.cs` 对每个 PTY 新建 WebSocket 和有界发送队列。二进制分片直接顺序送入 VT，控制消息收齐后解析。connected 后同步实际行列，尺寸单独合并。按键、已提交文本、粘贴、协议回复分别保持消息边界。收到 shutdown 后停发、继续排空输出。接收循环先完成 VT 处理，再读取下一批。UI 只合并绘制，关闭后废弃旧队列。
 
+## P3 第二批：配置快照、WebDAV、容器、复制脱敏、MCP 注册与 Playbook 预演绑定
+
+入口仍是「管理 → 设置与规则…」覆盖层（分类新增 **WebDAV 备份**），不增加管理页横向分段；活动页新增 **容器** 分段。所有新能力先核对 daemon `/health.capabilities`（`config.snapshots`、`config.templates`、`webdav.sync`、`containers.discover`、`redact.clipboard`、`playbooks.dry_run_expected`/`playbooks.run_expected`、`integrations.mcp`、`webhook.test`/`webhook.status`），缺失时隐藏或禁用并在页内明确说明。
+
+- **PW18 配置快照与策略模板（PA11/PA12）**：设置 → 配置与同步可创建带标签快照、恢复（先自动生成 `pre-restore` 回退快照，可「撤销上次操作」并链式回退）、删除（只删快照目录，不改当前配置也不生成回退快照）与查看文件范围/时间；策略模板只覆盖 `policy.toml` 与 `execution_limits.toml`，覆盖前自动生成 `pre-template` 快照并确认。策略与执行限额由 daemon 使用时重新读取，无需重启（实测同 PID 下 production 限流 8 次/分 → 第 9 次 429，切 development 后下一请求 200）。恢复/模板/WebDAV 恢复后回读设置页与主机列表。
+- **PW19 WebDAV 备份（PA10）**：支持保存配置（两个口令只写不读，留空保留、勾选清除、输入新值替换；409 锁定提示先解锁）、测试连接、上传（确认后写入远端）、下载并校验（只生成本地下载 id，不修改本机配置）、恢复已下载的指定备份（缺少/非法 download_id 直接拒绝，绝不改为恢复云端最新）与恢复云端最新备份（独立确认）。恢复前自动创建回退快照并展示 `backup_id`；口令永不出现在界面、响应或日志。
+- **PW21 容器（PA05）**：活动 → 容器 读取 `/containers/runtimes` 与 `/containers?includeStopped=&runtime=`，区分未安装、服务未运行、无容器、探测失败与筛选无匹配；支持搜索、运行时筛选、包含已停止与刷新。仅在探测到「已安装且服务未运行」且用户确认时调用 `POST /containers/start-service`；用 `exec_binary` + 逐参数 `exec_args` 生成 PowerShell 单引号命令（空参数保留为 `''`），仅复制不执行。
+- **PW22 / F23 终端复制脱敏（PA14）**：终端所有复制入口（Ctrl+Shift+C、工具栏、标题菜单）改为异步调用 `POST /redact/clipboard`，仅把成功返回的 `redacted` 写入剪贴板。失败（规则损坏 500、超限 413、断线、旧 daemon 缺能力）时保持原剪贴板并明确提示，绝不静默复制原文；较早请求的回包或切换窗格后的回包不会覆盖新剪贴板。终端显示、PTY 字节与输入法不变。审计脱敏 `/redact/rules` 与复制脱敏规则相互独立，界面已注明。
+- **PW12 Agent 集成**：`recommended_command` 按可选字段兼容读取并显示为 MCP 服务程序路径；「复制注册命令」使用随包 `tools\agent2ssh.exe` 与 PowerShell 引用生成 `& '...agent2ssh.exe' integrate add '<client_id>'`（不含密钥、不自动执行）。移除确认按是否存在首次写入前备份分别说明：有备份时明确警告会恢复备份原始字节，安装后新增的其他服务/设置将被覆盖丢失，不再承诺「其他配置保持不变」；无备份时说明只移除 agent2ssh 条目。
+- **PW14 Playbook 预演与运行绑定**：窗口加载原始定义 JSON 作为 `expected_playbook`，预演与运行使用同一份完整定义、参数 map、主机与强制选项。预演成功才启用「运行」，每次运行后再次需要预演；任何编辑、参数/主机/强制选项变化、切换、保存、删除或 409 都会使绑定失效，409 后重新加载最新定义但不执行；响应不明只提示核对，不自动重发。缺少任一 `playbooks.*_expected` 能力时禁用对应操作。
+- **命令面板与第一批遗留修复**：MCP 工具目录补齐为 Rust 注册表全部 76 项并给出模块跳转（回车复制工具名并打开对应模块，不调用工具）；结果项可访问名称为「标题 · 说明」；后台刷新保留当前选择；新增「容器」「WebDAV 备份」入口。设置覆盖层打开时屏蔽全局布局/终端快捷键，输入法组合中 Esc 只取消组合；daemon 切换时关闭并清空覆盖层、快照/模板/WebDAV 状态与旧导入预览，加载失败或 404 时清空旧数据并禁用操作。配置导入预览绑定路径+文件内容哈希，改路径、清空、替换文件、完成一次导入后失效，重复确认不会重复 POST；回读区分「全部已生效 / 部分生效 / 未生效（没有更改写入）」。
+- **U5 / W3R-13 Webhook 测试投递与最近投递结果**：设置 → Webhook 通知区分「配置已保存」「本次测试结果」「最近一次业务投递」。测试只使用已保存目标：草稿未保存时先提示保存；确认框显示脱敏目标（仅 scheme/host/port）与配置修订前缀；用户明确确认后携带 `expected_revision` 调用一次 `POST /webhook/test`，双击/停止等待/断线都不会自动重发。他端在确认期间改配置时 daemon 返回 409 `webhook_config_changed`、不发送，客户端重读最新配置并要求重新确认。结果按 `delivery.result` 展示 2xx 成功、HTTP 500、连接失败、10 秒超时与结果未知；`GET /webhook/status` 的 `last_test`/`last_business` 分槽展示，未配置、已停用或未订阅不会显示绿色成功，daemon 重启后记录清空而配置与修订保留。旧 daemon 无 `webhook.test`/`webhook.status` 能力时仍可保存配置，测试与状态区按能力禁用并说明。签名密钥不回显，留空保留与未知事件保留逻辑不变。
+- **仍是范围外或后端限制**：Windows 原生终端目前仍只管理高亮规则，不应用高亮渲染（界面文案已如实说明，保持原始字节与 ANSI 语义）；未知 SSH 算法在保存前给出明确未知算法警告与二次确认（客户端对照传输层算法清单），确认保存仍可能导致新连接失败，需「恢复默认」；新版 daemon 已声明 `webdav.expected_target`，但 WinUI 上传与恢复请求尚未携带该字段（已实测确认后他端改目标会按新目标上传，属待修复的错目标风险，见 71 号回执）。
+
+`scripts/review-p3b.ps1` 为隔离真机验收：自动启动回环 OpenSSH 容器、回环 WebDAV 夹具（`scripts/fixture-webdav.py`，只监听 127.0.0.1，支持 Basic 认证与故障注入 `PUT /__ctl/*`）及隔离 daemon/配置目录，操作真实 WinUI 覆盖层与 Playbook 窗口，覆盖快照/模板/WebDAV/MCP/容器/复制脱敏/审批定位/Playbook 绑定与 409 重放保护；不读取或修改真实 SSH 配置、真实 MCP 配置或真实容器。
+
+2026-12-21 在 Windows 11 x64（WinR9）上用 `review-p3b.ps1` 验证通过（6 组 PASS、0 SKIP，脚本输出见 `artifacts/P3B dev run30/review-p3b.log` 与同目录 `shots/`，运行包与最终交付包的核心二进制 SHA-256 完全一致）；`scripts/review-p3.ps1` 第一批回归通过；`scripts/test-pty.ps1 -Review -Container` 通过；`Tests` 模型测试通过；`cargo test ... --test native_p3_contract` 7/8 通过，`pa10_webdav_first_save_and_restart_without_master_password` 在 Windows 上因 daemon 重启时报告「daemon instance record exists」失败（共享 daemon 测试/环境问题，客户端未修改）。
+
 ## 隔离复验
 
 从仓库根按下文构建 `$package`。需要 PowerShell 7.3+、WSL2 Ubuntu、非 root 用户、可访问 Windows 临时目录及回环转发。Linux 端需有 OpenSSH server、ssh-keygen、Bash、Python 3、vim、tmux 和 less。测试脚本使用单独配置、两个别名、一次性密钥及高位端口，不停用现有服务。Linux 夹具优先读取 `/usr/sbin/sshd`，也支持在 Ubuntu 26.04 x64 把同发行版的 openssh-server 和 libwrap0 用 `dpkg-deb -x` 解到 `~/.cache/agent2ssh-w3/`。不需要启动系统 sshd 服务。

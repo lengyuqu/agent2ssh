@@ -164,6 +164,34 @@ public sealed partial class MainWindow
     private async void OnKey(object sender, KeyRoutedEventArgs e)
     {
         bool ctrl = Held(VirtualKey.Control), shift = Held(VirtualKey.Shift), alt = Held(VirtualKey.Menu);
+        // PW25 / PW18: the command palette and the settings overlay are reachable in every
+        // layout mode, including when every rail and toolbar has been collapsed.
+        if (PaletteKey(e.Key, ctrl, shift, alt)) { e.Handled = true; return; }
+        // Global settings shortcut: reachable from terminal/activity/management and every layout
+        // mode, including when the rail and toolbars are collapsed. It only opens/focuses the
+        // existing settings overlay; the management page keeps its button too.
+        // 0xBC is VK_OEM_COMMA on a US layout (Windows.System.VirtualKey does not expose it by name).
+        if (ctrl && !shift && !alt && (int)e.Key == 0xBC)
+        {
+            e.Handled = true;
+            if (paletteOpen) ClosePalette();
+            if (settingsOpen) FocusSettingsCategoryItem();
+            else OpenSettings("config");
+            return;
+        }
+        if (settingsOpen)
+        {
+            // Modal settings surface: only Esc (to close) and focused-control input pass. Global
+            // layout/terminal chords must not change the page underneath, and while an input is
+            // composing Esc belongs to the IME, not to the overlay.
+            if (SettingsKey(e.Key, ctrl, shift, alt)) { e.Handled = true; return; }
+            if (ctrl || alt || e.Key is VirtualKey.F6 or VirtualKey.F11) { e.Handled = true; return; }
+            return;
+        }
+        // The open palette owns keys while it is not composing, so typing and chords cannot leak
+        // into the terminal or trigger layout shortcuts underneath.
+        if (paletteOpen) return;
+        if (SettingsKey(e.Key, ctrl, shift, alt)) { e.Handled = true; return; }
         // Layout keys run before the terminal sees the key, but never while an IME owns
         // the composition or a modal dialog is open.
         if (LayoutKey(e.Key, ctrl, shift, alt))

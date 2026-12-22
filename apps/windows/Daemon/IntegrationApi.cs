@@ -17,13 +17,34 @@ internal sealed record McpIntegration(
     bool Configured,
     [property: JsonPropertyName("needs_rebind")] bool NeedsRebind,
     [property: JsonPropertyName("config_path")] string ConfigPath,
-    [property: JsonPropertyName("backup_path")] string? BackupPath)
+    [property: JsonPropertyName("backup_path")] string? BackupPath,
+    [property: JsonPropertyName("recommended_command")] string? RecommendedCommand = null)
 {
     internal string State => !Detected ? "未检测到"
         : NeedsRebind ? "需重绑"
         : Configured ? "已配置" : "未配置";
 
+    /// <summary>`recommended_command` is the MCP server **program** path, not a full shell
+    /// command; older daemons omit it, so it is optional.</summary>
+    internal bool HasRecommendedCommand => !string.IsNullOrWhiteSpace(RecommendedCommand);
+
     public override string ToString() => $"{Name} · {State}";
+}
+
+/// <summary>PW12 registration command helpers. The command uses the CLI shipped beside the
+/// client and quotes for PowerShell; it carries no secrets and is only copied, never run.</summary>
+internal static class McpRegistrationModel
+{
+    internal static string PowerShellQuote(string value) => "'" + value.Replace("'", "''") + "'";
+
+    internal static string RegistrationCommand(string cliPath, string clientId) =>
+        $"& {PowerShellQuote(cliPath)} integrate add {PowerShellQuote(clientId)}";
+
+    /// <summary>The command only makes sense when the daemon names its MCP server program.</summary>
+    internal static string DescribeRecommended(string? recommendedCommand) =>
+        string.IsNullOrWhiteSpace(recommendedCommand)
+            ? "旧版 daemon 未返回 recommended_command（MCP 服务程序路径），无法确认注册目标；仍可用随包 CLI 生成命令。"
+            : $"MCP 服务程序（recommended_command）：{recommendedCommand}";
 }
 
 /// <summary>
