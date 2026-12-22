@@ -1063,8 +1063,10 @@ X-Agent2SSH-Signature: sha256=<hex-encoded-signature>
 
 - Webhook 是非阻塞的，发送失败不会影响主流程
 - HTTP 客户端超时为 10 秒
-- 错误信息输出到 stderr
+- 错误日志只记录结果分类、状态码与受控原因，不写完整 URL、签名密钥、真实命令或接收端正文
 - 可以通过 MCP 工具 `ssh_webhook_config` 或 Daemon API `GET/PUT /webhook/config` 动态管理
+- `GET/PUT /webhook/config` 返回配置修订 `revision`；`POST /webhook/test` 需携带确认时的 `expected_revision`，不一致返回 409 且不发送；`GET /webhook/status` 查询最近一次测试与真实业务投递结果（仅内存保存，重启清空）
+- 空 URL 等同于未配置/停用；`events` 为空只表示未订阅任何业务事件，显式测试仍会验证已保存目标
 - 文件不存在时 Webhook 功能不启用
 
 ---

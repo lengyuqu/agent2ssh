@@ -43,8 +43,9 @@ use agent2ssh::keys::{
 use agent2ssh::limits::{load_execution_limits, ExecutionLimitRejection, ExecutionLimiter};
 use agent2ssh::netcatty_import::{import_netcatty_core, ImportOptions, ImportReport};
 use agent2ssh::notify::{
-    fire_webhook, load_webhook_config, notify_approval_pending, save_webhook_config, WebhookConfig,
-    WebhookEvent,
+    fire_webhook, load_webhook_config, notify_approval_pending, save_webhook_config,
+    send_webhook_test, webhook_config_view, webhook_status, WebhookConfig, WebhookConfigView,
+    WebhookEvent, WebhookStatus, WebhookTestError, WebhookTestResponse,
 };
 use agent2ssh::playbook::{
     delete_playbook_core, dry_run_playbook_definition, list_playbooks_core, load_playbook_core,
@@ -1616,7 +1617,8 @@ async fn health() -> Json<serde_json::Value> {
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
-                         "approval.mode", "local-environments.list"],
+                         "approval.mode", "local-environments.list",
+                         "webhook.test", "webhook.status"],
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
         // a PID read from *a* config dir, and the listener that answers may
@@ -5132,20 +5134,89 @@ async fn webdav_restore_handler(
 async fn get_webhook_config(
     State(_s): State<AppState>,
     Extension(_auth): Extension<AuthContext>,
-) -> Result<Json<WebhookConfig>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Json<WebhookConfigView>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    Ok(Json(load_webhook_config().unwrap_or_default()))
+    let config = load_webhook_config().unwrap_or_default();
+    Ok(Json(webhook_config_view(&config)))
 }
 
 async fn set_webhook_config(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Json(config): Json<WebhookConfig>,
-) -> Result<Json<WebhookConfig>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Json<WebhookConfigView>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
     save_webhook_config(&config).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(config))
+    Ok(Json(webhook_config_view(&config)))
+}
+
+#[derive(Deserialize, Default)]
+struct WebhookTestBody {
+    #[serde(default)]
+    expected_revision: Option<String>,
+}
+
+async fn test_webhook(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<WebhookTestBody>,
+) -> Result<Json<WebhookTestResponse>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let expected_revision = body
+        .expected_revision
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody::coded(
+                    "webhook_expected_revision_required",
+                    "expected_revision from GET /webhook/config is required",
+                )),
+            )
+        })?;
+    send_webhook_test(expected_revision)
+        .await
+        .map(Json)
+        .map_err(|error| match error {
+            WebhookTestError::ConfigChanged { .. } => (
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded(
+                    "webhook_config_changed",
+                    "webhook configuration changed since it was confirmed; reload and confirm again",
+                )),
+            ),
+            WebhookTestError::NotConfigured => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody::coded(
+                    "webhook_not_configured",
+                    "no webhook URL is configured; save a target before testing",
+                )),
+            ),
+            WebhookTestError::InvalidTarget => (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorBody::coded(
+                    "webhook_invalid_target",
+                    "the saved webhook URL is not a valid http:// or https:// target",
+                )),
+            ),
+            WebhookTestError::Encoding(message) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorBody::coded("webhook_test_failed", message)),
+            ),
+        })
+}
+
+async fn get_webhook_status(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<WebhookStatus>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    Ok(Json(webhook_status()))
 }
 
 // ── Playbooks ─────────────────────────────────────────────────────────────────
@@ -7855,6 +7926,8 @@ async fn main() -> anyhow::Result<()> {
             "/webhook/config",
             get(get_webhook_config).put(set_webhook_config),
         )
+        .route("/webhook/test", post(test_webhook))
+        .route("/webhook/status", get(get_webhook_status))
         .route(
             "/health-snapshot",
             get(get_health_snapshot).post(post_health_snapshot),
@@ -9007,7 +9080,6 @@ denied_commands = ["rm *"]
     }
 
     #[test]
-    #[test]
     fn container_responses_report_a_reason_when_nothing_is_available() {
         let runtimes = container_runtimes_response(Vec::new());
         assert_eq!(runtimes["selected"], serde_json::Value::Null);
@@ -9025,6 +9097,7 @@ denied_commands = ["rm *"]
         assert_eq!(genuine["reason"], serde_json::Value::Null);
     }
 
+    #[test]
     fn health_declares_the_p1_contract_capabilities() {
         with_temp_config(|| {
             let body = tokio::runtime::Runtime::new().unwrap().block_on(health()).0;
@@ -9036,6 +9109,8 @@ denied_commands = ["rm *"]
                 "netcatty.import",
                 "sftp.terminal.read",
                 "sftp.terminal.resume",
+                "webhook.test",
+                "webhook.status",
             ] {
                 assert!(
                     capabilities.iter().any(|value| value == expected),

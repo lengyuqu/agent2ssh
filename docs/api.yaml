@@ -739,6 +739,82 @@ components:
           items: { type: string }
         secret: { type: string, nullable: true }
 
+    WebhookConfigView:
+      type: object
+      required: [url, events, secret, revision]
+      description: >-
+        Saved webhook configuration as returned by `GET/PUT /webhook/config`.
+        `revision` is a deterministic 32-hex-character digest of the exact
+        url/events/secret contents; send it as `expected_revision` to
+        `POST /webhook/test`. It changes whenever any of those fields changes
+        and is stable across daemon restarts.
+      properties:
+        url: { type: string, nullable: true }
+        events:
+          type: array
+          items: { type: string }
+        secret: { type: string, nullable: true }
+        revision: { type: string, description: "Opaque 32-hex revision of the saved configuration." }
+
+    WebhookDeliveryResult:
+      type: string
+      enum: [delivered, http_error, connect_failed, timeout, unknown]
+      description: >-
+        `delivered` = receiver answered 2xx; `http_error` = receiver answered
+        non-2xx (see `http_status`); `connect_failed` = connection failed
+        before a response; `timeout` = the 10-second delivery timeout expired;
+        `unknown` = transport failed after the request may have been sent, so
+        the receiver may or may not have processed it.
+
+    WebhookDeliveryRecord:
+      type: object
+      required: [kind, event, at, result, http_status, reason]
+      description: >-
+        One recorded delivery result. Contains no signing secret, full target
+        URL, real command or receiver response body.
+      properties:
+        kind: { type: string, enum: [test, business] }
+        event: { type: string, description: "`webhook_test` for a test delivery; the business event name otherwise." }
+        at: { type: string, format: date-time, description: "Completion time, RFC 3339 UTC." }
+        result: { $ref: "#/components/schemas/WebhookDeliveryResult" }
+        http_status: { type: integer, nullable: true, description: "Receiver HTTP status when a response arrived." }
+        reason: { type: string, nullable: true, description: "Controlled failure reason; null on `delivered`." }
+
+    WebhookTestRequest:
+      type: object
+      required: [expected_revision]
+      properties:
+        expected_revision:
+          type: string
+          description: "The `revision` from the configuration the user confirmed; must match the saved snapshot or the daemon answers 409 without sending."
+
+    WebhookTestResponse:
+      type: object
+      required: [revision, delivery]
+      description: >-
+        HTTP 200 only means the synthetic test attempt ran once. Receiver
+        success is `delivery.result == "delivered"`.
+      properties:
+        revision: { type: string, description: "Configuration revision used for this attempt." }
+        delivery: { $ref: "#/components/schemas/WebhookDeliveryRecord" }
+
+    WebhookStatus:
+      type: object
+      required: [revision, configured, last_test, last_business]
+      description: >-
+        In-memory latest delivery results for the current saved configuration
+        revision. Both slots are null after a daemon restart or before any
+        matching delivery; records from an older revision are hidden.
+      properties:
+        revision: { type: string, description: "Current saved configuration revision." }
+        configured: { type: boolean, description: "True when the saved URL is non-empty." }
+        last_test:
+          allOf: [{ $ref: "#/components/schemas/WebhookDeliveryRecord" }]
+          nullable: true
+        last_business:
+          allOf: [{ $ref: "#/components/schemas/WebhookDeliveryRecord" }]
+          nullable: true
+
     Playbook:
       type: object
       description: >-
@@ -2065,6 +2141,13 @@ paths:
                       same settings snapshot used for the operation.
                       `containers.discover` advertises
                       `GET /containers/runtimes` and `GET /containers`.
+                      `webhook.test` advertises `POST /webhook/test`, an
+                      explicitly confirmed synthetic delivery to the saved
+                      target guarded by the config revision. `webhook.status`
+                      advertises `GET /webhook/status`, the read-only in-memory
+                      latest test and business delivery results for the current
+                      revision (both null after a daemon restart). The two
+                      capabilities are independent.
                       An absent array advertises no capabilities.
                     example: [secrets.unlock, hosts.write, hosts.import_path, hosts.fingerprint, keys.manage, passphrase-cache.write]
                   config_dir_available: { type: boolean }
@@ -6932,12 +7015,19 @@ paths:
 
   /webhook/config:
     get:
-      summary: Get webhook notification configuration
+      summary: Get webhook notification configuration and its revision
+      description: >-
+        Returns the saved configuration plus a deterministic `revision` digest
+        of its exact URL, events and secret. The revision is unchanged across
+        daemon restarts until the saved contents change. Reading performs no
+        outbound request. As before, this route returns the saved `secret` for
+        the settings round-trip; the new `/webhook/test` and `/webhook/status`
+        responses never include the secret or the target URL.
       responses:
         "200":
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/WebhookConfig" }
+              schema: { $ref: "#/components/schemas/WebhookConfigView" }
         "401":
           description: Missing or invalid bearer token.
           content:
@@ -6945,6 +7035,12 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
     put:
       summary: Set webhook notification configuration
+      description: >-
+        Requires the unrestricted admin token. Saves `webhook.toml` and returns
+        the saved configuration with its new `revision` digest. Saving never
+        sends a test delivery. Stored results from an older revision are hidden
+        immediately; callers must use the returned revision when confirming a
+        test.
       requestBody:
         required: true
         content:
@@ -6954,7 +7050,7 @@ paths:
         "200":
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/WebhookConfig" }
+              schema: { $ref: "#/components/schemas/WebhookConfigView" }
         "401":
           description: Missing or invalid bearer token.
           content:
@@ -6978,6 +7074,139 @@ paths:
               schema: { type: string }
         "500":
           description: "`webhook.toml` could not be written."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /webhook/test:
+    post:
+      summary: Send one revision-confirmed synthetic webhook test delivery
+      description: >-
+        Requires the unrestricted admin token (`webhook.test`). Reads the saved
+        configuration once and compares its deterministic `revision` with
+        `expected_revision` before doing anything else. A missing revision is
+        400 `webhook_expected_revision_required`; a mismatch (the target,
+        events or secret changed since confirmation, including another client
+        saving a new target) is 409 `webhook_config_changed` and **no request is
+        sent** — the caller must reload and confirm again. An absent or empty
+        URL is 400 `webhook_not_configured`; a non-http(s) target is 400
+        `webhook_invalid_target`. The test ignores the business `events`
+        subscription list: it always targets the saved URL to verify the
+        receiver, but never represents a real approval, command or audit event.
+        The synthetic payload is a generic JSON `WebhookEvent` with
+        `"event":"webhook_test"`, `"test":true`, host `agent2ssh` and a
+        synthetic command string (or a Slack Block Kit message titled
+        `Agent2SSH: Webhook Test` for `hooks.slack.com` URLs). It reuses the
+        same HMAC-SHA256 `X-Agent2SSH-Signature` header and 10-second timeout
+        as real deliveries.
+
+        HTTP 200 means the control request executed exactly one attempt, not
+        that the receiver accepted it: inspect `delivery.result`
+        (`delivered` = receiver 2xx, `http_error` = non-2xx with
+        `http_status`, `connect_failed` = no response/connection failed,
+        `timeout` = 10-second timeout, `unknown` = failed after the request may
+        have been sent). The endpoint never retries automatically and never
+        allows the caller to supply a different URL. The response contains no
+        secret, full URL, real command or receiver body. The result is stored
+        as `last_test` only if the current config still has the same revision
+        when delivery completes; a late result for an older revision is
+        dropped and never overwrites the new configuration state. If the
+        config changes while the request is in flight, the response still
+        carries the revision that was used so clients can discard it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WebhookTestRequest" }
+      responses:
+        "200":
+          description: The test attempt ran once. Check `delivery.result` for receiver success.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebhookTestResponse" }
+        "400":
+          description: >-
+            Missing/blank `expected_revision` (`webhook_expected_revision_required`),
+            no saved target (`webhook_not_configured`), or the saved target is not an
+            http(s) URL (`webhook_invalid_target`). No outbound request is sent for
+            any of these refusals.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: >-
+            `expected_revision` does not match the saved configuration
+            (`webhook_config_changed`). No request is sent; reload
+            `GET /webhook/config`, show the target again and ask for
+            confirmation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The body did not declare `application/json`.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The body parsed as JSON but did not match the request schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: "`webhook_test_failed` — the synthetic payload could not be encoded; no request was sent."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /webhook/status:
+    get:
+      summary: Read latest webhook test and business delivery results
+      description: >-
+        Requires the unrestricted admin token (`webhook.status`). Read-only and
+        makes no outbound request. `revision` is the current saved config's
+        revision and `configured` is true only when a non-empty URL is saved.
+        `last_test` and `last_business` are separate slots and never overwrite
+        each other. Each record contains the kind (`test` or `business`), event
+        name (`webhook_test` for a test), completion time `at` (RFC 3339 UTC),
+        `result` (`delivered`, `http_error`, `connect_failed`, `timeout` or
+        `unknown`), nullable receiver `http_status`, and a nullable controlled
+        `reason`. Records contain no secret, full URL, real command or receiver
+        body.
+
+        Results are kept in daemon process memory only: after a restart both
+        slots are `null` until a new delivery (or an explicitly confirmed test)
+        completes. No record also appears when no delivery has been attempted
+        for the current revision. An absent/empty URL is the disabled state —
+        business events are skipped and test refuses with
+        `webhook_not_configured`; a business event not listed in `events` is
+        unsubscribed and makes no request and leaves `last_business` unchanged.
+        Records written under an older revision are hidden; a result completing
+        after the config changed is discarded rather than overwriting the new
+        configuration state. Concurrent deliveries in the same slot are
+        serialized in completion order: the later completion replaces the
+        earlier one. Reading this route never changes either slot.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebhookStatus" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires the unrestricted admin token; a scoped token gets 403.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

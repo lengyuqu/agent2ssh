@@ -14,6 +14,131 @@ fn default_events() -> Vec<String> {
     vec!["approval_required".to_string()]
 }
 
+/// HTTP timeout used for every outbound webhook delivery (business and test).
+pub const WEBHOOK_DELIVERY_TIMEOUT_SECS: u64 = 10;
+
+/// Outcome of one outbound webhook attempt, as observed by the sender.
+///
+/// `Delivered` means the receiver answered 2xx. `HttpError` means it answered
+/// another HTTP status (`http_status` carries it). `ConnectFailed` means no
+/// response was received because the connection could not be established.
+/// `Timeout` means the request exceeded the 10-second client timeout. `Unknown`
+/// covers a transport failure after the request may already have been sent, so
+/// the receiver may or may not have processed it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookDeliveryResult {
+    Delivered,
+    HttpError,
+    ConnectFailed,
+    Timeout,
+    Unknown,
+}
+
+impl WebhookDeliveryResult {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+            Self::HttpError => "http_error",
+            Self::ConnectFailed => "connect_failed",
+            Self::Timeout => "timeout",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// One recorded webhook delivery result. Contains only controlled fields: no
+/// target URL, signing secret, command or receiver body.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebhookDeliveryRecord {
+    /// `"test"` for `POST /webhook/test` or `"business"` for a real event.
+    pub kind: String,
+    /// `"webhook_test"` for a test delivery; the event name otherwise.
+    pub event: String,
+    /// RFC 3339 UTC completion time (millisecond precision).
+    pub at: String,
+    pub result: WebhookDeliveryResult,
+    pub http_status: Option<u16>,
+    pub reason: Option<String>,
+}
+
+/// Response shape of `GET/PUT /webhook/config`: the saved config plus a stable
+/// revision digest of its exact contents. The revision changes whenever the
+/// URL, events or secret change and is never derived from file metadata.
+#[derive(Debug, Clone, Serialize)]
+pub struct WebhookConfigView {
+    #[serde(flatten)]
+    pub config: WebhookConfig,
+    pub revision: String,
+}
+
+/// In-memory latest-result view returned by `GET /webhook/status`.
+#[derive(Debug, Clone, Serialize)]
+pub struct WebhookStatus {
+    pub revision: String,
+    pub configured: bool,
+    pub last_test: Option<WebhookDeliveryRecord>,
+    pub last_business: Option<WebhookDeliveryRecord>,
+}
+
+/// Response of `POST /webhook/test`. HTTP 200 only means the test request
+/// executed once; receiver success is `delivery.result == "delivered"`.
+#[derive(Debug, Clone, Serialize)]
+pub struct WebhookTestResponse {
+    pub revision: String,
+    pub delivery: WebhookDeliveryRecord,
+}
+
+#[cfg(feature = "daemon")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebhookTestError {
+    ConfigChanged { current_revision: String },
+    NotConfigured,
+    InvalidTarget,
+    Encoding(String),
+}
+
+/// Stable 128-bit revision digest of a webhook config's exact contents.
+pub fn webhook_config_revision(config: &WebhookConfig) -> String {
+    use sha2::{Digest, Sha256};
+
+    fn feed(hasher: &mut Sha256, tag: u8, value: Option<&str>) {
+        hasher.update([tag]);
+        match value {
+            Some(text) => {
+                hasher.update([1]);
+                hasher.update((text.len() as u64).to_le_bytes());
+                hasher.update(text.as_bytes());
+            }
+            None => hasher.update([0]),
+        }
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"agent2ssh-webhook-config-v1");
+    feed(&mut hasher, b'u', config.url.as_deref());
+    hasher.update(b"e");
+    hasher.update((config.events.len() as u64).to_le_bytes());
+    for event in &config.events {
+        hasher.update((event.len() as u64).to_le_bytes());
+        hasher.update(event.as_bytes());
+    }
+    feed(&mut hasher, b's', config.secret.as_deref());
+    hex::encode(&hasher.finalize()[..16])
+}
+
+pub fn webhook_config_view(config: &WebhookConfig) -> WebhookConfigView {
+    WebhookConfigView {
+        revision: webhook_config_revision(config),
+        config: config.clone(),
+    }
+}
+
+#[cfg(feature = "daemon")]
+fn effective_webhook_url(config: &WebhookConfig) -> Option<&str> {
+    config.url.as_deref().filter(|url| !url.trim().is_empty())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebhookEvent {
     pub event: String,
@@ -62,7 +187,286 @@ pub fn save_webhook_config(config: &WebhookConfig) -> Result<()> {
     // Drop the cached value so this process reads the new config immediately,
     // independent of filesystem mtime granularity.
     WEBHOOK_CACHE.invalidate();
+    #[cfg(feature = "daemon")]
+    {
+        // Results produced under an older revision are meaningless for the new
+        // target/subscription; drop them eagerly. Other processes' writes are
+        // filtered on read by the same revision comparison.
+        let revision = webhook_config_revision(config);
+        let mut state = webhook_status_lock();
+        if state
+            .last_test
+            .as_ref()
+            .is_some_and(|stored| stored.revision != revision)
+        {
+            state.last_test = None;
+        }
+        if state
+            .last_business
+            .as_ref()
+            .is_some_and(|stored| stored.revision != revision)
+        {
+            state.last_business = None;
+        }
+    }
     Ok(())
+}
+
+#[cfg(feature = "daemon")]
+#[derive(Debug, Clone)]
+struct StoredWebhookDelivery {
+    revision: String,
+    record: WebhookDeliveryRecord,
+}
+
+#[cfg(feature = "daemon")]
+#[derive(Default)]
+struct WebhookStatusState {
+    last_test: Option<StoredWebhookDelivery>,
+    last_business: Option<StoredWebhookDelivery>,
+}
+
+#[cfg(feature = "daemon")]
+fn webhook_status_state() -> &'static std::sync::Mutex<WebhookStatusState> {
+    static STATE: std::sync::OnceLock<std::sync::Mutex<WebhookStatusState>> =
+        std::sync::OnceLock::new();
+    STATE.get_or_init(|| std::sync::Mutex::new(WebhookStatusState::default()))
+}
+
+#[cfg(feature = "daemon")]
+fn webhook_status_lock() -> std::sync::MutexGuard<'static, WebhookStatusState> {
+    webhook_status_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Read the latest test and business delivery results without making any
+/// outbound request. Results live in this daemon process's memory only: after
+/// a restart both slots are `None`. Records written under an older config
+/// revision are hidden here, so a late result can never surface for the
+/// current configuration.
+#[cfg(feature = "daemon")]
+pub fn webhook_status() -> WebhookStatus {
+    let config = load_webhook_config().unwrap_or_default();
+    let revision = webhook_config_revision(&config);
+    let configured = effective_webhook_url(&config).is_some();
+    let state = webhook_status_lock();
+    let last_test = state
+        .last_test
+        .as_ref()
+        .filter(|stored| stored.revision == revision)
+        .map(|stored| stored.record.clone());
+    let last_business = state
+        .last_business
+        .as_ref()
+        .filter(|stored| stored.revision == revision)
+        .map(|stored| stored.record.clone());
+    WebhookStatus {
+        revision,
+        configured,
+        last_test,
+        last_business,
+    }
+}
+
+#[cfg(feature = "daemon")]
+#[derive(Debug, Clone)]
+struct WebhookDeliveryOutcome {
+    result: WebhookDeliveryResult,
+    http_status: Option<u16>,
+    reason: Option<String>,
+}
+
+#[cfg(feature = "daemon")]
+const WEBHOOK_TEST_EVENT: &str = "webhook_test";
+#[cfg(feature = "daemon")]
+const WEBHOOK_TEST_COMMAND: &str =
+    "Agent2SSH webhook delivery test (synthetic; no command was executed)";
+
+#[cfg(feature = "daemon")]
+async fn post_webhook_payload(
+    url: &str,
+    secret: Option<&str>,
+    body: Vec<u8>,
+    timeout: std::time::Duration,
+) -> WebhookDeliveryOutcome {
+    let signature = secret
+        .filter(|value| !value.is_empty())
+        .map(|value| compute_signature(&body, value));
+    let client = match reqwest::Client::builder().timeout(timeout).build() {
+        Ok(client) => client,
+        Err(_) => {
+            return WebhookDeliveryOutcome {
+                result: WebhookDeliveryResult::Unknown,
+                http_status: None,
+                reason: Some("could not build the HTTP client; outcome unknown".into()),
+            }
+        }
+    };
+    let mut request = client.post(url).header("Content-Type", "application/json");
+    if let Some(signature) = signature {
+        request = request.header("X-Agent2SSH-Signature", format!("sha256={signature}"));
+    }
+    match request.body(body).send().await {
+        Ok(response) => {
+            let status = response.status();
+            if status.is_success() {
+                WebhookDeliveryOutcome {
+                    result: WebhookDeliveryResult::Delivered,
+                    http_status: Some(status.as_u16()),
+                    reason: None,
+                }
+            } else {
+                WebhookDeliveryOutcome {
+                    result: WebhookDeliveryResult::HttpError,
+                    http_status: Some(status.as_u16()),
+                    reason: Some(format!("receiver returned HTTP {}", status.as_u16())),
+                }
+            }
+        }
+        Err(error) => {
+            if error.is_timeout() {
+                WebhookDeliveryOutcome {
+                    result: WebhookDeliveryResult::Timeout,
+                    http_status: None,
+                    reason: Some(format!(
+                        "request timed out after {} ms",
+                        timeout.as_millis()
+                    )),
+                }
+            } else if error.is_connect() {
+                WebhookDeliveryOutcome {
+                    result: WebhookDeliveryResult::ConnectFailed,
+                    http_status: None,
+                    reason: Some("connection failed before a response was received".into()),
+                }
+            } else {
+                WebhookDeliveryOutcome {
+                    result: WebhookDeliveryResult::Unknown,
+                    http_status: None,
+                    reason: Some(
+                        "request failed after it may have been sent; delivery outcome unknown"
+                            .into(),
+                    ),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "daemon")]
+fn log_webhook_delivery_outcome(kind: &str, event: &str, outcome: &WebhookDeliveryOutcome) {
+    if outcome.result == WebhookDeliveryResult::Delivered {
+        return;
+    }
+    let status = outcome
+        .http_status
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| "-".to_string());
+    let reason = outcome.reason.as_deref().unwrap_or("-");
+    // Deliberately no URL, secret, command or receiver body.
+    eprintln!(
+        "[webhook] {kind} {event} delivery failed: result={} http_status={status} reason={reason}",
+        outcome.result.as_str()
+    );
+}
+
+#[cfg(feature = "daemon")]
+fn build_webhook_body(url: &str, event: &WebhookEvent, test: bool) -> serde_json::Result<Vec<u8>> {
+    let payload = if url.contains("hooks.slack.com") {
+        format_slack_message(event)
+    } else {
+        let mut value = serde_json::to_value(event)?;
+        if test {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("test".to_string(), serde_json::Value::Bool(true));
+            }
+        }
+        value
+    };
+    serde_json::to_vec(&payload)
+}
+
+#[cfg(feature = "daemon")]
+fn webhook_test_event() -> WebhookEvent {
+    WebhookEvent {
+        event: WEBHOOK_TEST_EVENT.to_string(),
+        host: "agent2ssh".to_string(),
+        command: WEBHOOK_TEST_COMMAND.to_string(),
+        approval_id: None,
+        risk_level: None,
+        exit_code: None,
+        remote_outcome_unknown: None,
+    }
+}
+
+#[cfg(feature = "daemon")]
+fn record_webhook_delivery(
+    kind: &str,
+    event: &str,
+    revision: &str,
+    outcome: &WebhookDeliveryOutcome,
+) -> WebhookDeliveryRecord {
+    let record = WebhookDeliveryRecord {
+        kind: kind.to_string(),
+        event: event.to_string(),
+        at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        result: outcome.result.clone(),
+        http_status: outcome.http_status,
+        reason: outcome.reason.clone(),
+    };
+    let mut state = webhook_status_lock();
+    let current = load_webhook_config().unwrap_or_default();
+    if webhook_config_revision(&current) == revision {
+        let stored = StoredWebhookDelivery {
+            revision: revision.to_string(),
+            record: record.clone(),
+        };
+        if kind == "test" {
+            state.last_test = Some(stored);
+        } else {
+            state.last_business = Some(stored);
+        }
+    }
+    record
+}
+
+/// Execute one explicitly confirmed test delivery against the saved webhook
+/// target. The config is read once; `expected_revision` must match that exact
+/// snapshot or nothing is sent. The test event is synthetic (`webhook_test`,
+/// plus `"test": true` in generic JSON) and never represents a real approval,
+/// command or audit record.
+#[cfg(feature = "daemon")]
+pub async fn send_webhook_test(
+    expected_revision: &str,
+) -> Result<WebhookTestResponse, WebhookTestError> {
+    let config = load_webhook_config().unwrap_or_default();
+    let revision = webhook_config_revision(&config);
+    if revision != expected_revision {
+        return Err(WebhookTestError::ConfigChanged {
+            current_revision: revision,
+        });
+    }
+    let url = effective_webhook_url(&config)
+        .ok_or(WebhookTestError::NotConfigured)?
+        .to_string();
+    let parsed = reqwest::Url::parse(&url).map_err(|_| WebhookTestError::InvalidTarget)?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(WebhookTestError::InvalidTarget);
+    }
+    let event = webhook_test_event();
+    let body = build_webhook_body(&url, &event, true)
+        .map_err(|error| WebhookTestError::Encoding(error.to_string()))?;
+    let outcome = post_webhook_payload(
+        &url,
+        config.secret.as_deref(),
+        body,
+        std::time::Duration::from_secs(WEBHOOK_DELIVERY_TIMEOUT_SECS),
+    )
+    .await;
+    log_webhook_delivery_outcome("test", &event.event, &outcome);
+    let delivery = record_webhook_delivery("test", &event.event, &revision, &outcome);
+    Ok(WebhookTestResponse { revision, delivery })
 }
 
 /// Send a notification about a pending approval request.
@@ -83,9 +487,9 @@ pub async fn notify_approval_pending(
         None => return Ok(()),
     };
 
-    let url = match &config.url {
-        Some(u) if !u.is_empty() => u.clone(),
-        _ => return Ok(()),
+    let url = match effective_webhook_url(&config) {
+        Some(u) => u.to_string(),
+        None => return Ok(()),
     };
 
     // Check if event type is in the subscribed events list
@@ -93,6 +497,7 @@ pub async fn notify_approval_pending(
         return Ok(());
     }
 
+    let revision = webhook_config_revision(&config);
     let redacted_command = crate::store::redact_sensitive_text(command);
 
     // Format payload: Slack Block Kit for Slack URLs, plain JSON otherwise
@@ -116,39 +521,10 @@ pub async fn notify_approval_pending(
     };
 
     let body = serde_json::to_vec(&payload)?;
-
-    // Compute HMAC-SHA256 signature if secret is set
-    let signature = config
-        .secret
-        .as_ref()
-        .filter(|s| !s.is_empty())
-        .map(|s| compute_signature(&body, s));
-
-    // POST with timeout (fire-and-forget via spawned task)
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()?;
-
-    let mut req = client.post(&url).header("Content-Type", "application/json");
-
-    if let Some(sig) = signature {
-        req = req.header("X-Agent2SSH-Signature", format!("sha256={}", sig));
-    }
-
-    match req.body(body).send().await {
-        Ok(resp) => {
-            if !resp.status().is_success() {
-                eprintln!(
-                    "[webhook] approval notification POST {} returned status {}",
-                    url,
-                    resp.status()
-                );
-            }
-        }
-        Err(e) => {
-            eprintln!("[webhook] approval notification POST {} failed: {}", url, e);
-        }
-    }
+    let timeout = std::time::Duration::from_secs(WEBHOOK_DELIVERY_TIMEOUT_SECS);
+    let outcome = post_webhook_payload(&url, config.secret.as_deref(), body, timeout).await;
+    log_webhook_delivery_outcome("business", "approval_required", &outcome);
+    let _ = record_webhook_delivery("business", "approval_required", &revision, &outcome);
 
     Ok(())
 }
@@ -232,9 +608,9 @@ pub async fn fire_webhook(event: WebhookEvent) -> Result<()> {
         None => return Ok(()),
     };
 
-    let url = match &config.url {
-        Some(u) if !u.is_empty() => u.clone(),
-        _ => return Ok(()),
+    let url = match effective_webhook_url(&config) {
+        Some(u) => u.to_string(),
+        None => return Ok(()),
     };
 
     // Check if event type is in the subscribed events list
@@ -242,53 +618,20 @@ pub async fn fire_webhook(event: WebhookEvent) -> Result<()> {
         return Ok(());
     }
 
+    let revision = webhook_config_revision(&config);
     let mut event = event;
     event.command = crate::store::redact_sensitive_text(&event.command);
-
-    // Format payload: Slack Block Kit for Slack URLs, plain JSON otherwise
-    let payload = if url.contains("hooks.slack.com") {
-        format_slack_message(&event)
-    } else {
-        serde_json::to_value(&event)?
-    };
-
-    let body = serde_json::to_vec(&payload)?;
-
-    // Compute HMAC-SHA256 signature if secret is set
-    let signature = config
-        .secret
-        .as_ref()
-        .filter(|s| !s.is_empty())
-        .map(|s| compute_signature(&body, s));
-
-    // POST with timeout (fire-and-forget via spawned task)
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()?;
-
-    let mut req = client.post(&url).header("Content-Type", "application/json");
-
-    if let Some(sig) = signature {
-        req = req.header("X-Agent2SSH-Signature", format!("sha256={}", sig));
-    }
-
-    match req.body(body).send().await {
-        Ok(resp) => {
-            if !resp.status().is_success() {
-                eprintln!("[webhook] POST {} returned status {}", url, resp.status());
-            }
-        }
-        Err(e) => {
-            eprintln!("[webhook] POST {} failed: {}", url, e);
-        }
-    }
-
+    let body = build_webhook_body(&url, &event, false)?;
+    let timeout = std::time::Duration::from_secs(WEBHOOK_DELIVERY_TIMEOUT_SECS);
+    let outcome = post_webhook_payload(&url, config.secret.as_deref(), body, timeout).await;
+    log_webhook_delivery_outcome("business", &event.event, &outcome);
+    let _ = record_webhook_delivery("business", &event.event, &revision, &outcome);
     Ok(())
 }
 
 /// Format event as Slack Block Kit message.
 ///
-/// The only production caller is [`fire_webhook`], which is itself
+/// The production callers are [`fire_webhook`] and [`send_webhook_test`], both
 /// `#[cfg(feature = "daemon")]`. In a `--no-default-features` build there is
 /// therefore no caller at all, and the `#[allow(dead_code)]` below is
 /// load-bearing rather than a leftover: dropping it brings back
@@ -298,6 +641,7 @@ pub async fn fire_webhook(event: WebhookEvent) -> Result<()> {
 #[allow(dead_code)]
 fn format_slack_message(event: &WebhookEvent) -> serde_json::Value {
     let event_name = match (event.event.as_str(), event.remote_outcome_unknown) {
+        ("webhook_test", _) => "Webhook Test",
         ("approval_required", _) => "Approval Required",
         ("exec_blocked", _) => "Command Blocked",
         ("exec_completed", Some(true)) => "SSH Outcome Unknown",
@@ -733,5 +1077,80 @@ mod tests {
         // Should return Ok without attempting HTTP (URL is unreachable, so
         // if it tried, it would still return Ok but take longer)
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_webhook_config_revision_tracks_exact_contents() {
+        let base = WebhookConfig {
+            url: Some("http://127.0.0.1:9/hook".into()),
+            events: vec!["approval_required".into(), "exec_completed".into()],
+            secret: Some("top-secret-value".into()),
+        };
+        let revision = webhook_config_revision(&base);
+        assert_eq!(revision.len(), 32, "128-bit hex revision");
+        assert_eq!(revision, webhook_config_revision(&base.clone()));
+        assert!(!revision.contains("top-secret"));
+
+        let mut changed_url = base.clone();
+        changed_url.url = Some("http://127.0.0.1:10/hook".into());
+        assert_ne!(revision, webhook_config_revision(&changed_url));
+
+        let mut changed_events = base.clone();
+        changed_events.events = vec!["exec_completed".into(), "approval_required".into()];
+        assert_ne!(revision, webhook_config_revision(&changed_events));
+
+        let mut changed_secret = base.clone();
+        changed_secret.secret = Some("other-secret".into());
+        assert_ne!(revision, webhook_config_revision(&changed_secret));
+
+        let mut cleared_secret = base.clone();
+        cleared_secret.secret = None;
+        assert_ne!(revision, webhook_config_revision(&cleared_secret));
+
+        // Empty and absent URLs are distinct revisions, though both are unconfigured.
+        let mut none_url = base.clone();
+        none_url.url = None;
+        let mut empty_url = base;
+        empty_url.url = Some(String::new());
+        assert_ne!(
+            webhook_config_revision(&none_url),
+            webhook_config_revision(&empty_url)
+        );
+    }
+
+    #[cfg(feature = "daemon")]
+    #[test]
+    fn test_webhook_test_payload_is_explicitly_synthetic() {
+        let event = webhook_test_event();
+        let generic = build_webhook_body("http://127.0.0.1:9/hook", &event, true).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&generic).unwrap();
+        assert_eq!(value["event"], "webhook_test");
+        assert_eq!(value["test"], true);
+        assert_eq!(value["host"], "agent2ssh");
+        assert!(value["command"]
+            .as_str()
+            .unwrap()
+            .contains("synthetic; no command was executed"));
+        assert!(value.get("approval_id").is_none());
+        assert!(value.get("risk_level").is_none());
+        assert!(value.get("exit_code").is_none());
+        assert!(value.get("remote_outcome_unknown").is_none());
+
+        let slack =
+            build_webhook_body("https://hooks.slack.com/services/T/B/x", &event, true).unwrap();
+        let slack: serde_json::Value = serde_json::from_slice(&slack).unwrap();
+        assert_eq!(
+            slack["blocks"][0]["text"]["text"],
+            "Agent2SSH: Webhook Test"
+        );
+        assert!(slack.get("blocks").is_some());
+
+        let mut business_event = event;
+        business_event.event = "exec_completed".into();
+        let business =
+            build_webhook_body("http://127.0.0.1:9/hook", &business_event, false).unwrap();
+        let business: serde_json::Value = serde_json::from_slice(&business).unwrap();
+        assert_eq!(business["event"], "exec_completed");
+        assert!(business.get("test").is_none());
     }
 }

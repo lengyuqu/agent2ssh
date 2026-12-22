@@ -354,6 +354,8 @@ fn p3_capabilities_are_declared_and_new_routes_require_admin() {
         "containers.discover",
         "playbooks.run_expected",
         "playbooks.dry_run_expected",
+        "webhook.test",
+        "webhook.status",
     ] {
         assert!(
             capabilities.contains(expected),
@@ -370,7 +372,7 @@ fn p3_capabilities_are_declared_and_new_routes_require_admin() {
     assert_eq!(response.status().as_u16(), 401);
 
     let scoped = isolated.seed_scoped_token();
-    let cases: [(&str, &str, Option<Value>); 8] = [
+    let cases: [(&str, &str, Option<Value>); 10] = [
         ("GET", "/config/snapshots", None),
         ("POST", "/config/snapshots", Some(json!({"label": "x"}))),
         ("GET", "/config/templates", None),
@@ -383,6 +385,12 @@ fn p3_capabilities_are_declared_and_new_routes_require_admin() {
         ("PUT", "/webdav/config", Some(json!({"enabled": false}))),
         ("GET", "/containers/runtimes", None),
         ("GET", "/containers", None),
+        ("GET", "/webhook/status", None),
+        (
+            "POST",
+            "/webhook/test",
+            Some(json!({"expected_revision": "x"})),
+        ),
     ];
     for (method, path, body) in cases {
         let (status, value) = api(daemon, scoped, method, path, body);

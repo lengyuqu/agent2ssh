@@ -163,8 +163,10 @@ allowed hosts/tags 过滤。修改 gate、主机、策略、脱敏/高亮、算�
 | POST | `/secrets/unlock` | 显式初始化或解锁凭据库，要求管理令牌 |
 | GET | `/prompts/pending` | 列出等待回答的 prompt |
 | POST | `/prompts/respond` | 回答一个待处理 prompt |
-| GET | `/webhook/config` | 获取 Webhook 配置 |
+| GET | `/webhook/config` | 获取 Webhook 配置与修订标识 |
 | PUT | `/webhook/config` | 更新 Webhook 配置 |
+| POST | `/webhook/test` | 发送一次按修订确认的合成测试投递（`webhook.test`） |
+| GET | `/webhook/status` | 查询最近测试与真实业务投递结果（`webhook.status`） |
 | GET | `/events/stream` | SSE 实时事件流 |
 | GET | `/webdav/status` | 查看版本化便携配置同步状态 |
 | GET | `/ssh-sync/diff` | 与 `~/.ssh/config` 对比 |
@@ -952,6 +954,25 @@ curl -X PUT -H "$AUTH" \
 当 URL 包含 `hooks.slack.com` 时，自动使用 Slack Block Kit 格式发送消息。配置了 `secret` 时，请求头包含 `X-Agent2SSH-Signature: sha256=<hex>` 签名。
 
 普通 SSH `/exec` 因 daemon 关闭而中断时，`exec_completed` webhook 会携带 `remote_outcome_unknown`：`true` 表示命令可能已发送、远端结果未知；`false` 表示关闭前尚未发送命令。结果未知时不要自动重试。
+
+### 测试投递与最近结果
+
+`GET/PUT /webhook/config` 现在额外返回确定性 `revision`（URL、事件列表与密钥内容的 32 位十六进制摘要；内容不变则跨重启稳定）。`PUT` 保存本身不发送任何请求。
+
+显式确认后测试已保存目标（不会使用调用方另传的 URL）：
+
+```bash
+curl -X POST -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"expected_revision":"<GET/PUT /webhook/config 返回的 revision>"}' \
+  http://127.0.0.1:7722/webhook/test
+```
+
+- HTTP 200 只表示测试请求执行了一次；接收端是否成功看 `delivery.result`：`delivered`（2xx）、`http_error`（非 2xx，带 `http_status`）、`connect_failed`、`timeout`（10 秒超时）、`unknown`（可能已发出但结果未知）。不会自动重试。
+- 409 `webhook_config_changed`：目标/事件/密钥在确认后被改动，**未发送**，需重新读取配置并确认。
+- 400 `webhook_expected_revision_required` / `webhook_not_configured` / `webhook_invalid_target`：缺少修订、未配置（含空 URL 的停用状态）或 URL 非 http(s)，均未发送。
+- 测试发送合成事件 `webhook_test`（普通 JSON 带 `"test": true`，Slack 标题为 `Webhook Test`），复用同一 HMAC 签名与 10 秒超时，忽略业务 `events` 订阅过滤，不代表真实审批、命令或审计事件。
+
+`GET /webhook/status` 只读且不外发请求，返回当前 `revision`、`configured`，以及分槽的 `last_test` / `last_business`（互不覆盖）。记录字段为 `kind`、`event`、`at`（RFC 3339 UTC）、`result`、`http_status`、`reason`；结果只保存在 daemon 进程内存中，重启后两槽均为 `null`。旧配置修订下完成的结果会被丢弃，不覆盖新配置状态；同槽并发投递按完成顺序更新。未订阅的业务事件不发送也不更新状态。新接口响应与日志不含签名密钥、完整 URL、真实命令或接收端正文。
 
 其他事件不包含该字段——四个非 `exec_completed` 的构造点都写 `None`，而值为 `None` 时默认 JSON 载荷直接省略这个键。Slack 卡片只用它给 `exec_completed` 挑标题文案（"SSH Outcome Unknown" / "SSH Command Not Sent" / "Command Completed"），别的事件即便带上它也不改变输出。
 
