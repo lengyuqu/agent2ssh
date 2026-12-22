@@ -1001,7 +1001,7 @@ async fn http_hosts_list_returns_valid_json_array() {
 /// requires a full process lifecycle. Instead we treat the source as the
 /// canonical tool registry and assert on its structure.
 #[test]
-fn mcp_tool_list_contains_exactly_76_tools() {
+fn mcp_tool_list_contains_exactly_78_tools() {
     let registry = include_str!("../src/bin/agent2ssh_mcp/tools.rs");
     // Every tool entry carries a top-level `"name": "..."`; nothing else in the
     // file uses that exact shape (property schemas name their fields without
@@ -1009,8 +1009,8 @@ fn mcp_tool_list_contains_exactly_76_tools() {
     let tool_count = registry.matches("\"name\": \"").count();
 
     assert_eq!(
-        tool_count, 76,
-        "Expected exactly 76 MCP tools, found {tool_count}. \
+        tool_count, 78,
+        "Expected exactly 78 MCP tools, found {tool_count}. \
          If you added or removed a tool, update this count and the expected list below."
     );
 }
@@ -1032,6 +1032,8 @@ fn mcp_tool_list_contains_all_expected_names() {
         "ssh_exec_compare",
         "ssh_audit",
         "ssh_audit_export",
+        "ssh_sftp_read",
+        "ssh_sftp_write",
         "ssh_sftp_ls",
         "ssh_sftp_stat",
         "ssh_sftp_mkdir",
@@ -1125,6 +1127,8 @@ fn mcp_call_tool_handler_covers_all_tools() {
         "ssh_exec_compare",
         "ssh_audit",
         "ssh_audit_export",
+        "ssh_sftp_read",
+        "ssh_sftp_write",
         "ssh_sftp_ls",
         "ssh_sftp_stat",
         "ssh_sftp_mkdir",
@@ -1797,6 +1801,8 @@ fn mcp_tools_match_skills_md_documentation() {
         "ssh_exec_compare",
         "ssh_audit",
         "ssh_audit_export",
+        "ssh_sftp_read",
+        "ssh_sftp_write",
         "ssh_sftp_ls",
         "ssh_sftp_stat",
         "ssh_sftp_mkdir",
@@ -1962,7 +1968,8 @@ fn risk_tiers_match_mcp_tool_registry() {
     // The published read-only tier. `ssh_webhook_config` is the only tool that
     // also appears in `WRITE`, because it exposes both a `(get)` and a `(set)`
     // form.
-    const READ_ONLY: [&str; 34] = [
+    const READ_ONLY: [&str; 35] = [
+        "ssh_sftp_read",
         "ssh_list_hosts",
         "ssh_list_daemons",
         "ssh_ping",
@@ -2000,7 +2007,8 @@ fn risk_tiers_match_mcp_tool_registry() {
     ];
 
     // The published write tier.
-    const WRITE: [&str; 38] = [
+    const WRITE: [&str; 39] = [
+        "ssh_sftp_write",
         "ssh_exec",
         "ssh_exec_multi",
         "ssh_exec_compare",

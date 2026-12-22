@@ -317,7 +317,7 @@ fn trust_or_verify_host_fingerprint(
 
 fn probe_host_fingerprint(host: &HostProfile, timeout_secs: u64) -> Result<(String, String)> {
     let mut session = Session::new()?;
-    let tcp = connect_transport(host, timeout_secs, 0)?;
+    let tcp = connect_transport(host, timeout_secs, 0, None)?;
     tcp.set_read_timeout(Some(Duration::from_secs(timeout_secs)))?;
     tcp.set_write_timeout(Some(Duration::from_secs(timeout_secs)))?;
     session.set_tcp_stream(tcp);
@@ -1231,28 +1231,52 @@ fn connect_direct_tcp(host: &HostProfile, timeout_secs: u64) -> Result<TcpStream
     connect_tcp_address(&host.host, host.port.unwrap_or(22), timeout_secs)
 }
 
-fn resolve_jump_host(name: &str) -> Result<HostProfile> {
-    load_config()?
+fn resolve_jump_host(
+    name: &str,
+    snapshot: Option<&crate::types::AppConfig>,
+) -> Result<HostProfile> {
+    let loaded;
+    let config = match snapshot {
+        Some(config) => config,
+        None => {
+            loaded = load_config()?;
+            &loaded
+        }
+    };
+    config
         .hosts
-        .into_iter()
+        .iter()
         .find(|host| host.name == name)
+        .cloned()
         .ok_or_else(|| anyhow!("unknown jump host profile: {name}"))
 }
 
-fn resolve_proxy(id: &str) -> Result<ProxyProfile> {
-    load_config()?
+fn resolve_proxy(id: &str, snapshot: Option<&crate::types::AppConfig>) -> Result<ProxyProfile> {
+    let loaded;
+    let config = match snapshot {
+        Some(config) => config,
+        None => {
+            loaded = load_config()?;
+            &loaded
+        }
+    };
+    config
         .proxies
-        .into_iter()
+        .iter()
         .find(|proxy| proxy.id == id)
+        .cloned()
         .ok_or_else(|| anyhow!("unknown proxy profile: {id}"))
 }
 
-fn proxy_for_host(host: &HostProfile) -> Result<Option<ProxyProfile>> {
+fn proxy_for_host(
+    host: &HostProfile,
+    snapshot: Option<&crate::types::AppConfig>,
+) -> Result<Option<ProxyProfile>> {
     host.proxy_id
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(resolve_proxy)
+        .map(|id| resolve_proxy(id, snapshot))
         .transpose()
 }
 
@@ -1262,6 +1286,7 @@ fn connect_via_jump_to(
     target_port: u16,
     timeout_secs: u64,
     depth: usize,
+    snapshot: Option<&crate::types::AppConfig>,
 ) -> Result<TcpStream> {
     let jump_name = host
         .jump_host
@@ -1269,8 +1294,8 @@ fn connect_via_jump_to(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| anyhow!("missing jump host profile for '{}'", host.name))?;
-    let jump = resolve_jump_host(jump_name)?;
-    let (jump_session, _) = connect_embedded_ssh_inner(&jump, timeout_secs, depth + 1)
+    let jump = resolve_jump_host(jump_name, snapshot)?;
+    let (jump_session, _) = connect_embedded_ssh_inner(&jump, timeout_secs, depth + 1, snapshot)
         .with_context(|| format!("failed to connect jump host '{jump_name}'"))?;
     jump_session.set_blocking(true);
     let channel = jump_session
@@ -1318,13 +1343,19 @@ fn connect_via_jump_to(
     Ok(client)
 }
 
-fn connect_via_jump(host: &HostProfile, timeout_secs: u64, depth: usize) -> Result<TcpStream> {
+fn connect_via_jump(
+    host: &HostProfile,
+    timeout_secs: u64,
+    depth: usize,
+    snapshot: Option<&crate::types::AppConfig>,
+) -> Result<TcpStream> {
     connect_via_jump_to(
         host,
         &host.host,
         host.port.unwrap_or(22),
         timeout_secs,
         depth,
+        snapshot,
     )
 }
 
@@ -1333,6 +1364,7 @@ fn connect_proxy_endpoint(
     proxy: &ProxyProfile,
     timeout_secs: u64,
     depth: usize,
+    snapshot: Option<&crate::types::AppConfig>,
 ) -> Result<TcpStream> {
     let mut stream = if host
         .jump_host
@@ -1340,7 +1372,7 @@ fn connect_proxy_endpoint(
         .map(str::trim)
         .is_some_and(|value| !value.is_empty())
     {
-        connect_via_jump_to(host, &proxy.host, proxy.port, timeout_secs, depth)?
+        connect_via_jump_to(host, &proxy.host, proxy.port, timeout_secs, depth, snapshot)?
     } else {
         connect_tcp_address(&proxy.host, proxy.port, timeout_secs)?
     };
@@ -1351,14 +1383,21 @@ fn connect_proxy_endpoint(
     Ok(stream)
 }
 
-fn connect_transport(host: &HostProfile, timeout_secs: u64, depth: usize) -> Result<TcpStream> {
-    if let Some(proxy) = proxy_for_host(host)? {
-        return connect_proxy_endpoint(host, &proxy, timeout_secs, depth).with_context(|| {
-            format!(
-                "failed to connect '{}' through {} proxy '{}'",
-                host.name, proxy.protocol, proxy.name
-            )
-        });
+fn connect_transport(
+    host: &HostProfile,
+    timeout_secs: u64,
+    depth: usize,
+    snapshot: Option<&crate::types::AppConfig>,
+) -> Result<TcpStream> {
+    if let Some(proxy) = proxy_for_host(host, snapshot)? {
+        return connect_proxy_endpoint(host, &proxy, timeout_secs, depth, snapshot).with_context(
+            || {
+                format!(
+                    "failed to connect '{}' through {} proxy '{}'",
+                    host.name, proxy.protocol, proxy.name
+                )
+            },
+        );
     }
     if host
         .jump_host
@@ -1366,7 +1405,7 @@ fn connect_transport(host: &HostProfile, timeout_secs: u64, depth: usize) -> Res
         .map(str::trim)
         .is_some_and(|value| !value.is_empty())
     {
-        connect_via_jump(host, timeout_secs, depth)
+        connect_via_jump(host, timeout_secs, depth, snapshot)
     } else {
         connect_direct_tcp(host, timeout_secs)
     }
@@ -1792,8 +1831,8 @@ impl Drop for ExecChannel {
         if self.owned || self.finished {
             return;
         }
-        // Best effort. If the peer is wedged the bounded close times out and
-        // aborts the connection, which is then rightly gone for everyone.
+        // Best effort. If the peer is wedged the leased close times out
+        // without aborting another borrower's connection.
         self.session.set_timeout(LEASE_RELEASE_TIMEOUT_MS);
         let _ = self.channel.close();
     }
@@ -1901,12 +1940,35 @@ pub(crate) fn run_command_capture_on(
         .exec(command)
         .map_err(|error| map_shutdown_error(error, shutdown.as_ref(), Some(&exec.session), true))?;
     if let Some(data) = stdin {
-        exec.channel.write_all(data).map_err(|error| {
-            map_shutdown_error(error, shutdown.as_ref(), Some(&exec.session), true)
-        })?;
-        exec.channel.send_eof().map_err(|error| {
-            map_shutdown_error(error, shutdown.as_ref(), Some(&exec.session), true)
-        })?;
+        if let Err(error) = exec.channel.write_all(data) {
+            // A command such as head can exit while the input is still being
+            // written. A received exit status is authoritative; drain the
+            // remaining output instead of converting a completed exec to a
+            // transport error.
+            if exec.channel.exit_status().is_err() {
+                return Err(map_shutdown_error(
+                    error,
+                    shutdown.as_ref(),
+                    Some(&exec.session),
+                    true,
+                ));
+            }
+        }
+    }
+    // A capture has no interactive input producer. Close only the sending
+    // direction even when the caller supplied no bytes, unless the server
+    // has already confirmed that the command exited.
+    if exec.channel.exit_status().is_err() {
+        if let Err(error) = exec.channel.send_eof() {
+            if exec.channel.exit_status().is_err() {
+                return Err(map_shutdown_error(
+                    error,
+                    shutdown.as_ref(),
+                    Some(&exec.session),
+                    true,
+                ));
+            }
+        }
     }
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
@@ -2102,6 +2164,7 @@ fn connect_embedded_ssh_inner(
     host: &HostProfile,
     timeout_secs: u64,
     depth: usize,
+    snapshot: Option<&crate::types::AppConfig>,
 ) -> Result<(Session, String)> {
     if depth > 4 {
         return Err(anyhow!(
@@ -2113,7 +2176,7 @@ fn connect_embedded_ssh_inner(
     // T2-12: Resolve jump chain and detect cycles before connecting.
     // Only check at the top-level call (depth 0) to avoid redundant checks
     // for each recursive jump hop — the chain is validated once upfront.
-    if depth == 0 {
+    if depth == 0 && snapshot.is_none() {
         if let Err(e) = crate::jump_chain::resolve_jump_chain(host) {
             return Err(anyhow!("jump chain validation failed: {e}"));
         }
@@ -2127,7 +2190,7 @@ fn connect_embedded_ssh_inner(
         .map(ToOwned::to_owned);
 
     let mut session = Session::new()?;
-    let tcp = connect_transport(host, timeout_secs, depth)?;
+    let tcp = connect_transport(host, timeout_secs, depth, snapshot)?;
     tcp.set_read_timeout(Some(Duration::from_secs(timeout_secs)))?;
     tcp.set_write_timeout(Some(Duration::from_secs(timeout_secs)))?;
     session.set_tcp_stream(tcp);
@@ -2185,7 +2248,17 @@ fn connect_embedded_ssh_inner(
 }
 
 pub fn connect_embedded_ssh(host: &HostProfile, timeout_secs: u64) -> Result<Session> {
-    connect_embedded_ssh_inner(host, timeout_secs, 0).map(|(session, _)| session)
+    connect_embedded_ssh_inner(host, timeout_secs, 0, None).map(|(session, _)| session)
+}
+
+/// Retained connections are identified by the same immutable routing profile
+/// used by every jump and proxy lookup during their connection establishment.
+pub(crate) fn connect_embedded_ssh_with_config(
+    host: &HostProfile,
+    timeout_secs: u64,
+    config: &crate::types::AppConfig,
+) -> Result<Session> {
+    connect_embedded_ssh_inner(host, timeout_secs, 0, Some(config)).map(|(session, _)| session)
 }
 
 // The daemon publishes challenges from its blocking SSH workers. The transport
@@ -2779,7 +2852,7 @@ fn run_terminal(
     event_tx: &mpsc::Sender<TerminalEvent>,
     attachment: Option<tokio::sync::oneshot::Sender<Session>>,
 ) -> Result<()> {
-    let (session, auth_method) = connect_embedded_ssh_inner(&host, 60, 0)?;
+    let (session, auth_method) = connect_embedded_ssh_inner(&host, 60, 0, None)?;
     let username = resolved_username(&host);
     let info = connection_info(&host, &session, &auth_method);
     if attachment.is_none() {

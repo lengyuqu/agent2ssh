@@ -458,3 +458,231 @@ async fn reuse_is_faster_than_dialling_each_time() {
         "{ROUNDS} execs took {retained:?} on a retained connection and {fresh:?} dialling each time"
     );
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn cancelling_an_ordinary_sftp_transfer_does_not_close_the_retained_connection() {
+    let Some(rig) = Rig::new("sftp-cancel") else {
+        return;
+    };
+    connect_host("fixture").await.unwrap();
+    let local = rig.dir.join("synthetic-upload");
+    std::fs::File::create(&local)
+        .unwrap()
+        .set_len(16 * 1024 * 1024)
+        .unwrap();
+    let remote = format!("/tmp/a2s-cancel-{}", uuid::Uuid::new_v4());
+    let transfer_id = uuid::Uuid::new_v4().to_string();
+    let request = agent2ssh::types::SftpUploadRequest {
+        host: "fixture".into(),
+        local_path: local.to_string_lossy().into_owned(),
+        remote_path: remote.clone(),
+        resume: false,
+        transfer_id: Some(transfer_id.clone()),
+    };
+    let transfer = tokio::spawn(agent2ssh::core::sftp_upload_core_with_source(
+        request,
+        Some("fixture".into()),
+    ));
+    let started = Instant::now();
+    while !agent2ssh::sftp_transfer::cancel_transfer(&transfer_id) {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the supplied transfer ID never became cancellable"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let other = run("echo independent-exec").await;
+    assert_eq!(other.stdout.trim(), "independent-exec");
+    let result = transfer.await.unwrap();
+    assert!(result.is_err(), "the named transfer must be cancelled");
+    assert!(
+        !agent2ssh::sftp_transfer::cancel_transfer(&transfer_id),
+        "finished transfer must unregister its ID"
+    );
+    if agent2ssh::core::sftp_stat_core("fixture", &remote, Some(5))
+        .await
+        .is_ok()
+    {
+        agent2ssh::core::sftp_remove_file_core("fixture", &remote, Some(5))
+            .await
+            .unwrap();
+    }
+    let after = run("echo after-cancel").await;
+    assert_eq!(after.stdout.trim(), "after-cancel");
+    assert_eq!(rig.proxy.accepted(), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn sftp_does_not_borrow_a_connection_after_the_host_destination_changes() {
+    let Some(rig) = Rig::new("sftp-profile") else {
+        return;
+    };
+    let target = target().unwrap();
+    connect_host("fixture").await.unwrap();
+    let second = Proxy::start(&target.host, target.port);
+    let path = rig.dir.join("hosts.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["hosts"][0]["port"] = serde_json::json!(second.port);
+    std::fs::write(&path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    agent2ssh::core::sftp_stat_core("fixture", "/tmp", Some(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.proxy.accepted(),
+        1,
+        "old profile's retained connection must not be borrowed"
+    );
+    assert_eq!(
+        second.accepted(),
+        1,
+        "SFTP must dial the edited destination"
+    );
+    connect_host("fixture").await.unwrap();
+    agent2ssh::core::sftp_stat_core("fixture", "/tmp", Some(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        second.accepted(),
+        2,
+        "explicit reconnect retains the edited destination for subsequent SFTP"
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn an_abandoned_sftp_caller_still_records_the_dispatched_transfer() {
+    let Some(rig) = Rig::new("sftp-caller-abort") else {
+        return;
+    };
+    connect_host("fixture").await.unwrap();
+    let local = rig.dir.join("synthetic-abandoned-upload");
+    std::fs::File::create(&local)
+        .unwrap()
+        .set_len(16 * 1024 * 1024)
+        .unwrap();
+    let remote = format!("/tmp/a2s-review-abort-{}", uuid::Uuid::new_v4());
+    let id = uuid::Uuid::new_v4().to_string();
+    let request = agent2ssh::types::SftpUploadRequest {
+        host: "fixture".into(),
+        local_path: local.to_string_lossy().into_owned(),
+        remote_path: remote.clone(),
+        resume: false,
+        transfer_id: Some(id.clone()),
+    };
+    let request_task = tokio::spawn(agent2ssh::core::sftp_upload_core_with_source(
+        request,
+        Some("fixture-abandoned".into()),
+    ));
+    let start = Instant::now();
+    while agent2ssh::sftp_transfer::active_count() == 0 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    request_task.abort();
+    let _ = request_task.await;
+    agent2ssh::sftp_transfer::cancel_transfer(&id);
+    loop {
+        let audit = std::fs::read_to_string(rig.dir.join("audit.jsonl")).unwrap_or_default();
+        let records = audit
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|record| {
+                record["source"] == "fixture-abandoned" && record["action"] == "sftp_upload"
+            })
+            .count();
+        if records == 1 {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "dispatched transfer lost its audit when the caller exited"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(agent2ssh::sftp_transfer::active_count(), 0);
+    if agent2ssh::core::sftp_stat_core("fixture", &remote, Some(5))
+        .await
+        .is_ok()
+    {
+        agent2ssh::core::sftp_remove_file_core("fixture", &remote, Some(5))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        run("echo after-abandoned-transfer").await.stdout.trim(),
+        "after-abandoned-transfer"
+    );
+    assert_eq!(rig.proxy.accepted(), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn resumed_download_cancellation_preserves_final_file_and_same_destination_serializes() {
+    let Some(rig) = Rig::new("sftp-download-publish") else {
+        return;
+    };
+    connect_host("fixture").await.unwrap();
+    let local = rig.dir.join("full-source");
+    let payload = (0..2 * 1024 * 1024)
+        .map(|i| (i % 251) as u8)
+        .collect::<Vec<_>>();
+    std::fs::write(&local, &payload).unwrap();
+    let remote = format!("/tmp/a2s-review-download-{}", uuid::Uuid::new_v4());
+    let upload = agent2ssh::types::SftpUploadRequest {
+        host: "fixture".into(),
+        local_path: local.to_string_lossy().into_owned(),
+        remote_path: remote.clone(),
+        resume: false,
+        transfer_id: None,
+    };
+    agent2ssh::core::sftp_upload_core(upload).await.unwrap();
+    let destination = rig.dir.join("final-downloaded");
+    let prefix = &payload[..64 * 1024];
+    std::fs::write(&destination, prefix).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let request = agent2ssh::types::SftpDownloadRequest {
+        host: "fixture".into(),
+        remote_path: remote.clone(),
+        local_path: destination.to_string_lossy().into_owned(),
+        resume: true,
+        transfer_id: Some(id.clone()),
+        max_mb: Some(3),
+    };
+    let task = tokio::spawn(agent2ssh::core::sftp_download_core(request.clone()));
+    let started = Instant::now();
+    while !agent2ssh::sftp_transfer::cancel_transfer(&id) {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "download never registered"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(task.await.unwrap().is_err());
+    assert_eq!(std::fs::read(&destination).unwrap(), prefix);
+    let mut request = request;
+    request.transfer_id = None;
+    agent2ssh::core::sftp_download_core(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&destination).unwrap(), payload);
+    request.resume = false;
+    let alias = rig.dir.join(".").join("final-downloaded");
+    let other = agent2ssh::types::SftpDownloadRequest {
+        local_path: alias.to_string_lossy().into_owned(),
+        ..request.clone()
+    };
+    let (first, second) = tokio::join!(
+        agent2ssh::core::sftp_download_core(request),
+        agent2ssh::core::sftp_download_core(other)
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(std::fs::read(&destination).unwrap(), payload);
+    agent2ssh::core::sftp_remove_file_core("fixture", &remote, Some(5))
+        .await
+        .unwrap();
+    assert_eq!(rig.proxy.accepted(), 1);
+}

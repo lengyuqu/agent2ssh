@@ -280,7 +280,7 @@ impl Agent {
             if client_guard.is_none() {
                 return Err(other("the SSH agent is not connected"));
             }
-            let mut handle_guard = session.inner.handle.lock().await;
+            let mut handle_guard = session.inner.handle.write().await;
             let Some(handle) = handle_guard.as_mut() else {
                 return Err(other("handshake has not run"));
             };
@@ -442,7 +442,7 @@ mod tests {
             )
             .await
             .unwrap();
-            *session.inner.handle.lock().await = Some(handle);
+            *session.inner.handle.write().await = Some(handle);
             session
                 .inner
                 .connected
@@ -510,7 +510,7 @@ mod tests {
             )
             .await
             .unwrap();
-            *session.inner.handle.lock().await = Some(handle);
+            *session.inner.handle.write().await = Some(handle);
             session
                 .inner
                 .connected

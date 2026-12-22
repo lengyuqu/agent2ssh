@@ -791,6 +791,59 @@ pub struct SftpDownloadRequest {
     pub max_mb: Option<u64>,
 }
 
+/// Direct file content operations share a bounded byte-oriented wire format.
+/// Base64 preserves arbitrary bytes and UTF-8 sequences split across pages.
+pub const SFTP_CONTENT_MAX_BYTES: usize = 5 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SftpReadRequest {
+    pub host: String,
+    pub path: String,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SftpReadResult {
+    pub path: String,
+    pub offset: u64,
+    pub next_offset: u64,
+    pub truncated: bool,
+    pub size: Option<u64>,
+    pub modified_unix: Option<u64>,
+    pub content_base64: String,
+    pub encoding: String,
+    /// Whether this page is valid UTF-8 and contains no NUL bytes. A split
+    /// UTF-8 sequence can make an individual page non-text.
+    pub utf8_text: bool,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SftpWriteRequest {
+    pub host: String,
+    pub path: String,
+    pub content_base64: String,
+    /// Omit to create exclusively. Supply the SHA-256 of the complete prior
+    /// content to replace an existing regular file, preserving its mode.
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SftpWriteResult {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+    pub replaced: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SftpExchangeRequest {
     pub source_host: String,

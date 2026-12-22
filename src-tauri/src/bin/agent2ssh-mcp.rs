@@ -33,12 +33,12 @@ use agent2ssh::{
     list_playbooks_core, load_snippets, ping_hosts_core, preview_exec, preview_exec_multi,
     preview_team_config_import, remove_host_core, remove_snippet,
     run_playbook_core_with_source_and_approved_steps, session_close_core, session_list_core,
-    session_open_core, session_read_core, session_write_core, sftp_download_core_with_source,
-    sftp_ls_core_with_source, sftp_mkdir_core_with_source, sftp_remove_dir_all_core_with_source,
+    session_open_core, session_read_core, session_write_core, sftp_ls_core_with_source,
+    sftp_mkdir_core_with_source, sftp_remove_dir_all_core_with_source,
     sftp_remove_dir_core_with_source, sftp_remove_file_core_with_source,
-    sftp_rename_core_with_source, sftp_stat_core_with_source, sftp_upload_core_with_source,
-    AuditFilter, ExecMultiBatchRequest, ExecMultiRequest, ExecRequest, ForwardDirection,
-    HostProfile, RiskLevel, SftpDownloadRequest, SftpUploadRequest, TeamConfigExport,
+    sftp_rename_core_with_source, sftp_stat_core_with_source, AuditFilter, ExecMultiBatchRequest,
+    ExecMultiRequest, ExecRequest, ForwardDirection, HostProfile, RiskLevel, SftpDownloadRequest,
+    SftpUploadRequest, TeamConfigExport,
 };
 use anyhow::Result;
 use serde::{de::DeserializeOwned, Deserialize};
@@ -460,8 +460,110 @@ async fn daemon_request<T: DeserializeOwned>(
         )),
     };
     Ok(DaemonAttempt::Handled(
-        response_json(response, &format!("local daemon {context}")).await?,
+        response_json(response, &format!("local daemon {context}"))
+            .await
+            .map_err(|error| {
+                if error.message.contains("response body read failed")
+                    || error.message.contains("returned invalid JSON")
+                {
+                    error
+                        .with_kind("daemon_error")
+                        .with_hint("The request may have run; check ssh_audit before retrying.")
+                } else {
+                    error
+                }
+            })?,
     ))
+}
+
+/// Discover the ordinary SFTP contract before dispatch. An older daemon may
+/// have the routes but ignore source/timeout fields; preserve the previous
+/// in-process behavior in that case, before any file operation is sent.
+async fn sftp_daemon_request(
+    route: &str,
+    args: &Value,
+    source: &str,
+) -> std::result::Result<DaemonAttempt<Value>, McpError> {
+    let capability = match route {
+        "read" | "write" => "sftp.content",
+        _ => "sftp.retained",
+    };
+    // Capability discovery is read-only and has no approval wait. A wedged
+    // daemon must not leave a file tool waiting forever before dispatch.
+    let discovery = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        daemon_request::<Value>(reqwest::Method::GET, &["health"], None, "/health"),
+    )
+    .await
+    .map_err(|_| {
+        McpError::internal(
+            "local daemon SFTP capability discovery timed out; no file operation was sent",
+        )
+        .with_kind("daemon_error")
+    })??;
+    match discovery {
+        DaemonAttempt::Fallback => return Ok(DaemonAttempt::Fallback),
+        DaemonAttempt::Handled(health) => {
+            let Some(health) = health.as_object() else {
+                return Err(McpError::internal(
+                    "invalid daemon health result; no SFTP operation was sent",
+                )
+                .with_kind("daemon_error"));
+            };
+            match health.get("capabilities") {
+                None => return Ok(DaemonAttempt::Fallback),
+                Some(Value::Array(caps)) if caps.iter().all(Value::is_string) => {
+                    if !caps.iter().any(|cap| cap == capability) {
+                        return Ok(DaemonAttempt::Fallback);
+                    }
+                }
+                _ => {
+                    return Err(McpError::internal(
+                        "invalid daemon capabilities; no SFTP operation was sent",
+                    )
+                    .with_kind("daemon_error"))
+                }
+            }
+        }
+    }
+    let mut body = args.clone();
+    body["source"] = json!(source);
+    if let Some(path) = body["local_path"].as_str() {
+        let expanded = agent2ssh::path_resolver::expand_tilde(path);
+        let path = std::path::absolute(expanded).map_err(McpError::internal)?;
+        body["local_path"] = json!(path);
+    }
+    let dispatched = daemon_request::<Value>(
+        reqwest::Method::POST,
+        &["sftp", route],
+        Some(&body),
+        &format!("/sftp/{route}"),
+    )
+    .await?;
+    if let DaemonAttempt::Handled(payload) = &dispatched {
+        // A successful HTTP status alone is not evidence of a completed file
+        // operation. A broken response is ambiguous and must never be replayed.
+        match route {
+            "read" => serde_json::from_value::<agent2ssh::types::SftpReadResult>(payload.clone())
+                .map(|_| ()),
+            "write" => serde_json::from_value::<agent2ssh::types::SftpWriteResult>(payload.clone())
+                .map(|_| ()),
+            "upload" | "download" => {
+                serde_json::from_value::<agent2ssh::types::SftpResult>(payload.clone()).map(|_| ())
+            }
+            _ => {
+                serde_json::from_value::<agent2ssh::types::ExecResult>(payload.clone()).map(|_| ())
+            }
+        }
+        .map_err(|error| {
+            McpError::internal(format!(
+                "local daemon /sftp/{route} returned an invalid operation result: {error}"
+            ))
+            .with_kind("daemon_error")
+            .with_hint("The request may have run; check ssh_audit before retrying.")
+        })?;
+    }
+    Ok(dispatched)
 }
 
 /// Run one SSH exec for this machine: on the local daemon when it is running,
@@ -1341,6 +1443,40 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             let comparison = compare_exec_results(&results);
             serde_json::to_value(comparison)?
         }
+        McpTool::SshSftpRead => {
+            let request: agent2ssh::types::SftpReadRequest =
+                serde_json::from_value(args.clone()).map_err(McpError::internal)?;
+            let source = mcp_source();
+            match sftp_daemon_request("read", &args, &source).await? {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => {
+                    let command = format!("sftp read {}", request.path);
+                    authorize_local_mcp_operation(&request.host, &command, false, &source).await?;
+                    serde_json::to_value(
+                        agent2ssh::core::sftp_read_content_core(request, Some(source))
+                            .await
+                            .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                    )?
+                }
+            }
+        }
+        McpTool::SshSftpWrite => {
+            let request: agent2ssh::types::SftpWriteRequest =
+                serde_json::from_value(args.clone()).map_err(McpError::internal)?;
+            let source = mcp_source();
+            match sftp_daemon_request("write", &args, &source).await? {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => {
+                    let command = format!("sftp write {}", request.path);
+                    authorize_local_mcp_operation(&request.host, &command, false, &source).await?;
+                    serde_json::to_value(
+                        agent2ssh::core::sftp_write_content_core(request, Some(source))
+                            .await
+                            .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                    )?
+                }
+            }
+        }
         McpTool::SshSftpLs => {
             let host = args["host"]
                 .as_str()
@@ -1350,12 +1486,19 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 .ok_or_else(|| McpError::invalid_args("path required"))?;
             let timeout_secs = args["timeout_secs"].as_u64();
             let source = mcp_source();
+            if let DaemonAttempt::Handled(result) =
+                sftp_daemon_request("ls", &args, &source).await?
+            {
+                return Ok(agent2ssh_mcp_output::tool_success(
+                    false, result, inline_cap,
+                )?);
+            }
             let command = format!("sftp ls {}", path);
             authorize_local_mcp_operation(host, &command, false, &source).await?;
             serde_json::to_value(
                 sftp_ls_core_with_source(host, path, timeout_secs, Some(source))
                     .await
-                    .map_err(McpError::from)?,
+                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
             )?
         }
         McpTool::SshSftpStat => {
@@ -1367,12 +1510,19 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 .ok_or_else(|| McpError::invalid_args("path required"))?;
             let timeout_secs = args["timeout_secs"].as_u64();
             let source = mcp_source();
+            if let DaemonAttempt::Handled(result) =
+                sftp_daemon_request("stat", &args, &source).await?
+            {
+                return Ok(agent2ssh_mcp_output::tool_success(
+                    false, result, inline_cap,
+                )?);
+            }
             let command = format!("sftp stat {}", path);
             authorize_local_mcp_operation(host, &command, false, &source).await?;
             serde_json::to_value(
                 sftp_stat_core_with_source(host, path, timeout_secs, Some(source))
                     .await
-                    .map_err(McpError::from)?,
+                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
             )?
         }
         McpTool::SshSftpMkdir => {
@@ -1384,12 +1534,19 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 .ok_or_else(|| McpError::invalid_args("path required"))?;
             let timeout_secs = args["timeout_secs"].as_u64();
             let source = mcp_source();
+            if let DaemonAttempt::Handled(result) =
+                sftp_daemon_request("mkdir", &args, &source).await?
+            {
+                return Ok(agent2ssh_mcp_output::tool_success(
+                    false, result, inline_cap,
+                )?);
+            }
             let command = format!("sftp mkdir {}", path);
             authorize_local_mcp_operation(host, &command, false, &source).await?;
             serde_json::to_value(
                 sftp_mkdir_core_with_source(host, path, timeout_secs, Some(source))
                     .await
-                    .map_err(McpError::from)?,
+                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
             )?
         }
         McpTool::SshSftpRename => {
@@ -1404,12 +1561,19 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 .ok_or_else(|| McpError::invalid_args("new_path required"))?;
             let timeout_secs = args["timeout_secs"].as_u64();
             let source = mcp_source();
+            if let DaemonAttempt::Handled(result) =
+                sftp_daemon_request("rename", &args, &source).await?
+            {
+                return Ok(agent2ssh_mcp_output::tool_success(
+                    false, result, inline_cap,
+                )?);
+            }
             let command = format!("sftp rename {old_path} -> {new_path}");
             authorize_local_mcp_operation(host, &command, false, &source).await?;
             serde_json::to_value(
                 sftp_rename_core_with_source(host, old_path, new_path, timeout_secs, Some(source))
                     .await
-                    .map_err(McpError::from)?,
+                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
             )?
         }
         McpTool::SshSftpRm => {
@@ -1421,12 +1585,19 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 .ok_or_else(|| McpError::invalid_args("path required"))?;
             let timeout_secs = args["timeout_secs"].as_u64();
             let source = mcp_source();
+            if let DaemonAttempt::Handled(result) =
+                sftp_daemon_request("rm", &args, &source).await?
+            {
+                return Ok(agent2ssh_mcp_output::tool_success(
+                    false, result, inline_cap,
+                )?);
+            }
             let command = format!("sftp rm {path}");
             authorize_local_mcp_operation(host, &command, false, &source).await?;
             serde_json::to_value(
                 sftp_remove_file_core_with_source(host, path, timeout_secs, Some(source))
                     .await
-                    .map_err(McpError::from)?,
+                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
             )?
         }
         McpTool::SshSftpRmdir => {
@@ -1438,12 +1609,19 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 .ok_or_else(|| McpError::invalid_args("path required"))?;
             let timeout_secs = args["timeout_secs"].as_u64();
             let source = mcp_source();
+            if let DaemonAttempt::Handled(result) =
+                sftp_daemon_request("rmdir", &args, &source).await?
+            {
+                return Ok(agent2ssh_mcp_output::tool_success(
+                    false, result, inline_cap,
+                )?);
+            }
             let command = format!("sftp rmdir {path}");
             authorize_local_mcp_operation(host, &command, false, &source).await?;
             serde_json::to_value(
                 sftp_remove_dir_core_with_source(host, path, timeout_secs, Some(source))
                     .await
-                    .map_err(McpError::from)?,
+                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
             )?
         }
         McpTool::SshSftpRmRf => {
@@ -1455,12 +1633,19 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 .ok_or_else(|| McpError::invalid_args("path required"))?;
             let timeout_secs = args["timeout_secs"].as_u64();
             let source = mcp_source();
+            if let DaemonAttempt::Handled(result) =
+                sftp_daemon_request("rm-rf", &args, &source).await?
+            {
+                return Ok(agent2ssh_mcp_output::tool_success(
+                    false, result, inline_cap,
+                )?);
+            }
             let command = format!("sftp rm-rf {path}");
             authorize_local_mcp_operation(host, &command, false, &source).await?;
             serde_json::to_value(
                 sftp_remove_dir_all_core_with_source(host, path, timeout_secs, Some(source))
                     .await
-                    .map_err(McpError::from)?,
+                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
             )?
         }
         McpTool::SshAudit => {
@@ -1522,32 +1707,54 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
         }
         McpTool::SshSftpUpload => {
             let request: SftpUploadRequest =
-                serde_json::from_value(args).map_err(McpError::internal)?;
+                serde_json::from_value(args.clone()).map_err(McpError::internal)?;
             let source = mcp_source();
+            if let DaemonAttempt::Handled(result) =
+                sftp_daemon_request("upload", &args, &source).await?
+            {
+                return Ok(agent2ssh_mcp_output::tool_success(
+                    false, result, inline_cap,
+                )?);
+            }
             let command = format!(
                 "sftp upload {} -> {}",
                 request.local_path, request.remote_path
             );
             authorize_local_mcp_operation(&request.host, &command, false, &source).await?;
             serde_json::to_value(
-                sftp_upload_core_with_source(request, Some(source))
-                    .await
-                    .map_err(McpError::from)?,
+                agent2ssh::core::sftp_upload_core_with_options(
+                    request,
+                    Some(source),
+                    args["timeout_secs"].as_u64(),
+                )
+                .await
+                .map_err(|error| McpError::internal(format!("{error:#}")))?,
             )?
         }
         McpTool::SshSftpDownload => {
             let request: SftpDownloadRequest =
-                serde_json::from_value(args).map_err(McpError::internal)?;
+                serde_json::from_value(args.clone()).map_err(McpError::internal)?;
             let source = mcp_source();
+            if let DaemonAttempt::Handled(result) =
+                sftp_daemon_request("download", &args, &source).await?
+            {
+                return Ok(agent2ssh_mcp_output::tool_success(
+                    false, result, inline_cap,
+                )?);
+            }
             let command = format!(
                 "sftp download {} -> {}",
                 request.remote_path, request.local_path
             );
             authorize_local_mcp_operation(&request.host, &command, false, &source).await?;
             serde_json::to_value(
-                sftp_download_core_with_source(request, Some(source))
-                    .await
-                    .map_err(McpError::from)?,
+                agent2ssh::core::sftp_download_core_with_options(
+                    request,
+                    Some(source),
+                    args["timeout_secs"].as_u64(),
+                )
+                .await
+                .map_err(|error| McpError::internal(format!("{error:#}")))?,
             )?
         }
         McpTool::SshSessionOpen => {

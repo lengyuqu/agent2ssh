@@ -494,8 +494,13 @@ struct Inner {
     pending: Mutex<Pending>,
     forwards: Arc<forward::Registry>,
     /// `Handle` is not `Clone`, and authentication needs `&mut`, so this is a
-    /// tokio mutex: its guard is `Send` and can be held across an await.
-    handle: tokio::sync::Mutex<Option<Handle<ClientHandler>>>,
+    /// read/write lock: channel requests borrow concurrently, while authentication
+    /// alone needs mutable access.
+    handle: Arc<tokio::sync::RwLock<Option<Handle<ClientHandler>>>>,
+    // A late leased channel-open acknowledgement must be collected and closed
+    // without holding the Session alive or revoking its other live channels.
+    lifetime: tokio::sync::watch::Sender<()>,
+    retired_for_leasing: AtomicBool,
     /// Set once the handshake has run, so the mutex is not taken on every call.
     connected: AtomicBool,
 }
@@ -513,6 +518,23 @@ pub struct Session {
     ops: Arc<channel::Settings>,
 }
 
+/// A late confirmation returned after its recipient timed out must send CLOSE
+/// instead of silently discarding the raw channel. This also covers the race
+/// where the reply is queued in a oneshot at the instant the receiver expires.
+struct PendingSessionChannel(Option<russh::Channel<russh::client::Msg>>);
+
+impl Drop for PendingSessionChannel {
+    fn drop(&mut self) {
+        if let Some(channel) = self.0.take() {
+            runtime().spawn(async move {
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_millis(500), channel.close())
+                        .await;
+            });
+        }
+    }
+}
+
 impl Session {
     pub fn new() -> Result<Self, Error> {
         let settings = Arc::new(channel::Settings::new());
@@ -526,7 +548,9 @@ impl Session {
                 legacy_sha1_signature: AtomicBool::new(false),
                 authenticated: AtomicBool::new(false),
                 pending: Mutex::new(Pending::default()),
-                handle: tokio::sync::Mutex::new(None),
+                handle: Arc::new(tokio::sync::RwLock::new(None)),
+                lifetime: tokio::sync::watch::channel(()).0,
+                retired_for_leasing: AtomicBool::new(false),
                 connected: AtomicBool::new(false),
             }),
         })
@@ -607,7 +631,7 @@ impl Session {
             connected.map_err(Error::from)
         })?;
 
-        *self.inner.handle.blocking_lock() = Some(handle);
+        *self.inner.handle.blocking_write() = Some(handle);
         self.inner.connected.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -632,13 +656,23 @@ impl Session {
     /// For lending one retained connection to several operations at once: what
     /// one of them sets with [`set_blocking`](Self::set_blocking) or
     /// [`set_timeout`](Self::set_timeout) is invisible to the others. Only the
-    /// settings are separate — [`abort`](Self::abort), and the aborted state a
-    /// timed-out request leaves behind, still belong to the connection.
+    /// settings are separate — an explicit [`abort`](Self::abort) remains
+    /// shared, while a leased request timing out does not abort the link.
     pub(crate) fn lease(&self, timeout_ms: u32) -> Session {
         Session {
             inner: Arc::clone(&self.inner),
             ops: Arc::new(self.inner.settings.view(timeout_ms)),
         }
+    }
+
+    pub(crate) fn has_other_handles(&self) -> bool {
+        Arc::strong_count(&self.inner) > 1
+    }
+
+    /// A connection with an abandoned open can still have active borrowers,
+    /// but must be replaced before it is lent to another operation.
+    pub(crate) fn accepts_new_leases(&self) -> bool {
+        self.authenticated() && !self.inner.retired_for_leasing.load(Ordering::SeqCst)
     }
 
     pub fn authenticated(&self) -> bool {
@@ -771,7 +805,7 @@ impl Session {
                 key: std::sync::Arc::clone(&key),
             };
             let result = self.run("certificate authentication", async {
-                let mut guard = self.inner.handle.lock().await;
+                let mut guard = self.inner.handle.write().await;
                 let Some(handle) = guard.as_mut() else {
                     return Err(other("handshake has not run"));
                 };
@@ -813,7 +847,7 @@ impl Session {
         // signer here; the `_with` variant would need a caller-supplied `Signer`
         // and buys nothing for a key that is on disk.
         let result = self.run("public-key authentication", async {
-            let mut guard = self.inner.handle.lock().await;
+            let mut guard = self.inner.handle.write().await;
             let Some(handle) = guard.as_mut() else {
                 return Err(other("handshake has not run"));
             };
@@ -856,7 +890,7 @@ impl Session {
     pub fn userauth_password(&self, username: &str, password: &str) -> Result<(), Error> {
         self.ensure_connected()?;
         let result = self.run("password authentication", async {
-            let mut guard = self.inner.handle.lock().await;
+            let mut guard = self.inner.handle.write().await;
             let handle = guard
                 .as_mut()
                 .ok_or_else(|| other("handshake has not run"))?;
@@ -874,7 +908,7 @@ impl Session {
 
         self.ensure_connected()?;
         let mut response = self.run("keyboard-interactive authentication", async {
-            let mut guard = self.inner.handle.lock().await;
+            let mut guard = self.inner.handle.write().await;
             let handle = guard
                 .as_mut()
                 .ok_or_else(|| other("handshake has not run"))?;
@@ -911,7 +945,7 @@ impl Session {
                         .collect();
                     let answers = prompter.prompt(&name, &instructions, &converted)?;
                     response = self.run("keyboard-interactive authentication response", async {
-                        let mut guard = self.inner.handle.lock().await;
+                        let mut guard = self.inner.handle.write().await;
                         let handle = guard
                             .as_mut()
                             .ok_or_else(|| other("handshake has not run"))?;
@@ -988,7 +1022,7 @@ impl Session {
             return Ok(());
         }
         self.run("disconnect", async {
-            let guard = self.inner.handle.lock().await;
+            let guard = self.inner.handle.read().await;
             let Some(handle) = guard.as_ref() else {
                 return Err(other("handshake has not run"));
             };
@@ -1006,41 +1040,96 @@ impl Session {
     }
 
     pub fn sftp(&self) -> Result<Sftp, Error> {
+        self.sftp_with_timeout(10)
+    }
+
+    pub(crate) fn sftp_with_timeout(&self, timeout_secs: u64) -> Result<Sftp, Error> {
         self.ensure_connected()?;
-        let session = self.run("SFTP session open", async {
-            let guard = self.inner.handle.lock().await;
-            let Some(handle) = guard.as_ref() else {
-                return Err(other("handshake has not run"));
-            };
-            let mut channel = handle.channel_open_session().await?;
-            // `into_stream` hands over raw bytes; the subsystem request is what
-            // turns the channel into an SFTP conversation. Without it sshd starts
-            // a shell, the INIT packet is read as shell input, and every request
-            // ends in russh-sftp's ten-second timeout.
+        let mut channel = self.open_raw_session_channel()?;
+        let requested = self.run("SFTP subsystem request", async {
             channel.request_subsystem(true, "sftp").await?;
             loop {
                 match channel.wait().await {
-                    Some(russh::ChannelMsg::Success) => break,
+                    Some(russh::ChannelMsg::Success) => return Ok(()),
                     Some(russh::ChannelMsg::Failure) => return Err(other("the SSH server rejected the SFTP subsystem request")),
                     Some(russh::ChannelMsg::Eof | russh::ChannelMsg::Close) | None => return Err(other("SSH channel closed before the server replied to the SFTP subsystem request")),
                     Some(russh::ChannelMsg::Data { .. } | russh::ChannelMsg::ExtendedData { .. }) => return Err(other("SSH server sent SFTP data before acknowledging the subsystem request")),
                     _ => (),
                 }
             }
-            Ok::<_, Error>(russh_sftp::client::SftpSession::new(channel.into_stream()).await?)
+        });
+        if let Err(error) = requested {
+            // Before into_stream the raw channel has no close-on-drop writer.
+            // A rejected/timed-out subsystem must release only its own channel.
+            let _ = self.ops.run_independent("SFTP channel close", async {
+                channel.close().await.map_err(Error::from)
+            });
+            return Err(error);
+        }
+        let session = self.run("SFTP initialization", async {
+            Ok::<_, Error>(
+                russh_sftp::client::SftpSession::new_with_config(
+                    channel.into_stream(),
+                    russh_sftp::client::Config {
+                        request_timeout_secs: timeout_secs.max(1),
+                        ..Default::default()
+                    },
+                )
+                .await?,
+            )
         })?;
         Ok(Sftp::new(session))
     }
 
-    pub fn channel_session(&self) -> Result<Channel, Error> {
+    fn open_raw_session_channel(&self) -> Result<russh::Channel<russh::client::Msg>, Error> {
         self.ensure_connected()?;
-        let channel = self.run("session channel open", async {
-            let guard = self.inner.handle.lock().await;
-            let Some(handle) = guard.as_ref() else {
-                return Err(other("handshake has not run"));
+        if Arc::ptr_eq(&self.ops, &self.inner.settings) {
+            return self.run("session channel open", async {
+                let guard = self.inner.handle.read().await;
+                let handle = guard
+                    .as_ref()
+                    .ok_or_else(|| other("handshake has not run"))?;
+                Ok(handle.channel_open_session().await?)
+            });
+        }
+        // russh's channel_open_session sends OPEN before awaiting confirmation.
+        // Cancelling that future can strand a remote channel. Keep collecting
+        // the reply until the connection owner disappears, and close late opens.
+        let handle = Arc::clone(&self.inner.handle);
+        let mut lifetime = self.inner.lifetime.subscribe();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        runtime().spawn(async move {
+            let result = tokio::select! {
+                _ = lifetime.changed() => return,
+                result = async {
+                    let guard = handle.read().await;
+                    let handle = guard.as_ref().ok_or_else(|| other("handshake has not run"))?;
+                    Ok::<_, Error>(PendingSessionChannel(Some(handle.channel_open_session().await?)))
+                } => result,
             };
-            Ok::<_, Error>(handle.channel_open_session().await?)
-        })?;
+            // PendingSessionChannel closes itself if the recipient disappeared.
+            let _ = sender.send(result);
+        });
+        let timeout = self
+            .ops
+            .timeout()
+            .unwrap_or(std::time::Duration::from_secs(60));
+        match block_on(async { tokio::time::timeout(timeout, receiver).await }) {
+            Ok(Ok(Ok(mut channel))) => Ok(channel.0.take().expect("pending channel owns its open")),
+            Ok(Ok(Err(error))) => Err(error),
+            Ok(Err(_)) => Err(other("SSH connection closed while opening channel")),
+            Err(_) => {
+                self.inner.retired_for_leasing.store(true, Ordering::SeqCst);
+                Err(other(format!(
+                    "SSH session channel open timed out after {} ms",
+                    timeout.as_millis()
+                )))
+            }
+        }
+    }
+
+    pub fn channel_session(&self) -> Result<Channel, Error> {
+        let channel = self.open_raw_session_channel()?;
         Ok(channel::open(channel, Arc::clone(&self.ops)))
     }
 
@@ -1052,7 +1141,7 @@ impl Session {
     ) -> Result<Channel, Error> {
         self.ensure_connected()?;
         let channel = self.run("direct-tcpip channel open", async {
-            let guard = self.inner.handle.lock().await;
+            let guard = self.inner.handle.read().await;
             let Some(handle) = guard.as_ref() else {
                 return Err(other("handshake has not run"));
             };
@@ -1074,7 +1163,7 @@ impl Session {
         self.ensure_connected()?;
         let address = host.unwrap_or("0.0.0.0").to_string();
         let bound = self.run("remote forwarding request", async {
-            let guard = self.inner.handle.lock().await;
+            let guard = self.inner.handle.read().await;
             let Some(handle) = guard.as_ref() else {
                 return Err(other("handshake has not run"));
             };
@@ -1119,13 +1208,17 @@ impl Session {
 
     pub fn keepalive_send(&self) -> Result<u32, Error> {
         self.ensure_connected()?;
-        block_on(async {
-            let guard = self.inner.handle.lock().await;
+        self.ops.run_independent("SSH keepalive reply", async {
+            let guard = self.inner.handle.read().await;
             let handle = guard
                 .as_ref()
                 .ok_or_else(|| other("handshake has not run"))?;
-            handle.send_keepalive(true).await?;
-            Ok::<u32, Error>(0)
+            // send_keepalive only enqueues the message. Ping waits for a reply.
+            handle.send_ping().await?;
+            if handle.is_closed() {
+                return Err(other("SSH connection closed during keepalive"));
+            }
+            Ok(0)
         })
     }
 
@@ -1210,6 +1303,93 @@ mod tests {
     use russh::keys::ssh_key::{private::Ed25519Keypair, PrivateKey};
 
     #[test]
+    fn a_late_leased_channel_confirmation_is_closed_without_aborting_the_connection() {
+        use std::time::Duration;
+        struct DelayedServer {
+            first: bool,
+            closed: Option<std::sync::mpsc::Sender<()>>,
+        }
+        impl russh::server::Handler for DelayedServer {
+            type Error = russh::Error;
+            async fn auth_password(
+                &mut self,
+                _: &str,
+                _: &str,
+            ) -> Result<russh::server::Auth, Self::Error> {
+                Ok(russh::server::Auth::Accept)
+            }
+            async fn channel_open_session(
+                &mut self,
+                _: russh::Channel<russh::server::Msg>,
+                reply: russh::server::ChannelOpenHandle,
+                _: &mut russh::server::Session,
+            ) -> Result<(), Self::Error> {
+                if self.first {
+                    self.first = false;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                reply.accept().await;
+                Ok(())
+            }
+            async fn channel_close(
+                &mut self,
+                _: russh::ChannelId,
+                _: &mut russh::server::Session,
+            ) -> Result<(), Self::Error> {
+                if let Some(closed) = self.closed.take() {
+                    let _ = closed.send(());
+                }
+                Ok(())
+            }
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+        let server = runtime().spawn(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let cfg = Arc::new(russh::server::Config {
+                keys: vec![Ed25519Keypair::from_seed(&[17; 32]).into()],
+                auth_rejection_time: Duration::ZERO,
+                ..Default::default()
+            });
+            let running = russh::server::run_stream(
+                cfg,
+                stream,
+                DelayedServer {
+                    first: true,
+                    closed: Some(closed_tx),
+                },
+            )
+            .await
+            .unwrap();
+            let _ = running.await;
+        });
+        let mut owner = Session::new().unwrap();
+        owner.set_tcp_stream(TcpStream::connect(addr).unwrap());
+        owner.set_timeout(5000);
+        owner.handshake().unwrap();
+        owner.userauth_password("fixture", "synthetic").unwrap();
+        let borrower = owner.lease(50);
+        let error = match borrower.channel_session() {
+            Ok(_) => panic!("delayed open did not time out"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("timed out"));
+        closed_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("late-open channel must be explicitly closed");
+        assert!(owner.authenticated());
+        assert!(!owner.accepts_new_leases());
+        // An existing owner/borrower can still open and close its own channel.
+        let mut sibling = owner.lease(1000).channel_session().unwrap();
+        sibling.close().unwrap();
+        owner.abort();
+        server.abort();
+    }
+
+    #[test]
     fn disconnect_obeys_timeout_when_connection_lock_stalls() {
         use std::sync::mpsc;
         use std::time::Duration;
@@ -1221,7 +1401,7 @@ mod tests {
         let (ready_tx, ready_rx) = mpsc::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
         let holder = runtime().spawn(async move {
-            let _guard = inner.handle.lock().await;
+            let _guard = inner.handle.write().await;
             ready_tx.send(()).unwrap();
             let _ = release_rx.await;
         });

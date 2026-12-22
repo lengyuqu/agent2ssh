@@ -893,7 +893,7 @@ fn classify_risk_single(command: &str) -> RiskLevel {
                 }
                 return RiskLevel::High;
             }
-            Some("rename") => return RiskLevel::Medium,
+            Some("rename" | "write") => return RiskLevel::Medium,
             _ => {}
         }
     }
@@ -2339,6 +2339,33 @@ fn ssh_target(host: &HostProfile) -> String {
     }
 }
 
+/// Open a new subsystem on the retained SSH connection. Until the subsystem
+/// opens no file request has been dispatched, so a fresh connection is a safe
+/// fallback for dead connections and server channel limits.
+fn open_operation_sftp(
+    host: &HostProfile,
+    timeout: u64,
+    retained: Option<crate::transport::Session>,
+) -> Result<(crate::transport::Session, crate::transport::Sftp)> {
+    if let Some(lease) = retained {
+        lease.set_timeout(crate::embedded_ssh::session_timeout_ms(timeout.min(5)));
+        match lease.sftp_with_timeout(timeout) {
+            Ok(sftp) => return Ok((lease, sftp)),
+            Err(error) => {
+                let _ = crate::diagnostics::append_diagnostic_log(
+                    "debug",
+                    "sftp",
+                    "retained subsystem open failed; opening independent connection",
+                    Some(serde_json::json!({"host": host.name, "error": error.to_string()})),
+                );
+            }
+        }
+    }
+    let session = connect_embedded_ssh(host, timeout)?;
+    let sftp = session.sftp_with_timeout(timeout)?;
+    Ok((session, sftp))
+}
+
 pub async fn sftp_upload_core(request: SftpUploadRequest) -> Result<SftpResult> {
     sftp_upload_core_with_source(request, Some(source_from_env("core"))).await
 }
@@ -2346,6 +2373,14 @@ pub async fn sftp_upload_core(request: SftpUploadRequest) -> Result<SftpResult> 
 pub async fn sftp_upload_core_with_source(
     request: SftpUploadRequest,
     source: Option<String>,
+) -> Result<SftpResult> {
+    sftp_upload_core_with_options(request, source, None).await
+}
+
+pub async fn sftp_upload_core_with_options(
+    request: SftpUploadRequest,
+    source: Option<String>,
+    timeout_secs: Option<u64>,
 ) -> Result<SftpResult> {
     let host = resolve_host(&request.host)?;
     let started = Instant::now();
@@ -2383,15 +2418,18 @@ pub async fn sftp_upload_core_with_source(
     let local_for_task = local.clone();
     let resume = request.resume;
     let transfer_id = request.transfer_id.clone();
-    let transfer_result = tokio::task::spawn_blocking(move || -> Result<u64> {
-        use std::io::{Seek, SeekFrom};
-        let cancel = match &transfer_id {
-            Some(id) => crate::sftp_transfer::register(id),
-            None => std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-        let outcome = (|| -> Result<u64> {
-            let session = connect_embedded_ssh(&embedded_host, 60)?;
-            let sftp = session.sftp()?;
+    let timeout = timeout_secs.unwrap_or(60);
+    let retained = crate::connection::lease_session(&embedded_host, timeout).await;
+    tokio::spawn(async move {
+        let transfer_result = tokio::task::spawn_blocking(move || -> Result<u64> {
+            use std::io::{Seek, SeekFrom};
+            let registration = transfer_id
+                .as_deref()
+                .map(crate::sftp_transfer::register)
+                .transpose()?;
+            let uncancelled = std::sync::atomic::AtomicBool::new(false);
+            let cancel = registration.as_deref().unwrap_or(&uncancelled);
+            let (session, sftp) = open_operation_sftp(&embedded_host, timeout, retained)?;
             let mut local_file = std::fs::File::open(&local_for_task)
                 .with_context(|| format!("failed to open local file {local_for_task}"))?;
             let local_len = local_file.metadata().ok().map(|m| m.len());
@@ -2402,6 +2440,13 @@ pub async fn sftp_upload_core_with_source(
                 .and_then(|s| s.size)
                 .unwrap_or(0);
             let offset = crate::sftp_transfer::resume_offset(resume, existing, local_len);
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "transfer cancelled",
+                )
+                .into());
+            }
             let mut remote_file = if offset > 0 {
                 local_file.seek(SeekFrom::Start(offset))?;
                 sftp.open_mode(
@@ -2419,69 +2464,72 @@ pub async fn sftp_upload_core_with_source(
             // Guarded so a server that stops reading reports how far it got. The
             // guards inside the copy loop react to a reply, and the failure this
             // exists for is the absence of one.
-            let mut guarded = crate::sftp_transfer::stall_guard(&mut remote_file, chunk);
-            let copied = crate::sftp_transfer::copy_cancellable_with_chunk(
-                &mut local_file,
-                &mut guarded,
-                &cancel,
-                chunk,
-            )?;
+            let copied = {
+                let mut guarded = crate::sftp_transfer::stall_guard(&mut remote_file, chunk);
+                crate::sftp_transfer::copy_cancellable_with_chunk(
+                    &mut local_file,
+                    &mut guarded,
+                    cancel,
+                    chunk,
+                )?
+            };
+            // Flush only confirms write acknowledgements; CLOSE can still fail.
+            remote_file.close()?;
             Ok(offset + copied)
-        })();
-        if let Some(id) = &transfer_id {
-            crate::sftp_transfer::unregister(id);
-        }
-        outcome
+        })
+        .await
+        .context("embedded SFTP upload task failed")
+        .and_then(|result| result);
+
+        let duration_ms = started.elapsed().as_millis();
+        let bytes = match transfer_result {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let message = format!("{error:#}");
+                let result = ExecResult {
+                    host: request.host.clone(),
+                    command: command.clone(),
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: message.clone(),
+                    duration_ms,
+                    risk_level: risk,
+                    truncated: false,
+                    dropped_bytes: 0,
+                    side_effect: None,
+                    risk_unclassified: false,
+                };
+                let _ = append_audit(&result, risk, Some(&message), None, Some(&source));
+                return Err(error);
+            }
+        };
+
+        let result = SftpResult {
+            host: request.host,
+            local_path: local,
+            remote_path: request.remote_path,
+            direction: SftpDirection::Upload,
+            duration_ms,
+            bytes,
+        };
+        let audit_result = ExecResult {
+            host: result.host.clone(),
+            command,
+            exit_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            duration_ms,
+            risk_level: risk,
+            truncated: false,
+            dropped_bytes: 0,
+            side_effect: None,
+            risk_unclassified: false,
+        };
+        let _ = append_audit(&audit_result, risk, None, None, Some(&source));
+        Ok(result)
     })
     .await
-    .context("embedded SFTP upload task failed")?;
-
-    let duration_ms = started.elapsed().as_millis();
-    let bytes = match transfer_result {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            let message = error.to_string();
-            let result = ExecResult {
-                host: request.host.clone(),
-                command: command.clone(),
-                exit_code: None,
-                stdout: String::new(),
-                stderr: message.clone(),
-                duration_ms,
-                risk_level: risk,
-                truncated: false,
-                dropped_bytes: 0,
-                side_effect: None,
-                risk_unclassified: false,
-            };
-            let _ = append_audit(&result, risk, Some(&message), None, Some(&source));
-            return Err(error);
-        }
-    };
-
-    let result = SftpResult {
-        host: request.host,
-        local_path: local,
-        remote_path: request.remote_path,
-        direction: SftpDirection::Upload,
-        duration_ms,
-        bytes,
-    };
-    let audit_result = ExecResult {
-        host: result.host.clone(),
-        command,
-        exit_code: Some(0),
-        stdout: String::new(),
-        stderr: String::new(),
-        duration_ms,
-        risk_level: risk,
-        truncated: false,
-        dropped_bytes: 0,
-        side_effect: None,
-        risk_unclassified: false,
-    };
-    let _ = append_audit(&audit_result, risk, None, None, Some(&source));
-    Ok(result)
+    .context("SFTP upload result task failed")?
 }
 
 pub async fn sftp_download_core(request: SftpDownloadRequest) -> Result<SftpResult> {
@@ -2491,6 +2539,14 @@ pub async fn sftp_download_core(request: SftpDownloadRequest) -> Result<SftpResu
 pub async fn sftp_download_core_with_source(
     request: SftpDownloadRequest,
     source: Option<String>,
+) -> Result<SftpResult> {
+    sftp_download_core_with_options(request, source, None).await
+}
+
+pub async fn sftp_download_core_with_options(
+    request: SftpDownloadRequest,
+    source: Option<String>,
+    timeout_secs: Option<u64>,
 ) -> Result<SftpResult> {
     let host = resolve_host(&request.host)?;
     let started = Instant::now();
@@ -2531,128 +2587,178 @@ pub async fn sftp_download_core_with_source(
     // G8: SFTP download is hard-capped (default 100 MiB). GB-scale artifacts
     // belong on scp/rsync/sz, not a single SSH SFTP channel.
     let max_mb = request.max_mb.unwrap_or(100);
-    let transfer_result = tokio::task::spawn_blocking(move || -> Result<u64> {
-        use std::io::{Seek, SeekFrom};
-        let cancel = match &transfer_id {
-            Some(id) => crate::sftp_transfer::register(id),
-            None => std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    let timeout = timeout_secs.unwrap_or(60);
+    let retained = crate::connection::lease_session(&embedded_host, timeout).await;
+    tokio::spawn(async move {
+        let transfer_result = tokio::task::spawn_blocking(move || -> Result<u64> {
+            let registration = transfer_id
+                .as_deref()
+                .map(crate::sftp_transfer::register)
+                .transpose()?;
+            let uncancelled = std::sync::atomic::AtomicBool::new(false);
+            let cancel = registration.as_deref().unwrap_or(&uncancelled);
+            let destination = std::path::absolute(&local_for_task)?;
+            let lock_key = destination
+                .parent()
+                .and_then(|parent| parent.canonicalize().ok())
+                .zip(destination.file_name())
+                .map(|(parent, name)| parent.join(name))
+                .unwrap_or(destination);
+            let lock = sftp_path_lock(SftpPathKey::Local(lock_key));
+            let _guard = acquire_sftp_path_lock(&lock, timeout, Some(cancel))?;
+            let (_session, sftp) = open_operation_sftp(&embedded_host, timeout, retained)?;
+            download_sftp_file(&sftp, &remote_path, &local_for_task, resume, max_mb, cancel)
+        })
+        .await
+        .context("embedded SFTP download task failed")
+        .and_then(|result| result);
+
+        let duration_ms = started.elapsed().as_millis();
+        let bytes = match transfer_result {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let message = format!("{error:#}");
+                let result = ExecResult {
+                    host: request.host.clone(),
+                    command: command.clone(),
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: message.clone(),
+                    duration_ms,
+                    risk_level: risk,
+                    truncated: false,
+                    dropped_bytes: 0,
+                    side_effect: None,
+                    risk_unclassified: false,
+                };
+                let _ = append_audit(&result, risk, Some(&message), None, Some(&source));
+                return Err(error);
+            }
         };
-        let outcome = (|| -> Result<u64> {
-            let session = connect_embedded_ssh(&embedded_host, 60)?;
-            let sftp = session.sftp()?;
-            let mut remote_file = sftp
-                .open(Path::new(&remote_path))
-                .with_context(|| format!("failed to open remote file {remote_path}"))?;
-            let remote_size = remote_file.stat().ok().and_then(|s| s.size);
-            if let Some(size) = remote_size {
-                let cap_bytes = max_mb.saturating_mul(1024 * 1024);
-                if size > cap_bytes {
-                    return Err(anyhow!(
-                        "remote file is {size} bytes (>{max_mb} MiB); SFTP download is capped at {max_mb} MiB. Use scp/rsync/sz to pull it locally, then analyze with a local tool"
-                    ));
-                }
-            }
-            // Finding 5: atomic download via .part temp file.
-            // Write to {local_path}.part, then rename to final path on success.
-            // For resume: check .part file first (previous incomplete download),
-            // fall back to the final path (backward compat with pre-.part downloads).
-            let part_path = format!("{local_for_task}.part");
-            let part_existing = std::fs::metadata(&part_path)
-                .map(|m| m.len())
-                .unwrap_or(0);
-            let final_existing = std::fs::metadata(&local_for_task)
-                .map(|m| m.len())
-                .unwrap_or(0);
-            let (write_path, existing) = if part_existing > 0 {
-                (part_path.as_str(), part_existing)
-            } else if final_existing > 0 && resume {
-                // Backward compat: resume from final path, then rename to .part.
-                // Move existing file to .part first.
-                std::fs::rename(&local_for_task, &part_path)
-                    .with_context(|| format!("failed to stage {local_for_task} -> {part_path}"))?;
-                (part_path.as_str(), final_existing)
-            } else {
-                (part_path.as_str(), 0)
-            };
-            let offset = crate::sftp_transfer::resume_offset(resume, existing, remote_size);
-            let mut local_file = if offset > 0 {
-                remote_file.seek(SeekFrom::Start(offset))?;
-                std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(write_path)
-                    .with_context(|| {
-                        format!("failed to open local file for resume {write_path}")
-                    })?
-            } else {
-                std::fs::File::create(write_path)
-                    .with_context(|| format!("failed to create local file {write_path}"))?
-            };
-            let copied =
-                crate::sftp_transfer::copy_cancellable(&mut remote_file, &mut local_file, &cancel)?;
-            // Flush and drop to ensure data is written before rename.
-            drop(local_file);
-            let total = offset + copied;
-            // Rename .part -> final path atomically.
-            if write_path != local_for_task {
-                std::fs::rename(write_path, &local_for_task)
-                    .with_context(|| format!("failed to finalize download: rename {write_path} -> {local_for_task}"))?;
-            }
-            Ok(total)
-        })();
-        if let Some(id) = &transfer_id {
-            crate::sftp_transfer::unregister(id);
-        }
-        outcome
+
+        let result = SftpResult {
+            host: request.host,
+            local_path: local,
+            remote_path: request.remote_path,
+            direction: SftpDirection::Download,
+            duration_ms,
+            bytes,
+        };
+        let audit_result = ExecResult {
+            host: result.host.clone(),
+            command,
+            exit_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            duration_ms,
+            risk_level: risk,
+            truncated: false,
+            dropped_bytes: 0,
+            side_effect: None,
+            risk_unclassified: false,
+        };
+        let _ = append_audit(&audit_result, risk, None, None, Some(&source));
+        Ok(result)
     })
     .await
-    .context("embedded SFTP download task failed")?;
+    .context("SFTP download result task failed")?
+}
 
-    let duration_ms = started.elapsed().as_millis();
-    let bytes = match transfer_result {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            let message = error.to_string();
-            let result = ExecResult {
-                host: request.host.clone(),
-                command: command.clone(),
-                exit_code: None,
-                stdout: String::new(),
-                stderr: message.clone(),
-                duration_ms,
-                risk_level: risk,
-                truncated: false,
-                dropped_bytes: 0,
-                side_effect: None,
-                risk_unclassified: false,
-            };
-            let _ = append_audit(&result, risk, Some(&message), None, Some(&source));
-            return Err(error);
+/// Download into a resumable staging file, preserving the final destination
+/// until the byte limit and remote close are confirmed.
+fn download_sftp_file(
+    sftp: &crate::transport::Sftp,
+    remote_path: &str,
+    local_path: &str,
+    resume: bool,
+    max_mb: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<u64> {
+    use std::io::{Seek, SeekFrom};
+    let mut remote_file = sftp
+        .open(Path::new(remote_path))
+        .with_context(|| format!("failed to open remote file {remote_path}"))?;
+    let remote_size = remote_file.stat().ok().and_then(|stat| stat.size);
+    if let Some(size) = remote_size {
+        let cap_bytes = max_mb.saturating_mul(1024 * 1024);
+        if size > cap_bytes {
+            return Err(anyhow!(
+                "remote file is {size} bytes (>{max_mb} MiB); SFTP download is capped at \
+             {max_mb} MiB. Use scp/rsync/sz to pull it locally, then analyze with a local tool"
+            ));
         }
+    }
+    // Finding 5: atomic download via .part temp file.
+    // Write to {local_path}.part, then rename to final path on success.
+    // For resume: check .part file first (previous incomplete download),
+    // fall back to the final path (backward compat with pre-.part downloads).
+    let part_path = format!("{local_path}.part");
+    let part_existing = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    let final_existing = std::fs::metadata(local_path).map(|m| m.len()).unwrap_or(0);
+    let resume_from_final = resume && part_existing == 0 && final_existing > 0;
+    let existing = if resume_from_final {
+        final_existing
+    } else {
+        part_existing
     };
-
-    let result = SftpResult {
-        host: request.host,
-        local_path: local,
-        remote_path: request.remote_path,
-        direction: SftpDirection::Download,
-        duration_ms,
-        bytes,
+    let offset = crate::sftp_transfer::resume_offset(resume, existing, remote_size);
+    let cap = max_mb.saturating_mul(1024 * 1024);
+    if offset > cap {
+        return Err(anyhow!(
+            "remote file exceeds the {max_mb} MiB SFTP download limit"
+        ));
+    }
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(
+            std::io::Error::new(std::io::ErrorKind::Interrupted, "transfer cancelled").into(),
+        );
+    }
+    let mut local_file = if offset > 0 {
+        remote_file.seek(SeekFrom::Start(offset))?;
+        if resume_from_final {
+            // Until the complete download publishes, preserve the old final file.
+            let staged = std::fs::copy(local_path, &part_path)
+                .with_context(|| format!("failed to stage {local_path} -> {part_path}"))?;
+            if staged != offset {
+                return Err(anyhow!(
+                    "local file changed while staging the resumed download"
+                ));
+            }
+        }
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&part_path)
+            .with_context(|| format!("failed to open local file for resume {part_path}"))?
+    } else {
+        std::fs::File::create(&part_path)
+            .with_context(|| format!("failed to create local file {part_path}"))?
     };
-    let audit_result = ExecResult {
-        host: result.host.clone(),
-        command,
-        exit_code: Some(0),
-        stdout: String::new(),
-        stderr: String::new(),
-        duration_ms,
-        risk_level: risk,
-        truncated: false,
-        dropped_bytes: 0,
-        side_effect: None,
-        risk_unclassified: false,
-    };
-    let _ = append_audit(&audit_result, risk, None, None, Some(&source));
-    Ok(result)
+    let remaining = cap - offset;
+    let (copied, exceeds) = crate::sftp_transfer::copy_cancellable_bounded(
+        &mut remote_file,
+        &mut local_file,
+        cancel,
+        remaining,
+    )?;
+    if exceeds {
+        return Err(anyhow!(
+            "remote file exceeds the {max_mb} MiB SFTP download limit"
+        ));
+    }
+    remote_file.close()?;
+    drop(local_file);
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "transfer cancelled before download publish",
+        )
+        .into());
+    }
+    let total = offset + copied;
+    std::fs::rename(&part_path, local_path).with_context(|| {
+        format!("failed to finalize download: rename {part_path} -> {local_path}")
+    })?;
+    Ok(total)
 }
 
 // ── SFTP directory operations ─────────────────────────────────────────────────
@@ -2671,7 +2777,11 @@ fn sftp_file_type_char(stat: &crate::transport::FileStat) -> char {
         Some(SFTP_FILE_TYPE_DIRECTORY) => 'd',
         Some(SFTP_FILE_TYPE_SYMLINK) => 'l',
         Some(SFTP_FILE_TYPE_REGULAR) => '-',
-        _ => '-',
+        Some(0o010000) => 'p',
+        Some(0o020000) => 'c',
+        Some(0o060000) => 'b',
+        Some(0o140000) => 's',
+        _ => '?',
     }
 }
 
@@ -2736,13 +2846,28 @@ fn sftp_dir_entry(path: &Path, stat: &crate::transport::FileStat) -> SftpDirEntr
     }
 }
 
+fn sftp_attribute<T: std::fmt::Display>(value: Option<T>) -> String {
+    value
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn sftp_timestamp(value: Option<u64>) -> String {
+    value
+        .and_then(|secs| i64::try_from(secs).ok())
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+        .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_else(|| "unknown".into())
+}
+
 fn format_sftp_ls_entry(path: &Path, stat: &crate::transport::FileStat) -> String {
     format!(
-        "{} 1 {} {} {:>8} Jan 01 00:00 {}\n",
+        "{} 1 {} {} {:>8} {} {}\n",
         sftp_permission_string(stat),
-        stat.uid.unwrap_or(0),
-        stat.gid.unwrap_or(0),
-        stat.size.unwrap_or(0),
+        sftp_attribute(stat.uid),
+        sftp_attribute(stat.gid),
+        sftp_attribute(stat.size),
+        sftp_timestamp(stat.mtime),
         sftp_entry_name(path)
     )
 }
@@ -2752,11 +2877,15 @@ fn format_sftp_stat(path: &str, stat: &crate::transport::FileStat) -> String {
         'd' => "directory",
         'l' => "symlink",
         '-' => "file",
+        'p' => "fifo",
+        'c' => "character device",
+        'b' => "block device",
+        's' => "socket",
         _ => "unknown",
     };
     format!(
         "Path: {path}\nType: {file_type}\nSize: {}\nPermissions: {}\nUid: {}\nGid: {}\nAtime: {}\nMtime: {}\n",
-        stat.size.unwrap_or(0),
+        sftp_attribute(stat.size),
         sftp_permission_string(stat),
         stat.uid
             .map(|value| value.to_string())
@@ -2764,34 +2893,27 @@ fn format_sftp_stat(path: &str, stat: &crate::transport::FileStat) -> String {
         stat.gid
             .map(|value| value.to_string())
             .unwrap_or_else(|| "unknown".into()),
-        stat.atime
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "unknown".into()),
-        stat.mtime
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "unknown".into())
+        sftp_timestamp(stat.atime),
+        sftp_timestamp(stat.mtime)
     )
 }
 
 fn sftp_parent_paths(path: &str) -> Vec<PathBuf> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() || trimmed == "/" || trimmed == "." {
-        return Vec::new();
-    }
-
-    let absolute = trimmed.starts_with('/');
-    let mut current = if absolute {
-        PathBuf::from("/")
+    let mut current = if path.starts_with('/') {
+        "/".to_owned()
     } else {
-        PathBuf::new()
+        String::new()
     };
     let mut out = Vec::new();
-    for part in trimmed
+    for part in path
         .split('/')
         .filter(|part| !part.is_empty() && *part != ".")
     {
-        current.push(part);
-        out.push(current.clone());
+        if !current.is_empty() && !current.ends_with('/') {
+            current.push('/');
+        }
+        current.push_str(part);
+        out.push(PathBuf::from(&current));
     }
     out
 }
@@ -2806,10 +2928,19 @@ fn create_sftp_dir_all(sftp: &crate::transport::Sftp, path: &str) -> Result<()> 
                     next.display()
                 ))
             }
-            Err(_) => {
-                sftp.mkdir(&next, 0o755).with_context(|| {
-                    format!("failed to create remote directory {}", next.display())
-                })?;
+            Err(error) => {
+                if sftp.lstat_optional(&next)?.is_some() {
+                    return Err(error)
+                        .with_context(|| format!("failed to stat remote path {}", next.display()));
+                }
+                if let Err(error) = sftp.mkdir(&next, 0o755) {
+                    // A peer may have created the directory after our lookup.
+                    if !sftp.stat(&next).is_ok_and(|stat| sftp_is_directory(&stat)) {
+                        return Err(error).with_context(|| {
+                            format!("failed to create remote directory {}", next.display())
+                        });
+                    }
+                }
             }
         }
     }
@@ -2825,7 +2956,7 @@ async fn sftp_dir_operation_core<F>(
     task: F,
 ) -> Result<ExecResult>
 where
-    F: FnOnce(HostProfile, String, u64) -> Result<String> + Send + 'static,
+    F: FnOnce(&crate::transport::Sftp, String, u64) -> Result<String> + Send + 'static,
 {
     sftp_dir_operation_with_value_core(
         host_name,
@@ -2848,16 +2979,29 @@ async fn sftp_dir_operation_with_value_core<F, T>(
     task: F,
 ) -> Result<(ExecResult, T)>
 where
-    F: FnOnce(HostProfile, String, u64) -> Result<(String, T)> + Send + 'static,
+    F: FnOnce(&crate::transport::Sftp, String, u64) -> Result<(String, T)> + Send + 'static,
     T: Send + 'static,
 {
-    let host = resolve_host(host_name)?;
     let source = source.unwrap_or_else(|| source_from_env("core"));
     let command = sftp_operation_command(operation, path);
-    let risk = apply_risk_override(
-        crate::risk_config::classify_effective_risk(&command, classify_risk(&command)).await,
-        host.risk_override,
-    );
+    let classified =
+        crate::risk_config::classify_effective_risk(&command, classify_risk(&command)).await;
+    let host = match resolve_host(host_name) {
+        Ok(host) => host,
+        Err(error) => {
+            crate::store::append_operation_audit(
+                &source,
+                host_name,
+                &command,
+                classified,
+                None,
+                0,
+                Some(&format!("{error:#}")),
+            );
+            return Err(error);
+        }
+    };
+    let risk = apply_risk_override(classified, host.risk_override);
     if risk == RiskLevel::Blocked {
         let message = format!("sftp {operation} blocked by risk policy");
         let result = ExecResult {
@@ -2880,48 +3024,58 @@ where
     let started = Instant::now();
     let remote_path = path.to_string();
     let timeout = timeout_secs.unwrap_or(60);
-    let task_result = tokio::task::spawn_blocking(move || task(host, remote_path, timeout))
+    let retained = crate::connection::lease_session(&host, timeout).await;
+    let host_name = host_name.to_owned();
+    tokio::spawn(async move {
+        let task_result = tokio::task::spawn_blocking(move || {
+            let (_session, sftp) = open_operation_sftp(&host, timeout, retained)?;
+            task(&sftp, remote_path, timeout)
+        })
         .await
-        .context("embedded SFTP directory task failed")?;
-    let duration_ms = started.elapsed().as_millis();
+        .context("embedded SFTP directory task failed")
+        .and_then(|result| result);
+        let duration_ms = started.elapsed().as_millis();
 
-    match task_result {
-        Ok((stdout, value)) => {
-            let result = ExecResult {
-                host: host_name.to_string(),
-                command,
-                exit_code: Some(0),
-                stdout,
-                stderr: String::new(),
-                duration_ms,
-                risk_level: risk,
-                truncated: false,
-                dropped_bytes: 0,
-                side_effect: None,
-                risk_unclassified: false,
-            };
-            let _ = append_audit(&result, risk, None, None, Some(&source));
-            Ok((result, value))
+        match task_result {
+            Ok((stdout, value)) => {
+                let result = ExecResult {
+                    host: host_name.to_string(),
+                    command,
+                    exit_code: Some(0),
+                    stdout,
+                    stderr: String::new(),
+                    duration_ms,
+                    risk_level: risk,
+                    truncated: false,
+                    dropped_bytes: 0,
+                    side_effect: None,
+                    risk_unclassified: false,
+                };
+                let _ = append_audit(&result, risk, None, None, Some(&source));
+                Ok((result, value))
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                let result = ExecResult {
+                    host: host_name.to_string(),
+                    command,
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: message.clone(),
+                    duration_ms,
+                    risk_level: risk,
+                    truncated: false,
+                    dropped_bytes: 0,
+                    side_effect: None,
+                    risk_unclassified: false,
+                };
+                let _ = append_audit(&result, risk, Some(&message), None, Some(&source));
+                Err(error)
+            }
         }
-        Err(error) => {
-            let message = error.to_string();
-            let result = ExecResult {
-                host: host_name.to_string(),
-                command,
-                exit_code: None,
-                stdout: String::new(),
-                stderr: message.clone(),
-                duration_ms,
-                risk_level: risk,
-                truncated: false,
-                dropped_bytes: 0,
-                side_effect: None,
-                risk_unclassified: false,
-            };
-            let _ = append_audit(&result, risk, Some(&message), None, Some(&source));
-            Err(error)
-        }
-    }
+    })
+    .await
+    .context("SFTP result task failed")?
 }
 
 pub async fn sftp_ls_core(
@@ -2944,8 +3098,8 @@ pub async fn sftp_ls_core_with_source(
         timeout_secs,
         "ls",
         source,
-        |host, path, timeout| {
-            let entries = read_sftp_directory(&host, &path, timeout)?;
+        |sftp, path, _timeout| {
+            let entries = read_sftp_directory(sftp, &path)?;
             Ok(entries
                 .into_iter()
                 .map(|(entry_path, stat)| format_sftp_ls_entry(&entry_path, &stat))
@@ -2957,12 +3111,9 @@ pub async fn sftp_ls_core_with_source(
 }
 
 fn read_sftp_directory(
-    host: &HostProfile,
+    sftp: &crate::transport::Sftp,
     path: &str,
-    timeout: u64,
 ) -> Result<Vec<(PathBuf, crate::transport::FileStat)>> {
-    let session = connect_embedded_ssh(host, timeout)?;
-    let sftp = session.sftp()?;
     let mut entries = sftp
         .readdir(Path::new(path))
         .with_context(|| format!("failed to list remote directory {path}"))?;
@@ -2989,8 +3140,8 @@ pub async fn sftp_read_dir_core_with_source(
         timeout_secs,
         "ls",
         source,
-        |host, path, timeout| {
-            let entries = read_sftp_directory(&host, &path, timeout)?;
+        |sftp, path, _timeout| {
+            let entries = read_sftp_directory(sftp, &path)?;
             let stdout = entries
                 .iter()
                 .map(|(path, stat)| format_sftp_ls_entry(path, stat))
@@ -3026,9 +3177,7 @@ pub async fn sftp_stat_core_with_source(
         timeout_secs,
         "stat",
         source,
-        |host, path, timeout| {
-            let session = connect_embedded_ssh(&host, timeout)?;
-            let sftp = session.sftp()?;
+        |sftp, path, _timeout| {
             let stat = sftp
                 .stat(Path::new(&path))
                 .with_context(|| format!("failed to stat remote path {path}"))?;
@@ -3058,10 +3207,8 @@ pub async fn sftp_mkdir_core_with_source(
         timeout_secs,
         "mkdir",
         source,
-        |host, path, timeout| {
-            let session = connect_embedded_ssh(&host, timeout)?;
-            let sftp = session.sftp()?;
-            create_sftp_dir_all(&sftp, &path)?;
+        |sftp, path, _timeout| {
+            create_sftp_dir_all(sftp, &path)?;
             Ok(format!("created directory {path}\n"))
         },
     )
@@ -3101,22 +3248,18 @@ pub async fn sftp_rename_core_with_source(
     source: Option<String>,
 ) -> Result<ExecResult> {
     let combined_path = format!("{old_path} -> {new_path}");
+    let old_path = old_path.to_owned();
+    let new_path = new_path.to_owned();
     sftp_dir_operation_core(
         host_name,
         &combined_path,
         timeout_secs,
         "rename",
         source,
-        |host, path, timeout| {
-            let parts: Vec<&str> = path.split(" -> ").collect();
-            if parts.len() != 2 {
-                return Err(anyhow!("invalid rename path spec: expected 'old -> new'"));
-            }
-            let session = connect_embedded_ssh(&host, timeout)?;
-            let sftp = session.sftp()?;
-            sftp.rename(Path::new(parts[0]), Path::new(parts[1]), false)
-                .with_context(|| format!("failed to rename {} to {}", parts[0], parts[1]))?;
-            Ok(format!("renamed {} to {}\n", parts[0], parts[1]))
+        move |sftp, _path, _timeout| {
+            sftp.rename(Path::new(&old_path), Path::new(&new_path), false)
+                .with_context(|| format!("failed to rename {old_path} to {new_path}"))?;
+            Ok(format!("renamed {old_path} to {new_path}\n"))
         },
     )
     .await
@@ -3144,9 +3287,7 @@ pub async fn sftp_remove_file_core_with_source(
         timeout_secs,
         "rm",
         source,
-        |host, path, timeout| {
-            let session = connect_embedded_ssh(&host, timeout)?;
-            let sftp = session.sftp()?;
+        |sftp, path, _timeout| {
             sftp.unlink(Path::new(&path))
                 .with_context(|| format!("failed to delete remote file {path}"))?;
             Ok(format!("deleted file {path}\n"))
@@ -3177,9 +3318,7 @@ pub async fn sftp_remove_dir_core_with_source(
         timeout_secs,
         "rmdir",
         source,
-        |host, path, timeout| {
-            let session = connect_embedded_ssh(&host, timeout)?;
-            let sftp = session.sftp()?;
+        |sftp, path, _timeout| {
             sftp.rmdir(Path::new(&path))
                 .with_context(|| format!("failed to remove remote directory {path}"))?;
             Ok(format!("removed directory {path}\n"))
@@ -3216,11 +3355,8 @@ pub async fn sftp_remove_dir_all_core_with_source(
         timeout_secs,
         "rm-rf",
         source,
-        |host, path, timeout| {
-            let session = connect_embedded_ssh(&host, timeout)?;
-            let sftp = session.sftp()?;
-
-            let total = remove_sftp_tree(&sftp, &path, || Ok(()))?;
+        |sftp, path, _timeout| {
+            let total = remove_sftp_tree(sftp, &path, || Ok(()))?;
             Ok(format!("recursively deleted {path} ({total} entries)\n"))
         },
     )
@@ -3298,10 +3434,8 @@ pub async fn sftp_read_text_core_with_source(
         timeout_secs,
         "read",
         source,
-        |host, path, timeout| {
+        |sftp, path, _timeout| {
             use std::io::Read;
-            let session = connect_embedded_ssh(&host, timeout)?;
-            let sftp = session.sftp()?;
             let mut remote_file = sftp
                 .open(Path::new(&path))
                 .with_context(|| format!("failed to open remote file {path}"))?;
@@ -3319,6 +3453,321 @@ pub async fn sftp_read_text_core_with_source(
         },
     )
     .await
+}
+
+/// Coordinate only operations that publish the same destination. Remote names
+/// are transport paths; local destinations use the client's path semantics.
+#[derive(PartialEq, Eq, Hash)]
+enum SftpPathKey {
+    Local(PathBuf),
+    Remote((String, u16, Option<String>, Option<String>), String),
+}
+
+fn sftp_path_lock(key: SftpPathKey) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, Weak};
+    static LOCKS: LazyLock<Mutex<HashMap<SftpPathKey, Weak<Mutex<()>>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut locks = LOCKS.lock().unwrap_or_else(|error| error.into_inner());
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
+fn acquire_sftp_path_lock<'a>(
+    lock: &'a std::sync::Mutex<()>,
+    timeout_secs: u64,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<std::sync::MutexGuard<'a, ()>> {
+    let started = Instant::now();
+    let timeout = Duration::from_secs(timeout_secs);
+    loop {
+        if cancel.is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Err(
+                std::io::Error::new(std::io::ErrorKind::Interrupted, "transfer cancelled").into(),
+            );
+        }
+        match lock.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err(anyhow!("file operation lock poisoned"))
+            }
+            Err(std::sync::TryLockError::WouldBlock) if started.elapsed() >= timeout => {
+                return Err(anyhow!("SFTP destination wait timed out"))
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+        }
+    }
+}
+
+/// SFTP uses slash-separated remote paths regardless of the client's OS.
+fn sftp_remote_parent(path: &str) -> Result<(&str, &str)> {
+    let (parent, name) = path.rsplit_once('/').unwrap_or((".", path));
+    if name.is_empty() || matches!(name, "." | "..") {
+        return Err(anyhow!("expected a remote file path: {path}"));
+    }
+    Ok((if parent.is_empty() { "/" } else { parent }, name))
+}
+
+fn sftp_remote_child(parent: &str, name: &str) -> String {
+    format!("{}/{name}", parent.trim_end_matches('/'))
+}
+
+pub async fn sftp_read_content_core(
+    request: crate::types::SftpReadRequest,
+    source: Option<String>,
+) -> Result<crate::types::SftpReadResult> {
+    use crate::types::{SftpReadResult, SFTP_CONTENT_MAX_BYTES};
+    use base64::Engine;
+    use std::io::{Read, Seek, SeekFrom};
+    let limit = request.max_bytes.unwrap_or(256 * 1024);
+    if limit == 0 || limit > SFTP_CONTENT_MAX_BYTES {
+        return Err(anyhow!(
+            "max_bytes must be between 1 and {SFTP_CONTENT_MAX_BYTES}"
+        ));
+    }
+    if request.offset.checked_add(limit as u64).is_none() {
+        return Err(anyhow!("offset is too large"));
+    }
+    let (_, result) = sftp_dir_operation_with_value_core(
+        &request.host,
+        &request.path,
+        request.timeout_secs,
+        "read",
+        source,
+        move |sftp, path, _| {
+            let stat = sftp
+                .lstat_optional(Path::new(&path))?
+                .ok_or_else(|| anyhow!("no such remote file: {path}"))?;
+            if sftp_file_type_char(&stat) != '-' {
+                return Err(anyhow!("not a regular remote file: {path}"));
+            }
+            let mut file = sftp.open(Path::new(&path))?;
+            let stat = file.stat()?;
+            if sftp_file_type_char(&stat) != '-' {
+                return Err(anyhow!("not a regular remote file: {path}"));
+            }
+            file.seek(SeekFrom::Start(request.offset))?;
+            let mut bytes = Vec::new();
+            (&mut file).take(limit as u64 + 1).read_to_end(&mut bytes)?;
+            file.close()?;
+            let truncated = bytes.len() > limit;
+            bytes.truncate(limit);
+            let result = SftpReadResult {
+                path,
+                offset: request.offset,
+                next_offset: request.offset + bytes.len() as u64,
+                truncated,
+                size: stat.size,
+                modified_unix: stat.mtime,
+                utf8_text: !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok(),
+                encoding: "base64".into(),
+                content_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                sha256: sftp_content_digest(&bytes),
+            };
+            Ok((format!("read {} bytes", bytes.len()), result))
+        },
+    )
+    .await?;
+    Ok(result)
+}
+
+fn sftp_content_digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SftpWriteMetadata {
+    mode: u32,
+    uid: Option<u32>,
+    gid: Option<u32>,
+}
+
+impl SftpWriteMetadata {
+    fn from_stat(stat: &crate::transport::FileStat) -> Result<Self> {
+        if sftp_file_type_char(stat) != '-' {
+            return Err(anyhow!("not a regular remote file"));
+        }
+        Ok(Self {
+            mode: stat
+                .perm
+                .ok_or_else(|| anyhow!("remote file permissions unknown"))?
+                & 0o7777,
+            uid: stat.uid,
+            gid: stat.gid,
+        })
+    }
+
+    fn preserve_on(self, file: &mut crate::transport::File) -> Result<()> {
+        let current = file.stat()?;
+        let uid_matches = self.uid.is_none_or(|uid| current.uid == Some(uid));
+        let gid_matches = self.gid.is_none_or(|gid| current.gid == Some(gid));
+        if !uid_matches || !gid_matches {
+            let uid = self
+                .uid
+                .or(current.uid)
+                .ok_or_else(|| anyhow!("remote file owner unknown"))?;
+            let gid = self
+                .gid
+                .or(current.gid)
+                .ok_or_else(|| anyhow!("remote file group unknown"))?;
+            file.set_owner_group(uid, gid)
+                .context("failed to preserve existing remote ownership")?;
+        }
+        file.set_mode(self.mode)?;
+        let actual = Self::from_stat(&file.stat()?)?;
+        if actual.mode != self.mode
+            || self.uid.is_some_and(|uid| actual.uid != Some(uid))
+            || self.gid.is_some_and(|gid| actual.gid != Some(gid))
+        {
+            return Err(anyhow!(
+                "could not preserve existing remote file permissions and ownership"
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn sftp_check_write_precondition(
+    sftp: &crate::transport::Sftp,
+    path: &Path,
+    expected: Option<&str>,
+) -> Result<Option<SftpWriteMetadata>> {
+    use crate::types::SFTP_CONTENT_MAX_BYTES;
+    use std::io::Read;
+    let stat = sftp.lstat_optional(path)?;
+    match (stat, expected) {
+        (None, None) => Ok(None),
+        (Some(stat), Some(expected)) if sftp_file_type_char(&stat) == '-' => {
+            let metadata = SftpWriteMetadata::from_stat(&stat)?;
+            let mut bytes = Vec::new();
+            let mut file = sftp.open(path)?;
+            if SftpWriteMetadata::from_stat(&file.stat()?)? != metadata {
+                return Err(anyhow!(
+                    "remote file metadata changed before reading: {}",
+                    path.display()
+                ));
+            }
+            (&mut file)
+                .take(SFTP_CONTENT_MAX_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            file.close()?;
+            if bytes.len() > SFTP_CONTENT_MAX_BYTES
+                || !sftp_content_digest(&bytes).eq_ignore_ascii_case(expected)
+            {
+                return Err(anyhow!("remote file content conflict: {}", path.display()));
+            }
+            Ok(Some(metadata))
+        }
+        _ => Err(anyhow!(
+            "remote file creation or replacement conflict: {}",
+            path.display()
+        )),
+    }
+}
+
+pub async fn sftp_write_content_core(
+    request: crate::types::SftpWriteRequest,
+    source: Option<String>,
+) -> Result<crate::types::SftpWriteResult> {
+    use crate::transport::{OpenFlags, OpenType};
+    use crate::types::{SftpWriteResult, SFTP_CONTENT_MAX_BYTES};
+    use base64::Engine;
+    use std::io::Write;
+    if request.content_base64.len() > SFTP_CONTENT_MAX_BYTES.div_ceil(3) * 4 {
+        return Err(anyhow!(
+            "content exceeds the {SFTP_CONTENT_MAX_BYTES}-byte limit"
+        ));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&request.content_base64)
+        .context("invalid base64 content")?;
+    if bytes.len() > SFTP_CONTENT_MAX_BYTES {
+        return Err(anyhow!(
+            "content exceeds the {SFTP_CONTENT_MAX_BYTES}-byte limit"
+        ));
+    }
+    if request.expected_sha256.as_deref().is_some_and(|digest| {
+        digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        return Err(anyhow!(
+            "expected_sha256 must be a 64-digit hexadecimal SHA-256 digest"
+        ));
+    }
+    let host = resolve_host(&request.host)?;
+    let endpoint = (
+        host.host,
+        host.port.unwrap_or(22),
+        host.jump_host,
+        host.proxy_id,
+    );
+    let (_, result) = sftp_dir_operation_with_value_core(
+        &request.host,
+        &request.path,
+        request.timeout_secs,
+        "write",
+        source,
+        move |sftp, path, timeout| {
+            let (parent, name) = sftp_remote_parent(&path)?;
+            let parent = sftp.canonicalize(Path::new(parent))?;
+            let canonical_target = sftp_remote_child(&parent, name);
+            let lock = sftp_path_lock(SftpPathKey::Remote(endpoint, canonical_target.clone()));
+            let _guard = acquire_sftp_path_lock(&lock, timeout, None)?;
+            let target = Path::new(&canonical_target);
+            let expected = request.expected_sha256.as_deref();
+            let mode = sftp_check_write_precondition(sftp, target, expected)?;
+            let staging = sftp_remote_child(
+                &parent,
+                &format!(".agent2ssh-write-{}", uuid::Uuid::new_v4()),
+            );
+            let staging = Path::new(&staging);
+            let mut file = sftp.open_mode(
+                staging,
+                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
+                0o600,
+                OpenType::File,
+            )?;
+            let outcome = (|| -> Result<()> {
+                file.write_all(&bytes)?;
+                file.flush()?;
+                if let Some(metadata) = mode {
+                    metadata.preserve_on(&mut file)?;
+                }
+                file.close()?;
+                if sftp_check_write_precondition(sftp, target, expected)? != mode {
+                    return Err(anyhow!(
+                        "remote file permissions changed before replacement"
+                    ));
+                }
+                if mode.is_some() {
+                    sftp.replace_file(staging, target)?;
+                } else {
+                    sftp.rename(staging, target, false)?;
+                }
+                Ok(())
+            })();
+            if outcome.is_err() {
+                let _ = sftp.unlink(staging);
+            }
+            outcome?;
+            let result = SftpWriteResult {
+                path,
+                size: bytes.len() as u64,
+                sha256: sftp_content_digest(&bytes),
+                replaced: mode.is_some(),
+            };
+            Ok((format!("wrote {} bytes", bytes.len()), result))
+        },
+    )
+    .await?;
+    Ok(result)
 }
 
 /// Maximum recursion depth for a remote directory walk — a hard guard against
@@ -3388,9 +3837,9 @@ pub async fn sftp_walk_core_with_source(
     let host = resolve_host(host_name)?;
     let root = root.to_string();
     let timeout = timeout_secs.unwrap_or(60);
+    let retained = crate::connection::lease_session(&host, timeout).await;
     let entries = tokio::task::spawn_blocking(move || -> Result<Vec<WalkEntry>> {
-        let session = connect_embedded_ssh(&host, timeout)?;
-        let sftp = session.sftp()?;
+        let (_session, sftp) = open_operation_sftp(&host, timeout, retained)?;
         let mut out = Vec::new();
         walk_remote_dir(&sftp, &root, "", 0, &mut out)?;
         Ok(out)
@@ -4594,6 +5043,34 @@ mod tests {
     }
 
     #[test]
+    fn sftp_metadata_distinguishes_unknown_zero_and_cross_year_times() {
+        let mut stat = crate::transport::FileStat {
+            size: Some(0),
+            uid: Some(0),
+            gid: Some(0),
+            perm: Some(0o100600),
+            atime: None,
+            mtime: Some(1704067199),
+        };
+        let first = format_sftp_ls_entry(Path::new("中文 空文件"), &stat);
+        assert!(first.contains("2023-12-31T23:59:59Z"));
+        assert!(first.contains(" 0 0        0 "));
+        assert!(format_sftp_stat("中文 空文件", &stat).contains("Mtime: 2023-12-31T23:59:59Z"));
+        stat.mtime = Some(1704067200);
+        assert!(
+            format_sftp_ls_entry(Path::new("中文 空文件"), &stat).contains("2024-01-01T00:00:00Z")
+        );
+        stat.size = None;
+        stat.uid = None;
+        stat.gid = None;
+        stat.mtime = None;
+        let missing = format_sftp_stat("missing", &stat);
+        assert!(missing.contains("Size: unknown"));
+        assert!(missing.contains("Uid: unknown"));
+        assert!(missing.contains("Mtime: unknown"));
+    }
+
+    #[test]
     fn structured_sftp_entries_preserve_names_and_real_metadata() {
         let stat = crate::transport::FileStat {
             size: Some(12),
@@ -4630,6 +5107,40 @@ mod tests {
         assert!(entry.is_dir);
         assert_eq!(entry.size, None);
         assert_eq!(entry.modified_unix, None);
+    }
+
+    #[test]
+    fn sftp_remote_paths_do_not_use_the_client_filesystem_separators() {
+        let parts = sftp_parent_paths("/tmp/a b/ trailing ");
+        let strings = parts
+            .iter()
+            .map(|path| path.to_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(strings, ["/tmp", "/tmp/a b", "/tmp/a b/ trailing "]);
+        assert_eq!(sftp_remote_parent("/file").unwrap(), ("/", "file"));
+        assert_eq!(sftp_remote_parent("file").unwrap(), (".", "file"));
+        assert_eq!(
+            sftp_remote_child("/tmp/a", "file\\part"),
+            "/tmp/a/file\\part"
+        );
+        assert!(sftp_remote_parent("/tmp/").is_err());
+    }
+
+    #[test]
+    fn sftp_does_not_identify_special_or_unknown_file_types_as_regular() {
+        let mut stat = crate::transport::FileStat {
+            size: None,
+            uid: None,
+            gid: None,
+            perm: None,
+            atime: None,
+            mtime: None,
+        };
+        assert_eq!(sftp_file_type_char(&stat), '?');
+        assert!(format_sftp_stat("unknown", &stat).contains("Type: unknown"));
+        stat.perm = Some(0o010600);
+        assert_eq!(sftp_file_type_char(&stat), 'p');
+        assert!(SftpWriteMetadata::from_stat(&stat).is_err());
     }
 
     #[test]

@@ -12,6 +12,16 @@ agent2ssh sftp put  prod ./build.tar.gz /opt/app/build.tar.gz --json
 agent2ssh sftp get  prod /var/log/app.log ./app.log --json
 ```
 
+### Read and write small files directly
+
+```bash
+agent2ssh sftp read prod /etc/app/config.json --offset 0 --max-bytes 262144
+agent2ssh sftp write prod /etc/app/new.json < ./new.json
+agent2ssh sftp write prod /etc/app/config.json --expected-sha256 "$OLD_SHA256" < ./config.json
+```
+
+`ssh_sftp_read` returns Base64, `next_offset`, `truncated`, and the SHA-256 of the returned bytes. `ssh_sftp_write` takes Base64 in `content_base64`; omit `expected_sha256` for exclusive creation or pass the old full-content digest for conditional overwrite (`OLD_SHA256` above). Each call handles up to 5 MiB of content. Direct CLI read/write always return JSON; CLI write reads raw stdin.
+
 ### Browse the remote filesystem
 
 ```bash

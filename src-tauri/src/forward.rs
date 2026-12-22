@@ -617,8 +617,20 @@ fn handle_local_connection(
     if stop.load(Ordering::SeqCst) {
         return Ok(());
     }
+    let started = std::time::Instant::now();
     let session = connect_embedded_ssh(&host, 60)?;
+    let connect_ms = started.elapsed().as_millis();
+    let channel_started = std::time::Instant::now();
     let channel = session.channel_direct_tcpip(&target_host, target_port, None)?;
+    let _ = crate::diagnostics::append_diagnostic_log(
+        "debug",
+        "embedded_ssh_forward",
+        "local forward channel ready",
+        Some(
+            serde_json::json!({"host": host.name, "connect_ms": connect_ms,
+            "channel_ms": channel_started.elapsed().as_millis()}),
+        ),
+    );
     session.set_blocking(false);
     bridge_tcp_and_channel(
         stream,
