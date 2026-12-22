@@ -156,7 +156,39 @@ impl From<anyhow::Error> for McpError {
     fn from(err: anyhow::Error) -> Self {
         // A timeout carries what the command printed before its deadline; keep
         // it instead of flattening the error to its sentence.
+        if let Some(failure) = err.downcast_ref::<agent2ssh::SftpOperationError>() {
+            let details = serde_json::to_value(failure)
+                .ok()
+                .and_then(|value| value.as_object().cloned())
+                .unwrap_or_default();
+            return Self::internal(&err).with_kind(failure.code()).with_details(details)
+                .with_hint("Use a remote absolute path, or list '.' to inspect the remote starting directory.");
+        }
+        if let Some(failure) = err.downcast_ref::<agent2ssh::ExecFailure>() {
+            let details = serde_json::to_value(failure)
+                .ok()
+                .and_then(|value| value.as_object().cloned())
+                .unwrap_or_default();
+            let mut error = Self::internal(&err)
+                .with_kind(failure.code())
+                .with_details(details);
+            if failure.outcome_unknown {
+                error = error.with_hint(
+                    "Remote outcome unknown. Inspect the target and ssh_audit before any retry.",
+                );
+            }
+            return error;
+        }
         if let Some(timed_out) = err.downcast_ref::<agent2ssh::ExecTimedOut>() {
+            let mut details = timeout_details(
+                Some(timed_out.timeout_secs),
+                &timed_out.stdout,
+                &timed_out.stderr,
+                timed_out.process_stopped,
+            );
+            details.insert("truncated".into(), json!(timed_out.truncated));
+            details.insert("dropped_bytes".into(), json!(timed_out.dropped_bytes));
+            details.insert("outcome_unknown".into(), json!(!timed_out.process_stopped));
             return Self::internal(&err)
                 .with_kind(agent2ssh::error_codes::ErrorCode::ExecTimeout.as_str())
                 .with_hint(if timed_out.process_stopped {
@@ -164,12 +196,7 @@ impl From<anyhow::Error> for McpError {
                 } else {
                     TIMEOUT_HINT_REMOTE
                 })
-                .with_details(timeout_details(
-                    Some(timed_out.timeout_secs),
-                    &timed_out.stdout,
-                    &timed_out.stderr,
-                    timed_out.process_stopped,
-                ));
+                .with_details(details);
         }
         Self::internal(err)
     }
@@ -343,6 +370,60 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
             }
         });
     let error = McpError::internal(format!("{context} returned HTTP {status}: {detail}"));
+    if let Ok(body) = serde_json::from_str::<Value>(body) {
+        if let Some(details) = body["details"]
+            .as_object()
+            .filter(|details| details.contains_key("operation") && details.contains_key("path"))
+        {
+            let code = match body["code"].as_str() {
+                Some("sftp_not_found") => "sftp_not_found",
+                Some("sftp_permission_denied") => "sftp_permission_denied",
+                Some("sftp_failure") => "sftp_failure",
+                Some("sftp_bad_message") => "sftp_bad_message",
+                Some("sftp_connection_lost") => "sftp_connection_lost",
+                Some("sftp_unsupported") => "sftp_unsupported",
+                Some("sftp_not_directory") => "sftp_not_directory",
+                Some("sftp_conflict") => "sftp_conflict",
+                Some("sftp_failed") => "sftp_failed",
+                _ => agent2ssh::error_codes::code_for_message(&detail),
+            };
+            return error
+                .with_kind(code)
+                .with_details(details.clone())
+                .with_hint(
+                "Use a remote absolute path, or list '.' to inspect the remote starting directory.",
+            );
+        }
+        match body["code"].as_str() {
+            Some("task_daemon_restarted") => {
+                return error.with_kind("task_daemon_restarted").with_hint(
+                    "Remote outcome may be unknown; inspect the target before retrying.",
+                )
+            }
+            Some("task_expired_or_unknown") => return error.with_kind("task_expired_or_unknown"),
+            _ => {}
+        }
+        if let Some(details) = body["details"]
+            .as_object()
+            .filter(|details| details.contains_key("dispatched"))
+        {
+            let code = match body["code"].as_str() {
+                Some("remote_outcome_unknown") => "remote_outcome_unknown",
+                Some("exec_cancelled") => "exec_cancelled",
+                Some("remote_exit_signal") => "remote_exit_signal",
+                Some("ssh_dispatch_failed") => "ssh_dispatch_failed",
+                _ => agent2ssh::error_codes::code_for_message(&detail),
+            };
+            let mut error = error.with_kind(code).with_details(details.clone());
+            if code == "remote_outcome_unknown" {
+                error = error.with_hint(
+                    "Remote outcome unknown. Inspect the target and ssh_audit before any retry.",
+                );
+            }
+            return error;
+        }
+    }
+
     // The daemon's exec routes answer a timeout with the output captured before
     // the deadline (`ErrorBody` in the daemon); carry it through.
     let Some(body) = serde_json::from_str::<Value>(body)
@@ -352,6 +433,15 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
         return error;
     };
     let process_stopped = body["process_stopped"].as_bool().unwrap_or(false);
+    let mut details = timeout_details(
+        None,
+        body["partial_stdout"].as_str().unwrap_or_default(),
+        body["partial_stderr"].as_str().unwrap_or_default(),
+        process_stopped,
+    );
+    if let Some(extra) = body["details"].as_object() {
+        details.extend(extra.clone());
+    }
     error
         .with_kind(agent2ssh::error_codes::ErrorCode::ExecTimeout.as_str())
         .with_hint(if process_stopped {
@@ -359,12 +449,7 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
         } else {
             TIMEOUT_HINT_REMOTE
         })
-        .with_details(timeout_details(
-            None,
-            body["partial_stdout"].as_str().unwrap_or_default(),
-            body["partial_stderr"].as_str().unwrap_or_default(),
-            process_stopped,
-        ))
+        .with_details(details)
 }
 
 async fn response_text(
@@ -454,6 +539,10 @@ async fn daemon_request<T: DeserializeOwned>(
             "local daemon {context} failed: {error}"
         ))
         .with_kind("daemon_error")
+        .with_details(serde_json::Map::from_iter([(
+            "outcome_unknown".into(),
+            json!(true),
+        )]))
         .with_hint(
             "The request may have reached the daemon and the command may already have run. \
                  Check ssh_audit before retrying.",
@@ -468,6 +557,10 @@ async fn daemon_request<T: DeserializeOwned>(
                 {
                     error
                         .with_kind("daemon_error")
+                        .with_details(serde_json::Map::from_iter([(
+                            "outcome_unknown".into(),
+                            json!(true),
+                        )]))
                         .with_hint("The request may have run; check ssh_audit before retrying.")
                 } else {
                     error
@@ -486,6 +579,7 @@ async fn sftp_daemon_request(
 ) -> std::result::Result<DaemonAttempt<Value>, McpError> {
     let capability = match route {
         "read" | "write" => "sftp.content",
+        "entries" | "metadata" => "sftp.metadata",
         _ => "sftp.retained",
     };
     // Capability discovery is read-only and has no approval wait. A wedged
@@ -548,6 +642,12 @@ async fn sftp_daemon_request(
                 .map(|_| ()),
             "write" => serde_json::from_value::<agent2ssh::types::SftpWriteResult>(payload.clone())
                 .map(|_| ()),
+            "entries" => serde_json::from_value::<agent2ssh::types::SftpListPage>(payload.clone())
+                .map(|_| ()),
+            "metadata" => {
+                serde_json::from_value::<agent2ssh::types::SftpFileMetadata>(payload.clone())
+                    .map(|_| ())
+            }
             "upload" | "download" => {
                 serde_json::from_value::<agent2ssh::types::SftpResult>(payload.clone()).map(|_| ())
             }
@@ -1127,7 +1227,7 @@ async fn handle_request(request: &Value) -> std::result::Result<Value, McpError>
                     .and_then(|params| params.get("protocolVersion"))
                     .and_then(Value::as_str),
             ),
-            "capabilities": { "tools": {}, "resources": {} },
+            "capabilities": { "tools": {"listChanged": true}, "resources": {} },
             "serverInfo": { "name": MCP_SERVER_NAME, "version": MCP_SERVER_VERSION },
             "instructions": agent2ssh_mcp_tools::server_instructions()
         })),
@@ -1185,7 +1285,69 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
     let args = call.args;
     let tool = call.tool;
     let inline_cap = agent2ssh_mcp_output::inline_output_cap(&args);
+    let output_format = agent2ssh_mcp_output::OutputFormat::from_args(&args)?;
     let payload = match tool {
+        McpTool::SshLoadTools => {
+            let (result, changed) = agent2ssh_mcp_tools::load_tools(&args)?;
+            if changed {
+                let _ = write_message(
+                    &json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}),
+                );
+            }
+            result
+        }
+        McpTool::SshTaskStart
+        | McpTool::SshTaskPoll
+        | McpTool::SshTaskStatus
+        | McpTool::SshTaskStop
+        | McpTool::SshTaskList
+        | McpTool::SshTaskResult => {
+            if tool == McpTool::SshTaskStart {
+                let capability = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    daemon_request::<Value>(reqwest::Method::GET, &["health"], None, "/health"),
+                )
+                .await
+                .map_err(|_| {
+                    McpError::internal(
+                        "daemon task capability discovery timed out; no command dispatched",
+                    )
+                })??;
+                match capability {
+                    DaemonAttempt::Handled(health) if health["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|cap| cap == "exec.tasks")) => {},
+                    _ => return Err(McpError::internal("start requires a running daemon with exec.tasks capability; upgrade/start the daemon").with_kind("daemon_unavailable")),
+                }
+            }
+            let mut body = args.clone();
+            let id = args["task_id"].as_str().unwrap_or_default();
+            let (method, segments, request) = match tool {
+                McpTool::SshTaskStart => {
+                    body["source"] = json!(mcp_source());
+                    (reqwest::Method::POST, vec!["tasks"], Some(&body))
+                }
+                McpTool::SshTaskList => (reqwest::Method::GET, vec!["tasks"], None),
+                McpTool::SshTaskStatus => (reqwest::Method::GET, vec!["tasks", id], None),
+                McpTool::SshTaskPoll => (
+                    reqwest::Method::POST,
+                    vec!["tasks", id, "output"],
+                    Some(&body),
+                ),
+                McpTool::SshTaskStop => (reqwest::Method::POST, vec!["tasks", id, "stop"], None),
+                McpTool::SshTaskResult => (reqwest::Method::GET, vec!["tasks", id, "result"], None),
+                _ => unreachable!(),
+            };
+            // No in-process fallback: task ownership, approval, cancellation,
+            // and output all belong to one daemon instance.
+            match daemon_request::<Value>(method, &segments, request, "/tasks").await? {
+                DaemonAttempt::Handled(value) => value,
+                DaemonAttempt::Fallback => {
+                    return Err(McpError::internal(
+                        "SSH tasks require a running daemon with exec.tasks capability",
+                    )
+                    .with_kind("daemon_unavailable"))
+                }
+            }
+        }
         McpTool::SshImportConfig => {
             let path = args["path"].as_str();
             serde_json::to_value(import_ssh_config_core(path).map_err(McpError::from)?)?
@@ -1455,7 +1617,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                     serde_json::to_value(
                         agent2ssh::core::sftp_read_content_core(request, Some(source))
                             .await
-                            .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                            .map_err(McpError::from)?,
                     )?
                 }
             }
@@ -1472,12 +1634,44 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                     serde_json::to_value(
                         agent2ssh::core::sftp_write_content_core(request, Some(source))
                             .await
-                            .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                            .map_err(McpError::from)?,
                     )?
                 }
             }
         }
         McpTool::SshSftpLs => {
+            if output_format.structured()
+                || args.get("offset").is_some()
+                || args.get("limit").is_some()
+            {
+                let request: agent2ssh::types::SftpMetadataRequest =
+                    serde_json::from_value(args.clone()).map_err(McpError::internal)?;
+                let source = mcp_source();
+                let value = match sftp_daemon_request("entries", &args, &source).await? {
+                    DaemonAttempt::Handled(result) => result,
+                    DaemonAttempt::Fallback => {
+                        authorize_local_mcp_operation(
+                            &request.host,
+                            &format!("sftp ls {}", request.path),
+                            false,
+                            &source,
+                        )
+                        .await?;
+                        serde_json::to_value(
+                            agent2ssh::core::sftp_list_metadata(request, Some(source))
+                                .await
+                                .map_err(McpError::from)?,
+                        )?
+                    }
+                };
+                return Ok(agent2ssh_mcp_output::tool_success_formatted(
+                    false,
+                    value,
+                    inline_cap,
+                    output_format,
+                )?);
+            }
+
             let host = args["host"]
                 .as_str()
                 .ok_or_else(|| McpError::invalid_args("host required"))?;
@@ -1498,10 +1692,42 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             serde_json::to_value(
                 sftp_ls_core_with_source(host, path, timeout_secs, Some(source))
                     .await
-                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                    .map_err(McpError::from)?,
             )?
         }
         McpTool::SshSftpStat => {
+            if output_format.structured()
+                || args.get("offset").is_some()
+                || args.get("limit").is_some()
+            {
+                let request: agent2ssh::types::SftpMetadataRequest =
+                    serde_json::from_value(args.clone()).map_err(McpError::internal)?;
+                let source = mcp_source();
+                let value = match sftp_daemon_request("metadata", &args, &source).await? {
+                    DaemonAttempt::Handled(result) => result,
+                    DaemonAttempt::Fallback => {
+                        authorize_local_mcp_operation(
+                            &request.host,
+                            &format!("sftp stat {}", request.path),
+                            false,
+                            &source,
+                        )
+                        .await?;
+                        serde_json::to_value(
+                            agent2ssh::core::sftp_stat_metadata(request, Some(source))
+                                .await
+                                .map_err(McpError::from)?,
+                        )?
+                    }
+                };
+                return Ok(agent2ssh_mcp_output::tool_success_formatted(
+                    false,
+                    value,
+                    inline_cap,
+                    output_format,
+                )?);
+            }
+
             let host = args["host"]
                 .as_str()
                 .ok_or_else(|| McpError::invalid_args("host required"))?;
@@ -1522,7 +1748,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             serde_json::to_value(
                 sftp_stat_core_with_source(host, path, timeout_secs, Some(source))
                     .await
-                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                    .map_err(McpError::from)?,
             )?
         }
         McpTool::SshSftpMkdir => {
@@ -1546,7 +1772,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             serde_json::to_value(
                 sftp_mkdir_core_with_source(host, path, timeout_secs, Some(source))
                     .await
-                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                    .map_err(McpError::from)?,
             )?
         }
         McpTool::SshSftpRename => {
@@ -1573,7 +1799,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             serde_json::to_value(
                 sftp_rename_core_with_source(host, old_path, new_path, timeout_secs, Some(source))
                     .await
-                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                    .map_err(McpError::from)?,
             )?
         }
         McpTool::SshSftpRm => {
@@ -1597,7 +1823,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             serde_json::to_value(
                 sftp_remove_file_core_with_source(host, path, timeout_secs, Some(source))
                     .await
-                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                    .map_err(McpError::from)?,
             )?
         }
         McpTool::SshSftpRmdir => {
@@ -1621,7 +1847,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             serde_json::to_value(
                 sftp_remove_dir_core_with_source(host, path, timeout_secs, Some(source))
                     .await
-                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                    .map_err(McpError::from)?,
             )?
         }
         McpTool::SshSftpRmRf => {
@@ -1645,7 +1871,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             serde_json::to_value(
                 sftp_remove_dir_all_core_with_source(host, path, timeout_secs, Some(source))
                     .await
-                    .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                    .map_err(McpError::from)?,
             )?
         }
         McpTool::SshAudit => {
@@ -1728,7 +1954,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                     args["timeout_secs"].as_u64(),
                 )
                 .await
-                .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                .map_err(McpError::from)?,
             )?
         }
         McpTool::SshSftpDownload => {
@@ -1754,7 +1980,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                     args["timeout_secs"].as_u64(),
                 )
                 .await
-                .map_err(|error| McpError::internal(format!("{error:#}")))?,
+                .map_err(McpError::from)?,
             )?
         }
         McpTool::SshSessionOpen => {
@@ -2709,8 +2935,11 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
         tool,
         McpTool::SshExec | McpTool::LocalExec | McpTool::ResidentSessionExec
     );
-    Ok(agent2ssh_mcp_output::tool_success(
-        exec_like, payload, inline_cap,
+    Ok(agent2ssh_mcp_output::tool_success_formatted(
+        exec_like,
+        payload,
+        inline_cap,
+        output_format,
     )?)
 }
 

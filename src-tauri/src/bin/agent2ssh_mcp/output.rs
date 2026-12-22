@@ -170,18 +170,28 @@ fn excerpt(stream: &str, cap: usize) -> Option<(String, usize, usize)> {
     ))
 }
 
-fn clip_stream(stream: &str, stream_name: &str, cap: usize) -> Option<(String, Option<PathBuf>)> {
+fn clip_stream(
+    stream: &str,
+    stream_name: &str,
+    cap: usize,
+    capture_complete: bool,
+) -> Option<(String, Option<PathBuf>)> {
     let (head, head_end, tail_start) = excerpt(stream, cap)?;
     let file = spill(stream_name, stream);
     let omitted = tail_start - head_end;
+    let completeness = if capture_complete {
+        "full"
+    } else {
+        "partial captured"
+    };
     let whereabouts = match &file {
         Some(path) => format!(
-            "full {stream_name} ({} bytes) saved to {}",
+            "{completeness} {stream_name} ({} bytes) saved to {}",
             stream.len(),
             path.display()
         ),
         None => format!(
-            "full {stream_name} was {} bytes and could not be saved; rerun with a narrower command",
+            "{completeness} {stream_name} was {} bytes and could not be saved; rerun with a narrower command",
             stream.len()
         ),
     };
@@ -208,17 +218,22 @@ fn clip_stream(stream: &str, stream_name: &str, cap: usize) -> Option<(String, O
 pub(super) fn shape_outputs(value: &mut Value, cap: usize) {
     match value {
         Value::Object(map) => {
+            let complete = map.get("output_complete").and_then(Value::as_bool) != Some(false)
+                && ["truncated", "timed_out", "outcome_unknown"]
+                    .iter()
+                    .all(|key| map.get(*key).and_then(Value::as_bool) != Some(true));
             for stream_name in ["stdout", "stderr"] {
                 let Some(Value::String(stream)) = map.get(stream_name) else {
                     continue;
                 };
                 let total = stream.len();
-                let Some((clipped, file)) = clip_stream(stream, stream_name, cap) else {
+                let Some((clipped, file)) = clip_stream(stream, stream_name, cap, complete) else {
                     continue;
                 };
                 map.insert(stream_name.to_string(), Value::String(clipped));
                 map.insert(format!("{stream_name}_total_bytes"), json!(total));
                 if let Some(file) = file {
+                    map.insert(format!("{stream_name}_file_complete"), json!(complete));
                     map.insert(
                         format!("{stream_name}_file"),
                         json!(file.display().to_string()),
@@ -312,24 +327,100 @@ fn structured_object(payload: Value) -> Value {
 /// `exec_like` marks the tools whose payload is one command's result; those
 /// are rendered as text. Everything else is compact JSON — the model reads it
 /// as well as the pretty form and it costs a quarter fewer tokens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OutputFormat {
+    Text,
+    Json,
+    Compact,
+    Summary,
+}
+impl OutputFormat {
+    pub(super) fn from_args(args: &Value) -> Result<Self, McpError> {
+        match args.get("output_format") {
+            None => Ok(Self::Text),
+            Some(value) => match value.as_str() {
+                Some("text") => Ok(Self::Text),
+                Some("json") => Ok(Self::Json),
+                Some("compact") => Ok(Self::Compact),
+                Some("summary") => Ok(Self::Summary),
+                _ => Err(McpError::invalid_args(
+                    "output_format must be text, json, compact or summary",
+                )),
+            },
+        }
+    }
+    pub(super) fn structured(self) -> bool {
+        self != Self::Text
+    }
+}
+
 pub(super) fn tool_success(
+    exec_like: bool,
+    payload: Value,
+    cap: usize,
+) -> serde_json::Result<Value> {
+    tool_success_formatted(exec_like, payload, cap, OutputFormat::Text)
+}
+
+/// Count the content of nested exec results and directory pages while keeping
+/// the full shaped payload available in structuredContent.
+fn summarize_payload(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut summary = map.clone();
+            if map.contains_key("exit_code") || map.contains_key("timed_out") {
+                for name in ["stdout", "stderr"] {
+                    if let Some(Value::String(stream)) = summary.remove(name) {
+                        summary
+                            .entry(format!("{name}_total_bytes"))
+                            .or_insert(json!(stream.len()));
+                    }
+                }
+            }
+            if let Some(Value::Array(entries)) = summary.remove("entries") {
+                summary.insert("page_count".into(), json!(entries.len()));
+            }
+            if map.contains_key("identical") && map.contains_key("common_prefix") {
+                if let Some(Value::String(prefix)) = summary.remove("common_prefix") {
+                    summary.insert("common_prefix_bytes".into(), json!(prefix.len()));
+                }
+                if let Some(Value::Array(diffs)) = summary.remove("diffs") {
+                    summary.insert("diff_count".into(), json!(diffs.len()));
+                }
+            }
+            for child in summary.values_mut() {
+                *child = summarize_payload(child);
+            }
+            Value::Object(summary)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(summarize_payload).collect()),
+        _ => value.clone(),
+    }
+}
+
+pub(super) fn tool_success_formatted(
     exec_like: bool,
     mut payload: Value,
     cap: usize,
+    format: OutputFormat,
 ) -> serde_json::Result<Value> {
     shape_outputs(&mut payload, cap);
-    let text = match &payload {
-        Value::Object(result)
-            if exec_like && result.get("stdout").is_some_and(Value::is_string) =>
-        {
-            render_exec_text(result)
-        }
-        other => serde_json::to_string(other)?,
+    let text = match format {
+        OutputFormat::Json => serde_json::to_string_pretty(&payload)?,
+        OutputFormat::Compact => serde_json::to_string(&payload)?,
+        OutputFormat::Summary => serde_json::to_string(&summarize_payload(&payload))?,
+        OutputFormat::Text => match &payload {
+            Value::Object(result)
+                if exec_like && result.get("stdout").is_some_and(Value::is_string) =>
+            {
+                render_exec_text(result)
+            }
+            other => serde_json::to_string(other)?,
+        },
     };
-    Ok(json!({
-        "content": [{ "type": "text", "text": text }],
-        "structuredContent": structured_object(payload)
-    }))
+    Ok(
+        json!({"content":[{"type":"text","text":text}],"structuredContent":structured_object(payload)}),
+    )
 }
 
 fn known_hosts_hint() -> String {
@@ -432,16 +523,19 @@ pub(super) fn tool_failure(error: &McpError, cap: usize) -> Value {
     if let Some(hint) = &hint {
         text.push_str(&format!("Hint: {hint}\n"));
     }
-    push_stream_section(
-        &mut text,
-        "stdout before the timeout",
-        details.get("stdout"),
-    );
-    push_stream_section(
-        &mut text,
-        "stderr before the timeout",
-        details.get("stderr"),
-    );
+    let (stdout_label, stderr_label) =
+        if details.get("timed_out").and_then(Value::as_bool) == Some(true) {
+            ("stdout before the timeout", "stderr before the timeout")
+        } else if details.get("outcome_unknown").and_then(Value::as_bool) == Some(true) {
+            (
+                "stdout captured before interruption",
+                "stderr captured before interruption",
+            )
+        } else {
+            ("stdout", "stderr")
+        };
+    push_stream_section(&mut text, stdout_label, details.get("stdout"));
+    push_stream_section(&mut text, stderr_label, details.get("stderr"));
 
     let mut structured = Map::new();
     structured.insert(
@@ -624,5 +718,32 @@ mod tests {
         assert!(text.starts_with("Error [exec_timeout]: SSH command timed out after 5s"));
         assert!(text.contains("Hint: raise timeout_secs"));
         assert!(text.contains("[stdout before the timeout]\nstep 1\nstep 2\n"));
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    #[test]
+    fn summary_omits_nested_streams_but_structured_content_keeps_them() {
+        let payload =
+            json!([{"host":"fixture","result":{"exit_code":0,"stdout":"abcdef","stderr":""}}]);
+        let response =
+            tool_success_formatted(false, payload.clone(), 1024, OutputFormat::Summary).unwrap();
+        let text: Value =
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text[0]["result"]["stdout_total_bytes"], 6);
+        assert!(text[0]["result"].get("stdout").is_none());
+        assert_eq!(response["structuredContent"]["result"], payload);
+        let comparison = json!({"stdout_comparison":{"identical":false,"common_prefix":"prefix","diffs":[{"text":"long output"}]}});
+        assert_eq!(
+            summarize_payload(&comparison)["stdout_comparison"]["diff_count"],
+            1
+        );
+        assert_eq!(
+            summarize_payload(&comparison)["stdout_comparison"]["common_prefix_bytes"],
+            6
+        );
     }
 }

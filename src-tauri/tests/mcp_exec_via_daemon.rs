@@ -1151,3 +1151,563 @@ fn equivalent_remote_paths_have_one_conditional_publish_and_one_execution_audit(
     let removed = rig.call(8, "ssh_sftp_rmdir", json!({"host":"fixture","path":dir}));
     assert_ne!(removed["result"]["isError"], true);
 }
+
+fn wait_task(rig: &mut Rig, id: &str, deadline: Duration) -> Value {
+    let start = Instant::now();
+    loop {
+        let result = rig.call(700, "ssh_task_status", json!({"task_id":id}));
+        let status = result["result"]["structuredContent"].clone();
+        assert_ne!(result["result"]["isError"], true, "{result}");
+        if status["finished"] == true {
+            return status;
+        }
+        assert!(start.elapsed() < deadline, "task did not finish: {status}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn daemon_task_streams_across_mcp_reconnect_and_cancels_confirmed_remote_exit() {
+    let Some(mut rig) = Rig::new("task-reconnect") else {
+        return;
+    };
+    let args = json!({"host":"fixture","command":"printf first; sleep 2; printf second","timeout_secs":15,"request_id":"stream-task"});
+    let started = Instant::now();
+    let start = rig.call(1, "ssh_task_start", args.clone());
+    let task = start["result"]["structuredContent"].clone();
+    assert!(started.elapsed() < Duration::from_secs(2), "{task}");
+    let id = task["task_id"].as_str().unwrap().to_owned();
+    let duplicate = rig.call(2, "ssh_task_start", args);
+    assert_eq!(duplicate["result"]["structuredContent"]["task_id"], id);
+    assert_eq!(duplicate["result"]["structuredContent"]["created"], false);
+    let mut first = Value::Null;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let page = rig.call(3, "ssh_task_poll", json!({"task_id":id,"max_bytes":5}));
+        first = page["result"]["structuredContent"]["stdout"].clone();
+        if first["text"] == "first" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(first["text"], "first");
+    assert_eq!(first["next_offset"], 5);
+    let short = rig.call(
+        4,
+        "ssh_exec",
+        json!({"host":"fixture","command":"echo concurrent","timeout_secs":5}),
+    );
+    assert_eq!(
+        short["result"]["structuredContent"]["stdout"],
+        "concurrent\n"
+    );
+    rig.mcp = McpSession::start(&rig.daemon);
+    let terminal = wait_task(&mut rig, &id, Duration::from_secs(10));
+    assert_eq!(terminal["status"], "succeeded");
+    let page = rig.call(5, "ssh_task_poll", json!({"task_id":id,"stdout_offset":5}));
+    assert_eq!(
+        page["result"]["structuredContent"]["stdout"]["text"],
+        "second"
+    );
+    let result = rig.call(6, "ssh_task_result", json!({"task_id":id}));
+    let audit = std::fs::read_to_string(rig.daemon.dir.join("audit.jsonl")).unwrap();
+    assert!(
+        audit.contains(&format!("task_id={id}")),
+        "task result must correlate to execution audit"
+    );
+    assert_eq!(
+        result["result"]["structuredContent"]["result"]["stdout"],
+        "firstsecond"
+    );
+    let started = rig.call(
+        7,
+        "ssh_task_start",
+        json!({"host":"fixture","command":"printf '%s\\n' $$; sleep 30","timeout_secs":40}),
+    );
+    let id = started["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid = loop {
+        let page = rig.call(8, "ssh_task_poll", json!({"task_id":id}));
+        let page = &page["result"]["structuredContent"]["stdout"];
+        if let Some(pid) = page["text"]
+            .as_str()
+            .and_then(|p| p.trim().parse::<u32>().ok())
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "{page}");
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    rig.call(9, "ssh_task_stop", json!({"task_id":id}));
+    rig.call(10, "ssh_task_stop", json!({"task_id":id}));
+    let terminal = wait_task(&mut rig, &id, Duration::from_secs(12));
+    let result = rig.call(11, "ssh_task_result", json!({"task_id":id}));
+    assert_eq!(terminal["status"], "cancelled", "{result}");
+    assert_eq!(
+        result["result"]["structuredContent"]["error"]["details"]["process_stopped"],
+        true
+    );
+    let check = rig.call(
+        12,
+        "ssh_exec",
+        json!({"host":"fixture","command":format!("ps -p {pid} -o pid="),"timeout_secs":5}),
+    );
+    assert!(
+        check["result"]["structuredContent"]["stdout"]
+            .as_str()
+            .unwrap()
+            .trim()
+            .is_empty(),
+        "{check}"
+    );
+    let listed = rig.call(13, "ssh_task_list", json!({}));
+    assert!(listed["result"]["structuredContent"]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|task| task["task_id"] == id));
+}
+
+#[test]
+fn task_approval_rejection_and_cancel_before_approval_dispatch_nothing() {
+    let Some(mut rig) = Rig::new("task-approval") else {
+        return;
+    };
+    for cancel in [false, true] {
+        let started = rig.call(
+            1,
+            "ssh_task_start",
+            json!({"host":"fixture","command":NEEDS_APPROVAL,"timeout_secs":5}),
+        );
+        let id = started["result"]["structuredContent"]["task_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let card = rig.pending_approval();
+        if cancel {
+            rig.call(2, "ssh_task_stop", json!({"task_id":id}));
+        } else {
+            assert!(rig
+                .api(
+                    reqwest::Method::POST,
+                    &format!("/approvals/{}/reject", card["id"].as_str().unwrap())
+                )
+                .status()
+                .is_success());
+        }
+        let status = wait_task(&mut rig, &id, Duration::from_secs(5));
+        assert_eq!(
+            status["status"],
+            if cancel { "cancelled" } else { "rejected" },
+            "{status}"
+        );
+        assert_eq!(rig.proxy.accepted(), 0);
+    }
+}
+
+#[test]
+fn task_ring_reports_evicted_bytes_and_expired_instance() {
+    let Some(mut rig) = Rig::new("task-large-output") else {
+        return;
+    };
+    let started = rig.call(
+        1,
+        "ssh_task_start",
+        json!({"host":"fixture","command":"head -c 1200000 /dev/zero","timeout_secs":10}),
+    );
+    let id = started["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let terminal = wait_task(&mut rig, &id, Duration::from_secs(15));
+    assert_eq!(terminal["status"], "succeeded");
+    let page = rig.call(2, "ssh_task_poll", json!({"task_id":id,"max_bytes":8}));
+    let page = &page["result"]["structuredContent"]["stdout"];
+    assert_eq!(page["total_bytes"], 1200000);
+    assert_eq!(page["gap"], true);
+    assert_eq!(page["retained_from"], 1200000 - 1024 * 1024);
+    let old_id = format!("{}.{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let unknown = rig.call(3, "ssh_task_status", json!({"task_id":old_id}));
+    assert_eq!(error_code(&unknown), "task_daemon_restarted");
+}
+
+#[test]
+fn exec_disconnect_preserves_partial_output_and_reports_outcome_unknown() {
+    let Some(mut rig) = Rig::new("exec-outcome-unknown") else {
+        return;
+    };
+    let marker = format!("/tmp/a2s-task-marker-{}", uuid::Uuid::new_v4());
+    rig.mcp.call(1,"ssh_exec",json!({"host":"fixture","command":format!("echo once >> {marker}; echo output-ready; sleep 10"),"timeout_secs":15}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let check = rig.api_with(
+            reqwest::Method::POST,
+            "/exec",
+            Some(json!({"host":"fixture","command":format!("test -f {marker}"),"timeout_secs":3})),
+        );
+        assert!(check.status().is_success());
+        let value: Value = check.json().unwrap();
+        if value["exit_code"] == 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    std::thread::sleep(Duration::from_millis(120));
+    rig.proxy.sever_all();
+    let result = rig.mcp.next_response();
+    assert_eq!(error_code(&result), "remote_outcome_unknown", "{result}");
+    let details = &result["result"]["structuredContent"];
+    assert!(details.to_string().contains("output-ready"), "{details}");
+    let audit = std::fs::read_to_string(rig.daemon.dir.join("audit.jsonl")).unwrap();
+    assert!(audit
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|entry| entry["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("outcome unknown"))
+            && entry["source"] == common::daemon::MCP_SOURCE));
+    let count = rig.call(
+        2,
+        "ssh_exec",
+        json!({"host":"fixture","command":format!("wc -l < {marker}"),"timeout_secs":5}),
+    );
+    assert_eq!(
+        count["result"]["structuredContent"]["stdout"]
+            .as_str()
+            .unwrap()
+            .trim(),
+        "1"
+    );
+    rig.call(3, "ssh_sftp_rm", json!({"host":"fixture","path":marker}));
+    let exited = rig.call(
+        4,
+        "ssh_exec",
+        json!({"host":"fixture","command":"exit 7","timeout_secs":3}),
+    );
+    assert_eq!(exited["result"]["structuredContent"]["exit_code"], 7);
+    let offline = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let offline_port = offline.local_addr().unwrap().port();
+    drop(offline);
+    let hosts_path = rig.daemon.dir.join("hosts.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&hosts_path).unwrap()).unwrap();
+    config["hosts"][0]["port"] = json!(offline_port);
+    std::fs::write(&hosts_path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let failure = rig.call(
+        5,
+        "ssh_exec",
+        json!({"host":"fixture","command":"echo must-not-run","timeout_secs":1}),
+    );
+    let details = &failure["result"]["structuredContent"];
+    assert_eq!(details["dispatched"], false, "{details}");
+    assert_eq!(details["outcome_unknown"], false, "{details}");
+}
+
+#[test]
+fn sftp_metadata_pages_symlinks_and_status_errors() {
+    if std::env::var("AGENT2SSH_TEST_FORWARD_LOOPBACK").as_deref() != Ok("1") {
+        eprintln!("requires same-namespace SSH fixture");
+        return;
+    }
+    let Some(mut rig) = Rig::new("sftp-metadata") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let dir = rig.daemon.dir.join("metadata");
+    std::fs::create_dir(&dir).unwrap();
+    for i in 0..2000 {
+        std::fs::write(dir.join(format!("文件 {i:04}")), b"").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("文件 0000", dir.join("link")).unwrap();
+        std::os::unix::fs::symlink("missing", dir.join("broken")).unwrap();
+    }
+    let mut names = Vec::new();
+    let mut offset = 0;
+    loop {
+        let result = rig.call(
+            1,
+            "ssh_sftp_ls",
+            json!({"host":"fixture","path":dir,"output_format":"json","offset":offset,"limit":600}),
+        );
+        let page = &result["result"]["structuredContent"];
+        assert_ne!(result["result"]["isError"], true, "{result}");
+        let text: Value = serde_json::from_str(result_text(&result)).unwrap();
+        assert_eq!(text, page.clone());
+        for entry in page["entries"].as_array().unwrap() {
+            names.push(entry["name"].as_str().unwrap().to_owned());
+        }
+        offset = page["next_offset"].as_u64().unwrap();
+        if page["truncated"] != true {
+            break;
+        }
+    }
+    assert_eq!(
+        names
+            .iter()
+            .filter(|name| name.starts_with("文件 "))
+            .count(),
+        2000
+    );
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted);
+    #[cfg(unix)]
+    {
+        let link = rig.call(
+            2,
+            "ssh_sftp_stat",
+            json!({"host":"fixture","path":dir.join("link"),"output_format":"compact"}),
+        );
+        let metadata = &link["result"]["structuredContent"];
+        assert_eq!(metadata["file_type"], "symlink");
+        assert_eq!(metadata["link_target"], "文件 0000");
+        assert_eq!(metadata["link_target_type"], "file");
+        assert_eq!(metadata["link_dangling"], false);
+        let broken = rig.call(
+            3,
+            "ssh_sftp_stat",
+            json!({"host":"fixture","path":dir.join("broken"),"output_format":"json"}),
+        );
+        assert_eq!(broken["result"]["structuredContent"]["link_dangling"], true);
+    }
+    let missing = rig.call(
+        4,
+        "ssh_sftp_stat",
+        json!({"host":"fixture","path":dir.join("不存在")}),
+    );
+    assert_eq!(error_code(&missing), "sftp_not_found");
+    assert!(result_text(&missing).contains("不存在"));
+    let nonempty = rig.call(5, "ssh_sftp_rmdir", json!({"host":"fixture","path":dir}));
+    assert_eq!(error_code(&nonempty), "sftp_failure");
+    assert!(result_text(&nonempty).contains("metadata"));
+    let as_dir = rig.call(
+        6,
+        "ssh_sftp_mkdir",
+        json!({"host":"fixture","path":dir.join("文件 0000")}),
+    );
+    assert_eq!(error_code(&as_dir), "sftp_not_directory");
+    let collide = rig.call(
+        7,
+        "ssh_sftp_rename",
+        json!({"host":"fixture","old_path":dir.join("文件 0000"),"new_path":dir.join("文件 0001")}),
+    );
+    assert_eq!(error_code(&collide), "sftp_failure");
+    let failure = &collide["result"]["structuredContent"]["error"];
+    assert!(failure.to_string().contains("文件 0000") && failure.to_string().contains("文件 0001"));
+    let file = dir.join("repeated-delete");
+    std::fs::write(&file, b"fixture").unwrap();
+    let first = rig.call(8, "ssh_sftp_rm", json!({"host":"fixture","path":file}));
+    assert_ne!(first["result"]["isError"], true);
+    let second = rig.call(9, "ssh_sftp_rm", json!({"host":"fixture","path":file}));
+    assert_eq!(error_code(&second), "sftp_not_found");
+    let existing_dir = rig.call(10, "ssh_sftp_mkdir", json!({"host":"fixture","path":dir}));
+    assert_ne!(existing_dir["result"]["isError"], true);
+    #[cfg(unix)]
+    if std::env::var("AGENT2SSH_TEST_SSH_USER").as_deref() != Ok("root") {
+        use std::os::unix::fs::PermissionsExt;
+        let file = dir.join("permission denied");
+        std::fs::write(&file, b"fixture").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = rig.call(11, "ssh_sftp_read", json!({"host":"fixture","path":file}));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(error_code(&denied), "sftp_permission_denied");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn task_daemon_restart_cannot_replay_a_previous_job() {
+    let Some(mut rig) = Rig::new("task-restart") else {
+        return;
+    };
+    let response=rig.call(1,"ssh_task_start",json!({"host":"fixture","command":"echo restart-marker; sleep 7","timeout_secs":12,"request_id":"before-restart"}));
+    let id = response["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let start = Instant::now();
+    loop {
+        let status = rig.call(2, "ssh_task_status", json!({"task_id":id}));
+        if status["result"]["structuredContent"]["status"] == "running" {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    // A normal restart removes the daemon's own identity and socket. A hard
+    // kill intentionally leaves stale identity records requiring recovery.
+    let pid = rig.daemon.child.id() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    assert!(rig.daemon.child.wait().unwrap().success());
+    rig.daemon.child = TestDaemon::spawn(&rig.daemon.dir, &rig.daemon.addr);
+    rig.daemon.wait_until_serving().unwrap();
+    let missing = rig.call(3, "ssh_task_result", json!({"task_id":id}));
+    assert_eq!(error_code(&missing), "task_daemon_restarted");
+    let retry = rig.call(31, "ssh_task_start", json!({"host":"fixture","command":"echo restart-marker; sleep 7","timeout_secs":12,"request_id":"before-restart"}));
+    assert_eq!(error_code(&retry), "task_daemon_restarted");
+    let new_task = rig.call(
+        4,
+        "ssh_task_start",
+        json!({"host":"fixture","command":"echo after-restart","timeout_secs":5}),
+    );
+    let new_id = new_task["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap();
+    assert_ne!(id, new_id);
+    assert_eq!(
+        wait_task(&mut rig, new_id, Duration::from_secs(8))["status"],
+        "succeeded"
+    );
+}
+
+#[test]
+fn output_modes_preserve_structured_exec_fields_and_never_claim_lost_capture_is_complete() {
+    let Some(mut rig) = Rig::new("output-formats") else {
+        return;
+    };
+    for mode in ["text", "json", "compact", "summary"] {
+        let result=rig.call(1,"ssh_exec",json!({"host":"fixture","command":"echo stdout; echo stderr >&2; exit 7","output_format":mode,"timeout_secs":5}));
+        let value = &result["result"]["structuredContent"];
+        assert_eq!(value["exit_code"], 7, "{result}");
+        assert_eq!(value["stdout"], "stdout\n");
+        assert_eq!(value["stderr"], "stderr\n");
+        match mode {
+            "json" | "compact" => assert_eq!(
+                serde_json::from_str::<Value>(result_text(&result)).unwrap(),
+                value.clone()
+            ),
+            "summary" => {
+                let summary: Value = serde_json::from_str(result_text(&result)).unwrap();
+                assert_eq!(summary["exit_code"], 7);
+                assert_eq!(summary["stdout_total_bytes"], 7);
+                assert_eq!(summary["duration_ms"], value["duration_ms"]);
+            }
+            _ => assert!(result_text(&result).contains("stdout")),
+        }
+    }
+    let large=rig.call(2,"ssh_exec",json!({"host":"fixture","command":"yes x | head -c 5000000","max_output_bytes":512,"timeout_secs":10,"output_format":"json"}));
+    let value = &large["result"]["structuredContent"];
+    assert_eq!(value["truncated"], true);
+    assert!(value["dropped_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(value["stdout_file_complete"], false);
+    assert!(value["stdout"]
+        .as_str()
+        .unwrap()
+        .contains("partial captured stdout"));
+    assert!(
+        std::fs::metadata(value["stdout_file"].as_str().unwrap())
+            .unwrap()
+            .len()
+            <= 4 * 1024 * 1024
+    );
+}
+
+#[test]
+fn task_stop_without_remote_exit_is_unknown_and_timeout_is_distinct() {
+    let Some(mut rig) = Rig::new("task-stop-unconfirmed") else {
+        return;
+    };
+    let started=rig.call(1,"ssh_task_start",json!({"host":"fixture","command":"trap '' TERM; printf ready; sleep 8","timeout_secs":15,"force":true}));
+    let id = started["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let page = rig.call(2, "ssh_task_poll", json!({"task_id":id}));
+        if page["result"]["structuredContent"]["stdout"]["text"] == "ready" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{page}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    rig.call(3, "ssh_task_stop", json!({"task_id":id}));
+    let result = wait_task(&mut rig, &id, Duration::from_secs(10));
+    assert_eq!(result["status"], "unknown");
+    assert_eq!(result["outcome_unknown"], true);
+    let failure = rig.call(4, "ssh_task_result", json!({"task_id":id}));
+    assert_eq!(
+        failure["result"]["structuredContent"]["error"]["details"]["process_stopped"],
+        false
+    );
+    let started = rig.call(
+        5,
+        "ssh_task_start",
+        json!({"host":"fixture","command":"echo before-timeout; sleep 3","timeout_secs":1}),
+    );
+    let id = started["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let terminal = wait_task(&mut rig, &id, Duration::from_secs(8));
+    assert_eq!(terminal["status"], "timed_out");
+    let result = rig.call(6, "ssh_task_result", json!({"task_id":id}));
+    assert_eq!(
+        result["result"]["structuredContent"]["error"]["timed_out"],
+        true
+    );
+}
+
+#[test]
+fn task_stop_after_one_way_eof_does_not_wait_for_the_command_deadline() {
+    let Some(mut rig) = Rig::new("task-eof-stop") else {
+        return;
+    };
+    let start = rig.call(1, "ssh_task_start", json!({"host":"fixture","command":"printf ready; exec 1>&- 2>&-; sleep 30","timeout_secs":40,"force":true}));
+    let id = start["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let page = rig.call(2, "ssh_task_poll", json!({"task_id":id}));
+        if page["result"]["structuredContent"]["stdout"]["text"] == "ready" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{page}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    // Give the server time to deliver the EOF before requesting stop.
+    std::thread::sleep(Duration::from_millis(250));
+    let started = Instant::now();
+    rig.call(3, "ssh_task_stop", json!({"task_id":id}));
+    let task = wait_task(&mut rig, &id, Duration::from_secs(10));
+    assert_eq!(task["status"], "cancelled", "{task}");
+    assert!(started.elapsed() < Duration::from_secs(7));
+    let result = rig.call(4, "ssh_task_result", json!({"task_id":id}));
+    assert_eq!(
+        result["result"]["structuredContent"]["error"]["details"]["stdout"],
+        "ready"
+    );
+}
+
+#[test]
+fn multi_exec_summary_preserves_per_host_timeout_evidence() {
+    let Some(mut rig) = Rig::new("multi-timeout") else {
+        return;
+    };
+    let response = rig.call(1, "ssh_exec_multi", json!({"hosts":["fixture"],"command":"printf ready; sleep 10","timeout_secs":1,"output_format":"summary"}));
+    let payload = &response["result"]["structuredContent"];
+    let host = &payload["results"][0];
+    assert_eq!(host["host"], "fixture", "{response}");
+    assert_eq!(host["error_details"]["code"], "exec_timeout");
+    assert_eq!(host["error_details"]["outcome_unknown"], true);
+    assert_eq!(host["error_details"]["stdout"], "ready");
+    let summary: Value = serde_json::from_str(result_text(&response)).unwrap();
+    assert_eq!(
+        summary["results"][0]["error_details"]["stdout_total_bytes"],
+        5
+    );
+    assert!(summary["results"][0]["error_details"]
+        .get("stdout")
+        .is_none());
+}

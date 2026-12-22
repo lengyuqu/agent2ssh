@@ -32,11 +32,20 @@ impl From<RhError> for Error {
         // `russh-sftp` reports both protocol-level status codes and transport
         // failures through one type; neither maps onto the facade's four named
         // kinds, so the message carries the detail.
-        let message = match error {
-            RhError::Timeout => "SFTP request timed out".to_owned(),
-            other => other.to_string(),
-        };
-        Error::new(ErrorKind::Other, message)
+        match error {
+            RhError::Status(status) => {
+                let code = status.status_code as u32;
+                Error::new(
+                    ErrorKind::SftpStatus(code),
+                    format!(
+                        "SFTP status {code} ({}): {}",
+                        status.status_code, status.error_message
+                    ),
+                )
+            }
+            RhError::Timeout => Error::new(ErrorKind::Other, "SFTP request timed out"),
+            other => Error::new(ErrorKind::Other, other.to_string()),
+        }
     }
 }
 
@@ -184,6 +193,10 @@ impl Sftp {
 
     pub fn close(self) -> Result<(), Error> {
         Ok(block_on(self.session.close())?)
+    }
+
+    pub fn readlink(&self, path: &Path) -> Result<String, Error> {
+        Ok(block_on(self.session.read_link(path_string(path)))?)
     }
 
     pub fn stat(&self, path: &Path) -> Result<FileStat, Error> {

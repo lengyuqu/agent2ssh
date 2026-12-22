@@ -11,7 +11,10 @@ mod team_config;
 pub use team_config::*;
 
 use crate::{
-    embedded_ssh::{connect_embedded_ssh, run_command_capture_on, ExecShutdown, ExecTimeout},
+    embedded_ssh::{
+        connect_embedded_ssh, run_command_capture_observed, ExecObserver, ExecShutdown,
+        ExecTimeout, ExecTransportFailure,
+    },
     local_exec::{
         check_exec_depth, resolve_plan_for_host, run_local_command_capture, LocalExecShutdown,
         LocalExecTimeout,
@@ -1370,6 +1373,12 @@ pub fn ssh_shutdown_outcome(error: &anyhow::Error) -> Option<bool> {
     error
         .downcast_ref::<ExecShutdown>()
         .map(|interruption| interruption.outcome_unknown())
+        .or_else(|| {
+            error
+                .downcast_ref::<crate::types::ExecFailure>()
+                .filter(|failure| failure.shutdown)
+                .map(|failure| failure.outcome_unknown)
+        })
 }
 
 /// Daemon variant: interrupt the local SSH worker when shutdown begins.
@@ -1377,7 +1386,7 @@ pub async fn exec_ssh_core_with_shutdown(
     request: ExecRequest,
     shutdown: crate::ws_drain::ShutdownToken,
 ) -> Result<ExecResult> {
-    exec_ssh_core_impl(request, None, Some(shutdown)).await
+    exec_ssh_core_impl(request, None, Some(shutdown), None).await
 }
 
 pub fn apply_risk_override(classified: RiskLevel, override_level: Option<RiskLevel>) -> RiskLevel {
@@ -1392,20 +1401,51 @@ pub(crate) async fn exec_ssh_core_with_risk_override(
     request: ExecRequest,
     request_risk_override: Option<RiskLevel>,
 ) -> Result<ExecResult> {
-    exec_ssh_core_impl(request, request_risk_override, None).await
+    exec_ssh_core_impl(request, request_risk_override, None, None).await
+}
+
+/// Daemon job execution uses the same authorization-independent capture and audit
+/// path as synchronous exec, with a job-owned output/cancellation observer.
+pub async fn exec_ssh_core_observed(
+    request: ExecRequest,
+    shutdown: crate::ws_drain::ShutdownToken,
+    observer: Arc<dyn ExecObserver>,
+) -> Result<ExecResult> {
+    exec_ssh_core_impl(request, None, Some(shutdown), Some(observer)).await
 }
 
 async fn exec_ssh_core_impl(
     request: ExecRequest,
     request_risk_override: Option<RiskLevel>,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
+    observer: Option<Arc<dyn ExecObserver>>,
 ) -> Result<ExecResult> {
     validate_command_length(&request.command)?;
-    let host = resolve_host(&request.host)?;
     let source = request
         .source
         .clone()
         .unwrap_or_else(|| source_from_env("core"));
+    let host = resolve_host(&request.host).map_err(|error| {
+        let failure = crate::types::ExecFailure {
+            host: request.host.clone(),
+            command: request.command.clone(),
+            reason: format!("{error:#}"),
+            dispatched: false,
+            outcome_unknown: false,
+            cancelled: false,
+            shutdown: false,
+            output_complete: true,
+            process_stopped: true,
+            exit_code: None,
+            exit_signal: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            dropped_bytes: 0,
+            duration_ms: 0,
+        };
+        anyhow::Error::new(failure)
+    })?;
 
     // Risk overrides are reserved for explicitly trusted scopes such as a host
     // profile or a playbook. They never downgrade a blocked command.
@@ -1445,7 +1485,7 @@ async fn exec_ssh_core_impl(
     // every other host, and whenever the retained one is in doubt.
     let retained = crate::connection::lease_session(&embedded_host, timeout_secs).await;
     let embedded_output = tokio::task::spawn_blocking(move || {
-        run_command_capture_on(
+        run_command_capture_observed(
             &embedded_host,
             &embedded_command,
             embedded_stdin.as_deref().map(str::as_bytes),
@@ -1453,6 +1493,7 @@ async fn exec_ssh_core_impl(
             max_bytes,
             shutdown,
             retained,
+            observer.as_deref(),
         )
     })
     .await
@@ -1486,7 +1527,42 @@ async fn exec_ssh_core_impl(
             );
             return timed_out_error(&request, timeout_secs, false, error);
         }
-        error
+        match error.downcast::<ExecTransportFailure>() {
+            Ok(failure) => {
+                let outcome_unknown = failure.dispatched
+                    && failure.exit_code.is_none()
+                    && failure.exit_signal.is_none();
+                let result = crate::types::ExecFailure {
+                    host: request.host.clone(),
+                    command: request.command.clone(),
+                    reason: failure.reason,
+                    dispatched: failure.dispatched,
+                    outcome_unknown,
+                    cancelled: failure.cancelled,
+                    shutdown: failure.shutdown,
+                    output_complete: failure.output_complete && !failure.partial.truncated,
+                    process_stopped: !failure.dispatched
+                        || failure.exit_code.is_some()
+                        || failure.exit_signal.is_some(),
+                    exit_code: failure.exit_code,
+                    exit_signal: failure.exit_signal,
+                    stdout: String::from_utf8_lossy(&failure.partial.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&failure.partial.stderr).into_owned(),
+                    truncated: failure.partial.truncated,
+                    dropped_bytes: failure.partial.dropped_bytes,
+                    duration_ms: started.elapsed().as_millis(),
+                };
+                append_incomplete_exec_audit(
+                    &request,
+                    risk,
+                    &source,
+                    &result.to_string(),
+                    result.duration_ms,
+                );
+                result.into()
+            }
+            Err(error) => error,
+        }
     })?;
 
     let result = ExecResult {
@@ -1841,6 +1917,23 @@ fn append_incomplete_exec_audit(
     );
 }
 
+fn multi_exec_error_details(error: &anyhow::Error) -> Option<serde_json::Value> {
+    if let Some(failure) = error.downcast_ref::<crate::types::ExecFailure>() {
+        let mut details = serde_json::to_value(failure).ok()?;
+        details["code"] = serde_json::json!(failure.code());
+        return Some(details);
+    }
+    error.downcast_ref::<ExecTimedOut>().map(|timeout| {
+        serde_json::json!({
+            "code": "exec_timeout", "host": timeout.host, "command": timeout.command,
+            "timeout_secs": timeout.timeout_secs, "timed_out": true, "dispatched": true,
+            "outcome_unknown": !timeout.process_stopped, "process_stopped": timeout.process_stopped,
+            "output_complete": false, "stdout": timeout.stdout, "stderr": timeout.stderr,
+            "truncated": timeout.truncated, "dropped_bytes": timeout.dropped_bytes,
+        })
+    })
+}
+
 pub async fn exec_multi_core(request: ExecMultiRequest) -> Result<Vec<ExecMultiResult>> {
     let ExecMultiRequest {
         hosts,
@@ -1881,11 +1974,13 @@ pub async fn exec_multi_core(request: ExecMultiRequest) -> Result<Vec<ExecMultiR
                     host,
                     result: Some(r),
                     error: None,
+                    error_details: None,
                 },
                 Err(e) => ExecMultiResult {
                     host,
                     result: None,
                     error: Some(e.to_string()),
+                    error_details: multi_exec_error_details(&e),
                 },
             }
         });
@@ -1897,6 +1992,7 @@ pub async fn exec_multi_core(request: ExecMultiRequest) -> Result<Vec<ExecMultiR
             host: "unknown".into(),
             result: None,
             error: Some(format!("task panicked: {e}")),
+            error_details: None,
         }));
     }
     Ok(results)
@@ -1962,11 +2058,13 @@ pub async fn exec_multi_with_strategy(
                         host: h,
                         result: Some(r),
                         error: None,
+                        error_details: None,
                     },
                     Err(e) => ExecMultiResult {
                         host: h,
                         result: None,
                         error: Some(e.to_string()),
+                        error_details: multi_exec_error_details(&e),
                     },
                 }
             });
@@ -1977,6 +2075,7 @@ pub async fn exec_multi_with_strategy(
                 host: "unknown".into(),
                 result: None,
                 error: Some(format!("task panicked: {e}")),
+                error_details: None,
             }));
         }
         let successful = results.iter().filter(|r| r.result.is_some()).count();
@@ -2057,11 +2156,13 @@ pub async fn exec_multi_with_strategy(
                         host: h,
                         result: Some(r),
                         error: None,
+                        error_details: None,
                     },
                     Err(e) => ExecMultiResult {
                         host: h,
                         result: None,
                         error: Some(e.to_string()),
+                        error_details: multi_exec_error_details(&e),
                     },
                 }
             });
@@ -2073,6 +2174,7 @@ pub async fn exec_multi_with_strategy(
                 host: "unknown".into(),
                 result: None,
                 error: Some(format!("task panicked: {e}")),
+                error_details: None,
             }));
         }
 
@@ -2339,6 +2441,32 @@ fn ssh_target(host: &HostProfile) -> String {
     }
 }
 
+fn sftp_operation_failure(
+    error: anyhow::Error,
+    operation: &str,
+    path: &str,
+    target: Option<&str>,
+) -> anyhow::Error {
+    if error.is::<crate::types::SftpOperationError>() {
+        return error;
+    }
+    let status_code = error.chain().find_map(|cause| {
+        let transport = cause.downcast_ref::<crate::transport::Error>()?;
+        match transport.kind() {
+            crate::transport::ErrorKind::SftpStatus(code) => Some(code),
+            _ => None,
+        }
+    });
+    crate::types::SftpOperationError {
+        operation: operation.into(),
+        path: path.into(),
+        target_path: target.map(str::to_owned),
+        status_code,
+        reason: format!("{error:#}"),
+    }
+    .into()
+}
+
 /// Open a new subsystem on the retained SSH connection. Until the subsystem
 /// opens no file request has been dispatched, so a fresh connection is a safe
 /// fallback for dead connections and server channel limits.
@@ -2485,6 +2613,12 @@ pub async fn sftp_upload_core_with_options(
         let bytes = match transfer_result {
             Ok(bytes) => bytes,
             Err(error) => {
+                let error = sftp_operation_failure(
+                    error,
+                    "upload",
+                    &request.local_path,
+                    Some(&request.remote_path),
+                );
                 let message = format!("{error:#}");
                 let result = ExecResult {
                     host: request.host.clone(),
@@ -2617,6 +2751,12 @@ pub async fn sftp_download_core_with_options(
         let bytes = match transfer_result {
             Ok(bytes) => bytes,
             Err(error) => {
+                let error = sftp_operation_failure(
+                    error,
+                    "download",
+                    &request.remote_path,
+                    Some(&request.local_path),
+                );
                 let message = format!("{error:#}");
                 let result = ExecResult {
                     host: request.host.clone(),
@@ -2872,8 +3012,8 @@ fn format_sftp_ls_entry(path: &Path, stat: &crate::transport::FileStat) -> Strin
     )
 }
 
-fn format_sftp_stat(path: &str, stat: &crate::transport::FileStat) -> String {
-    let file_type = match sftp_file_type_char(stat) {
+fn sftp_file_type(stat: &crate::transport::FileStat) -> &'static str {
+    match sftp_file_type_char(stat) {
         'd' => "directory",
         'l' => "symlink",
         '-' => "file",
@@ -2882,7 +3022,11 @@ fn format_sftp_stat(path: &str, stat: &crate::transport::FileStat) -> String {
         'b' => "block device",
         's' => "socket",
         _ => "unknown",
-    };
+    }
+}
+
+fn format_sftp_stat(path: &str, stat: &crate::transport::FileStat) -> String {
+    let file_type = sftp_file_type(stat);
     format!(
         "Path: {path}\nType: {file_type}\nSize: {}\nPermissions: {}\nUid: {}\nGid: {}\nAtime: {}\nMtime: {}\n",
         sftp_attribute(stat.size),
@@ -3026,6 +3170,8 @@ where
     let timeout = timeout_secs.unwrap_or(60);
     let retained = crate::connection::lease_session(&host, timeout).await;
     let host_name = host_name.to_owned();
+    let operation = operation.to_owned();
+    let audit_path = path.to_owned();
     tokio::spawn(async move {
         let task_result = tokio::task::spawn_blocking(move || {
             let (_session, sftp) = open_operation_sftp(&host, timeout, retained)?;
@@ -3055,6 +3201,7 @@ where
                 Ok((result, value))
             }
             Err(error) => {
+                let error = sftp_operation_failure(error, &operation, &audit_path, None);
                 let message = format!("{error:#}");
                 let result = ExecResult {
                     host: host_name.to_string(),
@@ -3155,6 +3302,124 @@ pub async fn sftp_read_dir_core_with_source(
     )
     .await?;
     Ok(entries)
+}
+
+fn rich_sftp_metadata(
+    sftp: &crate::transport::Sftp,
+    path: &Path,
+    stat: &crate::transport::FileStat,
+) -> crate::types::SftpFileMetadata {
+    let mut metadata = crate::types::SftpFileMetadata {
+        name: sftp_entry_name(path),
+        path: path.to_string_lossy().into_owned(),
+        file_type: sftp_file_type(stat).into(),
+        size: stat.size,
+        mode: stat.perm.map(|mode| mode & 0o7777),
+        permissions: sftp_permission_string(stat),
+        uid: stat.uid,
+        gid: stat.gid,
+        owner: None,
+        group: None,
+        modified_unix: stat.mtime,
+        modified_at: stat
+            .mtime
+            .and_then(|secs| i64::try_from(secs).ok())
+            .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+            .map(|date| date.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        link_target: None,
+        link_target_type: None,
+        link_dangling: None,
+        link_error: None,
+    };
+    if sftp_is_symlink(stat) {
+        match sftp.readlink(path) {
+            Ok(target) => metadata.link_target = Some(target),
+            Err(error) => metadata.link_error = Some(error.to_string()),
+        }
+        match sftp.stat(path) {
+            Ok(target) => {
+                metadata.link_target_type = Some(sftp_file_type(&target).into());
+                metadata.link_dangling = Some(false);
+            }
+            Err(error) if error.kind() == crate::transport::ErrorKind::SftpStatus(2) => {
+                metadata.link_dangling = Some(true);
+            }
+            Err(error) => {
+                metadata.link_error = Some(error.to_string());
+            }
+        }
+    }
+    metadata
+}
+
+pub async fn sftp_list_metadata(
+    request: crate::types::SftpMetadataRequest,
+    source: Option<String>,
+) -> Result<crate::types::SftpListPage> {
+    let limit = request.limit.unwrap_or(100);
+    if !(1..=1000).contains(&limit) {
+        return Err(anyhow!("limit must be 1–1000"));
+    }
+    let (_, page) = sftp_dir_operation_with_value_core(
+        &request.host,
+        &request.path,
+        request.timeout_secs,
+        "ls",
+        source,
+        move |sftp, path, _| {
+            let entries = read_sftp_directory(sftp, &path)?;
+            let total = entries.len();
+            let offset = request.offset.min(total);
+            let page: Vec<_> = entries
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .map(|(path, stat)| rich_sftp_metadata(sftp, path, stat))
+                .collect();
+            let next_offset = offset + page.len();
+            let result = crate::types::SftpListPage {
+                path,
+                offset,
+                next_offset,
+                total,
+                truncated: next_offset < total,
+                entries: page,
+            };
+            Ok((
+                format!("listed {} of {total} entries", result.entries.len()),
+                result,
+            ))
+        },
+    )
+    .await?;
+    Ok(page)
+}
+
+pub async fn sftp_stat_metadata(
+    request: crate::types::SftpMetadataRequest,
+    source: Option<String>,
+) -> Result<crate::types::SftpFileMetadata> {
+    let (_, metadata) = sftp_dir_operation_with_value_core(
+        &request.host,
+        &request.path,
+        request.timeout_secs,
+        "stat",
+        source,
+        |sftp, path, _| {
+            let path = Path::new(&path);
+            // LSTAT preserves a symbolic link and its own attributes, even if dangling.
+            let stat = sftp.lstat_optional(path)?.ok_or_else(|| {
+                crate::transport::Error::new(
+                    crate::transport::ErrorKind::SftpStatus(2),
+                    format!("no such file: {}", path.display()),
+                )
+            })?;
+            let metadata = rich_sftp_metadata(sftp, path, &stat);
+            Ok((format!("stat {}", path.display()), metadata))
+        },
+    )
+    .await?;
+    Ok(metadata)
 }
 
 pub async fn sftp_stat_core(
@@ -3258,7 +3523,9 @@ pub async fn sftp_rename_core_with_source(
         source,
         move |sftp, _path, _timeout| {
             sftp.rename(Path::new(&old_path), Path::new(&new_path), false)
-                .with_context(|| format!("failed to rename {old_path} to {new_path}"))?;
+                .map_err(|error| {
+                    sftp_operation_failure(error.into(), "rename", &old_path, Some(&new_path))
+                })?;
             Ok(format!("renamed {old_path} to {new_path}\n"))
         },
     )
@@ -3542,9 +3809,12 @@ pub async fn sftp_read_content_core(
         "read",
         source,
         move |sftp, path, _| {
-            let stat = sftp
-                .lstat_optional(Path::new(&path))?
-                .ok_or_else(|| anyhow!("no such remote file: {path}"))?;
+            let stat = sftp.lstat_optional(Path::new(&path))?.ok_or_else(|| {
+                crate::transport::Error::new(
+                    crate::transport::ErrorKind::SftpStatus(2),
+                    format!("no such remote file: {path}"),
+                )
+            })?;
             if sftp_file_type_char(&stat) != '-' {
                 return Err(anyhow!("not a regular remote file: {path}"));
             }
@@ -5773,11 +6043,13 @@ mod tests {
                 host: "h1".into(),
                 result: None,
                 error: Some("fail".into()),
+                error_details: None,
             },
             ExecMultiResult {
                 host: "h2".into(),
                 result: None,
                 error: Some("fail".into()),
+                error_details: None,
             },
         ];
 
@@ -5832,6 +6104,7 @@ mod tests {
                     risk_unclassified: false,
                 }),
                 error: None,
+                error_details: None,
             },
             ExecMultiResult {
                 host: "host-b".into(),
@@ -5849,6 +6122,7 @@ mod tests {
                     risk_unclassified: false,
                 }),
                 error: None,
+                error_details: None,
             },
         ];
 
@@ -5887,6 +6161,7 @@ mod tests {
                     risk_unclassified: false,
                 }),
                 error: None,
+                error_details: None,
             },
             ExecMultiResult {
                 host: "host-fail".into(),
@@ -5904,11 +6179,13 @@ mod tests {
                     risk_unclassified: false,
                 }),
                 error: None,
+                error_details: None,
             },
             ExecMultiResult {
                 host: "host-error".into(),
                 result: None,
                 error: Some("connection refused".into()),
+                error_details: None,
             },
         ];
 
@@ -5962,6 +6239,7 @@ mod tests {
                     risk_unclassified: false,
                 }),
                 error: None,
+                error_details: None,
             },
             ExecMultiResult {
                 host: "host-b".into(),
@@ -5979,6 +6257,7 @@ mod tests {
                     risk_unclassified: false,
                 }),
                 error: None,
+                error_details: None,
             },
         ];
 

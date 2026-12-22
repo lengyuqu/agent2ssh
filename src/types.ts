@@ -179,6 +179,7 @@ export type ExecMultiResult = {
   host: string;
   result?: ExecResult | null;
   error?: string | null;
+  error_details?: Record<string, unknown> | null;
 };
 
 // Rust: types.rs — PingResult

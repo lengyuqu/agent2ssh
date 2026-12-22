@@ -793,6 +793,13 @@ enum SftpCommands {
         path: String,
         #[arg(long)]
         json: bool,
+        /// Return a structured metadata page instead of the legacy listing.
+        #[arg(long)]
+        metadata: bool,
+        #[arg(long)]
+        offset: Option<usize>,
+        #[arg(long)]
+        limit: Option<usize>,
     },
     /// Stat a remote file or directory
     Stat {
@@ -801,6 +808,9 @@ enum SftpCommands {
         path: String,
         #[arg(long)]
         json: bool,
+        /// Return structured entry metadata, including symbolic link details.
+        #[arg(long)]
+        metadata: bool,
     },
     /// Create a remote directory (mkdir -p)
     Mkdir {
@@ -1999,14 +2009,18 @@ fn json_requested(args: impl Iterator<Item = std::ffi::OsString>) -> bool {
 /// consumers keep working: a result is a failure when `ok` is `false`.
 fn failure_json(error: &anyhow::Error) -> String {
     let message = format!("{error:#}");
-    serde_json::to_string_pretty(&serde_json::json!({
-        "ok": false,
-        "error": {
-            "code": agent2ssh::error_codes::code_for_message(&message),
-            "message": message,
-        }
-    }))
-    .unwrap_or_else(|_| r#"{"ok":false}"#.to_string())
+    let mut detail = serde_json::json!({"code":agent2ssh::error_codes::code_for_message(&message),"message":message});
+    if let Some(failure) = error.downcast_ref::<agent2ssh::ExecFailure>() {
+        detail["code"] = serde_json::json!(failure.code());
+        detail["details"] = serde_json::to_value(failure).unwrap_or_default();
+    } else if let Some(failure) = error.downcast_ref::<agent2ssh::SftpOperationError>() {
+        detail["code"] = serde_json::json!(failure.code());
+        detail["details"] = serde_json::to_value(failure).unwrap_or_default();
+    } else if let Some(timeout) = error.downcast_ref::<agent2ssh::ExecTimedOut>() {
+        detail["details"] = serde_json::json!({"stdout":timeout.stdout,"stderr":timeout.stderr,"truncated":timeout.truncated,"dropped_bytes":timeout.dropped_bytes,"process_stopped":timeout.process_stopped,"outcome_unknown":!timeout.process_stopped});
+    }
+    serde_json::to_string_pretty(&serde_json::json!({"ok":false,"error":detail}))
+        .unwrap_or_else(|_| r#"{"ok":false}"#.to_string())
 }
 
 /// The text `--stdin-file` names: a file, or `-` for this process's own stdin.
@@ -2743,26 +2757,69 @@ async fn async_main() -> Result<()> {
                     );
                 }
             }
-            SftpCommands::Ls { host, path, json } => {
+            SftpCommands::Ls {
+                host,
+                path,
+                json,
+                metadata,
+                offset,
+                limit,
+            } => {
                 let source = source_from_transport();
                 let command = format!("sftp ls {}", path);
                 authorize_local_operation(&host, &command, false, &source).await?;
-                let result = sftp_ls_core_with_source(&host, &path, None, Some(source)).await?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&result)?);
+                if metadata || offset.is_some() || limit.is_some() {
+                    let page = agent2ssh::core::sftp_list_metadata(
+                        agent2ssh::types::SftpMetadataRequest {
+                            host,
+                            path,
+                            offset: offset.unwrap_or(0),
+                            limit,
+                            timeout_secs: None,
+                        },
+                        Some(source),
+                    )
+                    .await?;
+                    println!("{}", serde_json::to_string_pretty(&page)?);
                 } else {
-                    print!("{}", result.stdout);
+                    let result = sftp_ls_core_with_source(&host, &path, None, Some(source)).await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else {
+                        print!("{}", result.stdout);
+                    }
                 }
             }
-            SftpCommands::Stat { host, path, json } => {
+            SftpCommands::Stat {
+                host,
+                path,
+                json,
+                metadata,
+            } => {
                 let source = source_from_transport();
                 let command = format!("sftp stat {}", path);
                 authorize_local_operation(&host, &command, false, &source).await?;
-                let result = sftp_stat_core_with_source(&host, &path, None, Some(source)).await?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&result)?);
+                if metadata {
+                    let entry = agent2ssh::core::sftp_stat_metadata(
+                        agent2ssh::types::SftpMetadataRequest {
+                            host,
+                            path,
+                            offset: 0,
+                            limit: None,
+                            timeout_secs: None,
+                        },
+                        Some(source),
+                    )
+                    .await?;
+                    println!("{}", serde_json::to_string_pretty(&entry)?);
                 } else {
-                    print!("{}", result.stdout);
+                    let result =
+                        sftp_stat_core_with_source(&host, &path, None, Some(source)).await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else {
+                        print!("{}", result.stdout);
+                    }
                 }
             }
             SftpCommands::Mkdir { host, path, json } => {

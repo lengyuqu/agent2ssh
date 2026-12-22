@@ -11,6 +11,13 @@ pub(super) enum McpTool {
     SshAddHost,
     SshRemoveHost,
     SshExec,
+    SshLoadTools,
+    SshTaskStart,
+    SshTaskPoll,
+    SshTaskStatus,
+    SshTaskStop,
+    SshTaskList,
+    SshTaskResult,
     SshPing,
     SshExecMulti,
     SshExecCompare,
@@ -93,18 +100,36 @@ pub(super) struct ToolCall {
 /// What `tools/list` offers: the registry narrowed to the configured profile
 /// (see `catalog`), each tool with its annotations. Every tool in the registry
 /// remains callable by name whether or not it is listed.
+// The stdio process serves one MCP session; each new client process starts
+// from its own environment profile. No tool visibility state is daemon-global.
+static PROFILE: std::sync::LazyLock<std::sync::Mutex<super::agent2ssh_mcp_catalog::Profile>> =
+    std::sync::LazyLock::new(|| {
+        std::sync::Mutex::new(super::agent2ssh_mcp_catalog::Profile::from_env())
+    });
+
 pub(super) fn tools_list() -> Vec<Value> {
-    super::agent2ssh_mcp_catalog::listed_tools(
-        tool_definitions(),
-        &super::agent2ssh_mcp_catalog::Profile::from_env(),
-    )
+    let profile = PROFILE.lock().unwrap_or_else(|error| error.into_inner());
+    super::agent2ssh_mcp_catalog::listed_tools(tool_definitions(), &profile)
 }
 
-/// What the server tells the model about itself at `initialize`.
 pub(super) fn server_instructions() -> String {
-    let profile = super::agent2ssh_mcp_catalog::Profile::from_env();
-    let hidden = tool_definitions().len() - tools_list().len();
+    let profile = PROFILE.lock().unwrap_or_else(|error| error.into_inner());
+    let definitions = tool_definitions();
+    let total = definitions.len();
+    let hidden = total - super::agent2ssh_mcp_catalog::listed_tools(definitions, &profile).len();
     super::agent2ssh_mcp_catalog::instructions(&profile, hidden)
+}
+
+pub(super) fn load_tools(args: &Value) -> Result<(Value, bool), McpError> {
+    let groups: Vec<String> = match args.get("groups") {
+        Some(groups) => serde_json::from_value(groups.clone()).map_err(McpError::internal)?,
+        None => Vec::new(),
+    };
+    PROFILE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .load(&groups)
+        .map_err(|error| McpError::invalid_args(&error))
 }
 
 pub(super) fn resolve_tool_call(name: &str, args: Value) -> Result<ToolCall, McpError> {
@@ -126,6 +151,13 @@ fn tool_kind(name: &str) -> Option<McpTool> {
         "ssh_add_host" => Some(McpTool::SshAddHost),
         "ssh_remove_host" => Some(McpTool::SshRemoveHost),
         "ssh_exec" => Some(McpTool::SshExec),
+        "ssh_load_tools" => Some(McpTool::SshLoadTools),
+        "ssh_task_start" => Some(McpTool::SshTaskStart),
+        "ssh_task_poll" => Some(McpTool::SshTaskPoll),
+        "ssh_task_status" => Some(McpTool::SshTaskStatus),
+        "ssh_task_stop" => Some(McpTool::SshTaskStop),
+        "ssh_task_list" => Some(McpTool::SshTaskList),
+        "ssh_task_result" => Some(McpTool::SshTaskResult),
         "ssh_ping" => Some(McpTool::SshPing),
         "ssh_exec_multi" => Some(McpTool::SshExecMulti),
         "ssh_exec_compare" => Some(McpTool::SshExecCompare),
@@ -279,12 +311,45 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     }
                 },
                 {
+                    "name": "ssh_load_tools",
+                    "description": "List available tool groups and load optional groups into this MCP session. Omit groups for discovery; repeat loads are idempotent. Does not change permissions.",
+                    "inputSchema": {"type":"object","properties":{"groups":{"type":"array","items":{"type":"string","enum":["core","ops","admin","rules","diagnostics"]}}}}
+                },
+                {
+                    "name": "ssh_task_start", "description": "Start a daemon-owned SSH task; returns task_id immediately, including while awaiting approval. Optional request_id prevents duplicate dispatch while the task is retained and for 24 hours across daemon restarts.",
+                    "inputSchema": {"type":"object","required":["host","command"],"properties":{
+                        "host":{"type":"string"},"command":{"type":"string"},"force":{"type":"boolean"},"stdin":{"type":"string"},
+                        "timeout_secs":{"type":"integer"},"reason":{"type":"string"},"change_id":{"type":"string"},"side_effect":{"type":"string"},
+                        "request_id":{"type":"string","description":"Optional client idempotency key (live task or 24 hours from reservation)"}}}
+                },
+                {
+                    "name": "ssh_task_poll", "description": "Read byte-addressed stdout/stderr pages from a task. Pass prior next_offset; a gap means discarded older bytes.",
+                    "inputSchema": {"type":"object","required":["task_id"],"properties":{"task_id":{"type":"string"},"stdout_offset":{"type":"integer","minimum":0},"stderr_offset":{"type":"integer","minimum":0},"max_bytes":{"type":"integer","minimum":1,"maximum":65536}}}
+                },
+                {
+                    "name": "ssh_task_status", "description": "Read status of a daemon-owned SSH task without consuming output.",
+                    "inputSchema": {"type":"object","required":["task_id"],"properties":{"task_id":{"type":"string"}}}
+                },
+                {
+                    "name": "ssh_task_stop", "description": "Request channel-scoped remote termination; repeat safely. Cancelled means exit was confirmed or never dispatched; unknown means remote outcome was not confirmed.",
+                    "inputSchema": {"type":"object","required":["task_id"],"properties":{"task_id":{"type":"string"}}}
+                },
+                {
+                    "name": "ssh_task_list", "description": "List retained daemon-owned SSH tasks visible to this bearer token, including tasks started by a prior MCP connection.",
+                    "inputSchema": {"type":"object","properties":{}}
+                },
+                {
+                    "name": "ssh_task_result", "description": "Read bounded final command result or error for a completed task; inspect status before retrieving results.",
+                    "inputSchema": {"type":"object","required":["task_id"],"properties":{"task_id":{"type":"string"}}}
+                },
+                {
                     "name": "ssh_exec",
                     "description": "Run a non-interactive command over SSH. The result is a header line (exit_code, duration_ms, risk_level, host) followed by stdout and stderr as printed; a non-zero exit code is a normal result, not an error. Output beyond max_output_bytes per stream is cut to its head and tail and the full text is saved to a local file named in the result. High-risk commands require force=true; blocked commands always fail. A failure is returned as an error result with a code in brackets (host_not_found, force_required, exec_timeout, ...) and a hint. Runs through the local Agent2SSH daemon when it is running: a command an approval policy covers then waits for a person to approve it in the desktop app, and fails with approval_rejected or approval_timed_out if they do not. Optionally forward to a remote daemon via daemon_alias.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["host", "command"],
                         "properties": {
+                            "output_format": {"type":"string","enum":["text","json","compact","summary"],"description":"Optional result presentation; structuredContent is preserved"},
                             "host":         { "type": "string", "description": "Host profile alias, as listed by ssh_list_hosts." },
                             "command":      { "type": "string", "description": "The command line, run by the remote user's shell." },
                             "force":        { "type": "boolean", "description": "Set true to run high-risk commands." },
@@ -317,6 +382,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "type": "object",
                         "required": ["hosts", "command"],
                         "properties": {
+                            "output_format": {"type":"string","enum":["text","json","compact","summary"],"description":"Optional result presentation; structuredContent is preserved"},
                             "hosts":        { "type": "array", "items": { "type": "string" }, "description": "List of host profile aliases." },
                             "command":      { "type": "string" },
                             "force":        { "type": "boolean" },
@@ -343,6 +409,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "inputSchema": {
                         "type": "object",
                         "properties": {
+                            "output_format": {"type":"string","enum":["text","json","compact","summary"],"description":"Optional result presentation; structuredContent is preserved"},
                             "hosts":        { "type": "array", "items": { "type": "string" }, "description": "List of host profile aliases to execute and compare." },
                             "command":      { "type": "string", "description": "Command to run on all hosts." },
                             "force":        { "type": "boolean" },
@@ -425,6 +492,9 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "type": "object",
                         "required": ["host", "path"],
                         "properties": {
+                            "offset": {"type":"integer","minimum":0,"description":"Metadata page offset"},
+                            "limit": {"type":"integer","minimum":1,"maximum":1000,"description":"Metadata page size (default 100)"},
+                            "output_format": {"type":"string","enum":["text","json","compact","summary"],"description":"Optional result presentation; structuredContent is preserved"},
                             "host":         { "type": "string" },
                             "path":         { "type": "string" },
                             "timeout_secs": { "type": "integer" }
@@ -438,6 +508,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "type": "object",
                         "required": ["host", "path"],
                         "properties": {
+                            "output_format": {"type":"string","enum":["text","json","compact","summary"],"description":"Optional result presentation; structuredContent is preserved"},
                             "host":         { "type": "string" },
                             "path":         { "type": "string" },
                             "timeout_secs": { "type": "integer" }
@@ -1050,6 +1121,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "type": "object",
                         "required": ["host", "command"],
                         "properties": {
+                            "output_format": {"type":"string","enum":["text","json","compact","summary"],"description":"Optional result presentation; structuredContent is preserved"},
                             "host":   { "type": "string", "description": "'local', 'local:<environment>' or 'local:<runtime>:<container-id>'." },
                             "command": { "type": "string", "description": "The command line to run." },
                             "timeout_secs": { "type": "integer", "description": "Per-command timeout (default 60). At the deadline the process tree is killed and the error result carries the output printed so far." },
@@ -1082,6 +1154,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "type": "object",
                         "required": ["session_id", "command"],
                         "properties": {
+                            "output_format": {"type":"string","enum":["text","json","compact","summary"],"description":"Optional result presentation; structuredContent is preserved"},
                             "session_id": { "type": "string", "description": "The id returned by resident_session_open." },
                             "command": { "type": "string", "description": "The command line to run inside the session's shell." },
                             "timeout_secs": { "type": "integer", "description": "Per-command timeout (default 60). A command that outlives it kills the session." },

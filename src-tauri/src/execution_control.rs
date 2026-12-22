@@ -601,6 +601,20 @@ where
                     message: format!("{message}: '{rewritten}'"),
                 });
             }
+            if let Err(message) =
+                check_daemon_scope(input.auth_scope, input.host, input.tags, &rewritten)
+            {
+                append_decided_exec_audit(
+                    input.source,
+                    input.host,
+                    &rewritten,
+                    rewritten_risk,
+                    &message,
+                    change_id.as_deref(),
+                    Some((AuditDecision::Rejected, "rule")),
+                );
+                return Err(CommandAuthorizationError::ScopeDenied(message));
+            }
             if remember_for_exec_audit {
                 note_human_rewrite(input.host, &rewritten, input.command);
             }
@@ -845,6 +859,35 @@ mod tests {
             refused,
             Err(CommandAuthorizationError::Blocked { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_rewritten_task_command_still_obeys_the_bearers_scope() {
+        let _dir = crate::store::TestConfigDir::new("rewrite-scope");
+        crate::approval::save_approval_policies(&[crate::approval::ApprovalPolicy {
+            name: "all".into(),
+            hosts: vec![],
+            tags: vec![],
+            min_risk: Some(RiskLevel::Low),
+            command_pattern: None,
+            requires_approval: true,
+            ttl_secs: None,
+        }])
+        .unwrap();
+        let scope = Some(DaemonScope {
+            allowed_hosts: vec![],
+            allowed_tags: vec![],
+            allowed_commands: vec!["uptime".into()],
+            denied_commands: vec![],
+        });
+        let refused = authorize_command_with_approval(input_for(&scope, "mcp", "web"), |_| async {
+            Ok(ApprovalOutcome::ApprovedRewritten("whoami".into()))
+        })
+        .await;
+        assert!(
+            matches!(refused, Err(CommandAuthorizationError::ScopeDenied(_))),
+            "{refused:?}"
+        );
     }
 
     #[tokio::test]

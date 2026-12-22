@@ -72,7 +72,7 @@ SSH 主机指纹不再要求人工确认。首次连接时会自动信任并写�
 
 - [文档索引](../README.md) — 当前还留在仓库里的文档
 - [架构说明](../architecture.md) — 组件、安全模型、传输矩阵与控制面（英文）
-- [MCP Tools Reference](../skills.md) — 78 个 MCP 工具定义
+- [MCP Tools Reference](../skills.md) — 85 个 MCP 工具定义
 - [Skill 分发指南](../skill-distribution.md) — 安装、权限与更新
 - [已知问题](../KNOWN-ISSUES.md) — 当前限制与未验证范围（英文）
 - [发布与版本](../RELEASE.md) — 版本策略与发布清单

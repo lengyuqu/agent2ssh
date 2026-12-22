@@ -686,3 +686,87 @@ async fn resumed_download_cancellation_preserves_final_file_and_same_destination
         .unwrap();
     assert_eq!(rig.proxy.accepted(), 1);
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn blocked_stdin_delivery_does_not_hide_output_or_stop_the_deadline() {
+    let Some(_rig) = Rig::new("blocked-stdin") else {
+        return;
+    };
+    connect_host("fixture").await.unwrap();
+    let mut req = request("printf ready; sleep 20", 2);
+    // More than the SSH channel window. The remote command never reads stdin.
+    req.stdin = Some("x".repeat(8 * 1024 * 1024));
+    let started = Instant::now();
+    let error = exec_ssh_core(req)
+        .await
+        .expect_err("command should time out");
+    let timeout = error.downcast_ref::<ExecTimedOut>().expect("typed timeout");
+    assert_eq!(timeout.stdout, "ready");
+    assert!(!timeout.process_stopped);
+    assert!(started.elapsed() < Duration::from_secs(7), "{started:?}");
+    assert_eq!(run("printf after").await.stdout, "after");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn stopping_a_command_with_blocked_stdin_keeps_its_partial_output() {
+    use agent2ssh::embedded_ssh::ExecObserver;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    struct Observer {
+        ready: AtomicBool,
+        stop: AtomicBool,
+    }
+    impl ExecObserver for Observer {
+        fn begin_dispatch(&self) -> bool {
+            !self.stop_requested()
+        }
+        fn stop_requested(&self) -> bool {
+            self.stop.load(Ordering::Acquire)
+        }
+        fn output(&self, stderr: bool, bytes: &[u8]) {
+            if !stderr && !bytes.is_empty() {
+                self.ready.store(true, Ordering::Release);
+            }
+        }
+    }
+    let Some(_rig) = Rig::new("cancel-stdin") else {
+        return;
+    };
+    connect_host("fixture").await.unwrap();
+    let observer = Arc::new(Observer {
+        ready: AtomicBool::new(false),
+        stop: AtomicBool::new(false),
+    });
+    let mut req = request("printf ready; sleep 20", 25);
+    req.stdin = Some("x".repeat(8 * 1024 * 1024));
+    let capture = tokio::spawn(agent2ssh::core::exec_ssh_core_observed(
+        req,
+        agent2ssh::ws_drain::ShutdownToken::new(),
+        observer.clone(),
+    ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !observer.ready.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "output was blocked behind stdin");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let stopped = Instant::now();
+    observer.stop.store(true, Ordering::Release);
+    let error = capture.await.unwrap().expect_err("task should be stopped");
+    let failure = error
+        .downcast_ref::<agent2ssh::ExecFailure>()
+        .expect("typed cancellation");
+    assert_eq!(failure.stdout, "ready");
+    assert!(failure.cancelled);
+    assert!(failure.process_stopped);
+    assert!(!failure.outcome_unknown);
+    assert!(stopped.elapsed() < Duration::from_secs(7));
+    assert_eq!(
+        run("printf another-channel").await.stdout,
+        "another-channel"
+    );
+}

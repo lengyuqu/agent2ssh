@@ -1911,8 +1911,14 @@ pub struct QuitConfirmLabels {
     pub resident_sessions: String,
     pub forwards: String,
     pub pending_approvals: String,
+    #[serde(default = "default_ssh_tasks_label")]
+    pub ssh_tasks: String,
     #[serde(default = "default_unknown_quit_message")]
     pub unknown_message: String,
+}
+
+fn default_ssh_tasks_label() -> String {
+    "SSH tasks: {n}".into()
 }
 
 fn default_unknown_quit_message() -> String {
@@ -1930,6 +1936,7 @@ impl Default for QuitConfirmLabels {
             resident_sessions: "Resident shells: {n}".into(),
             forwards: "Port forwards: {n}".into(),
             pending_approvals: "Pending approvals: {n}".into(),
+            ssh_tasks: default_ssh_tasks_label(),
             unknown_message: default_unknown_quit_message(),
         }
     }
@@ -1962,6 +1969,7 @@ fn quit_confirm_message(
         (activity.resident_sessions, &labels.resident_sessions),
         (activity.forwards, &labels.forwards),
         (activity.pending_approvals, &labels.pending_approvals),
+        (activity.ssh_tasks, &labels.ssh_tasks),
     ]
     .into_iter()
     .filter(|(count, _)| *count > 0)
@@ -3046,6 +3054,7 @@ mod tests {
             resident_sessions: resident,
             forwards,
             pending_approvals: approvals,
+            ssh_tasks: 0,
         }
     }
 
@@ -3089,6 +3098,19 @@ mod tests {
         assert_eq!(
             message,
             "Quitting may stop the background service and end: Terminal sessions: 2, Port forwards: 1."
+        );
+    }
+
+    #[test]
+    fn ssh_tasks_alone_require_quit_confirmation() {
+        let activity = crate::daemon_activity::DaemonActivity {
+            ssh_tasks: 2,
+            ..Default::default()
+        };
+        assert!(
+            quit_confirm_message(&activity, &QuitConfirmLabels::default())
+                .unwrap()
+                .contains("SSH tasks: 2")
         );
     }
 

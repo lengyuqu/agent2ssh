@@ -154,6 +154,7 @@ export interface QuitConfirmLabels {
   residentSessions: string;
   forwards: string;
   pendingApprovals: string;
+  sshTasks: string;
   unknownMessage: string;
 }
 

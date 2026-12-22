@@ -1101,6 +1101,28 @@ struct GrantedApproval {
 static GRANTED_APPROVALS: std::sync::Mutex<Vec<GrantedApproval>> =
     std::sync::Mutex::new(Vec::new());
 
+// Jobs authorize and execute in the same owned asynchronous task. Keep their
+// approval evidence with that task, so identical concurrent requests (including
+// one cancelled after approval) cannot consume each other's audit verdict.
+struct ExecTaskAudit {
+    id: String,
+    approval: std::cell::RefCell<Option<GrantedApproval>>,
+}
+
+tokio::task_local! { static EXEC_TASK_AUDIT: ExecTaskAudit; }
+
+pub async fn with_exec_task_audit<F: std::future::Future>(id: String, future: F) -> F::Output {
+    EXEC_TASK_AUDIT
+        .scope(
+            ExecTaskAudit {
+                id,
+                approval: std::cell::RefCell::new(None),
+            },
+            future,
+        )
+        .await
+}
+
 /// An approval nobody audited within this window is dropped, so a command that
 /// was approved but never ran cannot label a later identical command.
 const GRANTED_APPROVAL_TTL: std::time::Duration = std::time::Duration::from_secs(600);
@@ -1118,19 +1140,39 @@ pub fn note_human_rewrite(host: &str, command: &str, original: &str) {
 }
 
 fn note_granted(host: &str, command: &str, original: Option<String>) {
-    let mut granted = GRANTED_APPROVALS.lock().unwrap_or_else(|e| e.into_inner());
-    granted.retain(|entry| entry.at.elapsed() < GRANTED_APPROVAL_TTL);
-    granted.push(GrantedApproval {
+    let mut entry = Some(GrantedApproval {
         host: host.to_string(),
         command: command.to_string(),
         original,
         at: std::time::Instant::now(),
     });
+    if EXEC_TASK_AUDIT
+        .try_with(|scope| *scope.approval.borrow_mut() = entry.take())
+        .is_ok()
+    {
+        return;
+    }
+    let mut granted = GRANTED_APPROVALS.lock().unwrap_or_else(|e| e.into_inner());
+    granted.retain(|entry| entry.at.elapsed() < GRANTED_APPROVAL_TTL);
+    granted.push(entry.expect("no task audit scope"));
 }
 
 /// Consume the approval for `command` on `host`: `Some(original)` when one was
 /// waiting (`original` is the requested command if it was rewritten).
 fn take_human_approval(host: &str, command: &str) -> Option<Option<String>> {
+    if let Ok(approval) = EXEC_TASK_AUDIT.try_with(|scope| {
+        let mut grant = scope.approval.borrow_mut();
+        if grant
+            .as_ref()
+            .is_some_and(|entry| entry.host == host && entry.command == command)
+        {
+            grant.take().map(|entry| entry.original)
+        } else {
+            None
+        }
+    }) {
+        return approval;
+    }
     let mut granted = GRANTED_APPROVALS.lock().unwrap_or_else(|e| e.into_inner());
     granted.retain(|entry| entry.at.elapsed() < GRANTED_APPROVAL_TTL);
     let index = granted
@@ -1191,7 +1233,7 @@ fn append_audit_record(
     let mut original_command = None;
     let (decision, decided_by) = match decision {
         Some((decision, by)) => (Some(decision), Some(by.to_string())),
-        None if result.exit_code.is_some() => {
+        None if result.exit_code.is_some() || EXEC_TASK_AUDIT.try_with(|_| ()).is_ok() => {
             match take_human_approval(&result.host, &result.command) {
                 Some(original) => {
                     // A waiting approval that carried the requested command means
@@ -1207,7 +1249,10 @@ fn append_audit_record(
                     };
                     (Some(decision), Some("human".to_string()))
                 }
-                None => (Some(AuditDecision::AutoAllowed), Some("rule".to_string())),
+                None if result.exit_code.is_some() => {
+                    (Some(AuditDecision::AutoAllowed), Some("rule".to_string()))
+                }
+                None => (None, None),
             }
         }
         None => (None, None),
@@ -1220,7 +1265,17 @@ fn append_audit_record(
         exit_code: result.exit_code,
         duration_ms: result.duration_ms,
         risk_level,
-        reason: reason.map(str::to_string),
+        reason: EXEC_TASK_AUDIT
+            .try_with(|scope| {
+                let task_note = format!("task_id={}", scope.id);
+                match reason {
+                    Some(reason) if reason.contains(&task_note) => reason.to_owned(),
+                    Some(reason) if !reason.is_empty() => format!("{reason}; {task_note}"),
+                    _ => task_note,
+                }
+            })
+            .ok()
+            .or_else(|| reason.map(str::to_string)),
         change_id: change_id.map(str::to_string),
         side_effect: result.side_effect.clone(),
         source: source.map(str::to_string),
@@ -2094,6 +2149,36 @@ fn csv_escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn identical_tasks_have_independent_approval_evidence() {
+        let host = "task-audit-test-host";
+        let command = "echo task-audit-test";
+        let ((), ()) = tokio::join!(
+            with_exec_task_audit("first".into(), async {
+                note_human_approval(host, command);
+                tokio::task::yield_now().await;
+                assert_eq!(take_human_approval(host, command), Some(None));
+            }),
+            with_exec_task_audit("second".into(), async {
+                note_human_rewrite(host, command, "echo original");
+                tokio::task::yield_now().await;
+                assert_eq!(
+                    take_human_approval(host, command),
+                    Some(Some("echo original".into()))
+                );
+            }),
+        );
+        with_exec_task_audit("cancelled".into(), async {
+            note_human_approval(host, command);
+        })
+        .await;
+        assert_eq!(take_human_approval(host, command), None);
+        with_exec_task_audit("unapproved".into(), async {
+            assert_eq!(take_human_approval(host, command), None);
+        })
+        .await;
+    }
 
     #[test]
     fn redaction_covers_credential_shaped_commands() {
