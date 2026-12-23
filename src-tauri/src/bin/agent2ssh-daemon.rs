@@ -48,8 +48,8 @@ use agent2ssh::notify::{
     WebhookEvent, WebhookStatus, WebhookTestError, WebhookTestResponse,
 };
 use agent2ssh::playbook::{
-    delete_playbook_core, dry_run_playbook_definition, list_playbooks_core, load_playbook_core,
-    save_playbook_core, validate_playbook, Playbook, PlaybookDryRun, PlaybookRunResult,
+    delete_playbook_core, dry_run_playbook_definition, save_playbook_core, validate_playbook,
+    Playbook, PlaybookDryRun, PlaybookRunResult,
 };
 use agent2ssh::redaction::{
     delete_rule as delete_redact_rule, insert_rule as insert_redact_rule,
@@ -1747,7 +1747,7 @@ async fn health() -> Json<serde_json::Value> {
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
                          "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
-                         "playbooks.write", "playbooks.run_expected",
+                         "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "integrations.mcp",
@@ -6072,11 +6072,65 @@ async fn get_webhook_status(
 async fn list_playbooks(
     State(_s): State<AppState>,
     Extension(_auth): Extension<AuthContext>,
-) -> Result<Json<Vec<Playbook>>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Json<Vec<serde_json::Value>>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    list_playbooks_core()
+    agent2ssh::playbook::load_playbook_documents()
         .map(Json)
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+// A raw snapshot and its executable projection must always come from the same read.
+fn playbook_snapshot(
+    name: &str,
+) -> Result<(serde_json::Value, Playbook), (StatusCode, Json<ErrorBody>)> {
+    let document = agent2ssh::playbook::load_playbook_documents()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .into_iter()
+        .find(|p| p.get("name").and_then(|n| n.as_str()) == Some(name))
+        .ok_or_else(|| {
+            err(
+                StatusCode::BAD_REQUEST,
+                format!("playbook not found: '{name}'"),
+            )
+        })?;
+    let typed = serde_json::from_value(document.clone())
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok((document, typed))
+}
+
+async fn list_playbook_documents(
+    State(_s): State<AppState>,
+    Extension(_auth): Extension<AuthContext>,
+) -> Result<Json<Vec<serde_json::Value>>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    agent2ssh::playbook::load_playbook_documents()
+        .map(Json)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+#[derive(Deserialize)]
+struct CheckedPlaybookDocument {
+    document: serde_json::Value,
+    // Mandatory: explicit null means the target must not exist.
+    expected: serde_json::Value,
+}
+
+async fn save_playbook_document(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<CheckedPlaybookDocument>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let expected = if body.expected.is_null() {
+        None
+    } else {
+        Some(&body.expected)
+    };
+    agent2ssh::playbook::save_playbook_document_checked(body.document, expected)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?
+        .map(Json)
+        .ok_or_else(|| err(StatusCode::CONFLICT, "playbook changed since it was loaded"))
 }
 
 async fn run_playbook_owned(
@@ -6107,21 +6161,16 @@ async fn run_playbook_owned(
     // an edit or delete by another client after this point cannot change what
     // runs. The lock for playbooks.toml is not held here or while waiting for
     // an approval: only the short read/write in the store takes it.
-    let playbook =
-        load_playbook_core(&body.playbook).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    if let Some(expected) = body.expected_playbook.as_ref() {
-        let expected: Playbook = serde_json::from_value(expected.clone()).map_err(|e| {
-            err(
-                StatusCode::BAD_REQUEST,
-                format!("invalid expected_playbook: {e}"),
-            )
-        })?;
-        if expected != playbook {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "playbook definition changed since the preview; reload, preview and confirm again",
-            ));
-        }
+    let (document, playbook) = playbook_snapshot(&body.playbook)?;
+    if body
+        .expected_playbook
+        .as_ref()
+        .is_some_and(|expected| expected != &document)
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "playbook definition changed since the preview; reload, preview and confirm again",
+        ));
     }
     let params_for_dry_run = body.params.clone().unwrap_or_default();
     let dry_run = dry_run_playbook_definition(&playbook, &params_for_dry_run)
@@ -6379,22 +6428,17 @@ async fn playbook_start(
                 agent2ssh::connection::connection_identity(&profile)
                     .map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
             );
-            let definition =
-                load_playbook_core(&body.playbook).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-            if body.expected_playbook.as_ref().is_some_and(|expected| {
-                serde_json::from_value::<Playbook>(expected.clone())
-                    .ok()
-                    .as_ref()
-                    != Some(&definition)
-            }) {
+            let (document, definition) = playbook_snapshot(&body.playbook)?;
+            if body
+                .expected_playbook
+                .as_ref()
+                .is_some_and(|expected| expected != &document)
+            {
                 return Err(err(StatusCode::CONFLICT, "playbook changed since preview"));
             }
             dry_run_playbook_definition(&definition, &body.params.clone().unwrap_or_default())
                 .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-            body.expected_playbook = Some(
-                serde_json::to_value(definition)
-                    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?,
-            );
+            body.expected_playbook = Some(document);
             let oldest = if runs.len() >= 64 {
                 Some(
                     runs.iter()
@@ -6565,20 +6609,16 @@ async fn dry_run_playbook_handler(
     // the template resolution must see the same authoritative copy. A 409
     // here means the preview would have shown commands from another version;
     // nothing is executed by a dry-run handler either way.
-    let playbook = load_playbook_core(&name).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    if let Some(expected) = body.expected_playbook.as_ref() {
-        let expected: Playbook = serde_json::from_value(expected.clone()).map_err(|e| {
-            err(
-                StatusCode::BAD_REQUEST,
-                format!("invalid expected_playbook: {e}"),
-            )
-        })?;
-        if expected != playbook {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "playbook definition changed since it was loaded; reload and preview again",
-            ));
-        }
+    let (document, playbook) = playbook_snapshot(&name)?;
+    if body
+        .expected_playbook
+        .as_ref()
+        .is_some_and(|expected| expected != &document)
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "playbook definition changed since it was loaded; reload and preview again",
+        ));
     }
     let params = body.params.unwrap_or_default();
     dry_run_playbook_definition(&playbook, &params)
@@ -9287,6 +9327,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/connections/{host}/reconnect", post(ssh_reconnect))
         .route("/connections/{host}/disconnect", post(ssh_disconnect))
         .route("/playbooks", get(list_playbooks).post(playbook_save))
+        .route(
+            "/playbooks/documents",
+            get(list_playbook_documents).post(save_playbook_document),
+        )
         .route("/playbooks/run", post(run_playbook))
         .route(
             "/playbooks/runs",
@@ -9509,13 +9553,13 @@ async fn playbook_save(
 ) -> Result<Json<Playbook>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    let normalized = validate_playbook(playbook).map_err(|error| {
+    validate_playbook(playbook.clone()).map_err(|error| {
         err(
             StatusCode::BAD_REQUEST,
             format!("invalid playbook: {error}"),
         )
     })?;
-    let saved = save_playbook_core(normalized).map_err(|error| {
+    let saved = save_playbook_core(playbook).map_err(|error| {
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("failed to save playbook: {error}"),

@@ -7484,9 +7484,44 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /playbooks/documents:
+    get:
+      summary: List exact playbook JSON documents
+      description: Requires capability playbooks.documents_checked. Unknown fields and explicit null are retained.
+      responses:
+        "200":
+          description: Exact stored definitions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: object, additionalProperties: true }
+        "401": { description: Missing or invalid bearer token. }
+        "500": { description: The playbook store could not be read. }
+    post:
+      summary: Atomically compare and save one exact playbook document
+      description: Requires an admin token. Supply the exact current destination as expected, or null if it must not exist. A mismatch leaves the store untouched.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [document, expected]
+              properties:
+                document: { type: object, additionalProperties: true }
+                expected: { type: object, nullable: true, additionalProperties: true }
+      responses:
+        "200": { description: Saved document. }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: An unrestricted administrator token is required. }
+        "400": { description: Invalid or unrepresentable definition. }
+        "409": { description: The destination changed since it was read. }
+
   /playbooks:
     get:
       summary: List configured playbooks
+      description: Returns the complete stored JSON definitions, including extension fields and explicit nulls. Legacy TOML values that cannot be represented in JSON are refused instead of silently changed.
       responses:
         "200":
           content:

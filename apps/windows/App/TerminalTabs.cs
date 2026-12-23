@@ -524,7 +524,7 @@ public sealed partial class MainWindow
         int live = Panes.Count(tab => tab.Session.State != PtyState.Closed);
         // Closed transcripts do not require confirmation. This also lets the
         // window exit while a management page is refreshing after its dialog.
-        if (exiting || (live == 0 && closingPanes.All(task => task.IsCompleted))) return;
+        if (exiting || (live == 0 && closingPanes.All(task => task.IsCompleted) && !PlaybooksWindow.BlocksParentClose)) return;
         args.Cancel = true;
         if (closeDialog || managementBusy || editDialogOpen)
         {
@@ -537,6 +537,9 @@ public sealed partial class MainWindow
         }
         if (live > 0 && !await ConfirmTerminalAction("退出 Agent2SSH？",
             $"退出窗口将关闭 {live} 个 SSH 终端。共享 daemon 将继续运行。", "退出")) return;
+        closeDialog = true;
+        try { if (!await PlaybooksWindow.CloseForParentAsync()) return; }
+        finally { closeDialog = false; }
         exiting = true;
         LeaveTerminalInput();
         EndPointerGesture();

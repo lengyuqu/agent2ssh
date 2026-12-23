@@ -75,38 +75,43 @@
                              AutomationProperties.Name="Playbook 描述"/>
                 </Grid>
                 <Grid Grid.Row="2" ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="120"/></Grid.ColumnDefinitions>
                     <TextBlock Text="标签" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
-                    <TextBox Grid.Column="1" x:Name="PlaybookTags" PlaceholderText="逗号分隔"
-                             AutomationProperties.AutomationId="PlaybookTags"
-                             TextChanged="PlaybookFieldChanged"
-                             AutomationProperties.Name="Playbook 标签"/>
+                    <TextBox Grid.Column="1" x:Name="PlaybookTags" PlaceholderText="逗号分隔" AutomationProperties.AutomationId="PlaybookTags" TextChanged="PlaybookFieldChanged" AutomationProperties.Name="Playbook 标签"/>
+                    <TextBlock Grid.Column="2" Text="风险覆盖" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
+                    <TextBox Grid.Column="3" x:Name="PlaybookRisk" PlaceholderText="low / medium / high" TextChanged="PlaybookFieldChanged" AutomationProperties.AutomationId="PlaybookRisk"/>
                 </Grid>
                 <Grid Grid.Row="3" RowSpacing="4">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <Grid ColumnSpacing="8">
+                    <Grid ColumnSpacing="6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="步骤（每行一条命令）" FontSize="12" Foreground="#A4B4CD"/>
-                        <Button Grid.Column="1" x:Name="PlaybookSave" Content="保存" Click="SavePlaybook"
-                                IsEnabled="False" AutomationProperties.AutomationId="PlaybookSave"/>
-                        <Button Grid.Column="2" x:Name="PlaybookDryRun" Content="预览风险" Click="DryRunPlaybook"
-                                IsEnabled="False" AutomationProperties.AutomationId="PlaybookDryRun"/>
+                        <TextBlock Text="步骤 / 完整 YAML 定义" FontSize="12" Foreground="#A4B4CD"/>
+                        <Button Grid.Column="1" x:Name="PlaybookAdvanced" Content="高级步骤…" Click="EditAdvanced" AutomationProperties.AutomationId="PlaybookAdvanced"/>
+                        <Button Grid.Column="2" x:Name="PlaybookYamlToggle" Content="编辑 YAML" Click="ToggleYaml" AutomationProperties.AutomationId="PlaybookYamlToggle"/>
+                        <Button Grid.Column="3" x:Name="PlaybookYamlApply" Content="应用 YAML" Click="ApplyYaml" Visibility="Collapsed" AutomationProperties.AutomationId="PlaybookYamlApply"/>
+                        <Button Grid.Column="4" x:Name="PlaybookSave" Content="保存" Click="SavePlaybook" IsEnabled="False" AutomationProperties.AutomationId="PlaybookSave"/>
+                        <Button Grid.Column="5" x:Name="PlaybookDryRun" Content="预览风险" Click="DryRunPlaybook" IsEnabled="False" AutomationProperties.AutomationId="PlaybookDryRun"/>
                     </Grid>
-                        <TextBox Grid.Row="1" x:Name="PlaybookSteps" AcceptsReturn="True" TextWrapping="NoWrap"
+                    <Grid Grid.Row="1">
+                        <TextBox x:Name="PlaybookSteps" AcceptsReturn="True" TextWrapping="NoWrap"
                              FontFamily="Cascadia Mono" FontSize="12" IsSpellCheckEnabled="False"
-                             TextChanged="PlaybookFieldChanged"
-                             AutomationProperties.AutomationId="PlaybookSteps"
+                             TextChanged="PlaybookFieldChanged" AutomationProperties.AutomationId="PlaybookSteps"
                              AutomationProperties.Name="Playbook 步骤"/>
+                        <TextBox x:Name="PlaybookYamlText" AcceptsReturn="True" TextWrapping="NoWrap" Visibility="Collapsed"
+                             FontFamily="Cascadia Mono" FontSize="12" IsSpellCheckEnabled="False"
+                             TextChanged="PlaybookFieldChanged" AutomationProperties.AutomationId="PlaybookYamlText"
+                             AutomationProperties.Name="Playbook YAML"/>
+                    </Grid>
                 </Grid>
                 <StackPanel Grid.Row="4" Spacing="6">
                     <TextBox x:Name="PlaybookParams" PlaceholderText="参数（可选）：每行一个 key=value；留空则由 daemon 使用默认值或报缺参"

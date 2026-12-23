@@ -98,7 +98,7 @@ public sealed partial class MainWindow
         review = null;
         locatedApprovalId = null;
         // The tool windows hold the old daemon client and previews bound to it.
-        PlaybooksWindow.CloseIfOpen();
+        PlaybooksWindow.InvalidateForDaemonChange();
         ExecutionWindow.CloseIfOpen();
         SharedFileBatchWindow.CloseIfOpen();
         SnippetRunWindow.CloseIfOpen();
