@@ -46,10 +46,11 @@ private struct TerminalSplitPane: View {
     @State private var showStatus = false
     @State private var hovering = false
 
-    /// A grouped pane's header is on when the global default is on, unless this
-    /// pane carries its own exception for the current mode's lifetime.
+    /// A grouped pane's header is on only when layout prefers it for this pane.
+    /// Hovering a folded pane never expands the header row (which would resize
+    /// the PTY); it reveals a lightweight floating capsule overlay instead.
     private var headerShown: Bool {
-        grouped && (layout.headerShown(for: session.id) || hovering)
+        grouped && layout.headerShown(for: session.id)
     }
 
     var body: some View {
@@ -71,14 +72,31 @@ private struct TerminalSplitPane: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            // A folded header keeps a hover-only restore affordance in the
-            // pane's corner, so the region is never unreachable.
+            // A folded header keeps a lightweight floating capsule in the
+            // corner so hovering never changes TerminalPane height or PTY size.
             if grouped && !headerShown {
-                RegionFoldButton(region: .headers, shown: false) {
-                    layout.setPaneHeader(session.id, shown: true)
+                HStack(spacing: 4) {
+                    RegionFoldButton(region: .headers, shown: false) {
+                        layout.setPaneHeader(session.id, shown: true)
+                    }
+                    Button { workspace.requestClosePane(session) } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .medium))
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("关闭分屏 \(session.title)"))
+                    .accessibilityIdentifier("close-pane-\(session.host)-\(session.number)")
+                    .help(L("关闭分屏"))
                 }
-                .padding(.trailing, 4).padding(.top, 2)
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.quaternary))
+                .padding(.trailing, 6).padding(.top, 4)
                 .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
+                .accessibilityIdentifier("pane-hover-capsule-\(session.host)-\(session.number)")
             }
         }
         .onHover { hovering = $0 }

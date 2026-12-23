@@ -88,7 +88,7 @@ struct PM11PM13Render {
         try snapshot(TopChrome(workspace: workspace, layout: layout,
                               page: .constant(.terminal), paletteOpen: .constant(false),
                               toggleSidebar: {}, toggleApprovals: {},
-                              leaveFocus: {}, resumeExecution: {})
+                              leaveFocus: {})
             .frame(width: 900, height: 40)
             .background(Color(red: 0.11, green: 0.12, blue: 0.14)),
                      window: window, size: NSSize(width: 900, height: 40),

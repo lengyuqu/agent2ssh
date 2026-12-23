@@ -121,12 +121,15 @@ private func preferences(_ storage: MemoryLayoutStorage = MemoryLayoutStorage())
 @MainActor @Test func corruptAndPartialDocumentsFallBackWithoutLosingTheRest() throws {
     // Unreadable: back to a clean standard document.
     let broken = MemoryLayoutStorage(data: Data("not json".utf8))
-    #expect(preferences(broken).mode == .standard)
+    let brokenPrefs = preferences(broken)
+    #expect(brokenPrefs.mode == .standard)
+    #expect(brokenPrefs.state == .recovered, "解码失败必须标记为 .recovered")
 
     // Missing fields and unknown region ids are filled in or ignored.
     let partial = #"{"version":1,"mode":"compact","back":"standard","profiles":{"compact":{"shown":{"tabs":false,"nope":true},"width":9999,"height":0.1}}}"#
     let prefs = preferences(MemoryLayoutStorage(data: Data(partial.utf8)))
     #expect(prefs.mode == .compact)
+    #expect(prefs.state == .saved)
     #expect(prefs.shown(.tabs) == false)
     #expect(prefs.shown(.files), "缺字段应按当前模式补默认")
     #expect(prefs.profile.width == 320, "越界尺寸应夹紧")
@@ -137,7 +140,9 @@ private func preferences(_ storage: MemoryLayoutStorage = MemoryLayoutStorage())
 
     // A newer document version is not guessed at.
     let future = #"{"version":99,"mode":"focus","back":"compact","profiles":{}}"#
-    #expect(preferences(MemoryLayoutStorage(data: Data(future.utf8))).mode == .standard)
+    let futurePrefs = preferences(MemoryLayoutStorage(data: Data(future.utf8)))
+    #expect(futurePrefs.mode == .standard)
+    #expect(futurePrefs.state == .recovered, "版本超限必须标记为 .recovered")
 }
 
 @MainActor @Test func aReadOnlyStoreKeepsTheSessionAndSaysSo() {

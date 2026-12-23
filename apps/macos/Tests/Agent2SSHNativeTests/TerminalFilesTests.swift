@@ -57,3 +57,111 @@ import Testing
         }
     }
 }
+
+/// MAC-FIX-01: dual directories with identically named children must keep
+/// distinct transfer_ids, directory entries must not remain `.waiting`, and
+/// `directoryPlan` / `mkdir` failures must mark the batch failed.
+private final class FakeDirTransport: TerminalFileTransport, @unchecked Sendable {
+    let revision = UUID()
+    let terminal = UUID()
+    let capabilities: Set<String> = ["sftp.terminal", "sftp.terminal.resume"]
+    var supportsPreview: Bool { false }
+    var supportsResume: Bool { true }
+    var listHandler: (String) async throws -> FileListing = { FileListing(path: $0, entries: []) }
+    var runHandler: (FileRequest) async throws -> FileResult = { _ in FileResult(ok: true, bytes: 1, resumedFrom: nil) }
+    private var recordedUploads: [FileRequest] = []
+    private let lock = NSLock()
+    var uploads: [FileRequest] { lock.withLock { recordedUploads } }
+
+    func list(_ path: String) async throws -> FileListing { try await listHandler(path) }
+    func run(_ request: FileRequest) async throws -> FileResult {
+        if request.operation == .upload || request.operation == .download {
+            lock.withLock { recordedUploads.append(request) }
+        }
+        return try await runHandler(request)
+    }
+    func read(_ path: String, maxBytes: UInt64) async throws -> FileReadResult {
+        try Daemon.decode(FileReadResult.self, from: Data(#"{"ok":true,"size":0,"truncated":false,"binary":false,"content":""}"#.utf8))
+    }
+    func progress(_ id: UUID) async throws -> FileProgress { FileProgress(bytes: 0, total: 1, resumedFrom: nil) }
+    func cancel(_ id: UUID) async throws {}
+}
+
+@MainActor private func waitForFilesIdle(_ files: TerminalFiles) async {
+    let deadline = ContinuousClock.now + .seconds(3)
+    while files.running || files.transferring {
+        if ContinuousClock.now >= deadline { return }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+@Test @MainActor func dualDirectoriesWithSameNamedChildUseDistinctTransferIDs() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let dirA = root.appendingPathComponent("dirA")
+    let dirB = root.appendingPathComponent("dirB")
+    try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try Data("a".utf8).write(to: dirA.appendingPathComponent("config.json"))
+    try Data("b".utf8).write(to: dirB.appendingPathComponent("config.json"))
+
+    let transport = FakeDirTransport()
+    let files = TerminalFiles()
+    files.bind(transport)
+
+    let entries = [
+        FileEntry(name: "dirA", kind: .directory, size: nil, modifiedUnix: nil),
+        FileEntry(name: "dirB", kind: .directory, size: nil, modifiedUnix: nil),
+    ]
+    files.transfer(FileTransferPlan(direction: .local, source: root.path, destination: "/remote", entries: entries, replacing: []), host: "lab")
+    await waitForFilesIdle(files)
+
+    let task = try #require(files.task)
+    #expect(task.files.count == 2, "目录项不应保留永久 .waiting 占位记录")
+    #expect(task.files.allSatisfy { $0.state == .done })
+    #expect(task.state == .finished)
+    #expect(transport.uploads.count == 2)
+    let ids = Set(transport.uploads.compactMap(\.transferId))
+    #expect(ids.count == 2, "同批双目录同名子文件不得碰撞复用 transfer_id")
+}
+
+@Test @MainActor func directoryPlanFailureMarksTaskAndFilesFailed() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let missingDir = root.appendingPathComponent("missing")
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let transport = FakeDirTransport()
+    let files = TerminalFiles()
+    files.bind(transport)
+
+    let entries = [FileEntry(name: missingDir.lastPathComponent, kind: .directory, size: nil, modifiedUnix: nil)]
+    files.transfer(FileTransferPlan(direction: .local, source: root.path, destination: "/remote", entries: entries, replacing: []), host: "lab")
+    await waitForFilesIdle(files)
+
+    #expect(files.failed, "directoryPlan 失败后 failed 必须为 true")
+    #expect(files.task?.state == .failed, "directoryPlan 失败后 task.state 不得为 .finished")
+}
+
+@Test @MainActor func mkdirFailureMarksTaskAndFilesFailed() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let dir = root.appendingPathComponent("emptyDir")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let transport = FakeDirTransport()
+    transport.runHandler = { request in
+        if request.operation == .mkdir {
+            throw DaemonError(message: "permission denied", status: 403, kind: .response)
+        }
+        return FileResult(ok: true, bytes: 0, resumedFrom: nil)
+    }
+    let files = TerminalFiles()
+    files.bind(transport)
+
+    let entries = [FileEntry(name: "emptyDir", kind: .directory, size: nil, modifiedUnix: nil)]
+    files.transfer(FileTransferPlan(direction: .local, source: root.path, destination: "/remote", entries: entries, replacing: []), host: "lab")
+    await waitForFilesIdle(files)
+
+    #expect(files.failed, "mkdir 失败后 failed 必须为 true")
+    #expect(files.task?.state == .failed, "mkdir 失败后 task.state 不得为 .finished")
+}

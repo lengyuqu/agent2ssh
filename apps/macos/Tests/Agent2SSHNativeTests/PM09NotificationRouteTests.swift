@@ -202,6 +202,18 @@ import UserNotifications
         #expect(!notifier.enabled)
         #expect(!notifier.isAttached, "没有应用包时不得假装已绑定通知中心")
     }
+
+    /// MAC-FIX-03: an approval locate request must remain untouched by non-approval
+    /// consumers (and vice versa), so the destination view receives it intact.
+    @Test func macFix03EventAndApprovalTargetsStayDistinctDuringRouting() {
+        let approvalRequest = LocateRequest(target: .approval("req-1"), revision: UUID())
+        #expect(approvalRequest.approvalID == "req-1")
+        #expect(approvalRequest.eventID == nil)
+        #expect(ApprovalPanel.shouldConsumeLocate(approvalRequest) == true)
+        #expect(ApprovalPanel.shouldConsumeLocate(LocateRequest(target: .event("evt-1"), revision: nil)) == false)
+        #expect(ActivityView.shouldConsumeLocate(LocateRequest(target: .approval("req-1"), revision: nil)) == false)
+        #expect(ActivityView.shouldConsumeLocate(LocateRequest(target: .event("evt-1"), revision: nil)) == true)
+    }
 }
 
 /// Collects what a notifier actually posted, so a test can count banners and

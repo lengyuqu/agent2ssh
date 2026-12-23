@@ -234,6 +234,11 @@ final class AppearancePreferences {
     private(set) var state: AppearancePersistenceState = .saved
 
     @ObservationIgnored private let storage: any AppearanceStorage
+    @ObservationIgnored private var appearanceObservation: NSKeyValueObservation?
+
+    deinit {
+        appearanceObservation?.invalidate()
+    }
 
     init(storage: (any AppearanceStorage)? = nil) {
         let store: any AppearanceStorage = storage ?? UserDefaultsAppearanceStorage()
@@ -311,6 +316,25 @@ final class AppearancePreferences {
         for window in NSApp?.windows ?? [] {
             window.appearance = appearance
         }
+        startObservingSystemAppearance()
+    }
+
+    func startObservingSystemAppearance() {
+        guard appearanceObservation == nil, let app = NSApp else { return }
+        appearanceObservation = app.observe(\.effectiveAppearance, options: [.old, .new]) { [weak self] _, change in
+            let oldName = change.oldValue?.bestMatch(from: [.darkAqua, .aqua])
+            let newName = change.newValue?.bestMatch(from: [.darkAqua, .aqua])
+            guard oldName != newName else { return }
+            Task { @MainActor [weak self] in
+                self?.handleSystemAppearanceChange()
+            }
+        }
+    }
+
+    func handleSystemAppearanceChange() {
+        guard theme == .system,
+              terminalPalette == .system || terminalPalette == .highContrast else { return }
+        NotificationCenter.default.post(name: .appearancePreferencesChanged, object: self)
     }
 
     func palette(systemIsDark: Bool? = nil) -> TerminalPalette {

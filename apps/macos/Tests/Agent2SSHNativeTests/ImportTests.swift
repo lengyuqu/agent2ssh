@@ -223,7 +223,8 @@ struct ImportTests {
         #expect(!line.contains("hosts.import_path"))
 
         let window = try repairSource("Agent2SSHNative.swift")
-        #expect(window.contains("if workspace.canImportNetcatty {"))
+        #expect(window.contains("case .netcatty:\n            return workspace.canImportNetcatty")
+                || window.contains("if workspace.canImportNetcatty {"))
         // The OpenSSH entry keeps its own, independent check.
         let sidebar = try repairSource("Views/HostSidebar.swift")
         #expect(sidebar.contains("if workspace.canImportHosts {"))

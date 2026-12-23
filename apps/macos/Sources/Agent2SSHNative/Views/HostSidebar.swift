@@ -247,7 +247,8 @@ struct HostSidebar: View {
                     ForEach(results.sections) { section in
                         groupHeader(section)
                             .padding(.horizontal, 8).padding(.top, 6)
-                        if !layout.profile.foldedGroups.contains(section.id) {
+                        if HostDirectory.isSectionExpanded(sectionId: section.id, query: search,
+                                                           foldedGroups: layout.profile.foldedGroups) {
                             ForEach(section.hosts) { host in
                                 hostRow(host, in: section.hosts)
                                     .id(host.name)
@@ -279,7 +280,8 @@ struct HostSidebar: View {
     /// The group header folds the group and remembers it per mode. The key is
     /// the daemon's stable group id, never the display name.
     private func groupHeader(_ section: HostSection) -> some View {
-        let folded = layout.profile.foldedGroups.contains(section.id)
+        let folded = !HostDirectory.isSectionExpanded(sectionId: section.id, query: search,
+                                                      foldedGroups: layout.profile.foldedGroups)
         return Button {
             layout.toggleGroup(section.id)
         } label: {
@@ -488,7 +490,10 @@ struct HostSidebar: View {
     /// The aliases the list is actually showing: matches minus folded groups.
     private func visibleNames(_ results: HostDirectory) -> Set<String> {
         Set(results.sections
-            .filter { !layout.profile.foldedGroups.contains($0.id) }
+            .filter {
+                HostDirectory.isSectionExpanded(sectionId: $0.id, query: search,
+                                                foldedGroups: layout.profile.foldedGroups)
+            }
             .flatMap { $0.hosts.map(\.name) })
     }
 

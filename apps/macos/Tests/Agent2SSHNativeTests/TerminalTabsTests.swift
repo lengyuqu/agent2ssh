@@ -129,3 +129,14 @@ import Testing
     #expect(recovered.dividers.contains { $0.id == rightSplit.id && $0.position == rightSplit.position })
     #expect(recovered.panes.allSatisfy { bounds.contains($0.frame) })
 }
+
+@MainActor @Test func macFix05SplitHeaderHoverNeverResizesPaneOrPTY() throws {
+    let source = try repairSource("Views/TerminalSplitView.swift")
+    #expect(source.contains("grouped && layout.headerShown(for: session.id)"),
+            "headerShown 必须移除 || hovering，避免悬停改变终端高度")
+    #expect(!source.contains("layout.headerShown(for: session.id) || hovering"))
+    #expect(source.contains(".overlay(alignment: .topTrailing)"))
+    #expect(source.contains("pane-hover-capsule-"))
+    #expect(source.contains("close-pane-\\(session.host)-\\(session.number)"))
+    #expect(source.contains(".allowsHitTesting(hovering)"))
+}

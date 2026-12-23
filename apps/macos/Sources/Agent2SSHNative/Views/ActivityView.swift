@@ -45,7 +45,6 @@ struct ActivityView: View {
     /// The filter in force before a reveal had to lift it, restored afterwards.
     @State private var filterBeforeReveal: ActivityFilter?
     @State private var filteringBeforeReveal: Bool?
-    @State private var sectionBeforeReveal: TunnelSection?
 
     private var rows: [ReviewStore.Activity] {
         // The filter applies to events only: a gap row is not an event and is
@@ -125,20 +124,19 @@ struct ActivityView: View {
         }
     }
 
+    static func shouldConsumeLocate(_ request: LocateRequest) -> Bool {
+        request.eventID != nil
+    }
+
     /// Make one event visible, or report why it cannot be.
     ///
     /// A tapped notification can arrive while the page is on the tunnels or
     /// sessions segment, while the events region is folded, while a filter hides
-    /// the row, and while the row's details are collapsed. All four are handled,
-    /// and the ones that are the user's own settings (segment, filter, fold) are
-    /// remembered and restored — a notification must not permanently re-arrange
-    /// the page.
+    /// the row, and while the row's details are collapsed. All four are handled;
+    /// the highlight fades out without pulling the user away from the event.
     private func reveal(_ request: LocateRequest) {
         guard let workspace else { return }
-        guard let id = request.eventID else {
-            workspace.finishLocate(.notVisible)
-            return
-        }
+        guard let id = request.eventID else { return }
         guard request.revision == nil || request.revision == workspace.hostRevision else {
             workspace.finishLocate(.staleInstance)
             return
@@ -155,7 +153,6 @@ struct ActivityView: View {
         // The event is only reachable on the events segment, and only when the
         // region is unfolded.
         if section != .events {
-            sectionBeforeReveal = section
             section = .events
         }
         if !layout.shown(.activity) { layout.set(.activity, shown: true) }
@@ -180,10 +177,6 @@ struct ActivityView: View {
             }
             filterBeforeReveal = nil
             filteringBeforeReveal = nil
-            if let previous = sectionBeforeReveal {
-                section = previous
-                sectionBeforeReveal = nil
-            }
         }
     }
 

@@ -120,3 +120,23 @@ private func file(_ name: String, direction: FileSide = .local, state: TransferF
     #expect(tabs.sessions.contains { $0 === second })
     #expect(tabs.containing(second) != nil, "关闭发起窗格后，另一格仍在原标签中")
 }
+
+@MainActor @Test func waitingFilesPreventFinishedStateAndBatchFailureMarksFailed() {
+    let partial = TransferTask(
+        id: UUID(), direction: .local, host: "h", fileName: "a",
+        destination: "/d", itemCount: 2,
+        files: [file("a", state: .done), file("b", state: .waiting)]
+    )
+    #expect(partial.state == .resumable)
+    #expect(partial.state != .finished)
+    #expect(partial.waitingCount == 1)
+    #expect(partial.continuableCount == 1)
+
+    var mkdirFailed = TransferTask(
+        id: UUID(), direction: .local, host: "h", fileName: "dir",
+        destination: "/d", itemCount: 1, files: []
+    )
+    mkdirFailed.batchFailure = "mkdir denied"
+    #expect(mkdirFailed.state == .failed)
+    #expect(mkdirFailed.stateLabel == "已失败")
+}

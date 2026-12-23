@@ -222,6 +222,14 @@ final class SessionStore {
 
     // MARK: - The consuming read
 
+    nonisolated static func sessionPath(_ id: String, suffix: String = "") -> String {
+        "/sessions/\(DaemonSettings.pathSegment(id))\(suffix)"
+    }
+
+    nonisolated static func residentSessionPath(_ id: String) -> String {
+        "/resident-sessions/\(DaemonSettings.pathSegment(id))"
+    }
+
     /// The exact bytes the client sends for one confirmed line on the
     /// persistent PTY route: the line itself plus exactly one `\n`. The daemon
     /// writes raw bytes to its embedded SSH PTY and does not add a terminator,
@@ -276,7 +284,7 @@ final class SessionStore {
             guard let self else { return }
             do {
                 let result = try await daemon.getConsuming(SessionRead.self,
-                                                           "/sessions/\(id)/read",
+                                                           Self.sessionPath(id, suffix: "/read"),
                                                            revision: revision)
                 guard self.readGeneration == generation, self.revision == revision else { return }
                 reads[id] = SessionReadResult(output: result.output,
@@ -369,7 +377,7 @@ final class SessionStore {
         let input = Self.wireInput(for: line)
         do {
             let ack = try await daemon.post(SessionWriteAck.self,
-                                            "/sessions/\(id)/write",
+                                            Self.sessionPath(id, suffix: "/write"),
                                             body: SessionWriteBody(input: input),
                                             revision: revision)
             if writeToken == token {
@@ -427,7 +435,7 @@ final class SessionStore {
             while !Task.isCancelled {
                 do {
                     let detail = try await daemon.get(ResidentSessionDetail.self,
-                                                      "/resident-sessions/\(id)",
+                                                      Self.residentSessionPath(id),
                                                       revision: revision)
                     guard !Task.isCancelled, self.detailGeneration == generation,
                           self.revision == revision else { return }
@@ -492,7 +500,7 @@ final class SessionStore {
         closing = id
         defer { closing = nil }
         do {
-            _ = try await daemon.mutate(Acknowledgment.self, "/sessions/\(id)",
+            _ = try await daemon.mutate(Acknowledgment.self, Self.sessionPath(id),
                                         method: "DELETE", revision: revision)
             guard self.revision == revision else { return .failure(.instanceChanged) }
             persistent.removeAll { $0.id == id }
@@ -515,7 +523,7 @@ final class SessionStore {
         closing = id
         defer { closing = nil }
         do {
-            _ = try await daemon.mutate(Acknowledgment.self, "/resident-sessions/\(id)",
+            _ = try await daemon.mutate(Acknowledgment.self, Self.residentSessionPath(id),
                                         method: "DELETE", revision: revision)
             guard self.revision == revision else { return .failure(.instanceChanged) }
             resident.removeAll { $0.id == id }

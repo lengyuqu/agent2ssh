@@ -1,14 +1,49 @@
 import SwiftUI
 
+struct GateControlPopover: View {
+    let workspace: Workspace
+    let paused: Bool
+    @Binding var isPresented: Bool
+    @State private var reason = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Label(paused ? L("执行已暂停") : L("允许执行"),
+                  systemImage: paused ? "pause.circle" : "play.circle")
+                .font(.headline)
+            Text(paused ? L("恢复后，新的请求将继续遵循当前执行策略。")
+                 : L("暂停将阻止受执行开关管控的新请求。"))
+                .font(.callout).foregroundStyle(.secondary)
+            if let currentReason = workspace.gate?.reason { Text(currentReason).textSelection(.enabled) }
+            TextField(L("原因（可选）"), text: $reason)
+                .accessibilityIdentifier("gate-reason")
+            HStack {
+                Button(L("取消"), role: .cancel) { isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(paused ? L("恢复执行") : L("暂停执行")) {
+                    let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                    workspace.setGate(paused: !paused, reason: trimmed.isEmpty ? nil : trimmed)
+                    isPresented = false
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!workspace.available || workspace.gate == nil || workspace.gateChanging)
+                .accessibilityIdentifier(paused ? "gate-resume" : "gate-pause")
+            }
+        }
+        .padding(15).frame(width: 295)
+    }
+}
+
 struct ApprovalPanel: View {
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
     /// Opens the audit page pre-filtered to the request's host and source. The
     /// approval does not claim a result; this is how the user goes to look.
     var openAudit: ((String, String?) -> Void)? = nil
+    var onFold: (() -> Void)? = nil
     @State private var resolvedExpanded = false
     @State private var gateMenu = false
-    @State private var gateReason = ""
     /// Display-only filter. It never changes the pending count the badge shows,
     /// and a batch acts only on what it lets through.
     @State private var filter = ApprovalFilter()
@@ -81,6 +116,7 @@ struct ApprovalPanel: View {
                 .help(filter.isEmpty ? L("筛选审批") : L("筛选生效中：\(filter.summary)"))
                 .accessibilityIdentifier("approval-filter-toggle")
                 RegionFoldButton(region: .review, shown: true) {
+                    if let onFold { onFold() }
                     layout.set(.review, shown: false)
                 }
             }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
@@ -131,8 +167,12 @@ struct ApprovalPanel: View {
                 }
                 .onChange(of: revealed) { _, id in
                     guard let id else { return }
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        proxy.scrollTo(id, anchor: .center)
+                    Task { @MainActor in
+                        await Task.yield()
+                        try? await Task.sleep(for: .milliseconds(30))
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(id, anchor: .center)
+                        }
                     }
                 }
             }
@@ -180,6 +220,25 @@ struct ApprovalPanel: View {
         }
     }
 
+    static func shouldConsumeLocate(_ request: LocateRequest) -> Bool {
+        request.approvalID != nil
+    }
+
+    static func resolveDecidedScope(id: String, resolved: [Approval],
+                                    digest: ApprovalDayDigest,
+                                    current: HistoryScope = .recent) -> HistoryScope? {
+        if current == .today, digest.decided.contains(where: { $0.id == id }) {
+            return .today
+        }
+        if resolved.prefix(25).contains(where: { $0.id == id }) {
+            return .recent
+        }
+        if digest.decided.contains(where: { $0.id == id }) {
+            return .today
+        }
+        return nil
+    }
+
     /// Make one request visible, or report why it cannot be.
     ///
     /// The four things that can hide it are all handled, in the order that keeps
@@ -188,10 +247,7 @@ struct ApprovalPanel: View {
     /// is a decided row, and the list scrolls to the card. A request that is no
     /// longer pending is reported as gone rather than matched to a lookalike.
     private func reveal(_ request: LocateRequest) {
-        guard let id = request.approvalID else {
-            workspace.finishLocate(.notVisible)
-            return
-        }
+        guard let id = request.approvalID else { return }
         guard request.revision == nil || request.revision == workspace.hostRevision else {
             workspace.finishLocate(.staleInstance)
             return
@@ -215,10 +271,17 @@ struct ApprovalPanel: View {
                 clearedFilter = true
             }
         } else {
-            // A decided row lives under the disclosure; open it so the card exists
-            // on screen at all.
-            resolvedExpanded = true
-            historyScope = .recent
+            // A decided row lives under either recent (prefix 25) or today's
+            // full digest. Pick the scope that actually renders this id.
+            let digest = workspace.review.digest()
+            guard let targetScope = Self.resolveDecidedScope(
+                id: id, resolved: workspace.review.resolved,
+                digest: digest, current: historyScope) else {
+                workspace.finishLocate(.notVisible)
+                return
+            }
+            historyScope = targetScope
+            if targetScope == .recent { resolvedExpanded = true }
         }
         revealed = id
         workspace.finishLocate(clearedFilter ? .revealedAfterClearingFilter : .revealed)
@@ -390,6 +453,8 @@ struct ApprovalPanel: View {
                         ForEach(workspace.review.resolved.prefix(25)) { request in
                             card(request, status: workspace.review.status(of: request))
                                 .padding(.top, 7)
+                                .id(request.id)
+                                .background(revealHighlight(request.id))
                         }
                     }.accessibilityIdentifier("resolved-approvals")
                 }
@@ -410,6 +475,8 @@ struct ApprovalPanel: View {
                     ForEach(digest.decided) { request in
                         card(request, status: request.status)
                             .padding(.top, 7)
+                            .id(request.id)
+                            .background(revealHighlight(request.id))
                     }
                     .accessibilityIdentifier("approval-today-rows")
                 }
@@ -570,13 +637,14 @@ struct ApprovalPanel: View {
                 .accessibilityIdentifier("gate-status")
             Spacer(minLength: 0)
             Button(paused ? L("恢复") : L("暂停")) {
-                gateReason = ""
                 gateMenu.toggle()
             }
             .buttonStyle(.borderless).font(.caption)
             .disabled(!workspace.available || gate == nil || workspace.gateChanging)
             .accessibilityIdentifier("gate-control")
-            .popover(isPresented: $gateMenu, arrowEdge: .bottom) { gatePopover(paused: paused) }
+            .popover(isPresented: $gateMenu, arrowEdge: .bottom) {
+                GateControlPopover(workspace: workspace, paused: paused, isPresented: $gateMenu)
+            }
             RegionFoldButton(region: .gate, shown: true) { layout.set(.gate, shown: false) }
         }
         .padding(.horizontal, 12).padding(.bottom, 6)
@@ -595,31 +663,6 @@ struct ApprovalPanel: View {
             RegionFoldButton(region: .gate, shown: false) { layout.set(.gate, shown: true) }
         }
         .padding(.horizontal, 12).padding(.bottom, 4)
-    }
-
-    private func gatePopover(paused: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
-            Label(paused ? L("执行已暂停") : L("允许执行"),
-                  systemImage: paused ? "pause.circle" : "play.circle")
-                .font(.headline)
-            Text(paused ? L("恢复后，新的请求将继续遵循当前执行策略。")
-                 : L("暂停将阻止受执行开关管控的新请求。"))
-                .font(.callout).foregroundStyle(.secondary)
-            if let reason = workspace.gate?.reason { Text(reason).textSelection(.enabled) }
-            TextField(L("原因（可选）"), text: $gateReason)
-                .accessibilityIdentifier("gate-reason")
-            HStack {
-                Spacer()
-                Button(paused ? L("恢复执行") : L("暂停执行")) {
-                    let reason = gateReason.trimmingCharacters(in: .whitespacesAndNewlines)
-                    workspace.setGate(paused: !paused, reason: reason.isEmpty ? nil : reason)
-                    gateMenu = false
-                }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier(paused ? "gate-resume" : "gate-pause")
-            }
-        }
-        .padding(15).frame(width: 295)
     }
 
     private func card(_ request: Approval, status: String) -> some View {

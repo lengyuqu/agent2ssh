@@ -72,3 +72,13 @@ import Testing
     #expect(!text.contains("@"), "偏好中不应出现用户名或地址")
     #expect(!text.contains("/"), "偏好中不应出现文件路径")
 }
+
+@MainActor @Test func macFix02CorruptUserDefaultsMarksRecovered() throws {
+    let suite = "Agent2SSHNative.test.recovered.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(Data("{bad".utf8), forKey: "layout")
+    let prefs = LayoutPreferences(defaults: defaults)
+    #expect(prefs.mode == .standard)
+    #expect(prefs.state == .recovered)
+}

@@ -40,7 +40,7 @@ enum LayoutRegion: String, CaseIterable, Identifiable, Sendable {
     var parent: LayoutRegion? {
         switch self {
         case .hosts: .side
-        case .filebar, .local, .remote, .queue: .files
+        case .filebar, .local, .remote: .files
         case .gate: .review
         default: nil
         }
@@ -192,12 +192,15 @@ struct LayoutWindowPolicy: Equatable, Sendable {
         preference && !narrow
     }
 
-    /// The approval panel takes a grid column only when there is room for it.
-    func approvalDocked(preference: Bool, sidebarDocked: Bool) -> Bool {
-        guard preference else { return false }
+    func canDockApproval(sidebarDocked: Bool) -> Bool {
         if width < Self.approvalDockAlone { return false }
         if sidebarDocked && width < Self.approvalDockWithSidebar { return false }
         return true
+    }
+
+    /// The approval panel takes a grid column only when there is room for it.
+    func approvalDocked(preference: Bool, sidebarDocked: Bool) -> Bool {
+        preference && canDockApproval(sidebarDocked: sidebarDocked)
     }
 
     /// The overlay is only ever opened by the user. A new request updates the
@@ -208,6 +211,87 @@ struct LayoutWindowPolicy: Equatable, Sendable {
 
     /// True while the window is too narrow for a docked sidebar.
     var narrow: Bool { width < Self.sidebarFoldWidth }
+}
+
+/// Overlay / auto-open state for the sidebar and approval panels, isolated
+/// from the view so every narrow-window transition and mutual-exclusion rule
+/// is directly unit-testable.
+@MainActor
+struct ChromeOverlayState: Equatable, Sendable {
+    var autoOpened = false
+    var sidebarOverlayRequested = false
+    var overlayDismissed = false
+    var approvalOverlayForced = false
+
+    mutating func handleNewApprovals(canDockApproval: Bool, approvalDocked: Bool) {
+        guard canDockApproval, !approvalDocked else { return }
+        autoOpened = true
+    }
+
+    mutating func toggleApprovals(layout: LayoutPreferences, canDockApproval: Bool,
+                                  approvalOverlayShown: Bool, approvalDocked: Bool) {
+        let wasAutoOpened = autoOpened
+        autoOpened = false
+        if canDockApproval {
+            overlayDismissed = false
+            approvalOverlayForced = false
+            if wasAutoOpened && !layout.shown(.review) {
+                return
+            }
+            layout.toggle(.review)
+            return
+        }
+        if approvalOverlayShown {
+            approvalOverlayForced = false
+            overlayDismissed = false
+            layout.set(.review, shown: false)
+        } else {
+            overlayDismissed = false
+            sidebarOverlayRequested = false
+            layout.set(.review, shown: true)
+        }
+    }
+
+    mutating func dismissApprovalOverlay() {
+        autoOpened = false
+        approvalOverlayForced = false
+        overlayDismissed = true
+    }
+
+    mutating func handleDockThresholdChange(canDockApproval: Bool) {
+        overlayDismissed = false
+        if !canDockApproval {
+            autoOpened = false
+        }
+    }
+
+    mutating func revealSidebarForNavigation(layout: LayoutPreferences, narrow: Bool) {
+        if !layout.shown(.side) { layout.set(.side, shown: true) }
+        sidebarOverlayRequested = narrow
+        if narrow {
+            autoOpened = false
+            approvalOverlayForced = false
+            if layout.visible(.review) {
+                overlayDismissed = true
+            }
+        }
+    }
+
+    mutating func revealApprovalsOverlayForNavigation(layout: LayoutPreferences,
+                                                      canDockApproval: Bool,
+                                                      forceOverlay: Bool) {
+        sidebarOverlayRequested = false
+        overlayDismissed = false
+        if canDockApproval {
+            approvalOverlayForced = false
+            layout.set(.review, shown: true)
+        } else if forceOverlay {
+            approvalOverlayForced = true
+            autoOpened = false
+        } else {
+            layout.set(.review, shown: true)
+        }
+    }
 }
 
 /// Why the preferences could not be read or written. Both cases keep the
@@ -355,10 +439,11 @@ final class LayoutPreferences {
 
     init(storage: any LayoutStorage) {
         self.storage = storage
-        let document = Self.load(from: storage)
-        mode = document.mode
-        back = document.back
-        profiles = document.profiles
+        let loaded = Self.load(from: storage)
+        mode = loaded.document.mode
+        back = loaded.document.back
+        profiles = loaded.document.profiles
+        state = loaded.state
     }
 
     convenience init(defaults: UserDefaults) {
@@ -517,14 +602,14 @@ final class LayoutPreferences {
 
     // MARK: Persistence
 
-    private static func load(from storage: any LayoutStorage) -> LayoutDocument {
-        guard let data = storage.read() else { return .fresh }
+    private static func load(from storage: any LayoutStorage) -> (document: LayoutDocument, state: LayoutPersistenceState) {
+        guard let data = storage.read() else { return (.fresh, .saved) }
         guard var document = try? JSONDecoder().decode(LayoutDocument.self, from: data) else {
-            return .fresh
+            return (.fresh, .recovered)
         }
         // An older document with the same shape is migrated in place; a newer
         // one is left alone rather than guessed at.
-        if document.version > LayoutDocument.currentVersion { return .fresh }
+        if document.version > LayoutDocument.currentVersion { return (.fresh, .recovered) }
         document.version = LayoutDocument.currentVersion
         for mode in LayoutMode.allCases {
             let fallback = LayoutProfile.defaults(for: mode)
@@ -540,7 +625,7 @@ final class LayoutPreferences {
             document.profiles[mode] = profile
         }
         if !LayoutMode.allCases.contains(document.back) { document.back = .standard }
-        return document
+        return (document, .saved)
     }
 
     private func save() {

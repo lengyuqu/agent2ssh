@@ -209,11 +209,14 @@ import Testing
 /// appeared to do nothing.
 @MainActor @Test func mf03PinningAtANarrowWidthOpensTheSidebarAsAnOverlay() throws {
     let source = try repairSource("Agent2SSHNative.swift")
+    let layoutSource = try repairSource("LayoutPreferences.swift")
     #expect(source.contains("sidebar-overlay"), "缺少窄窗侧栏浮层")
     #expect(source.contains("close-sidebar-overlay"), "浮层没有独立关闭入口")
-    #expect(source.contains("sidebarOverlayRequested = windowPolicy.narrow"),
+    #expect(source.contains("revealSidebarForNavigation()"),
+            "固定后没有调用统一侧栏展开入口")
+    #expect(layoutSource.contains("sidebarOverlayRequested = narrow"),
             "固定后没有按宽度决定浮层")
-    #expect(source.contains("windowPolicy.narrow && layout.visible(.side) && sidebarOverlayRequested"))
+    #expect(source.contains("windowPolicy.narrow && layout.visible(.side) && overlays.sidebarOverlayRequested"))
     // The overlay is a container so the host rows inside keep their own ids.
     let overlay = try #require(source.range(of: "private var sidebarOverlay: some View"))
     #expect(source[overlay.lowerBound...].prefix(1_200)
@@ -642,4 +645,119 @@ func repairSource(_ relative: String) throws -> String {
         .deletingLastPathComponent()      // apps/macos
         .appending(path: "Sources/Agent2SSHNative", directoryHint: .isDirectory)
     return try String(contentsOf: root.appending(path: relative), encoding: .utf8)
+}
+
+// MARK: - MAC-FIX-02 审批浮层 / 窄窗侧栏 / 边缘预览
+
+@MainActor @Test func macFix02NewApprovalNeverAutoOpensOverlayAt1190OrNarrow() {
+    var overlays = ChromeOverlayState()
+    let defaultPolicy = LayoutWindowPolicy(width: 1_190)
+    #expect(defaultPolicy.sidebarVisible(preference: true))
+    #expect(!defaultPolicy.canDockApproval(sidebarDocked: true))
+
+    overlays.handleNewApprovals(canDockApproval: false, approvalDocked: false)
+    #expect(!overlays.autoOpened, "1190 pt 侧栏打开时新审批严禁自动弹出浮层")
+    #expect(!overlays.approvalOverlayForced)
+
+    let widePolicy = LayoutWindowPolicy(width: 1_440)
+    #expect(widePolicy.canDockApproval(sidebarDocked: true))
+    overlays.handleNewApprovals(canDockApproval: true, approvalDocked: false)
+    #expect(overlays.autoOpened, "宽窗允许停靠时新审批可自动展开停靠栏")
+}
+
+@MainActor @Test func macFix02ToggleApprovalsReopensAfterDismissAndResetsOnThresholdCross() {
+    let layout = testLayoutPreferences()
+    var overlays = ChromeOverlayState()
+
+    // Open in narrow window.
+    overlays.toggleApprovals(layout: layout, canDockApproval: false,
+                             approvalOverlayShown: false, approvalDocked: false)
+    #expect(layout.shown(.review))
+    #expect(!overlays.overlayDismissed)
+
+    // Dismiss with × (overlayDismissed = true, preference stays true).
+    overlays.dismissApprovalOverlay()
+    #expect(overlays.overlayDismissed)
+    #expect(layout.shown(.review))
+
+    // Pressing toggle again when dismissed MUST clear overlayDismissed and reopen.
+    let shownBeforeReopen = layout.visible(.review) && !overlays.overlayDismissed
+    #expect(!shownBeforeReopen)
+    overlays.toggleApprovals(layout: layout, canDockApproval: false,
+                             approvalOverlayShown: shownBeforeReopen, approvalDocked: false)
+    #expect(!overlays.overlayDismissed, "关闭浮层后再点审批必须清除 overlayDismissed")
+    #expect(layout.shown(.review))
+
+    // Pressing toggle while visible closes it.
+    overlays.toggleApprovals(layout: layout, canDockApproval: false,
+                             approvalOverlayShown: true, approvalDocked: false)
+    #expect(!layout.shown(.review))
+
+    // Crossing the dock threshold clears overlayDismissed and autoOpened.
+    overlays.dismissApprovalOverlay()
+    overlays.handleDockThresholdChange(canDockApproval: true)
+    #expect(!overlays.overlayDismissed)
+    overlays.handleNewApprovals(canDockApproval: true, approvalDocked: false)
+    overlays.handleDockThresholdChange(canDockApproval: false)
+    #expect(!overlays.autoOpened)
+}
+
+@MainActor @Test func macFix02NarrowSidebarAndApprovalOverlaysAreMutuallyExclusive() {
+    let layout = testLayoutPreferences()
+    var overlays = ChromeOverlayState()
+
+    layout.set(.review, shown: true)
+    overlays.revealSidebarForNavigation(layout: layout, narrow: true)
+    #expect(layout.shown(.side))
+    #expect(overlays.sidebarOverlayRequested)
+    #expect(overlays.overlayDismissed, "窄窗打开侧栏覆盖层时必须关闭审批浮层")
+
+    overlays.toggleApprovals(layout: layout, canDockApproval: false,
+                             approvalOverlayShown: false, approvalDocked: false)
+    #expect(!overlays.overlayDismissed)
+    #expect(!overlays.sidebarOverlayRequested, "窄窗打开审批浮层时必须关闭侧栏覆盖层")
+}
+
+@MainActor @Test func macFix02RemovesDeadNarrowOverrideAndKeepsEdgeHandleClickable() async throws {
+    let windowSource = try repairSource("Agent2SSHNative.swift")
+    #expect(!windowSource.contains("narrowOverride"), "死变量 narrowOverride 必须删除")
+    #expect(!windowSource.contains("updateNarrow"), "死方法 updateNarrow 必须删除")
+    #expect(windowSource.contains("revealSidebarForNavigation("))
+    #expect(!windowSource.contains("if approvalOverlayShown || (autoOpened && !approvalDocked)"))
+
+    let peekSource = try repairSource("Views/EdgePeek.swift")
+    #expect(peekSource.contains("if !hiddenRegions.isEmpty"), "edgePreview 关闭时仍须渲染握柄")
+    #expect(peekSource.contains("guard layout.profile.edgePreview else { return }"))
+    #expect(peekSource.contains(".onTapGesture"))
+    #expect(peekSource.contains("controller.openNow(edge)"))
+
+    let controller = PeekController()
+    controller.openNow(.trailing)
+    #expect(controller.isShown && controller.edge == .trailing)
+    controller.hide()
+}
+
+// MARK: - MAC-FIX-06 SettingsView 分栏导航
+
+@MainActor @Test func macFix06SettingsViewUsesFourGroupSplitNavigationCoveringAllSections() throws {
+    let source = try repairSource("Agent2SSHNative.swift")
+    let settingsRange = try #require(source.range(of: "struct SettingsView: View"))
+    let settingsBody = String(source[settingsRange.lowerBound...])
+    #expect(settingsBody.contains("NavigationSplitView"), "SettingsView 必须使用 NavigationSplitView")
+    #expect(!settingsBody.contains("TabView(selection:"), "SettingsView 不应再使用 17 个平级 TabView")
+    #expect(settingsBody.contains(".frame(width: 780, height: 640)"))
+
+    let grouped = SettingsGroup.allCases.flatMap(\.sections)
+    #expect(SettingsGroup.allCases.count == 4)
+    #expect(Set(grouped) == Set(SettingsSection.allCases), "4 个分组必须完整覆盖全部 SettingsSection")
+    #expect(grouped.count == SettingsSection.allCases.count, "SettingsSection 不应重复出现在多个分组")
+
+    // Capability degradation: offline workspace keeps only always-available sections.
+    let offline = Workspace()
+    #expect(SettingsView.isSectionAvailable(.appearance, for: offline))
+    #expect(SettingsView.isSectionAvailable(.diagnostics, for: offline))
+    #expect(SettingsView.isSectionAvailable(.snippets, for: offline))
+    #expect(SettingsView.isSectionAvailable(.about, for: offline))
+    #expect(!SettingsView.isSectionAvailable(.keys, for: offline))
+    #expect(!SettingsView.isSectionAvailable(.netcatty, for: offline))
 }

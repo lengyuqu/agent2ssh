@@ -1031,4 +1031,202 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
             available: true, status: "ok", hostsLoaded: false, hostsReadError: nil, hostCount: 0)
         #expect(previousFailureAfterReconnect == .loading, "重新加载中不得提前显示首用引导")
     }
+
+    @Test func macFix04ColdStartFailureClearsLifecycleAndConfigDidChangeRefreshesAllStores() async throws {
+        // 1. Cold start failure against an unreachable isolated port must clear lifecycle.
+        let workspace = Workspace(daemon: Daemon(settings: try DaemonSettings(environment: [
+            "AGENT2SSH_CONFIG_DIR": FileManager.default.temporaryDirectory.appendingPathComponent("a2s-missing-\(UUID().uuidString)").path,
+            "AGENT2SSH_DAEMON_ADDR": "127.0.0.1:1",
+            "AGENT2SSH_NATIVE_CLI": "/nonexistent/agent2ssh-cli",
+        ])))
+        workspace.start()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while workspace.discovering || workspace.hasActiveLifecycleForTest {
+            if ContinuousClock.now >= deadline { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!workspace.hasActiveLifecycleForTest, "冷启失败后必须清空 self.lifecycle，防止僵尸 Task 阻塞恢复")
+        workspace.stop()
+
+        // 2. configDidChange must force-refresh rules (algo, redact, highlight, webhook)
+        //    and recordings, pushing updated highlight rules to live terminal panes.
+        let rulesService = FakeRulesService()
+        rulesService.highlights = [HighlightRule(keyword: "WARN", name: "警告", color: "#FFA500",
+                                                 enabled: true, isRegex: false, isCaseSensitive: true)]
+        let recService = FakeRecordingService()
+        let refreshWS = Workspace()
+        let rev = UUID()
+        refreshWS.seedForTest(online: true)
+        refreshWS.rules.bind(rulesService, revision: rev, capabilities: [])
+        refreshWS.recordings.bind(recService, revision: rev)
+        await refreshWS.rules.loadAlgo()
+        await refreshWS.rules.loadRedactRules()
+        await refreshWS.rules.loadHighlightRules()
+        await refreshWS.rules.loadWebhook()
+        await refreshWS.recordings.loadConfig()
+        let callsBefore = rulesService.calls.count
+        let recCallsBefore = recService.calls.count
+
+        // Update fake server rules to simulate a snapshot/cloud restore.
+        rulesService.highlights = [HighlightRule(keyword: "CRITICAL", name: "严重", color: "#FF0000",
+                                                 enabled: true, isRegex: false, isCaseSensitive: true)]
+        let session = refreshWS.tabs.insert(Host(name: "lab", host: "127.0.0.1"))
+        session.view.highlightRules = []
+
+        refreshWS.configDidChange()
+        let waitDeadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < waitDeadline {
+            if rulesService.calls.count >= callsBefore + 4 && recService.calls.count >= recCallsBefore + 2 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(rulesService.calls.suffix(4).contains("algoPrefs"))
+        #expect(rulesService.calls.contains("redactRules"))
+        #expect(rulesService.calls.contains("highlightRules"))
+        #expect(rulesService.calls.contains("webhookConfig"))
+        #expect(rulesService.calls.count >= callsBefore + 4)
+        #expect(recService.calls.count >= recCallsBefore + 2)
+        #expect(session.view.highlightRules.map(\.keyword) == ["CRITICAL"],
+                "configDidChange 必须把最新高亮规则同步到已打开的终端")
+        refreshWS.tabs.endAll()
+    }
+
+    @Test func macFix04RediscoverRestartsSSEWithoutCallingDaemonStart() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("a2s-sse-recover-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let token = "synthetic-token-macfix04"
+        try token.write(to: root.appending(path: "daemon.token"), atomically: true, encoding: .utf8)
+        let cliLog = root.appending(path: "cli-calls.log")
+        let portFile = root.appending(path: "port.txt")
+
+        let serverScript = root.appending(path: "mock_daemon.py")
+        try """
+        import json, os, sys, time
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        profile = sys.argv[1]
+        port_file = sys.argv[2]
+        token = sys.argv[3]
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args): pass
+            def do_GET(self):
+                if self.path == "/health":
+                    body = json.dumps({
+                        "ok": True, "version": "0.6.1", "pid": os.getpid(),
+                        "config_dir": profile, "capabilities": []
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/events/stream":
+                    if self.headers.get("Authorization") != f"Bearer {token}":
+                        self.send_response(401); self.end_headers(); return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    frame = b'event: agent2ssh\\ndata: {"id":"sc-1","event_type":"stream_connected"}\\n\\n'
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                    time.sleep(5)
+                elif self.path in ("/hosts", "/connections", "/proxies", "/approvals", "/host-groups", "/snippets", "/forwards", "/sessions", "/resident-sessions", "/local-environments"):
+                    body = b"[]"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/gate":
+                    body = b'{"paused":false}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404); self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        with open(port_file, "w") as f:
+            f.write(str(srv.server_address[1]))
+        srv.serve_forever()
+        """.write(to: serverScript, atomically: true, encoding: .utf8)
+
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = ["-B", serverScript.path, root.path, portFile.path, token]
+        try server.run()
+        defer { server.terminate(); server.waitUntilExit() }
+
+        let portDeadline = ContinuousClock.now + .seconds(3)
+        while !FileManager.default.fileExists(atPath: portFile.path) && ContinuousClock.now < portDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let port = try String(contentsOf: portFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(!port.isEmpty)
+
+        let fakeCLI = root.appending(path: "fake-cli")
+        try """
+        #!/bin/sh
+        printf '%s\\n' "$*" >> '\(cliLog.path)'
+        if [ "$1" = "daemon" ] && [ "$2" = "status" ]; then
+          printf '{"config_dir":"%s","pid_lock":"held","record":{"state":"pid","pid":%d},"observation":{"state":"live"},"health":{"state":"reporting","pid":%d,"same_pid":true,"config_dir_matches":true},"next_step":"ready"}\\n' '\(root.path)' '\(server.processIdentifier)' '\(server.processIdentifier)'
+          exit 0
+        fi
+        exit 1
+        """.write(to: fakeCLI, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeCLI.path)
+
+        let daemon = Daemon(settings: try DaemonSettings(environment: [
+            "AGENT2SSH_CONFIG_DIR": root.path,
+            "AGENT2SSH_DAEMON_ADDR": "127.0.0.1:\(port)",
+            "AGENT2SSH_NATIVE_CLI": fakeCLI.path,
+        ]))
+        let workspace = Workspace(daemon: daemon)
+        defer { workspace.stop() }
+
+        await workspace.rediscoverDaemon()
+        #expect(workspace.available)
+        let sseDeadline = ContinuousClock.now + .seconds(3)
+        while !workspace.eventStreamOnline && ContinuousClock.now < sseDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(workspace.eventStreamOnline, "rediscoverDaemon 成功后必须重新拉起 SSE 事件流")
+        let cliCalls = (try? String(contentsOf: cliLog, encoding: .utf8)) ?? ""
+        #expect(!cliCalls.contains("daemon start"), "rediscoverDaemon 不得调用 daemon start")
+    }
+}
+
+@MainActor private final class FakeRecordingService: RecordingService {
+    var calls: [String] = []
+    func recordingConfig() async throws -> RecordingConfig {
+        calls.append("recordingConfig")
+        return RecordingConfig(enabled: false)
+    }
+    func setRecordingEnabled(_ enabled: Bool) async throws -> RecordingConfig {
+        calls.append("setRecordingEnabled")
+        return RecordingConfig(enabled: enabled)
+    }
+    func listRecordings() async throws -> [RecordingInfo] {
+        calls.append("listRecordings")
+        return []
+    }
+    func readRecording(id: String) async throws -> RecordingContent {
+        calls.append("readRecording")
+        let info = RecordingInfo(id: id, host: "lab", createdAt: "2026-12-23T00:00:00Z",
+                                 durationSeconds: 0, width: 80, height: 24, sizeBytes: 0)
+        return RecordingContent(info: info, content: "")
+    }
+    func deleteRecording(id: String) async throws -> RecordingInfo {
+        calls.append("deleteRecording")
+        return RecordingInfo(id: id, host: "lab", createdAt: "2026-12-23T00:00:00Z",
+                             durationSeconds: 0, width: 80, height: 24, sizeBytes: 0)
+    }
 }

@@ -1,5 +1,44 @@
 import SwiftUI
 
+struct WelcomeStatePresentation: Equatable, Sendable {
+    let icon: String
+    let title: String
+    let showsCreate: Bool
+    let showsImport: Bool
+
+    static func resolve(state: HostSidebarState, discovering: Bool, selectedName: String?,
+                        canWriteHosts: Bool, canImportHosts: Bool) -> WelcomeStatePresentation {
+        switch state {
+        case .waitingService:
+            return WelcomeStatePresentation(
+                icon: discovering ? "circle.dotted" : "bolt.horizontal.circle",
+                title: discovering ? L("正在连接本地服务") : L("本地服务不可用"),
+                showsCreate: false, showsImport: false)
+        case .loading:
+            return WelcomeStatePresentation(
+                icon: "circle.dotted",
+                title: L("正在读取主机列表…"),
+                showsCreate: false, showsImport: false)
+        case .failed:
+            return WelcomeStatePresentation(
+                icon: "exclamationmark.triangle",
+                title: L("读取主机列表失败"),
+                showsCreate: false, showsImport: false)
+        case .empty:
+            return WelcomeStatePresentation(
+                icon: "server.rack",
+                title: L("添加第一台主机"),
+                showsCreate: canWriteHosts, showsImport: canImportHosts)
+        case .hosts:
+            return WelcomeStatePresentation(
+                icon: "terminal",
+                title: selectedName ?? L("连接到主机"),
+                showsCreate: selectedName == nil && canWriteHosts,
+                showsImport: false)
+        }
+    }
+}
+
 struct TerminalPage: View {
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
@@ -40,6 +79,9 @@ struct TerminalPage: View {
                     }
                     .id(session.id)
                     .frame(height: drawerHeight(height: height, limit: fileLimit))
+                } else if layout.visible(.queue), let active = standaloneQueueTarget(current: session) {
+                    Divider()
+                    standaloneQueueBar(session: active.session, task: active.task)
                 }
             } else {
                 welcome
@@ -98,63 +140,93 @@ struct TerminalPage: View {
         .background(session.error == nil ? Color.secondary.opacity(0.06) : Color.orange.opacity(0.12))
     }
 
-    /// First use is four different states, not one. "Still looking for the
-    /// service" must never read as "you have no hosts", and an empty list is
-    /// only offered as first use when a host read actually succeeded and was
-    /// empty.
+    /// Exhaustively renders every sidebar state so loading and read failures
+    /// never flash first-use "add host" or import controls.
     private var welcome: some View {
+        let state = workspace.hostSidebarState
         let selected = workspace.hosts.first { $0.name == workspace.selected }
+        let presentation = WelcomeStatePresentation.resolve(
+            state: state, discovering: workspace.discovering, selectedName: selected?.name,
+            canWriteHosts: workspace.canWriteHosts, canImportHosts: workspace.canImportHosts)
+        let accent: Color
+        switch state {
+        case .waitingService, .loading: accent = .secondary
+        case .failed: accent = .orange
+        case .empty, .hosts: accent = .accentColor
+        }
         return VStack(spacing: 16) {
-            Image(systemName: welcomeIcon)
+            Image(systemName: presentation.icon)
                 .font(.system(size: 42, weight: .medium))
-                .foregroundStyle(workspace.available ? Color.accentColor : Color.secondary)
+                .foregroundStyle(accent)
                 .frame(width: 76, height: 76)
-                .background((workspace.available ? Color.accentColor : Color.secondary).opacity(0.09),
-                            in: RoundedRectangle(cornerRadius: 20))
+                .background(accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 20))
             VStack(spacing: 6) {
-                Text(welcomeTitle(selected)).font(.title2.weight(.semibold)).lineLimit(2)
-                if !workspace.available {
-                    Text(workspace.status).textSelection(.enabled).accessibilityIdentifier("welcome-status")
+                Text(presentation.title).font(.title2.weight(.semibold)).lineLimit(2)
+                switch state {
+                case .waitingService(let status):
+                    Text(status).textSelection(.enabled).accessibilityIdentifier("welcome-status")
                     Text(workspace.discovering ? L("正在连接本地服务，尚未读取主机列表。")
                          : L("请确认本地 daemon 已启动，或先打开诊断。"))
                         .font(.callout).foregroundStyle(.secondary)
-                } else if let selected {
-                    Text(selected.address).monospaced().textSelection(.enabled).foregroundStyle(.secondary)
-                } else if workspace.hosts.isEmpty {
+                case .loading:
+                    Text(L("正在读取主机列表…"))
+                        .font(.callout).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("welcome-loading")
+                case .failed(let error):
+                    Text(error).textSelection(.enabled)
+                        .font(.callout).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("welcome-error")
+                case .empty:
                     Text(workspace.canWriteHosts ? L("填写 SSH 连接信息，或从已有配置导入。")
                          : L("当前 daemon 不支持写入主机，请在现有桌面版中添加。"))
                         .accessibilityIdentifier("welcome-empty-detail")
-                } else {
-                    Text(L("双击左侧主机，或搜索后按回车连接。")).foregroundStyle(.secondary)
+                case .hosts:
+                    if let selected {
+                        Text(selected.address).monospaced().textSelection(.enabled).foregroundStyle(.secondary)
+                    } else {
+                        Text(L("双击左侧主机，或搜索后按回车连接。")).foregroundStyle(.secondary)
+                    }
                 }
             }
             HStack(spacing: 10) {
-                if !workspace.available {
-                    if workspace.discovering { ProgressView().controlSize(.small) }
-                    else {
+                switch state {
+                case .waitingService:
+                    if workspace.discovering {
+                        ProgressView().controlSize(.small)
+                    } else {
                         Button(L("重试")) { workspace.retry() }
                             .accessibilityIdentifier("welcome-retry")
                     }
-                } else if let selected {
-                    Button(L("打开终端"), systemImage: "terminal") { open(selected.name, false) }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("welcome-connect")
-                } else if !workspace.hosts.isEmpty {
-                    Button(L("搜索主机  ⌘F"), systemImage: "magnifyingglass", action: search)
-                        .buttonStyle(.borderedProminent)
-                }
-                if workspace.available && selected == nil {
-                    if workspace.canWriteHosts {
+                case .loading:
+                    ProgressView().controlSize(.small)
+                case .failed:
+                    Button(L("重试")) { workspace.refresh() }
+                        .accessibilityIdentifier("welcome-retry")
+                case .empty:
+                    if presentation.showsCreate {
                         Button(L("新增主机"), systemImage: "plus") { action = .create }
                             .accessibilityIdentifier("welcome-create")
                     }
-                    if workspace.canImportHosts && workspace.hosts.isEmpty {
+                    if presentation.showsImport {
                         Button(L("导入 SSH 配置")) { action = .importConfig }
                             .accessibilityIdentifier("welcome-import")
                     }
+                case .hosts:
+                    if let selected {
+                        Button(L("打开终端"), systemImage: "terminal") { open(selected.name, false) }
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("welcome-connect")
+                    } else {
+                        Button(L("搜索主机  ⌘F"), systemImage: "magnifyingglass", action: search)
+                            .buttonStyle(.borderedProminent)
+                        if presentation.showsCreate {
+                            Button(L("新增主机"), systemImage: "plus") { action = .create }
+                                .accessibilityIdentifier("welcome-create")
+                        }
+                    }
                 }
             }.controlSize(.large)
-            if workspace.available && !workspace.hosts.isEmpty {
+            if case .hosts = state {
                 HStack(spacing: 18) {
                     hint("⌘T", L("新建标签页"))
                     hint("⌘1–9", L("切换标签页"))
@@ -166,17 +238,62 @@ struct TerminalPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var welcomeIcon: String {
-        if !workspace.available { return workspace.discovering ? "circle.dotted" : "bolt.horizontal.circle" }
-        return workspace.hosts.isEmpty ? "server.rack" : "terminal"
+    private func standaloneQueueTarget(current: TerminalSession) -> (session: TerminalSession, task: TransferTask)? {
+        if let task = current.files.task, task.isRunning || task.state != .finished {
+            return (current, task)
+        }
+        for candidate in workspace.tabs.sessions {
+            if let task = candidate.files.task, task.isRunning {
+                return (candidate, task)
+            }
+        }
+        return nil
     }
 
-    private func welcomeTitle(_ selected: Host?) -> String {
-        if !workspace.available {
-            return workspace.discovering ? L("正在连接本地服务") : L("本地服务不可用")
+    private func standaloneQueueBar(session: TerminalSession, task: TransferTask) -> some View {
+        let files = session.files
+        let progressFile = task.progressFile
+        return HStack(spacing: 8) {
+            Image(systemName: task.direction == .local ? "square.and.arrow.up" : "square.and.arrow.down")
+                .font(.caption).foregroundStyle(.secondary)
+            Button {
+                workspace.selectTerminal(session)
+                session.focus()
+            } label: {
+                Text(task.summary).font(.caption).lineLimit(1).truncationMode(.middle)
+            }
+            .buttonStyle(.plain)
+            .help(L("\(task.summary)\n目标 \(task.destination)"))
+            .accessibilityIdentifier("standalone-queue-target")
+            if task.isRunning {
+                if let bytes = progressFile?.bytes, let total = progressFile?.total, total > 0 {
+                    ProgressView(value: Double(min(bytes, total)), total: Double(total))
+                        .frame(width: 84)
+                } else {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+            Text(task.stateLabel)
+                .font(.caption2)
+                .foregroundStyle(task.state == .failed || task.state == .restartRequired ? .orange : .secondary)
+            Spacer(minLength: 4)
+            if !files.transferring, task.continuableCount > 0 {
+                Button(L("继续")) { files.continueResumable() }
+                    .buttonStyle(.borderless).font(.caption)
+                    .accessibilityIdentifier("standalone-queue-continue")
+            }
+            if files.transferring {
+                Button(files.stopping ? L("正在取消…") : L("取消")) { files.cancelTransfer() }
+                    .buttonStyle(.borderless).font(.caption)
+                    .disabled(files.stopping)
+                    .accessibilityIdentifier("standalone-queue-cancel")
+            }
+            RegionFoldButton(region: .queue, shown: true) { layout.set(.queue, shown: false) }
         }
-        if let selected { return selected.name }
-        return workspace.hosts.isEmpty ? L("添加第一台主机") : L("连接到主机")
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(.bar)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("standalone-queue-bar")
     }
 
     private func hint(_ key: String, _ text: String) -> some View {

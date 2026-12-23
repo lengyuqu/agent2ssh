@@ -37,7 +37,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) { workspace.stop() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard TerminalClosePrompt.confirm(workspace.tabs.live, quitting: true) else { return .terminateCancel }
+        guard TerminalClosePrompt.confirm(workspace, quitting: true) else { return .terminateCancel }
         workspace.tabs.endAll()
         return .terminateNow
     }
@@ -56,21 +56,8 @@ struct MainWindow: View {
     /// two overlays have different shortcuts and different lifetimes.
     @State private var commandPaletteOpen = false
     @State private var palettePreviousResponder: NSResponder?
-    @State private var autoOpened = false
-    @State private var gateMenu = false
-    @State private var gateReason = ""
+    @State private var overlays = ChromeOverlayState()
     @State private var windowWidth: CGFloat = 1190
-    /// A width-driven fold, never written back to preferences.
-    @State private var narrowOverride = false
-    /// True once the user explicitly asks for the sidebar while the window is
-    /// too narrow to dock it. The sidebar then appears as an overlay, which is
-    /// what the spec calls for: a narrow window never docks it, but the user's
-    /// own request must still be honoured.
-    @State private var sidebarOverlayRequested = false
-    /// Closing an approval overlay is not the same act as switching the
-    /// approval preference off, so it is remembered separately and only for
-    /// this width.
-    @State private var overlayDismissed = false
     @State private var peek = PeekController()
     @State private var auditPrefill: AuditPrefill?
     /// The live sidebar width during a drag. `nil` means "use the stored
@@ -96,24 +83,29 @@ struct MainWindow: View {
         windowPolicy.sidebarVisible(preference: layout.visible(.side))
     }
 
+    private var canDockApproval: Bool {
+        windowPolicy.canDockApproval(sidebarDocked: sidebarVisible)
+    }
+
     /// At a narrow width the sidebar can only be an overlay, and only because
     /// the user asked for it — never because a new approval arrived.
     private var sidebarOverlayShown: Bool {
-        windowPolicy.narrow && layout.visible(.side) && sidebarOverlayRequested
+        windowPolicy.narrow && layout.visible(.side) && overlays.sidebarOverlayRequested
     }
 
     /// The approval panel takes a grid column only when there is room for both
     /// it and a readable terminal.
     private var approvalDocked: Bool {
-        windowPolicy.approvalDocked(preference: layout.visible(.review), sidebarDocked: sidebarVisible)
+        (layout.visible(.review) || overlays.autoOpened) && canDockApproval
     }
 
     /// Too narrow to dock: the user's open approval preference becomes an
     /// overlay over the main area instead of squeezing it. Only an explicit
     /// open puts it on screen.
     private var approvalOverlayShown: Bool {
-        windowPolicy.approvalOverlay(preference: layout.visible(.review), sidebarDocked: sidebarVisible)
-            && !overlayDismissed
+        (windowPolicy.approvalOverlay(preference: layout.visible(.review), sidebarDocked: sidebarVisible)
+            || overlays.approvalOverlayForced)
+            && !overlays.overlayDismissed
     }
 
     var body: some View {
@@ -122,6 +114,10 @@ struct MainWindow: View {
             .onAppear {
                 if let injectedLayout { layout = injectedLayout }
                 bindTopologyCallbacks()
+                workspace.dismissCommandPalette = { closeCommandPalette() }
+            }
+            .onChange(of: commandPaletteOpen, initial: true) { _, open in
+                workspace.isCommandPaletteOpen = open
             }
             .onChange(of: workspace.mainPageRequest) { _, request in
                 guard let request else { return }
@@ -217,14 +213,17 @@ struct MainWindow: View {
             // A new request only updates the count. It never takes the first
             // responder, and it never writes the user's review preference.
             guard !pending.isEmpty, !Set(pending).isSubset(of: previous) else { return }
-            // A docked panel may open itself when there is room for it. An
-            // overlay never covers the terminal on its own: that would hide
-            // the very command the request is about.
-            autoOpened = !approvalDocked
-                && windowPolicy.width >= LayoutWindowPolicy.approvalDockAlone
+            // Auto-expand only when the approval panel can dock without
+            // covering the terminal. In narrow or 1190 pt sidebar-open windows
+            // it only updates the badge count.
+            overlays.handleNewApprovals(canDockApproval: canDockApproval,
+                                        approvalDocked: approvalDocked)
         }
         .onChange(of: workspace.approvals.isEmpty) { _, empty in
-            if empty { autoOpened = false }
+            if empty { overlays.autoOpened = false }
+        }
+        .onChange(of: canDockApproval) { _, allowed in
+            overlays.handleDockThresholdChange(canDockApproval: allowed)
         }
         // A tapped notification is navigation and nothing else. The route is
         // consumed once, and the record it names is re-read from the *current*
@@ -253,7 +252,7 @@ struct MainWindow: View {
         VStack(spacing: 0) {
             TopChrome(workspace: workspace, layout: layout, page: $page, paletteOpen: $paletteOpen,
                       toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
-                      leaveFocus: leaveFocus, resumeExecution: resumeExecution)
+                      leaveFocus: leaveFocus)
             content
             FootChrome(workspace: workspace, layout: layout, retry: retry,
                        openTerminal: returnToTerminal, locate: locate)
@@ -286,14 +285,17 @@ struct MainWindow: View {
     }
 
     private func pin(_ region: LayoutRegion) {
+        if region == .side {
+            peek.hide()
+            revealSidebarForNavigation()
+            return
+        }
         layout.set(region, shown: true)
         peek.hide()
-        // Pinning is an explicit user decision, so it also clears the
-        // width-driven fold — otherwise the preference flips to shown while the
-        // window still hides it, and "固定" would appear to do nothing.
-        if region == .side {
-            narrowOverride = false
-            sidebarOverlayRequested = windowPolicy.narrow
+        if region == .review {
+            overlays.revealApprovalsOverlayForNavigation(layout: layout,
+                                                         canDockApproval: canDockApproval,
+                                                         forceOverlay: false)
         }
     }
 
@@ -320,11 +322,9 @@ struct MainWindow: View {
             Color.clear
                 .onAppear {
                     windowWidth = proxy.size.width
-                    updateNarrow()
                 }
                 .onChange(of: proxy.size.width) { _, width in
                     windowWidth = width
-                    updateNarrow()
                 }
         }
     }
@@ -431,8 +431,7 @@ struct MainWindow: View {
                 workspace.noteAction(L("该主机已不在当前主机列表中。"))
                 return
             }
-            if !layout.shown(.side) { layout.set(.side, shown: true) }
-            narrowOverride = false
+            revealSidebarForNavigation()
             workspace.selected = host
         case .selectSession(let id):
             guard let session = workspace.tabs.sessions.first(where: { $0.id == id }),
@@ -451,8 +450,9 @@ struct MainWindow: View {
                 workspace.noteAction(L("该待审批事项已不在当前待办中，未定位。"))
                 return
             }
-            layout.set(.review, shown: true)
-            overlayDismissed = false
+            overlays.revealApprovalsOverlayForNavigation(layout: layout,
+                                                         canDockApproval: canDockApproval,
+                                                         forceOverlay: false)
             workspace.locateRequest = LocateRequest(target: .approval(id), revision: workspace.hostRevision)
         case .openExecution(let host):
             workspace.execution.launch(host: host)
@@ -507,8 +507,9 @@ struct MainWindow: View {
             page = .terminal
             searchHosts()
         case .approvals:
-            layout.set(.review, shown: true)
-            overlayDismissed = false
+            overlays.revealApprovalsOverlayForNavigation(layout: layout,
+                                                         canDockApproval: canDockApproval,
+                                                         forceOverlay: false)
         case .anomalies, .audit:
             page = .audit
             if workspace.review.auditTime == nil { workspace.queryAudit(workspace.review.auditQuery) }
@@ -530,8 +531,7 @@ struct MainWindow: View {
     private func bindTopologyCallbacks() {
         workspace.topology.onLocateHost = { host in
             guard workspace.hosts.contains(where: { $0.name == host }) else { return }
-            if !layout.shown(.side) { layout.set(.side, shown: true) }
-            narrowOverride = false
+            revealSidebarForNavigation()
             workspace.selected = host
             workspace.searchFocus = UUID()
             page = .terminal
@@ -558,8 +558,6 @@ struct MainWindow: View {
     }
 
     private func retry() { workspace.retry() }
-
-    private func resumeExecution() { workspace.setGate(paused: false, reason: nil) }
 
     private func returnToTerminal() {
         page = .terminal
@@ -594,7 +592,8 @@ struct MainWindow: View {
             }
             main
             if approvalDocked {
-                ApprovalPanel(workspace: workspace, layout: layout, openAudit: openAudit)
+                ApprovalPanel(workspace: workspace, layout: layout, openAudit: openAudit,
+                              onFold: { overlays.autoOpened = false })
                     .frame(minWidth: 260, idealWidth: 320, maxWidth: 380)
             }
         }
@@ -620,7 +619,7 @@ struct MainWindow: View {
             .accessibilityIdentifier("sidebar-overlay")
             .overlay(alignment: .topTrailing) {
                 Button {
-                    sidebarOverlayRequested = false
+                    overlays.sidebarOverlayRequested = false
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 13))
@@ -686,7 +685,7 @@ struct MainWindow: View {
             }
             .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
             .layoutPriority(1)
-            if approvalOverlayShown || (autoOpened && !approvalDocked) {
+            if approvalOverlayShown {
                 approvalOverlay
             }
         }
@@ -709,8 +708,7 @@ struct MainWindow: View {
             .overlay(alignment: .topLeading) {
                 Button {
                     // Overlay only: the preference stays as the user left it.
-                    autoOpened = false
-                    overlayDismissed = true
+                    overlays.dismissApprovalOverlay()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 13))
@@ -785,13 +783,9 @@ struct MainWindow: View {
             // The approval sidebar is the only place a request can be shown, so
             // opening it is the whole navigation. It is a display decision for
             // this width, never a preference write.
-            if approvalDocked {
-                layout.set(.review, shown: true)
-                overlayDismissed = false
-            } else {
-                overlayDismissed = false
-                autoOpened = true
-            }
+            overlays.revealApprovalsOverlayForNavigation(layout: layout,
+                                                         canDockApproval: canDockApproval,
+                                                         forceOverlay: !canDockApproval)
             // Opening the panel is not locating. The request id goes with it, so
             // the panel can lift a filter, open the history disclosure and scroll
             // to the card — without this the tap only ever showed the top of the
@@ -834,34 +828,33 @@ struct MainWindow: View {
         .background(.background)
     }
 
-    private func updateNarrow() {
-        // The window's own minimum is 950 pt, so a threshold at or below that
-        // could never fire and the sidebar would squeeze the terminal at every
-        // reachable size. Fold for display once the main area would drop below
-        // roughly 600 pt with the sidebar docked; the preference is untouched.
-        narrowOverride = windowWidth < 1_010
+    private func revealSidebarForNavigation() {
+        overlays.revealSidebarForNavigation(layout: layout, narrow: windowPolicy.narrow)
     }
 
     private func toggleSidebar() {
-        layout.toggle(.side)
-        // An explicit click is honoured even at a narrow width: the sidebar
-        // opens as an overlay rather than squeezing the terminal.
-        if layout.shown(.side) {
-            narrowOverride = false
-            sidebarOverlayRequested = windowPolicy.narrow
-        } else {
-            sidebarOverlayRequested = false
+        if windowPolicy.narrow {
+            if sidebarOverlayShown {
+                overlays.sidebarOverlayRequested = false
+                layout.set(.side, shown: false)
+            } else {
+                revealSidebarForNavigation()
+            }
+            return
         }
+        layout.toggle(.side)
+        overlays.sidebarOverlayRequested = false
     }
 
     private func toggleApprovals() {
-        autoOpened = false
-        layout.toggle(.review)
+        overlays.toggleApprovals(layout: layout,
+                                 canDockApproval: canDockApproval,
+                                 approvalOverlayShown: approvalOverlayShown,
+                                 approvalDocked: approvalDocked)
     }
 
     private func searchHosts() {
-        if !layout.shown(.side) { layout.set(.side, shown: true) }
-        narrowOverride = false
+        revealSidebarForNavigation()
         Task { @MainActor in
             await Task.yield()
             workspace.searchFocus = UUID()
@@ -902,148 +895,185 @@ struct MainWindow: View {
     }
 }
 
+enum SettingsGroup: String, CaseIterable, Identifiable, Sendable {
+    case generalAppearance
+    case connectionSecurity
+    case automationSync
+    case diagnosticsAbout
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .generalAppearance: L("常规与外观")
+        case .connectionSecurity: L("连接与安全")
+        case .automationSync: L("自动化与同步")
+        case .diagnosticsAbout: L("诊断与关于")
+        }
+    }
+
+    var sections: [SettingsSection] {
+        switch self {
+        case .generalAppearance: [.appearance, .terminalRules, .notifications]
+        case .connectionSecurity: [.connection, .security, .review, .keys, .groups, .proxies, .trust]
+        case .automationSync: [.snippets, .integrations, .configSync, .recordings, .netcatty]
+        case .diagnosticsAbout: [.diagnostics, .about]
+        }
+    }
+}
+
 struct SettingsView: View {
     let workspace: Workspace
-    /// Presents the Netcatty sheet from the import tab.
+    /// Presents the Netcatty sheet from the import section.
     @State private var netcattyOpen = false
 
-    private var selection: Binding<SettingsSection> {
+    private var selection: Binding<SettingsSection?> {
         Binding(get: { workspace.settingsSection },
-                set: { workspace.settingsSection = $0 })
+                set: { if let next = $0 { workspace.settingsSection = next } })
+    }
+
+    static func isSectionAvailable(_ section: SettingsSection, for workspace: Workspace) -> Bool {
+        switch section {
+        case .appearance, .diagnostics, .snippets, .about:
+            return true
+        case .configSync, .recordings, .connection, .security, .notifications, .terminalRules:
+            return workspace.available
+        case .review:
+            return workspace.supports(.approvalMode)
+        case .integrations:
+            return workspace.supports(.mcp) || workspace.supports(.cliPath) || workspace.supports(.skills)
+        case .keys:
+            return workspace.canManageKeys
+        case .groups:
+            return workspace.canWriteGroups
+        case .proxies:
+            return workspace.canWriteProxies
+        case .trust:
+            return workspace.canImportTrust || workspace.canForgetSystemTrust
+        case .netcatty:
+            return workspace.canImportNetcatty
+        }
+    }
+
+    static func meta(for section: SettingsSection) -> (title: String, icon: String) {
+        switch section {
+        case .appearance: (L("外观"), "paintpalette")
+        case .terminalRules: (L("终端"), "terminal")
+        case .notifications: (L("通知"), "bell.badge")
+        case .connection: (L("连接"), "lock.rotation")
+        case .security: (L("安全"), "shield.lefthalf.filled")
+        case .review: (L("审阅"), "checkmark.shield")
+        case .keys: (L("SSH 密钥"), "key")
+        case .groups: (L("主机分组"), "folder")
+        case .proxies: (L("代理"), "network")
+        case .trust: (L("SSH 信任"), "checkmark.shield")
+        case .snippets: (L("命令片段"), "text.append")
+        case .integrations: (L("Agent 集成"), "puzzlepiece.extension")
+        case .configSync: (L("同步与配置"), "arrow.triangle.2.circlepath")
+        case .recordings: (L("录制"), "record.circle")
+        case .netcatty: (L("导入"), "square.and.arrow.down.on.square")
+        case .diagnostics: (L("诊断"), "info.circle")
+        case .about: (L("关于与帮助"), "questionmark.circle")
+        }
     }
 
     var body: some View {
-        TabView(selection: selection) {
-            AppearanceSettingsView(workspace: workspace)
-                .tabItem { Label(L("外观"), systemImage: "paintpalette") }
-                .tag(SettingsSection.appearance)
-            DiagnosticsSettingsView(workspace: workspace)
-                .tabItem { Label(L("诊断"), systemImage: "info.circle") }
-                .tag(SettingsSection.diagnostics)
-            SnippetsSettingsView(workspace: workspace)
-                .tabItem { Label(L("命令片段"), systemImage: "text.append") }
-                .tag(SettingsSection.snippets)
-            if workspace.available {
-                ConfigSyncSettingsView(workspace: workspace)
-                    .tabItem { Label(L("同步与配置"), systemImage: "arrow.triangle.2.circlepath") }
-                    .tag(SettingsSection.configSync)
-                RecordingSettingsView(workspace: workspace)
-                    .tabItem { Label(L("录制"), systemImage: "record.circle") }
-                    .tag(SettingsSection.recordings)
-                ConnectionAlgorithmSettingsView(workspace: workspace)
-                    .tabItem { Label(L("连接"), systemImage: "lock.rotation") }
-                    .tag(SettingsSection.connection)
-                SecuritySettingsView(workspace: workspace)
-                    .tabItem { Label(L("安全"), systemImage: "shield.lefthalf.filled") }
-                    .tag(SettingsSection.security)
-                NotificationWebhookSettingsView(workspace: workspace)
-                    .tabItem { Label(L("通知"), systemImage: "bell.badge") }
-                    .tag(SettingsSection.notifications)
-                TerminalRulesSettingsView(workspace: workspace)
-                    .tabItem { Label(L("终端"), systemImage: "terminal") }
-                    .tag(SettingsSection.terminalRules)
-            }
-            // The second entry for the approval posture. It reads and writes the
-            // same `workspace.approvalMode` the sidebar does, so the two cannot
-            // disagree; only one of them is ever on screen at a time.
-            if workspace.supports(.approvalMode) {
-                ReviewSettingsView(workspace: workspace)
-                    .tabItem { Label(L("审阅"), systemImage: "checkmark.shield") }
-                    .tag(SettingsSection.review)
-            }
-            // One tab for all three integration surfaces. It appears when the
-            // daemon advertises any of them; each section then reports its own
-            // capability, so a daemon missing one does not hide the others.
-            if workspace.supports(.mcp) || workspace.supports(.cliPath)
-                || workspace.supports(.skills) {
-                AgentIntegrationSettingsView(workspace: workspace)
-                    .tabItem { Label(L("Agent 集成"), systemImage: "puzzlepiece.extension") }
-                    .tag(SettingsSection.integrations)
-            }
-            if workspace.canManageKeys {
-                ManagedKeysView(workspace: workspace)
-                    .tabItem { Label(L("SSH 密钥"), systemImage: "key") }
-                    .tag(SettingsSection.keys)
-            }
-            if workspace.canWriteGroups {
-                ConnectionSettingsView(workspace: workspace, isProxy: false, revision: workspace.hostRevision)
-                    .id("groups-\(workspace.hostRevision?.uuidString ?? "")")
-                    .tabItem { Label(L("主机分组"), systemImage: "folder") }
-                    .tag(SettingsSection.groups)
-            }
-            if workspace.canWriteProxies {
-                ConnectionSettingsView(workspace: workspace, isProxy: true, revision: workspace.hostRevision)
-                    .id("proxies-\(workspace.hostRevision?.uuidString ?? "")")
-                    .tabItem { Label(L("代理"), systemImage: "network") }
-                    .tag(SettingsSection.proxies)
-            }
-            if workspace.canImportTrust || workspace.canForgetSystemTrust {
-                TrustSettingsView(workspace: workspace, revision: workspace.hostRevision)
-                    .id("trust-\(workspace.hostRevision?.uuidString ?? "")")
-                    .tabItem { Label(L("SSH 信任"), systemImage: "checkmark.shield") }
-                    .tag(SettingsSection.trust)
-            }
-            HelpAboutView(workspace: workspace)
-                .tabItem { Label(L("关于与帮助"), systemImage: "questionmark.circle") }
-                .tag(SettingsSection.about)
-            // Only when this daemon declares `netcatty.import`. An old daemon
-            // keeps the OpenSSH import above and simply does not gain this tab.
-            if workspace.canImportNetcatty {
-                Form {
-                    Section {
-                        Text(L("从 Netcatty 的备份文件导入主机、分组、密钥、命令片段与跳板关系。备份由本地服务解密，先预览，确认后才写入。"))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button(L("选择 Netcatty 备份…")) { netcattyOpen = true }
-                            .accessibilityIdentifier("settings-netcatty-open")
-                        Text(L("已存在的主机、密钥和片段不会覆盖。转发规则不会自动创建，导入结果里会列出需要重建的命令。"))
-                            .font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let message = workspace.actionError {
-                        Text(message).font(.caption).foregroundStyle(.red)
+        NavigationSplitView {
+            List(selection: selection) {
+                ForEach(SettingsGroup.allCases) { group in
+                    let items = group.sections.filter { Self.isSectionAvailable($0, for: workspace) }
+                    if !items.isEmpty {
+                        Section(group.title) {
+                            ForEach(items) { section in
+                                let info = Self.meta(for: section)
+                                Label(info.title, systemImage: info.icon)
+                                    .tag(section)
+                                    .accessibilityIdentifier("settings-nav-\(section.rawValue)")
+                            }
+                        }
                     }
                 }
-                .padding(20)
-                .sheet(isPresented: $netcattyOpen) {
-                    NetcattyImportSheet(workspace: workspace, revision: workspace.hostRevision)
-                }
-                .tabItem { Label(L("导入"), systemImage: "square.and.arrow.down.on.square") }
-                .tag(SettingsSection.netcatty)
             }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 220)
+            .accessibilityIdentifier("settings-sidebar")
+        } detail: {
+            detailView(for: workspace.settingsSection)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 700, height: 640)
+        .frame(width: 780, height: 640)
+        .sheet(isPresented: $netcattyOpen) {
+            NetcattyImportSheet(workspace: workspace, revision: workspace.hostRevision)
+        }
         .task(id: workspace.hostRevision) { validateSelection() }
         .onChange(of: workspace.available) { _, _ in validateSelection() }
         .onChange(of: workspace.hostCapabilities) { _, _ in validateSelection() }
     }
 
-    /// A requested tab may not exist for the connected daemon (for example
+    @ViewBuilder private func detailView(for section: SettingsSection) -> some View {
+        switch section {
+        case .appearance:
+            AppearanceSettingsView(workspace: workspace)
+        case .diagnostics:
+            DiagnosticsSettingsView(workspace: workspace)
+        case .snippets:
+            SnippetsSettingsView(workspace: workspace)
+        case .configSync:
+            ConfigSyncSettingsView(workspace: workspace)
+        case .recordings:
+            RecordingSettingsView(workspace: workspace)
+        case .connection:
+            ConnectionAlgorithmSettingsView(workspace: workspace)
+        case .security:
+            SecuritySettingsView(workspace: workspace)
+        case .notifications:
+            NotificationWebhookSettingsView(workspace: workspace)
+        case .terminalRules:
+            TerminalRulesSettingsView(workspace: workspace)
+        case .review:
+            ReviewSettingsView(workspace: workspace)
+        case .integrations:
+            AgentIntegrationSettingsView(workspace: workspace)
+        case .keys:
+            ManagedKeysView(workspace: workspace)
+        case .groups:
+            ConnectionSettingsView(workspace: workspace, isProxy: false, revision: workspace.hostRevision)
+                .id("groups-\(workspace.hostRevision?.uuidString ?? "")")
+        case .proxies:
+            ConnectionSettingsView(workspace: workspace, isProxy: true, revision: workspace.hostRevision)
+                .id("proxies-\(workspace.hostRevision?.uuidString ?? "")")
+        case .trust:
+            TrustSettingsView(workspace: workspace, revision: workspace.hostRevision)
+                .id("trust-\(workspace.hostRevision?.uuidString ?? "")")
+        case .about:
+            HelpAboutView(workspace: workspace)
+        case .netcatty:
+            Form {
+                Section {
+                    Text(L("从 Netcatty 的备份文件导入主机、分组、密钥、命令片段与跳板关系。备份由本地服务解密，先预览，确认后才写入。"))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(L("选择 Netcatty 备份…")) { netcattyOpen = true }
+                        .accessibilityIdentifier("settings-netcatty-open")
+                    Text(L("已存在的主机、密钥和片段不会覆盖。转发规则不会自动创建，导入结果里会列出需要重建的命令。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let message = workspace.actionError {
+                    Text(message).font(.caption).foregroundStyle(.red)
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    /// A requested section may not exist for the connected daemon (for example
     /// 生成密钥 on a daemon without `keys.manage`). Fall back to 诊断 instead
     /// of showing a blank settings window.
     private func validateSelection() {
         let section = workspace.settingsSection
-        let valid: Bool
-        switch section {
-        case .appearance, .diagnostics, .snippets, .about:
-            valid = true
-        case .configSync, .recordings, .connection, .security, .notifications, .terminalRules:
-            valid = workspace.available
-        case .review:
-            valid = workspace.supports(.approvalMode)
-        case .integrations:
-            valid = workspace.supports(.mcp) || workspace.supports(.cliPath) || workspace.supports(.skills)
-        case .keys:
-            valid = workspace.canManageKeys
-        case .groups:
-            valid = workspace.canWriteGroups
-        case .proxies:
-            valid = workspace.canWriteProxies
-        case .trust:
-            valid = workspace.canImportTrust || workspace.canForgetSystemTrust
-        case .netcatty:
-            valid = workspace.canImportNetcatty
+        if !Self.isSectionAvailable(section, for: workspace) && section != .diagnostics {
+            workspace.settingsSection = .diagnostics
         }
-        if !valid && section != .diagnostics { workspace.settingsSection = .diagnostics }
     }
 }
 

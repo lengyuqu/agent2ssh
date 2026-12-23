@@ -4,7 +4,8 @@ import Observation
 
 /// Settings window tabs. Kept on the workspace so onboarding and help entries
 /// can open a specific page (for example 生成密钥 → SSH 密钥).
-enum SettingsSection: String, Hashable, Sendable {
+enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
+    var id: String { rawValue }
     case appearance
     case diagnostics
     case snippets
@@ -106,6 +107,10 @@ final class Workspace {
     let broadcast: BroadcastModel
     /// Set while the broadcast sheet is up, so the view can present it.
     var broadcastPresented = false
+    /// Mirrors MainWindow's command palette overlay so `⌘W` dismisses the
+    /// palette before touching the terminal pane underneath.
+    var isCommandPaletteOpen = false
+    @ObservationIgnored var dismissCommandPalette: (() -> Void)?
     /// A tapped notification asking a panel to reveal one record.
     ///
     /// Set by the window's `locate(route)`, consumed by the panel that can show
@@ -221,6 +226,8 @@ final class Workspace {
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var lifecycle: Task<Void, Never>?
+    @ObservationIgnored private var lifecycleID: UUID?
+    var hasActiveLifecycleForTest: Bool { lifecycle != nil }
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var auditTask: Task<Void, Never>?
     @ObservationIgnored private var pendingRefresh = Set<Section>()
@@ -286,7 +293,14 @@ final class Workspace {
 
     func start() {
         guard lifecycle == nil else { return }
-        lifecycle = Task { [weak self] in await self?.run() }
+        let id = UUID()
+        lifecycleID = id
+        lifecycle = Task { [weak self] in await self?.run(lifecycleID: id, skipInitialPrepare: false) }
+        ensurePeriodicRefresh()
+    }
+
+    private func ensurePeriodicRefresh() {
+        guard periodicTask == nil else { return }
         periodicTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
@@ -296,13 +310,28 @@ final class Workspace {
         }
     }
 
+    private func ensureEventStreamRunning() {
+        if lifecycle != nil && !eventStreamOnline {
+            lifecycle?.cancel()
+            lifecycle = nil
+            lifecycleID = nil
+        }
+        guard lifecycle == nil else { return }
+        let id = UUID()
+        lifecycleID = id
+        lifecycle = Task { [weak self] in await self?.run(lifecycleID: id, skipInitialPrepare: true) }
+        ensurePeriodicRefresh()
+    }
+
     func retry() {
         if available {
             refresh()
         } else if !discovering {
             lifecycle?.cancel()
             lifecycle = nil
+            lifecycleID = nil
             periodicTask?.cancel()
+            periodicTask = nil
             start()
         }
     }
@@ -338,7 +367,7 @@ final class Workspace {
             guard !Task.isCancelled else { return }
             updateDaemon(health)
             lifecycleNotice = L("已发现本地 daemon \(health.version)（PID \(health.pid)），并已刷新状态。")
-            if lifecycle == nil { start() }
+            ensureEventStreamRunning()
         } catch {
             lifecycleError = L("未发现可用的本地 daemon：\(error.localizedDescription)")
         }
@@ -370,7 +399,7 @@ final class Workspace {
             guard !Task.isCancelled else { return }
             updateDaemon(health)
             lifecycleNotice = L("已启动并连接到本地 daemon \(health.version)（PID \(health.pid)）。")
-            if lifecycle == nil { start() }
+            ensureEventStreamRunning()
         } catch {
             lifecycleError = L("启动本地服务失败：\(error.localizedDescription)")
         }
@@ -378,7 +407,10 @@ final class Workspace {
 
     func stop() {
         lifecycle?.cancel()
+        lifecycle = nil
+        lifecycleID = nil
         periodicTask?.cancel()
+        periodicTask = nil
         laggedTask?.cancel()
         laggedTask = nil
         invalidateInFlight()
@@ -396,28 +428,40 @@ final class Workspace {
         if let daemon { Task { await daemon.cancel() } }
     }
 
-    private func run() async {
-        discovering = true
-        status = L("正在查找本地 daemon…")
-        let daemon: Daemon
-        do {
-            if let existing = self.daemon {
-                daemon = existing
-            } else {
-                daemon = Daemon(settings: try DaemonSettings())
-                self.daemon = daemon
+    private func run(lifecycleID: UUID, skipInitialPrepare: Bool) async {
+        defer {
+            if self.lifecycleID == lifecycleID {
+                self.lifecycle = nil
+                self.lifecycleID = nil
             }
-            let health = try await daemon.prepare(allowStart: true)
-            guard !Task.isCancelled else { return }
-            updateDaemon(health)
-        } catch {
-            guard !Task.isCancelled else { return }
-            status = error.localizedDescription
-            daemonHealth = nil
-            discovering = false
-            return
         }
-        discovering = false
+        let daemon: Daemon
+        if skipInitialPrepare {
+            guard let existing = self.daemon else { return }
+            daemon = existing
+            discovering = false
+        } else {
+            discovering = true
+            status = L("正在查找本地 daemon…")
+            do {
+                if let existing = self.daemon {
+                    daemon = existing
+                } else {
+                    daemon = Daemon(settings: try DaemonSettings())
+                    self.daemon = daemon
+                }
+                let health = try await daemon.prepare(allowStart: true)
+                guard !Task.isCancelled else { return }
+                updateDaemon(health)
+            } catch {
+                guard !Task.isCancelled else { return }
+                status = error.localizedDescription
+                daemonHealth = nil
+                discovering = false
+                return
+            }
+            discovering = false
+        }
         var delay = 500
         while !Task.isCancelled {
             do {
@@ -1484,6 +1528,11 @@ final class Workspace {
             await self.integrations.refreshAll()
             await self.configSync.reloadAfterExternalChange()
             await self.webdav.loadConfig(force: true)
+            await self.rules.loadAlgo(force: true)
+            await self.rules.loadRedactRules(force: true)
+            await self.rules.loadHighlightRules(force: true)
+            await self.rules.loadWebhook(force: true)
+            await self.recordings.refresh()
         }
     }
 

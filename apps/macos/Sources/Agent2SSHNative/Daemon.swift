@@ -153,7 +153,24 @@ final class LocalSessionDelegate: NSObject, URLSessionTaskDelegate {
 }
 
 actor Daemon {
-    private static let compatibleVersion = "0.6.0"
+    private static let minimumMinorForMajorZero = 6
+
+    /// SemVer compatibility check: major version 0 requires `minor >= 6`;
+    /// feature gating uses `/health` capabilities. Other major versions are rejected.
+    static func isCompatibleVersion(_ version: String) -> Bool {
+        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let core = trimmed.split(whereSeparator: { $0 == "-" || $0 == "+" }).first.map(String.init) ?? ""
+        let parts = core.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3,
+              let major = Int(parts[0]), major >= 0,
+              let minor = Int(parts[1]), minor >= 0,
+              let patch = Int(parts[2]), patch >= 0,
+              parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) else {
+            return false
+        }
+        return major == 0 && minor >= minimumMinorForMajorZero
+    }
     private let settings: DaemonSettings
     private let http = Daemon.session(requestTimeout: 8)
     private let events = Daemon.session(requestTimeout: 60)
@@ -249,8 +266,8 @@ actor Daemon {
         guard health.ok, Self.canonicalPath(health.configDir) == profile,
               Self.canonicalPath(report.configDir) == profile, report.matches(health)
         else { throw DaemonError(message: "Daemon endpoint, PID record or profile disagree. \(report.nextStep)") }
-        guard health.version == Self.compatibleVersion else {
-            throw DaemonError(message: "Daemon \(health.version) is running. This build supports \(Self.compatibleVersion).")
+        guard Self.isCompatibleVersion(health.version) else {
+            throw DaemonError(message: "Daemon \(health.version) is running. This build supports 0.x (>= 0.\(Self.minimumMinorForMajorZero).0).")
         }
         let tokenURL = settings.directory.appending(path: "daemon.token")
         guard let token = try? String(contentsOf: tokenURL, encoding: .utf8)

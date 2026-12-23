@@ -220,3 +220,175 @@ import Testing
         #expect(files.task?.files.first?.canContinue == false)
     }
 }
+
+/// MAC-FIX-01: batch resume must continue interrupted items with the same
+/// transfer_id AND run remaining `.waiting` files in order without dropping
+/// them or reporting `.finished` prematurely.
+@Suite @MainActor struct TransferBatchResumeTests {
+    private final class MockTransport: TerminalFileTransport, @unchecked Sendable {
+        let revision: UUID
+        let terminal: UUID
+        let capabilities: Set<String>
+        var supportsPreview: Bool { capabilities.contains("sftp.terminal.read") }
+        var supportsResume: Bool { capabilities.contains("sftp.terminal.resume") }
+
+        var listHandler: (String) async throws -> FileListing = { path in FileListing(path: path, entries: []) }
+        var runHandler: (FileRequest) async throws -> FileResult = { _ in FileResult(ok: true, bytes: 10, resumedFrom: nil) }
+        private(set) var recordedRequests: [FileRequest] = []
+        private let lock = NSLock()
+
+        init(revision: UUID = UUID(), terminal: UUID = UUID(), capabilities: Set<String> = ["sftp.terminal", "sftp.terminal.resume"]) {
+            self.revision = revision
+            self.terminal = terminal
+            self.capabilities = capabilities
+        }
+
+        func list(_ path: String) async throws -> FileListing { try await listHandler(path) }
+
+        func run(_ request: FileRequest) async throws -> FileResult {
+            lock.withLock { recordedRequests.append(request) }
+            return try await runHandler(request)
+        }
+
+        func read(_ path: String, maxBytes: UInt64) async throws -> FileReadResult {
+            try Daemon.decode(FileReadResult.self, from: Data(#"{"ok":true,"size":0,"truncated":false,"binary":false,"content":""}"#.utf8))
+        }
+
+        func progress(_ id: UUID) async throws -> FileProgress {
+            FileProgress(bytes: 0, total: 10, resumedFrom: nil)
+        }
+
+        func cancel(_ id: UUID) async throws {}
+
+        func requests() -> [FileRequest] {
+            lock.withLock { recordedRequests }
+        }
+    }
+
+    private func waitUntilIdle(_ files: TerminalFiles) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while files.running || files.transferring {
+            if ContinuousClock.now >= deadline {
+                Issue.record("Timed out waiting for TerminalFiles operation to settle")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    @Test func fiveFileBatchInterruptedAtSecondResumesAndCompletesAll() async throws {
+        let transport = MockTransport()
+        let files = TerminalFiles()
+        files.bind(transport)
+
+        var seenSecondAttempt = 0
+        transport.runHandler = { request in
+            if request.operation == .upload && request.path.hasSuffix("/f2") {
+                seenSecondAttempt += 1
+                if seenSecondAttempt == 1 {
+                    throw DaemonError(message: "connection dropped", status: 500, kind: .response)
+                }
+                return FileResult(ok: true, bytes: 50, resumedFrom: 50)
+            }
+            return FileResult(ok: true, bytes: 100, resumedFrom: nil)
+        }
+
+        let entries = (1...5).map { FileEntry(name: "f\($0)", kind: .regular, size: 100, modifiedUnix: nil) }
+        let plan = FileTransferPlan(direction: .local, source: "/local", destination: "/remote", entries: entries, replacing: [])
+        files.transfer(plan, host: "lab")
+        try await waitUntilIdle(files)
+
+        let taskAfterDrop = try #require(files.task)
+        #expect(taskAfterDrop.files.count == 5)
+        #expect(taskAfterDrop.files[0].state == .done)
+        #expect(taskAfterDrop.files[1].state == .resumable)
+        #expect(taskAfterDrop.files[2].state == .waiting)
+        #expect(taskAfterDrop.files[3].state == .waiting)
+        #expect(taskAfterDrop.files[4].state == .waiting)
+        #expect(taskAfterDrop.state == .resumable)
+        let originalF2ID = taskAfterDrop.files[1].id
+
+        files.continueResumable()
+        try await waitUntilIdle(files)
+
+        let finalTask = try #require(files.task)
+        #expect(finalTask.files.allSatisfy { $0.state == .done })
+        #expect(finalTask.state == .finished)
+        let f2Requests = transport.requests().filter { $0.path == "/remote/f2" }
+        #expect(f2Requests.count == 2)
+        #expect(f2Requests.allSatisfy { $0.transferId == originalF2ID })
+        #expect(transport.requests().filter { $0.operation == .upload }.map(\.path)
+                == ["/remote/f1", "/remote/f2", "/remote/f2", "/remote/f3", "/remote/f4", "/remote/f5"])
+    }
+
+    @Test func continuingOnlySingleFileDoesNotReportFinishedWhileWaitingRemain() async throws {
+        let transport = MockTransport()
+        let files = TerminalFiles()
+        files.bind(transport)
+
+        var seenSecond = 0
+        transport.runHandler = { request in
+            if request.operation == .upload && request.path == "/remote/f2" {
+                seenSecond += 1
+                if seenSecond == 1 {
+                    throw DaemonError(message: "connection dropped", status: 500, kind: .response)
+                }
+                return FileResult(ok: true, bytes: 40, resumedFrom: 60)
+            }
+            return FileResult(ok: true, bytes: 100, resumedFrom: nil)
+        }
+
+        let entries = (1...5).map { FileEntry(name: "f\($0)", kind: .regular, size: 100, modifiedUnix: nil) }
+        files.transfer(FileTransferPlan(direction: .local, source: "/local", destination: "/remote", entries: entries, replacing: []), host: "lab")
+        try await waitUntilIdle(files)
+
+        let f2ID = try #require(files.task?.files[1].id)
+        files.continueFile(f2ID)
+        try await waitUntilIdle(files)
+
+        let midTask = try #require(files.task)
+        #expect(midTask.files[0].state == .done)
+        #expect(midTask.files[1].state == .done)
+        #expect(midTask.files[2...4].allSatisfy { $0.state == .waiting })
+        #expect(midTask.state != .finished, "仍有 .waiting 文件时绝不能误报 .finished")
+        #expect(midTask.state == .resumable)
+        #expect(midTask.continuableCount == 3)
+
+        files.continueResumable()
+        try await waitUntilIdle(files)
+        #expect(files.task?.state == .finished)
+        #expect(files.task?.files.allSatisfy { $0.state == .done } == true)
+    }
+
+    @Test func failureMidContinueAbortsAndPreservesRemainingWaitingFiles() async throws {
+        let transport = MockTransport()
+        let files = TerminalFiles()
+        files.bind(transport)
+
+        var failF2 = true
+        transport.runHandler = { request in
+            if request.operation == .upload && request.path == "/remote/f2" && failF2 {
+                failF2 = false
+                throw DaemonError(message: "connection dropped", status: 500, kind: .response)
+            }
+            if request.operation == .upload && request.path == "/remote/f3" {
+                throw DaemonError(message: "permission denied", status: 403, kind: .response)
+            }
+            return FileResult(ok: true, bytes: 100, resumedFrom: nil)
+        }
+
+        let entries = (1...4).map { FileEntry(name: "f\($0)", kind: .regular, size: 100, modifiedUnix: nil) }
+        files.transfer(FileTransferPlan(direction: .local, source: "/local", destination: "/remote", entries: entries, replacing: []), host: "lab")
+        try await waitUntilIdle(files)
+
+        files.continueResumable()
+        try await waitUntilIdle(files)
+
+        let mid = try #require(files.task)
+        #expect(mid.files[0].state == .done)
+        #expect(mid.files[1].state == .done)
+        #expect(mid.files[2].state == .resumable)
+        #expect(mid.files[3].state == .waiting)
+        #expect(transport.requests().filter { $0.path == "/remote/f4" }.isEmpty, "前一项失败后应立即中止")
+    }
+}
