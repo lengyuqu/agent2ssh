@@ -38,8 +38,11 @@ final class GhosttyTerminalModel {
     private var mouseEvent: GhosttyMouseEvent?
     private var size: GhosttySizeReportSize
     private var writes: [Data] = []
+    let commands = TerminalCommandJournal()
+    private let trackCommands: Bool
 
-    init(cols: UInt16, rows height: UInt16) {
+    init(cols: UInt16, rows height: UInt16, trackCommands: Bool = false) {
+        self.trackCommands = trackCommands
         size = GhosttySizeReportSize(rows: height, columns: cols, cell_width: 8, cell_height: 18)
         checked(ghostty_terminal_new(nil, &terminal, cols, height))
         checked(ghostty_render_state_new(nil, &state))
@@ -65,6 +68,21 @@ final class GhosttyTerminalModel {
         }
         checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
                                     unsafeBitCast(capture, to: UnsafeRawPointer.self)))
+        let prompt: GhosttyTerminalSemanticPromptFn = { _, user, event in
+            guard let user, let event else { return }
+            let model = Unmanaged<GhosttyTerminalModel>.fromOpaque(user).takeUnretainedValue()
+            if model.trackCommands { model.commands.capture(event.pointee) }
+        }
+        checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT,
+                                    unsafeBitCast(prompt, to: UnsafeRawPointer.self)))
+        let reset: GhosttyTerminalResetFn = { _, user in
+            guard let user else { return }
+            let model = Unmanaged<GhosttyTerminalModel>.fromOpaque(user).takeUnretainedValue()
+            if model.trackCommands { model.commands.captureReset() }
+        }
+        checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_RESET,
+                                    unsafeBitCast(reset, to: UnsafeRawPointer.self)))
+
         let reportSize: GhosttyTerminalSizeFn = { _, user, output in
             guard let user, let output else { return false }
             output.pointee = Unmanaged<GhosttyTerminalModel>.fromOpaque(user).takeUnretainedValue().size
@@ -75,6 +93,7 @@ final class GhosttyTerminalModel {
     }
 
     deinit {
+        commands.releaseAnchors()
         checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, nil))
         checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SIZE, nil))
         checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, nil))
@@ -91,9 +110,39 @@ final class GhosttyTerminalModel {
 
     func feed(_ bytes: Data) {
         bytes.withUnsafeBytes { (ptr: UnsafeRawBufferPointer) in
-            ghostty_terminal_vt_write(terminal, ptr.bindMemory(to: UInt8.self).baseAddress, ptr.count)
+            guard let start = ptr.bindMemory(to: UInt8.self).baseAddress else { return }
+            guard trackCommands else {
+                ghostty_terminal_vt_write(terminal, start, ptr.count)
+                return
+            }
+            var offset = 0
+            while offset < ptr.count {
+                var stop = GhosttyTerminalWriteStop()
+                ghostty_sized_init(&stop, MemoryLayout<GhosttyTerminalWriteStop>.size)
+                let result = ghostty_terminal_vt_write_until(terminal, start.advanced(by: offset),
+                    ptr.count - offset, UInt32(GHOSTTY_TERMINAL_BOUNDARY_OSC_END.rawValue), &stop)
+                if (result != GHOSTTY_SUCCESS && result != GHOSTTY_NO_VALUE) || stop.consumed == 0 {
+                    ghostty_terminal_vt_write(terminal, start.advanced(by: offset), ptr.count - offset)
+                    commands.afterWrite(terminal)
+                    break
+                }
+                offset += stop.consumed
+                // Capture screen anchors outside the callback, before the next
+                // byte of output can change the cursor.
+                commands.afterWrite(terminal)
+            }
         }
+        if trackCommands { commands.afterFeed(terminal) }
     }
+
+    func acceptedCommandInput(_ bytes: Data) { commands.acceptedInput(bytes, terminal: terminal) }
+    func commandConnectionClosed() { commands.closeConnection(terminal) }
+    var canSearchCommandHistory: Bool { commands.acceptsHistory(terminal) }
+    func commandBlockText(_ id: UUID, limit: Int = 1_048_576) -> String? {
+        commands.text(id: id, terminal: terminal, limit: limit)
+    }
+    func locateCommandBlock(_ id: UUID) -> Bool { commands.locate(id: id, terminal: terminal) }
+    func visibleCommandRanges() -> [TerminalCommandRange] { commands.visibleRanges(terminal: terminal) }
 
     func feed(_ string: String) { feed(Data(string.utf8)) }
 
@@ -106,6 +155,7 @@ final class GhosttyTerminalModel {
     func resize(cols: UInt16, rows: UInt16, cellWidth: UInt32, cellHeight: UInt32) {
         size = GhosttySizeReportSize(rows: rows, columns: cols, cell_width: cellWidth, cell_height: cellHeight)
         checked(ghostty_terminal_resize(terminal, cols, rows, cellWidth, cellHeight))
+        if trackCommands { commands.anchorsChanged() }
     }
 
     func setColors(background: GhosttyColorRgb, foreground: GhosttyColorRgb) {

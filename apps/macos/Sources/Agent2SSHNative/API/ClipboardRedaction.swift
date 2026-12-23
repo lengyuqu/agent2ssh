@@ -146,7 +146,7 @@ final class ClipboardCopyCenter {
     /// Requests whose response may still be committed (for tests/diagnostics).
     var hasPendingRequest: Bool { latestToken != nil || !sourceTokens.isEmpty }
 
-    func copy(text: String, sourceId: UUID) async -> ClipboardCopyResult {
+    func copy(text: String, sourceId: UUID, writer: ((String) -> Bool)? = nil) async -> ClipboardCopyResult {
         let token = UUID()
         latestToken = token
         sourceTokens[sourceId] = token
@@ -173,7 +173,7 @@ final class ClipboardCopyCenter {
             guard redacted.utf8.count <= Self.maxUTF8Bytes else {
                 return .failed(L("脱敏结果超过 1 MiB 上限，未写入剪贴板；原有剪贴板内容保持不变。"))
             }
-            guard writeClipboard(redacted) else {
+            guard (writer ?? writeClipboard)(redacted) else {
                 return .failed(L("无法写入系统剪贴板，原有剪贴板内容保持不变。"))
             }
             return .copied(originalBytes: byteCount, redactedBytes: redacted.utf8.count)

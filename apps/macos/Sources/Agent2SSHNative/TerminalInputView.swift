@@ -2,12 +2,65 @@ import AppKit
 import GhosttyVt
 
 final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
-    let terminal = GhosttyTerminalModel(cols: 80, rows: 24)
+    let terminal = GhosttyTerminalModel(cols: 80, rows: 24, trackCommands: true)
     var sendUserInput: (Data) -> Void = { _ in }
     var sendTerminalReply: (Data) -> Void = { _ in }
+    var sendUserControl: ((Data) -> Void)?
+    var sendUserPaste: (([Data]) -> Bool)?
     var resizePTY: (Int, Int) -> Void = { _, _ in }
     var pasteRefused: () -> Void = {}
     var activatePane: () -> Void = {}
+    var commandJournalChanged: () -> Void = {}
+    var requestCommandPanel: (TerminalCommandPanelMode, UUID?) -> Bool = { _, _ in false }
+    private var highlightedCommandBlock: UUID?
+
+    func highlightCommandBlock(_ id: UUID?) {
+        highlightedCommandBlock = id
+        needsDisplay = true
+    }
+
+    func locateCommandBlock(_ id: UUID) -> Bool {
+        guard terminal.locateCommandBlock(id) else { return false }
+        highlightCommandBlock(id)
+        refresh()
+        return true
+    }
+
+    func copyCommandBlock(_ id: UUID, image: Bool, imagePasteboard: NSPasteboard? = nil) async -> ClipboardCopyResult {
+        guard let text = terminal.commandBlockText(id), !text.isEmpty else {
+            return .failed(L("命令块内容已超出滚屏范围或复制上限。"))
+        }
+        guard let center = copyCenter else {
+            return .failed(L("复制脱敏服务不可用，未写入剪贴板；原有剪贴板内容保持不变。"))
+        }
+        let writer: ((String) -> Bool)? = image ? { [weak self] redacted in
+            self?.writeCommandImage(redacted, pasteboard: imagePasteboard ?? .general) ?? false
+        } : nil
+        return await center.copy(text: text, sourceId: instanceId, writer: writer)
+    }
+
+    private func writeCommandImage(_ text: String, pasteboard: NSPasteboard) -> Bool {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font, .foregroundColor: palette.foregroundNSColor
+        ]
+        let content = NSAttributedString(string: text, attributes: attributes)
+        let width = min(CGFloat(1024), max(280, bounds.width))
+        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        let measured = content.boundingRect(with: NSSize(width: width - 32, height: .greatestFiniteMagnitude), options: options)
+        let height = ceil(measured.height) + 32
+        guard height <= 4096 else { return false }
+        let image = NSImage(size: NSSize(width: width, height: max(height, 48)), flipped: false) { rect in
+            self.palette.backgroundNSColor.setFill()
+            rect.fill()
+            content.draw(with: rect.insetBy(dx: 16, dy: 16), options: options)
+            return true
+        }
+        guard let tiff = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff),
+              let png = bitmap.representation(using: .png, properties: [:]) else { return false }
+        pasteboard.clearContents()
+        return pasteboard.setData(png, forType: .png)
+    }
     /// Carries selected terminal text into the execution window as a draft,
     /// without executing it. Set by the workspace that owns the session.
     var runSelection: ((String) -> Void)?
@@ -120,6 +173,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     func feed(_ data: Data) {
         terminal.feed(data)
         flushReplies()
+        commandJournalChanged()
         refresh()
     }
 
@@ -166,6 +220,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             resizePTY(dimensions.0, dimensions.1)
         }
         flushReplies()
+        commandJournalChanged()
         refresh()
     }
 
@@ -204,6 +259,15 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let defaultForeground = palette.foregroundNSColor
         defaultBackground.setFill()
         damage.fill()
+
+        for range in terminal.visibleCommandRanges() {
+            let selected = range.id == highlightedCommandBlock
+            let color = selected ? NSColor.controlAccentColor : palette.foregroundNSColor.withAlphaComponent(0.35)
+            color.setFill()
+            let y = inset + CGFloat(range.firstRow) * cellHeight
+            NSRect(x: 2, y: y + 1, width: selected ? 4 : 2,
+                   height: max(2, CGFloat(range.lastRow - range.firstRow + 1) * cellHeight - 2)).fill()
+        }
 
         for (y, row) in frame.grid.enumerated() {
             let rowRect = box(x: 0, y: y)
@@ -346,6 +410,8 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             if focused != reportedFocus {
                 reportedFocus = focused
                 let report = terminal.focusReport(focused: focused)
+                // A focus-loss report must reach the old pane after the tab
+                // has marked it invisible. It is a terminal protocol reply.
                 if !report.isEmpty { sendTerminalReply(report) }
                 needsDisplay = true
             }
@@ -366,6 +432,15 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         if remoteDrag {
             sendMouse(event, action: GHOSTTY_MOUSE_ACTION_PRESS, button: GHOSTTY_MOUSE_BUTTON_LEFT)
             return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        if point.x >= 0, point.x < inset, point.y >= inset {
+            let row = Int((point.y - inset) / cellHeight)
+            if let block = terminal.visibleCommandRanges().last(where: { $0.firstRow <= row && row <= $0.lastRow }),
+               requestCommandPanel(.blocks, block.id) {
+                highlightCommandBlock(block.id)
+                return
+            }
         }
         selectionDrag = true
         select(with: event, type: GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS)
@@ -416,7 +491,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let report = terminal.mouse(action: action, button: button,
             position: .init(x: Float(point.x * scale), y: Float(point.y * scale)),
             geometry: size, modifiers: modifiers, buttonPressed: remoteDrag)
-        if !report.isEmpty { sendUserInput(report) }
+        if !report.isEmpty { (sendUserControl ?? sendUserInput)(report) }
     }
 
     private func select(with event: NSEvent, type: GhosttySelectionGestureEventType) {
@@ -504,7 +579,32 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let selectAllItem = NSMenuItem(title: L("全选"), action: #selector(selectAll(_:)), keyEquivalent: "")
         selectAllItem.target = self
         menu.addItem(selectAllItem)
+        menu.addItem(.separator())
+        let blocks = NSMenuItem(title: L("命令块"), action: #selector(openBlocks(_:)), keyEquivalent: "")
+        blocks.target = self
+        menu.addItem(blocks)
+        let history = NSMenuItem(title: L("搜索命令历史"), action: #selector(openHistory(_:)), keyEquivalent: "")
+        history.target = self
+        menu.addItem(history)
         return menu
+    }
+
+    @objc private func openBlocks(_ sender: Any?) {
+        activatePane()
+        _ = requestCommandPanel(.blocks, nil)
+    }
+
+    @objc private func openHistory(_ sender: Any?) {
+        activatePane()
+        _ = requestCommandPanel(.history, nil)
+    }
+
+    private func searchHistory(with event: NSEvent) -> Bool {
+        guard holdsFirstResponder, !isComposing, !terminal.mouseTracking,
+              terminal.canSearchCommandHistory,
+              event.modifierFlags.intersection([.command, .shift, .control, .option]) == .control,
+              event.charactersIgnoringModifiers?.lowercased() == "r" else { return false }
+        return requestCommandPanel(.history, nil)
     }
 
     @objc private func prefillExecution(_ sender: Any?) {
@@ -532,6 +632,8 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         /// Ghostty refused the paste outright — multi-line text with bracketed
         /// paste off is the usual cause. Zero blocks were written.
         case refused
+        /// The complete encoded paste would not fit the outgoing queue.
+        case queueRejected
         /// Ghostty accepted it but produced no output at all.
         case empty
     }
@@ -548,7 +650,14 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         guard result == GHOSTTY_SUCCESS, pasted else { return .refused }
         let writes = terminal.takeWrites()
         guard !writes.isEmpty else { return .empty }
-        for bytes in writes { emit(bytes) }
+        if let sendUserPaste {
+            guard sendUserPaste(writes) else { return .queueRejected }
+            terminal.clearSelection()
+            terminal.scroll(GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM)
+            refresh()
+        } else {
+            for bytes in writes { emit(bytes) }
+        }
         return .accepted(chunks: writes.count)
     }
 
@@ -558,6 +667,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     var isComposing: Bool { hasMarkedText() }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if searchHistory(with: event) { return true }
         guard window?.firstResponder === self,
               event.modifierFlags.intersection([.command, .shift, .control, .option]) == .command else {
             return super.performKeyEquivalent(with: event)
@@ -572,6 +682,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func keyDown(with event: NSEvent) {
+        if searchHistory(with: event) { return }
         keyEvent = event
         interpretingComposition = hasMarkedText()
         defer {
@@ -592,7 +703,8 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let data = encodedKey(event, text: text, action: action)
         guard !data.isEmpty else { return }
         if action != GHOSTTY_KEY_ACTION_RELEASE { pressedKeys.insert(event.keyCode) }
-        emit(data)
+        if action == GHOSTTY_KEY_ACTION_RELEASE { (sendUserControl ?? sendUserInput)(data) }
+        else { emit(data) }
     }
 
     private func emit(_ data: Data) {

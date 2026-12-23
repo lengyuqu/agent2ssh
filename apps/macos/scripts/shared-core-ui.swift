@@ -3,7 +3,7 @@ import ApplicationServices
 import Foundation
 
 let arguments = CommandLine.arguments
-guard (arguments.count == 3 || arguments.count == 5), let pid = Int32(arguments[1]) else { exit(2) }
+guard ([3, 4, 5].contains(arguments.count)), let pid = Int32(arguments[1]) else { exit(2) }
 let evidence = URL(fileURLWithPath: arguments[2])
 let app = AXUIElementCreateApplication(pid)
 let nsApp = NSRunningApplication(processIdentifier: pid)
@@ -176,6 +176,196 @@ func waitForFiles(_ urls: [URL]) {
     }
     fputs("Expected fixture files were not published.\n", stderr)
     exit(1)
+}
+
+
+if arguments.count == 4 {
+    let root = URL(fileURLWithPath: arguments[3])
+    let receipt = root.appendingPathComponent("ui-journal")
+    let replayCommand = "printf 'UI_%s\\n' BLOCK_OUTPUT; printf x >> ui-journal"
+    func terminalText() -> String {
+        guard let terminal = first(app, matching: { string($0, kAXIdentifierAttribute) == "terminal" }) else { return "" }
+        return string(terminal, kAXValueAttribute)
+    }
+    func waitForTerminal(_ label: String, _ predicate: (String) -> Bool) {
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if predicate(terminalText()) { return }
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        fputs("Terminal condition failed: \(label)\n", stderr)
+        exit(1)
+    }
+    func waitForReceipt(_ expected: String) {
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline && (try? Data(contentsOf: receipt)) != Data(expected.utf8) {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        guard (try? Data(contentsOf: receipt)) == Data(expected.utf8) else {
+            fputs("Unexpected number of command executions.\n", stderr)
+            exit(1)
+        }
+    }
+    func waitForPrompt() {
+        waitForTerminal("returned shell prompt") {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("poc>")
+        }
+    }
+    func waitForReplayInput() {
+        waitForTerminal("history inserted in current shell input line") { text in
+            text.split(separator: "\n").last(where: {
+                !$0.trimmingCharacters(in: .whitespaces).isEmpty
+            })?.trimmingCharacters(in: .whitespaces) == "poc> " + replayCommand
+        }
+    }
+    func ensureActive() {
+        // Accessibility can raise an already running app even when this
+        // command-line driver itself is not the frontmost process.
+        _ = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        _ = nsApp?.activate(options: [.activateAllWindows])
+        if let window = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(window) == AXUIElementGetTypeID() {
+            _ = AXUIElementPerformAction(window as! AXUIElement, kAXRaiseAction as CFString)
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while attribute(app, kAXFrontmostAttribute) as? Bool != true && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        guard attribute(app, kAXFrontmostAttribute) as? Bool == true else {
+            fputs("Fixture app did not become frontmost.\n", stderr)
+            exit(1)
+        }
+    }
+    func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
+        ensureActive()
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            event?.flags = flags
+            event?.postToPid(pid)
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+    }
+    func typeTerminal(_ text: String) {
+        ensureActive()
+        for character in text {
+            var units = Array(String(character).utf16)
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)
+            event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+            event?.postToPid(pid)
+            CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)?.postToPid(pid)
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+    }
+    func focusTerminal() {
+        ensureActive()
+        let terminal = byID("terminal")
+        guard let position = attribute(terminal, kAXPositionAttribute),
+              let dimensions = attribute(terminal, kAXSizeAttribute) else { exit(1) }
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        AXValueGetValue(position as! AXValue, .cgPoint, &point)
+        AXValueGetValue(dimensions as! AXValue, .cgSize, &size)
+        let target = CGPoint(x: point.x + size.width * 0.24, y: point.y + size.height * 0.55)
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: target, mouseButton: .left)?.postToPid(pid)
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+    }
+    press(byID("page-terminal"))
+    press(byID("host-more-poc"))
+    press(byLabel(["打开终端", "Open Terminal", "Open Terminal…"], roles: [kAXMenuItemRole, kAXButtonRole]))
+    waitForTerminal("shell prompt") { $0.contains("poc>") }
+    if first(app, matching: { string($0, kAXIdentifierAttribute) == "file-local-path" }) != nil {
+        press(enabledID("toggle-terminal-files"))
+    }
+    focusTerminal()
+    typeTerminal(replayCommand)
+    key(36)
+    waitForFiles([receipt])
+    waitForTerminal("output and returned prompt") { $0.contains("UI_BLOCK_OUTPUT") && $0.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("poc>") }
+    guard (try? Data(contentsOf: receipt)) == Data("x".utf8) else { exit(1) }
+    press(byID("open-terminal-command-blocks"))
+    screenshot("app-command-panel-open")
+    _ = byID("terminal-command-search")
+    setValue("terminal-command-search", "UI_BLOCK_OUTPUT")
+    press(byID("terminal-command-block"))
+    _ = byID("terminal-command-output")
+    screenshot("app-command-block-output-search")
+    press(byID("close-command-panel"))
+    focusTerminal()
+    key(15, flags: .maskControl)  // Control-R, physical R key
+    _ = byID("terminal-command-search")
+    typeTerminal("ui-journal")
+    _ = wait("focused history search query") { string($0, kAXIdentifierAttribute) == "terminal-command-search" &&
+        string($0, kAXValueAttribute) == "ui-journal" }
+    _ = byID("terminal-history-entry")
+    screenshot("app-command-history-search")
+    ensureActive()
+    press(enabledID("terminal-history-entry"))
+    Thread.sleep(forTimeInterval: 0.7)
+    guard (try? Data(contentsOf: receipt)) == Data("x".utf8) else {
+        fputs("History selection executed without Return.\n", stderr)
+        exit(1)
+    }
+    waitForReplayInput()
+    screenshot("app-command-history-inserted")
+    key(36)
+    waitForReceipt("xx")
+    waitForPrompt()
+
+    // Return while the native search field has focus selects the highlighted
+    // history entry. The same key must not leak into the terminal afterwards.
+    key(15, flags: .maskControl)
+    _ = byID("terminal-command-search")
+    typeTerminal("ui-journal")
+    _ = wait("history keyboard query") { string($0, kAXIdentifierAttribute) == "terminal-command-search" &&
+        string($0, kAXValueAttribute) == "ui-journal" }
+    key(36)
+    waitForReplayInput()
+    guard (try? Data(contentsOf: receipt)) == Data("xx".utf8) else {
+        fputs("Return in the history search executed the command.\n", stderr)
+        exit(1)
+    }
+    key(36)
+    waitForReceipt("xxx")
+    waitForPrompt()
+
+    // Closing search with Escape must return keyboard input to the same PTY.
+    key(15, flags: .maskControl)
+    _ = byID("terminal-command-search")
+    key(53)
+    let closeDeadline = Date().addingTimeInterval(5)
+    while first(app, matching: { string($0, kAXIdentifierAttribute) == "terminal-command-search" }) != nil &&
+            Date() < closeDeadline { Thread.sleep(forTimeInterval: 0.1) }
+    guard first(app, matching: { string($0, kAXIdentifierAttribute) == "terminal-command-search" }) == nil else {
+        fputs("Escape did not dismiss history.\n", stderr)
+        exit(1)
+    }
+    typeTerminal("printf y >> ui-journal")
+    key(36)
+    waitForReceipt("xxxy")
+    waitForPrompt()
+
+    // Search while a command is still running. The fixture gates output and
+    // completion independently, so a metadata refresh at exit cannot make
+    // this test pass.
+    typeTerminal("while [ ! -f release-ui-output ]; do sleep .1; done; printf 'LATE_%s\\n' OUTPUT; while [ ! -f release-ui-finish ]; do sleep .1; done")
+    key(36)
+    press(byID("open-terminal-command-blocks"))
+    setValue("terminal-command-search", "LATE_OUTPUT")
+    Thread.sleep(forTimeInterval: 0.4)
+    guard first(app, matching: { string($0, kAXIdentifierAttribute) == "terminal-command-block" }) == nil else {
+        fputs("Search matched the output before the program produced it.\n", stderr)
+        exit(1)
+    }
+    try! Data().write(to: root.appendingPathComponent("release-ui-output"))
+    press(byID("terminal-command-block"))
+    _ = byID("terminal-command-output")
+    screenshot("app-command-streaming-search")
+    try! Data().write(to: root.appendingPathComponent("release-ui-finish"))
+    press(byID("close-command-panel"))
+    waitForPrompt()
+    print("PASS actual command output search while running, Control-R, click and keyboard insertion without submit, Escape focus, explicit Return executes once")
+    exit(0)
 }
 
 if arguments.count == 5 {

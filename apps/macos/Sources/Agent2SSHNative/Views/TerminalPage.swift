@@ -366,6 +366,18 @@ private struct TerminalTabBar: View {
             splitMenu
             SnippetMenu(workspace: workspace, pageDisplayed: workspace.tabs.displayed)
             filesButton
+            Button(L("命令块"), systemImage: "square.stack") {
+                workspace.terminal?.openCommandPanel(.blocks)
+            }
+            .disabled(workspace.terminal == nil)
+            .help(L("命令块"))
+            .accessibilityIdentifier("open-terminal-command-blocks")
+            Button(L("搜索命令历史"), systemImage: "clock.arrow.circlepath") {
+                workspace.terminal?.openCommandPanel(.history)
+            }
+            .disabled(workspace.terminal == nil)
+            .help(L("搜索命令历史 · Control-R"))
+            .accessibilityIdentifier("open-terminal-command-history")
             Menu {
                 Button(L("命名当前标签页…")) { renaming = workspace.tabs.currentTab }
                     .accessibilityIdentifier("rename-current-tab")
