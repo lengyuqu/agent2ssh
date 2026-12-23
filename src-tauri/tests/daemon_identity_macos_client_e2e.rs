@@ -1,5 +1,7 @@
 #![cfg(all(target_os = "macos", feature = "daemon"))]
 //! The production client may send only hello until object binding is proved.
+#[path = "common/mac_http_capture.rs"]
+mod mac_http_capture;
 use agent2ssh::daemon_identity::{macos, macos_client, read_hello, write_hello, HelloFrame};
 use std::{
     io::{Read, Write},
@@ -594,16 +596,11 @@ fn same_pid_exec_blocks_explicit_legacy_http_before_token() {
         while !stop_worker.load(Ordering::SeqCst) {
             match server.accept() {
                 Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(2)))
-                        .unwrap();
-                    let mut bytes = [0u8; 4096];
-                    let n = stream.read(&mut bytes).unwrap_or(0);
-                    captured_worker
-                        .lock()
-                        .unwrap()
-                        .push(String::from_utf8_lossy(&bytes[..n]).to_string());
+                    let Some(request) = mac_http_capture::capture_request(&mut stream).unwrap()
+                    else {
+                        continue;
+                    };
+                    captured_worker.lock().unwrap().push(request);
                     let body =
                         serde_json::json!({"ok":true,"pid":pid,"config_dir":config}).to_string();
                     let _ = write!(
@@ -652,6 +649,7 @@ fn same_pid_exec_blocks_explicit_legacy_http_before_token() {
         requests
             .iter()
             .all(|request| request.starts_with("GET /health ")
+                && request.contains("\r\n\r\n")
                 && !request.to_ascii_lowercase().contains("authorization:")
                 && !request.contains(token)),
         "{requests:?}"

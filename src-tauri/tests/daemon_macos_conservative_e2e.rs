@@ -1,5 +1,7 @@
 #![cfg(all(feature = "daemon", target_os = "macos"))]
 //! macOS conservative stop/recovery against real isolated processes.
+#[path = "common/mac_http_capture.rs"]
+mod mac_http_capture;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::symlink;
@@ -637,15 +639,11 @@ fn legacy_stop_refuses_conflicting_ipc_before_sending_http_token() {
         while !done.load(Ordering::SeqCst) {
             match front.accept() {
                 Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(2)))
-                        .unwrap();
-                    let mut buf = [0u8; 4096];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    copy.lock()
-                        .unwrap()
-                        .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                    let Some(request) = mac_http_capture::capture_request(&mut stream).unwrap()
+                    else {
+                        continue;
+                    };
+                    copy.lock().unwrap().push(request);
                     let body =
                         serde_json::json!({"ok":true,"pid":pid,"config_dir":config}).to_string();
                     let _ = write!(
@@ -678,9 +676,13 @@ fn legacy_stop_refuses_conflicting_ipc_before_sending_http_token() {
     assert!(child.0.try_wait().unwrap().is_none());
     let requests = captured.lock().unwrap();
     assert!(!requests.is_empty());
-    assert!(requests.iter().all(|r| !r.contains(TOKEN)
-        && !r.to_ascii_lowercase().contains("authorization:")
-        && r.starts_with("GET /health ")));
+    assert!(
+        requests.iter().all(|r| !r.contains(TOKEN)
+            && !r.to_ascii_lowercase().contains("authorization:")
+            && r.starts_with("GET /health ")
+            && r.contains("\r\n\r\n")),
+        "{requests:?}"
+    );
 }
 
 #[test]

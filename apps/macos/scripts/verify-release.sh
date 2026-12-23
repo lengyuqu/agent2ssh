@@ -9,6 +9,7 @@ mkdir -p "$1"
 output="$(cd "$1" && pwd -P)"
 revision="$2"
 project="$(cd "$(dirname "$0")/.." && pwd -P)"
+source "$project/scripts/localization-bundle.sh"
 repo="$(cd "$project/../.." && pwd -P)"
 cd "$repo"
 
@@ -51,6 +52,8 @@ checksum="$(sed -nE 's/^[[:space:]]+checksum: "([0-9a-f]{64})"$/\1/p' "$project/
     shasum -a 256 apps/macos/Package.swift src-tauri/Cargo.lock
 } | tee "$output/build-info.txt"
 
+# Exercise both SwiftPM bundle layouts before building the native package.
+"$project/scripts/test-localization-bundle.sh"
 # SwiftPM checks the manifest's SHA-256 when downloading the binary target.
 swift test --package-path "$project" --cache-path "$scratch/swift-cache" --disable-automatic-resolution
 app="$scratch/Agent2SSH Native.app"
@@ -91,9 +94,9 @@ version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plis
 # Appearance localization resources must be inside the packaged app, not only
 # in the SwiftPM build directory.
 bundle="$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
-en_table="$bundle/Contents/Resources/en.lproj/Localizable.strings"
-zh_table="$bundle/Contents/Resources/zh-Hans.lproj/Localizable.strings"
-test -f "$en_table" && test -f "$zh_table"
+resource_root="$(localization_resource_root "$bundle")"
+en_table="$resource_root/en.lproj/Localizable.strings"
+zh_table="$resource_root/zh-Hans.lproj/Localizable.strings"
 en_count="$(grep -c '";$' "$en_table")"
 zh_count="$(grep -c '";$' "$zh_table")"
 [[ "$en_count" -ge 3000 && "$en_count" == "$zh_count" ]]
@@ -114,12 +117,14 @@ unpacked="$scratch/unpacked/Agent2SSH Native.app"
 codesign --verify --deep --strict --verbose=2 "$unpacked" 2>&1 | tee -a "$output/signature.txt"
 diff -qr "$app" "$unpacked"
 unpacked_bundle="$unpacked/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
-test -f "$unpacked_bundle/Contents/Resources/en.lproj/Localizable.strings"
-test -f "$unpacked_bundle/Contents/Resources/zh-Hans.lproj/Localizable.strings"
-grep -q '"外观" = "Appearance";' "$unpacked_bundle/Contents/Resources/en.lproj/Localizable.strings"
+unpacked_root="$(localization_resource_root "$unpacked_bundle")"
+unpacked_en="$unpacked_root/en.lproj/Localizable.strings"
+unpacked_zh="$unpacked_root/zh-Hans.lproj/Localizable.strings"
+grep -q '"外观" = "Appearance";' "$unpacked_en"
+grep -q '"外观" = "外观";' "$unpacked_zh"
 printf 'Localization resources survived archive round-trip: en=%s zh-Hans=%s\n' \
-    "$(grep -c '";$' "$unpacked_bundle/Contents/Resources/en.lproj/Localizable.strings")" \
-    "$(grep -c '";$' "$unpacked_bundle/Contents/Resources/zh-Hans.lproj/Localizable.strings")" \
+    "$(grep -c '";$' "$unpacked_en")" \
+    "$(grep -c '";$' "$unpacked_zh")" \
     | tee -a "$output/localization.txt"
 (
     cd "$unpacked"

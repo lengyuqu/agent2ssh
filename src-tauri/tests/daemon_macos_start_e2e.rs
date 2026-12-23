@@ -1,6 +1,8 @@
 #![cfg(all(target_os = "macos", feature = "daemon"))]
 //! Isolated macOS start/reuse checks: a forged HTTP endpoint must never see
 //! the synthetic admin token. No real user configuration is used.
+#[path = "common/mac_http_capture.rs"]
+mod mac_http_capture;
 use agent2ssh::daemon_control::{
     daemon_matches_config, daemon_pid_state, start_daemon_background, DaemonPidState,
 };
@@ -67,13 +69,11 @@ impl Fake {
             while !done.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut s, _)) => {
-                        s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-                        let mut buf = [0u8; 4096];
-                        let n = s.read(&mut buf).unwrap_or(0);
-                        captured
-                            .lock()
-                            .unwrap()
-                            .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                        let Some(request) = mac_http_capture::capture_request(&mut s).unwrap()
+                        else {
+                            continue;
+                        };
+                        captured.lock().unwrap().push(request);
                         let body = serde_json::json!({"ok":true,"pid":pid,"config_dir":config})
                             .to_string();
                         let _ = write!(
@@ -107,6 +107,50 @@ impl Drop for Fake {
     }
 }
 #[test]
+fn fake_http_capture_keeps_fragmented_headers_and_ignores_empty_connections() {
+    use std::net::{Shutdown, TcpStream};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let sender = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.write_all(b"GET /hea").unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+        stream
+            .write_all(b"lth HTTP/1.1\r\nAuthorization: Bearer synthetic\r\n\r\n")
+            .unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+    });
+    let accept = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                Err(error) => panic!("fixture accept: {error}"),
+            }
+        }
+    };
+    let request = mac_http_capture::capture_request(&mut accept())
+        .unwrap()
+        .unwrap();
+    sender.join().unwrap();
+    assert_eq!(
+        request,
+        "GET /health HTTP/1.1\r\nAuthorization: Bearer synthetic\r\n\r\n"
+    );
+    drop(TcpStream::connect(address).unwrap());
+    assert!(mac_http_capture::capture_request(&mut accept())
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 #[serial_test::serial]
 fn forged_live_pid_cannot_receive_token_or_be_reused() {
     let dir = tempfile::Builder::new()
@@ -139,7 +183,10 @@ fn forged_live_pid_cannot_receive_token_or_be_reused() {
     for request in requests.iter() {
         assert!(!request.contains(TOKEN));
         assert!(!request.to_ascii_lowercase().contains("authorization:"));
-        assert!(request.starts_with("GET /health "));
+        assert!(
+            request.starts_with("GET /health ") && request.contains("\r\n\r\n"),
+            "unexpected request: {request:?}"
+        );
     }
 }
 fn send(s: &mut UnixStream, value: serde_json::Value) {
@@ -248,13 +295,10 @@ fn forged_child_health_without_published_instance_never_receives_token() {
         while !done.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut s, _)) => {
-                    s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-                    let mut buf = [0u8; 4096];
-                    let n = s.read(&mut buf).unwrap_or(0);
-                    captured
-                        .lock()
-                        .unwrap()
-                        .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                    let Some(request) = mac_http_capture::capture_request(&mut s).unwrap() else {
+                        continue;
+                    };
+                    captured.lock().unwrap().push(request);
                     let body = std::fs::read_to_string(&child_pid_path)
                         .ok()
                         .and_then(|p| p.parse::<u32>().ok())
@@ -284,9 +328,13 @@ fn forged_child_health_without_published_instance_never_receives_token() {
     assert!(!dir.path().join("daemon.pid").exists());
     let requests = requests.lock().unwrap();
     assert!(requests.len() > 1);
-    assert!(requests
-        .iter()
-        .all(|r| !r.contains(TOKEN) && !r.to_ascii_lowercase().contains("authorization:")));
+    assert!(
+        requests.iter().all(|r| !r.contains(TOKEN)
+            && !r.to_ascii_lowercase().contains("authorization:")
+            && r.starts_with("GET /health ")
+            && r.contains("\r\n\r\n")),
+        "{requests:?}"
+    );
 }
 
 #[test]
