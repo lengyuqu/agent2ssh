@@ -53,8 +53,6 @@ const SPILL_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// How far a cut may move to land on a line boundary.
 const LINE_SNAP_BYTES: usize = 512;
-/// How many host aliases an unknown-host hint lists.
-const HOST_HINT_LIMIT: usize = 30;
 
 /// The inline bound for one call: the caller's `max_output_bytes`, else the
 /// harness-wide override, else the default.
@@ -423,31 +421,6 @@ pub(super) fn tool_success_formatted(
     )
 }
 
-fn known_hosts_hint() -> String {
-    let mut names: Vec<String> = agent2ssh::list_hosts_core()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|host| host.name)
-        .collect();
-    names.sort();
-    if names.is_empty() {
-        return "No SSH hosts are configured. Add one with ssh_add_host or ssh_import_config. \
-                To run on this machine use local_exec with host 'local'."
-            .to_string();
-    }
-    let total = names.len();
-    names.truncate(HOST_HINT_LIMIT);
-    let more = if total > names.len() {
-        format!(" (and {} more — call ssh_list_hosts)", total - names.len())
-    } else {
-        String::new()
-    };
-    format!(
-        "Configured hosts: {}{more}. Pass one of these aliases as `host`.",
-        names.join(", ")
-    )
-}
-
 /// A stable code for a failure, and the next step where there is one.
 ///
 /// A failure that was constructed with a code keeps it. The rest are still
@@ -460,7 +433,7 @@ fn classify(error: &McpError) -> (&'static str, Option<String>) {
         .unwrap_or_else(|| agent2ssh::error_codes::code_for_message(&error.message));
 
     let hint = error.hint.clone().or_else(|| match code {
-        "host_not_found" => Some(known_hosts_hint()),
+        "host_not_found" => None,
         "force_required" => Some(
             "This command is classified high risk. Tell the user exactly what it does, and \
              retry with force=true only after they confirm."
@@ -513,8 +486,21 @@ fn classify(error: &McpError) -> (&'static str, Option<String>) {
 /// then the hint, then — for a timeout — whatever the command printed before
 /// its deadline.
 pub(super) fn tool_failure(error: &McpError, cap: usize) -> Value {
-    let (code, hint) = classify(error);
+    let (code, mut hint) = classify(error);
     let mut details = error.details.clone().unwrap_or_default();
+    if code == "host_not_found" && hint.is_none() {
+        if let Some(suggestions) = details.get("host_suggestions").cloned().and_then(|value| {
+            serde_json::from_value::<agent2ssh::host_suggestions::HostSuggestions>(value).ok()
+        }) {
+            hint = Some(suggestions.hint());
+        } else if let Some(alias) = agent2ssh::host_suggestions::alias_from_error(&error.message) {
+            let suggestions = agent2ssh::host_suggestions::local_suggestions(alias);
+            hint = Some(suggestions.hint());
+            details.insert("host_suggestions".into(), json!(suggestions));
+        } else {
+            hint = Some("Call ssh_list_hosts to find the configured alias.".into());
+        }
+    }
     let mut shaped = Value::Object(std::mem::take(&mut details));
     shape_outputs(&mut shaped, cap);
     let details = shaped.as_object().cloned().unwrap_or_default();

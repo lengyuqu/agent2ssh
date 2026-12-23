@@ -327,22 +327,26 @@ pub fn get_daemon_with_scope(alias: &str) -> Result<(String, Option<String>, Opt
     Err(anyhow!("daemon '{}' not found in remotes", alias))
 }
 
-pub async fn remote_host_tags(url: &str, token: &str, host_name: &str) -> Result<Vec<String>> {
+/// List the profiles the remote bearer is allowed to observe.
+pub async fn remote_hosts(url: &str, token: &str) -> Result<Vec<HostProfile>> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()?;
-    let hosts = client
+    Ok(client
         .get(format!("{}/hosts", url.trim_end_matches('/')))
         .bearer_auth(token)
         .send()
         .await?
         .error_for_status()?
         .json::<Vec<HostProfile>>()
-        .await?;
+        .await?)
+}
 
-    hosts
+pub async fn remote_host_tags(url: &str, token: &str, host_name: &str) -> Result<Vec<String>> {
+    remote_hosts(url, token)
+        .await?
         .into_iter()
-        .find(|host| host.name.eq_ignore_ascii_case(host_name))
+        .find(|host| host.name == host_name)
         .map(|host| host.tags)
         .ok_or_else(|| anyhow!("host '{}' not found on remote daemon", host_name))
 }
@@ -354,15 +358,41 @@ pub async fn tags_for_remote_scope_check(
     host_name: &str,
     fallback_tags: Vec<String>,
 ) -> Result<Vec<String>> {
+    tags_for_remote_scope_check_visible(scope, url, token, host_name, fallback_tags, |_| true).await
+}
+
+pub async fn tags_for_remote_scope_check_visible(
+    scope: &Option<DaemonScope>,
+    url: &str,
+    token: &str,
+    host_name: &str,
+    fallback_tags: Vec<String>,
+    visible: impl Fn(&HostProfile) -> bool,
+) -> Result<Vec<String>> {
     let needs_remote_tags = scope
         .as_ref()
-        .map(|scope| !scope.allowed_tags.is_empty())
-        .unwrap_or(false);
-    if needs_remote_tags {
-        remote_host_tags(url, token, host_name).await
-    } else {
-        Ok(fallback_tags)
+        .is_some_and(|scope| !scope.allowed_tags.is_empty());
+    if !needs_remote_tags {
+        return Ok(fallback_tags);
     }
+    let hosts = remote_hosts(url, token).await?;
+    if let Some(host) = hosts.iter().find(|host| host.name == host_name) {
+        return Ok(host.tags.clone());
+    }
+    let names = hosts
+        .into_iter()
+        .filter(|host| {
+            scope
+                .as_ref()
+                .is_none_or(|scope| daemon_scope_allows_host(scope, &host.name, &host.tags))
+        })
+        .filter(visible)
+        .map(|host| host.name);
+    Err(crate::host_suggestions::RemoteUnknownHost {
+        name: host_name.into(),
+        suggestions: crate::host_suggestions::suggest_host_names(host_name, names),
+    }
+    .into())
 }
 
 /// Read the local daemon token from ~/.agent2ssh/daemon.token

@@ -83,6 +83,20 @@ describe("NetcattyImportDialog", () => {
     expect(await screen.findByText(/2 host\(s\)/)).toBeTruthy();
   });
 
+  it("binds confirmation to the returned preview token", async () => {
+    mockApi.openDialog.mockResolvedValue("/tmp/backup.json");
+    mockApi.netcattyImport
+      .mockResolvedValueOnce(makeReport({ dryRun: true, planToken: "preview-token" }))
+      .mockResolvedValueOnce(makeReport({ dryRun: false }));
+    renderDialog();
+    fireEvent.click(screen.getByRole("button", { name: "Choose backup file…" }));
+    await screen.findByText(/2 host\(s\)/);
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
+    await waitFor(() => expect(mockApi.netcattyImport).toHaveBeenLastCalledWith("/tmp/backup.json", {
+      dryRun: false, skipCredentials: false, expectedPlan: "preview-token",
+    }));
+  });
+
   it("imports for real only after the user confirms the preview", async () => {
     mockApi.openDialog.mockResolvedValue("/tmp/backup.json");
     mockApi.netcattyImport
@@ -111,7 +125,8 @@ describe("NetcattyImportDialog", () => {
   it("passes the skip-credentials choice through to both calls", async () => {
     mockApi.openDialog.mockResolvedValue("/tmp/backup.json");
     mockApi.netcattyImport
-      .mockResolvedValueOnce(makeReport({ dryRun: true }))
+      .mockResolvedValueOnce(makeReport({ dryRun: true, planToken: "credentials" }))
+      .mockResolvedValueOnce(makeReport({ dryRun: true, planToken: "hosts-only", keysWritten: [] }))
       .mockResolvedValueOnce(makeReport({ dryRun: false, passwordsSealed: 0 }));
     renderDialog();
 
@@ -121,14 +136,40 @@ describe("NetcattyImportDialog", () => {
     fireEvent.click(
       screen.getByLabelText("Import hosts only — leave passwords and private keys behind")
     );
+    await screen.findByText(/0 private key\(s\)/);
+    expect(mockApi.netcattyImport).toHaveBeenLastCalledWith("/tmp/backup.json", {
+      dryRun: true, skipCredentials: true,
+    });
     fireEvent.click(screen.getByRole("button", { name: "Import" }));
 
     await waitFor(() =>
       expect(mockApi.netcattyImport).toHaveBeenLastCalledWith("/tmp/backup.json", {
         dryRun: false,
         skipCredentials: true,
+        expectedPlan: "hosts-only",
       })
     );
+  });
+
+  it("requires another confirmation after a stale plan and reuses the picked file", async () => {
+    mockApi.openDialog.mockResolvedValue("/tmp/backup.json");
+    mockApi.netcattyImport
+      .mockResolvedValueOnce(makeReport({ dryRun: true, planToken: "first" }))
+      .mockRejectedValueOnce("Netcatty import plan changed; preview again")
+      .mockResolvedValueOnce(makeReport({ dryRun: true, planToken: "second", hostsImported: ["changed"] }))
+      .mockResolvedValueOnce(makeReport({ dryRun: false }));
+    const { onImported } = renderDialog();
+    fireEvent.click(screen.getByRole("button", { name: "Choose backup file…" }));
+    await screen.findByText(/2 host\(s\)/);
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
+    await screen.findByText(/1 host\(s\)/);
+    expect(mockApi.openDialog).toHaveBeenCalledTimes(1);
+    expect(mockApi.netcattyImport).toHaveBeenCalledTimes(3);
+    expect(onImported).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
+    await waitFor(() => expect(mockApi.netcattyImport).toHaveBeenLastCalledWith("/tmp/backup.json", {
+      dryRun: false, skipCredentials: false, expectedPlan: "second",
+    }));
   });
 
   it("surfaces a locked-store refusal instead of pretending the import worked", async () => {

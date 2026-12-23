@@ -434,3 +434,431 @@ fn netcatty_concurrent_imports_do_not_overwrite_the_same_new_alias_or_key() {
         );
     }
 }
+
+#[test]
+fn batch4_netcatty_35_source_32_target_reconciles_every_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let config = root.join("batch4-reconcile");
+    std::fs::create_dir_all(&config).unwrap();
+    let mut source = Vec::new();
+    let mut target = Vec::new();
+    for index in 0..32 {
+        let alias = format!("host-{index:02}");
+        let address = format!("192.0.2.{}", index + 1);
+        source.push(serde_json::json!({"id":format!("source-{index}"),"label":alias,"hostname":address,"username":"fixture"}));
+        target.push(serde_json::json!({"name":alias,"host":address,"user":"fixture"}));
+    }
+    source.extend([
+        serde_json::json!({"id":"extra-a","label":"host-01","hostname":"198.51.100.2","username":"fixture"}),
+        serde_json::json!({"id":"extra-b","label":"host-02","hostname":"192.0.2.3","username":"different"}),
+        serde_json::json!({"id":"extra-c","label":"缺失依赖","hostname":"198.51.100.3","username":"fixture","hostChain":{"hostIds":["not-in-backup"]}}),
+    ]);
+    let backup = root.join("35.json");
+    std::fs::write(
+        config.join("hosts.json"),
+        serde_json::json!({"hosts":target}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(&backup, serde_json::json!({"hosts":source}).to_string()).unwrap();
+    let run = |args: &[&str]| {
+        let output = cli(root, "batch4-reconcile")
+            .args(["host", "import-netcatty"])
+            .arg(&backup)
+            .args(["--skip-credentials", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let initial = std::fs::read(config.join("hosts.json")).unwrap();
+    let preview = run(&["--dry-run"]);
+    assert_eq!(preview["hostsPlanned"], 35);
+    assert_eq!(preview["hostsDispositions"].as_array().unwrap().len(), 35);
+    assert_eq!(
+        preview["hostsSkippedExisting"].as_array().unwrap().len(),
+        32
+    );
+    assert_eq!(preview["hostsImported"].as_array().unwrap().len(), 3);
+    assert!(preview["warnings"].to_string().contains("not-in-backup"));
+    assert_eq!(std::fs::read(config.join("hosts.json")).unwrap(), initial);
+    let apply = run(&["--expected-plan", preview["planToken"].as_str().unwrap()]);
+    assert_eq!(apply["hostsDispositions"], preview["hostsDispositions"]);
+    let reread: Value =
+        serde_json::from_slice(&std::fs::read(config.join("hosts.json")).unwrap()).unwrap();
+    assert_eq!(reread["hosts"].as_array().unwrap().len(), 35);
+    assert_eq!(run(&[])["hostsImported"], serde_json::json!([]));
+}
+
+#[test]
+fn batch4_incremental_preview_stale_target_selection_and_conflict_resolution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let config = root.join("batch4-incremental");
+    let backup = root.join("incremental.json");
+    let mut payload = serde_json::json!({"hosts":[
+        {"id":"a","label":"alpha","hostname":"192.0.2.1","username":"fixture"},
+        {"id":"b","label":"beta","hostname":"192.0.2.2","username":"fixture"}
+    ]});
+    let save_source = |payload: &Value| std::fs::write(&backup, payload.to_string()).unwrap();
+    save_source(&payload);
+    let invoke = |args: &[&str]| {
+        cli(root, "batch4-incremental")
+            .args(["host", "import-netcatty"])
+            .arg(&backup)
+            .args(["--incremental", "--json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let run = |args: &[&str]| {
+        let out = invoke(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let preview = run(&["--dry-run"]);
+    assert!(!config.join("hosts.json").exists());
+    let out = run(&["--expected-plan", preview["planToken"].as_str().unwrap()]);
+    assert_eq!(out["hostsImported"], serde_json::json!(["alpha", "beta"]));
+    let reread = || {
+        serde_json::from_slice::<Value>(&std::fs::read(config.join("hosts.json")).unwrap()).unwrap()
+    };
+    let before = reread();
+    assert_eq!(before["netcatty_origins"].as_object().unwrap().len(), 2);
+
+    payload["hosts"][0]["hostname"] = serde_json::json!("192.0.2.10");
+    save_source(&payload);
+    let changed = run(&["--dry-run"]);
+    assert_eq!(changed["hostsUpdated"], serde_json::json!(["alpha"]));
+    assert_eq!(changed["hostsSkippedExisting"], serde_json::json!(["beta"]));
+    let mut edited = reread();
+    edited["hosts"][1]["owner"] = serde_json::json!("local-owner");
+    std::fs::write(config.join("hosts.json"), edited.to_string()).unwrap();
+    let stale = invoke(&["--expected-plan", changed["planToken"].as_str().unwrap()]);
+    assert!(!stale.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stale.stdout).unwrap()["error"]["code"],
+        "import_plan_changed"
+    );
+    assert_eq!(reread(), edited);
+    let renewed = run(&["--dry-run"]);
+    run(&[
+        "--expected-plan",
+        renewed["planToken"].as_str().unwrap(),
+        "--select",
+        "0",
+    ]);
+    let applied = reread();
+    assert_eq!(applied["hosts"][0]["host"], "192.0.2.10");
+    assert_eq!(applied["hosts"][1], edited["hosts"][1]);
+
+    // A local edit to a managed field and a source edit are a real conflict.
+    let mut local = reread();
+    local["hosts"][0]["user"] = serde_json::json!("local-user");
+    local["hosts"][0]["ai_allowed"] = serde_json::json!(false);
+    std::fs::write(config.join("hosts.json"), local.to_string()).unwrap();
+    payload["hosts"][0]["hostname"] = serde_json::json!("192.0.2.11");
+    save_source(&payload);
+    let conflict = run(&["--dry-run"]);
+    assert_eq!(conflict["hostsConflicts"], serde_json::json!([0]));
+    let overwrite = run(&[
+        "--expected-plan",
+        conflict["planToken"].as_str().unwrap(),
+        "--select",
+        "0",
+        "--overwrite-conflict",
+        "0",
+    ]);
+    assert_eq!(overwrite["hostsUpdated"], serde_json::json!(["alpha"]));
+    let applied = reread();
+    assert_eq!(applied["hosts"][0]["host"], "192.0.2.11");
+    assert_eq!(applied["hosts"][0]["user"], "fixture");
+    assert_eq!(applied["hosts"][0]["ai_allowed"], false);
+    assert_eq!(applied["hosts"][1], local["hosts"][1]);
+
+    // Selecting a child without its new jump dependency must not create a
+    // broken direct route, write any key, or create related groups.
+    payload["keys"] = serde_json::json!([{"id":"child-key","label":"child-key","privateKey":"synthetic-private-key"}]);
+    payload["hosts"].as_array_mut().unwrap().extend([
+        serde_json::json!({"id":"c","label":"child","hostname":"192.0.2.3","group":"selected-group","identityFileId":"child-key","hostChain":{"hostIds":["d"]}}),
+        serde_json::json!({"id":"d","label":"jump","hostname":"192.0.2.4"})
+    ]);
+    save_source(&payload);
+    let plan = run(&["--dry-run"]);
+    let token = plan["planToken"].as_str().unwrap();
+    let blocked = run(&["--expected-plan", token, "--select", "2"]);
+    assert_eq!(blocked["hostsConflicts"], serde_json::json!([2]));
+    assert_eq!(blocked["keysWritten"], serde_json::json!([]));
+    assert_eq!(reread(), applied);
+    let chosen = run(&["--expected-plan", token, "--select", "2,3"]);
+    assert_eq!(
+        chosen["hostsImported"],
+        serde_json::json!(["child", "jump"])
+    );
+    assert_eq!(chosen["keysWritten"], serde_json::json!(["child-key"]));
+    let saved = reread();
+    assert_eq!(
+        saved["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == "child")
+            .unwrap()["jump_host"],
+        "jump"
+    );
+    assert_eq!(
+        saved["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == "alpha")
+            .unwrap()["ai_allowed"],
+        false
+    );
+    assert_eq!(run(&["--dry-run"])["hostsUpdated"], serde_json::json!([]));
+}
+
+#[test]
+fn batch4_imported_key_passphrase_is_sealed_and_not_in_preview_report() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    keychain(root);
+    let backup = root.join("credential-key.json");
+    let passphrase = "synthetic-passphrase-marker";
+    let payload = serde_json::json!({"keys":[{"id":"key","label":"fixture-key","privateKey":"synthetic-key-material","passphrase":passphrase}],
+        "hosts":[{"id":"host","label":"fixture-host","hostname":"192.0.2.42","identityFileId":"key"}]});
+    std::fs::write(&backup, payload.to_string()).unwrap();
+    let preview = cli(root, "key-passphrase")
+        .args(["host", "import-netcatty"])
+        .arg(&backup)
+        .args(["--incremental", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert!(preview.status.success());
+    assert!(!String::from_utf8_lossy(&preview.stdout).contains(passphrase));
+    let preview: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    let applied = cli(root, "key-passphrase")
+        .args(["host", "import-netcatty"])
+        .arg(&backup)
+        .args([
+            "--incremental",
+            "--expected-plan",
+            preview["planToken"].as_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&applied.stdout).contains(passphrase));
+    let report: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(report["passphrasesSealed"], 1);
+    let disk = std::fs::read_to_string(root.join("key-passphrase").join("hosts.json")).unwrap();
+    assert!(!disk.contains(passphrase));
+    let config: Value = serde_json::from_str(&disk).unwrap();
+    assert!(config["hosts"][0]["passphrase"]
+        .as_str()
+        .unwrap()
+        .starts_with("$agent2ssh-secret$"));
+}
+
+fn batch4_review_import(root: &Path, profile: &str, backup: &Path, args: &[&str]) -> Value {
+    let result = cli(root, profile)
+        .args(["host", "import-netcatty"])
+        .arg(backup)
+        .args(["--incremental", "--json"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+#[test]
+fn batch4_review_resolves_inherited_routes_and_identity_or_reports_unrepresentable_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    keychain(root);
+    let backup = root.join("routes.json");
+    let payload = serde_json::json!({
+        "keys":[
+            {"id":"attached","label":"fixture-key","privateKey":"synthetic-private-material","passphrase":"synthetic-phrase"},
+            {"id":"blocked","label":"blocked-key","privateKey":"synthetic-blocked-material"}
+        ],
+        "identities":[{"id":"identity","username":"identity-user","authMethod":"key","keyId":"attached"}],
+        "groupConfigs":[
+            {"path":"route", "hostChain":{"hostIds":["gateway","second"]},"port":2201,"identityId":"identity"},
+            {"path":"route/child","startupCommand":"echo fixture"},
+            {"path":"proxy","proxyProfileId":"unsupported-proxy"}
+        ],
+        "hosts":[
+            {"id":"gateway","label":"gateway","hostname":"192.0.2.1"},
+            {"id":"second","label":"second","hostname":"192.0.2.2","hostChain":{"hostIds":["gateway"]}},
+            {"id":"target","label":"target","hostname":"192.0.2.3","group":"route/child"},
+            {"id":"flat","label":"flat","hostname":"192.0.2.4"},
+            {"id":"bad-chain","label":"bad-chain","hostname":"192.0.2.5","hostChain":{"hostIds":["gateway","flat"]}},
+            {"id":"proxied","label":"proxied","hostname":"192.0.2.6","group":"proxy","identityFileId":"blocked"},
+            {"id":"direct","label":"direct","hostname":"192.0.2.7","group":"proxy","directProxy":true},
+            {"id":"missing-key","label":"missing-key","hostname":"192.0.2.8","identityFileId":"unknown"},
+            {"id":"bad-port","label":"bad-port","hostname":"192.0.2.9","port":65536},
+            {"id":"cycle-a","label":"cycle-a","hostname":"192.0.2.10","hostChain":{"hostIds":["cycle-b"]}},
+            {"id":"cycle-b","label":"cycle-b","hostname":"192.0.2.11","hostChain":{"hostIds":["cycle-a"]}},
+            {"label":"no-id","hostname":"192.0.2.12"},
+            {"id":"duplicate","label":"dupe1","hostname":"192.0.2.13"},
+            {"id":"duplicate","label":"dupe2","hostname":"192.0.2.14"}
+        ]
+    });
+    std::fs::write(&backup, payload.to_string()).unwrap();
+    let review = |args: &[&str]| batch4_review_import(root, "routes", &backup, args);
+    let preview = review(&["--dry-run"]);
+    assert_eq!(
+        preview["hostsImported"],
+        serde_json::json!(["gateway", "second", "target", "flat", "direct"])
+    );
+    assert_eq!(preview["hostsConflicts"], serde_json::json!([4, 9, 10]));
+    assert_eq!(
+        preview["hostsFailed"],
+        serde_json::json!([5, 7, 8, 11, 12, 13])
+    );
+    let rows = &preview["hostsDispositions"];
+    assert_eq!(rows[2]["target"]["jumpAlias"], "second");
+    assert_eq!(rows[2]["target"]["port"], 2201);
+    assert_eq!(rows[2]["target"]["username"], "identity-user");
+    assert_eq!(rows[2]["keyId"], "attached");
+    assert_eq!(rows[5]["proxyProfileId"], "unsupported-proxy");
+    assert!(rows[4]["target"].is_null());
+    assert_eq!(preview["keysWritten"], serde_json::json!(["fixture-key"]));
+    assert!(!root.join("routes/hosts.json").exists());
+    let applied = review(&["--expected-plan", preview["planToken"].as_str().unwrap()]);
+    assert_eq!(applied["hostsDispositions"], preview["hostsDispositions"]);
+    let disk: Value =
+        serde_json::from_slice(&std::fs::read(root.join("routes/hosts.json")).unwrap()).unwrap();
+    let target = disk["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|host| host["name"] == "target")
+        .unwrap();
+    assert_eq!(target["jump_host"], "second");
+    assert_eq!(target["user"], "identity-user");
+    assert!(root.join("routes/keys/fixture-key").exists());
+    assert!(!root.join("routes/keys/blocked-key").exists());
+    assert!(!applied.to_string().contains("synthetic-phrase"));
+    let repeat = review(&["--dry-run"]);
+    assert_eq!(repeat["hostsImported"], serde_json::json!([]));
+    assert_eq!(repeat["hostsUpdated"], serde_json::json!([]));
+    assert_eq!(repeat["keysWritten"], serde_json::json!([]));
+}
+
+#[test]
+fn batch4_review_preserves_key_pairs_and_dispositions_after_local_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let backup = root.join("keys.json");
+    let mut payload = serde_json::json!({
+        "keys":[
+            {"id":"k1","label":"Key","privateKey":"synthetic-private-one","publicKey":"synthetic-public-one"},
+            {"id":"k2","label":"Key.pub","privateKey":"synthetic-private-two"},
+            {"id":"k3","label":"key","privateKey":"synthetic-private-three"}
+        ],
+        "hosts":[
+            {"id":"h1","label":"one","hostname":"192.0.2.1","identityFileId":"k1","identityFilePaths":["/synthetic-unavailable/legacy-path"],"group":"original"},
+            {"id":"h2","label":"two","hostname":"192.0.2.2","identityFileId":"k2"},
+            {"id":"h3","label":"three","hostname":"192.0.2.3","identityFileId":"k3"}
+        ]
+    });
+    std::fs::write(&backup, payload.to_string()).unwrap();
+    let review = |args: &[&str]| batch4_review_import(root, "keys", &backup, args);
+    let preview = review(&["--dry-run"]);
+    let names = preview["keysWritten"].as_array().unwrap();
+    assert_eq!(names.len(), 3);
+    let paths: Vec<_> = preview["hostsDispositions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["keyPath"].as_str().unwrap().to_owned())
+        .collect();
+    let folded: std::collections::HashSet<_> =
+        paths.iter().map(|path| path.to_lowercase()).collect();
+    assert_eq!(folded.len(), 3);
+    assert!(paths
+        .iter()
+        .all(|path| !path.to_lowercase().ends_with(".pub")));
+    review(&["--expected-plan", preview["planToken"].as_str().unwrap()]);
+    assert_eq!(
+        std::fs::read_to_string(format!("{}.pub", paths[0]))
+            .unwrap()
+            .trim(),
+        "synthetic-public-one"
+    );
+    for (path, value) in paths.iter().zip([
+        "synthetic-private-one",
+        "synthetic-private-two",
+        "synthetic-private-three",
+    ]) {
+        assert_eq!(std::fs::read_to_string(path).unwrap().trim(), value);
+    }
+    let file = root.join("keys/hosts.json");
+    let mut disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    disk["groups"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"id":"local","name":"local","color":"gray","sort_order":4}));
+    disk["hosts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|host| host["name"] == "one")
+        .unwrap()["group"] = serde_json::json!("local");
+    std::fs::write(&file, disk.to_string()).unwrap();
+    let unchanged = review(&["--dry-run"]);
+    let row = &unchanged["hostsDispositions"][0];
+    assert_eq!(row["disposition"], "skipped_existing");
+    assert_eq!(row["group"], "local");
+    assert_eq!(row["target"]["group"], "local");
+    assert_eq!(row["changes"], serde_json::json!([]));
+    // An unapplied conflicting host must not publish the rotated key.
+    payload["keys"][0]["privateKey"] = serde_json::json!("synthetic-rotated");
+    std::fs::write(&backup, payload.to_string()).unwrap();
+    let conflict = review(&["--dry-run"]);
+    assert_eq!(conflict["hostsConflicts"], serde_json::json!([0]));
+    assert_eq!(conflict["keysWritten"], serde_json::json!([]));
+    review(&["--expected-plan", conflict["planToken"].as_str().unwrap()]);
+    assert_eq!(
+        std::fs::read_to_string(&paths[0]).unwrap().trim(),
+        "synthetic-private-one"
+    );
+    assert_eq!(
+        std::fs::read_dir(root.join("keys/keys")).unwrap().count(),
+        4
+    );
+    // Restore the metadata but edit only the private key at the same path.
+    // A simultaneous source rotation still requires explicit resolution.
+    disk["hosts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|host| host["name"] == "one")
+        .unwrap()["group"] = serde_json::json!("original");
+    std::fs::write(&file, disk.to_string()).unwrap();
+    std::fs::write(&paths[0], "synthetic-locally-rotated").unwrap();
+    let key_conflict = review(&["--dry-run"]);
+    assert_eq!(key_conflict["hostsConflicts"], serde_json::json!([0]));
+    assert_eq!(key_conflict["keysWritten"], serde_json::json!([]));
+}

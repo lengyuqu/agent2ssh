@@ -370,6 +370,26 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
         });
     let error = McpError::internal(format!("{context} returned HTTP {status}: {detail}"));
     if let Ok(body) = serde_json::from_str::<Value>(body) {
+        if body["timed_out"] != true
+            && agent2ssh::host_suggestions::is_host_not_found(body["code"].as_str(), &detail)
+        {
+            let details = body["details"].as_object().cloned().unwrap_or_default();
+            let hint = details
+                .get("host_suggestions")
+                .cloned()
+                .and_then(|value| {
+                    serde_json::from_value::<agent2ssh::host_suggestions::HostSuggestions>(value)
+                        .ok()
+                })
+                .map(|suggestions| suggestions.hint())
+                .unwrap_or_else(|| {
+                    "Call ssh_list_hosts on the daemon that rejected this host.".into()
+                });
+            return error
+                .with_kind("host_not_found")
+                .with_details(details)
+                .with_hint(hint);
+        }
         if let Some(details) = body["details"]
             .as_object()
             .filter(|details| details.contains_key("operation") && details.contains_key("path"))
@@ -403,6 +423,9 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
             Some("task_request_conflict") => return error.with_kind("task_request_conflict"),
             Some("playbook_request_conflict") => return error.with_kind("playbook_request_conflict"),
             Some("playbook_run_unavailable") => return error.with_kind("playbook_run_unavailable").with_hint("Query the retained result or audit before retrying; the run ID must not be replayed."),
+            Some("sftp_batch_conflict") => return error.with_kind("sftp_batch_conflict"),
+            Some("sftp_batch_unavailable") => return error.with_kind("sftp_batch_unavailable").with_hint("Inspect the existing batch or audit; do not replay an unknown operation."),
+            Some("invalid_arguments") => return error.with_kind("invalid_arguments"),
             Some("work_request_conflict") => return error.with_kind("work_request_conflict"),
             Some("work_result_unavailable") => return error.with_kind("work_result_unavailable").with_hint("Inspect the existing transfer result or staging state before starting another operation."),
             Some("work_receipt_unavailable") => return error.with_kind("work_receipt_unavailable"),
@@ -429,6 +452,14 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
             }
             return error;
         }
+    }
+
+    if serde_json::from_str::<Value>(body).is_err()
+        && agent2ssh::host_suggestions::is_host_not_found(None, &detail)
+    {
+        return error
+            .with_kind("host_not_found")
+            .with_hint("Call ssh_list_hosts on the daemon that rejected this host.");
     }
 
     // The daemon's exec routes answer a timeout with the output captured before
@@ -1566,13 +1597,38 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             let path = args["path"].as_str();
             serde_json::to_value(import_ssh_config_core(path).map_err(McpError::from)?)?
         }
-        McpTool::SshListHosts => serde_json::to_value(
-            list_hosts_core()
-                .map_err(McpError::from)?
-                .into_iter()
-                .map(HostProfile::redacted_for_transport)
-                .collect::<Vec<_>>(),
-        )?,
+        McpTool::SshListHosts => {
+            let hosts = if let Some(alias) = args["daemon_alias"]
+                .as_str()
+                .filter(|alias| *alias != "localhost")
+            {
+                let (url, token, scope) =
+                    get_daemon_with_scope(alias).map_err(McpError::internal)?;
+                let token = token.ok_or_else(|| {
+                    McpError::internal(format!("no token configured for daemon '{alias}'"))
+                })?;
+                agent2ssh::remote::remote_hosts(&url, &token)
+                    .await
+                    .map_err(McpError::internal)?
+                    .into_iter()
+                    .filter(|host| {
+                        scope.as_ref().is_none_or(|scope| {
+                            agent2ssh::remote::daemon_scope_allows_host(
+                                scope, &host.name, &host.tags,
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                list_hosts_core().map_err(McpError::from)?
+            };
+            serde_json::to_value(
+                hosts
+                    .into_iter()
+                    .map(HostProfile::redacted_for_transport)
+                    .collect::<Vec<_>>(),
+            )?
+        }
         McpTool::SshListDaemons => {
             serde_json::to_value(list_daemons_core().map_err(McpError::from)?)?
         }
@@ -1651,7 +1707,23 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                         local_tags,
                     )
                     .await
-                    .map_err(McpError::internal)?;
+                    .map_err(|error| {
+                        if let Some(missing) =
+                            error.downcast_ref::<agent2ssh::host_suggestions::RemoteUnknownHost>()
+                        {
+                            McpError::internal(&error)
+                                .with_kind("host_not_found")
+                                .with_details(serde_json::Map::from_iter([(
+                                    "host_suggestions".into(),
+                                    json!(missing.suggestions),
+                                )]))
+                                .with_hint(missing.suggestions.hint_with_lookup(&format!(
+                                    "ssh_list_hosts with daemon_alias={alias:?}"
+                                )))
+                        } else {
+                            McpError::internal(error)
+                        }
+                    })?;
                     check_daemon_scope(&scope, &request.host, &remote_tags, &request.command)
                         .map_err(McpError::internal)?;
 
@@ -1672,7 +1744,41 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
 
                     let context = format!("remote daemon '{alias}' /exec");
                     let result: agent2ssh::types::ExecResult =
-                        response_json(resp, &context).await?;
+                        match response_json(resp, &context).await {
+                            Ok(result) => result,
+                            Err(mut error) if error.kind == Some("host_not_found") => {
+                                if let Some(details) = error.details.as_mut() {
+                                    details.remove("host_suggestions");
+                                }
+                                let lookup = format!("ssh_list_hosts with daemon_alias={alias:?}");
+                                error.hint =
+                                    Some(format!("Use {lookup} to find the configured alias."));
+                                if let Some(suggestions) =
+                                    agent2ssh::host_suggestions::remote_suggestions(
+                                        &client,
+                                        &url,
+                                        &token,
+                                        &request.host,
+                                        |host| {
+                                            scope.as_ref().is_none_or(|scope| {
+                                                agent2ssh::remote::daemon_scope_allows_host(
+                                                    scope, &host.name, &host.tags,
+                                                )
+                                            })
+                                        },
+                                    )
+                                    .await
+                                {
+                                    error.hint = Some(suggestions.hint_with_lookup(&lookup));
+                                    error
+                                        .details
+                                        .get_or_insert_with(Default::default)
+                                        .insert("host_suggestions".into(), json!(suggestions));
+                                }
+                                return Err(error);
+                            }
+                            Err(error) => return Err(error),
+                        };
                     serde_json::to_value(result)?
                 } else {
                     exec_here(request).await?
@@ -1855,6 +1961,43 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             .map_err(McpError::from)?;
             let comparison = compare_exec_results(&results);
             serde_json::to_value(comparison)?
+        }
+        McpTool::SshSftpBatch => {
+            if let Some(id) = args["batch_id"]
+                .as_str()
+                .filter(|_| args.get("items").is_none())
+            {
+                match daemon_request::<Value>(
+                    reqwest::Method::GET,
+                    &["sftp", "batch", id],
+                    None,
+                    "/sftp/batch/status",
+                )
+                .await?
+                {
+                    DaemonAttempt::Handled(result) => result,
+                    DaemonAttempt::Fallback => {
+                        return Err(McpError::invalid_args("batch status requires the daemon"))
+                    }
+                }
+            } else {
+                require_daemon_feature("sftp.batch").await?;
+                let mut body = args.clone();
+                if body["batch_id"].is_null() {
+                    body["batch_id"] = json!(uuid::Uuid::new_v4());
+                }
+                body["source"] = json!(mcp_source());
+                match daemon_request::<Value>(reqwest::Method::POST,&["sftp","batch"],Some(&body),"/sftp/batch").await.map_err(|mut error|{
+                    if error.details.as_ref().is_some_and(|details|details.get("outcome_unknown")==Some(&json!(true))) {
+                        error.details.get_or_insert_with(Default::default).insert("batch_id".into(),body["batch_id"].clone());
+                        error.hint=Some("Query ssh_sftp_batch with the batch_id and no items; do not replay an unknown batch.".into());
+                    }
+                    error
+                })? {
+                    DaemonAttempt::Handled(result)=>result,
+                    DaemonAttempt::Fallback=>return Err(McpError::invalid_args("batch SFTP requires a running daemon")),
+                }
+            }
         }
         McpTool::SshSftpRead => {
             let request: agent2ssh::types::SftpReadRequest =

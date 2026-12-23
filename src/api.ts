@@ -180,13 +180,18 @@ export const api = {
   // what the dialog shows before the user commits.
   netcattyImport: (
     path: string,
-    options?: { dryRun?: boolean; service?: string; skipCredentials?: boolean },
+    options?: { dryRun?: boolean; service?: string; skipCredentials?: boolean; incremental?: boolean; expectedPlan?: string; selectedIndices?: number[]; overwriteConflicts?: number[]; copyConflicts?: number[] },
   ) =>
     invoke<NetcattyImportReport>("netcatty_import", {
       path,
       dryRun: options?.dryRun ?? false,
       service: options?.service ?? null,
       skipCredentials: options?.skipCredentials ?? false,
+      ...(options?.expectedPlan !== undefined ? { expectedPlan: options.expectedPlan } : {}),
+      ...(options?.incremental !== undefined ? { incremental: options.incremental } : {}),
+      ...(options?.selectedIndices !== undefined ? { selectedIndices: options.selectedIndices } : {}),
+      ...(options?.overwriteConflicts !== undefined ? { overwriteConflicts: options.overwriteConflicts } : {}),
+      ...(options?.copyConflicts !== undefined ? { copyConflicts: options.copyConflicts } : {}),
     }),
 
   // WebDAV sync

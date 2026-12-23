@@ -433,6 +433,20 @@ agent2ssh containers runtime --json
 
 ---
 
+
+## Netcatty 主机增量迁移
+
+将备份先预览并保存返回的 `planToken`，再按预览的零基 `recordIndex` 选择导入记录。预览本身不写入。
+
+```bash
+agent2ssh host import-netcatty backup.json --incremental --dry-run --json
+agent2ssh host import-netcatty backup.json --incremental --expected-plan "$PLAN_TOKEN" --select 0,2 --json
+```
+
+报告逐条列出新建、更新、跳过、冲突、失败或未选择的记录，包含源 ID、目标别名、目标地址、分组、密钥路径、跳板及不支持的代理关系。分组继承与可复用身份先解析；增量模式拒绝无法准确表达的跳转路径与缺失密钥。冲突项可明确指定 `--overwrite-conflict <recordIndex>` 更新已有记录，或 `--copy-conflict <recordIndex>` 创建独立记录；若使用 `--select`，冲突项必须同时被选中。源备份或目标库发生变化后，旧 token 返回 `import_plan_changed`，需重新预览。仅导入主机档案时可在预览及正式导入同时使用 `--skip-credentials`。
+
+---
+
 ## SSH 密钥 (keys)
 
 管理 `~/.agent2ssh/keys/` 下的密钥对：

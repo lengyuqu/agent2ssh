@@ -794,6 +794,16 @@ pub fn source_from_transport() -> String {
     source_from_env(host.transport_name())
 }
 
+/// Reconciliation provenance; written atomically with the host configuration.
+/// Digests identify source content and the last applied managed fields.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NetcattyOrigin {
+    pub alias: String,
+    pub source_digest: String,
+    pub metadata_digest: String,
+    pub credential_digest: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppConfig {
     /// Schema version of the persisted `hosts.json`. Absent in legacy files
@@ -816,6 +826,8 @@ pub struct AppConfig {
     pub proxies: Vec<ProxyProfile>,
     #[serde(default)]
     pub hosts: Vec<HostProfile>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub netcatty_origins: std::collections::BTreeMap<String, NetcattyOrigin>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

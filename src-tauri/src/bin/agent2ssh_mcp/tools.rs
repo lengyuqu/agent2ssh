@@ -26,6 +26,7 @@ pub(super) enum McpTool {
     SshAudit,
     SshAuditExport,
     SshSftpRead,
+    SshSftpBatch,
     SshSftpWrite,
     SshSftpFile,
     SshSftpLs,
@@ -174,6 +175,7 @@ fn tool_kind(name: &str) -> Option<McpTool> {
         "ssh_exec_compare" => Some(McpTool::SshExecCompare),
         "ssh_audit" => Some(McpTool::SshAudit),
         "ssh_audit_export" => Some(McpTool::SshAuditExport),
+        "ssh_sftp_batch" => Some(McpTool::SshSftpBatch),
         "ssh_sftp_read" => Some(McpTool::SshSftpRead),
         "ssh_sftp_write" => Some(McpTool::SshSftpWrite),
         "ssh_sftp_file" => Some(McpTool::SshSftpFile),
@@ -278,8 +280,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
     json!([
                 {
                     "name": "ssh_list_hosts",
-                    "description": "List configured SSH host profiles.",
-                    "inputSchema": { "type": "object", "properties": {} }
+                    "description": "List configured SSH host profiles. With daemon_alias, list only hosts visible to the configured remote daemon bearer and scope.",
+                    "inputSchema": { "type": "object", "properties": {"daemon_alias":{"type":"string","description":"Configured daemon alias; omit for the local host registry."}} }
                 },
                 {
                     "name": "ssh_list_daemons",
@@ -496,6 +498,22 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "host_owner": { "type": "string", "description": "Filter by host owner label." }
                         }
                     }
+                },
+                {
+                    "name": "ssh_sftp_batch",
+                    "description":"Execute up to 32 ordered direct SFTP operations under their usual authorization. Each item returns its own status/result/error. Provide only batch_id to inspect a batch after reconnect. A reserved ID cannot be replayed with different items.",
+                    "inputSchema":{"type":"object","properties":{
+                        "batch_id":{"type":"string","format":"uuid"},"host":{"type":"string","description":"Default host for items without a host"},
+                        "items":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","required":["operation"],"properties":{
+                            "id":{"type":"string"},"operation":{"type":"string","enum":["read","write","ls","stat","file","mkdir","rename","rm","rmdir","rm-rf"]},
+                            "host":{"type":"string"},"path":{"type":"string"},"old_path":{"type":"string"},"new_path":{"type":"string"},"action":{"type":"string","enum":["home","resolve","chmod","readlink","copy","checksum","search"]},
+                            "content_base64":{"type":"string"},"expected_sha256":{"type":"string"},"append":{"type":"boolean"},"verify":{"type":"boolean"},
+                            "offset":{"type":"integer"},"max_bytes":{"type":"integer"},"tail_bytes":{"type":"integer"},"tail_lines":{"type":"integer"},"start_line":{"type":"integer"},"line_count":{"type":"integer"},
+                            "target_path":{"type":"string"},"mode":{"type":"integer"},"pattern":{"type":"string"},"limit":{"type":"integer"},"timeout_secs":{"type":"integer"}
+                        }}},
+                        "max_read_bytes":{"type":"integer","minimum":1,"maximum":5242880,"default":32768},
+                        "max_list_entries":{"type":"integer","minimum":1,"maximum":5000,"default":500}
+                    }}
                 },
                 {
                     "name": "ssh_sftp_read",

@@ -1,6 +1,6 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, FileUp, X } from "lucide-react";
-import { memo, useEffect, useState  } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type { NetcattyImportReport } from "../types";
@@ -36,6 +36,7 @@ function NetcattyImportDialog({ open, onClose, onImported }: Props) {
   const [report, setReport] = useState<NetcattyImportReport | null>(null);
   const [skipCredentials, setSkipCredentials] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const previewRevision = useRef(0);
 
   // Reopening starts from a clean slate: a leftover preview from the previous
   // file would look like it describes the one just picked.
@@ -45,36 +46,55 @@ function NetcattyImportDialog({ open, onClose, onImported }: Props) {
     setPath(null);
     setReport(null);
     setError(null);
+    return () => { previewRevision.current += 1; };
   }, [open]);
 
+  async function previewFile(picked: string, skip: boolean, message: string | null = null) {
+    const revision = ++previewRevision.current;
+    setPath(picked);
+    setReport(null);
+    setError(message);
+    setStage("previewing");
+    try {
+      const preview = await api.netcattyImport(picked, {
+        dryRun: true,
+        skipCredentials: skip,
+      });
+      if (revision !== previewRevision.current) return;
+      setReport(preview);
+      setStage("preview");
+    } catch (err) {
+      if (revision !== previewRevision.current) return;
+      setError(String(err));
+      setStage("pick");
+    }
+  }
+
   async function pickFile() {
+    const revision = ++previewRevision.current;
     setError(null);
     try {
       const picked = await openDialog({
         multiple: false,
         filters: [{ name: "Netcatty backup", extensions: ["json"] }],
       });
-      if (typeof picked !== "string") return;
-      setPath(picked);
-      setStage("previewing");
-      const preview = await api.netcattyImport(picked, {
-        dryRun: true,
-        skipCredentials,
-      });
-      setReport(preview);
-      setStage("preview");
+      if (revision !== previewRevision.current || typeof picked !== "string") return;
+      await previewFile(picked, skipCredentials);
     } catch (err) {
+      if (revision !== previewRevision.current) return;
       setError(String(err));
-      setStage("pick");
     }
   }
 
   async function runImport() {
-    if (!path) return;
+    if (!path || !report || stage !== "preview") return;
     setStage("importing");
     setError(null);
     try {
-      const result = await api.netcattyImport(path, { dryRun: false, skipCredentials });
+      const result = await api.netcattyImport(path, {
+        dryRun: false, skipCredentials,
+        ...(report?.planToken ? { expectedPlan: report.planToken } : {}),
+      });
       setReport(result);
       setStage("done");
       showToast(
@@ -84,10 +104,21 @@ function NetcattyImportDialog({ open, onClose, onImported }: Props) {
           keys: result.keysWritten.length,
         }),
       );
+    } catch (err) {
+      const message = String(err);
+      if (message.toLowerCase().includes("import plan changed")) {
+        await previewFile(path, skipCredentials, message);
+      } else {
+        setError(message);
+        setStage("preview");
+      }
+      return;
+    }
+    // A reload failure after successful publication must keep the done state.
+    try {
       await onImported();
     } catch (err) {
       setError(String(err));
-      setStage("preview");
     }
   }
 
@@ -191,7 +222,11 @@ function NetcattyImportDialog({ open, onClose, onImported }: Props) {
               <input
                 type="checkbox"
                 checked={skipCredentials}
-                onChange={(event) => setSkipCredentials(event.target.checked)}
+                onChange={(event) => {
+                  const skip = event.target.checked;
+                  setSkipCredentials(skip);
+                  if (path) void previewFile(path, skip);
+                }}
               />
               {t("Import hosts only — leave passwords and private keys behind")}
             </label>
@@ -220,6 +255,15 @@ function NetcattyImportDialog({ open, onClose, onImported }: Props) {
   );
 }
 
+const dispositionLabels = {
+  imported: "Imported",
+  updated: "Updated",
+  skipped_existing: "Skipped",
+  conflict: "Conflict",
+  failed: "Failed",
+  not_selected: "Not selected",
+} as const;
+
 function Summary({ report }: { report: NetcattyImportReport }) {
   const { t } = useI18n();
   return (
@@ -234,6 +278,39 @@ function Summary({ report }: { report: NetcattyImportReport }) {
           <> · {t("{count} snippet(s)", { count: report.snippetsImported.length })}</>
         )}
       </div>
+      {(report.hostsUpdated?.length ?? 0) > 0 && (
+        <div>{t("{count} host(s) updated", { count: report.hostsUpdated!.length })}</div>
+      )}
+      {(report.hostsConflicts?.length ?? 0) + (report.hostsFailed?.length ?? 0) > 0 && (
+        <div className="text-muted-foreground">
+          {t("{conflicts} conflict(s), {failed} failed", {
+            conflicts: report.hostsConflicts?.length ?? 0,
+            failed: report.hostsFailed?.length ?? 0,
+          })}
+          {report.hostsDispositions?.filter((row) => row.disposition === "conflict" || row.disposition === "failed")
+            .map((row) => <div key={row.recordIndex}>{row.sourceLabel || row.alias}: {row.reason}</div>)}
+        </div>
+      )}
+      {(report.hostsDispositions?.length ?? 0) > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer">{t("Host import details")}</summary>
+          <div className="max-h-48 overflow-auto space-y-2 pt-2">
+            {report.hostsDispositions!.map((row) => (
+              <div key={row.recordIndex} className="border-b border-border pb-2 break-words">
+                <div>{row.sourceLabel || row.sourceId} → {row.target?.alias ?? row.alias} · {t(dispositionLabels[row.disposition])}</div>
+                {row.target && (
+                  <div className="text-muted-foreground">
+                    {row.target.username ? `${row.target.username}@` : ""}{row.target.hostname}:{row.target.port} · {row.target.group}
+                    {row.target.keyPath && <div>{row.target.keyPath}</div>}
+                    {row.target.jumpAlias && <div>{t("Jump host")}: {row.target.jumpAlias}</div>}
+                  </div>
+                )}
+                <div className="text-muted-foreground">{row.reason}</div>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
       {report.hostsSkippedExisting.length > 0 && (
         <div className="text-muted-foreground">
           {t("{count} host(s) already exist and will be skipped", {

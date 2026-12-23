@@ -148,12 +148,81 @@ pub(super) async fn auth_middleware(
         .unwrap_or_default();
     match authenticate_token(&state, &token) {
         Ok(auth) => {
+            let proxy = request.uri().path().starts_with("/daemons/")
+                && request.uri().path() != "/daemons/localhost/exec";
             let mut request = request;
-            request.extensions_mut().insert(auth);
-            next.run(request).await
+            request.extensions_mut().insert(auth.clone());
+            let response = next.run(request).await;
+            if proxy {
+                response
+            } else {
+                decorate_host_error(response, &auth).await
+            }
         }
         Err(rejection) => rejection.into_response(),
     }
+}
+
+/// Decorate only small JSON failures. Never read or rewrite streaming
+/// responses or large partial-output errors. This central boundary has the
+/// caller's authenticated scope and never returns aliases outside it.
+async fn decorate_host_error(
+    response: axum::response::Response,
+    auth: &AuthContext,
+) -> axum::response::Response {
+    use axum::body::{Body, HttpBody};
+    use serde_json::Value;
+    if !response.status().is_client_error()
+        || !response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("application/json"))
+        || !response
+            .body()
+            .size_hint()
+            .exact()
+            .is_some_and(|size| size <= 32 * 1024)
+    {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let bytes = match axum::body::to_bytes(body, 32 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(error) => return super::err(StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
+    };
+    if let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) {
+        let code = value["code"].as_str();
+        let message = value["error"].as_str().unwrap_or_default();
+        if value["timed_out"] != true
+            && agent2ssh::host_suggestions::is_host_not_found(code, message)
+        {
+            if let Some(requested) = agent2ssh::host_suggestions::alias_from_error(message) {
+                let names = agent2ssh::list_hosts_core()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|host| {
+                        auth.scope.as_ref().is_none_or(|scope| {
+                            agent2ssh::remote::daemon_scope_allows_host(
+                                scope, &host.name, &host.tags,
+                            )
+                        })
+                    })
+                    .map(|host| host.name);
+                let suggestions = agent2ssh::host_suggestions::suggest_host_names(requested, names);
+                value["code"] = serde_json::json!("host_not_found");
+                if !value["details"].is_object() {
+                    value["details"] = serde_json::json!({});
+                }
+                value["details"]["host_suggestions"] = serde_json::json!(suggestions);
+                if let Ok(encoded) = serde_json::to_vec(&value) {
+                    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+                    return axum::response::Response::from_parts(parts, Body::from(encoded));
+                }
+            }
+        }
+    }
+    axum::response::Response::from_parts(parts, Body::from(bytes))
 }
 
 #[cfg(test)]

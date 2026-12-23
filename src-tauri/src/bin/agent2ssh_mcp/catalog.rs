@@ -2,7 +2,7 @@
 //!
 //! Every tool in a `tools/list` answer is paid for in the model's context on
 //! every turn of every session, whether or not it is ever called. The registry
-//! holds 94 tools — about 36 KB, roughly 10k tokens — and an agent that runs
+//! holds 95 tools — about 36 KB, roughly 10k tokens — and an agent that runs
 //! commands and moves files uses a couple of dozen of them. The rest (redaction
 //! and highlight rules, SSH algorithm preferences, team-config sync, webhook
 //! setup, metrics) are configuration a person does in the desktop app.
@@ -90,7 +90,7 @@ use Group::{Admin, Core, Diagnostics, Ops, Rules};
 /// Every tool in the registry: its group and its hints.
 const CATALOG: &[(&str, Group, u8)] = &[
     // ── Core ────────────────────────────────────────────────────────────────
-    ("ssh_list_hosts", Core, RO | LOCAL),
+    ("ssh_list_hosts", Core, RO),
     ("ssh_add_host", Core, ADD | IDEM | LOCAL),
     ("ssh_exec", Core, 0),
     ("ssh_load_tools", Core, ADD | IDEM | LOCAL),
@@ -131,6 +131,7 @@ const CATALOG: &[(&str, Group, u8)] = &[
     ("ssh_task_start_multi", Ops, 0),
     ("ssh_transfer", Ops, 0),
     ("ssh_session_usage", Ops, RO),
+    ("ssh_sftp_batch", Ops, 0),
     ("ssh_sftp_file", Ops, 0),
     ("ssh_sftp_rmdir", Ops, 0),
     ("ssh_sftp_rm_rf", Ops, 0),
@@ -472,14 +473,14 @@ mod tests {
             updated,
             listed_tools(definitions.clone(), &Profile::parse(Some("ops")))
         );
-        assert_eq!(updated.len() - old.len(), 23);
+        assert_eq!(updated.len() - old.len(), 24);
         assert_eq!(listed_tools(definitions.clone(), &another), old);
         assert!(updated
             .iter()
             .any(|tool| tool["name"] == "ssh_forward_list"));
         assert_eq!(
             listed_tools(definitions, &Profile::parse(Some("all"))).len(),
-            94
+            95
         );
     }
 

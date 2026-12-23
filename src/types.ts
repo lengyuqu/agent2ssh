@@ -905,9 +905,46 @@ export type AlgoPrefsState = {
 // `warnings` carries every dropped field rather than a silent summary, and
 // `forwardsNotImported` holds one ready-to-run `forward start` command per rule
 // because forwarding rules are runtime state here, not configuration.
+export type NetcattyHostDisposition = {
+  recordIndex: number;
+  sourceId: string;
+  sourceLabel: string;
+  hostname: string;
+  port: number;
+  username?: string | null;
+  alias: string;
+  disposition: "imported" | "updated" | "skipped_existing" | "conflict" | "failed" | "not_selected";
+  keyId?: string | null;
+  keyPath?: string | null;
+  target?: {
+    alias: string;
+    hostname: string;
+    port: number;
+    username?: string | null;
+    group: string;
+    keyPath?: string | null;
+    jumpAlias?: string | null;
+    proxyId?: string | null;
+  };
+  jumpAlias?: string | null;
+  conflictAlias?: string | null;
+  group: string;
+  proxyProfileId?: string | null;
+  reason: string;
+  changes: string[];
+};
+
 export type NetcattyImportReport = {
   dryRun: boolean;
   hostsPlanned: number;
+  planToken?: string;
+  incremental?: boolean;
+  hostsDispositions?: NetcattyHostDisposition[];
+  hostsUpdated?: string[];
+  hostsConflicts?: number[];
+  hostsFailed?: number[];
+  hostsNotSelected?: number[];
+  passphrasesSealed?: number;
   hostsImported: string[];
   hostsSkippedExisting: string[];
   hostsRenamed: [string, string][];

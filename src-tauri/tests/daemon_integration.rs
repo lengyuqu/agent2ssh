@@ -1001,7 +1001,7 @@ async fn http_hosts_list_returns_valid_json_array() {
 /// requires a full process lifecycle. Instead we treat the source as the
 /// canonical tool registry and assert on its structure.
 #[test]
-fn mcp_tool_list_contains_exactly_94_tools() {
+fn mcp_tool_list_contains_exactly_95_tools() {
     let registry = include_str!("../src/bin/agent2ssh_mcp/tools.rs");
     // Every tool entry carries a top-level `"name": "..."`; nothing else in the
     // file uses that exact shape (property schemas name their fields without
@@ -1009,8 +1009,8 @@ fn mcp_tool_list_contains_exactly_94_tools() {
     let tool_count = registry.matches("\"name\": \"").count();
 
     assert_eq!(
-        tool_count, 94,
-        "Expected exactly 94 MCP tools, found {tool_count}. \
+        tool_count, 95,
+        "Expected exactly 95 MCP tools, found {tool_count}. \
          If you added or removed a tool, update this count and the expected list below."
     );
 }
@@ -1106,6 +1106,7 @@ fn mcp_tool_list_contains_all_expected_names() {
         "resident_session_exec",
         "resident_session_close",
         "containers_start_service",
+        "ssh_sftp_batch",
         "ssh_playbook_status",
         "ssh_task_start_multi",
         "ssh_transfer",
@@ -1217,6 +1218,7 @@ fn mcp_call_tool_handler_covers_all_tools() {
         "resident_session_exec",
         "resident_session_close",
         "containers_start_service",
+        "ssh_sftp_batch",
         "ssh_playbook_status",
         "ssh_task_start_multi",
         "ssh_transfer",
@@ -1907,6 +1909,7 @@ fn mcp_tools_match_skills_md_documentation() {
         "resident_session_exec",
         "resident_session_close",
         "containers_start_service",
+        "ssh_sftp_batch",
         "ssh_playbook_status",
         "ssh_task_start_multi",
         "ssh_transfer",
@@ -2061,7 +2064,7 @@ fn risk_tiers_match_mcp_tool_registry() {
     ];
 
     // The published write tier.
-    const WRITE: [&str; 49] = [
+    const WRITE: [&str; 50] = [
         "ssh_load_tools",
         "ssh_task_start",
         "ssh_task_start_multi",
@@ -2073,6 +2076,7 @@ fn risk_tiers_match_mcp_tool_registry() {
         "ssh_snippet_run",
         "ssh_task_stop",
         "ssh_sftp_write",
+        "ssh_sftp_batch",
         "ssh_exec",
         "ssh_exec_multi",
         "ssh_exec_compare",

@@ -14,6 +14,7 @@ pub mod container_runtime;
 pub mod container_terminal;
 pub mod copy_redact;
 pub mod core;
+pub mod host_suggestions;
 // Crate-private: the transport is the only caller.
 pub mod daemon_activity;
 pub mod daemon_control;
