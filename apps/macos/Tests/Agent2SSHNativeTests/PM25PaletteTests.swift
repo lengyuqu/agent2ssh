@@ -282,6 +282,25 @@ struct PM25PaletteTests {
         #expect(!palette.contains("addGlobalMonitorForEvents"))
     }
 
+    @MainActor @Test func macFix06CommandWClosesPaletteBeforeActiveTerminalPane() {
+        let workspace = Workspace()
+        let host = Host(name: "poc", host: "127.0.0.1")
+        let session = workspace.tabs.insert(host)
+        workspace.tabs.displayed = true
+        workspace.isCommandPaletteOpen = true
+        var paletteDismissed = 0
+        workspace.dismissCommandPalette = {
+            paletteDismissed += 1
+            workspace.isCommandPaletteOpen = false
+        }
+
+        let handled = WindowCloseHook.handleCommandW(workspace: workspace)
+        #expect(handled)
+        #expect(paletteDismissed == 1, "⌘W 必须优先关闭命令面板")
+        #expect(!workspace.isCommandPaletteOpen)
+        #expect(workspace.tabs.live.contains { $0 === session }, "关闭命令面板不得穿透关闭终端窗格")
+    }
+
     private func sourceURL(_ relative: String) -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

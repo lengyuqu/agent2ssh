@@ -45,3 +45,56 @@ import Testing
     prefs.restoreDefaults()
     #expect(prefs.shown(.nav))
 }
+
+@MainActor @Test func macFix06PausedBadgeRequiresConfirmationPopover() throws {
+    let topChrome = try repairSource("Views/TopChrome.swift")
+    #expect(topChrome.contains("GateControlPopover("), "TopChrome 恢复门禁必须复用 GateControlPopover")
+    #expect(!topChrome.contains("Button(action: resumeExecution)"), "禁止单击直接无确认恢复门禁")
+
+    let approvalPanel = try repairSource("Views/ApprovalPanel.swift")
+    #expect(approvalPanel.contains("struct GateControlPopover: View"))
+    #expect(approvalPanel.contains("GateControlPopover(workspace: workspace, paused: paused"))
+
+    let appSource = try repairSource("Agent2SSHNative.swift")
+    #expect(!appSource.contains("@State private var gateMenu"))
+    #expect(!appSource.contains("@State private var gateReason"))
+    #expect(!appSource.contains("func resumeExecution()"))
+}
+
+@MainActor @Test func macFix06CloseProtectionCoversBroadcastExecutionAndPlaybookDraft() {
+    let clean = CloseProtectionSummary(
+        sessionTitles: [], sessionAddress: nil, activeTransfers: 0,
+        broadcastInFlight: false, executionInFlight: false, playbookDirty: false)
+    #expect(!clean.needsConfirmation)
+
+    let withBroadcast = CloseProtectionSummary(
+        sessionTitles: [], sessionAddress: nil, activeTransfers: 0,
+        broadcastInFlight: true, executionInFlight: false, playbookDirty: false)
+    #expect(withBroadcast.needsConfirmation)
+    let broadcastMsg = TerminalClosePrompt.message(for: withBroadcast, quitting: true)
+    #expect(broadcastMsg.detail.contains("广播"))
+
+    let withExec = CloseProtectionSummary(
+        sessionTitles: [], sessionAddress: nil, activeTransfers: 0,
+        broadcastInFlight: false, executionInFlight: true, playbookDirty: false)
+    #expect(withExec.needsConfirmation)
+    let execMsg = TerminalClosePrompt.message(for: withExec, quitting: false)
+    #expect(execMsg.detail.contains("执行"))
+
+    let withDraft = CloseProtectionSummary(
+        sessionTitles: [], sessionAddress: nil, activeTransfers: 0,
+        broadcastInFlight: false, executionInFlight: false, playbookDirty: true)
+    #expect(withDraft.needsConfirmation)
+    let draftMsg = TerminalClosePrompt.message(for: withDraft, quitting: true)
+    #expect(draftMsg.detail.contains("Playbooks"))
+    #expect(draftMsg.detail.contains("未保存"))
+
+    // Workspace integration check: dirty playbook store triggers summary.
+    let workspace = Workspace()
+    #expect(!TerminalClosePrompt.summarize(workspace).needsConfirmation)
+    let store = PlaybookStore()
+    store.createNew()
+    store.setName("dirty-test")
+    workspace.playbooks.seedStoreForTest(store)
+    #expect(TerminalClosePrompt.summarize(workspace).playbookDirty)
+}

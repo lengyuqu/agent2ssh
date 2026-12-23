@@ -217,14 +217,19 @@ struct TransferTask: Identifiable, Sendable {
 
     /// The batch's own roll-up state, derived from its files so the summary can
     /// never disagree with the rows under it.
+    var batchFailure: String? = nil
+    var batchCancelled = false
+    var batchUnconfirmed = false
+
     var state: State {
         if files.contains(where: { $0.state == .transferring || $0.state == .resuming }) { return .running }
         if files.contains(where: { $0.state == .cancelling }) { return .cancelling }
-        if files.contains(where: { $0.state == .unconfirmed }) { return .unconfirmed }
+        if files.contains(where: { $0.state == .unconfirmed }) || batchUnconfirmed { return .unconfirmed }
         if files.contains(where: { $0.state == .restartRequired }) { return .restartRequired }
         if files.contains(where: { $0.canContinue }) { return .resumable }
-        if files.contains(where: { $0.state == .failed }) { return .failed }
-        if files.contains(where: { $0.state == .cancelled }) { return .cancelled }
+        if files.contains(where: { $0.state == .failed }) || batchFailure != nil { return .failed }
+        if files.contains(where: { $0.state == .cancelled }) || batchCancelled { return .cancelled }
+        if files.contains(where: { $0.state == .waiting }) { return .resumable }
         return .finished
     }
 
@@ -238,6 +243,8 @@ struct TransferTask: Identifiable, Sendable {
     var isRunning: Bool { state == .running || state == .cancelling }
     var completedCount: Int { files.filter { $0.state == .done }.count }
     var resumableCount: Int { files.filter(\.canContinue).count }
+    var waitingCount: Int { files.filter { $0.state == .waiting }.count }
+    var continuableCount: Int { files.filter { $0.canContinue || $0.state == .waiting }.count }
 
     /// The file whose progress the strip should show: the active one, else the
     /// last one that ran.
@@ -255,7 +262,7 @@ struct TransferTask: Identifiable, Sendable {
         case .cancelling: return L("正在取消…")
         case .cancelled: return L("已取消")
         case .failed: return L("已失败")
-        case .resumable: return L("可继续 \(resumableCount) 项")
+        case .resumable: return L("可继续 \(continuableCount) 项")
         case .restartRequired: return L("需重新开始")
         case .unconfirmed: return L("结果待确认")
         case .finished: return L("已完成")
@@ -283,13 +290,17 @@ final class TerminalFiles {
     private(set) var canResume = false
     private(set) var canPreview = false
     let preview = FilePreviewModel()
-    @ObservationIgnored private var api: TerminalFileAPI?
+    @ObservationIgnored private var api: (any TerminalFileTransport)?
     @ObservationIgnored private var transferID: UUID?
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var rateWait: Task<Void, any Error>?
     @ObservationIgnored private var rateWaitDeadline: ContinuousClock.Instant?
 
     func bind(_ api: TerminalFileAPI) {
+        bind(api as any TerminalFileTransport)
+    }
+
+    func bind(_ api: any TerminalFileTransport) {
         self.api = api
         connected = true
         canResume = api.supportsResume
@@ -383,7 +394,32 @@ final class TerminalFiles {
         status = error.localizedDescription
         // The file's own state was already decided where the failure happened;
         // only an attempt that never reached that point is classified here.
-        if transferring { markActiveStopped(error: error) }
+        if transferring {
+            markActiveStopped(error: error)
+            // Failures before any file copy (e.g. directoryPlan / mkdir) leave
+            // no file in a failed state; record the batch-level outcome so the
+            // summary never collapses to `.finished`.
+            if var current = task {
+                let hasFileFailure = current.files.contains {
+                    switch $0.state {
+                    case .failed, .restartRequired, .unconfirmed, .resumable, .cancelled:
+                        return true
+                    default:
+                        return false
+                    }
+                }
+                if !hasFileFailure {
+                    if (error as? DaemonError)?.kind == .resultUnknown {
+                        current.batchUnconfirmed = true
+                    } else if stopping {
+                        current.batchCancelled = true
+                    } else {
+                        current.batchFailure = error.localizedDescription
+                    }
+                    task = current
+                }
+            }
+        }
         // A cancel the user asked for is not a failure of the batch.
         failed = task.map { $0.state == .failed || $0.state == .restartRequired } ?? true
     }
@@ -400,10 +436,9 @@ final class TerminalFiles {
         transferring = true
         let taskID = UUID()
         let names = plan.entries.map(\.name)
-        // Every file gets its own record up front, so the ids the batch will
-        // use are fixed before the first byte moves and a continue can always
-        // find the record it belongs to.
-        let files = plan.entries.map { entry in
+        // Only regular files get a record up front. Directories are expanded
+        // lazily so they never leave permanent `.waiting` placeholder records.
+        let files = plan.entries.filter { !$0.isDirectory }.map { entry in
             TransferFile(
                 id: UUID(), direction: plan.direction,
                 source: FilePath.join(plan.source, entry.name),
@@ -411,7 +446,7 @@ final class TerminalFiles {
                 fileName: entry.name, resumeCapable: api.supportsResume,
                 replace: plan.replacing.contains(entry.id),
                 revision: api.revision, terminal: api.terminal,
-                knownSize: entry.kind == .regular ? entry.size : nil)
+                knownSize: entry.size)
         }
         task = TransferTask(
             id: taskID, direction: plan.direction, host: host,
@@ -420,12 +455,6 @@ final class TerminalFiles {
         )
         start { [weak self] in
             guard let self else { return }
-            defer {
-                transferring = false
-                stopping = false
-                progress = nil
-                transferID = nil
-            }
             var count = 0
             do {
                 for (offset, entry) in plan.entries.enumerated() {
@@ -517,12 +546,6 @@ final class TerminalFiles {
         status = L("继续\(record.label) \(record.fileName)")
         start { [weak self] in
             guard let self else { return }
-            defer {
-                transferring = false
-                stopping = false
-                progress = nil
-                transferID = nil
-            }
             try await self.copyFile(direction: record.direction,
                                     from: record.source, to: record.destination,
                                     fileName: record.fileName, replace: record.replace,
@@ -535,45 +558,45 @@ final class TerminalFiles {
         }
     }
 
-    /// Continue every file that can be continued, in order. Files already done
-    /// are never copied again, and one failure stops the run rather than
-    /// hiding it behind the next file's success.
+    /// Continue every file that can be continued or has not yet started, in
+    /// order. Files already done are never copied again, and one failure stops
+    /// the run while preserving every remaining item's state.
     func continueResumable() {
-        guard let api, connected, !running, let current = task else { return }
-        let pending = current.files.filter(\.canContinue)
+        guard let api, connected, !running, var current = task else { return }
+        let pending = current.files.filter { $0.canContinue || $0.state == .waiting }
         guard !pending.isEmpty else { return }
+        current.batchFailure = nil
+        current.batchCancelled = false
+        current.batchUnconfirmed = false
+        task = current
         transferring = true
         failed = false
         status = L("继续\(pending[0].label) \(pending.count) 项")
         start { [weak self] in
             guard let self else { return }
-            defer {
-                transferring = false
-                stopping = false
-                progress = nil
-                transferID = nil
-            }
             for record in pending {
+                try self.requireTransfer()
                 guard var current = self.task,
                       let index = current.files.firstIndex(where: { $0.id == record.id }) else { return }
-                // Re-checked here, not trusted from the button: the pane or the
-                // daemon can change between the click and this loop.
-                guard current.files[index].canContinue,
-                      record.revision == api.revision, record.terminal == api.terminal else {
+                let row = current.files[index]
+                let isResume = row.canContinue
+                let isWaiting = row.state == .waiting
+                guard isResume || isWaiting else { continue }
+                guard row.revision == api.revision, row.terminal == api.terminal else {
                     current.files[index].state = .restartRequired
                     current.files[index].reason = L("原终端连接已失效，无法在这条连接上继续。请重新开始。")
                     self.task = current
-                    continue
+                    throw DaemonError(message: L("原终端连接已失效，无法在这条连接上继续。请重新开始。"))
                 }
-                current.files[index].state = .resuming
+                current.files[index].state = isResume ? .resuming : .transferring
                 current.files[index].reason = nil
-                current.activeFileID = record.id
+                current.activeFileID = row.id
                 self.task = current
-                try await self.copyFile(direction: record.direction, from: record.source,
-                                        to: record.destination, fileName: record.fileName,
-                                        replace: record.replace, resumeCapable: record.resumeCapable,
-                                        api: api, reuse: record.id)
-                if let index = self.task?.files.firstIndex(where: { $0.id == record.id }) {
+                try await self.copyFile(direction: row.direction, from: row.source,
+                                        to: row.destination, fileName: row.fileName,
+                                        replace: row.replace, resumeCapable: row.resumeCapable,
+                                        api: api, reuse: row.id)
+                if let index = self.task?.files.firstIndex(where: { $0.id == row.id }) {
                     self.task?.files[index].state = .done
                 }
             }
@@ -608,12 +631,6 @@ final class TerminalFiles {
         status = L("重新开始\(replacement.label) \(replacement.fileName)")
         start { [weak self] in
             guard let self else { return }
-            defer {
-                transferring = false
-                stopping = false
-                progress = nil
-                transferID = nil
-            }
             try await self.copyFile(direction: replacement.direction,
                                     from: replacement.source, to: replacement.destination,
                                     fileName: replacement.fileName, replace: replacement.replace,
@@ -738,6 +755,12 @@ final class TerminalFiles {
             guard let self else { return }
             do { try await operation() }
             catch { report(error) }
+            // Reset transfer flags only after `report(error)` has classified
+            // pre-copy failures (such as directoryPlan or mkdir).
+            transferring = false
+            stopping = false
+            progress = nil
+            transferID = nil
             running = false
             navigate(.local, local.path)
             // Refreshing immediately after stopping a rate wait would spend
@@ -788,9 +811,11 @@ final class TerminalFiles {
     /// is always the id the daemon sees — and the id a continue must reuse.
     private func record(direction: FileSide, source: String, destination: String,
                         fileName: String, replace: Bool, resumeCapable: Bool,
-                        api: TerminalFileAPI, knownSize: UInt64?) -> UUID {
+                        api: any TerminalFileTransport, knownSize: UInt64?) -> UUID {
         guard var current = task else { return UUID() }
-        if let existing = current.files.first(where: { $0.fileName == fileName }) { return existing.id }
+        if let existing = current.files.first(where: {
+            $0.direction == direction && $0.source == source && $0.destination == destination
+        }) { return existing.id }
         let created = TransferFile(
             id: UUID(), direction: direction, source: source, destination: destination,
             fileName: fileName, resumeCapable: resumeCapable, replace: replace,
@@ -805,14 +830,16 @@ final class TerminalFiles {
     /// first request already carries `resume: true`.
     private func copyFile(direction: FileSide, from source: String, to destination: String,
                           fileName: String, replace: Bool, resumeCapable: Bool,
-                          api: TerminalFileAPI, reuse: UUID? = nil) async throws {
+                          api: any TerminalFileTransport, reuse: UUID? = nil) async throws {
         let id = reuse ?? UUID()
         let upload = direction == .local
         transferID = id
         progress = nil
         if var current = task {
             if let index = current.files.firstIndex(where: { $0.id == id }) {
-                current.files[index].state = .transferring
+                if current.files[index].state != .resuming {
+                    current.files[index].state = .transferring
+                }
                 current.files[index].reason = nil
                 current.files[index].bytes = nil
                 current.files[index].total = nil
@@ -915,7 +942,7 @@ final class TerminalFiles {
         let directory: Bool
     }
 
-    private func directoryPlan(_ side: FileSide, _ root: String, api: TerminalFileAPI) async throws -> [CopyItem] {
+    private func directoryPlan(_ side: FileSide, _ root: String, api: any TerminalFileTransport) async throws -> [CopyItem] {
         var items = [CopyItem(relative: "", directory: true)]
         var directories = [(relative: "", depth: 0)]
         var index = 0
@@ -943,7 +970,7 @@ final class TerminalFiles {
         DaemonError(message: L("此终端已断开。请重新连接后核对文件。"))
     }
 
-    private static func list(_ side: FileSide, _ path: String, _ api: TerminalFileAPI?) async throws -> FileListing {
+    private static func list(_ side: FileSide, _ path: String, _ api: (any TerminalFileTransport)?) async throws -> FileListing {
         let listing: FileListing
         if side == .remote {
             guard let api else { throw disconnected }
@@ -959,7 +986,7 @@ final class TerminalFiles {
         })
     }
 
-    private static func apply(_ side: FileSide, _ request: FileRequest, _ api: TerminalFileAPI?) async throws {
+    private static func apply(_ side: FileSide, _ request: FileRequest, _ api: (any TerminalFileTransport)?) async throws {
         if side == .remote {
             guard let api else { throw disconnected }
             _ = try await api.run(request)

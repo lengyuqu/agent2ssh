@@ -43,9 +43,7 @@ struct TopChrome: View {
     let toggleSidebar: () -> Void
     let toggleApprovals: () -> Void
     let leaveFocus: () -> Void
-    /// A paused gate is surfaced here because this strip is mounted for every
-    /// mode and every fold state — the one place a pause can never be stranded.
-    var resumeExecution: () -> Void = {}
+    @State private var gatePopoverOpen = false
 
     private var mode: LayoutMode { layout.mode }
     private var density: LayoutDensity { mode.density }
@@ -171,10 +169,12 @@ struct TopChrome: View {
         }
     }
 
-    /// Shown only while execution is paused. It is a button, not a label, so
-    /// restoring never depends on finding the gate toolbar or the status bar.
+    /// Shown only while execution is paused. Opens the shared confirmation
+    /// popover so a single click never resumes execution without confirmation.
     private var pausedBadge: some View {
-        Button(action: resumeExecution) {
+        Button {
+            gatePopoverOpen.toggle()
+        } label: {
             HStack(spacing: 4) {
                 Image(systemName: "pause.fill").font(.system(size: 10))
                 if density != .compact {
@@ -191,6 +191,9 @@ struct TopChrome: View {
         .help(L("执行已暂停，新的受控请求会被阻止。点按恢复执行。"))
         .accessibilityLabel(L("执行已暂停，恢复执行"))
         .accessibilityIdentifier("gate-resume-quick")
+        .popover(isPresented: $gatePopoverOpen, arrowEdge: .bottom) {
+            GateControlPopover(workspace: workspace, paused: true, isPresented: $gatePopoverOpen)
+        }
     }
 
     /// Standing indicator that the agent approval posture is `full`.

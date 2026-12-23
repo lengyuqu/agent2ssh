@@ -243,7 +243,7 @@ struct PM26TerminalAppearanceTests {
         }
         let app = try String(contentsOf: sourceURL("Agent2SSHNative.swift"), encoding: .utf8)
         #expect(app.contains("AppearanceSettingsView(workspace: workspace)"))
-        #expect(app.contains(".tag(SettingsSection.appearance)"))
+        #expect(app.contains("case .appearance:") && app.contains(".tag(section)"))
     }
 
     private func sourceURL(_ relative: String) -> URL {
@@ -372,4 +372,46 @@ struct PM26LocalizationTests {
             return next
         }
     }
+}
+
+@MainActor @Suite struct PM26SystemAppearanceObservationTests {
+    @Test func macFix07SystemAppearanceChangePostsOnlyForSystemDependentPalettes() {
+        let storage = MemoryAppearanceStorage()
+        let prefs = AppearancePreferences(storage: storage)
+        var notifications = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .appearancePreferencesChanged, object: prefs, queue: .main) { _ in
+                MainActor.assumeIsolated { notifications += 1 }
+            }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // theme=.system, palette=.system -> posts.
+        prefs.handleSystemAppearanceChange()
+        #expect(notifications == 1)
+
+        // theme=.system, palette=.highContrast -> posts.
+        prefs.setTerminalPalette(.highContrast)
+        notifications = 0
+        prefs.handleSystemAppearanceChange()
+        #expect(notifications == 1)
+
+        // theme=.system, palette=.dark -> silent.
+        prefs.setTerminalPalette(.dark)
+        notifications = 0
+        prefs.handleSystemAppearanceChange()
+        #expect(notifications == 0)
+
+        // theme=.dark, palette=.system -> silent.
+        prefs.setTheme(.dark)
+        prefs.setTerminalPalette(.system)
+        notifications = 0
+        prefs.handleSystemAppearanceChange()
+        #expect(notifications == 0)
+    }
+}
+
+@MainActor private final class MemoryAppearanceStorage: AppearanceStorage {
+    var data: Data?
+    func read() -> Data? { data }
+    func write(_ data: Data) { self.data = data }
 }

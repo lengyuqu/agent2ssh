@@ -59,6 +59,14 @@ final class PeekController {
         phase = .shown
     }
 
+    /// Opens the panel immediately for an explicit tap or accessibility action,
+    /// bypassing the hover delay.
+    func openNow(_ edge: LayoutEdge) {
+        cancel()
+        self.edge = edge
+        phase = .shown
+    }
+
     func hide() {
         cancel()
         phase = nil
@@ -118,7 +126,7 @@ struct EdgePeekHandle: View {
     }
 
     var body: some View {
-        if layout.profile.edgePreview && !hiddenRegions.isEmpty {
+        if !hiddenRegions.isEmpty {
             Capsule()
                 .fill(Color.secondary.opacity(hovering ? 0.55 : 0.28))
                 .frame(width: edge == .top || edge == .bottom ? 34 : 3,
@@ -127,15 +135,17 @@ struct EdgePeekHandle: View {
                 .contentShape(Rectangle().inset(by: -6))
                 .onHover { inside in
                     hovering = inside
+                    guard layout.profile.edgePreview else { return }
                     if inside { controller.enter(edge) } else { controller.leave() }
                 }
+                .onTapGesture { controller.openNow(edge) }
                 .help(L("靠近此处可临时查看\(edge.title)"))
                 .accessibilityLabel(L("临时查看\(edge.title)"))
                 .accessibilityIdentifier("edge-peek-\(edge.rawValue)")
                 // The keyboard path the spec keeps available even with the
                 // edge preview switched off: the handle is a button, not a
                 // hover-only affordance.
-                .accessibilityAction { controller.enter(edge) }
+                .accessibilityAction { controller.openNow(edge) }
         }
     }
 

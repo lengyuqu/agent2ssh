@@ -2713,8 +2713,12 @@
 "读取回复分块分隔无效，结果未知。" = "The read response has an invalid chunk delimiter. The outcome is unknown.";
 "读取回复分块大小无效，结果未知。" = "The read response has an invalid chunk size. The outcome is unknown.";
 "读取回复分块被截断，结果未知。" = "A chunk of the read response was truncated. The outcome is unknown.";
+"读取回复头部超过大小上限，结果未知。" = "The read response headers exceeded the size limit. The outcome is unknown.";
 "读取回复格式无效，结果未知。" = "The read response has an invalid format. The outcome is unknown.";
 "读取回复状态无效，结果未知。" = "The read response has an invalid status. The outcome is unknown.";
+"读取回复被截断，结果未知。" = "The read response was truncated. The outcome is unknown.";
+"读取回复超过大小上限，结果未知。" = "The read response exceeded the size limit. The outcome is unknown.";
+"读取回复长度无效或超过上限，结果未知。" = "The read response length is invalid or exceeds the limit. The outcome is unknown.";
 "读取失败" = "Read failed";
 "读取失败。" = "Read failed.";
 "读取容器信息失败：%@" = "Failed to read container information: %@";
@@ -3098,3 +3102,14 @@
 "原生界面仅在审批侧栏逐条人工决定；命令面板不会批准或拒绝任何审批。" = "In the native client, approvals are decided one by one in the approval sidebar; the command palette never approves or rejects anything.";
 "打开全局命令面板（页面、主机、审批、片段与 MCP 工具名）" = "Open the global command palette (pages, hosts, approvals, snippets, MCP tool names)";
 "工具菜单还提供执行命令、新建隧道与广播到已连接终端等入口；菜单中的「全局命令面板…」与 ⌘⇧P 等价。" = "The Tools menu also offers Execute Command, New Tunnel and Broadcast to Connected Terminals; “Command Palette…” there is equivalent to ⌘⇧P.";
+"确定关闭窗口？" = "Are you sure you want to close the window?";
+"确定退出 Agent2SSH？" = "Are you sure you want to quit Agent2SSH?";
+"\n正在进行的终端广播可能中断或结果待确认。" = "\nAn in-flight terminal broadcast may be interrupted or left unconfirmed.";
+"\n正在进行的单机或批量执行可能中断或结果待确认。" = "\nAn in-flight single or batch execution may be interrupted or left unconfirmed.";
+"\nPlaybooks 编辑器中有未保存的草稿，关闭后将丢失。" = "\nThe Playbooks editor has unsaved changes that will be lost if closed.";
+"仍要退出" = "Quit Anyway";
+"仍要关闭" = "Close Anyway";
+"常规与外观" = "General & Appearance";
+"连接与安全" = "Connection & Security";
+"自动化与同步" = "Automation & Sync";
+"诊断与关于" = "Diagnostics & About";

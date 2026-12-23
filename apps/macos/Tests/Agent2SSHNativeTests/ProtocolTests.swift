@@ -154,3 +154,39 @@ import Testing
     #expect(fixture.pending.map(\.shortID) == ["a1234567", "b1234567"])
     #expect(fixture.pending[0] != fixture.pending[1])
 }
+
+@Test func macFix07SemVerCompatibilityRange() {
+    for valid in ["0.6.0", "0.6.1", "0.7.0", "0.10.2-rc.1", "0.6.0+build.12"] {
+        #expect(Daemon.isCompatibleVersion(valid), "应兼容版本 \(valid)")
+    }
+    for invalid in ["0.5.9", "0.5.0", "1.0.0", "2.0.0", "0.6", "", "v0.6.0", "abc"] {
+        #expect(!Daemon.isCompatibleVersion(invalid), "应拒绝版本 \(invalid)")
+    }
+}
+
+@Test func macFix07SingleShotHTTPRejectsTruncatedAndOversizedBodies() throws {
+    let ok = try SingleShotHTTP.parseResponse(Data("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".utf8))
+    #expect(ok.status == 200)
+    #expect(ok.body == Data("hello".utf8))
+
+    let chunked = try SingleShotHTTP.parseResponse(
+        Data("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n".utf8))
+    #expect(chunked.body == Data("hello".utf8))
+
+    // Truncated Content-Length must throw .resultUnknown.
+    do {
+        _ = try SingleShotHTTP.parseResponse(Data("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhi".utf8))
+        Issue.record("Expected truncated Content-Length to throw resultUnknown")
+    } catch let error as DaemonError {
+        #expect(error.kind == .resultUnknown)
+    }
+
+    // Body exceeding maxBodyBytes must throw .resultUnknown.
+    do {
+        let header = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789"
+        _ = try SingleShotHTTP.parseResponse(Data(header.utf8), maxBodyBytes: 4)
+        Issue.record("Expected oversized Content-Length to throw resultUnknown")
+    } catch let error as DaemonError {
+        #expect(error.kind == .resultUnknown)
+    }
+}

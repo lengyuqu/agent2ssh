@@ -80,7 +80,20 @@ struct FileReadResult: Decodable, Sendable {
     }
 }
 
-struct TerminalFileAPI: Sendable {
+protocol TerminalFileTransport: Sendable {
+    var revision: UUID { get }
+    var terminal: UUID { get }
+    var capabilities: Set<String> { get }
+    var supportsPreview: Bool { get }
+    var supportsResume: Bool { get }
+    func list(_ path: String) async throws -> FileListing
+    func run(_ request: FileRequest) async throws -> FileResult
+    func read(_ path: String, maxBytes: UInt64) async throws -> FileReadResult
+    func progress(_ id: UUID) async throws -> FileProgress
+    func cancel(_ id: UUID) async throws
+}
+
+struct TerminalFileAPI: TerminalFileTransport {
     let daemon: Daemon
     let revision: UUID
     let terminal: UUID

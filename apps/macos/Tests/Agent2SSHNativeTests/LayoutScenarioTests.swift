@@ -130,3 +130,31 @@ import Testing
         #expect(!(docked && overlay))
     }
 }
+
+@MainActor @Test func macFix02QueueRegionIsIndependentOfFilesPanel() throws {
+    let prefs = testLayoutPreferences()
+    #expect(LayoutRegion.queue.parent == nil)
+    prefs.set(.files, shown: false)
+    prefs.set(.queue, shown: true)
+    #expect(prefs.visible(.queue), "文件面板收起时，传输进度条偏好仍独立可见")
+    #expect(prefs.blockedByParent(.queue) == nil)
+    let page = try repairSource("Views/TerminalPage.swift")
+    #expect(page.contains("standalone-queue-bar"), "TerminalPage 缺少独立紧凑传输进度条")
+}
+
+@MainActor @Test func macFix05SearchTemporarilyExpandsFoldedGroupsWithoutMutatingPreference() throws {
+    let prefs = testLayoutPreferences()
+    prefs.setFoldedGroups(["prod"])
+    #expect(!HostDirectory.isSectionExpanded(sectionId: "prod", query: "", foldedGroups: prefs.profile.foldedGroups))
+    #expect(HostDirectory.isSectionExpanded(sectionId: "prod", query: "api", foldedGroups: prefs.profile.foldedGroups))
+    #expect(prefs.profile.foldedGroups == ["prod"], "搜索展开不得改写持久化折叠偏好")
+    #expect(!HostDirectory.isSectionExpanded(sectionId: "prod", query: "", foldedGroups: prefs.profile.foldedGroups))
+
+    let page = try repairSource("Views/TerminalPage.swift")
+    #expect(page.contains("switch state {"))
+    #expect(page.contains("case .waitingService"))
+    #expect(page.contains("case .loading:"))
+    #expect(page.contains("case .failed"))
+    #expect(page.contains("case .empty:"))
+    #expect(page.contains("case .hosts:"))
+}

@@ -307,3 +307,18 @@ import Testing
         #expect(object["command"] == nil)
     }
 }
+
+@Suite struct SessionPathEncodingTests {
+    @Test func macFix07SessionAndResidentPathsEncodeSegments() throws {
+        #expect(SessionStore.sessionPath("a/b?c#d 中", suffix: "/read")
+                == "/sessions/a%2Fb%3Fc%23d%20%E4%B8%AD/read")
+        #expect(SessionStore.sessionPath("id/../x", suffix: "/write")
+                == "/sessions/id%2F..%2Fx/write")
+        #expect(SessionStore.residentSessionPath("res/1 #2")
+                == "/resident-sessions/res%2F1%20%232")
+
+        let source = try repairSource("SessionStore.swift")
+        #expect(!source.contains("/sessions/\\(id)"))
+        #expect(!source.contains("/resident-sessions/\\(id)"))
+    }
+}

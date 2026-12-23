@@ -579,8 +579,9 @@ struct TerminalFilesView: View {
     /// Continue / restart / explain. Only offered for a record that really can
     /// be continued, and never while something is already running on this pane.
     @ViewBuilder private func resumeControls(_ task: TransferTask) -> some View {
-        if let file = task.files.first(where: \.canContinue), !files.transferring {
-            Button(task.resumableCount > 1 ? L("继续传输 \(task.resumableCount) 项") : L("继续传输")) {
+        if !files.transferring, task.continuableCount > 0,
+           let file = task.files.first(where: { $0.canContinue || $0.state == .waiting }) {
+            Button(task.continuableCount > 1 ? L("继续传输 \(task.continuableCount) 项") : L("继续传输")) {
                 files.continueResumable()
             }
             .buttonStyle(.borderless).font(.caption)
@@ -612,7 +613,7 @@ struct TerminalFilesView: View {
     /// stays a short, readable row — the cancel and fold controls must remain
     /// easy to see and to audit.
     @ViewBuilder private func foldedResumeButton(_ task: TransferTask) -> some View {
-        if !files.transferring, task.resumableCount > 0 {
+        if !files.transferring, task.continuableCount > 0 {
             Button(L("继续")) { files.continueResumable() }
                 .buttonStyle(.borderless).font(.caption2)
                 .help(L("用原来的 transfer_id 继续传输"))

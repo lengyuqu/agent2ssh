@@ -176,6 +176,52 @@ import UserNotifications
         }
     }
 
+    /// MAC-FIX-03: ApprovalPanel and ActivityView must ignore locate requests
+    /// aimed at the other surface instead of clearing them with `.notVisible`.
+    @Test func macFix03LocateRoutingIsIsolatedAndDecidedRowsUseTodayScopeWhenNeeded() throws {
+        let approvalSource = try String(contentsOf: Self.sourceURL("Views/ApprovalPanel.swift"), encoding: .utf8)
+        let approvalReveal = try #require(Self.slice(approvalSource,
+                                                     from: "private func reveal(_ request: LocateRequest)",
+                                                     to: "private var filterBar"))
+        #expect(approvalReveal.contains("guard let id = request.approvalID else { return }"),
+                "ApprovalPanel 遇到 event locateRequest 时必须直接 return")
+        #expect(approvalReveal.contains("resolveDecidedScope("))
+
+        // Both history scopes must attach .id(request.id) and revealHighlight(request.id).
+        let history = try #require(Self.slice(approvalSource, from: "@ViewBuilder private var history",
+                                              to: "private var filterBar"))
+        #expect(history.components(separatedBy: ".id(request.id)").count >= 3,
+                "history 中 .recent 和 .today 两个 ForEach 都必须补齐 .id(request.id)")
+        #expect(history.components(separatedBy: ".background(revealHighlight(request.id))").count >= 3,
+                "history 中 .recent 和 .today 两个 ForEach 都必须补齐 revealHighlight")
+
+        let activitySource = try String(contentsOf: Self.sourceURL("Views/ActivityView.swift"), encoding: .utf8)
+        let activityReveal = try #require(Self.slice(activitySource,
+                                                     from: "private func reveal(_ request: LocateRequest)",
+                                                     to: "@ViewBuilder private var eventsSection"))
+        #expect(activityReveal.contains("guard let id = request.eventID else { return }"),
+                "ActivityView 遇到 approval locateRequest 时必须直接 return")
+        #expect(!activitySource.contains("sectionBeforeReveal"),
+                "ActivityView 不得在 2.5 秒后自动切回旧分段")
+
+        // Scope selection for decided rows beyond prefix(25).
+        let now = Date()
+        let decided = (0..<30).map { index -> Approval in
+            let payload: [String: Any] = [
+                "id": "d-\(index)", "host": "poc", "command": "echo \(index)",
+                "risk_level": "low", "requested_at": APITime.string(now.addingTimeInterval(Double(-index))),
+                "ttl_secs": 300, "status": "approved",
+            ]
+            return try! Daemon.decode(Approval.self, from: try! JSONSerialization.data(withJSONObject: payload))
+        }
+        let store = ReviewStore()
+        store.replaceApprovals(decided)
+        let digest = store.digest(now: now)
+        #expect(ApprovalPanel.resolveDecidedScope(id: "d-0", resolved: store.resolved, digest: digest) == .recent)
+        #expect(ApprovalPanel.resolveDecidedScope(id: "d-28", resolved: store.resolved, digest: digest) == .today)
+        #expect(ApprovalPanel.resolveDecidedScope(id: "missing", resolved: store.resolved, digest: digest) == nil)
+    }
+
     private static func sourceURL(_ relative: String) -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

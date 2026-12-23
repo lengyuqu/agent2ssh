@@ -38,4 +38,8 @@ struct HostDirectory {
         guard let index = items.firstIndex(where: { $0.name == selection }) else { return items.first?.name }
         return items[min(max(0, index + offset), items.count - 1)].name
     }
+
+    static func isSectionExpanded(sectionId: String, query: String, foldedGroups: Set<String>) -> Bool {
+        !query.isEmpty || !foldedGroups.contains(sectionId)
+    }
 }

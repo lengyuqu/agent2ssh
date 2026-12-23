@@ -88,3 +88,39 @@ import Testing
     let source = try #require(JSONSerialization.jsonObject(with: imported) as? [String: String])
     #expect(source["source_path"] == key.privatePath)
 }
+
+@Test func macFix05FoldedGroupsExpandDuringSearchAndWelcomeHandlesAllStates() {
+    let folded: Set<String> = ["prod"]
+    #expect(!HostDirectory.isSectionExpanded(sectionId: "prod", query: "", foldedGroups: folded))
+    #expect(HostDirectory.isSectionExpanded(sectionId: "prod", query: "web", foldedGroups: folded))
+    #expect(HostDirectory.isSectionExpanded(sectionId: "dev", query: "", foldedGroups: folded))
+
+    let waiting = WelcomeStatePresentation.resolve(
+        state: .waitingService("offline"), discovering: false, selectedName: nil,
+        canWriteHosts: true, canImportHosts: true)
+    #expect(!waiting.showsCreate && !waiting.showsImport)
+
+    let loading = WelcomeStatePresentation.resolve(
+        state: .loading, discovering: false, selectedName: nil,
+        canWriteHosts: true, canImportHosts: true)
+    #expect(loading.title == L("正在读取主机列表…"))
+    #expect(!loading.showsCreate && !loading.showsImport)
+
+    let failed = WelcomeStatePresentation.resolve(
+        state: .failed("HTTP 500"), discovering: false, selectedName: nil,
+        canWriteHosts: true, canImportHosts: true)
+    #expect(failed.title == L("读取主机列表失败"))
+    #expect(!failed.showsCreate && !failed.showsImport)
+
+    let empty = WelcomeStatePresentation.resolve(
+        state: .empty, discovering: false, selectedName: nil,
+        canWriteHosts: true, canImportHosts: true)
+    #expect(empty.title == L("添加第一台主机"))
+    #expect(empty.showsCreate && empty.showsImport)
+
+    let hosts = WelcomeStatePresentation.resolve(
+        state: .hosts, discovering: false, selectedName: "poc",
+        canWriteHosts: true, canImportHosts: true)
+    #expect(hosts.title == "poc")
+    #expect(!hosts.showsCreate && !hosts.showsImport)
+}

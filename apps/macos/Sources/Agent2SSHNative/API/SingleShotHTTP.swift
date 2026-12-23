@@ -11,6 +11,9 @@ import Foundation
 /// writes the request once and reports the connection loss as an unknown
 /// outcome instead.
 struct SingleShotHTTP: Sendable {
+    static let maxHeaderBytes = 64 * 1024
+    static let maxBodyBytes = 16 * 1024 * 1024
+
     struct Response: Sendable {
         let status: Int
         let headers: [String: String]
@@ -87,12 +90,16 @@ struct SingleShotHTTP: Sendable {
 
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 16_384)
+        let maxResponseBytes = maxHeaderBytes + maxBodyBytes
         while true {
             let count = buffer.withUnsafeMutableBytes { raw -> Int in
                 guard let base = raw.baseAddress else { return -1 }
                 return Darwin.recv(fd, base, raw.count, 0)
             }
             if count > 0 {
+                guard data.count + count <= maxResponseBytes else {
+                    throw unknown(L("读取回复超过大小上限，结果未知。"))
+                }
                 data.append(contentsOf: buffer[0..<count])
                 continue
             }
@@ -102,9 +109,16 @@ struct SingleShotHTTP: Sendable {
             throw unknown(L("读取回复丢失（\(reason)），结果未知。"))
         }
 
+        return try parseResponse(data, maxBodyBytes: maxBodyBytes)
+    }
+
+    static func parseResponse(_ data: Data, maxBodyBytes: Int = maxBodyBytes) throws -> Response {
         let separator = Data("\r\n\r\n".utf8)
         guard let split = data.range(of: separator) else {
             throw unknown(L("读取回复不完整，结果未知。"))
+        }
+        guard split.lowerBound <= maxHeaderBytes else {
+            throw unknown(L("读取回复头部超过大小上限，结果未知。"))
         }
         let headerText = String(decoding: data[..<split.lowerBound], as: UTF8.self)
         let lines = headerText.components(separatedBy: "\r\n")
@@ -125,10 +139,19 @@ struct SingleShotHTTP: Sendable {
         }
         var body = Data(data[split.upperBound...])
         if headers["transfer-encoding"]?.lowercased().contains("chunked") == true {
-            body = try decodeChunked(body)
-        } else if let length = headers["content-length"].flatMap({ Int($0) }),
-                  body.count > length {
-            body = Data(body.prefix(length))
+            body = try decodeChunked(body, maxBodyBytes: maxBodyBytes)
+        } else if let rawLength = headers["content-length"] {
+            guard let length = Int(rawLength), length >= 0, length <= maxBodyBytes else {
+                throw unknown(L("读取回复长度无效或超过上限，结果未知。"))
+            }
+            if body.count < length {
+                throw unknown(L("读取回复被截断，结果未知。"))
+            }
+            if body.count > length {
+                body = Data(body.prefix(length))
+            }
+        } else if body.count > maxBodyBytes {
+            throw unknown(L("读取回复超过大小上限，结果未知。"))
         }
         return Response(status: status, headers: headers, body: body)
     }
@@ -137,7 +160,7 @@ struct SingleShotHTTP: Sendable {
         DaemonError(message: message, kind: .resultUnknown)
     }
 
-    private static func decodeChunked(_ data: Data) throws -> Data {
+    private static func decodeChunked(_ data: Data, maxBodyBytes: Int) throws -> Data {
         var output = Data()
         var index = data.startIndex
         let crlf = Data("\r\n".utf8)
@@ -153,6 +176,9 @@ struct SingleShotHTTP: Sendable {
             }
             index = lineRange.upperBound
             if size == 0 { return output }
+            guard size <= maxBodyBytes - output.count else {
+                throw unknown(L("读取回复超过大小上限，结果未知。"))
+            }
             guard let chunkEnd = data.index(index, offsetBy: size, limitedBy: data.endIndex) else {
                 throw unknown(L("读取回复分块被截断，结果未知。"))
             }

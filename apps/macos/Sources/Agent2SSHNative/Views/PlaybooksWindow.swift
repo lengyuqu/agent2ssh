@@ -65,6 +65,10 @@ final class PlaybooksCoordinator {
         self.workspace = workspace
     }
 
+    func seedStoreForTest(_ store: PlaybookStore) {
+        self.store = store
+    }
+
     /// Open the window.
     ///
     /// - Parameter host: an SSH host to preselect as the run target. Only a host

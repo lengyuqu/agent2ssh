@@ -1,22 +1,94 @@
 import AppKit
 import SwiftUI
 
+struct CloseProtectionSummary: Equatable, Sendable {
+    let sessionTitles: [String]
+    let sessionAddress: String?
+    let activeTransfers: Int
+    let broadcastInFlight: Bool
+    let executionInFlight: Bool
+    let playbookDirty: Bool
+
+    var needsConfirmation: Bool {
+        !sessionTitles.isEmpty || activeTransfers > 0 || broadcastInFlight
+            || executionInFlight || playbookDirty
+    }
+}
+
 @MainActor
 enum TerminalClosePrompt {
+    static func summarize(_ workspace: Workspace) -> CloseProtectionSummary {
+        let live = workspace.tabs.live
+        let model = workspace.execution.model
+        return CloseProtectionSummary(
+            sessionTitles: live.map(\.title),
+            sessionAddress: live.count == 1 ? live.first?.address : nil,
+            activeTransfers: live.filter { $0.files.transferring }.count,
+            broadcastInFlight: workspace.broadcast.phase == .submitting,
+            executionInFlight: (model?.singleBusy == true) || (model?.batchBusy == true),
+            playbookDirty: workspace.playbooks.store?.hasUnsavedChanges == true)
+    }
+
+    static func message(for summary: CloseProtectionSummary, quitting: Bool) -> (title: String, detail: String) {
+        let title: String
+        var lines: [String] = []
+        if let first = summary.sessionTitles.first {
+            if summary.sessionTitles.count == 1 {
+                title = L("结束「\(first)」的终端会话？")
+                if let address = summary.sessionAddress {
+                    lines.append(L("\(address)\n正在运行的命令可能中断。"))
+                }
+            } else {
+                title = L("结束 \(summary.sessionTitles.count) 个终端会话？")
+                let sample = summary.sessionTitles.prefix(4).joined(separator: L("、"))
+                lines.append(L("\(sample)\(summary.sessionTitles.count > 4 ? L(" 等") : "")\n这些终端中运行的命令可能中断。"))
+            }
+        } else {
+            title = quitting ? L("确定退出 Agent2SSH？") : L("确定关闭窗口？")
+        }
+        if summary.activeTransfers > 0 {
+            lines.append(L("\n关闭会停止仍在进行的 \(summary.activeTransfers) 个文件传输。已完成的文件会保留。"))
+        }
+        if summary.broadcastInFlight {
+            lines.append(L("\n正在进行的终端广播可能中断或结果待确认。"))
+        }
+        if summary.executionInFlight {
+            lines.append(L("\n正在进行的单机或批量执行可能中断或结果待确认。"))
+        }
+        if summary.playbookDirty {
+            lines.append(L("\nPlaybooks 编辑器中有未保存的草稿，关闭后将丢失。"))
+        }
+        return (title, lines.joined())
+    }
+
+    static func confirm(_ workspace: Workspace, quitting: Bool, closeLabel: String? = nil) -> Bool {
+        let summary = summarize(workspace)
+        guard summary.needsConfirmation else { return true }
+        let content = message(for: summary, quitting: quitting)
+        let alert = NSAlert()
+        alert.messageText = content.title
+        alert.informativeText = content.detail
+        let cancel = alert.addButton(withTitle: L("取消"))
+        cancel.keyEquivalent = "\r"
+        let defaultClose = summary.sessionTitles.isEmpty
+            ? (quitting ? L("仍要退出") : L("仍要关闭"))
+            : (quitting ? L("关闭并退出") : L("关闭窗口"))
+        let close = alert.addButton(withTitle: closeLabel ?? defaultClose)
+        close.keyEquivalent = ""
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     static func confirm(_ sessions: [TerminalSession], quitting: Bool, closeLabel: String? = nil) -> Bool {
         guard let first = sessions.first else { return true }
+        let summary = CloseProtectionSummary(
+            sessionTitles: sessions.map(\.title),
+            sessionAddress: sessions.count == 1 ? first.address : nil,
+            activeTransfers: sessions.filter { $0.files.transferring }.count,
+            broadcastInFlight: false, executionInFlight: false, playbookDirty: false)
+        let content = message(for: summary, quitting: quitting)
         let alert = NSAlert()
-        alert.messageText = sessions.count == 1
-            ? L("结束「\(first.title)」的终端会话？")
-            : L("结束 \(sessions.count) 个终端会话？")
-        let sample = sessions.prefix(4).map(\.title).joined(separator: L("、"))
-        alert.informativeText = sessions.count == 1
-            ? L("\(first.address)\n正在运行的命令可能中断。")
-            : L("\(sample)\(sessions.count > 4 ? L(" 等") : "")\n这些终端中运行的命令可能中断。")
-        let transfers = sessions.filter { $0.files.transferring }.count
-        if transfers > 0 {
-            alert.informativeText += L("\n关闭会停止仍在进行的 \(transfers) 个文件传输。已完成的文件会保留。")
-        }
+        alert.messageText = content.title
+        alert.informativeText = content.detail
         let cancel = alert.addButton(withTitle: L("取消"))
         cancel.keyEquivalent = "\r"
         let close = alert.addButton(withTitle: closeLabel ?? (quitting ? L("关闭并退出") : L("关闭窗口")))
@@ -27,6 +99,18 @@ enum TerminalClosePrompt {
 
 struct WindowCloseHook: NSViewRepresentable {
     let workspace: Workspace
+
+    @MainActor static func handleCommandW(workspace: Workspace) -> Bool {
+        if workspace.isCommandPaletteOpen {
+            workspace.dismissCommandPalette?()
+            return true
+        }
+        if workspace.tabs.displayed, let active = workspace.terminal {
+            workspace.requestClosePane(active)
+            return true
+        }
+        return false
+    }
 
     func makeNSView(context: Context) -> CloseView { CloseView(workspace: workspace) }
     func updateNSView(_ nsView: CloseView, context: Context) {}
@@ -63,12 +147,11 @@ struct WindowCloseHook: NSViewRepresentable {
         func windowShouldClose(_ window: NSWindow) -> Bool {
             if let event = NSApp.currentEvent, event.type == .keyDown,
                event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
-               event.charactersIgnoringModifiers == "w", workspace.tabs.displayed,
-               let active = workspace.terminal {
-                workspace.requestClosePane(active)
+               event.charactersIgnoringModifiers == "w",
+               WindowCloseHook.handleCommandW(workspace: workspace) {
                 return false
             }
-            guard TerminalClosePrompt.confirm(workspace.tabs.live, quitting: false),
+            guard TerminalClosePrompt.confirm(workspace, quitting: false),
                   original?.windowShouldClose?(window) ?? true else { return false }
             workspace.tabs.endAll()
             return true

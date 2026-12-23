@@ -943,4 +943,17 @@ private func waitUntil(_ timeout: Duration = .seconds(2),
         #expect(view.status.resultTitle == "尚无结果")
         #expect(view.status.timeDisplay == "—")
     }
+
+    @Test func macFix04ConfigSyncRestoreTriggersRulesAndRecordingsRefreshCallback() async throws {
+        let service = FakeConfigSyncService()
+        service.snapshots = [snapshotInfo("snap-1")]
+        let store = ConfigSyncStore()
+        var callbacks = 0
+        store.onConfigChanged = { callbacks += 1 }
+        store.bind(service, revision: UUID(), capabilities: ["config.snapshots"])
+        await store.loadSnapshots()
+        store.beginRestore(snapshotInfo("snap-1"))
+        #expect(await store.confirmPending())
+        #expect(callbacks == 1, "快照恢复后必须触发 onConfigChanged")
+    }
 }
