@@ -126,6 +126,21 @@ Win11 x64 原生控制台。WinUI 3 提供窗口和输入法宿主，Ghostty VT 
 
 2026-12-21 在 Windows 11 x64（WinR9）上用 `review-p3b.ps1` 验证通过（6 组 PASS、0 SKIP，脚本输出见 `artifacts/P3B dev run30/review-p3b.log` 与同目录 `shots/`，运行包与最终交付包的核心二进制 SHA-256 完全一致）；`scripts/review-p3.ps1` 第一批回归通过；`scripts/test-pty.ps1 -Review -Container` 通过；`Tests` 模型测试通过；`cargo test ... --test native_p3_contract` 7/8 通过，`pa10_webdav_first_save_and_restart_without_master_password` 在 Windows 上因 daemon 重启时报告「daemon instance record exists」失败（共享 daemon 测试/环境问题，客户端未修改）。
 
+## 共享核心能力接入（2026-12-24）
+
+按 macOS `d6ab07d` 的共享核心接入与实机实测结果，Windows 原生客户端接入同一套 daemon 能力（均先核对 `/health.capabilities`，旧 daemon 保持现有降级）：
+
+- **后台任务与执行工作台**：执行窗口单机和批量执行增加「后台执行…」，先显示冻结的目标链路/命令/超时/输出上限，确认后才提交 `POST /tasks` / `POST /tasks/multi`；请求 ID 由客户端预分配，同请求重复启动只返回原任务。`活动 → 任务 → 后台执行` 按偏移读取 stdout/stderr（保留空档、截断与字节计数），显示退出码、失败证据与结果待确认，可请求停止；同步批量执行在能力存在时启用 `strict_preflight` 和分组结果还原。
+- **会话占用与连接诊断**：`活动 → 会话` 增加「会话占用」「连接状态」分段。占用由 `GET /sessions/usage` 按来源/主机/标签统计并应用精确限额，Agent 会话可确认后关闭；连接分段展示保留连接的阶段、跳数、耗时与复用通道，确认后调用 `POST /connections/{host}/reconnect`，回复不明不自动重发。
+- **隧道管理**：`活动 → 隧道` 支持多选批量启动/停止/重启/检测目标（`/forwards/control`），显示重启恢复策略与目标探测；对已停止的显示规则使用 `forwards.control.save_current` 保存，配置被其他客户端改动或删除时拒绝且原规则不变。
+- **共享文件操作与后台传输**：终端文件面板新增「共享…」，可对所选远程文件发起批处理（详情/读取/校验/删除，独立窗口查看逐项结果并按 `batch_id` 查询）或后台上传/下载（托管传输支持暂停/继续、进度、续传偏移和 SHA-256）；`活动 → 任务 → 文件传输` 跨页面查看与控制。文件批处理和传输确认后都会重新校验冻结的主机/跳板/代理链路。
+- **Netcatty 增量迁移**：导入改为先预览后确认。声明 `netcatty.incremental` 时可增量迁移、仅选部分记录、按冲突选择覆盖或保留副本；确认时核对备份内容 SHA-256，并携带 `expected_plan`，源或目标变化由 daemon 以 `import_plan_changed` 拒绝，凭据库锁定与计划变化分开提示。
+- **参数片段与剧本运行**：命令片段支持收藏与参数定义（表单按 `名称|必填 1/0|默认值|说明` 录入），带参片段在独立窗口预览绑定后执行，定义变化返回 409 不执行。Playbook 预演展示 `runtime_variables`，运行在能力存在时使用 `POST /playbooks/runs` 预留运行 ID、轮询进度与最终结果并出现在 `活动 → 任务 → 剧本运行`；回复丢失只查询同一运行 ID，不重发。结构化错误中的错误码与相近主机建议会显示在原生提示里。
+
+`scripts/review-shared-core.ps1 -Package <包目录> -Ui` 为隔离实机验证：启动回环 OpenSSH SFTP 容器与隔离 daemon，运行 `scripts/shared-core-live`（直接编译 `Daemon/*.cs` 同一客户端代码，覆盖 70 项真实契约断言：任务去重/停止/分页输出、分组批量、会话/连接/转发、SFTP 批处理、暂停/继续托管传输与 SHA-256、片段参数与旧预览拒绝、剧本运行时变量与后台运行、增量迁移选择/旧计划 409/冲突覆盖、结构化错误），并在 `-Ui` 下启动真实 WinUI 包探测活动 → 任务详情、会话占用、隧道保存与片段参数入口后正常退出。
+
+2026-12-24 实测（Windows，隔离夹具）：`dotnet run --project apps/windows/Tests/VtTests.csproj -c Release` 全部通过（含新增共享核心模型断言）；`review-shared-core.ps1 -Package apps/windows/artifacts/SharedCore-20261223-final3 -Ui` 退出 0（Live 70 PASS / 0 FAIL，UI 6 项 PASS，退出码 0）；`smoke.ps1` 两次启动/重建/缺失库诊断/正常退出通过。本轮候选包：`artifacts/SharedCore-20261223-final3`（`Agent2SSHNative.dll` SHA-256 `56faf9bbb8f790a279a62746caa49e0254fea4854e4c52ff242507e13bbcc7f0`，daemon `32deb513c78fbc102e89f32d83dc4e46b5948e4c8f16a249aa340d2e3cd5315c`，CLI `0d76c02a…`，MCP `8c2e0c4a…`），未提交未推送。
+
 ## 隔离复验
 
 从仓库根按下文构建 `$package`。需要 PowerShell 7.3+、WSL2 Ubuntu、非 root 用户、可访问 Windows 临时目录及回环转发。Linux 端需有 OpenSSH server、ssh-keygen、Bash、Python 3、vim、tmux 和 less。测试脚本使用单独配置、两个别名、一次性密钥及高位端口，不停用现有服务。Linux 夹具优先读取 `/usr/sbin/sshd`，也支持在 Ubuntu 26.04 x64 把同发行版的 openssh-server 和 libwrap0 用 `dpkg-deb -x` 解到 `~/.cache/agent2ssh-w3/`。不需要启动系统 sshd 服务。

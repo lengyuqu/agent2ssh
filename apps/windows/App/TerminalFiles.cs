@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -173,6 +173,8 @@ public sealed partial class MainWindow
         bool resumable = files.Pending != null && tab.Source.Supports("sftp.terminal.resume") && !files.Working;
         FileResume.Visibility = resumable ? Visibility.Visible : Visibility.Collapsed;
         InsertRemotePath.IsEnabled = connected && files.Remote.Settled && remoteCount == 1;
+        SharedFilesButton.IsEnabled = !files.Working && client != null &&
+            (client.Supports("sftp.batch") || client.Supports("sftp.managed_transfers"));
         // PW06: preview needs one regular file and, for the remote side, the daemon capability.
         bool previewable = files.Remote.Settled && remoteCount == 1 &&
             FileRemoteList.SelectedItem is TerminalFileEntry { Regular: true } &&

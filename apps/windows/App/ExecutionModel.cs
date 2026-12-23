@@ -49,6 +49,15 @@ internal static class ExecutionModel
             ? results.Where(item => item.Result is null || item.Result.ExitCode != 0).ToArray()
             : results;
 
+    /// <summary>Detailed evidence for a failed or uncertain host, so partial output and an
+    /// unknown outcome are never collapsed into one generic failure line.</summary>
+    internal static string FailureDetail(ExecMultiResult item)
+    {
+        string evidence = SharedCoreModel.FormatEvidence(item.ErrorDetails);
+        if (item.Result is null) return string.IsNullOrEmpty(evidence) ? item.Error ?? "未返回结果" : evidence;
+        return string.IsNullOrEmpty(evidence) ? item.Error ?? "" : $"{item.Error} · {evidence}";
+    }
+
     /// <summary>
     /// Compares captured results without executing anything. Mirrors the daemon's comparison shape
     /// — exit-code groups, then per-host stdout/stderr summaries — but reads the results already in

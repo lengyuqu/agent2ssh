@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Text.Json;
@@ -15,7 +15,11 @@ internal sealed record ExecRequest(string Host, string Command,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxOutputBytes = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ChangeId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Source = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Source = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RequestId { get; init; }
+}
 
 internal sealed record ExecResult(string Host, string Command, int? ExitCode, string Stdout, string Stderr,
     long DurationMs, string RiskLevel, bool Truncated, long DroppedBytes,
@@ -25,7 +29,22 @@ internal sealed record ExecResult(string Host, string Command, int? ExitCode, st
     internal string Outcome => ExitCode is { } code ? (code == 0 ? "成功" : $"退出码 {code}") : "无退出码";
 }
 
-internal sealed record ExecMultiResult(string Host, ExecResult? Result, string? Error);
+internal sealed record ExecFailureEvidence
+{
+    public bool? Dispatched { get; init; }
+    public bool? OutcomeUnknown { get; init; }
+    public bool? ProcessStopped { get; init; }
+    public bool? OutputComplete { get; init; }
+    public string? Stdout { get; init; }
+    public string? Stderr { get; init; }
+    public bool? Truncated { get; init; }
+    public int? DroppedBytes { get; init; }
+}
+
+internal sealed record ExecMultiResult(string Host, ExecResult? Result, string? Error)
+{
+    public ExecFailureEvidence? ErrorDetails { get; init; }
+}
 
 internal sealed record ExecMultiBatch(ExecMultiResult[] Results, int TotalHosts, int Successful, int Failed,
     int Skipped, bool StoppedEarly, int BatchesExecuted, long TotalDurationMs);
@@ -33,7 +52,21 @@ internal sealed record ExecMultiBatch(ExecMultiResult[] Results, int TotalHosts,
 internal sealed record ExecMultiRequest(string[] Hosts, string Command,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Force = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? TimeoutSecs = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Tags = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? Tags = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RequestId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? StrictPreflight { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Grouped { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Reason { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ChangeId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Source { get; init; }
+}
 
 internal sealed record ExitCodeGroup(int? ExitCode, string[] Hosts);
 internal sealed record OutputDiff(string Host, string OutputSummary, bool DiffersFromFirst);
@@ -68,8 +101,11 @@ internal sealed partial class DaemonClient
     internal Task<ExecResult> LocalExec(ExecRequest request, CancellationToken ct) =>
         Manage<ExecResult>(HttpMethod.Post, "local-exec", request, ct);
 
-    internal Task<ExecMultiBatch> ExecMulti(ExecMultiRequest request, CancellationToken ct) =>
-        Manage<ExecMultiBatch>(HttpMethod.Post, "exec-multi", request, ct);
+    internal async Task<ExecMultiBatch> ExecMulti(ExecMultiRequest request, CancellationToken ct)
+    {
+        var raw = await Manage<JsonElement>(HttpMethod.Post, "exec-multi", request, ct).ConfigureAwait(false);
+        return ExecMultiParser.Parse(raw);
+    }
 
     internal Task<PingResult[]> Ping(string[] hosts, int? timeoutSecs, CancellationToken ct) =>
         Manage<PingResult[]>(HttpMethod.Post, "ping", new { hosts, timeout_secs = timeoutSecs }, ct);

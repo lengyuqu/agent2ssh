@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -168,6 +168,14 @@ public sealed partial class ExecutionWindow : Window
         BatchResultsPanel.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
         RunBatchButton.IsEnabled = batch && running == null;
         RunPingButton.IsEnabled = ping && running == null;
+        bool tasks = client.Supports("exec.tasks");
+        bool multiTasks = client.Supports("exec.multi_tasks");
+        BackgroundSingleButton.Visibility = tasks ? Visibility.Visible : Visibility.Collapsed;
+        BackgroundBatchButton.Visibility = multiTasks ? Visibility.Visible : Visibility.Collapsed;
+        BackgroundSingleButton.IsEnabled = tasks && !local && !batch && !ping && running == null &&
+            SingleTarget.SelectedItem is string && CommandInput.Text.Trim().Length > 0;
+        BackgroundBatchButton.IsEnabled = multiTasks && batch && running == null &&
+            BatchTargets.SelectedItems.Count > 0 && CommandInput.Text.Trim().Length > 0;
         if (ping) return;
         RiskBadge.Text = "风险未知 · 预览后显示";
         RiskNotice.Text = "";
@@ -219,7 +227,7 @@ public sealed partial class ExecutionWindow : Window
                 RiskNotice.Text = reason ?? "";
             }
         }
-        catch (Exception ex) { if (!closed) RiskNotice.Text = $"预览失败 · {ex.Message}"; }
+        catch (Exception ex) { if (!closed) RiskNotice.Text = $"预览失败 · {SharedCoreModel.ErrorText(ex)}"; }
         finally { previewing = false; }
     }
 
@@ -240,7 +248,7 @@ public sealed partial class ExecutionWindow : Window
                 (policy.RiskOverride == null ? "" : $" · 风险覆盖 {policy.RiskOverride}") +
                 (policy.Policies.Length == 0 ? "" : $" · 策略 {string.Join("、", policy.Policies)}");
         }
-        catch (Exception ex) { if (!closed) PolicyText.Text = $"读取策略失败 · {ex.Message}"; }
+        catch (Exception ex) { if (!closed) PolicyText.Text = $"读取策略失败 · {SharedCoreModel.ErrorText(ex)}"; }
     }
 
     /// <summary>Runs one command. The only place this window posts a single-target execution.</summary>
@@ -267,7 +275,7 @@ public sealed partial class ExecutionWindow : Window
             RenderResult(result);
         }
         catch (OperationCanceledException) { if (!closed) ResultStatus.Text = "已取消请求；结果未确认"; }
-        catch (Exception ex) { if (!closed) ResultStatus.Text = $"执行失败 · {ex.Message}"; }
+        catch (Exception ex) { if (!closed) ResultStatus.Text = $"执行失败 · {SharedCoreModel.ErrorText(ex)}"; }
         finally
         {
             running = null;
@@ -307,8 +315,11 @@ public sealed partial class ExecutionWindow : Window
         try
         {
             ExecutionModel.RecordExecution();
-            var batch = await client.ExecMulti(new ExecMultiRequest(targets, command,
-                ForceToggle.IsChecked == true, TimeoutSeconds()), cancel.Token);
+            var batchRequest = new ExecMultiRequest(targets, command,
+                ForceToggle.IsChecked == true, TimeoutSeconds());
+            if (client.Supports("exec.multi_grouped"))
+                batchRequest = batchRequest with { StrictPreflight = true, Grouped = true };
+            var batch = await client.ExecMulti(batchRequest, cancel.Token);
             if (closed) return;
             var recorded = new ExecutionBatch(command, targets, batch.Results, DateTimeOffset.Now, batch.TotalDurationMs);
             batches.Insert(0, recorded);
@@ -321,7 +332,7 @@ public sealed partial class ExecutionWindow : Window
             RenderBatch(recorded);
         }
         catch (OperationCanceledException) { if (!closed) ResultStatus.Text = "已取消请求；结果未确认"; }
-        catch (Exception ex) { if (!closed) ResultStatus.Text = $"批量执行失败 · {ex.Message}"; }
+        catch (Exception ex) { if (!closed) ResultStatus.Text = $"批量执行失败 · {SharedCoreModel.ErrorText(ex)}"; }
         finally
         {
             running = null;
@@ -346,8 +357,10 @@ public sealed partial class ExecutionWindow : Window
         bool failuresOnly = FailuresOnly.IsChecked == true;
         BatchResults.ItemsSource = ExecutionModel.Filter(batch.Results, failuresOnly)
             .Select(item => item.Result is { } result
-                ? $"{item.Host}   {result.Outcome}   {result.DurationMs} ms{(result.Truncated ? "   [截断]" : "")}\n{ExecutionModel.Summarize(result.Stdout)}"
-                : $"{item.Host}   未返回结果   {item.Error}")
+                ? $"{item.Host}   {result.Outcome}   {result.DurationMs} ms{(result.Truncated ? "   [截断]" : "")}" +
+                  (item.Error == null && item.ErrorDetails == null ? "" : $"\n{ExecutionModel.FailureDetail(item)}") +
+                  $"\n{ExecutionModel.Summarize(result.Stdout)}"
+                : $"{item.Host}   未返回结果   {ExecutionModel.FailureDetail(item)}")
             .ToArray();
         var comparison = ExecutionModel.Compare(batch.Results);
         var lines = new List<string> { comparison.Summary, "", "退出码分组：" };
@@ -393,7 +406,183 @@ public sealed partial class ExecutionWindow : Window
                 $"不可达 {results.Count(item => !item.Reachable)}";
         }
         catch (OperationCanceledException) { if (!closed) PingStatus.Text = "已取消探测"; }
-        catch (Exception ex) { if (!closed) PingStatus.Text = $"探测失败 · {ex.Message}"; }
+        catch (Exception ex) { if (!closed) PingStatus.Text = $"探测失败 · {SharedCoreModel.ErrorText(ex)}"; }
+        finally
+        {
+            running = null;
+            if (!closed) UpdateMode();
+        }
+    }
+
+    /// <summary>Freezes the host/jump/proxy route from this window's snapshot and rechecks it
+    /// against the daemon's current config after the operator confirms.</summary>
+    private async Task<SharedHostRoute[]> VerifyBackgroundRoutes(string[] aliases, HostProxy[] proxies, CancellationToken ct)
+    {
+        var frozen = aliases.Select(alias => SharedHostRoute.Create(alias, hosts, proxies) ??
+            throw new InvalidOperationException($"主机 {alias} 的跳板或代理配置无法解析")).ToArray();
+        await client.Verify(ct);
+        var currentHosts = await client.Hosts(ct);
+        var currentProxies = frozen.Any(route => route.Proxies.Length > 0) ? await client.Proxies(ct) : [];
+        if (!frozen.All(route => route.Matches(currentHosts, currentProxies)))
+            throw new InvalidOperationException("主机、跳板或代理配置已变化，请重新选择目标。");
+        return frozen;
+    }
+
+    private async Task<bool> ConfirmBackground(string title, string detail)
+    {
+        if (closed) return false;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = title,
+            Content = new ScrollViewer
+            {
+                MaxHeight = 360,
+                Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }
+            },
+            PrimaryButtonText = "启动后台任务",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private async Task<HostProxy[]?> PrepareBackgroundTargets(string[] aliases, CancellationToken ct)
+    {
+        try
+        {
+            var proxies = await client.Proxies(ct);
+            var routes = aliases.Select(alias => SharedHostRoute.Create(alias, hosts, proxies)).ToArray();
+            if (routes.Any(route => route == null))
+            {
+                RiskNotice.Text = "目标主机的跳板或代理配置无法解析，请刷新主机配置后再试。";
+                return null;
+            }
+            return proxies;
+        }
+        catch (Exception error)
+        {
+            if (!closed) RiskNotice.Text = $"读取主机连接配置失败 · {SharedCoreModel.ErrorText(error)}";
+            return null;
+        }
+    }
+
+    private async void RunSingleBackground(object sender, RoutedEventArgs e)
+    {
+        if (closed || running != null || ModeTabs.SelectedIndex != 0 || LocalMode.IsChecked == true) return;
+        if (SingleTarget.SelectedItem is not string host || !client.Supports("exec.tasks")) return;
+        string command = CommandInput.Text;
+        if (command.Trim().Length == 0) { RiskNotice.Text = "请输入命令"; return; }
+        bool force = ForceToggle.IsChecked == true;
+        int? timeout = TimeoutSeconds();
+        string? stdin = StdinBox.Text.Length == 0 ? null : StdinBox.Text;
+        int? maxBytes = MaxOutputBytes();
+        using var probe = new CancellationTokenSource();
+        if (await PrepareBackgroundTargets([host], probe.Token) is not { } proxies) return;
+        var route = SharedHostRoute.Create(host, hosts, proxies);
+        if (route == null) { if (!closed) RiskNotice.Text = "目标主机的连接配置无法解析"; return; }
+        string detail = $"{host} · {route.Address}\n链路：{route.ChainSummary()}\n{command}\n" +
+            $"强制：{(force ? "是" : "否")} · 超时：{timeout?.ToString() ?? "默认"} 秒 · 输出上限：{maxBytes?.ToString() ?? "默认"} 字节\n" +
+            "任务由 daemon 托管；确认后只提交一次，关闭本窗口不会取消任务。";
+        if (!await ConfirmBackground("后台执行", detail) || closed) return;
+        var id = Guid.NewGuid().ToString("D");
+        using var cancel = running = new CancellationTokenSource();
+        RiskNotice.Text = "";
+        ResultStatus.Text = "正在提交后台任务…";
+        UpdateMode();
+        try
+        {
+            await VerifyBackgroundRoutes([host], proxies, cancel.Token);
+            var request = new ExecRequest(host, command, force, timeout, stdin, maxBytes)
+            {
+                RequestId = id,
+                Source = "native"
+            };
+            var task = await client.StartTask(request, cancel.Token);
+            if (closed) return;
+            ResultStatus.Text = $"已提交后台任务 · {task.Host} · {task.StatusTitle} · {task.TaskId}" +
+                (task.Created == false ? "（按请求 ID 返回已有任务）" : "");
+            OutputBox.Text = "";
+            ErrorBox.Text = "";
+            MainWindow.Active?.OpenSharedJobs();
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            if (!closed) ResultStatus.Text = $"后台任务提交已停止等待；结果可能已生效，请到「活动 → 任务」核对请求 ID {id}";
+        }
+        catch (ManagementResultUnknownException error)
+        {
+            if (!closed) ResultStatus.Text = $"{SharedCoreModel.ErrorText(error)} 请求 ID {id}；不会自动重发，请到「活动 → 任务」核对。";
+            MainWindow.Active?.OpenSharedJobs();
+        }
+        catch (Exception ex)
+        {
+            if (!closed) ResultStatus.Text = $"后台任务提交失败 · {SharedCoreModel.ErrorText(ex)} · 请求 ID {id}";
+        }
+        finally
+        {
+            running = null;
+            if (!closed) UpdateMode();
+        }
+    }
+
+    private async void RunBatchBackground(object sender, RoutedEventArgs e)
+    {
+        if (closed || running != null || ModeTabs.SelectedIndex != 1 || !client.Supports("exec.multi_tasks")) return;
+        var targets = BatchTargets.SelectedItems.OfType<string>().ToArray();
+        if (targets.Length == 0) { RiskNotice.Text = "请选择至少一台主机"; return; }
+        string command = CommandInput.Text;
+        if (command.Trim().Length == 0) { RiskNotice.Text = "请输入命令"; return; }
+        bool force = ForceToggle.IsChecked == true;
+        int? timeout = TimeoutSeconds();
+        using var probe = new CancellationTokenSource();
+        if (await PrepareBackgroundTargets(targets, probe.Token) is not { } proxies) return;
+        string routes = string.Join("\n", targets.Select(alias =>
+        {
+            var route = SharedHostRoute.Create(alias, hosts, proxies);
+            return $"· {alias} · {route?.Address} · {route?.ChainSummary()}";
+        }));
+        string detail = $"{targets.Length} 台主机：\n{routes}\n命令：\n{command}\n" +
+            $"强制：{(force ? "是" : "否")} · 超时：{timeout?.ToString() ?? "默认"} 秒\n" +
+            "为每台主机各创建一个 daemon 托管任务；确认后只提交一次，结果在「活动 → 任务」查看。";
+        if (!await ConfirmBackground("后台批量执行", detail) || closed) return;
+        var id = Guid.NewGuid().ToString("D");
+        using var cancel = running = new CancellationTokenSource();
+        RiskNotice.Text = "";
+        ResultStatus.Text = "正在提交后台批量任务…";
+        UpdateMode();
+        try
+        {
+            await VerifyBackgroundRoutes(targets, proxies, cancel.Token);
+            var request = new ExecMultiRequest(targets, command, force, timeout)
+            {
+                RequestId = id,
+                StrictPreflight = true,
+                Grouped = true,
+                Source = "native"
+            };
+            var report = await client.StartTaskMulti(request, cancel.Token);
+            if (closed) return;
+            int started = report.Results.Count(row => row.Task != null);
+            var failures = report.Results.Where(row => row.Error != null)
+                .Select(row => $"{row.Host}: {row.Error!.Text}").ToArray();
+            ResultStatus.Text = $"已提交后台任务 {started}/{targets.Length} 台 · 请求 ID {report.RequestId ?? id}" +
+                (failures.Length == 0 ? "" : $" · 未创建：{string.Join("；", failures)}");
+            MainWindow.Active?.OpenSharedJobs();
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            if (!closed) ResultStatus.Text = $"后台批量提交已停止等待；结果可能已生效，请到「活动 → 任务」核对请求 ID {id}";
+        }
+        catch (ManagementResultUnknownException error)
+        {
+            if (!closed) ResultStatus.Text = $"{SharedCoreModel.ErrorText(error)} 请求 ID {id}；不会自动重发，请到「活动 → 任务」核对。";
+            MainWindow.Active?.OpenSharedJobs();
+        }
+        catch (Exception ex)
+        {
+            if (!closed) ResultStatus.Text = $"后台批量提交失败 · {SharedCoreModel.ErrorText(ex)} · 请求 ID {id}";
+        }
         finally
         {
             running = null;

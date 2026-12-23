@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -34,7 +34,20 @@ internal sealed record HostEntry(string Name, string Host, string? User = null, 
         JumpHost != other.JumpHost || ProxyId != other.ProxyId;
 }
 
-internal sealed record Retained(string Host, bool Connected, bool Healthy);
+internal sealed record ConnectionPhase(string Host, string Address, int Hop, string Phase, ulong DurationMs, string? Error);
+internal sealed record ConnectionAttempt(Guid Id, string Host, string Address, DateTimeOffset StartedAt, string Phase,
+    int Hop, string HopHost, bool Finished, string? Error, ulong TotalMs, ConnectionPhase[]? Phases);
+internal sealed record Retained(string Host, bool Connected, bool Healthy)
+{
+    public bool Reconnecting { get; init; }
+    public string? State { get; init; }
+    public string? LastError { get; init; }
+    public int? ActiveChannels { get; init; }
+    public int? ReusedChannels { get; init; }
+    public ulong? ReuseCount { get; init; }
+    public ConnectionAttempt? Attempt { get; init; }
+    public string StateTitle => Reconnecting ? "正在重连" : Healthy ? "已连接" : Connected ? "连接异常" : "未连接";
+}
 internal sealed record Inventory(HostEntry[] Hosts, bool Paused, Retained[] Connections);
 
 internal sealed partial class DaemonClient : IDisposable

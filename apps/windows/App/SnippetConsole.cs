@@ -180,6 +180,8 @@ public sealed partial class MainWindow
         SnippetEdit.IsEnabled = ready && chosen != null;
         SnippetDelete.IsEnabled = ready && chosen != null;
         SnippetInsertSelected.IsEnabled = chosen != null && currentPane is { Session.Writable: true } && !remotePage;
+        SnippetRunSelected.Visibility = Supports("snippets.params") ? Visibility.Visible : Visibility.Collapsed;
+        SnippetRunSelected.IsEnabled = ready && chosen != null && Supports("snippets.params");
         SnippetDetails.Text = chosen == null ? "" : chosen.Command;
         SnippetStatus.Text = snippetNotice ?? (snippetsUnavailable ? "当前 daemon 没有命令片段接口" :
             snippets.Length == 0 ? "暂无片段。新建一条即可在终端工具栏的「片段」中插入。" :
@@ -201,6 +203,33 @@ public sealed partial class MainWindow
         if (SnippetList.SelectedItem is Snippet chosen) InsertSnippet(chosen);
     }
 
+    /// <summary>Opens the non-modal parameterised run window; the dialog never blocks the
+    /// main window's approval sidebar while the daemon waits on a run request.</summary>
+    private async void RunSelectedSnippet(object sender, RoutedEventArgs e)
+    {
+        if (client is not { } source || SnippetList.SelectedItem is not Snippet chosen ||
+            !source.Supports("snippets.params")) return;
+        var hosts = inventory?.Hosts ?? [];
+        if (hosts.Length == 0)
+        {
+            snippetNotice = "还没有 SSH 主机配置，无法参数执行片段。";
+            PaintSnippets();
+            return;
+        }
+        try
+        {
+            var proxies = await source.Proxies(CancellationToken.None);
+            if (closed || client != source) return;
+            var selectedHost = (HostList.SelectedItem as Item)?.Host.Name;
+            SnippetRunWindow.Show(source, hosts, proxies, chosen, selectedHost);
+        }
+        catch (Exception error)
+        {
+            snippetNotice = $"无法打开参数执行窗口 · {error.Message}";
+            PaintSnippets();
+        }
+    }
+
     private async Task SnippetForm(Snippet? original)
     {
         if (client is not { } source || snippetBusy || closeDialog) return;
@@ -210,6 +239,18 @@ public sealed partial class MainWindow
         command.TextWrapping = TextWrapping.Wrap;
         command.Height = 96;
         var description = Field("SnippetDescription", "说明（可选）", original?.Description);
+        var favorite = new CheckBox
+        {
+            Content = "收藏（列表中置顶显示 ★）",
+            IsChecked = original?.Favorite == true
+        };
+        AutomationProperties.SetAutomationId(favorite, "SnippetFavorite");
+        var parameters = Field("SnippetParams", "参数（每行：名称|必填 1/0|默认值|说明）",
+            SnippetModel.FormatParams(original?.Params));
+        parameters.AcceptsReturn = true;
+        parameters.TextWrapping = TextWrapping.Wrap;
+        parameters.Height = 72;
+        parameters.PlaceholderText = "例如：host|1||目标主机\ncount|0|1|重复次数";
         snippetBusy = true;
         PaintSnippets();
         try
@@ -217,18 +258,28 @@ public sealed partial class MainWindow
             await EditDialog(original == null ? "新建命令片段" : $"编辑 {original.Name}", "保存",
                 Form(new TextBlock
                 {
-                    Text = "同名保存会整体替换该片段。插入终端时不自动回车。",
+                    Text = "同名保存会整体替换该片段。插入终端时不自动回车；带参数片段可在「参数执行…」中预览绑定后执行。",
                     TextWrapping = TextWrapping.Wrap, Foreground = Hint()
-                }, name, command, description),
+                }, name, command, description, favorite, parameters),
                 async () =>
                 {
                     string alias = Required(name);
                     if (alias.Length > 128) throw new ArgumentException("名称最多 128 个字符");
                     if (alias.Any(char.IsControl)) throw new ArgumentException("名称不能包含控制字符");
                     if (command.Text.Trim().Length == 0) throw new ArgumentException("请输入命令");
-                    var saved = await source.SaveSnippet(new Snippet(alias, command.Text, Optional(description)), CancellationToken.None);
+                    var parsed = SnippetModel.ParseParams(parameters.Text, out string? paramError);
+                    if (paramError != null) throw new ArgumentException(paramError);
+                    bool? favoriteValue = favorite.IsChecked == true ? true : original?.Favorite == true ? false : null;
+                    var candidate = new Snippet(alias, command.Text, Optional(description))
+                    {
+                        Favorite = favoriteValue,
+                        Params = parsed
+                    };
+                    if (SnippetModel.Validate(candidate) is { } invalid) throw new ArgumentException(invalid);
+                    var saved = await source.SaveSnippet(candidate, CancellationToken.None);
                     snippets = saved;
-                    snippetNotice = $"已保存「{alias}」";
+                    snippetNotice = $"已保存「{alias}」" +
+                        (parsed == null ? "" : $" · {parsed.Length} 个参数");
                 }, CancellationToken.None);
             if (!closed) PaintSnippets();
         }

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -100,7 +100,11 @@ public sealed partial class MainWindow
         // The tool windows hold the old daemon client and previews bound to it.
         PlaybooksWindow.CloseIfOpen();
         ExecutionWindow.CloseIfOpen();
+        SharedFileBatchWindow.CloseIfOpen();
+        SnippetRunWindow.CloseIfOpen();
         ResetManagement();
+        ResetSharedJobs();
+        ResetSharedSessions();
         if (closed) return;
         cards.Clear();
         PendingCards.Children.Clear();
@@ -303,6 +307,8 @@ public sealed partial class MainWindow
         if (!connection.Reading && DateTimeOffset.UtcNow >= connection.NextRead) _ = ReadReview(connection);
         UpdateCardActions(connection);
         TickManagement(connection);
+        TickSharedJobs();
+        TickSharedSessions();
     }
 
     private async Task ReadReview(ReviewConnection connection)
@@ -682,15 +688,20 @@ public sealed partial class MainWindow
         if (ReviewTabs.SelectedIndex == TunnelPaneIndex && client is { } source) _ = LoadTunnels(source);
         if (ReviewTabs.SelectedIndex == SessionPaneIndex && client is { } sessionSource) _ = LoadSessions(sessionSource);
         if (ReviewTabs.SelectedIndex == ContainerPaneIndex && client is { } containerSource) _ = LoadContainers(containerSource);
+        if (ReviewTabs.SelectedIndex == JobsPaneIndex) _ = RefreshJobs(force: true);
     }
 
     private void ReviewTabChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (review is not { } connection || !ReferenceEquals(e.OriginalSource, ReviewTabs)) return;
+        // A Pivot reports the changed item as the event source, not the Pivot itself, so
+        // comparing against ReviewTabs would drop every selection change and no page would load.
+        if (review is not { } connection || sender is not Pivot) return;
         if (ReviewTabs.SelectedIndex == ActivityPaneIndex) RenderEvents(connection);
         if (ReviewTabs.SelectedIndex == AuditPaneIndex) _ = ReadAudit(connection);
         if (ReviewTabs.SelectedIndex == TunnelPaneIndex && client is { } source) _ = LoadTunnels(source);
         if (ReviewTabs.SelectedIndex == ContainerPaneIndex && client is { } containerSource) _ = LoadContainers(containerSource);
+        if (ReviewTabs.SelectedIndex == JobsPaneIndex) _ = RefreshJobs(force: true);
+        if (ReviewTabs.SelectedIndex == SessionPaneIndex) OnSessionPaneShown();
     }
 
     private async void RefreshAudit(object sender, RoutedEventArgs e)

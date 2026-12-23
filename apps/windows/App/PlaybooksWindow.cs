@@ -598,7 +598,8 @@ public sealed partial class PlaybooksWindow : Window
             SetResult($"预览「{plan.Playbook}」（未执行任何命令；已校验剧本定义一致）" + Environment.NewLine +
                 string.Join(Environment.NewLine, plan.Steps.Select(step =>
                     $"· {step.CommandResolved}" +
-                    (step.ParamsUsed.Length == 0 ? "" : $" · 参数 {string.Join(", ", step.ParamsUsed)}"))), target.Name);
+                    (step.ParamsUsed.Length == 0 ? "" : $" · 参数 {string.Join(", ", step.ParamsUsed)}") +
+                    (step.RuntimeVariables.Length == 0 ? "" : $" · 运行时输出变量 {string.Join(", ", step.RuntimeVariables)}"))), target.Name);
         }
         catch (Exception error)
         {

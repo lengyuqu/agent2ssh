@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -56,6 +56,15 @@ internal sealed record SystemTrust(string HostName, int Port, string Path, strin
 
 internal sealed class ManagementResultUnknownException(Exception inner)
     : IOException("结果待确认。请刷新并核对 daemon 中的实际状态，再决定是否提交。", inner);
+
+/// <summary>Structured refusal from the daemon: status, stable machine code and details travel
+/// together so callers can separate e.g. import_plan_changed from a locked credential store.</summary>
+internal sealed class DaemonApiException(string message, System.Net.HttpStatusCode? status, string? code = null,
+    System.Text.Json.JsonElement? details = null) : HttpRequestException(message, null, status)
+{
+    internal string? Code { get; } = code;
+    internal System.Text.Json.JsonElement? Details { get; } = details;
+}
 
 internal sealed partial class DaemonClient
 {
@@ -165,21 +174,29 @@ internal sealed partial class DaemonClient
                 if (!readOnly && (int)response.StatusCode >= 500)
                     throw new ManagementResultUnknownException(new HttpRequestException(null, null, response.StatusCode));
                 string message = $"daemon 返回 {(int)response.StatusCode}";
+                string? code = null;
+                JsonElement? details = null;
                 var diagnostic = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 try
                 {
                     using var document = JsonDocument.Parse(diagnostic);
                     var error = document.RootElement;
-                    if (error.ValueKind == JsonValueKind.Object && error.TryGetProperty("error", out var detail)
-                        && detail.ValueKind == JsonValueKind.String)
-                        message = detail.GetString() ?? message;
+                    if (error.ValueKind == JsonValueKind.Object)
+                    {
+                        if (error.TryGetProperty("error", out var detail) && detail.ValueKind == JsonValueKind.String)
+                            message = detail.GetString() ?? message;
+                        if (error.TryGetProperty("code", out var classified) && classified.ValueKind == JsonValueKind.String)
+                            code = classified.GetString();
+                        if (error.TryGetProperty("details", out var extra) && extra.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                            details = extra.Clone();
+                    }
                     if (transport == filesHttp && response.StatusCode == HttpStatusCode.TooManyRequests &&
                         error.ValueKind == JsonValueKind.Object && error.TryGetProperty("sftp_retry_after_secs", out var retry)
                         && retry.ValueKind == JsonValueKind.Number && retry.TryGetInt32(out int seconds) && seconds is >= 1 and <= 300)
                         throw new TerminalFileRateLimitException(seconds, message);
                 }
                 catch (JsonException) { }
-                throw new HttpRequestException(message, null, response.StatusCode);
+                throw new DaemonApiException(message, response.StatusCode, code, details);
             }
             var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
             if (bytes.Length == 0 && typeof(T) == typeof(JsonElement))

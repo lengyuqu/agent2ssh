@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Text;
 using System.Linq;
 using Microsoft.UI;
@@ -12,6 +12,7 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow : Window
 {
+    internal static MainWindow? Active { get; private set; }
     private VtSession? demoTerminal;
     private readonly TerminalSurface demoSurface = new();
     private TerminalSurface activeSurface => currentPane?.View ?? demoSurface;
@@ -43,6 +44,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Active = this;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
         AppWindow.TitleBar.ButtonForegroundColor = Colors.White;
@@ -108,7 +110,10 @@ public sealed partial class MainWindow : Window
             // the process outlives the window that launched them.
             PlaybooksWindow.CloseIfOpen();
             ExecutionWindow.CloseIfOpen();
+            SharedFileBatchWindow.CloseIfOpen();
+            SnippetRunWindow.CloseIfOpen();
             StopReview();
+            if (ReferenceEquals(Active, this)) Active = null;
             foreach (var tab in Panes.ToArray()) _ = ReleasePane(tab);
             tabs.Clear();
             currentPane = null;

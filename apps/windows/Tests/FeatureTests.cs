@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System;
 using System.Linq;
 
@@ -1130,6 +1130,114 @@ internal static class FeatureTests
         Equal("invalid time passthrough", "bad", WebhookModel.FormatTime("bad"));
     }
 
+    /// <summary>
+    /// Shared core operations: grouped batch results, byte-offset task output, frozen host
+    /// routes, occupancy aggregation and the pre-flight validations the daemon repeats.
+    /// </summary>
+    private static void SharedCoreModels()
+    {
+        // /exec-multi grouped form shares stdout/stderr across members.
+        var grouped = System.Text.Json.JsonDocument.Parse("""
+        {"total_hosts":2,"successful":1,"failed":1,"skipped":0,"stopped_early":false,"batches_executed":1,"total_duration_ms":42,
+         "groups":[{"stdout":"same-out","stderr":"same-err","members":[
+            {"host":"a","result":{"host":"a","command":"cmd","exit_code":0,"stdout":"","stderr":"","duration_ms":5,"risk_level":"low","truncated":false,"dropped_bytes":0}},
+            {"host":"b","result":{"host":"b","command":"cmd","exit_code":3,"stdout":"","stderr":"","duration_ms":7,"risk_level":"low","truncated":false,"dropped_bytes":0},
+             "error_details":{"dispatched":true,"outcome_unknown":false,"process_stopped":false,"output_complete":false}}
+         ]}],"results":[]}
+        """).RootElement;
+        var batch = ExecMultiParser.Parse(grouped);
+        Equal("grouped member count", 2, batch.Results.Length);
+        Equal("grouped stdout shared", "same-out", batch.Results[0].Result!.Stdout);
+        Equal("grouped stderr shared", "same-err", batch.Results[0].Result!.Stderr);
+        Equal("grouped exit code kept", 3, batch.Results[1].Result!.ExitCode);
+        Check(batch.Results[1].ErrorDetails?.OutputComplete == false, "member evidence decoded");
+        Check(SharedCoreModel.FormatEvidence(batch.Results[1].ErrorDetails).Contains("输出不完整"), "evidence wording");
+
+        // Byte-addressed output pages keep offsets; a retained gap is disclosed.
+        var buffer = new SharedOutputBuffer();
+        buffer.Append(new ExecTaskOutputPage { Offset = 0, NextOffset = 5, RetainedFrom = 0, ContentBase64 = Convert.ToBase64String("hello"u8.ToArray()), HasMore = true });
+        Equal("first page offset", 5UL, buffer.Offset);
+        Equal("first page text", "hello", buffer.Text);
+        Check(!buffer.Incomplete, "contiguous page is complete");
+        buffer.Append(new ExecTaskOutputPage { Offset = 10, NextOffset = 12, RetainedFrom = 10, Gap = true, ContentBase64 = Convert.ToBase64String("ok"u8.ToArray()) });
+        Check(buffer.Incomplete, "gap marks incomplete");
+        Check(buffer.Text.Contains("hello") && buffer.Text.Contains("…") && buffer.Text.EndsWith("ok"), $"gap rendering: {buffer.Text}");
+        Equal("offset follows next_offset", 12UL, buffer.Offset);
+        bool rejected = false;
+        try { buffer.Append(new ExecTaskOutputPage { Offset = 12, NextOffset = 11, RetainedFrom = 0, ContentBase64 = "" }); }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected, "invalid page offset length rejected");
+
+        // Host route freezes jump/proxy chain and detects connection-affecting edits.
+        var proxy = new HostProxy("p1", "corp", "socks5", "10.0.0.9", 1080, "u");
+        var bastion = new HostEntry("bastion", "10.0.0.1");
+        var web = new HostEntry("web", "10.0.0.2", JumpHost: "bastion", ProxyId: "p1");
+        var route = SharedHostRoute.Create("web", [bastion, web], [proxy]);
+        Check(route != null && route.ChainSummary() == "web → bastion", "route chain");
+        Check(route!.Matches([bastion, web], [proxy]), "unchanged route matches");
+        var changedJump = new HostEntry("bastion", "10.0.0.99");
+        Check(!route.Matches([changedJump, web], [proxy]), "changed jump endpoint invalidates");
+        var changedProxy = new HostProxy("p1", "corp", "socks5", "10.0.0.9", 1081, "u");
+        Check(!route.Matches([bastion, web], [changedProxy]), "changed proxy invalidates");
+        Check(SharedHostRoute.Create("missing", [bastion, web], [proxy]) == null, "missing host refused");
+        Check(SharedHostRoute.Create("web", [new HostEntry("web", "1.1.1.1", JumpHost: "web")], []) == null, "cycle refused");
+
+        // Occupancy counts each session once per normalized tag and applies exact rules.
+        var report = new SessionOccupancyReport
+        {
+            Sessions =
+            [
+                new SessionUsageRow { Id = Guid.NewGuid(), Source = " Agent ", Host = "Web", Tags = ["Prod", "prod"], Kind = "agent" },
+                new SessionUsageRow { Id = Guid.NewGuid(), Source = "agent", Host = "web", Tags = ["Prod"], Kind = "terminal" },
+                new SessionUsageRow { Id = Guid.NewGuid(), Source = "cli", Host = "db", Tags = [], Kind = "terminal" }
+            ],
+            Limits = new SessionLimits
+            {
+                Enabled = true, DefaultSourceMaxSessions = 8, DefaultHostMaxSessions = 8, DefaultTagMaxSessions = 8,
+                Source = new() { ["agent"] = new SessionLimitRule { MaxSessions = 2 } }
+            }
+        };
+        var counts = SessionOccupancyModel.Counts(report);
+        var agent = counts.Single(item => item.Id == "来源: agent");
+        Equal("normalized source count", 2, agent.Count);
+        Equal("exact source rule", 2, agent.Limit);
+        Equal("distinct tags per session", 2, counts.Single(item => item.Id == "标签: prod").Count);
+        Equal("host normalized", 2, counts.Single(item => item.Id == "主机: web").Count);
+        Equal("default host limit", 8, counts.Single(item => item.Id == "主机: db").Limit);
+
+        // Snippet validation mirrors the daemon before sending.
+        Check(SnippetModel.Validate(new Snippet("x", "echo hi", null)) == null, "valid snippet");
+        Check(SnippetModel.Validate(new Snippet("x", "  ", null)) != null, "blank command rejected");
+        Check(SnippetModel.Validate(new Snippet("x", "echo", null) { Params = [new("a"), new("a")] }) != null, "duplicate parameter rejected");
+        Check(SnippetModel.Validate(new Snippet("x", "echo", null) { Params = [new(" a")] }) != null, "padded parameter rejected");
+        var withParam = new Snippet("x", "echo {{v}}", null) { Params = [new("v", Required: true), new("d", Default: "z", Required: true)] };
+        Check(SnippetModel.RequiredMissing(withParam, new Dictionary<string, string>()) == "缺少必填参数：v", "required parameter missing");
+        Check(SnippetModel.RequiredMissing(withParam, new Dictionary<string, string> { ["v"] = "ok" }) == null, "default satisfies required");
+
+        // Only a credential-store refusal gets the unlock hint; a changed plan is re-previewed.
+        var locked = new DaemonApiException("credential store is locked", System.Net.HttpStatusCode.Conflict);
+        Check(NetcattyModel.IsCredentialConflict(locked), "credential conflict recognized");
+        var plan = new DaemonApiException("plan changed", System.Net.HttpStatusCode.Conflict, "import_plan_changed");
+        Check(NetcattyModel.IsPlanChanged(plan) && !NetcattyModel.IsCredentialConflict(plan), "plan change is not lock");
+        var other = new DaemonApiException("unrelated", System.Net.HttpStatusCode.Conflict, "other");
+        Check(!NetcattyModel.IsCredentialConflict(other), "other 409 is not lock");
+
+        var parsedParams = SnippetModel.ParseParams("host|1||目标主机\ncount|0|1|重复次数", out string? parseError);
+        Check(parseError == null && parsedParams is [{ Name: "host", Required: true, Default: null }, { Name: "count", Required: false, Default: "1" }],
+            "snippet parameter text parsed");
+        Equal("snippet parameter round trip", "host|1||目标主机\ncount|0|1|重复次数", SnippetModel.FormatParams(parsedParams));
+        Check(SnippetModel.ParseParams("bad|x||", out string? badFlag) == null && badFlag != null, "invalid required flag refused");
+        Check(SnippetModel.ParseParams("a|1\na|0", out string? duplicate) == null && duplicate != null, "duplicate parameter refused");
+        var apiDetails = System.Text.Json.JsonDocument.Parse("{\"host_suggestions\":{\"candidates\":[\"live-a\",\"live-b\"]}}").RootElement.Clone();
+        var apiError = new DaemonApiException("unknown host", System.Net.HttpStatusCode.BadRequest, "host_not_found", apiDetails);
+        string apiText = SharedCoreModel.ErrorText(apiError);
+        Check(apiText.Contains("host_not_found") && apiText.Contains("相近主机：live-a, live-b"), $"structured error text: {apiText}");
+        Equal("plain error text", "plain", SharedCoreModel.ErrorText(new IOException("plain")));
+        Equal("task status label", "结果待确认", SharedCoreModel.TaskStatusTitle("timed_out"));
+        Equal("pause requested", "正在请求暂停", SharedCoreModel.TransferStatusTitle("running", true));
+        Equal("paused label", "已暂停", SharedCoreModel.TransferStatusTitle("paused", false));
+    }
+
     internal static void Verify()
     {
         ComparisonNeverReexecutes();
@@ -1158,12 +1266,13 @@ internal static class FeatureTests
         P3Batch2Models();
         RectificationModels();
         WebhookModels();
+        SharedCoreModels();
         Console.WriteLine("PASS PW01 tunnel rules and stats honesty, PW03 comparison without re-execution, " +
             "PW04 batch plan, PW05 import wording, PW06 preview summary, PW12 MCP registration command, " +
             "PW14 playbook preview binding, PW15 resident liveness, " +
             "PW17 broadcast verdicts, PW18 config read-back, PW19 WebDAV payload rules, " +
             "PW20 asciicast parsing, PW21 container quoting and states, PW22 algorithm warnings, " +
             "replay speed, VT grid equality, in-place rewind, long-run drift and cross-screen rewind, " +
-            "PW25 command palette filtering");
+            "PW25 command palette filtering, shared core models");
     }
 }

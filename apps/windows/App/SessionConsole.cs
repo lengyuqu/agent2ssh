@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -55,6 +55,7 @@ public sealed partial class MainWindow
     private void SessionPaneLoaded(object sender, RoutedEventArgs e)
     {
         PaintSessions();
+        if (SessionSectionIndex >= 2) _ = LoadSessionSide();
         // Only the resident detail is polled; the PTY read is destructive and stays manual.
         sessionClock ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         sessionClock.Tick -= SessionTick;
@@ -191,6 +192,7 @@ public sealed partial class MainWindow
               + $"（存活 {residents.Count(item => item.Alive)}）");
         SessionTail.Text = TailText();
         AutomationProperties.SetHelpText(SessionTail, SessionTail.Text);
+        PaintSessionSide();
     }
 
     /// <summary>The pane shows whichever selection exists, and says what a read would cost.</summary>
@@ -216,7 +218,11 @@ public sealed partial class MainWindow
 
     private void RefreshSessions(object sender, RoutedEventArgs e)
     {
-        if (client is { } source) _ = LoadSessions(source);
+        if (client is { } source)
+        {
+            if (SessionSectionIndex >= 2) _ = LoadSessionSide();
+            else _ = LoadSessions(source);
+        }
     }
 
     private async void CloseDaemonSession(object sender, RoutedEventArgs e)

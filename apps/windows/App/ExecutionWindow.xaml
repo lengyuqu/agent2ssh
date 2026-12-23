@@ -110,6 +110,9 @@
                                 <Button x:Name="RunBatchButton" Content="运行批量" Click="RunBatch"
                                         Style="{StaticResource AccentButtonStyle}"
                                         AutomationProperties.AutomationId="RunBatch"/>
+                                <Button x:Name="BackgroundBatchButton" Content="后台执行…" Click="RunBatchBackground"
+                                        Visibility="Collapsed" AutomationProperties.AutomationId="BackgroundBatch"
+                                        ToolTipService.ToolTip="为每台主机创建 daemon 托管任务；在活动 → 任务查看结果"/>
                                 <CheckBox x:Name="FailuresOnly" Content="仅失败" Click="FilterResults"
                                           AutomationProperties.Name="仅显示失败"/>
                             </StackPanel>
@@ -165,6 +168,9 @@
                             AutomationProperties.AutomationId="PreviewRisk"/>
                     <Button x:Name="RunSingleButton" Content="运行" Click="RunSingle"
                             Style="{StaticResource AccentButtonStyle}" AutomationProperties.AutomationId="RunSingle"/>
+                    <Button x:Name="BackgroundSingleButton" Content="后台执行…" Click="RunSingleBackground"
+                            Visibility="Collapsed" AutomationProperties.AutomationId="BackgroundSingle"
+                            ToolTipService.ToolTip="由 daemon 托管，立即返回任务 ID；在活动 → 任务查看进度与结果"/>
                 </StackPanel>
                 <TextBlock x:Name="RiskBadge" FontWeight="SemiBold" Foreground="#F0B67F"
                            AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" MaxWidth="360"
