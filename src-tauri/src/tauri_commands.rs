@@ -202,6 +202,9 @@ pub fn import_ssh_config(path: Option<String>) -> Result<Vec<HostProfile>, Strin
 /// `dry_run` maps and counts without writing, which is what the UI shows before
 /// the user confirms. The report is returned either way so the caller can render
 /// warnings (dropped fields, unsupported port forwards) rather than a bare count.
+// Tauri's flat named IPC arguments preserve the existing command contract;
+// the shared implementation receives the grouped ImportOptions below.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn netcatty_import(
     path: String,
