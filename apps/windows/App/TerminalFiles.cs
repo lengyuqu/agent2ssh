@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.Windows.Storage.Pickers;
@@ -16,12 +17,25 @@ public sealed partial class MainWindow
 {
     private bool paintingFiles;
     private TerminalPane? paintedFileTab;
+    private string[] paintedQueue = [];
+    private string[] paintedQueueDetails = [];
 
     private bool filesOpen => ModePreferences.Shows(LayoutRegion.Files);
 
     private TerminalFileApi? FileApi(TerminalPane tab) =>
         !tab.Files.Closed && tab.Session.Writable && tab.Session.Id is Guid id && client == tab.Source &&
         tab.Source.Supports("sftp.terminal") ? new TerminalFileApi(tab.Source, id) : null;
+
+    /// <summary>True only while the exact pane, terminal attachment and daemon instance the
+    /// batch was frozen on are still alive. Switching tabs, splits or hosts leaves it true for
+    /// the originating pane; a reconnected or replaced terminal makes it false.</summary>
+    private bool BindingAlive(TerminalPane tab, TransferTask task)
+    {
+        if (tab.Files.Closed || !tab.Session.Writable || tab.Session.Id is not Guid id ||
+            client != tab.Source || !tab.Source.Supports("sftp.terminal")) return false;
+        return task.Binding.Matches(new FileTransferBinding(tab.ViewId, id, tab.Host.Name,
+            tab.Source.Endpoint.ToString(), tab.Source.Pid));
+    }
 
     private void ToggleFiles(object sender, RoutedEventArgs e)
     {
@@ -168,10 +182,17 @@ public sealed partial class MainWindow
         FileUpload.IsEnabled = local && remote && localCount > 0;
         FileDownload.IsEnabled = local && remote && remoteCount > 0;
         FileCancel.IsEnabled = files.Transfer is { Stop.IsCancellationRequested: false };
-        // PW07: the continue button exists only when the daemon can resume and the failed job left
-        // a resumable file; an older daemon hides it instead of failing on click.
-        bool resumable = files.Pending != null && tab.Source.Supports("sftp.terminal.resume") && !files.Working;
-        FileResume.Visibility = resumable ? Visibility.Visible : Visibility.Collapsed;
+        var task = files.Task;
+        bool bindingAlive = task != null && !files.Working && BindingAlive(tab, task);
+        // Continue / restart / check are offered only for rows that can really take that
+        // action. An older daemon has no resumable rows, so Continue stays hidden for them.
+        bool canContinue = bindingAlive && task!.CanContinue;
+        FileResume.Content = task is { ContinuableCount: > 1 } ? $"继续传输 {task.ContinuableCount} 项" : "继续传输";
+        FileResume.Visibility = canContinue ? Visibility.Visible : Visibility.Collapsed;
+        bool canRestart = bindingAlive && task!.CanRestart;
+        FileRestart.Visibility = canRestart ? Visibility.Visible : Visibility.Collapsed;
+        bool canVerify = task != null && task.CanVerify && !files.Working;
+        FileVerify.Visibility = canVerify ? Visibility.Visible : Visibility.Collapsed;
         InsertRemotePath.IsEnabled = connected && files.Remote.Settled && remoteCount == 1;
         SharedFilesButton.IsEnabled = !files.Working && client != null &&
             (client.Supports("sftp.batch") || client.Supports("sftp.managed_transfers"));
@@ -188,6 +209,89 @@ public sealed partial class MainWindow
                 !connected ? "等待 SSH 终端连接" :
                 files.Local.Reading != null || files.Remote.Reading != null ? "正在读取目录…" : "");
         ToolTipService.SetToolTip(FileStatus, FileStatus.Text);
+        PaintFileQueue(tab);
+    }
+
+    /// <summary>Shows each row of the batch with its own state, progress/offset and reason.
+    /// Directories are shown as directory steps, never as waiting fake files.</summary>
+    private void PaintFileQueue(TerminalPane tab)
+    {
+        var task = tab.Files.Task;
+        if (task == null || task.Items.Count == 0)
+        {
+            FileTransferQueue.Children.Clear();
+            paintedQueue = [];
+            paintedQueueDetails = [];
+            FileQueueScroll.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var lines = new List<string>
+        {
+            $"{task.Action} · {task.StateLabel} · 原窗格 {task.PaneLabel} · {task.Binding.Host} · {task.Id:D}"
+        };
+        var details = new List<string>
+        {
+            $"kind=batch|batch_id={task.Id:D}|pane={task.PaneLabel}|host={task.Binding.Host}|" +
+            $"terminal={task.Binding.TerminalId:D}|endpoint={task.Binding.Endpoint}|" +
+            $"daemon_pid={task.Binding.DaemonPid}|state={task.State}|completed={task.CompletedTopLevelCount}/{task.TopLevelCount}"
+        };
+        foreach (var item in task.Items)
+        {
+            switch (item)
+            {
+                case TransferFile file:
+                    string progress = file.State is TransferFileState.Transferring or TransferFileState.Resuming &&
+                        file.Total is > 0
+                        ? $" · {file.Bytes ?? 0:N0}/{file.Total:N0} B"
+                        : "";
+                    string resumed = file.ResumedFrom is { } offset && offset > 0
+                        ? $" · 自 {ForwardStatus.Bytes((long)offset)} 继续"
+                        : "";
+                    string reason = string.IsNullOrEmpty(file.Reason) ? "" : $" · {file.Reason}";
+                    lines.Add($"{file.StateLabel} · {file.Name}{progress}{resumed}{reason}");
+                    details.Add($"kind=file|transfer_id={file.Id:D}|operation={(file.Upload ? "upload" : "download")}|" +
+                        $"state={file.State}|name={file.Name}|source={file.Source}|destination={file.Destination}|" +
+                        $"replace={(file.Replace ? "true" : "false")}|resume={(file.ResumeCapable ? "true" : "false")}|" +
+                        $"bytes={file.Bytes?.ToString() ?? "-"}|total={file.Total?.ToString() ?? "-"}|" +
+                        $"resumed_from={file.ResumedFrom?.ToString() ?? "-"}|sha256={file.Sha256 ?? "-"}|" +
+                        $"reason={file.Reason ?? "-"}");
+                    break;
+                case TransferDirectory directory:
+                    string directoryReason = string.IsNullOrEmpty(directory.Reason)
+                        ? "" : $" · {directory.Reason}";
+                    lines.Add($"目录 · {directory.StateLabel} · {directory.Name}{directoryReason}");
+                    details.Add($"kind=directory|state={directory.State}|name={directory.Name}|" +
+                        $"local={directory.LocalPath}|remote={directory.RemotePath}|" +
+                        $"expanded={(directory.Expanded ? "true" : "false")}|reason={directory.Reason ?? "-"}");
+                    break;
+            }
+        }
+        if (paintedQueue.SequenceEqual(lines) && paintedQueueDetails.SequenceEqual(details)) return;
+        paintedQueue = lines.ToArray();
+        paintedQueueDetails = details.ToArray();
+        bool rebuild = FileTransferQueue.Children.Count != lines.Count;
+        if (rebuild) FileTransferQueue.Children.Clear();
+        for (int index = 0; index < lines.Count; index++)
+        {
+            if (!rebuild && FileTransferQueue.Children[index] is TextBlock existing)
+            {
+                if (existing.Text != lines[index]) existing.Text = lines[index];
+                AutomationProperties.SetName(existing, lines[index]);
+                AutomationProperties.SetHelpText(existing, details[index]);
+                continue;
+            }
+            var line = new TextBlock
+            {
+                Text = lines[index],
+                FontSize = 11,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            AutomationProperties.SetAutomationId(line, index == 0 ? "FileQueueSummary" : $"FileQueueItem{index}");
+            AutomationProperties.SetName(line, lines[index]);
+            AutomationProperties.SetHelpText(line, details[index]);
+            FileTransferQueue.Children.Add(line);
+        }
+        FileQueueScroll.Visibility = Visibility.Visible;
     }
 
     private void UpdateTerminalDirectoryButton()

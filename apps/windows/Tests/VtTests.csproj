@@ -13,6 +13,9 @@
     <Compile Include="../Daemon/*.cs" LinkBase="Daemon" />
     <!-- The layout model is pure state: it must stay testable without a window. -->
     <Compile Include="../App/LayoutPreferences.cs" LinkBase="App" />
+    <!-- WA01 terminal SFTP batch model: per-file state, ids, directory steps and reconciliation. -->
+    <Compile Include="../App/TerminalFileTransfer.cs" LinkBase="App" />
+    <Compile Include="../App/TerminalFileWorkspace.cs" LinkBase="App" />
     <!-- The execution model is pure state too: the "a review never re-executes" rule is a test. -->
     <Compile Include="../App/ExecutionModel.cs" LinkBase="App" />
     <!-- Shared core operations: task output offsets, host-route binding, occupancy counts. -->

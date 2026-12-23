@@ -158,6 +158,47 @@ class Handler(BaseHTTPRequestHandler):
         conn.close()
         return status, reason, resp_headers, payload
 
+    def _tunnel_stream(self):
+        """Pass an SSE stream through without buffering its whole body."""
+        with STATE.lock:
+            host, port = STATE.upstream
+        upstream = socket.create_connection((host, port), timeout=15)
+        upstream.settimeout(None)
+        try:
+            lines = [f"{self.command} {self.path} HTTP/1.1\r\n"]
+            for key, value in self.headers.items():
+                if key.lower() == "host":
+                    value = f"{host}:{port}"
+                lines.append(f"{key}: {value}\r\n")
+            lines.append("\r\n")
+            upstream.sendall("".join(lines).encode("latin-1"))
+            buffer = b""
+            while b"\r\n\r\n" not in buffer:
+                chunk = upstream.recv(4096)
+                if not chunk:
+                    break
+                buffer += chunk
+            header, _, rest = buffer.partition(b"\r\n\r\n")
+            self.connection.sendall(header + b"\r\n\r\n")
+            if rest:
+                self.connection.sendall(rest)
+            if b" 200 " not in header.split(b"\r\n", 1)[0] + b" ":
+                return
+            try:
+                while True:
+                    data = upstream.recv(65536)
+                    if not data:
+                        break
+                    self.connection.sendall(data)
+            except OSError:
+                pass
+        finally:
+            try:
+                upstream.close()
+            except OSError:
+                pass
+        self.close_connection = True
+
     def _tunnel_websocket(self):
         with STATE.lock:
             host, port = STATE.upstream
@@ -223,6 +264,13 @@ class Handler(BaseHTTPRequestHandler):
         action = STATE.action_for(self.path, method)
         mode = action.get("mode", "pass")
         digest = hashlib.sha256(body).hexdigest()
+        if mode == "pass" and self.path.split("?")[0] == "/events/stream":
+            STATE.record(method, self.path, len(body), digest, action)
+            try:
+                self._tunnel_stream()
+            except OSError:
+                pass
+            return
         try:
             if mode == "respond":
                 STATE.record(method, self.path, len(body), digest, action)

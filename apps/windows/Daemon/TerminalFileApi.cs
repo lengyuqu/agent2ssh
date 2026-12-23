@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -50,7 +51,12 @@ internal sealed record TerminalFileResult(bool Ok, ulong? Bytes,
     // PA03: the offset the daemon actually resumed from. Zero means the transfer started at the
     // beginning, so it must never be reported as a continuation.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ulong? ResumedFrom = null);
-internal sealed record TerminalFileProgress(ulong Bytes, ulong? Total);
+internal sealed record TerminalFileProgress(ulong Bytes, ulong? Total, ulong? ResumedFrom = null);
+
+/// <summary>Read-only reconciliation for an interrupted request whose reply was lost. A null
+/// transfer with null previous status and Unavailable=false means the daemon has no record of
+/// the id; Unavailable=true means the old daemon has no status route to ask.</summary>
+internal sealed record TerminalTransferLookup(ManagedTransfer? Transfer, string? PreviousStatus, bool Unavailable);
 
 internal sealed class TerminalFileRateLimitException(int seconds, string message)
     : HttpRequestException(message, null, HttpStatusCode.TooManyRequests)
@@ -90,6 +96,36 @@ internal sealed class TerminalFileApi(DaemonClient daemon, Guid terminal)
     {
         var result = await daemon.TerminalFiles<TerminalFileResult>(TransferRoute(id), null, ct).ConfigureAwait(false);
         if (!result.Ok) throw new ManagementResultUnknownException(new InvalidDataException("daemon 未确认已请求取消"));
+    }
+
+    /// <summary>Looks up the daemon's record or durable receipt for a transfer id without
+    /// sending any write. Only read by the explicit "check result" action.</summary>
+    internal async Task<TerminalTransferLookup> LookupTransfer(Guid id, CancellationToken ct)
+    {
+        if (!daemon.Supports("sftp.managed_transfers") && !daemon.Supports("sftp.transfer_receipts"))
+            return new(null, null, true);
+        try
+        {
+            var transfer = await daemon.TransferStatus(id, ct).ConfigureAwait(false);
+            return new(transfer, null, false);
+        }
+        catch (DaemonApiException error) when (error.Code == "transfer_result_unavailable")
+        {
+            string? previous = null;
+            if (error.Details is { ValueKind: JsonValueKind.Object } details &&
+                details.TryGetProperty("previous_status", out var status) &&
+                status.ValueKind == JsonValueKind.String)
+                previous = status.GetString();
+            return new(null, previous, false);
+        }
+        catch (DaemonApiException error) when (error.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
+        {
+            return new(null, null, true);
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException)
+        {
+            return new(null, null, true);
+        }
     }
 }
 

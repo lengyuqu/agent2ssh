@@ -120,10 +120,20 @@ public sealed partial class MainWindow
                 !await ConfirmTerminalAction($"{(upload ? "上传" : "下载")} · {tab.Label}",
                     $"{(upload ? plan.Remote : plan.Local)}\n替换以下文件？\n{string.Join("\n", plan.Replacements)}", "替换"))
                 return;
+            if (files.Task is { CanContinue: true } &&
+                !await ConfirmTerminalAction($"替换未完成的{(upload ? "上传" : "下载")}记录？",
+                    "当前窗格还有可继续的传输项。开始新的传输会替换这些继续记录；已写入的部分文件和正式目标都保持原样。", "替换"))
+                return;
             // Plan and API were captured before confirmation. A later UI
             // selection cannot change either side of the move.
-            if (files.Working || FileApi(tab) == null) return;
-            await TransferFiles(tab, api, plan);
+            if (files.Working || FileApi(tab) == null || tab.Session.Id is not Guid terminalId) return;
+            var binding = new FileTransferBinding(tab.ViewId, terminalId, tab.Host.Name,
+                tab.Source.Endpoint.ToString(), tab.Source.Pid);
+            bool resumeCapable = tab.Source.Supports("sftp.terminal.resume");
+            var task = TransferTask.Create(binding, tab.Label, plan.Upload, plan.Local, plan.Remote,
+                plan.Entries, plan.Replacements, resumeCapable);
+            files.Task = task;
+            await RunTransferBatch(tab, api, task, continuing: false);
         }
         catch (Exception error) { ReportFileStatus(tab, error.Message); }
     }
@@ -148,68 +158,40 @@ public sealed partial class MainWindow
         return new(upload, files.Local.Path, files.Remote.Path, entries, replacements);
     }
 
-    private async Task TransferFiles(TerminalPane tab, TerminalFileApi api, FileTransferPlan plan)
+    /// <summary>
+    /// Runs one attempt over a frozen batch. Every file keeps its own record and transfer_id
+    /// across attempts: done rows are skipped, unfinished rows keep their state and reason,
+    /// and the summary is derived from those rows rather than from this attempt alone.
+    /// </summary>
+    private async Task RunTransferBatch(TerminalPane tab, TerminalFileApi api, TransferTask task, bool continuing)
     {
-        using var job = new FileTransferJob(plan);
         var files = tab.Files;
+        if (files.Working) return;
+        using var job = new FileTransferJob(task);
         files.Transfer = job;
         files.Working = true;
-        string action = plan.Upload ? "上传" : "下载";
+        string action = task.Action;
         SyncFiles();
         try
         {
-            foreach (var entry in plan.Entries)
+            await ExecuteBatch(tab, api, job);
+            if (continuing)
             {
-                RequireTransfer(tab, job);
-                var local = WindowsTerminalFiles.Join(false, plan.Local, entry.Name);
-                var remote = WindowsTerminalFiles.Join(true, plan.Remote, entry.Name);
-                string label = $"{action} {job.Completed + 1}/{plan.Entries.Length} · {entry.Name}";
-                ReportFileStatus(tab, label);
-                if (!entry.Directory)
-                {
-                    await TransferStep(tab, job, plan.Entries.Length > 1, label,
-                        () => CopyFile(tab, api, job, local, remote, plan.Replacements.Contains(entry.Name), label));
-                }
-                else
-                {
-                    var steps = await ReadTree(tab, api, job, new CopyEntry(local, remote, true, 0), label);
-                    for (int i = 0; i < steps.Count; i++)
-                    {
-                        var step = steps[i];
-                        string detail = $"{label} · {i + 1}/{steps.Count}";
-                        ReportFileStatus(tab, detail);
-                        await TransferStep(tab, job, true, detail, () => step.Directory
-                            ? ApplyFileChange(plan.Upload, api, new("mkdir", plan.Upload ? step.Remote : step.Local))
-                            : CopyFile(tab, api, job, step.Local, step.Remote, false, detail));
-                    }
-                }
-                job.Completed++;
+                string status = job.LastResumedFile is { } resumed && job.LastResumedFrom is { } offset
+                    ? $"{action}继续完成 · {resumed.Name}（自 {ForwardStatus.Bytes((long)offset)} 继续）"
+                    : $"{action}继续完成 · {task.CompletedTopLevelCount}/{task.TopLevelCount} 项";
+                if (task.State != TransferTaskState.Finished) status += $" · {task.StateLabel}";
+                ReportFileStatus(tab, status);
             }
-            ReportFileStatus(tab, $"{action}完成 · {job.Completed} 项");
+            else
+            {
+                ReportFileStatus(tab, $"{action}完成 · {task.CompletedTopLevelCount} 项");
+            }
         }
-        catch (Exception ex)
+        catch (Exception error)
         {
-            bool cancelled = job.Stop.IsCancellationRequested &&
-                (ex is OperationCanceledException or HttpRequestException { StatusCode: System.Net.HttpStatusCode.Gone });
-            string detail = cancelled ? "传输已停止" : ex.Message;
-            // A cancelled or interrupted transfer can be continued; a refusal (409, 400) cannot,
-            // because the daemon rejected the request rather than leaving a partial behind.
-            if ((cancelled || ex is HttpRequestException { StatusCode: null }) && plan.Entries.Length == 1)
-            {
-                var only = plan.Entries[0];
-                job.ResumableFile = only.Name;
-                job.ResumableLocal = WindowsTerminalFiles.Join(false, plan.Local, only.Name);
-                job.ResumableRemote = WindowsTerminalFiles.Join(true, plan.Remote, only.Name);
-                job.ResumableReplace = plan.Replacements.Contains(only.Name);
-                // The partial is named after this id; reusing it is what makes the retry a
-                // continuation instead of a fresh transfer.
-                job.ResumableTransferId = job.TransferId;
-                // Keep the continue action available after this job is disposed.
-                files.Pending = new ResumableTransfer(plan.Upload, only.Name, job.ResumableLocal!,
-                    job.ResumableRemote!, job.ResumableReplace, job.ResumableTransferId);
-                detail += " · 可继续传输";
-            }
-            ReportFileStatus(tab, $"{action}已完成 {job.Completed}/{plan.Entries.Length} 项 · {detail}");
+            RecordBatchFailure(task, job, error);
+            ReportFileStatus(tab, DescribeFailure(task, job, error, continuing));
         }
         finally
         {
@@ -225,54 +207,225 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>
-    /// PW07: retries the one file the failed job left resumable. The plan, the paths and the
-    /// replace flag are the captured ones, so a later selection cannot redirect the retry.
-    /// </summary>
-    /// <summary>
-    /// WR01/WR02: continues the one file a failed transfer left resumable. The paths, the replace
-    /// flag and — critically — the original transfer id are the captured ones, because the daemon
-    /// names the partial after that id and rejects a different one.
-    /// </summary>
-    private async void ResumeFileTransfer(object sender, RoutedEventArgs e)
+    private async Task ExecuteBatch(TerminalPane tab, TerminalFileApi api, FileTransferJob job)
     {
-        if (currentPane is not { } tab || tab.Files.Working || tab.Files.Pending is not { } pending) return;
-        if (FileApi(tab) is not { } api) { ReportFileStatus(tab, "等待 SSH 终端连接"); return; }
-        if (!tab.Source.Supports("sftp.terminal.resume"))
+        var task = job.Task;
+        string action = task.Action;
+        for (int index = 0; index < task.Items.Count; index++)
         {
-            ReportFileStatus(tab, "当前 daemon 未声明断点续传能力");
-            return;
+            RequireTransfer(tab, job);
+            var item = task.Items[index];
+            if (item is TransferDirectory directory)
+            {
+                await ExecuteDirectory(tab, api, job, directory);
+                continue;
+            }
+            var file = (TransferFile)item;
+            if (!file.NeedsWork) continue;
+            bool resuming = file.State != TransferFileState.Waiting;
+            file.BeginAttempt(resuming);
+            job.ActiveFile = file;
+            job.StartedCount++;
+            string label = $"{action} {file.TopLevel + 1}/{task.TopLevelCount} · {file.Name}";
+            ReportFileStatus(tab, label);
+            try
+            {
+                await TransferStep(tab, job, task.TopLevelCount > 1 || file.DirectoryChild, label,
+                    () => CopyFile(tab, api, job, file, label));
+            }
+            catch (Exception error)
+            {
+                bool stopping = job.Stop.IsCancellationRequested;
+                file.State = FileTransferFailure.Classify(error, file.ResumeCapable, stopping);
+                file.Reason = error.Message;
+                throw;
+            }
         }
-        var files = tab.Files;
-        var entry = new TerminalFileEntry(Path.GetFileName(pending.Remote), "regular", null, null);
-        var plan = new FileTransferPlan(pending.Upload, files.Local.Path, files.Remote.Path, [entry],
-            pending.Replace ? new HashSet<string>(StringComparer.Ordinal) { entry.Name } : []);
-        files.Pending = null;
-        using var job = new FileTransferJob(plan);
-        files.Transfer = job;
-        files.Working = true;
-        string label = $"继续{(pending.Upload ? "上传" : "下载")} · {entry.Name}";
-        SyncFiles();
+    }
+
+    private async Task ExecuteDirectory(TerminalPane tab, TerminalFileApi api, FileTransferJob job, TransferDirectory directory)
+    {
+        var task = job.Task;
+        string action = task.Action;
+        if (directory.IsCreated) return;
+        job.ActiveDirectory = directory;
+        if (!directory.Expanded)
+        {
+            directory.State = TransferDirectoryState.Planning;
+            directory.Reason = null;
+            string planLabel = $"{action} {directory.TopLevel + 1}/{task.TopLevelCount} · {directory.Name}";
+            ReportFileStatus(tab, planLabel);
+            try
+            {
+                var planned = await PlanTree(tab, api, job, directory, planLabel);
+                task.ApplyDirectoryPlan(directory, planned);
+                directory.State = TransferDirectoryState.Waiting;
+            }
+            catch (Exception error)
+            {
+                bool stopping = job.Stop.IsCancellationRequested;
+                directory.State = stopping || FileTransferFailure.IsCancellation(error)
+                    ? TransferDirectoryState.Cancelled : TransferDirectoryState.Failed;
+                directory.Reason = directory.State == TransferDirectoryState.Cancelled ? "传输已停止" : error.Message;
+                throw;
+            }
+        }
+        if (directory.IsCreated) return;
+        directory.State = TransferDirectoryState.Creating;
+        directory.Reason = null;
+        string label = $"{action} {directory.TopLevel + 1}/{task.TopLevelCount} · 目录 · {directory.Name}";
         ReportFileStatus(tab, label);
         try
         {
-            await TransferStep(tab, job, false, label,
-                () => CopyFile(tab, api, job, pending.Local, pending.Remote, pending.Replace, label,
-                    pending.TransferId));
-            // Say what actually happened: the offset the daemon resumed from, or that this ran
-            // as a full transfer because the partial could not be used.
-            string detail = job.ResumedFrom is { } offset
-                ? $"（从 {ForwardStatus.Bytes((long)offset)} 继续）"
-                : "（无法续传，已完整传输）";
-            ReportFileStatus(tab, $"{(pending.Upload ? "上传" : "下载")}已完成 · {entry.Name}{detail}");
+            await TransferStep(tab, job, true, label, () =>
+                ApplyFileChange(task.Upload, api, new("mkdir", task.Upload ? directory.RemotePath : directory.LocalPath)));
+            directory.State = TransferDirectoryState.Created;
         }
-        catch (Exception ex)
+        catch (Exception error)
         {
-            ReportFileStatus(tab, $"{label} 失败 · {ex.Message}");
+            bool stopping = job.Stop.IsCancellationRequested;
+            directory.State = stopping || FileTransferFailure.IsCancellation(error)
+                ? TransferDirectoryState.Cancelled : TransferDirectoryState.Failed;
+            directory.Reason = directory.State == TransferDirectoryState.Cancelled ? "传输已停止" : error.Message;
+            throw;
+        }
+    }
+
+    private static void RecordBatchFailure(TransferTask task, FileTransferJob job, Exception error)
+    {
+        bool hasItemOutcome = task.Items.Any(item => item switch
+        {
+            TransferFile file => file.State is TransferFileState.Failed or TransferFileState.RestartRequired
+                or TransferFileState.Unconfirmed or TransferFileState.Resumable or TransferFileState.Cancelled,
+            TransferDirectory directory => directory.State is TransferDirectoryState.Failed
+                or TransferDirectoryState.Cancelled,
+            _ => false
+        });
+        if (hasItemOutcome) return;
+        if (error is ManagementResultUnknownException) task.BatchUnconfirmed = true;
+        else if (job.Stop.IsCancellationRequested) task.BatchCancelled = true;
+        else task.BatchFailure = error.Message;
+    }
+
+    private static string DescribeFailure(TransferTask task, FileTransferJob job, Exception error, bool continuing)
+    {
+        string action = task.Action;
+        bool cancelled = job.Stop.IsCancellationRequested || task.BatchCancelled ||
+            task.State == TransferTaskState.Cancelled;
+        string detail;
+        if (cancelled) detail = "传输已停止";
+        else if (job.ActiveFile is { } file && file.State != TransferFileState.Done)
+            detail = DescribeFileFailure(file);
+        else if (job.ActiveDirectory is { } directory && !directory.IsCreated)
+        {
+            if (directory.State == TransferDirectoryState.Cancelled) detail = "传输已停止";
+            else if (!directory.Expanded)
+                detail = $"目录读取失败 · {directory.Name} · {directory.Reason ?? error.Message}";
+            else detail = $"目录创建失败 · {directory.Name} · {directory.Reason ?? error.Message}";
+        }
+        else detail = error.Message;
+        if (!cancelled && task.ContinuableCount > 0 && !detail.Contains("可继续", StringComparison.Ordinal))
+            detail += $" · 可继续 {task.ContinuableCount} 项";
+        string prefix = continuing
+            ? $"{action}继续失败 {task.CompletedTopLevelCount}/{task.TopLevelCount} 项"
+            : $"{action}已完成 {task.CompletedTopLevelCount}/{task.TopLevelCount} 项";
+        return $"{prefix} · {detail}";
+    }
+
+    private static string DescribeFileFailure(TransferFile file) => file.State switch
+    {
+        TransferFileState.Unconfirmed => $"结果待确认 · {file.Reason}",
+        TransferFileState.RestartRequired => $"需重新开始 · {file.Reason}",
+        TransferFileState.Resumable => $"可继续传输 · {file.Reason}",
+        TransferFileState.Failed => $"失败 · {file.Reason}",
+        TransferFileState.Cancelled => "传输已停止",
+        _ => file.Reason ?? file.StateLabel
+    };
+
+    /// <summary>
+    /// Continues every unfinished item in plan order. A waiting file runs its first attempt
+    /// with the id it was already given; a resumable/cancelled/failed file presents its
+    /// original id with resume capability when the daemon supports it; done files are never
+    /// sent again; unknown or restart-required rows are left for their explicit action.
+    /// </summary>
+    private async void ResumeFileTransfer(object sender, RoutedEventArgs e)
+    {
+        if (currentPane is not { } tab || tab.Files.Working || tab.Files.Task is not { } task) return;
+        var files = tab.Files;
+        if (!BindingAlive(tab, task))
+        {
+            task.InvalidateConnection("原终端连接已失效，无法在这条连接上继续。请重新开始。");
+            ReportFileStatus(tab, "原终端连接已失效 · 需重新开始");
+            SyncFiles();
+            return;
+        }
+        if (FileApi(tab) is not { } api) { ReportFileStatus(tab, "等待 SSH 终端连接"); return; }
+        if (!task.CanContinue)
+        {
+            ReportFileStatus(tab, "没有可继续的传输项");
+            return;
+        }
+        task.BatchFailure = null;
+        task.BatchCancelled = false;
+        task.BatchUnconfirmed = false;
+        SyncFiles();
+        await RunTransferBatch(tab, api, task, continuing: true);
+    }
+
+    /// <summary>Explicit restart: gives the first restart-required file a brand-new transfer
+    /// id (the old partial stays on disk) and runs the unfinished items from there.</summary>
+    private async void RestartFileTransfer(object sender, RoutedEventArgs e)
+    {
+        if (currentPane is not { } tab || tab.Files.Working || tab.Files.Task is not { } task) return;
+        if (!BindingAlive(tab, task))
+        {
+            task.InvalidateConnection("原终端连接已失效，无法在这条连接上继续。请重新开始传输。");
+            ReportFileStatus(tab, "原终端连接已失效 · 需重新开始");
+            SyncFiles();
+            return;
+        }
+        if (FileApi(tab) is not { } api) { ReportFileStatus(tab, "等待 SSH 终端连接"); return; }
+        var file = task.Files.FirstOrDefault(item => item.State == TransferFileState.RestartRequired);
+        if (file == null)
+        {
+            ReportFileStatus(tab, "没有需要重新开始的项");
+            return;
+        }
+        file.Restart();
+        task.BatchFailure = null;
+        task.BatchCancelled = false;
+        task.BatchUnconfirmed = false;
+        ReportFileStatus(tab, $"重新开始{task.Action} · {file.Name}");
+        SyncFiles();
+        await RunTransferBatch(tab, api, task, continuing: true);
+    }
+
+    /// <summary>Checks the daemon's own transfer record/receipt (or, on an older daemon, the
+    /// destination listing) for rows whose reply was lost. Never re-sends the copy.</summary>
+    private async void VerifyFileTransfer(object sender, RoutedEventArgs e)
+    {
+        if (currentPane is not { } tab || tab.Files.Working || tab.Files.Task is not { } task) return;
+        if (!task.CanVerify) { ReportFileStatus(tab, "没有结果待确认的项"); return; }
+        var files = tab.Files;
+        files.Working = true;
+        ReportFileStatus(tab, "正在核对结果…");
+        SyncFiles();
+        try
+        {
+            await ReconcileUnknown(tab, task);
+            int pending = task.Files.Count(file => file.State == TransferFileState.Unconfirmed);
+            int done = task.Files.Count(file => file.State == TransferFileState.Done);
+            string message = pending > 0
+                ? $"核对完成 · {done} 项已完成 · {pending} 项结果仍待确认"
+                : $"核对完成 · {done} 项已完成 · {task.StateLabel}";
+            ReportFileStatus(tab, message);
+        }
+        catch (Exception error)
+        {
+            ReportFileStatus(tab, $"核对失败 · {error.Message}");
         }
         finally
         {
-            files.Transfer = null;
             files.Working = false;
             if (!files.Closed)
             {
@@ -283,17 +436,109 @@ public sealed partial class MainWindow
         }
     }
 
+    private async Task ReconcileUnknown(TerminalPane tab, TransferTask task)
+    {
+        var unknown = task.Files.Where(file => file.State == TransferFileState.Unconfirmed).ToArray();
+        var lookup = new TerminalFileApi(tab.Source, task.Binding.TerminalId);
+        var api = FileApi(tab);
+        foreach (var file in unknown)
+        {
+            try
+            {
+                var found = await lookup.LookupTransfer(file.Id, CancellationToken.None);
+                if (found.Transfer != null || found.PreviousStatus != null)
+                {
+                    TransferReconciliation.Apply(file, found.Transfer, found.PreviousStatus);
+                    if (file.State == TransferFileState.Unconfirmed && string.IsNullOrEmpty(file.Reason))
+                        file.Reason = "daemon 仍无法确认结果";
+                    continue;
+                }
+                if (api == null)
+                {
+                    file.Reason = "daemon 无该传输记录且当前无法列出目标目录";
+                    continue;
+                }
+                await ReconcileFromListing(file, task, api);
+            }
+            catch (Exception error)
+            {
+                file.Reason = $"核对失败 · {error.Message}";
+            }
+        }
+    }
+
+    private static async Task ReconcileFromListing(TransferFile file, TransferTask task, TerminalFileApi api)
+    {
+        bool remoteDestination = task.Upload;
+        string destination = remoteDestination ? file.RemotePath : file.LocalPath;
+        string parent = WindowsTerminalFiles.Parent(remoteDestination, destination);
+        string targetName = remoteDestination
+            ? destination[(destination.LastIndexOf('/') + 1)..]
+            : Path.GetFileName(destination);
+        TerminalFileListing listing;
+        try
+        {
+            listing = remoteDestination
+                ? await api.List(parent, CancellationToken.None)
+                : WindowsTerminalFiles.List(parent);
+        }
+        catch (Exception error)
+        {
+            file.Reason = $"核对目标目录失败 · {error.Message}";
+            return;
+        }
+        var comparer = remoteDestination ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var target = listing.Entries.FirstOrDefault(entry => comparer.Equals(entry.Name, targetName));
+        string partName = $".agent2ssh-{file.Id:D}.resume.part";
+        var partial = listing.Entries.FirstOrDefault(entry =>
+            string.Equals(entry.Name, partName, StringComparison.Ordinal));
+        if (target != null)
+        {
+            file.Bytes = target.Size;
+            if (!file.Replace && target.Regular)
+            {
+                // The daemon publishes the formal destination atomically only after the
+                // whole file verified, so a non-replacement target at rest is the finished copy.
+                file.State = TransferFileState.Done;
+                file.Reason = null;
+                file.ResumedFrom ??= 0;
+                file.Total = target.Size ?? file.Total;
+                return;
+            }
+            file.Reason = "目标已存在且本次为覆盖传输，结果仍待确认";
+            return;
+        }
+        if (partial != null)
+        {
+            file.State = file.ResumeCapable ? TransferFileState.Resumable : TransferFileState.Failed;
+            file.Bytes = partial.Size;
+            file.Reason = "目标尚未生成，部分文件仍在，可按原 transfer_id 继续";
+            return;
+        }
+        file.State = file.ResumeCapable ? TransferFileState.Resumable : TransferFileState.Failed;
+        file.Bytes = 0;
+        file.Reason = "daemon 无该传输记录且目标尚未生成";
+    }
+
     private void CancelFileTransfer(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { Files.Transfer: { } job } tab) return;
         job.Stop.Cancel();
+        if (job.ActiveFile is { } file && file.State is TransferFileState.Transferring or TransferFileState.Resuming)
+            file.State = TransferFileState.Cancelling;
+        if (job.ActiveDirectory is { } directory &&
+            directory.State is TransferDirectoryState.Planning or TransferDirectoryState.Creating)
+            directory.Reason = "正在取消";
         ReportFileStatus(tab, "正在取消传输…");
     }
 
     private void RequireTransfer(TerminalPane tab, FileTransferJob job)
     {
         job.Stop.Token.ThrowIfCancellationRequested();
-        if (FileApi(tab) == null) throw new IOException("原终端已断开，请核对文件");
+        if (tab.Files.Closed) throw new TransferConnectionLostException("此窗格已关闭，无法继续传输");
+        if (FileApi(tab) == null) throw new TransferConnectionLostException("原终端已断开，请核对文件");
+        if (!BindingAlive(tab, job.Task))
+            throw new TransferConnectionLostException("原终端连接已失效，请重新开始传输");
     }
 
     private async Task<T> TransferStep<T>(TerminalPane tab, FileTransferJob job, bool canWait, string label, Func<Task<T>> step)
@@ -315,12 +560,16 @@ public sealed partial class MainWindow
     private Task TransferStep(TerminalPane tab, FileTransferJob job, bool canWait, string label, Func<Task> step) =>
         TransferStep(tab, job, canWait, label, async () => { await step(); return true; });
 
-    private sealed record CopyEntry(string Local, string Remote, bool Directory, int Depth);
-
-    private async Task<List<CopyEntry>> ReadTree(TerminalPane tab, TerminalFileApi api, FileTransferJob job,
-        CopyEntry root, string label)
+    /// <summary>Plans one directory tree into ordered items. A failed listing leaves the
+    /// directory itself failed and creates no fake file rows; a later continue lists it again.</summary>
+    private async Task<List<PlannedTransferEntry>> PlanTree(TerminalPane tab, TerminalFileApi api,
+        FileTransferJob job, TransferDirectory root, string label)
     {
-        var items = new List<CopyEntry> { root };
+        var task = job.Task;
+        var items = new List<(string Local, string Remote, bool Directory, string Relative, int Depth, ulong? Size)>
+        {
+            (root.LocalPath, root.RemotePath, true, "", 0, null)
+        };
         for (int i = 0; i < items.Count; i++)
         {
             var directory = items[i];
@@ -328,44 +577,45 @@ public sealed partial class MainWindow
             RequireTransfer(tab, job);
             if (directory.Depth >= 64) throw new IOException("目录深度超过 64 层");
             var listing = await TransferStep(tab, job, true, label,
-                () => ListFiles(!job.Plan.Upload, job.Plan.Upload ? directory.Local : directory.Remote,
+                () => ListFiles(!task.Upload, task.Upload ? directory.Local : directory.Remote,
                     api, job.Stop.Token));
             foreach (var entry in listing.Entries)
             {
                 if (!entry.Transferable) throw new IOException($"目录包含链接或特殊文件 · {entry.Name}");
-                items.Add(new(WindowsTerminalFiles.Join(false, directory.Local, entry.Name),
-                    WindowsTerminalFiles.Join(true, directory.Remote, entry.Name), entry.Directory, directory.Depth + 1));
+                string relative = directory.Relative.Length == 0 ? entry.Name : directory.Relative + "/" + entry.Name;
+                items.Add((WindowsTerminalFiles.Join(false, directory.Local, entry.Name),
+                    WindowsTerminalFiles.Join(true, directory.Remote, entry.Name), entry.Directory,
+                    relative, directory.Depth + 1, entry.Size));
                 if (items.Count > 10_000) throw new IOException("单个目录最多传输 10,000 项");
             }
         }
-        return items;
+        return items.Skip(1).Select(item =>
+            new PlannedTransferEntry(item.Local, item.Remote, item.Directory, item.Relative, item.Size)).ToList();
     }
 
     /// <summary>
-    /// Copies one file. Every transfer runs in resume mode, because that is the only mode where
-    /// the daemon keeps its partial after an interruption — a one-shot transfer deletes its
-    /// staging file, so a later continue would have nothing to continue from. The id is captured
-    /// by the job so a retry can present the same one: the daemon names the partial after it and
-    /// rejects a different id, which is what silently restarted transfers from byte 0 before.
+    /// Copies one file using its own frozen record. Every capable transfer runs in resume mode
+    /// (the only mode where the daemon keeps a partial); an older daemon without the capability
+    /// gets no `resume` field at all. The record owns the id, so a later attempt reuses it.
     /// </summary>
     private async Task CopyFile(TerminalPane tab, TerminalFileApi api, FileTransferJob job,
-        string local, string remote, bool replace, string label, Guid? resumeId = null)
+        TransferFile file, string label)
     {
-        var id = resumeId ?? Guid.NewGuid();
-        job.TransferId = id;
-        job.ResumedFrom = null;
-        // HTTP stays alive to report the actual outcome. Cancelling a transfer
-        // means asking the daemon to cancel this ID, not aborting the response.
-        var copy = api.Run(new(job.Plan.Upload ? "upload" : "download", remote, LocalPath: local,
-            TransferId: id, Replace: replace, Resume: true), CancellationToken.None);
+        bool resuming = file.Attempts > 1;
+        var copy = api.Run(file.CopyRequest(), CancellationToken.None);
         using var stopPolling = new CancellationTokenSource();
-        var poll = PollFileProgress(tab, api, job, label, id, stopPolling.Token);
+        var poll = PollFileProgress(tab, api, job, file, label, stopPolling.Token);
         try
         {
             var result = await copy;
-            // Only a non-zero offset is a continuation; reporting zero as "resumed" would claim
-            // something the daemon did not do.
-            job.ResumedFrom = result.ResumedFrom is > 0 ? result.ResumedFrom : null;
+            ulong? offset = result.ResumedFrom ?? file.ResumedFrom;
+            file.ResumedFrom = offset;
+            if (resuming && result.ResumedFrom is { } resumedFrom)
+            {
+                job.LastResumedFile = file;
+                job.LastResumedFrom = resumedFrom;
+            }
+            file.Complete(offset, result.Bytes);
         }
         finally
         {
@@ -375,7 +625,7 @@ public sealed partial class MainWindow
     }
 
     private async Task PollFileProgress(TerminalPane tab, TerminalFileApi api, FileTransferJob job,
-        string label, Guid id, CancellationToken ct)
+        TransferFile file, string label, CancellationToken ct)
     {
         bool cancelSent = false;
         while (!ct.IsCancellationRequested && !tab.Files.Closed)
@@ -383,19 +633,24 @@ public sealed partial class MainWindow
             try
             {
                 await Task.Delay(250, ct);
-                var progress = await api.Progress(id, ct);
+                var progress = await api.Progress(file.Id, ct);
+                file.Bytes = progress.Bytes;
+                if (progress.Total is { } total) file.Total = total;
+                if (progress.ResumedFrom is { } offset) file.ResumedFrom = offset;
                 if (job.Stop.IsCancellationRequested)
                 {
+                    if (file.State is TransferFileState.Transferring or TransferFileState.Resuming)
+                        file.State = TransferFileState.Cancelling;
                     if (!cancelSent)
                     {
                         cancelSent = true;
-                        await api.Cancel(id, ct);
+                        await api.Cancel(file.Id, ct);
                     }
                 }
                 else
                 {
-                    string total = progress.Total is { } size ? $" / {size:N0}" : "";
-                    ReportFileStatus(tab, $"{label} · {progress.Bytes:N0}{total} B");
+                    string totalText = progress.Total is { } size ? $" / {size:N0}" : "";
+                    ReportFileStatus(tab, $"{label} · {progress.Bytes:N0}{totalText} B");
                 }
             }
             catch (Exception) when (ct.IsCancellationRequested) { return; }

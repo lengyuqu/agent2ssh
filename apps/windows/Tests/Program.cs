@@ -10,6 +10,7 @@ try
     Interactions.Verify();
     LayoutTests.Verify();
     FeatureTests.Verify();
+    TerminalTransferTests.Verify();
     return 0;
 }
 catch (Exception error)

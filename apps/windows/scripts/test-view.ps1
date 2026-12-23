@@ -4,7 +4,7 @@
 param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture,
       [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
       [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture, [switch]$SwitchFixture,
-      [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$LargeFixture, [switch]$BroadcastFixture, [switch]$BroadcastUiFixture, [switch]$SessionFixture, [switch]$RecordingFixture, [switch]$DiagnosticsFixture, [switch]$PostureFixture, [switch]$PlaybookFixture, [switch]$LocalEnvFixture, [switch]$AgentFixture, [switch]$SpeedFixture, [switch]$ApprovalPathFixture, [switch]$P3Fixture, [string]$SwitchOutput)
+      [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$ResumeFaultFixture, [switch]$LargeFixture, [switch]$BroadcastFixture, [switch]$BroadcastUiFixture, [switch]$SessionFixture, [switch]$RecordingFixture, [switch]$DiagnosticsFixture, [switch]$PostureFixture, [switch]$PlaybookFixture, [switch]$LocalEnvFixture, [switch]$AgentFixture, [switch]$SpeedFixture, [switch]$ApprovalPathFixture, [switch]$P3Fixture, [string]$SwitchOutput)
 
 $ErrorActionPreference = 'Stop'
 $path = (Resolve-Path -LiteralPath "$Package/Agent2SSHNative.exe").Path
@@ -677,7 +677,8 @@ if ($TabsFixture -or $LifecycleRound -or $SftpFixture -or $SplitFixture -or $Wor
 if ($SftpFixture -or $SplitFixture -or $WorkspaceFixture) { . "$PSScriptRoot/sftp-view.ps1" }
 if ($SplitFixture -or $WorkspaceFixture) { . "$PSScriptRoot/split-view.ps1" }
 if ($WorkspaceFixture) { . "$PSScriptRoot/workspace-view.ps1" }
-if ($ResumeFixture) { . "$PSScriptRoot/sftp-view.ps1"; . "$PSScriptRoot/review-resume-accept.ps1" }
+if ($ResumeFixture) { . "$PSScriptRoot/sftp-view.ps1"; . "$PSScriptRoot/wa01-resume-helpers.ps1"; . "$PSScriptRoot/review-resume-accept.ps1" }
+if ($ResumeFaultFixture) { . "$PSScriptRoot/sftp-view.ps1"; . "$PSScriptRoot/wa01-resume-helpers.ps1"; . "$PSScriptRoot/review-wa01-resume-fault.ps1" }
 if ($LargeFixture) { . "$PSScriptRoot/review-large-download.ps1" }
 if ($BroadcastFixture) { . "$PSScriptRoot/review-broadcast-accept.ps1" }
 if ($BroadcastUiFixture) { . "$PSScriptRoot/sftp-view.ps1"; . "$PSScriptRoot/review-broadcast-ui.ps1" }
@@ -704,9 +705,50 @@ if ($SwitchFixture) {
 # Each run gets its own layout store: a stored mode from an earlier session must not
 # decide which regions this run starts with.
 $layoutState = Join-Path ([IO.Directory]::CreateTempSubdirectory('Agent2SSH-LayoutState-').FullName) 'layout'
+$script:wa01FaultProxy = $null
+if ($ResumeFaultFixture) {
+    $realAddr = $env:AGENT2SSH_DAEMON_ADDR
+    if (!$realAddr -or !$env:AGENT2SSH_CONFIG_DIR) { throw 'ResumeFaultFixture needs the isolated fixture environment' }
+    $cli = Join-Path (Split-Path $path -Parent) 'tools/agent2ssh.exe'
+    & $cli daemon start | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not start the fault fixture daemon' }
+    $health = $null
+    for ($i = 0; $i -lt 80 -and !$health; $i++) {
+        Wait-Ui 150
+        try { $health = Invoke-RestMethod "http://$realAddr/health" -NoProxy -TimeoutSec 2 } catch { }
+    }
+    if (!$health -or !$health.ok) { throw 'Fault fixture daemon did not become healthy' }
+    $proxyPort = 0; $ctrlPort = 0
+    while ($proxyPort -eq 0 -or $proxyPort -eq $ctrlPort) {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        try { $free = $listener.LocalEndpoint.Port } finally { $listener.Stop() }
+        if ($proxyPort -eq 0) { $proxyPort = $free } else { $ctrlPort = $free }
+    }
+    $python = if (Get-Command python.exe -ErrorAction SilentlyContinue) { 'python.exe' } else { 'python' }
+    $pLog = Join-Path $env:AGENT2SSH_CONFIG_DIR 'wa01-fault-proxy.out'
+    $pErr = Join-Path $env:AGENT2SSH_CONFIG_DIR 'wa01-fault-proxy.err'
+    $pArgs = @('-u', "$PSScriptRoot/fixture-proxy.py", '--listen', "$proxyPort", '--upstream', $realAddr, '--control', "$ctrlPort")
+    $script:wa01FaultProxy = Start-Process -FilePath $python -ArgumentList $pArgs -PassThru -WindowStyle Hidden `
+        -RedirectStandardOutput $pLog -RedirectStandardError $pErr
+    $proxyReady = $false
+    for ($i = 0; $i -lt 80 -and !$proxyReady; $i++) {
+        Wait-Ui 120
+        if ($script:wa01FaultProxy.HasExited) { throw "Fault proxy exited: $(Get-Content -Raw $pErr -ErrorAction SilentlyContinue)" }
+        try {
+            $pHealth = Invoke-RestMethod "http://127.0.0.1:$proxyPort/health" -NoProxy -TimeoutSec 2
+            if ($pHealth.ok) { $proxyReady = $true }
+        } catch { }
+    }
+    if (!$proxyReady) { throw "Fault proxy not ready: $(Get-Content -Raw $pErr -ErrorAction SilentlyContinue)" }
+    $script:wa01FaultProxyAddr = "127.0.0.1:$proxyPort"
+    $script:wa01FaultProxyCtrl = "http://127.0.0.1:$ctrlPort"
+    $script:wa01FaultProxyAppAddr = "127.0.0.1:$proxyPort"
+}
 $layoutStart = [Diagnostics.ProcessStartInfo]::new($path)
 $layoutStart.UseShellExecute = $false
 $layoutStart.Environment['AGENT2SSH_LAYOUT_DIR'] = $layoutState
+if ($script:wa01FaultProxyAppAddr) { $layoutStart.Environment['AGENT2SSH_DAEMON_ADDR'] = $script:wa01FaultProxyAppAddr }
 # Pin the user home for the whole run: the daemon resolves client config paths through
 # `dirs::home_dir()`, which reads USERPROFILE on Windows. Without this an integration test
 # would write into the real user profile.
@@ -772,6 +814,7 @@ try {
     if ($BroadcastFixture) { Test-BroadcastByTerminalId; return }
     if ($LargeFixture) { Test-LargeDownload; return }
     if ($ResumeFixture) { Test-ResumeNonZero; return }
+    if ($ResumeFaultFixture) { Test-Wa01ResumeFault; return }
     if ($P1Fixture) { Test-P1View; return }
     if ($ManagementFixture) { Test-ManagementView; return }
     if ($LifecycleRound) { Test-Lifecycle; return }
@@ -853,6 +896,10 @@ try {
     }
     if (!$closeFailure -and $app.HasExited -and $app.ExitCode) { $closeFailure = "App exited with $($app.ExitCode)" }
     $app.Dispose()
+    if ($script:wa01FaultProxy) {
+        if (!$script:wa01FaultProxy.HasExited) { $script:wa01FaultProxy.Kill(); $script:wa01FaultProxy.WaitForExit() }
+        $script:wa01FaultProxy.Dispose()
+    }
     if ($closeFailure) {
         if (!$viewFailed) { throw $closeFailure }
         Write-Warning $closeFailure

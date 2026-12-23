@@ -12,9 +12,9 @@ internal sealed class TerminalFileBrowser(string path, bool remote)
     internal readonly bool Remote = remote;
     internal TerminalFileEntry[] Entries = [];
     internal readonly HashSet<string> Selection = new(remote ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
-    internal CancellationTokenSource? Reading;
-    internal string? Error;
-    internal bool HasListing;
+    internal CancellationTokenSource? Reading = null;
+    internal string? Error = null;
+    internal bool HasListing = false;
     internal bool Settled => HasListing && Reading == null && Error == null && Path == Draft;
 }
 
@@ -22,17 +22,15 @@ internal sealed class TerminalFileWorkspace
 {
     internal readonly TerminalFileBrowser Local = new(WindowsTerminalFiles.Home(), false);
     internal readonly TerminalFileBrowser Remote = new(".", true);
-    internal bool Closed, Working, ShowHidden;
+    internal bool Closed = false, Working = false, ShowHidden = false;
     internal string Filter = "";
-    internal string? Status;
-    internal FileTransferJob? Transfer;
+    internal string? Status = null;
+    internal FileTransferJob? Transfer = null;
 
-    /// <summary>
-    /// The file a failed transfer left resumable. It outlives the job that produced it, because
-    /// the job is disposed when the transfer ends while the continue action has to remain
-    /// available afterwards.
-    /// </summary>
-    internal ResumableTransfer? Pending { get; set; }
+    /// <summary>The batch this pane last ran or is running. It outlives the job, because the
+    /// job only covers one attempt while the per-file records (and their ids) have to survive
+    /// for a later continue, restart or unknown-result check.</summary>
+    internal TransferTask? Task { get; set; }
 
     internal TerminalFileBrowser Browser(bool remote) => remote ? Remote : Local;
 
@@ -45,47 +43,21 @@ internal sealed class TerminalFileWorkspace
     }
 }
 
-/// <summary>Everything a continue needs, captured when the transfer failed.</summary>
-internal sealed record ResumableTransfer(bool Upload, string File, string Local, string Remote,
-    bool Replace, Guid? TransferId);
-
 internal sealed record FileTransferPlan(bool Upload, string Local, string Remote,
     TerminalFileEntry[] Entries, HashSet<string> Replacements);
 
-internal sealed class FileTransferJob(FileTransferPlan plan) : IDisposable
+/// <summary>One running attempt over a frozen TransferTask: cancel source, progress refresh
+/// scheduling and the currently active row. Disposing it never discards the task rows.</summary>
+internal sealed class FileTransferJob(TransferTask task) : IDisposable
 {
-    internal readonly FileTransferPlan Plan = plan;
+    internal readonly TransferTask Task = task;
     internal readonly CancellationTokenSource Stop = new();
-    internal int Completed;
-    internal DateTime RefreshAfter;
-
-    /// <summary>
-    /// PW07: the one file a retry can continue, set when a transfer failed or was cancelled while
-    /// the daemon was keeping a partial. Only a resumable failure sets this; a refused or
-    /// completed transfer leaves it null so no "continue" is offered for work that cannot resume.
-    /// </summary>
-    internal string? ResumableFile { get; set; }
-
-    /// <summary>The destination the partial belongs to, captured with the file so a retry cannot
-    /// be pointed at a different path by a later selection.</summary>
-    internal string? ResumableLocal { get; set; }
-    internal string? ResumableRemote { get; set; }
-    internal bool ResumableReplace { get; set; }
-
-    /// <summary>
-    /// The transfer id the daemon used for the partial. The daemon names the partial and its
-    /// metadata after this id and rejects a retry that presents a different one, so a continue
-    /// has to reuse it — a fresh id would silently restart from byte 0.
-    /// </summary>
-    internal Guid? ResumableTransferId { get; set; }
-
-    /// <summary>The id of the transfer currently running, so a failed one can be continued.</summary>
-    internal Guid? TransferId { get; set; }
-
-    /// <summary>The offset the daemon reported for the last transfer; null when it started at 0.</summary>
-    internal ulong? ResumedFrom { get; set; }
-
-    internal bool CanResume => ResumableFile != null;
+    internal DateTime RefreshAfter = default;
+    internal TransferFile? ActiveFile = null;
+    internal TransferDirectory? ActiveDirectory = null;
+    internal int StartedCount = 0;
+    internal TransferFile? LastResumedFile = null;
+    internal ulong? LastResumedFrom = null;
 
     public void Dispose() => Stop.Dispose();
 }
