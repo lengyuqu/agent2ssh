@@ -16,6 +16,7 @@ struct ExecutionRequest: Encodable, Equatable, Sendable {
     /// audit rows. "desktop" is refused for remote HTTP callers; "native" is
     /// the honest label for this app.
     var source: String? = "native"
+    var requestId: String? = nil
 }
 
 struct ExecutionStrategy: Encodable, Equatable, Sendable {
@@ -39,6 +40,9 @@ struct ExecMultiRequest: Encodable, Equatable, Sendable {
     var reason: String? = nil
     var changeId: String? = nil
     var source: String? = "native"
+    var requestId: String? = nil
+    var strictPreflight: Bool? = nil
+    var grouped: Bool? = nil
     // No stdin / maxOutputBytes / sideEffect: /exec-multi does not read them.
 }
 
@@ -116,24 +120,38 @@ struct ExecResult: Decodable, Equatable, Sendable {
     var isTruncated: Bool { truncated || droppedBytes > 0 }
 }
 
+struct ExecFailureEvidence: Decodable, Equatable, Sendable {
+    var dispatched: Bool?
+    var outcomeUnknown: Bool?
+    var processStopped: Bool?
+    var outputComplete: Bool?
+    var stdout: String?
+    var stderr: String?
+    var truncated: Bool?
+    var droppedBytes: Int?
+}
+
 struct ExecMultiResult: Decodable, Equatable, Sendable {
     let host: String
     let result: ExecResult?
     let error: String?
+    var errorDetails: ExecFailureEvidence? = nil
 
-    init(host: String, result: ExecResult?, error: String?) {
+    init(host: String, result: ExecResult?, error: String?, errorDetails: ExecFailureEvidence? = nil) {
         self.host = host
         self.result = result
         self.error = error
+        self.errorDetails = errorDetails
     }
 
-    private enum CodingKeys: String, CodingKey { case host, result, error }
+    private enum CodingKeys: String, CodingKey { case host, result, error, errorDetails }
 
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         host = try values.decodeIfPresent(String.self, forKey: .host) ?? ""
         result = try values.decodeIfPresent(ExecResult.self, forKey: .result)
         error = try values.decodeIfPresent(String.self, forKey: .error)
+        errorDetails = try values.decodeIfPresent(ExecFailureEvidence.self, forKey: .errorDetails)
     }
 
     var isFailure: Bool {
@@ -164,14 +182,34 @@ struct ExecMultiBatchResult: Decodable, Equatable, Sendable {
         self.totalDurationMs = totalDurationMs
     }
 
+    private struct Group: Decodable {
+        let stdout: String
+        let stderr: String
+        let members: [ExecMultiResult]
+    }
+
     private enum CodingKeys: String, CodingKey {
+        case groups
         case results, totalHosts, successful, failed, skipped
         case stoppedEarly, batchesExecuted, totalDurationMs
     }
 
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        results = try values.decodeIfPresent([ExecMultiResult].self, forKey: .results) ?? []
+        let ungrouped = try values.decodeIfPresent([ExecMultiResult].self, forKey: .results) ?? []
+        let groups = try values.decodeIfPresent([Group].self, forKey: .groups) ?? []
+        results = ungrouped + groups.flatMap { group in
+            group.members.map { member in
+                guard let value = member.result else { return member }
+                return ExecMultiResult(host: member.host,
+                    result: ExecResult(host: value.host, command: value.command,
+                        exitCode: value.exitCode, stdout: group.stdout, stderr: group.stderr,
+                        durationMs: value.durationMs, riskLevel: value.riskLevel,
+                        truncated: value.truncated, droppedBytes: value.droppedBytes,
+                        sideEffect: value.sideEffect, riskUnclassified: value.riskUnclassified),
+                    error: member.error, errorDetails: member.errorDetails)
+            }
+        }
         totalHosts = try values.decodeIfPresent(Int.self, forKey: .totalHosts) ?? 0
         successful = try values.decodeIfPresent(Int.self, forKey: .successful) ?? 0
         failed = try values.decodeIfPresent(Int.self, forKey: .failed) ?? 0

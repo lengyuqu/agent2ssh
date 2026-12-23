@@ -1041,7 +1041,11 @@ fn remote_destination_mode(
     replace: bool,
 ) -> Result<Option<agent2ssh::core::SftpWriteMetadata>> {
     match sftp.lstat_optional(path)? {
-        Some(stat) if replace && kind(&stat) == EntryKind::Regular => {
+        Some(mut stat) if replace && kind(&stat) == EntryKind::Regular => {
+            // Transfer replacement keeps the destination's ordinary rwx bits,
+            // as local download replacement does. Direct content writes use
+            // the full metadata-preserving contract separately.
+            stat.perm = stat.perm.map(|mode| mode & !0o7000);
             Ok(Some(agent2ssh::core::SftpWriteMetadata::from_stat(&stat)?))
         }
         None if !replace => Ok(None),
@@ -1539,7 +1543,9 @@ fn upload(
             )?;
             check_cancelled(transfer)?;
             if let Some(metadata) = destination_metadata {
-                metadata.preserve_on(&mut output)?;
+                metadata
+                    .preserve_on(&mut output)
+                    .context("could not apply the destination file permissions and ownership")?;
             }
             output.close()?;
             attachment.check()?;
@@ -1677,7 +1683,9 @@ fn upload(
     )?;
     if let Some(metadata) = destination_metadata {
         let mut staged = sftp.open_mode(part, OpenFlags::WRITE, 0, OpenType::File)?;
-        metadata.preserve_on(&mut staged)?;
+        metadata
+            .preserve_on(&mut staged)
+            .context("could not apply the destination file permissions and ownership")?;
         staged.close()?;
     }
     attachment.check()?;

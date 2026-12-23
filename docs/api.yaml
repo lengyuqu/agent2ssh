@@ -2304,7 +2304,7 @@ paths:
                       `sftp.retained` advertises daemon-owned ordinary SFTP on matching retained
                       connections with caller source and transport timeouts. `sftp.content`
                       adds direct bounded byte reads and exclusive creation or conditional replacement.
-                      `exec.tasks` advertises asynchronous daemon-owned SSH tasks. `sftp.metadata` advertises structured and paged remote-file metadata.
+                      `forwards.control.save_current` guards persistence of a displayed existing stopped rule; `exec.tasks` advertises asynchronous daemon-owned SSH tasks. `sftp.metadata` advertises structured and paged remote-file metadata.
                       An absent array advertises no capabilities.
                     example: [secrets.unlock, hosts.write, hosts.import_path, hosts.fingerprint, keys.manage, passphrase-cache.write]
                   config_dir_available: { type: boolean }
@@ -10762,7 +10762,7 @@ paths:
   /forwards/control:
     post:
       summary: Save or operate one or many forward rules
-      description: Save requires admin. Saved rules start on restart only if they ran before shutdown and were not manually stopped. Batch control returns each rule outcome.
+      description: Save requires admin. Save_current requires capability forwards.control.save_current and the exact existing stopped rule, refusing a changed or removed definition under its operation lock. Saved rules start on restart only if they ran before shutdown and were not manually stopped. Batch control returns each rule outcome.
       requestBody:
         required: true
         content:
@@ -10771,7 +10771,7 @@ paths:
               type: object
               required: [action]
               properties:
-                action: { type: string, enum: [save, start, stop, restart, remove, probe] }
+                action: { type: string, enum: [save, save_current, start, stop, restart, remove, probe] }
                 ids: { type: array, items: { type: string, format: uuid } }
                 rule: { $ref: "#/components/schemas/ForwardRule" }
                 auto_start: { type: boolean }

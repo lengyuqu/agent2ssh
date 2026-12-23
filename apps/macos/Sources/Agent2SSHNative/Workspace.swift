@@ -175,6 +175,7 @@ final class Workspace {
     private(set) var gate: Gate?
     let tabs = TerminalTabs()
     @ObservationIgnored let execution = ExecutionCoordinator()
+    @ObservationIgnored let sharedFiles = SharedFileWindows()
     /// The single Playbooks window (PM14). One coordinator, so the menu, a host's
     /// context menu and any future entry point all focus the same window instead
     /// of opening a second editor over the same playbook.
@@ -419,6 +420,7 @@ final class Workspace {
         snippets.reset()
         tunnels.reset()
         execution.shutdown()
+        sharedFiles.shutdown()
         recordingPlayer.shutdown()
         recordings.reset()
         containers.reset()
@@ -852,6 +854,22 @@ final class Workspace {
                 guard generation == self.generation, !Task.isCancelled else { return }
                 self.review.auditError = error.localizedDescription
             }
+        }
+    }
+
+    func reconnectRetained(_ host: String) {
+        guard supportsShared("connections.reconnect"), let daemon, let revision,
+              connectionRequests.insert(host).inserted else { return }
+        openingConnections.insert(host)
+        perform {
+            let alias = DaemonSettings.pathSegment(host)
+            let result = try await daemon.post(Acknowledgment.self, "/connections/\(alias)/reconnect",
+                                               revision: revision, timeout: 600)
+            try Self.acknowledge(result)
+        } finished: { _ in
+            self.connectionRequests.remove(host)
+            self.openingConnections.remove(host)
+            self.refresh([.connections, .approvals, .gate])
         }
     }
 
@@ -2069,6 +2087,41 @@ final class Workspace {
     /// Deliberately its own capability check: `netcatty.import` and
     /// `hosts.import_path` are independent, so an old daemon that still imports
     /// `~/.ssh/config` must not gain or lose that entry because of this one.
+    func sharedHostRoute(_ alias: String) -> SharedHostRoute? {
+        SharedHostRoute(alias: alias, hosts: hosts, proxies: proxies)
+    }
+
+    /// Recheck the actual configuration before using a host chosen in a
+    /// confirmation window. A changed jump or proxy also invalidates it.
+    func verifySharedHostRoutes(_ routes: [SharedHostRoute], revision: UUID?) async throws {
+        let (daemon, revision) = try managementService(available, revision: revision)
+        let currentHosts = try await daemon.get([Host].self, "/hosts", revision: revision)
+        let currentProxies = routes.contains { !$0.proxies.isEmpty }
+            ? try await daemon.get([HostProxy].self, "/proxies", revision: revision) : []
+        guard revision == self.revision,
+              routes.allSatisfy({ $0.matches(hosts: currentHosts, proxies: currentProxies) }) else {
+            throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
+        }
+    }
+
+    func hasSharedCapability(_ capability: String) -> Bool { hostCapabilities.contains(capability) }
+
+    func supportsShared(_ capability: String) -> Bool { available && hasSharedCapability(capability) }
+
+    func sharedGet<T: Decodable & Sendable>(_ type: T.Type, _ path: String,
+                                             capability: String, revision: UUID?) async throws -> T {
+        let (daemon, revision) = try managementService(supportsShared(capability), revision: revision)
+        return try await daemon.get(type, path, revision: revision)
+    }
+
+    func sharedPost<T: Decodable & Sendable>(_ type: T.Type, _ path: String,
+                                              capability: String, revision: UUID?,
+                                              body: (any Encodable & Sendable)? = nil,
+                                              timeout: TimeInterval = 60) async throws -> T {
+        let (daemon, revision) = try managementService(supportsShared(capability), revision: revision)
+        return try await daemon.post(type, path, body: body, revision: revision, timeout: timeout)
+    }
+
     var canImportNetcatty: Bool { available && hostCapabilities.contains("netcatty.import") }
 
     /// Runs the daemon's Netcatty importer.
@@ -2081,6 +2134,12 @@ final class Workspace {
                         revision: UUID?) async throws -> NetcattyImportReport {
         guard canImportNetcatty else {
             throw DaemonError(message: L("此 daemon 不提供 Netcatty 导入。"))
+        }
+        if request.incremental != nil || request.expectedPlan != nil || request.selectedIndices != nil
+            || request.overwriteConflicts != nil || request.copyConflicts != nil {
+            guard supportsShared("netcatty.incremental") else {
+                throw DaemonError(message: L("此操作暂不可用。请刷新本地服务。"))
+            }
         }
         let (daemon, revision) = try managementService(true, revision: revision)
         defer { refresh([.hosts, .groups]) }
@@ -2230,6 +2289,11 @@ extension Workspace: ExecutionService {
 
     func executeBatch(_ request: ExecMultiRequest, timeout: TimeInterval) async throws -> ExecMultiBatchResult {
         let (daemon, revision) = try executionService()
+        var request = request
+        if supportsShared("exec.multi_grouped") {
+            request.strictPreflight = true
+            request.grouped = true
+        }
         return try await daemon.post(ExecMultiBatchResult.self, "/exec-multi",
                                      body: request, revision: revision, timeout: timeout)
     }
@@ -2337,6 +2401,8 @@ extension Workspace: PlaybookService {
     /// again at execution time, so an edit after the preview could turn into
     /// commands nobody previewed. `PlaybookStore` refuses to run in that case
     /// rather than silently weakening the confirmation.
+    var supportsPlaybookRuntimeVariables: Bool { supportsShared("playbooks.runtime_variables") }
+
     var supportsPlaybookRunGuard: Bool {
         available && hostCapabilities.contains("playbooks.run_expected")
     }
@@ -2396,6 +2462,50 @@ extension Workspace: PlaybookService {
         let (daemon, revision) = try playbookService()
         // `postJSON` keeps every key in `expected_playbook` verbatim; the
         // typed path would snake-case the document's keys a second time.
+        if supportsShared("playbooks.runs") && supportsShared("playbooks.run_receipts"),
+           var body = request.jsonBody.objectValue {
+            let id = UUID()
+            body["run_id"] = .string(id.uuidString)
+            let route = "/playbooks/runs/" + id.uuidString
+            do {
+                _ = try await daemon.postJSON(BackgroundPlaybookRun.self, "/playbooks/runs",
+                    body: .object(body), revision: revision)
+            } catch let error as DaemonError where error.kind == .resultUnknown {
+                // Reservation may have succeeded. Query the same run only.
+            } catch let error as DaemonError where error.code == "playbook_run_unavailable" || error.code == "playbook_request_conflict" {
+                var uncertain = error
+                uncertain.kind = .resultUnknown
+                throw uncertain
+            }
+            let deadline = ContinuousClock.now + .seconds(PlaybookTimeouts.run(stepCount: stepCount))
+            var consecutiveReadFailures = 0
+            while ContinuousClock.now < deadline {
+                let status: BackgroundPlaybookRun
+                do {
+                    status = try await daemon.get(BackgroundPlaybookRun.self, route, revision: revision)
+                } catch {
+                    consecutiveReadFailures += 1
+                    if consecutiveReadFailures < 4, !Task.isCancelled, self.revision == revision,
+                       (error as? DaemonError)?.status != 404 {
+                        // Only non-consuming status reads are retried.
+                        try await Task.sleep(for: .seconds(1))
+                        continue
+                    }
+                    throw DaemonError(message: error.localizedDescription + " · " + id.uuidString, kind: .resultUnknown)
+                }
+                consecutiveReadFailures = 0
+                if status.finished {
+                    if let result = status.outcome?.result { return result }
+                    if let error = status.outcome?.error {
+                        throw DaemonError(message: error.text, status: status.outcome?.status,
+                                          kind: .response, code: error.code)
+                    }
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            throw DaemonError(message: L("结果待确认。请刷新核对。") + " · " + id.uuidString, kind: .resultUnknown)
+        }
         return try await daemon.postJSON(PlaybookRunResult.self, "/playbooks/run",
                                          body: request.jsonBody, revision: revision,
                                          timeout: PlaybookTimeouts.run(stepCount: stepCount))

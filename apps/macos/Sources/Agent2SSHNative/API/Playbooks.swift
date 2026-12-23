@@ -12,6 +12,7 @@ struct PlaybookDryRunStep: Decodable, Equatable, Sendable {
     let commandTemplate: String
     let commandResolved: String
     let paramsUsed: [String]
+    var runtimeVariables: [String] = []
 
     init(step: Int, commandTemplate: String, commandResolved: String, paramsUsed: [String]) {
         self.step = step
@@ -21,7 +22,7 @@ struct PlaybookDryRunStep: Decodable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case step, commandTemplate, commandResolved, paramsUsed
+        case step, commandTemplate, commandResolved, paramsUsed, runtimeVariables
     }
 
     init(from decoder: any Decoder) throws {
@@ -30,6 +31,7 @@ struct PlaybookDryRunStep: Decodable, Equatable, Sendable {
         commandTemplate = try values.decodeIfPresent(String.self, forKey: .commandTemplate) ?? ""
         commandResolved = try values.decodeIfPresent(String.self, forKey: .commandResolved) ?? ""
         paramsUsed = try values.decodeIfPresent([String].self, forKey: .paramsUsed) ?? []
+        runtimeVariables = try values.decodeIfPresent([String].self, forKey: .runtimeVariables) ?? []
     }
 
     /// Placeholders the daemon left in the resolved command.
@@ -38,7 +40,9 @@ struct PlaybookDryRunStep: Decodable, Equatable, Sendable {
     /// default and is not required. The daemon will run the template literally in
     /// that case, so it has to be visible before the user confirms.
     var unresolvedPlaceholders: [String] {
-        PlaybookDraft.placeholders(in: commandResolved)
+        PlaybookDraft.placeholders(in: commandResolved).filter { value in
+            !runtimeVariables.contains { value == "output:" + $0 }
+        }
     }
 
     /// Placeholders the template had that the daemon did not resolve.
@@ -154,6 +158,28 @@ struct PlaybookDeleteResult: Decodable, Equatable, Sendable {
 /// Every field here is part of the frozen plan the user confirms: the playbook
 /// name, the one SSH host, the resolved parameters, `force`, and the audit
 /// labels. Nothing is re-derived at send time.
+struct BackgroundPlaybookSummary: Decodable, Sendable, Identifiable {
+    let runId: UUID
+    let host: String
+    let playbook: String
+    let finished: Bool
+    var id: UUID { runId }
+}
+
+struct BackgroundPlaybookList: Decodable, Sendable { let runs: [BackgroundPlaybookSummary] }
+
+struct BackgroundPlaybookRun: Decodable, Sendable {
+    struct Outcome: Decodable, Sendable {
+        let result: PlaybookRunResult?
+        let status: Int?
+        let error: SharedOperationError?
+    }
+    let runId: UUID
+    let finished: Bool
+    let outcome: Outcome?
+    var progress: [AuditEntry]? = nil
+}
+
 struct PlaybookRunRequest: Encodable, Equatable, Sendable {
     var playbook: String
     var host: String
@@ -256,6 +282,7 @@ protocol PlaybookService: AnyObject {
     /// of `supportsPlaybookRunGuard`: a daemon with only the run guard does
     /// not protect what a preview displays, so the two must not be conflated.
     var supportsPlaybookDryRunGuard: Bool { get }
+    var supportsPlaybookRuntimeVariables: Bool { get }
     func listPlaybooks() async throws -> [PlaybookDocument]
     /// Saves and returns the daemon's normalised copy, so the caller shows what
     /// was stored rather than what was sent.
@@ -276,6 +303,7 @@ extension PlaybookService {
     /// Test doubles model a current daemon unless they opt out.
     var supportsPlaybookRunGuard: Bool { true }
     var supportsPlaybookDryRunGuard: Bool { true }
+    var supportsPlaybookRuntimeVariables: Bool { false }
 }
 
 // MARK: - Path helpers

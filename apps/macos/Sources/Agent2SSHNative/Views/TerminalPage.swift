@@ -72,7 +72,7 @@ struct TerminalPage: View {
                     .frame(minHeight: 138, maxHeight: .infinity)
                 if filesShown && workspace.supportsTerminalFiles {
                     divider(mainHeight: height, limit: fileLimit)
-                    TerminalFilesView(session: session, layout: layout,
+                    TerminalFilesView(session: session, workspace: workspace, layout: layout,
                                       enabled: workspace.supportsTerminalFiles) {
                         layout.set(.files, shown: false)
                         session.focus()

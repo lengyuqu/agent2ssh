@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TerminalFilesView: View {
     let session: TerminalSession
+    let workspace: Workspace
     @Bindable var layout: LayoutPreferences
     let enabled: Bool
     let close: () -> Void
@@ -106,6 +107,40 @@ struct TerminalFilesView: View {
         }
     }
 
+    private var canUseSharedFiles: Bool {
+        remoteEnabled && !files.running && !hasPrompt &&
+            workspace.hosts.contains { $0.name == session.host && session.matches($0) }
+    }
+
+    private func prepareBatch() {
+        guard canUseSharedFiles, files.remote.settled, let revision = workspace.hostRevision,
+              let route = workspace.sharedHostRoute(session.host) else { return }
+        let entries = files.remote.selected
+        guard !entries.isEmpty, entries.count <= 32 else { return }
+        let selection = BatchFileSelection(route: route, revision: revision,
+            directory: files.remote.path, entries: entries)
+        workspace.sharedFiles.openBatch(workspace: workspace, selection: selection) { [weak session] in
+            guard let session, session.canUseFiles else { return }
+            session.files.navigate(.remote, session.files.remote.path)
+        }
+    }
+
+    private func prepareManaged(_ side: FileSide) {
+        guard canUseSharedFiles, let revision = workspace.hostRevision,
+              let route = workspace.sharedHostRoute(session.host) else { return }
+        do {
+            let plan = try files.plan(side)
+            guard plan.entries.count == 1, let entry = plan.entries.first, entry.kind == .regular else { return }
+            let source = FilePath.join(plan.source, entry.name)
+            let destination = FilePath.join(plan.destination, entry.name)
+            let request = ManagedTransferRequest(host: session.host, operation: side == .local ? "upload" : "download",
+                path: side == .local ? destination : source, localPath: side == .local ? source : destination,
+                transferId: UUID(), replace: plan.replacing.contains(entry.id))
+            workspace.sharedFiles.openTransfer(workspace: workspace,
+                submission: ManagedTransferSubmission(request: request, route: route, revision: revision))
+        } catch { files.report(error) }
+    }
+
     private var hasPrompt: Bool { naming != nil || deleting != nil || replacing != nil || restarting != nil }
 
     /// The full file bar: the read-only binding header plus the panel actions.
@@ -117,6 +152,22 @@ struct TerminalFilesView: View {
                 .font(.caption).foregroundStyle(.tertiary).labelStyle(.titleAndIcon)
                 .help(L("文件面板始终跟随当前活动终端的 SSH 连接"))
             Spacer()
+            if workspace.supportsShared("sftp.batch") || workspace.supportsShared("sftp.managed_transfers") {
+                Menu {
+                    if workspace.supportsShared("sftp.batch") {
+                        Button(L("所选远程文件批处理…")) { prepareBatch() }
+                            .disabled(!canUseSharedFiles || !files.remote.settled || files.remote.selected.isEmpty || files.remote.selected.count > 32)
+                    }
+                    if workspace.supportsShared("sftp.managed_transfers") {
+                        Button(L("后台上传所选文件…")) { prepareManaged(.local) }
+                            .disabled(!canUseSharedFiles || files.local.selectedFile == nil || !files.local.settled || !files.remote.settled)
+                        Button(L("后台下载所选文件…")) { prepareManaged(.remote) }
+                            .disabled(!canUseSharedFiles || files.remote.selectedFile == nil || !files.remote.settled || !files.local.settled)
+                    }
+                } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton)
+                .accessibilityIdentifier("file-shared-operations")
+            }
             Button(L("返回终端"), systemImage: "arrow.up.left") { session.focus() }
                 .labelStyle(.iconOnly)
                 .help(L("将焦点移回终端"))

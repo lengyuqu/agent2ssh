@@ -6,6 +6,8 @@ struct SnippetsSettingsView: View {
     let workspace: Workspace
     @State private var draft: SnippetDraft?
     @State private var deletion: Snippet?
+    @State private var deletionRevision: UUID?
+    @State private var running: Snippet?
     @State private var message: String?
 
     private var store: SnippetStore { workspace.snippets }
@@ -36,10 +38,19 @@ struct SnippetsSettingsView: View {
         // by the CLI or another window must not need a manual refresh.
         .task { if store.supported { store.reload() } }
         .sheet(item: $draft) { item in
-            SnippetEditor(store: store, draft: item) { saved in
+            SnippetEditor(store: store, draft: item, supportsParameters: workspace.supportsShared("snippets.params")) { saved in
                 draft = nil
                 message = saved
             }
+        }
+        .onChange(of: workspace.hostRevision) { _, _ in
+            deletion = nil
+            deletionRevision = nil
+            draft = nil
+            running = nil
+        }
+        .sheet(item: $running) { snippet in
+            SnippetRunSheet(workspace: workspace, snippet: snippet)
         }
         .confirmationDialog(L("删除片段「\(deletion?.name ?? "")」？"),
                             isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
@@ -108,6 +119,7 @@ struct SnippetsSettingsView: View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
+                    if snippet.favorite == true { Image(systemName: "star.fill").foregroundStyle(.yellow) }
                     Text(snippet.name).fontWeight(.medium)
                     if let insertion = SnippetInsertion.prepare(snippet.command), insertion.needsPreview {
                         Label(L("多行 · \(insertion.lineBreaks) 处换行"), systemImage: "text.alignleft")
@@ -125,9 +137,16 @@ struct SnippetsSettingsView: View {
                 }
             }
             Spacer(minLength: 8)
+            if workspace.supportsShared("snippets.params") {
+                Button(L("参数执行…")) { running = snippet }
+            }
             Button(L("编辑")) { message = nil; draft = SnippetDraft(snippet: snippet) }
                 .accessibilityIdentifier("snippet-edit-\(snippet.name)")
-            Button(L("删除"), role: .destructive) { deletion = snippet }
+            Button(L("删除"), role: .destructive) {
+                deletionRevision = store.bindingRevision
+                deletion = snippet
+            }
+            .disabled(store.mutating)
                 .accessibilityIdentifier("snippet-delete-\(snippet.name)")
         }
         .padding(10)
@@ -138,8 +157,11 @@ struct SnippetsSettingsView: View {
     }
 
     private func delete(_ snippet: Snippet) {
+        let revision = deletionRevision
         deletion = nil
-        store.delete(snippet.name) { result in
+        deletionRevision = nil
+        guard let revision, revision == workspace.hostRevision else { return }
+        store.delete(snippet.name, expectedRevision: revision) { result in
             switch result {
             case .success(let removed):
                 message = removed ? L("已删除片段「\(snippet.name)」。") : L("该片段已不在列表中，请刷新核对。")
@@ -158,6 +180,8 @@ struct SnippetDraft: Identifiable {
     var name: String
     var command: String
     var description: String
+    var favorite: Bool? = nil
+    var params: [SnippetParameter]? = nil
 
     var isNew: Bool { originalName == nil }
 
@@ -173,12 +197,14 @@ struct SnippetDraft: Identifiable {
         name = snippet.name
         command = snippet.command
         description = snippet.description ?? ""
+        favorite = snippet.favorite
+        params = snippet.params
     }
 
     var request: SnippetRequest {
         SnippetRequest(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                        command: command,
-                       description: description.isEmpty ? nil : description)
+                       description: description.isEmpty ? nil : description, favorite: favorite, params: params)
     }
 }
 
@@ -189,27 +215,82 @@ struct SnippetEditor: View {
     let store: SnippetStore
     let draft: SnippetDraft
     let done: (String) -> Void
+    let supportsParameters: Bool
+    let expectedRevision: UUID?
 
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var command: String
     @State private var description: String
+    @State private var favorite: Bool?
+    private struct EditableParameter: Identifiable {
+        let id = UUID()
+        var value: SnippetParameter
+    }
+    @State private var params: [EditableParameter]?
     @State private var confirmingReplace = false
+    @State private var saving = false
     @State private var error: String?
 
-    init(store: SnippetStore, draft: SnippetDraft, done: @escaping (String) -> Void) {
+    init(store: SnippetStore, draft: SnippetDraft, supportsParameters: Bool = false, done: @escaping (String) -> Void) {
         self.store = store
         self.draft = draft
         self.done = done
+        self.supportsParameters = supportsParameters
+        self.expectedRevision = store.bindingRevision
         _name = State(initialValue: draft.name)
         _command = State(initialValue: draft.command)
         _description = State(initialValue: draft.description)
+        _favorite = State(initialValue: draft.favorite)
+        _params = State(initialValue: draft.params?.map { EditableParameter(value: $0) })
     }
 
     private var request: SnippetRequest {
         SnippetRequest(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                        command: command,
-                       description: description.isEmpty ? nil : description)
+                       description: description.isEmpty ? nil : description, favorite: favorite, params: params?.map(\.value))
+    }
+
+    private func parameterRow(_ parameter: EditableParameter) -> some View {
+        let id = parameter.id
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                TextField(L("名称"), text: parameterBinding(id, \.name, fallback: ""))
+                TextField(L("说明"), text: Binding(get: { parameterValue(id)?.description ?? "" }, set: { value in
+                    updateParameter(id) { $0.description = value.isEmpty ? nil : value }
+                }))
+                Toggle(L("必填"), isOn: parameterBinding(id, \.required, fallback: false))
+                Button { params?.removeAll { $0.id == id } } label: { Image(systemName: "minus.circle") }
+                    .buttonStyle(.plain)
+            }
+            HStack {
+                Toggle(L("有默认值"), isOn: Binding(get: { parameterValue(id)?.default != nil }, set: { value in
+                    updateParameter(id) { $0.default = value ? ($0.default ?? "") : nil }
+                }))
+                TextField(L("默认值"), text: Binding(get: { parameterValue(id)?.default ?? "" }, set: { value in
+                    updateParameter(id) { $0.default = value }
+                })).disabled(parameterValue(id)?.default == nil)
+            }
+        }
+        .font(.caption)
+    }
+
+    private func parameterValue(_ id: UUID) -> SnippetParameter? {
+        params?.first(where: { $0.id == id })?.value
+    }
+
+    private func updateParameter(_ id: UUID, _ update: (inout SnippetParameter) -> Void) {
+        guard let index = params?.firstIndex(where: { $0.id == id }) else { return }
+        var values = params ?? []
+        update(&values[index].value)
+        params = values
+    }
+
+    private func parameterBinding<Value>(_ id: UUID, _ key: WritableKeyPath<SnippetParameter, Value>,
+                                         fallback: Value) -> Binding<Value> {
+        Binding(get: { parameterValue(id)?[keyPath: key] ?? fallback }, set: { value in
+            updateParameter(id) { $0[keyPath: key] = value }
+        })
     }
 
     private var collision: Snippet? {
@@ -253,8 +334,27 @@ struct SnippetEditor: View {
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("snippet-description")
             }
+            if supportsParameters {
+                Toggle(L("收藏"), isOn: Binding(get: { favorite == true }, set: { favorite = $0 }))
+                HStack {
+                    Text(L("参数")).font(.caption.weight(.medium))
+                    Spacer()
+                    Button(L("添加参数")) {
+                        params = (params ?? []) + [EditableParameter(value: SnippetParameter(name: "", description: nil, default: nil, required: false))]
+                    }
+                }
+                if let params, !params.isEmpty {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(params) { parameter in
+                                parameterRow(parameter)
+                            }
+                        }
+                    }.frame(maxHeight: 140)
+                }
+            }
             if let collision {
-                Label(L("已存在同名片段，保存会整条替换它的命令与说明。"),
+                Label(L("已存在同名片段，保存会整条替换它的命令、说明及参数。"),
                       systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange)
                     .accessibilityIdentifier("snippet-collision")
@@ -274,18 +374,21 @@ struct SnippetEditor: View {
                     .accessibilityIdentifier("snippet-cancel")
                 Button(collision == nil ? L("保存") : L("替换")) { attemptSave() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(request.validate() != nil)
+                    .disabled(request.validate() != nil || saving || store.mutating ||
+                        expectedRevision != store.bindingRevision)
                     .accessibilityIdentifier(collision == nil ? "snippet-save" : "snippet-replace")
             }
         }
         .padding(18)
         .frame(width: 480)
+        .disabled(saving)
+        .interactiveDismissDisabled(saving)
         .confirmationDialog(L("替换同名片段「\(name)」？"),
                             isPresented: $confirmingReplace) {
             Button(L("替换"), role: .destructive) { save() }
             Button(L("取消"), role: .cancel) {}
         } message: {
-            Text(L("原有命令与说明会被这次的内容整条替换。"))
+            Text(L("原有命令、说明及参数会被这次的内容整条替换。"))
         }
     }
 
@@ -298,12 +401,16 @@ struct SnippetEditor: View {
     }
 
     private func save() {
+        guard !saving, expectedRevision == store.bindingRevision else { return }
+        let frozen = request
         error = nil
-        store.save(request) { result in
+        saving = true
+        store.save(frozen, expectedRevision: expectedRevision) { result in
+            saving = false
             switch result {
             case .success:
                 dismiss()
-                done(L("已保存片段「\(request.name)」。"))
+                done(L("已保存片段「\(frozen.name)」。"))
             case .failure(let failure):
                 error = failure.localizedDescription
             }

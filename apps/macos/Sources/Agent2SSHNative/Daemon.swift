@@ -7,6 +7,30 @@ struct Connection: Decodable, Sendable {
     let healthy: Bool
     let reconnecting: Bool
     let lastError: String?
+    var state: String? = nil
+    var activeChannels: Int? = nil
+    var reusedChannels: Int? = nil
+    var attempt: Attempt? = nil
+
+    struct Attempt: Decodable, Sendable {
+        let phase: String
+        let hop: Int
+        let hopHost: String
+        let address: String
+        let totalMs: UInt64
+        let error: String?
+        let finished: Bool
+        let phases: [Phase]
+    }
+
+    struct Phase: Decodable, Sendable {
+        let host: String
+        let address: String
+        let hop: Int
+        let phase: String
+        let durationMs: UInt64
+        let error: String?
+    }
 }
 
 struct DaemonError: LocalizedError {
@@ -17,11 +41,18 @@ struct DaemonError: LocalizedError {
     var traceId: String? = nil
     var kind: Kind = .diagnostic
     var sftpRetryAfterSecs: Int? = nil
+    var code: String? = nil
+    var hostSuggestions: [String]? = nil
+    var executionFailure: ExecFailureEvidence? = nil
 
     var errorDescription: String? {
         let detail = [status.map { "HTTP \($0)" }, message, traceId.map { L("追踪 ID \($0)") }]
             .compactMap { $0 }.joined(separator: " · ")
-        return kind == .resultUnknown ? L("结果待确认。请刷新核对。\(detail)") : detail
+        let suggestions = hostSuggestions.flatMap { names in
+            names.isEmpty ? nil : L("相近主机：\(names.joined(separator: ", "))")
+        }
+        let combined = [detail, suggestions].compactMap { $0 }.joined(separator: " · ")
+        return kind == .resultUnknown ? L("结果待确认。请刷新核对。\(combined)") : combined
     }
 
     /// A policy refusal, not an I/O failure: the daemon rejected the source
@@ -355,15 +386,49 @@ actor Daemon {
                 let error: String
                 let traceId: String?
                 let sftpRetryAfterSecs: Int?
+                let code: String?
+                struct Details: Decodable {
+                    let hostSuggestions: Suggestions?
+                }
+                struct Suggestions: Decodable {
+                    let candidates: [String]
+                }
+            }
+            struct ErrorDetails: Decodable { let details: ErrorResponse.Details? }
+            struct ExecutionDetails: Decodable {
+                let details: ExecFailureEvidence?
+                let timedOut: Bool?
+                let partialStdout: String?
+                let partialStderr: String?
+                let processStopped: Bool?
             }
             let json = try? decode(ErrorResponse.self, from: data)
+            let details = try? decode(ErrorDetails.self, from: data)
+            let execution = try? decode(ExecutionDetails.self, from: data)
+            var evidence = execution?.details
+            if execution?.timedOut == true {
+                if evidence == nil { evidence = ExecFailureEvidence() }
+                evidence?.stdout = execution?.partialStdout
+                evidence?.stderr = execution?.partialStderr
+                if let stopped = execution?.processStopped {
+                    evidence?.processStopped = stopped
+                    evidence?.outcomeUnknown = !stopped
+                }
+                evidence?.outputComplete = false
+            }
+            // Arbitrary error details from other routes do not describe an execution.
+            if evidence?.dispatched == nil && evidence?.outcomeUnknown == nil && execution?.timedOut != true {
+                evidence = nil
+            }
             let plain = String(data: data.prefix(1_000), encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let reason = json?.error ?? plain.flatMap { $0.isEmpty ? nil : $0 }
                 ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
             throw DaemonError(message: reason, status: http.statusCode,
                               traceId: http.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id") ?? json?.traceId ?? traceId,
-                              kind: .response, sftpRetryAfterSecs: http.statusCode == 429 ? json?.sftpRetryAfterSecs : nil)
+                              kind: .response, sftpRetryAfterSecs: http.statusCode == 429 ? json?.sftpRetryAfterSecs : nil,
+                              code: json?.code, hostSuggestions: details?.details?.hostSuggestions?.candidates,
+                              executionFailure: evidence)
         }
     }
 
@@ -467,6 +532,15 @@ actor Daemon {
 
     /// A POST whose body is sent byte-for-byte as already-validated JSON.
     ///
+    static func uncertainMutation(_ error: any Error, trace: String?) -> DaemonError {
+        if var server = error as? DaemonError {
+            server.kind = .resultUnknown
+            server.traceId = server.traceId ?? trace
+            return server
+        }
+        return DaemonError(message: error.localizedDescription, traceId: trace, kind: .resultUnknown)
+    }
+
     /// Team-config import must send exactly the bytes that were previewed;
     /// re-encoding a decoded tree could reorder or normalise fields. A 4xx is
     /// the daemon's refusal; anything else is a lost reply and reported as
@@ -495,9 +569,7 @@ actor Daemon {
             && (preserveHTTPError || (400..<500).contains(error.status ?? 0)) {
             throw error
         } catch {
-            let server = error as? DaemonError
-            throw DaemonError(message: server?.message ?? error.localizedDescription, status: server?.status,
-                              traceId: server?.traceId ?? trace, kind: .resultUnknown)
+            throw Self.uncertainMutation(error, trace: trace)
         }
     }
 
@@ -541,9 +613,7 @@ actor Daemon {
             throw error
         } catch {
             // The write may have reached the daemon. Only a read can tell.
-            let server = error as? DaemonError
-            throw DaemonError(message: server?.message ?? error.localizedDescription, status: server?.status,
-                              traceId: server?.traceId ?? trace, kind: .resultUnknown)
+            throw Self.uncertainMutation(error, trace: trace)
         }
     }
 
@@ -620,9 +690,7 @@ actor Daemon {
             throw error
         } catch {
             // The write may have reached the daemon. A read can reconcile it.
-            let server = error as? DaemonError
-            throw DaemonError(message: server?.message ?? error.localizedDescription, status: server?.status,
-                              traceId: server?.traceId ?? trace, kind: .resultUnknown)
+            throw Self.uncertainMutation(error, trace: trace)
         }
     }
 

@@ -20,7 +20,14 @@ struct NetcattyImportRequest: Encodable, Equatable, Sendable {
     /// backup are then not written either.
     var skipCredentials: Bool
 
+    var incremental: Bool? = nil
+    var expectedPlan: String? = nil
+    var selectedIndices: [Int]? = nil
+    var overwriteConflicts: [Int]? = nil
+    var copyConflicts: [Int]? = nil
+
     enum CodingKeys: String, CodingKey {
+        case incremental, expectedPlan, selectedIndices, overwriteConflicts, copyConflicts
         case path, service
         case dryRun = "dryRun"
         case skipCredentials = "skipCredentials"
@@ -57,6 +64,40 @@ struct NetcattyImportReport: Decodable, Equatable, Sendable {
     /// import does not create them.
     let forwardsNotImported: [String]
 
+    var planToken: String? = nil
+    var incremental: Bool? = nil
+    var hostsUpdated: [String]? = nil
+    var hostsDispositions: [Disposition]? = nil
+
+    struct Disposition: Decodable, Equatable, Sendable, Identifiable {
+        let recordIndex: Int
+        let sourceLabel: String
+        let hostname: String
+        let port: Int
+        let alias: String
+        let disposition: String
+        let reason: String
+        let changes: [String]
+        let conflictAlias: String?
+        let target: Target?
+
+        var id: Int { recordIndex }
+        var selectable: Bool {
+            ["imported", "updated", "conflict"].contains(disposition)
+        }
+    }
+
+    struct Target: Decodable, Equatable, Sendable {
+        let alias: String
+        let hostname: String
+        let port: Int
+        let username: String?
+        let group: String
+        let jumpAlias: String?
+        var keyPath: String? = nil
+        var proxyId: String? = nil
+    }
+
     struct Renamed: Decodable, Equatable, Sendable {
         let from: String
         let to: String
@@ -74,6 +115,7 @@ struct NetcattyImportReport: Decodable, Equatable, Sendable {
         case keysWritten, keysSkippedExisting, passwordsSealed, groupsCreated
         case snippetsImported, snippetsSkippedExisting, jumpHostsLinked, warnings
         case forwardsNotImported
+        case planToken, incremental, hostsUpdated, hostsDispositions
     }
 
     /// The line the preview and the result both open with, worded for which one
@@ -95,6 +137,9 @@ struct NetcattyImportReport: Decodable, Equatable, Sendable {
             lines.append(L("\(verb)主机：无"))
         } else {
             lines.append(L("\(verb)主机 \(hostsImported.count) 台：\(hostsImported.joined(separator: L("、")))"))
+        }
+        if let hostsUpdated, !hostsUpdated.isEmpty {
+            lines.append(L("更新主机 \(hostsUpdated.count) 台：\(hostsUpdated.joined(separator: L("、")))"))
         }
         if !hostsSkippedExisting.isEmpty {
             lines.append(L("\(skipVerb)已存在的主机 \(hostsSkippedExisting.count) 台：\(hostsSkippedExisting.joined(separator: L("、")))"))
@@ -252,15 +297,22 @@ struct NetcattyImportOptions: Equatable, Sendable {
     var path: String
     var service: String?
     var skipCredentials: Bool
+    var incremental: Bool? = nil
 
     var request: NetcattyImportRequest {
         NetcattyImportRequest(path: path, dryRun: true, service: service,
-                              skipCredentials: skipCredentials)
+                              skipCredentials: skipCredentials, incremental: incremental)
     }
 
     /// The same options as a real import. Never built implicitly from a preview.
     var confirmRequest: NetcattyImportRequest {
         NetcattyImportRequest(path: path, dryRun: false, service: service,
-                              skipCredentials: skipCredentials)
+                              skipCredentials: skipCredentials, incremental: incremental)
+    }
+
+    static func isCredentialConflict(_ error: any Error) -> Bool {
+        guard let daemonError = error as? DaemonError, daemonError.status == 409,
+              daemonError.code != "import_plan_changed" else { return false }
+        return daemonError.message.localizedCaseInsensitiveContains("credential store")
     }
 }

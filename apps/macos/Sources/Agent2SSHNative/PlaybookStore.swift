@@ -419,6 +419,19 @@ final class PlaybookStore {
         draftChanged()
     }
 
+    var supportsRuntimeVariables: Bool { service?.supportsPlaybookRuntimeVariables == true }
+
+    func setCaptureStdout(id: UUID, value: String) {
+        guard supportsRuntimeVariables, var draft else { return }
+        if !value.isEmpty { draft.promoteToAdvanced() }
+        var steps = draft.steps
+        guard let target = steps.firstIndex(where: { $0.id == id }) else { return }
+        steps[target].extra["capture_stdout_as"] = value.isEmpty ? nil : .string(value)
+        draft.stepDrafts = steps
+        self.draft = draft
+        draftChanged()
+    }
+
     func addStep() {
         guard let draft else { return }
         var next = draft
@@ -1276,7 +1289,9 @@ final class PlaybookStore {
             guard expected == generation, self.revision == revision else { return }
             running = false
             runPlan = nil
-            if let daemonError = error as? DaemonError, daemonError.status == 409 {
+            if let daemonError = error as? DaemonError, daemonError.status == 409,
+               daemonError.kind == .response,
+               daemonError.message.localizedCaseInsensitiveContains("playbook") && daemonError.message.localizedCaseInsensitiveContains("changed") {
                 // The definition changed between the re-read above and the
                 // daemon's own check. The daemon refused before authorization
                 // or execution; never resend.

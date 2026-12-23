@@ -185,6 +185,7 @@ struct SingleRun: Identifiable, Equatable {
     var result: ExecResult?
     var error: String?
     var predictedApproval: Bool
+    var failureEvidence: ExecFailureEvidence? = nil
     /// Set only when the protocol can prove a card belongs to this run. No such
     /// field exists today, so nothing sets it: a card on the same host is a
     /// host-level fact, not evidence about this run. Kept as the single place a
@@ -1131,6 +1132,7 @@ final class ExecutionModel {
             guard !Task.isCancelled, singleRun?.id == id else { return }
             let phase = Self.classifyFailure(error)
             singleRun?.phase = phase
+            singleRun?.failureEvidence = (error as? DaemonError)?.executionFailure
             singleRun?.error = error.localizedDescription
             singleRun?.finishedAt = Date()
         }
@@ -1358,6 +1360,9 @@ final class ExecutionModel {
     static func classifyFailure(_ error: Error) -> ExecutionPhase {
         if let validation = error as? ValidationError { return .failed(validation.message) }
         guard let daemon = error as? DaemonError else { return .failed(error.localizedDescription) }
+        if daemon.executionFailure?.outcomeUnknown == true {
+            return .unknown(daemon.localizedDescription)
+        }
         switch daemon.kind {
         case .diagnostic:
             return .serviceUnavailable(daemon.message)

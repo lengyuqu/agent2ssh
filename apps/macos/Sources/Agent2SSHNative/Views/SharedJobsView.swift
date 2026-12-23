@@ -1,0 +1,586 @@
+import SwiftUI
+import AppKit
+
+enum TaskSubmission: Identifiable {
+    case single(ExecutionRequest, UUID, UUID, SharedHostRoute)
+    case batch(ExecMultiRequest, UUID, UUID, [SharedHostRoute])
+
+    var id: UUID {
+        switch self {
+        case let .single(_, id, _, _), let .batch(_, id, _, _): id
+        }
+    }
+
+    var revision: UUID {
+        switch self {
+        case let .single(_, _, revision, _), let .batch(_, _, revision, _): revision
+        }
+    }
+
+    var command: String {
+        switch self {
+        case let .single(request, _, _, _): request.command
+        case let .batch(request, _, _, _): request.command
+        }
+    }
+
+    var routes: [SharedHostRoute] {
+        switch self {
+        case let .single(_, _, _, route): [route]
+        case let .batch(_, _, _, routes): routes
+        }
+    }
+}
+
+/// Live views over the daemon's job registries. Leaving the surface only stops
+/// observation; start/resume/stop are always explicit, single submissions.
+struct SharedJobsView: View {
+    let workspace: Workspace
+    @State private var selection = "exec"
+
+    private var sections: [String] {
+        var values: [String] = []
+        if workspace.hasSharedCapability("exec.tasks") { values.append("exec") }
+        if workspace.hasSharedCapability("sftp.managed_transfers") { values.append("transfer") }
+        if workspace.hasSharedCapability("playbooks.runs") { values.append("playbook") }
+        return values
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if sections.count > 1 {
+                Picker("", selection: $selection) {
+                    if sections.contains("exec") { Text(L("后台执行")).tag("exec") }
+                    if sections.contains("transfer") { Text(L("文件传输")).tag("transfer") }
+                    if sections.contains("playbook") { Text(L("剧本运行")).tag("playbook") }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(8)
+            }
+            switch sections.contains(selection) ? selection : sections.first {
+            case "transfer": ManagedTransfersView(workspace: workspace)
+            case "playbook": BackgroundPlaybooksView(workspace: workspace)
+            case "exec": SharedTasksView(workspace: workspace)
+            default: EmptyView()
+            }
+        }
+        .onChange(of: sections, initial: true) { _, new in
+            if !new.contains(selection) { selection = new.first ?? "exec" }
+        }
+    }
+}
+
+private struct BackgroundPlaybooksView: View {
+    let workspace: Workspace
+    @State private var rows: [BackgroundPlaybookSummary] = []
+    @State private var selected: UUID?
+    @State private var detail: BackgroundPlaybookRun?
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("剧本运行")).font(.headline)
+            if let error { Text(error).font(.caption).foregroundStyle(.orange) }
+            List(rows, selection: $selected) { row in
+                VStack(alignment: .leading) {
+                    Text(row.playbook).fontWeight(.medium)
+                    Text(row.host + " · " + (row.finished ? L("已结束") : L("运行中"))).font(.caption)
+                }.tag(row.id)
+            }
+            if let detail {
+                Text(detail.runId.uuidString).font(.caption2.monospaced()).textSelection(.enabled)
+                ScrollView {
+                    VStack(alignment: .leading) {
+                        if let result = detail.outcome?.result { PlaybookRunResultView(result: result) }
+                        else {
+                            if let failure = detail.outcome?.error {
+                                Text(failure.text).foregroundStyle(.orange)
+                            }
+                            ForEach(detail.progress ?? []) { entry in
+                                Text(entry.command + " · " + entry.result).font(.caption.monospaced())
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 260)
+            }
+        }
+        .padding(12)
+        .task(id: workspace.hostRevision) {
+            let revision = workspace.hostRevision
+            rows = []
+            selected = nil
+            while !Task.isCancelled && workspace.hasSharedCapability("playbooks.runs") {
+                do {
+                    let list = try await workspace.sharedGet(BackgroundPlaybookList.self, "/playbooks/runs",
+                        capability: "playbooks.runs", revision: revision)
+                    guard !Task.isCancelled, revision == workspace.hostRevision else { return }
+                    rows = list.runs
+                    if let id = selected {
+                        let snapshot = try await workspace.sharedGet(BackgroundPlaybookRun.self, "/playbooks/runs/" + id.uuidString,
+                            capability: "playbooks.runs", revision: revision)
+                        guard !Task.isCancelled, revision == workspace.hostRevision else { return }
+                        if selected == id { detail = snapshot }
+                    }
+                    error = nil
+                } catch {
+                    guard !Task.isCancelled, revision == workspace.hostRevision else { return }
+                    self.error = error.localizedDescription
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        .onChange(of: selected) { _, _ in detail = nil }
+    }
+}
+
+struct SharedTasksView: View {
+    let workspace: Workspace
+    var submission: TaskSubmission? = nil
+    @State private var rows: [SharedTask] = []
+    @State private var selected: String?
+    @State private var busy = false
+    @State private var submitted = false
+    @State private var submissionMessage: String?
+    @State private var awaitingReceipt = false
+    @State private var readError: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(L("后台执行"), systemImage: "terminal").font(.headline)
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                Text(L("\(rows.count) 项任务")).foregroundStyle(.secondary).font(.caption)
+            }
+            if let submission, !submitted {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(submission.routes.map { $0.host.name + " · " + $0.host.address }.joined(separator: "\n")).font(.caption)
+                    Text(submission.command).font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(L("启动后台任务")) { start(submission) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(busy || !workspace.available || submission.revision != workspace.hostRevision ||
+                            !submission.routes.allSatisfy { $0.matches(hosts: workspace.hosts, proxies: workspace.proxies) })
+                        .accessibilityIdentifier("shared-task-start")
+                }
+            }
+            if let submissionMessage { Text(submissionMessage).foregroundStyle(.orange).font(.caption) }
+            if let readError { Text(readError).foregroundStyle(.orange).font(.caption) }
+            if rows.isEmpty {
+                Text(L("暂无后台执行任务")).foregroundStyle(.secondary).font(.caption)
+            } else {
+                List(rows, selection: $selected) { row in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(row.host).fontWeight(.medium)
+                            Spacer()
+                            Text(row.statusTitle)
+                                .foregroundStyle(row.outcomeUnknown ? .orange : .secondary)
+                        }
+                        Text(row.command).lineLimit(1).font(.system(.caption, design: .monospaced))
+                        Text(row.source + " · " + row.id).font(.caption2).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    .tag(row.id)
+                    .accessibilityIdentifier("shared-task-" + row.id)
+                }
+                .frame(minHeight: 120, idealHeight: 200)
+                if let selected, let row = rows.first(where: { $0.id == selected }) {
+                    Divider()
+                    SharedTaskDetail(workspace: workspace, row: row)
+                        .id(row.id)
+                }
+            }
+        }
+        .padding(12)
+        .task(id: workspace.hostRevision) {
+            rows = []
+            selected = nil
+            let revision = workspace.hostRevision
+            while !Task.isCancelled && workspace.hasSharedCapability("exec.tasks") {
+                await refresh(revision: revision)
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func refresh(revision: UUID?) async {
+        do {
+            let report = try await workspace.sharedGet(SharedTaskList.self, "/tasks",
+                                                        capability: "exec.tasks", revision: revision)
+            guard !Task.isCancelled, workspace.hostRevision == revision else { return }
+            rows = report.tasks
+            if awaitingReceipt, let submission, submission.revision == revision,
+               let match = report.tasks.first(where: { $0.requestId == submission.id.uuidString }) {
+                selected = match.id
+                awaitingReceipt = false
+                submissionMessage = L("已通过请求 ID 找到后台任务。")
+            }
+            readError = nil
+        } catch {
+            guard !Task.isCancelled, workspace.hostRevision == revision else { return }
+            readError = error.localizedDescription
+        }
+    }
+
+    private func start(_ submission: TaskSubmission) {
+        guard !busy, !submitted, workspace.hostRevision == submission.revision else { return }
+        let revision = submission.revision
+        busy = true
+        submitted = true
+        Task {
+            defer { busy = false }
+            do {
+                try await workspace.verifySharedHostRoutes(submission.routes, revision: revision)
+                switch submission {
+                case let .single(original, id, _, _):
+                    var request = original
+                    request.requestId = id.uuidString
+                    let row = try await workspace.sharedPost(SharedTask.self, "/tasks",
+                        capability: "exec.tasks", revision: revision, body: request)
+                    if workspace.hostRevision == revision { selected = row.id }
+                case let .batch(original, id, _, _):
+                    var request = original
+                    request.requestId = id.uuidString
+                    let report = try await workspace.sharedPost(SharedMultiTaskResult.self, "/tasks/multi",
+                        capability: "exec.multi_tasks", revision: revision, body: request)
+                    if workspace.hostRevision == revision {
+                        selected = report.results.compactMap(\.task).first?.id
+                        submissionMessage = report.results.compactMap { row in
+                            row.error.map { row.host + ": " + $0.text }
+                        }.joined(separator: "\n")
+                    }
+                }
+            } catch {
+                // The durable request ID and list are the way back to an
+                // uncertain submission. Never manufacture a second start.
+                guard revision == workspace.hostRevision else { return }
+                submissionMessage = error.localizedDescription + " · " + submission.id.uuidString
+                if case .single = submission, (error as? DaemonError)?.kind == .resultUnknown {
+                    awaitingReceipt = true
+                }
+            }
+            await refresh(revision: revision)
+        }
+    }
+}
+
+private struct SharedTaskDetail: View {
+    let workspace: Workspace
+    let row: SharedTask
+    @State private var stdout = SharedOutputBuffer()
+    @State private var stderr = SharedOutputBuffer()
+    @State private var result: SharedTaskResult?
+    @State private var error: String?
+    @State private var stopping = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(row.statusTitle).fontWeight(.medium)
+                if let code = result?.result?.exitCode { Text(L("退出码 \(code)")).font(.caption) }
+                if row.outcomeUnknown { Text(L("结果待确认")).font(.caption).foregroundStyle(.orange) }
+                Spacer()
+                if !row.finished {
+                    Button(L("请求停止")) { stop() }
+                        .disabled(stopping || row.status == "cancelling")
+                        .accessibilityIdentifier("shared-task-stop")
+                }
+            }
+            Text(row.id).font(.caption2.monospaced()).textSelection(.enabled)
+            if let request = row.requestId {
+                Text(L("请求 ID \(request)")).font(.caption2.monospaced()).textSelection(.enabled)
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(.orange) }
+            if let failure = result?.error { Text(failure.text).font(.caption).foregroundStyle(.orange) }
+            if stdout.incomplete || stderr.incomplete {
+                Text(L("部分历史输出已截断。")).font(.caption).foregroundStyle(.orange)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(stdout.text).frame(maxWidth: .infinity, alignment: .leading)
+                    if !stderr.text.isEmpty {
+                        Text("stderr").fontWeight(.semibold)
+                        Text(stderr.text).foregroundStyle(.orange)
+                    }
+                }
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+            }
+            .frame(minHeight: 64, maxHeight: 220)
+            .accessibilityIdentifier("shared-task-output")
+        }
+        .task(id: workspace.hostRevision) {
+            let revision = workspace.hostRevision
+            while !Task.isCancelled {
+                do {
+                    let page = try await workspace.sharedPost(SharedTaskOutput.self, route + "/output",
+                        capability: "exec.tasks", revision: revision,
+                        body: SharedTaskOutputQuery(stdoutOffset: stdout.offset, stderrOffset: stderr.offset))
+                    guard !Task.isCancelled, workspace.hostRevision == revision else { return }
+                    try stdout.append(page.stdout)
+                    try stderr.append(page.stderr)
+                    let status = try await workspace.sharedGet(SharedTask.self, route,
+                                                                capability: "exec.tasks", revision: revision)
+                    if status.finished && !page.stdout.hasMore && !page.stderr.hasMore &&
+                        stdout.offset >= status.stdoutBytes && stderr.offset >= status.stderrBytes {
+                        result = try await workspace.sharedGet(SharedTaskResult.self, route + "/result",
+                                                                 capability: "exec.tasks", revision: revision)
+                        return
+                    }
+                    error = nil
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.error = error.localizedDescription
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+    }
+
+    private var route: String { "/tasks/" + DaemonSettings.pathSegment(row.id) }
+
+    private func stop() {
+        guard !stopping, !row.finished else { return }
+        let revision = workspace.hostRevision
+        stopping = true
+        Task {
+            defer { stopping = false }
+            do {
+                _ = try await workspace.sharedPost(SharedTask.self, route + "/stop",
+                    capability: "exec.tasks", revision: revision)
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+struct ManagedTransferSubmission: Identifiable {
+    let request: ManagedTransferRequest
+    let route: SharedHostRoute
+    let revision: UUID
+    var id: UUID { request.transferId }
+}
+
+struct ManagedTransfersView: View {
+    let workspace: Workspace
+    var submission: ManagedTransferSubmission? = nil
+    @State private var submitted = false
+    @State private var rows: [ManagedTransfer] = []
+    @State private var snapshotRevision: UUID?
+    @State private var error: String?
+    @State private var readError: String?
+    @State private var busy: Set<UUID> = []
+    @State private var creating = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(L("文件传输"), systemImage: "arrow.up.arrow.down").font(.headline)
+                Spacer()
+                if !busy.isEmpty {
+                    ProgressView().controlSize(.small)
+                    Text(L("等待服务确认…")).font(.caption).foregroundStyle(.secondary)
+                }
+                Button(L("新建后台传输…")) { creating = true }
+                    .disabled(workspace.hosts.isEmpty)
+                    .accessibilityIdentifier("managed-transfer-new")
+            }
+            if let submission, !submitted {
+                let request = submission.request
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(request.host + " · " + submission.route.host.address + " · " + request.operation).fontWeight(.medium)
+                    Text(request.localPath).font(.caption.monospaced())
+                    Text(request.path).font(.caption.monospaced())
+                    if request.replace { Text(L("允许覆盖目标文件")).foregroundStyle(.orange).font(.caption) }
+                    Button(L("开始传输")) {
+                        submitted = true
+                        start(submission)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(submission.revision != workspace.hostRevision || !workspace.available ||
+                        !submission.route.matches(hosts: workspace.hosts, proxies: workspace.proxies))
+                }
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(.orange) }
+            if let readError { Text(readError).font(.caption).foregroundStyle(.orange) }
+            if rows.isEmpty {
+                Text(L("暂无传输任务")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(rows) { row in
+                            transferRow(row)
+                            Divider()
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .sheet(isPresented: $creating) {
+            ManagedTransferForm(workspace: workspace) { submission in
+                creating = false
+                start(submission)
+            }
+        }
+        .task(id: workspace.hostRevision) {
+            rows = []
+            let revision = workspace.hostRevision
+            snapshotRevision = revision
+            error = nil
+            readError = nil
+            while !Task.isCancelled && workspace.hasSharedCapability("sftp.managed_transfers") {
+                await refresh(revision)
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func transferRow(_ row: ManagedTransfer) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Label(row.host, systemImage: row.operation.operation == "upload" ? "arrow.up" : "arrow.down")
+                Spacer()
+                Text(row.statusTitle).foregroundStyle(row.status == "unknown" ? .orange : .secondary)
+                if row.canPause {
+                    Button(L("暂停")) { control(row, action: "pause") }
+                        .disabled(busy.contains(row.id) || snapshotRevision != workspace.hostRevision || !workspace.available)
+                } else if row.canResume {
+                    Button(L("继续")) { control(row, action: "resume") }
+                        .disabled(busy.contains(row.id) || snapshotRevision != workspace.hostRevision || !workspace.available)
+                }
+            }
+            if let total = row.total, total > 0 {
+                ProgressView(value: min(Double(row.bytes), Double(total)), total: Double(total))
+            }
+            Text("\(row.bytes.formatted()) / \(row.total?.formatted() ?? "?") B · \(L("续传偏移")) \(row.resumedFrom)")
+                .font(.caption).foregroundStyle(.secondary)
+            if row.status == "running" {
+                Text("\(Int(row.bytesPerSecond).formatted()) B/s").font(.caption)
+            }
+            Text(row.operation.path).font(.caption.monospaced()).textSelection(.enabled)
+            Text(row.operation.localPath).font(.caption.monospaced()).textSelection(.enabled)
+            Text(row.source + " · " + row.id.uuidString).font(.caption2)
+                .foregroundStyle(.secondary).textSelection(.enabled)
+            if let hash = row.sha256 { Text("SHA-256 " + hash).font(.caption2.monospaced()).textSelection(.enabled) }
+            if let error = row.error { Text(error).font(.caption).foregroundStyle(.orange) }
+        }
+        .accessibilityIdentifier("managed-transfer-" + row.id.uuidString)
+    }
+
+    private func refresh(_ revision: UUID?) async {
+        do {
+            let report = try await workspace.sharedGet(ManagedTransferList.self, "/transfers",
+                capability: "sftp.managed_transfers", revision: revision)
+            guard !Task.isCancelled, workspace.hostRevision == revision else { return }
+            rows = report.transfers
+            readError = nil
+        } catch {
+            guard !Task.isCancelled, workspace.hostRevision == revision else { return }
+            readError = error.localizedDescription
+        }
+    }
+
+    private func start(_ submission: ManagedTransferSubmission) {
+        let revision = submission.revision
+        let request = submission.request
+        guard revision == workspace.hostRevision, busy.insert(request.transferId).inserted else { return }
+        Task {
+            defer { busy.remove(request.transferId) }
+            do {
+                try await workspace.verifySharedHostRoutes([submission.route], revision: revision)
+                _ = try await workspace.sharedPost(ManagedTransfer.self, "/transfers",
+                    capability: "sftp.managed_transfers", revision: revision, body: request, timeout: 600)
+                if workspace.hostRevision == revision { error = nil }
+            } catch {
+                if workspace.hostRevision == revision { self.error = error.localizedDescription + " · " + request.transferId.uuidString }
+            }
+            await refresh(revision)
+        }
+    }
+
+    private func control(_ row: ManagedTransfer, action: String) {
+        guard let revision = snapshotRevision, revision == workspace.hostRevision,
+              workspace.supportsShared("sftp.managed_transfers"), busy.insert(row.id).inserted else { return }
+        Task {
+            defer { busy.remove(row.id) }
+            do {
+                _ = try await workspace.sharedPost(ManagedTransfer.self, "/transfers/\(row.id.uuidString)/\(action)",
+                    capability: "sftp.managed_transfers", revision: revision, timeout: 600)
+                if workspace.hostRevision == revision { error = nil }
+            } catch {
+                if workspace.hostRevision == revision { self.error = error.localizedDescription }
+            }
+            await refresh(revision)
+        }
+    }
+}
+
+private struct ManagedTransferForm: View {
+    let workspace: Workspace
+    let submit: (ManagedTransferSubmission) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var host = ""
+    @State private var upload = true
+    @State private var path = ""
+    @State private var localPath = ""
+    @State private var replace = false
+    @State private var revision: UUID?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L("新建后台传输")).font(.title2.bold())
+            Picker(L("主机"), selection: $host) {
+                Text(L("请选择")).tag("")
+                ForEach(workspace.hosts, id: \.name) { Text($0.name).tag($0.name) }
+            }
+            if let route = workspace.sharedHostRoute(host) {
+                Text(route.host.address).font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+            Picker(L("方向"), selection: $upload) {
+                Text(L("上传")).tag(true)
+                Text(L("下载")).tag(false)
+            }.pickerStyle(.segmented)
+            TextField(L("远程文件绝对路径"), text: $path)
+            HStack {
+                TextField(L("本地文件绝对路径"), text: $localPath)
+                Button(L("选择…")) { choose() }
+            }
+            Toggle(L("允许覆盖目标文件"), isOn: $replace)
+            HStack {
+                Spacer()
+                Button(L("取消")) { dismiss() }
+                Button(L("开始传输")) {
+                    guard let revision, let route = workspace.sharedHostRoute(host), revision == workspace.hostRevision else { return }
+                    let request = ManagedTransferRequest(host: host, operation: upload ? "upload" : "download",
+                        path: path, localPath: localPath, transferId: UUID(), replace: replace)
+                    submit(ManagedTransferSubmission(request: request, route: route, revision: revision))
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(revision == nil || revision != workspace.hostRevision ||
+                    workspace.sharedHostRoute(host) == nil ||
+                    !path.hasPrefix("/") || !localPath.hasPrefix("/"))
+                .accessibilityIdentifier("managed-transfer-start")
+            }
+        }
+        .padding(20).frame(width: 500)
+        .onAppear {
+            revision = workspace.hostRevision
+            host = workspace.selected ?? ""
+        }
+    }
+
+    private func choose() {
+        if upload {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = false
+            if panel.runModal() == .OK, let url = panel.url { localPath = url.path }
+        } else {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = (path as NSString).lastPathComponent
+            if panel.runModal() == .OK, let url = panel.url { localPath = url.path }
+        }
+    }
+}

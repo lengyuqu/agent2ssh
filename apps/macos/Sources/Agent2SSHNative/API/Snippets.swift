@@ -7,10 +7,12 @@ import Foundation
 /// daemon trims the name and rejects empty names, control characters, names
 /// over 128 characters, an empty command, commands over 64 KiB and
 /// descriptions over 4 KiB.
-struct Snippet: Decodable, Identifiable, Sendable, Equatable {
+struct Snippet: Codable, Identifiable, Sendable, Equatable {
     let name: String
     let command: String
     let description: String?
+    var favorite: Bool? = nil
+    var params: [SnippetParameter]? = nil
 
     var id: String { name }
 }
@@ -66,15 +68,27 @@ struct SnippetInsertion: Equatable, Sendable {
     }
 }
 
+struct SnippetParameter: Codable, Equatable, Sendable {
+    var name: String
+    var description: String?
+    var `default`: String?
+    var required: Bool
+}
+
 struct SnippetRequest: Encodable, Sendable {
     let name: String
     let command: String
     let description: String?
+    var favorite: Bool?
+    var params: [SnippetParameter]?
 
-    init(name: String, command: String, description: String?) {
+    init(name: String, command: String, description: String?, favorite: Bool? = nil,
+         params: [SnippetParameter]? = nil) {
         self.name = name
         self.command = command
         self.description = description
+        self.favorite = favorite
+        self.params = params
     }
 
     /// Mirrors the daemon's own validation so a bad value is caught before the
@@ -93,6 +107,13 @@ struct SnippetRequest: Encodable, Sendable {
         if command.utf8.count > 64 * 1024 { return L("片段命令最多 64 KiB。") }
         if let description, description.trimmingCharacters(in: .whitespacesAndNewlines).count > 4_096 {
             return L("片段说明最多 4096 个字符。")
+        }
+        if let params {
+            let names = params.map(\.name)
+            if names.contains(where: { $0.isEmpty || $0.trimmingCharacters(in: .whitespacesAndNewlines) != $0 }) {
+                return L("参数名称不能为空或包含首尾空白。")
+            }
+            if Set(names).count != names.count { return L("参数名称不能重复。") }
         }
         return nil
     }

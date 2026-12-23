@@ -1746,7 +1746,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
                          "playbooks.write", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
@@ -4924,7 +4924,7 @@ async fn forward_control(
     Json(body): Json<ForwardControlBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    if body.action == "save" {
+    if matches!(body.action.as_str(), "save" | "save_current") {
         require_admin(&auth)?;
         let rule = body
             .rule
@@ -4946,9 +4946,12 @@ async fn forward_control(
             None,
         )
         .await?;
-        let result = agent2ssh::forward::forward_save_core(rule.clone(), body.auto_start)
-            .await
-            .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+        let result = if body.action == "save_current" {
+            agent2ssh::forward::forward_save_current_core(rule.clone(), body.auto_start).await
+        } else {
+            agent2ssh::forward::forward_save_core(rule.clone(), body.auto_start).await
+        }
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
         append_operation_audit(&pf.source, &rule.host, &command, pf.risk, Some(0), 0, None);
         return Ok(Json(
             serde_json::json!({"rule":result,"auto_start":body.auto_start}),

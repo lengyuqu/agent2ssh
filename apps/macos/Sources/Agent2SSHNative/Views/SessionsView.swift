@@ -18,7 +18,7 @@ struct SessionsView: View {
 
     private var store: SessionStore { workspace.sessions }
 
-    private enum SessionKind: Hashable { case persistent, resident }
+    private enum SessionKind: Hashable { case persistent, resident, occupancy, connections }
 
     private struct CloseTarget: Identifiable {
         let id: String
@@ -35,12 +35,23 @@ struct SessionsView: View {
                 Picker("", selection: $kind) {
                     Text(L("持久终端")).tag(SessionKind.persistent)
                     Text(L("常驻 Shell")).tag(SessionKind.resident)
+                    if workspace.hasSharedCapability("sessions.usage") {
+                        Text(L("占用")).tag(SessionKind.occupancy)
+                    }
+                    if workspace.hasSharedCapability("connections.reconnect") {
+                        Text(L("连接")).tag(SessionKind.connections)
+                    }
                 }
                 .pickerStyle(.segmented).labelsHidden()
                 .padding(.horizontal, 12).padding(.vertical, 6)
                 .accessibilityIdentifier("session-kind")
             }
-            if kind == .persistent { persistentSection } else { residentSection }
+            switch kind {
+            case .persistent: persistentSection
+            case .resident: residentSection
+            case .occupancy: SessionOccupancyView(workspace: workspace)
+            case .connections: ConnectionDiagnosticsView(workspace: workspace)
+            }
             if let prompt = store.readPrompt {
                 Divider()
                 readConfirm(prompt)
@@ -73,6 +84,8 @@ struct SessionsView: View {
             if newKind == .persistent { store.select(selected) }
         }
         .onChange(of: workspace.hostRevision) { _, _ in
+            if kind == .occupancy && !workspace.hasSharedCapability("sessions.usage") { kind = .persistent }
+            if kind == .connections && !workspace.hasSharedCapability("connections.reconnect") { kind = .persistent }
             // A daemon instance change drops every object and authorization
             // that belonged to the previous one.
             store.closeDetail()

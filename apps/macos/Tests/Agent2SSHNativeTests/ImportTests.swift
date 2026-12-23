@@ -170,7 +170,9 @@ struct ImportTests {
         #expect(sheet.contains(".disabled(!previewIsCurrent || stage.isBusy)"))
         // The handler re-checks options *and* the content digest before writing.
         #expect(sheet.contains("guard previewIsCurrent, let plan = previewed, plan.options == options else"))
-        #expect(sheet.contains("plan.matches(options: options, digest: content.digest"))
+        #expect(sheet.contains("selectedPreviewRequest == selectionPreviewRequest()"))
+        #expect(sheet.contains("if confirmedOptions.incremental != nil"))
+        #expect(sheet.contains("plan.matches(options: confirmedOptions, digest: content.digest"))
         // Changing path, service or skipCredentials invalidates.
         #expect(sheet.contains(".onChange(of: service) { _, _ in invalidatePreview() }"))
         #expect(sheet.contains(".onChange(of: skipCredentials) { _, _ in invalidatePreview() }"))
@@ -179,8 +181,13 @@ struct ImportTests {
     @Test("A locked store offers an unlock and requires a fresh preview")
     func lockedStoreRecovery() throws {
         let sheet = try repairSource("Views/NetcattyImportSheet.swift")
-        // 409 is the daemon's locked-store answer, and it is read as such.
-        #expect(sheet.contains("(error as? DaemonError)?.status == 409"))
+        // A 409 may instead be a stale import plan; only a credential refusal
+        // should offer unlock.
+        #expect(NetcattyImportOptions.isCredentialConflict(DaemonError(
+            message: "credential store is locked", status: 409, kind: .response)))
+        #expect(!NetcattyImportOptions.isCredentialConflict(DaemonError(
+            message: "import changed since preview", status: 409, kind: .response, code: "import_plan_changed")))
+        #expect(sheet.contains("NetcattyImportOptions.isCredentialConflict(error)"))
         #expect(sheet.contains("Button(L(\"解锁凭据库…\"))"))
         // After the unlock sheet closes, the plan is dropped rather than reused.
         #expect(sheet.contains("message = L(\"凭据库状态可能已变化，请重新预览后再确认导入。\")"))

@@ -10,6 +10,7 @@ enum TunnelSection: Hashable {
     /// Daemon persistent PTY sessions and resident shells (PM15). A third
     /// segment, not a new destination: the activity page stays one place.
     case sessions
+    case jobs
     /// Local container runtimes and containers (PM21). Shown only when the
     /// daemon advertises `containers.discover`.
     case containers
@@ -90,6 +91,9 @@ struct ActivityView: View {
                     Text(L("事件")).tag(TunnelSection.events)
                     Text(L("隧道")).tag(TunnelSection.tunnels)
                     Text(L("会话")).tag(TunnelSection.sessions)
+                    if workspace.hasSharedCapability("exec.tasks") || workspace.hasSharedCapability("sftp.managed_transfers") || workspace.hasSharedCapability("playbooks.runs") {
+                        Text(L("任务")).tag(TunnelSection.jobs)
+                    }
                     if workspace.supports(.containersDiscover) {
                         Text(L("容器")).tag(TunnelSection.containers)
                     }
@@ -107,6 +111,8 @@ struct ActivityView: View {
                 // The tunnels section owns its own toolbar and fold entry; it
                 // reuses the `activity` region rather than adding an 18th one.
                 TunnelsView(workspace: workspace, layout: layout)
+            } else if section == .jobs, let workspace {
+                SharedJobsView(workspace: workspace)
             } else if section == .containers, let workspace,
                       workspace.supports(.containersDiscover) {
                 ContainersView(workspace: workspace)
@@ -118,6 +124,11 @@ struct ActivityView: View {
         .onChange(of: workspace?.locateRequest, initial: true) { _, request in
             guard let request else { return }
             reveal(request)
+        }
+        .onChange(of: (workspace?.hasSharedCapability("exec.tasks") ?? false) ||
+            (workspace?.hasSharedCapability("sftp.managed_transfers") ?? false) ||
+            (workspace?.hasSharedCapability("playbooks.runs") ?? false)) { _, supported in
+            if !supported, section == .jobs { section = .events }
         }
         .onChange(of: workspace?.supports(.containersDiscover) ?? false) { _, supported in
             if !supported, section == .containers { section = .events }

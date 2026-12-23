@@ -174,6 +174,7 @@ struct BatchResultRow: Identifiable, Equatable, Sendable {
     let result: ExecResult?
     let error: String?
     let missing: Bool
+    var failureEvidence: ExecFailureEvidence? = nil
 
     var id: String { host }
     var failureKind: ResultFailureKind {
@@ -228,7 +229,7 @@ enum ExecutionCompare {
         }
         return targets.map { host in
             if let item = byHost[host] {
-                return BatchResultRow(host: host, result: item.result, error: item.error, missing: false)
+                return BatchResultRow(host: host, result: item.result, error: item.error, missing: false, failureEvidence: item.errorDetails)
             }
             return BatchResultRow(host: host, result: nil, error: nil, missing: true)
         }

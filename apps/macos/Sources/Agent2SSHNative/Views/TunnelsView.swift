@@ -11,6 +11,11 @@ struct TunnelsView: View {
     @Bindable var layout: LayoutPreferences
     @State private var editor: TunnelEditorDraft?
     @State private var deletion: Tunnel?
+    @State private var selectedRules: Set<UUID> = []
+    @State private var batchOperation: UUID?
+    private var batchBusy: Bool { batchOperation != nil }
+    @State private var batchMessage: String?
+    @State private var batchResults: [UUID: String] = [:]
 
     private var store: TunnelStore { workspace.tunnels }
 
@@ -21,6 +26,9 @@ struct TunnelsView: View {
             // region: the 17-region model is a fixed contract this card must
             // not extend.
             if layout.shown(.activity) { toolbar } else { foldedToolbar }
+            if let batchMessage {
+                Text(batchMessage).font(.caption).foregroundStyle(.orange).padding(.horizontal, 12)
+            }
             Divider()
             content
         }
@@ -30,6 +38,16 @@ struct TunnelsView: View {
             store.startPolling()
         }
         .onDisappear { store.stopPolling() }
+        .onChange(of: workspace.hostRevision) { _, _ in
+            batchOperation = nil
+            selectedRules.removeAll()
+            batchResults.removeAll()
+            batchMessage = nil
+        }
+        .onChange(of: store.rules.map(\.id)) { _, ids in
+            selectedRules.formIntersection(ids)
+            batchResults = batchResults.filter { ids.contains($0.key) }
+        }
         .sheet(item: $editor) { draft in
             TunnelEditor(workspace: workspace, draft: draft) { editor = nil }
         }
@@ -73,6 +91,20 @@ struct TunnelsView: View {
             Button(L("新建隧道…")) { editor = TunnelEditorDraft(host: workspace.selected ?? workspace.hosts.first?.name ?? "") }
                 .disabled(!canManage || workspace.hosts.isEmpty)
                 .accessibilityIdentifier("tunnel-new")
+            if workspace.supportsShared("forwards.control") {
+                Menu(L("批量")) {
+                    Button(L("全选")) { selectedRules = Set(store.rules.map(\.id)) }
+                    Button(L("取消选择")) { selectedRules.removeAll() }
+                    Divider()
+                    Button(L("启动所选")) { batch("start") }.disabled(!canControlSelected)
+                    Button(L("停止所选")) { batch("stop") }.disabled(!canControlSelected)
+                    Button(L("重启所选")) { batch("restart") }.disabled(!canControlSelected)
+                    Button(L("检测目标")) { batch("probe") }.disabled(!canControlSelected)
+                }
+                .disabled(batchBusy || !workspace.available)
+                .accessibilityIdentifier("tunnel-batch")
+            }
+            if batchBusy { ProgressView().controlSize(.small) }
             Button(L("刷新"), systemImage: "arrow.clockwise") { store.reload() }
                 .labelStyle(.iconOnly)
                 .disabled(store.loading)
@@ -204,12 +236,33 @@ struct TunnelsView: View {
         let busy = store.busy.contains(tunnel.id) || store.deleting.contains(tunnel.id)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if workspace.supportsShared("forwards.control") {
+                    Toggle("", isOn: Binding(get: { selectedRules.contains(rule.id) }, set: {
+                        if $0 { selectedRules.insert(rule.id) } else { selectedRules.remove(rule.id) }
+                    })).labelsHidden().disabled(batchBusy)
+                }
                 stateBadge(tunnel)
                 Text(rule.label).fontWeight(.medium)
                 Text(rule.host).font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 6)
                 if busy { ProgressView().controlSize(.mini) }
-                controls(tunnel, busy: busy)
+                if workspace.supportsShared("forwards.control") {
+                    Menu {
+                        if workspace.supportsShared("forwards.control.save_current") {
+                            Button(L("保存规则")) { save(rule, autoStart: false) }
+                                .disabled(tunnel.state != .stopped && tunnel.state != .error)
+                            Button(L("保存（启动后随服务恢复）")) { save(rule, autoStart: true) }
+                                .disabled(tunnel.state != .stopped && tunnel.state != .error)
+                        }
+                        Button(L("检测目标")) { control("probe", ids: [rule.id]) }
+                        Button(L("重启")) { control("restart", ids: [rule.id]) }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .disabled(batchBusy || busy)
+                }
+                controls(tunnel, busy: busy || batchBusy)
             }
             Text(describe(tunnel))
                 .font(.system(.caption, design: .monospaced))
@@ -220,6 +273,17 @@ struct TunnelsView: View {
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("tunnel-failure-\(rule.id.uuidString)")
             }
+            if let policy = tunnel.stats?.saved {
+                Text(policy.autoStart ? (policy.desiredRunning ? L("服务重启时恢复") : L("已保存规则 · 启动后随服务恢复")) : L("已保存规则"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let probe = tunnel.stats?.targetProbe {
+                Text((probe.reachable ? L("上次检测目标可达") : L("上次检测目标不可达 · \(probe.error ?? "")")) + " · " + probe.checkedAt)
+                    .font(.caption).foregroundStyle(probe.reachable ? .green : .orange)
+            }
+            if let result = batchResults[rule.id] {
+                Text(result).font(.caption).foregroundStyle(.secondary)
+            }
             statsRow(tunnel)
         }
         .padding(10)
@@ -229,6 +293,75 @@ struct TunnelsView: View {
             .strokeBorder(tunnel.stats?.state.isFailure == true
                           ? AnyShapeStyle(Color.orange.opacity(0.5)) : AnyShapeStyle(.quaternary)))
         .accessibilityIdentifier("tunnel-row-\(rule.id.uuidString)")
+    }
+
+    private var canControlSelected: Bool {
+        !selectedRules.isEmpty && selectedRules.isDisjoint(with: store.busy) &&
+            selectedRules.isDisjoint(with: store.deleting)
+    }
+
+    private func batch(_ action: String) {
+        guard canControlSelected else { return }
+        control(action, ids: store.sorted.map(\.id).filter { selectedRules.contains($0) })
+    }
+
+    private func control(_ action: String, ids: [UUID]) {
+        let requested = Set(ids)
+        guard !batchBusy, workspace.supportsShared("forwards.control"), !ids.isEmpty,
+              requested.isSubset(of: Set(store.rules.map(\.id))),
+              requested.isDisjoint(with: store.busy), requested.isDisjoint(with: store.deleting),
+              let revision = workspace.hostRevision else { return }
+        let operation = UUID()
+        batchOperation = operation
+        batchMessage = nil
+        for id in ids { batchResults.removeValue(forKey: id) }
+        Task {
+            defer { if batchOperation == operation { batchOperation = nil } }
+            do {
+                let report = try await workspace.sharedPost(ForwardControlReport.self, "/forwards/control",
+                    capability: "forwards.control", revision: revision,
+                    body: ForwardControlRequest(action: action, ids: ids), timeout: 600)
+                guard revision == workspace.hostRevision, batchOperation == operation else { return }
+                for id in ids { batchResults[id] = L("结果待确认") }
+                for row in report.results {
+                    if let error = row.error {
+                        batchResults[row.id] = error.text
+                    } else if let probe = row.result?.targetProbe {
+                        batchResults[row.id] = probe.reachable == true ? L("目标可达") : L("目标不可达 · \(probe.error ?? "")")
+                    } else {
+                        batchResults[row.id] = row.result?.ok == true ? L("操作成功") : L("结果待确认")
+                    }
+                }
+            } catch {
+                guard revision == workspace.hostRevision, batchOperation == operation else { return }
+                batchMessage = error.localizedDescription
+            }
+            store.reload()
+        }
+    }
+
+    private func save(_ rule: ForwardRule, autoStart: Bool) {
+        guard !batchBusy, workspace.supportsShared("forwards.control.save_current"),
+              !store.busy.contains(rule.id), !store.deleting.contains(rule.id),
+              store.rules.contains(rule), let revision = workspace.hostRevision else { return }
+        let operation = UUID()
+        batchOperation = operation
+        batchMessage = nil
+        batchResults.removeValue(forKey: rule.id)
+        Task {
+            defer { if batchOperation == operation { batchOperation = nil } }
+            do {
+                let report = try await workspace.sharedPost(ForwardSaveResult.self, "/forwards/control",
+                    capability: "forwards.control.save_current", revision: revision,
+                    body: ForwardControlRequest(action: "save_current", ids: nil, rule: rule, autoStart: autoStart))
+                guard revision == workspace.hostRevision, batchOperation == operation else { return }
+                batchResults[rule.id] = report.rule == rule && report.autoStart == autoStart ? L("已保存规则") : L("结果待确认")
+            } catch {
+                guard revision == workspace.hostRevision, batchOperation == operation else { return }
+                batchMessage = error.localizedDescription
+            }
+            store.reload()
+        }
     }
 
     private func stateBadge(_ tunnel: Tunnel) -> some View {

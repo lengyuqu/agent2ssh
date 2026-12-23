@@ -636,7 +636,10 @@ private struct PlaybookStepRow: View {
                             .accessibilityIdentifier("playbook-step-detail-\(index)")
                     }
                     if !step.placeholders.isEmpty {
-                        let declared = Set(step.params.map(\.name))
+                        let captured = (store.draft?.steps ?? []).prefix(index).compactMap {
+                            $0.extra["capture_stdout_as"]?.stringValue
+                        }
+                        let declared = Set(step.params.map(\.name) + captured)
                         let missing = step.placeholders.filter { !declared.contains($0) }
                         HStack(spacing: 4) {
                             Text(L("占位符：\(step.placeholders.map { "{{\($0)}}" }.joined(separator: " "))"))
@@ -748,6 +751,14 @@ private struct PlaybookParamEditor: View {
                 .buttonStyle(.borderless).font(.caption2)
                 .disabled(!store.canWrite)
                 .accessibilityIdentifier("playbook-add-param")
+            }
+            if store.supportsRuntimeVariables {
+                TextField(L("将 stdout 保存为变量"), text: Binding(
+                    get: { step.extra["capture_stdout_as"]?.stringValue ?? "" },
+                    set: { store.setCaptureStdout(id: step.id, value: $0) }))
+                    .font(.caption)
+                    .disabled(!store.canWrite)
+                    .accessibilityIdentifier("playbook-capture-stdout")
             }
             ForEach(step.params) { param in
                 HStack(spacing: 5) {
@@ -1066,6 +1077,10 @@ private struct PlaybookDryRunRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(5)
                 .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 5))
+            if !step.runtimeVariables.isEmpty {
+                Text(L("运行时输出变量：\(step.runtimeVariables.joined(separator: ", "))"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if !step.unresolvedPlaceholders.isEmpty {
                 Label(L("未替换的占位符：\(step.unresolvedPlaceholders.map { "{{\($0)}}" }.joined(separator: " "))。运行会原样执行它们。"),
                       systemImage: "exclamationmark.triangle.fill")

@@ -884,6 +884,20 @@ fn forward_operation_lock(id: Uuid) -> Arc<TokioMutex<()>> {
 }
 
 pub async fn forward_save_core(rule: ForwardRule, auto_start: bool) -> Result<ForwardRule> {
+    forward_save_checked(rule, auto_start, false).await
+}
+
+/// Persist the rule the caller displayed, without overwriting a definition
+/// another client changed (or deleted) while the user was deciding.
+pub async fn forward_save_current_core(rule: ForwardRule, auto_start: bool) -> Result<ForwardRule> {
+    forward_save_checked(rule, auto_start, true).await
+}
+
+async fn forward_save_checked(
+    rule: ForwardRule,
+    auto_start: bool,
+    require_current: bool,
+) -> Result<ForwardRule> {
     tokio::spawn(async move {
         resolve_host_with_jump(&rule.host, rule.via.as_deref())?;
         if rule.target_port == 0 || rule.target_host.trim().is_empty() {
@@ -898,6 +912,12 @@ pub async fn forward_save_core(rule: ForwardRule, auto_start: bool) -> Result<Fo
         let _guard = lock.lock().await;
         {
             let store = forwards().lock().await;
+            if require_current {
+                let current = store.get(&rule.id).ok_or_else(|| {
+                    anyhow!("forward definition changed or was removed; no operation performed")
+                })?;
+                check_forward_rule(current, Some(&rule))?;
+            }
             if let Some(handle) = store.get(&rule.id) {
                 if handle
                     .worker

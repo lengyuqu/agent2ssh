@@ -7,7 +7,7 @@ import Foundation
 /// reported by `GET /forwards/stats` as `effectivePort`, and only while the
 /// listener is live. Treating `bindPort` as "the port it is listening on" is
 /// the mistake this type exists to prevent.
-struct ForwardRule: Decodable, Identifiable, Sendable, Equatable {
+struct ForwardRule: Codable, Identifiable, Sendable, Equatable {
     enum Direction: String, Codable, Sendable, CaseIterable {
         case local, remote
 
@@ -88,6 +88,20 @@ struct ForwardStats: Decodable, Sendable, Equatable {
     /// though the core remembers the last port, so a stopped rule can never be
     /// shown as reachable.
     let effectivePort: Int?
+    var saved: SavedPolicy? = nil
+    var configured: Bool? = nil
+    var targetProbe: Probe? = nil
+
+    struct SavedPolicy: Decodable, Sendable, Equatable {
+        let autoStart: Bool
+        let desiredRunning: Bool
+    }
+
+    struct Probe: Decodable, Sendable, Equatable {
+        let reachable: Bool
+        let checkedAt: String
+        let error: String?
+    }
 
     /// The port to show as "actually listening", or `nil`. Both conditions are
     /// required: a rule can report `effectivePort` history while not listening,

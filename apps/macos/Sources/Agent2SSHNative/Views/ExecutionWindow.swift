@@ -748,6 +748,7 @@ private func copyToPasteboard(_ text: String) {
 private struct ExecutionSinglePane: View {
     @Bindable var model: ExecutionModel
     let workspace: Workspace
+    @State private var backgroundSubmission: TaskSubmission?
 
     var body: some View {
         ScrollView {
@@ -777,6 +778,17 @@ private struct ExecutionSinglePane: View {
                     .disabled(!model.canRunSingle)
                     .help(L("发送一次执行请求（⌘↩）"))
                     .accessibilityIdentifier("exec-run")
+                    if workspace.supportsShared("exec.tasks") {
+                        Button(L("后台执行…")) {
+                            if let request = try? model.makeSingleRequest(), let revision = workspace.hostRevision,
+                               let route = workspace.sharedHostRoute(request.host) {
+                                backgroundSubmission = .single(request, UUID(), revision, route)
+                            }
+                        }
+                        .disabled(model.singleTarget.isLocal || !model.canRunSingle ||
+                            model.singleTarget.hostName.flatMap { workspace.sharedHostRoute($0) } == nil)
+                        .accessibilityIdentifier("exec-single-background")
+                    }
                     if model.singleBusy { ProgressView().controlSize(.small) }
                     Text(L("目标：\(model.singleTarget.title)")).font(.caption).foregroundStyle(.secondary)
                     Spacer()
@@ -792,6 +804,14 @@ private struct ExecutionSinglePane: View {
                                  currentCommand: model.singleCommand)
             }
             .padding(14)
+        }
+        .sheet(item: $backgroundSubmission) { submission in
+            SharedTasksView(workspace: workspace, submission: submission)
+                .frame(width: 620, height: 510)
+                .overlay(alignment: .topTrailing) {
+                    Button(L("关闭")) { backgroundSubmission = nil }
+                        .padding(.trailing, 90).padding(.top, 9)
+                }
         }
     }
 
@@ -913,6 +933,32 @@ private struct LabeledField<Content: View>: View {
     }
 }
 
+struct ExecutionFailureEvidenceView: View {
+    let evidence: ExecFailureEvidence
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if evidence.dispatched == false {
+                Text(L("命令尚未派发。")).font(.caption).foregroundStyle(.orange)
+            } else if evidence.outcomeUnknown == true {
+                Text(L("远端结果待确认，不会自动重发。")).font(.caption).foregroundStyle(.orange)
+            } else if evidence.processStopped == true {
+                Text(L("远端进程已停止。")).font(.caption).foregroundStyle(.secondary)
+            }
+            if evidence.outputComplete == false || evidence.truncated == true {
+                Text(L("以下为已捕获的部分输出。")).font(.caption).foregroundStyle(.orange)
+            }
+            if let stdout = evidence.stdout, !stdout.isEmpty {
+                OutputBlock(title: L("标准输出（stdout）"), text: stdout, identifier: "exec-partial-stdout")
+            }
+            if let stderr = evidence.stderr, !stderr.isEmpty {
+                OutputBlock(title: L("标准错误（stderr）"), text: stderr, identifier: "exec-partial-stderr")
+            }
+        }
+        .accessibilityIdentifier("exec-failure-evidence")
+    }
+}
+
 private struct SingleResultView: View {
     let run: SingleRun?
     let currentTarget: SingleTarget
@@ -964,6 +1010,7 @@ private struct SingleResultView: View {
                         .textSelection(.enabled)
                         .accessibilityIdentifier("exec-result-detail")
                 }
+                if let evidence = run.failureEvidence { ExecutionFailureEvidenceView(evidence: evidence) }
                 if let result = run.result {
                     resultMetadata(result)
                     if result.isTruncated {
@@ -1029,6 +1076,7 @@ private struct SingleResultView: View {
 private struct ExecutionBatchPane: View {
     @Bindable var model: ExecutionModel
     let workspace: Workspace
+    @State private var backgroundSubmission: TaskSubmission?
 
     var body: some View {
         ScrollView {
@@ -1071,6 +1119,20 @@ private struct ExecutionBatchPane: View {
                     .disabled(!model.canRunBatch)
                     .help(L("按提交时冻结的目标和命令发送一次批量执行请求（⌘↩）"))
                     .accessibilityIdentifier("exec-batch-run")
+                    if workspace.supportsShared("exec.multi_tasks") {
+                        Button(L("后台执行…")) {
+                            if let request = try? model.makeBatchRequest(), let revision = workspace.hostRevision,
+                               request.strategy == nil, request.changeId == nil {
+                                let routes = request.hosts.compactMap { workspace.sharedHostRoute($0) }
+                                if routes.count == request.hosts.count {
+                                    backgroundSubmission = .batch(request, UUID(), revision, routes)
+                                }
+                            }
+                        }
+                        .disabled(!(model.canRunBatch) || (try? model.makeBatchRequest().strategy) != nil || (try? model.makeBatchRequest().changeId) != nil ||
+                            model.selectedBatchTargets.contains { workspace.sharedHostRoute($0) == nil })
+                        .accessibilityIdentifier("exec-batch-background")
+                    }
                     if model.batchBusy { ProgressView().controlSize(.small) }
                     Text(L("提交时冻结目标和命令；之后修改选择只影响下一次执行。"))
                         .font(.caption).foregroundStyle(.secondary)
@@ -1084,6 +1146,14 @@ private struct ExecutionBatchPane: View {
                 BatchResultView(model: model)
             }
             .padding(14)
+        }
+        .sheet(item: $backgroundSubmission) { submission in
+            SharedTasksView(workspace: workspace, submission: submission)
+                .frame(width: 620, height: 510)
+                .overlay(alignment: .topTrailing) {
+                    Button(L("关闭")) { backgroundSubmission = nil }
+                        .padding(.trailing, 90).padding(.top, 9)
+                }
         }
     }
 
@@ -1404,8 +1474,12 @@ private struct BatchRowDetail: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("exec-batch-row-network-error")
-                Text(L("网络/执行错误：命令可能尚未运行或连接中断；与命令以非零退出码结束不同。"))
-                    .font(.caption).foregroundStyle(.secondary)
+                if let evidence = row.failureEvidence {
+                    ExecutionFailureEvidenceView(evidence: evidence)
+                } else {
+                    Text(L("网络/执行错误：命令可能尚未运行或连接中断；与命令以非零退出码结束不同。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             } else if let result = row.result {
                 if let code = result.exitCode, code != 0 {
                     Label(L("命令已执行，以非零退出码 \(code) 结束。"), systemImage: "exclamationmark.triangle")

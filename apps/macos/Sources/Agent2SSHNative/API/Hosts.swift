@@ -59,7 +59,7 @@ struct HostGroup: Codable, Identifiable, Sendable {
     var sortOrder: Int
 }
 
-struct HostProxy: Codable, Identifiable, Sendable {
+struct HostProxy: Codable, Identifiable, Equatable, Sendable {
     var id: String
     var name: String
     var protocolName: String

@@ -20,6 +20,7 @@ final class SnippetStore {
     }
     private(set) var loaded = false
     private(set) var loading = false
+    private(set) var mutating = false
     private(set) var error: String?
     /// Set when a write's reply was lost: the list may or may not carry the
     /// change, so the view offers a re-read instead of pretending either way.
@@ -29,8 +30,11 @@ final class SnippetStore {
     @ObservationIgnored private var daemon: Daemon?
     @ObservationIgnored private var revision: UUID?
     @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var mutationID: UUID?
+    @ObservationIgnored private var reloadAfterMutation = false
 
     var supported: Bool { daemon != nil }
+    var bindingRevision: UUID? { revision }
 
     /// Matches name, command and description, so a half-remembered snippet is
     /// still findable by what it does. Words are ANDed, like the host search.
@@ -49,7 +53,13 @@ final class SnippetStore {
         // one; a write in flight is reported as uncertain rather than silently
         // dropped.
         if self.revision != revision, self.revision != nil {
-            if !loaded { uncertain = false }
+            uncertain = uncertain || mutating
+            work?.cancel()
+            work = nil
+            mutationID = nil
+            mutating = false
+            reloadAfterMutation = false
+            loading = false
             loaded = false
             snippets = []
             error = nil
@@ -66,6 +76,9 @@ final class SnippetStore {
         snippets = []
         loaded = false
         loading = false
+        mutating = false
+        mutationID = nil
+        reloadAfterMutation = false
         error = nil
         uncertain = false
         query = ""
@@ -73,19 +86,23 @@ final class SnippetStore {
 
     func reload() {
         guard let daemon, let revision else { return }
+        if mutating {
+            reloadAfterMutation = true
+            return
+        }
         loading = true
         error = nil
         work?.cancel()
         work = Task { [weak self] in
             do {
                 let list = try await daemon.get([Snippet].self, "/snippets", revision: revision)
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.revision == revision else { return }
                 snippets = list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 loaded = true
                 loading = false
                 uncertain = false
             } catch {
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.revision == revision else { return }
                 self.error = error.localizedDescription
                 loading = false
             }
@@ -99,65 +116,93 @@ final class SnippetStore {
         return snippets.first { $0.name == trimmed }
     }
 
-    /// Saves one snippet. `POST /snippets` answers with the full list, so the
-    /// local copy is replaced rather than patched.
-    func save(_ request: SnippetRequest, completion: (@MainActor (Result<Void, any Error>) -> Void)? = nil) {
+    private func beginMutation(expectedRevision: UUID?) throws -> (Daemon, UUID, UUID) {
+        guard let daemon, let revision, expectedRevision == nil || expectedRevision == revision else {
+            throw DaemonError(message: L("本地服务实例已变化，请重新加载片段。"))
+        }
+        guard !mutating else { throw DaemonError(message: L("正在保存或删除片段，请稍候。")) }
+        work?.cancel()
+        error = nil
+        loading = false
+        mutating = true
+        let id = UUID()
+        mutationID = id
+        return (daemon, revision, id)
+    }
+
+    private func finishMutation(_ id: UUID) {
+        guard mutationID == id else { return }
+        mutationID = nil
+        mutating = false
+        if reloadAfterMutation {
+            reloadAfterMutation = false
+            reload()
+        }
+    }
+
+    private func currentMutation(_ id: UUID, revision: UUID) -> Bool {
+        self.revision == revision && mutationID == id && !Task.isCancelled
+    }
+
+    private func mutationFailure(_ failure: any Error) {
+        error = failure.localizedDescription
+        if (failure as? DaemonError)?.kind == .resultUnknown {
+            uncertain = true
+            reloadAfterMutation = true
+        }
+    }
+
+    /// Saves one snippet. POST returns the complete list. Reads requested
+    /// during the write are deferred, so they cannot cancel a write or publish
+    /// an older list over it.
+    func save(_ request: SnippetRequest, expectedRevision: UUID? = nil,
+              completion: (@MainActor (Result<Void, any Error>) -> Void)? = nil) {
         if let invalid = request.validate() {
             completion?(.failure(DaemonError(message: invalid)))
             return
         }
-        guard let daemon, let revision else {
-            completion?(.failure(DaemonError(message: L("本地服务不可用，无法保存片段。"))))
-            return
-        }
-        error = nil
-        work?.cancel()
+        let daemon: Daemon, revision: UUID, id: UUID
+        do { (daemon, revision, id) = try beginMutation(expectedRevision: expectedRevision) }
+        catch { completion?(.failure(error)); return }
         work = Task { [weak self] in
+            guard let self else { return }
+            defer { finishMutation(id) }
             do {
                 let list = try await daemon.post([Snippet].self, "/snippets", body: request,
                                                  revision: revision, timeout: 15)
-                guard let self else { return }
+                guard currentMutation(id, revision: revision) else {
+                    throw DaemonError(message: L("本地服务实例已变化，请重新加载片段。"), kind: .resultUnknown)
+                }
                 snippets = list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 loaded = true
                 uncertain = false
                 completion?(.success(()))
             } catch {
-                guard let self else { return }
-                let failure = error
-                self.error = failure.localizedDescription
-                // A lost reply is not a failure: the write may have landed.
-                // Re-read and let the list say what is actually there.
-                if (failure as? DaemonError)?.kind == .resultUnknown {
-                    uncertain = true
-                    reload()
-                }
-                completion?(.failure(failure))
+                if currentMutation(id, revision: revision) { mutationFailure(error) }
+                completion?(.failure(error))
             }
         }
     }
 
-    func delete(_ name: String, completion: (@MainActor (Result<Bool, any Error>) -> Void)? = nil) {
-        guard let daemon, let revision else {
-            completion?(.failure(DaemonError(message: L("本地服务不可用，无法删除片段。"))))
-            return
-        }
+    func delete(_ name: String, expectedRevision: UUID? = nil,
+                completion: (@MainActor (Result<Bool, any Error>) -> Void)? = nil) {
+        let daemon: Daemon, revision: UUID, id: UUID
+        do { (daemon, revision, id) = try beginMutation(expectedRevision: expectedRevision) }
+        catch { completion?(.failure(error)); return }
         let path = "/snippets/\(DaemonSettings.pathSegment(name))"
-        error = nil
-        work?.cancel()
         work = Task { [weak self] in
+            guard let self else { return }
+            defer { finishMutation(id) }
             do {
                 let removed = try await daemon.mutate(Bool.self, path, method: "DELETE",
                                                      revision: revision, timeout: 15)
-                guard let self else { return }
+                guard currentMutation(id, revision: revision) else {
+                    throw DaemonError(message: L("本地服务实例已变化，请重新加载片段。"), kind: .resultUnknown)
+                }
                 if removed { snippets.removeAll { $0.name == name } }
                 completion?(.success(removed))
             } catch {
-                guard let self else { return }
-                self.error = error.localizedDescription
-                if (error as? DaemonError)?.kind == .resultUnknown {
-                    uncertain = true
-                    reload()
-                }
+                if currentMutation(id, revision: revision) { mutationFailure(error) }
                 completion?(.failure(error))
             }
         }

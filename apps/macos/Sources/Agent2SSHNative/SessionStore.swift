@@ -495,8 +495,8 @@ final class SessionStore {
     /// The id and the instance are re-checked here rather than trusted from the
     /// row that opened the dialog: a same-named session opened later is a
     /// different session.
-    func close(persistent id: String) async -> Result<Void, SessionFailure> {
-        guard let daemon, let revision else { return .failure(.instanceChanged) }
+    func close(persistent id: String, expectedRevision: UUID? = nil) async -> Result<Void, SessionFailure> {
+        guard let daemon, let revision, expectedRevision == nil || expectedRevision == revision else { return .failure(.instanceChanged) }
         closing = id
         defer { closing = nil }
         do {
