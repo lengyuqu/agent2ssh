@@ -185,7 +185,7 @@ async fn execute_item(
         "ls"=>dispatch!(sftp_entries,SftpContentBody<SftpMetadataRequest>,s,auth,value),
         "stat"=>dispatch!(sftp_metadata,SftpContentBody<SftpMetadataRequest>,s,auth,value),
         "file"=>dispatch!(sftp_file_operation,SftpContentBody<agent2ssh::types::SftpFileRequest>,s,auth,value),
-        "mkdir"=>dispatch!(sftp_mkdir,SftpDirBody,s,auth,value),
+        "mkdir"=>dispatch!(sftp_mkdir,SftpMkdirBody,s,auth,value),
         "rename"=>dispatch!(sftp_rename,SftpRenameBody,s,auth,value),
         "rm"=>dispatch!(sftp_rm,SftpDirBody,s,auth,value),
         "rmdir"=>dispatch!(sftp_rmdir,SftpDirBody,s,auth,value),

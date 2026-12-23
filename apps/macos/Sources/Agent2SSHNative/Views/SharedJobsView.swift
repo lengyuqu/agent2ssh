@@ -365,7 +365,10 @@ struct ManagedTransferSubmission: Identifiable {
 struct ManagedTransfersView: View {
     let workspace: Workspace
     var submission: ManagedTransferSubmission? = nil
+    var batchSubmission: ManagedFileBatchPlan? = nil
     @State private var submitted = false
+    @State private var batchSubmitted = false
+    @State private var parallelism = 3
     @State private var rows: [ManagedTransfer] = []
     @State private var snapshotRevision: UUID?
     @State private var error: String?
@@ -390,7 +393,7 @@ struct ManagedTransfersView: View {
                 let request = submission.request
                 VStack(alignment: .leading, spacing: 5) {
                     Text(request.host + " · " + submission.route.host.address + " · " + request.operation).fontWeight(.medium)
-                    Text(request.localPath).font(.caption.monospaced())
+                    Text(request.localPath ?? "").font(.caption.monospaced())
                     Text(request.path).font(.caption.monospaced())
                     if request.replace { Text(L("允许覆盖目标文件")).foregroundStyle(.orange).font(.caption) }
                     Button(L("开始传输")) {
@@ -402,18 +405,24 @@ struct ManagedTransfersView: View {
                         !submission.route.matches(hosts: workspace.hosts, proxies: workspace.proxies))
                 }
             }
+            if let batchSubmission, !batchSubmitted {
+                batchPreview(batchSubmission)
+            }
             if let error { Text(error).font(.caption).foregroundStyle(.orange) }
             if let readError { Text(readError).font(.caption).foregroundStyle(.orange) }
-            if rows.isEmpty {
-                Text(L("暂无传输任务")).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(rows) { row in
-                            transferRow(row)
-                            Divider()
-                        }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(workspace.managedFileBatches.runs, id: \.plan.id) { run in
+                        ManagedFileBatchCard(workspace: workspace, run: run)
+                        Divider()
+                    }
+                    let batchIDs = Set(workspace.managedFileBatches.runs.flatMap { $0.rows.map(\.id) })
+                    ForEach(rows.filter { !batchIDs.contains($0.id) }) { row in
+                        transferRow(row)
+                        Divider()
+                    }
+                    if rows.isEmpty && workspace.managedFileBatches.runs.isEmpty {
+                        Text(L("暂无传输任务")).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -438,10 +447,43 @@ struct ManagedTransfersView: View {
         }
     }
 
+    private func batchPreview(_ plan: ManagedFileBatchPlan) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(plan.isExchange ? L("跨主机复制") : L("并行传输")).font(.headline)
+            Text(plan.source.title + " · " + plan.sourceDirectory)
+                .font(.caption.monospaced()).textSelection(.enabled)
+            Text("→ " + plan.destination.title + " · " + plan.destinationDirectory)
+                .font(.caption.monospaced()).textSelection(.enabled)
+            Text(L("\(plan.files.count) 个文件，\(plan.directories.count) 个目录")).font(.caption)
+            if !plan.replacements.isEmpty {
+                Text(L("将覆盖 \(plan.replacements.count) 个目标文件"))
+                    .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                ScrollView {
+                    VStack(alignment: .leading) {
+                        ForEach(plan.replacements) { Text($0.relativePath).font(.caption.monospaced()) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 80)
+            }
+            Picker(L("并发数"), selection: $parallelism) {
+                ForEach(1...3, id: \.self) { Text(String($0)).tag($0) }
+            }.pickerStyle(.segmented)
+            Button(plan.replacements.isEmpty ? L("开始批次") : L("确认覆盖并开始")) {
+                batchSubmitted = true
+                workspace.managedFileBatches.start(plan, concurrency: parallelism, workspace: workspace)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(plan.revision != workspace.hostRevision || !workspace.available ||
+                !plan.routes.allSatisfy { $0.matches(hosts: workspace.hosts, proxies: workspace.proxies) })
+            .accessibilityIdentifier("managed-batch-start")
+            Divider()
+        }
+    }
+
     private func transferRow(_ row: ManagedTransfer) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Label(row.host, systemImage: row.operation.operation == "upload" ? "arrow.up" : "arrow.down")
+                Label(row.host, systemImage: row.operation.operation == "exchange" ? "arrow.left.arrow.right" :
+                    (row.operation.operation == "upload" ? "arrow.up" : "arrow.down"))
                 Spacer()
                 Text(row.statusTitle).foregroundStyle(row.status == "unknown" ? .orange : .secondary)
                 if row.canPause {
@@ -460,8 +502,19 @@ struct ManagedTransfersView: View {
             if row.status == "running" {
                 Text("\(Int(row.bytesPerSecond).formatted()) B/s").font(.caption)
             }
-            Text(row.operation.path).font(.caption.monospaced()).textSelection(.enabled)
-            Text(row.operation.localPath).font(.caption.monospaced()).textSelection(.enabled)
+            if row.operation.operation == "exchange" {
+                Text(row.host + " · " + row.operation.path + " → " + (row.operation.destinationHost ?? "") + " · " + (row.operation.destinationPath ?? ""))
+                    .font(.caption.monospaced()).textSelection(.enabled)
+                if let phase = row.phase {
+                    Text(phase == "downloading" ? L("源端下载") : L("目标端上传"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text(row.operation.path).font(.caption.monospaced()).textSelection(.enabled)
+                if let localPath = row.operation.localPath {
+                    Text(localPath).font(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
             Text(row.source + " · " + row.id.uuidString).font(.caption2)
                 .foregroundStyle(.secondary).textSelection(.enabled)
             if let hash = row.sha256 { Text("SHA-256 " + hash).font(.caption2.monospaced()).textSelection(.enabled) }
@@ -515,6 +568,88 @@ struct ManagedTransfersView: View {
             }
             await refresh(revision)
         }
+    }
+}
+
+private struct ManagedFileBatchCard: View {
+    let workspace: Workspace
+    let run: ManagedFileBatchRun
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Label(run.plan.isExchange ? L("跨主机复制") : L("并行传输"), systemImage: "square.stack.3d.up")
+                    .font(.headline)
+                Spacer()
+                if run.running {
+                    Button(L("暂停批次")) { run.pause() }.disabled(run.pauseRequested)
+                    Button(L("取消未开始项")) { run.cancelRemaining() }
+                } else {
+                    if run.hasUnknown {
+                        Button(L("查询状态")) { Task { await run.reconcile(workspace: workspace) } }
+                            .disabled(run.reconciling || workspace.hostRevision != run.plan.revision || !workspace.available)
+                    }
+                    if run.canContinue {
+                        Button(L("继续未完成")) { run.start(workspace: workspace) }
+                            .disabled(workspace.hostRevision != run.plan.revision || !workspace.available)
+                    }
+                    Button(L("移除记录")) { workspace.managedFileBatches.remove(run) }
+                        .disabled(run.reconciling)
+                }
+            }
+            Text(run.plan.source.title + " → " + run.plan.destination.title).font(.caption)
+            Text(run.plan.destinationDirectory).font(.caption.monospaced()).textSelection(.enabled)
+            if run.plan.itemCount > 0 {
+                ProgressView(value: Double(run.completed), total: Double(run.plan.itemCount))
+            }
+            Text(L("完成 \(run.completed)/\(run.plan.itemCount) · 并发 \(run.activeCount)/\(run.concurrency)"))
+                .font(.caption).foregroundStyle(.secondary)
+            if run.pauseRequested && run.running { Text(L("正在请求暂停")).font(.caption).foregroundStyle(.orange) }
+            if let error = run.error { Text(error).font(.caption).foregroundStyle(.orange) }
+            ForEach(run.rows) { row in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(row.unit.relativePath).lineLimit(1).truncationMode(.middle)
+                            .font(.caption.monospaced())
+                        Spacer()
+                        Text(run.pausingFiles.contains(row.id) ? L("正在请求暂停") : row.state.title).font(.caption)
+                            .foregroundStyle(row.state == .unknown || row.state == .failed ? .orange : .secondary)
+                        if run.running && [.running, .submitting].contains(row.state) {
+                            Button(L("暂停")) { run.pauseFile(row.id) }
+                                .disabled(run.pauseRequested || run.pausingFiles.contains(row.id))
+                        } else if [.paused, .failed].contains(row.state) {
+                            Button(L("继续")) { run.resumeFile(row.id, workspace: workspace) }
+                                .disabled(run.hasUnknown || run.reconciling || run.pauseRequested || run.cancelRequested ||
+                                    workspace.hostRevision != run.plan.revision || !workspace.available)
+                        }
+                    }
+                    if let transfer = row.transfer {
+                        if let phase = transfer.phase {
+                            Text(phase == "downloading" ? L("源端下载") : L("目标端上传"))
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if let total = transfer.total, total > 0 {
+                            ProgressView(value: min(Double(transfer.bytes), Double(total)), total: Double(total))
+                            Text("\(transfer.bytes.formatted()) / \(total.formatted()) B · \(L("续传偏移")) \(transfer.resumedFrom)")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if transfer.status == "running" {
+                            Text("\(Int(transfer.bytesPerSecond).formatted()) B/s").font(.caption2)
+                        }
+                        if let sha = transfer.sha256, row.state == .succeeded {
+                            Text("SHA-256 " + sha).font(.caption2.monospaced()).textSelection(.enabled)
+                        }
+                    }
+                    if let error = row.error {
+                        Text(error + " · " + row.id.uuidString).font(.caption2).foregroundStyle(.orange).textSelection(.enabled)
+                    }
+                }
+                .accessibilityIdentifier("managed-batch-file-" + row.id.uuidString)
+            }
+        }
+        .padding(8)
+        .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityIdentifier("managed-batch-" + run.plan.id.uuidString)
     }
 }
 

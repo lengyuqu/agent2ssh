@@ -3,6 +3,8 @@ import SwiftUI
 struct TerminalFilesView: View {
     let session: TerminalSession
     let workspace: Workspace
+    @State private var parallelTransfers = false
+    @State private var preparingManagedBatch = false
     @Bindable var layout: LayoutPreferences
     let enabled: Bool
     let close: () -> Void
@@ -61,6 +63,12 @@ struct TerminalFilesView: View {
             // progress stays visible while the file list is scrolled or a
             // prompt is open. Folding `queue` collapses it to a one-line
             // summary instead of removing it, and never cancels the transfer.
+            if let run = workspace.managedFileBatches.runs.first(where: {
+                $0.plan.routes.contains { $0.host.name == session.host }
+            }) {
+                Divider()
+                managedBatchStrip(run)
+            }
             if let task = files.task, layout.shown(.queue) {
                 Divider()
                 queueBar(task)
@@ -108,7 +116,7 @@ struct TerminalFilesView: View {
     }
 
     private var canUseSharedFiles: Bool {
-        remoteEnabled && !files.running && !hasPrompt &&
+        remoteEnabled && !files.running && !hasPrompt && !preparingManagedBatch &&
             workspace.hosts.contains { $0.name == session.host && session.matches($0) }
     }
 
@@ -125,20 +133,39 @@ struct TerminalFilesView: View {
         }
     }
 
-    private func prepareManaged(_ side: FileSide) {
-        guard canUseSharedFiles, let revision = workspace.hostRevision,
-              let route = workspace.sharedHostRoute(session.host) else { return }
+    private func prepareManaged(_ side: FileSide, entries: [FileEntry]? = nil) {
+        guard canUseSharedFiles, workspace.supportsShared("sftp.managed_transfers"),
+              let revision = workspace.hostRevision, let route = workspace.sharedHostRoute(session.host) else { return }
         do {
-            let plan = try files.plan(side)
-            guard plan.entries.count == 1, let entry = plan.entries.first, entry.kind == .regular else { return }
-            let source = FilePath.join(plan.source, entry.name)
-            let destination = FilePath.join(plan.destination, entry.name)
-            let request = ManagedTransferRequest(host: session.host, operation: side == .local ? "upload" : "download",
-                path: side == .local ? destination : source, localPath: side == .local ? source : destination,
-                transferId: UUID(), replace: plan.replacing.contains(entry.id))
-            workspace.sharedFiles.openTransfer(workspace: workspace,
-                submission: ManagedTransferSubmission(request: request, route: route, revision: revision))
+            let plan = try files.plan(side, entries: entries)
+            let sourceEndpoint: ManagedFileEndpoint = side == .local ? .local : .remote(route)
+            let destinationEndpoint: ManagedFileEndpoint = side == .local ? .remote(route) : .local
+            let source = ManagedFileBatchSource(endpoint: sourceEndpoint, directory: plan.source,
+                entries: plan.entries, revision: revision)
+            preparingManagedBatch = true
+            files.note(L("正在准备传输…"))
+            Task {
+                defer { preparingManagedBatch = false }
+                do {
+                    let batch = try await ManagedFilePlanner.build(workspace: workspace, source: source,
+                        destination: destinationEndpoint, destinationPath: plan.destination)
+                    guard revision == workspace.hostRevision else { return }
+                    workspace.sharedFiles.openTransferBatch(workspace: workspace, plan: batch)
+                    files.note(L("传输计划已准备"))
+                } catch { files.report(error) }
+            }
         } catch { files.report(error) }
+    }
+
+    private func prepareExchange(entries: [FileEntry]? = nil) {
+        guard canUseSharedFiles, files.remote.settled,
+              let revision = workspace.hostRevision, let route = workspace.sharedHostRoute(session.host),
+              workspace.supportsShared("sftp.managed_exchange") else { return }
+        let chosen = entries ?? files.remote.selected
+        guard !chosen.isEmpty, chosen.allSatisfy(\.transferable) else { return }
+        workspace.sharedFiles.openExchange(workspace: workspace,
+            source: ManagedFileBatchSource(endpoint: .remote(route), directory: files.remote.path,
+                entries: chosen, revision: revision))
     }
 
     private var hasPrompt: Bool { naming != nil || deleting != nil || replacing != nil || restarting != nil }
@@ -152,6 +179,10 @@ struct TerminalFilesView: View {
                 .font(.caption).foregroundStyle(.tertiary).labelStyle(.titleAndIcon)
                 .help(L("文件面板始终跟随当前活动终端的 SSH 连接"))
             Spacer()
+            if preparingManagedBatch { ProgressView().controlSize(.small) }
+            if parallelTransfers && workspace.supportsShared("sftp.managed_transfers") {
+                Text(L("并行传输")).font(.caption).foregroundStyle(.secondary)
+            }
             if workspace.supportsShared("sftp.batch") || workspace.supportsShared("sftp.managed_transfers") {
                 Menu {
                     if workspace.supportsShared("sftp.batch") {
@@ -159,10 +190,18 @@ struct TerminalFilesView: View {
                             .disabled(!canUseSharedFiles || !files.remote.settled || files.remote.selected.isEmpty || files.remote.selected.count > 32)
                     }
                     if workspace.supportsShared("sftp.managed_transfers") {
+                        Toggle(L("并行传输"), isOn: $parallelTransfers)
+                            .accessibilityIdentifier("file-parallel-toggle")
                         Button(L("后台上传所选文件…")) { prepareManaged(.local) }
-                            .disabled(!canUseSharedFiles || files.local.selectedFile == nil || !files.local.settled || !files.remote.settled)
+                            .disabled(!canUseSharedFiles || files.local.selected.isEmpty || !files.local.settled || !files.remote.settled)
                         Button(L("后台下载所选文件…")) { prepareManaged(.remote) }
-                            .disabled(!canUseSharedFiles || files.remote.selectedFile == nil || !files.remote.settled || !files.local.settled)
+                            .disabled(!canUseSharedFiles || files.remote.selected.isEmpty || !files.remote.settled || !files.local.settled)
+                    }
+                    if workspace.supportsShared("sftp.managed_exchange") {
+                        Button(L("复制到其他主机…")) { prepareExchange() }
+                            .disabled(!canUseSharedFiles || files.remote.selected.isEmpty ||
+                                !files.remote.selected.allSatisfy(\.transferable))
+                            .accessibilityIdentifier("file-cross-host-copy")
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton)
@@ -512,6 +551,10 @@ struct TerminalFilesView: View {
             Button(side == .local ? L("上传到远端") : L("下载到本机")) { prepareTransfer(side, entries: [entry]) }
                 .disabled(!remoteEnabled || !browser.settled || !files.browser(side.other).settled || !entry.transferable || hasPrompt || files.running)
             if side == .remote {
+                if workspace.supportsShared("sftp.managed_exchange"), entry.transferable {
+                    Button(L("复制到其他主机…")) { prepareExchange(entries: [entry]) }
+                        .disabled(!canUseSharedFiles || !browser.settled)
+                }
                 Button(L("插入路径到终端")) { session.insertRemotePath(path) }
                     .disabled(!enabled || FilePath.shellQuoted(path) == nil)
             } else {
@@ -559,6 +602,24 @@ struct TerminalFilesView: View {
 
     /// The transfer strip. It names the original target, keeps its own cancel,
     /// and disappears without cancelling anything when folded.
+    private func managedBatchStrip(_ run: ManagedFileBatchRun) -> some View {
+        HStack(spacing: 8) {
+            Label(run.plan.isExchange ? L("跨主机复制") : L("并行传输"), systemImage: "square.stack.3d.up")
+            if run.plan.itemCount > 0 {
+                ProgressView(value: Double(run.completed), total: Double(run.plan.itemCount)).frame(width: 90)
+            }
+            Text("\(run.completed)/\(run.plan.itemCount)").monospacedDigit()
+            Spacer()
+            if run.running {
+                Button(L("暂停")) { run.pause() }.disabled(run.pauseRequested)
+            }
+            Button(L("查看")) { workspace.sharedFiles.openTransferHistory(workspace: workspace) }
+        }
+        .font(.caption)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .accessibilityIdentifier("file-managed-batch-strip")
+    }
+
     private func queueBar(_ task: TransferTask) -> some View {
         HStack(spacing: 9) {
             Image(systemName: task.direction == .local ? "square.and.arrow.up" : "square.and.arrow.down")
@@ -833,6 +894,11 @@ struct TerminalFilesView: View {
     }
 
     private func prepareTransfer(_ side: FileSide, entries: [FileEntry]? = nil) {
+        if preparingManagedBatch { return }
+        if parallelTransfers && workspace.supportsShared("sftp.managed_transfers") {
+            prepareManaged(side, entries: entries)
+            return
+        }
         do {
             let plan = try files.plan(side, entries: entries)
             if plan.replacing.isEmpty { files.transfer(plan, host: session.host) }

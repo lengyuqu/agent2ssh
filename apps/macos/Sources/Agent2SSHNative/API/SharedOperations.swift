@@ -111,9 +111,12 @@ struct ManagedTransfer: Decodable, Sendable, Identifiable, Equatable {
     struct Operation: Decodable, Sendable, Equatable {
         let operation: String
         let path: String
-        let localPath: String
+        let localPath: String?
+        let destinationHost: String?
+        let destinationPath: String?
     }
     let operation: Operation
+    var phase: String? = nil
     let terminalId: UUID?
     let status: String
     let pauseRequested: Bool
@@ -147,9 +150,11 @@ struct ManagedTransferRequest: Encodable, Sendable, Equatable {
     let host: String
     let operation: String
     let path: String
-    let localPath: String
+    let localPath: String?
     let transferId: UUID
     let replace: Bool
+    var destinationHost: String? = nil
+    var destinationPath: String? = nil
     let source = "native"
 }
 

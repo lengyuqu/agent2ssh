@@ -165,3 +165,20 @@ private final class FakeDirTransport: TerminalFileTransport, @unchecked Sendable
     #expect(files.failed, "mkdir 失败后 failed 必须为 true")
     #expect(files.task?.state == .failed, "mkdir 失败后 task.state 不得为 .finished")
 }
+
+@Test @MainActor func managedBatchRefreshPreservesTheBrowsersNewNavigationAndDraft() async throws {
+    let browser = FileBrowser(path: "/old")
+    browser.load("/old") { _ in FileListing(path: "/old", entries: []) }
+    while browser.loading { await Task.yield() }
+    #expect(browser.isSettled(at: "/old"))
+    browser.draft = "/new"
+    #expect(!browser.isSettled(at: "/old"))
+    browser.load("/new") { _ in
+        try await Task.sleep(for: .milliseconds(100))
+        return FileListing(path: "/new", entries: [])
+    }
+    #expect(!browser.isSettled(at: "/old"))
+    while browser.loading { await Task.yield() }
+    #expect(!browser.isSettled(at: "/old"))
+    #expect(browser.isSettled(at: "/new"))
+}

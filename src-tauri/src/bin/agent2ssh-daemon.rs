@@ -1746,7 +1746,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
                          "playbooks.write", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
@@ -3570,6 +3570,12 @@ async fn terminal_sftp_operation(
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
     let attachment = terminal_sftp::attachment(&s, &auth, id).await?;
+    if body.is_exchange() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "exchange requires a managed transfer",
+        ));
+    }
     let command = body
         .command()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
@@ -3610,7 +3616,7 @@ async fn terminal_sftp_operation(
                 preflight.source.clone(),
                 body.clone(),
                 reservation.track(),
-                Some(id),
+                terminal_sftp::TransferOrigin::Terminal(id),
             )
         })
         .transpose();
@@ -3951,10 +3957,21 @@ async fn sftp_stat(
         sftp_stat_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source)).await,
     )
 }
+#[derive(Deserialize)]
+struct SftpMkdirBody {
+    host: String,
+    path: String,
+    timeout_secs: Option<u64>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    exclusive: bool,
+}
+
 async fn sftp_mkdir(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(body): Json<SftpDirBody>,
+    Json(body): Json<SftpMkdirBody>,
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let command = format!("sftp mkdir {}", body.path);
@@ -3970,10 +3987,20 @@ async fn sftp_mkdir(
         None,
         None,
     )
-    .await?;
-    finish_sftp_operation(
-        sftp_mkdir_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source)).await,
-    )
+    .await
+    .map_err(terminal_sftp::managed_preflight_error)?;
+    let outcome = if body.exclusive {
+        agent2ssh::core::sftp_mkdir_exclusive_core_with_source(
+            &body.host,
+            &body.path,
+            body.timeout_secs,
+            Some(source),
+        )
+        .await
+    } else {
+        sftp_mkdir_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source)).await
+    };
+    finish_sftp_operation(outcome)
 }
 
 /// Shared body of the four destructive SFTP handlers below.

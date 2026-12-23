@@ -2302,7 +2302,7 @@ paths:
                       revision (both null after a daemon restart). The two
                       capabilities are independent.
                       `sftp.retained` advertises daemon-owned ordinary SFTP on matching retained
-                      connections with caller source and transport timeouts. `sftp.content`
+                      connections with caller source and transport timeouts. `sftp.mkdir_exclusive` enables exclusive directory creation. `sftp.content`
                       adds direct bounded byte reads and exclusive creation or conditional replacement.
                       `forwards.control.save_current` guards persistence of a displayed existing stopped rule; `exec.tasks` advertises asynchronous daemon-owned SSH tasks. `sftp.metadata` advertises structured and paged remote-file metadata.
                       An absent array advertises no capabilities.
@@ -5841,6 +5841,7 @@ paths:
               required: [host, path]
               properties:
                 host: { type: string }
+                exclusive: { type: boolean, default: false, description: "With sftp.mkdir_exclusive, create one new directory and refuse an existing destination." }
                 source: { type: string, nullable: true }
                 path: { type: string }
                 timeout_secs: { type: integer, default: 60 }
@@ -10521,19 +10522,21 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
     post:
       summary: Start a verified resumable managed transfer
-      description: Returns immediately after authorization and reservation. Durable receipts retain 24 hours of dispatch evidence. A matching sidecar allows explicit retry of an interrupted ID; completed IDs cannot republish.
+      description: Returns immediately after authorization and reservation. Durable receipts retain 24 hours of dispatch evidence. A matching sidecar allows explicit retry of an interrupted ID; completed IDs cannot republish. With sftp.managed_exchange, exchange stages a verified source file privately and publishes it to a different authorized host. Progress reports phase downloading or uploading. Explicit resume is available while the daemon retains the exchange staging; an unavailable or ambiguous previous exchange is never replayed.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [host, operation, path, local_path, transfer_id]
+              required: [host, operation, path, transfer_id]
               properties:
-                host: { type: string }
-                operation: { type: string, enum: [upload, download] }
-                path: { type: string }
-                local_path: { type: string }
+                host: { type: string, description: "SSH host; the source host for exchange." }
+                operation: { type: string, enum: [upload, download, exchange] }
+                path: { type: string, description: "Remote file path; the source path for exchange." }
+                local_path: { type: string, description: "Required for upload or download." }
+                destination_host: { type: string, description: "Required for exchange; a different configured SSH host." }
+                destination_path: { type: string, description: "Required for exchange; absolute destination file path." }
                 transfer_id: { type: string, format: uuid }
                 replace: { type: boolean }
                 source: { type: string }

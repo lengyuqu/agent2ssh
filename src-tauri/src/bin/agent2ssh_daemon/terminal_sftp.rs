@@ -146,6 +146,14 @@ pub(super) enum Operation {
         #[serde(default)]
         resume: bool,
     },
+    Exchange {
+        path: String,
+        destination_host: String,
+        destination_path: String,
+        transfer_id: Uuid,
+        #[serde(default)]
+        replace: bool,
+    },
     Read {
         path: String,
         #[serde(default, rename = "maxBytes", alias = "max_bytes")]
@@ -209,6 +217,20 @@ impl Operation {
                 );
                 format!("sftp download {path} -> {local_path}")
             }
+            Self::Exchange {
+                path,
+                destination_host,
+                destination_path,
+                ..
+            } => {
+                validate_entry(path)?;
+                validate_entry(destination_path)?;
+                ensure!(
+                    !destination_host.trim().is_empty(),
+                    "destination host required"
+                );
+                format!("sftp download {path} -> {destination_host}:{destination_path}")
+            }
             Self::Read { path, .. } => {
                 validate_entry(path)?;
                 format!("sftp read {path}")
@@ -219,20 +241,49 @@ impl Operation {
     fn resumable(mut self) -> Result<Self> {
         match &mut self {
             Self::Upload { resume, .. } | Self::Download { resume, .. } => *resume = true,
-            _ => bail!("managed transfers require upload or download"),
+            Self::Exchange { .. } => {}
+            _ => bail!("managed transfers require upload, download or exchange"),
         }
         self.command()?;
         Ok(self)
     }
 
-    fn receipt_identity(&self, route: [u8; 32]) -> Result<[u8; 32], Failure> {
+    fn destination_host(&self) -> Option<&str> {
+        match self {
+            Self::Exchange {
+                destination_host, ..
+            } => Some(destination_host),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_exchange(&self) -> bool {
+        self.destination_host().is_some()
+    }
+
+    fn receipt_identity(&self, route: TransferRoutes) -> Result<[u8; 32], Failure> {
         match self {
             Self::Upload {
                 path, local_path, ..
-            } => super::work_receipts::fingerprint(&("upload", route, path, local_path)),
+            } => super::work_receipts::fingerprint(&("upload", route.source, path, local_path)),
             Self::Download {
                 path, local_path, ..
-            } => super::work_receipts::fingerprint(&("download", route, path, local_path)),
+            } => super::work_receipts::fingerprint(&("download", route.source, path, local_path)),
+            Self::Exchange {
+                path,
+                destination_host,
+                destination_path,
+                replace,
+                ..
+            } => super::work_receipts::fingerprint(&(
+                "exchange",
+                route.source,
+                route.destination,
+                path,
+                destination_host,
+                destination_path,
+                replace,
+            )),
             _ => Err(err(StatusCode::BAD_REQUEST, "transfer operation required")),
         }
     }
@@ -274,6 +325,7 @@ impl Operation {
                     ..
                 },
             ) => path == other_path && local_path == other_local && transfer_id == other_id,
+            (Self::Exchange { .. }, Self::Exchange { .. }) => self == other,
             _ => false,
         }
     }
@@ -282,17 +334,43 @@ impl Operation {
         match self {
             Self::Upload { path, .. } => format!("remote:{host}:{path}"),
             Self::Download { local_path, .. } => format!("local:{local_path}"),
+            Self::Exchange {
+                destination_host,
+                destination_path,
+                ..
+            } => format!("remote:{destination_host}:{destination_path}"),
             _ => String::new(),
         }
     }
 
     pub(super) fn transfer_id(&self) -> Option<Uuid> {
         match self {
-            Self::Upload { transfer_id, .. } | Self::Download { transfer_id, .. } => {
-                Some(*transfer_id)
-            }
+            Self::Upload { transfer_id, .. }
+            | Self::Download { transfer_id, .. }
+            | Self::Exchange { transfer_id, .. } => Some(*transfer_id),
             _ => None,
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct TransferRoutes {
+    source: [u8; 32],
+    destination: Option<[u8; 32]>,
+}
+
+impl TransferRoutes {
+    fn resolve(host: &str, operation: &Operation) -> Result<Self, Failure> {
+        fn identity(host: &str) -> Result<[u8; 32], Failure> {
+            let profile =
+                resolve_host(host).map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
+            agent2ssh::connection::connection_identity(&profile)
+                .map_err(|error| err(StatusCode::BAD_REQUEST, error))
+        }
+        Ok(Self {
+            source: identity(host)?,
+            destination: operation.destination_host().map(identity).transpose()?,
+        })
     }
 }
 
@@ -347,11 +425,46 @@ struct TransferFinish {
     finished_at: Option<Instant>,
 }
 
+struct ExchangeStage {
+    directory: Mutex<Option<tempfile::TempDir>>,
+    digest: Mutex<Option<String>>,
+}
+
+impl ExchangeStage {
+    fn new() -> Result<Self, Failure> {
+        let directory = tempfile::Builder::new()
+            .prefix("agent2ssh-exchange-")
+            .tempdir()
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        Ok(Self {
+            directory: Mutex::new(Some(directory)),
+            digest: Mutex::new(None),
+        })
+    }
+
+    fn path(&self) -> Result<PathBuf> {
+        Ok(self
+            .directory
+            .lock()
+            .unwrap()
+            .as_ref()
+            .context("exchange staging expired")?
+            .path()
+            .join("content"))
+    }
+
+    fn cleanup(&self) {
+        self.directory.lock().unwrap().take();
+    }
+}
+
 pub(super) struct TransferRecord {
     host: String,
     source: String,
     owner: [u8; 32],
     route: [u8; 32],
+    destination_route: Option<[u8; 32]>,
+    exchange_stage: Option<Arc<ExchangeStage>>,
     receipts: Arc<Receipts>,
     operation: Operation,
     transfer: Arc<Transfer>,
@@ -365,6 +478,10 @@ impl TransferRecord {
     fn visible(&self, auth: &AuthContext) -> bool {
         (auth.scope.is_none() || self.owner == auth.principal)
             && super::scope_allows_observe_host(auth, &self.host)
+            && self
+                .operation
+                .destination_host()
+                .is_none_or(|host| super::scope_allows_observe_host(auth, host))
     }
 
     pub(super) fn snapshot(&self) -> Value {
@@ -387,7 +504,14 @@ impl TransferRecord {
         } else {
             None
         };
-        json!({"transfer_id":self.transfer.id,"host":self.host,"source":self.source,
+        let phase = self.exchange_stage.as_ref().map(|stage| {
+            if stage.digest.lock().unwrap().is_some() {
+                "uploading"
+            } else {
+                "downloading"
+            }
+        });
+        json!({"transfer_id":self.transfer.id,"host":self.host,"source":self.source,"phase":phase,
             "operation":self.operation,"terminal_id":self.terminal_id,"attempt":self.attempt,
             "status":state.status,"pause_requested":state.status == TransferStatus::Running && self.transfer.cancelled.load(Ordering::Relaxed),
             "bytes":bytes,"total":total,"resumed_from":resumed_from,"bytes_per_second":rate,"eta_secs":eta,
@@ -447,10 +571,23 @@ impl TransferRecord {
             TransferStatus::Unknown => ReceiptState::Unknown,
         };
         self.receipts.finish(self.transfer.id, receipt_state);
+        if matches!(
+            state.status,
+            TransferStatus::Succeeded | TransferStatus::Unknown
+        ) {
+            if let Some(stage) = &self.exchange_stage {
+                stage.cleanup();
+            }
+        }
         state.error = result.as_ref().err().map(|e| format!("{e:#}"));
         state.result = result.as_ref().ok().cloned();
         state.finished_at = Some(Instant::now());
     }
+}
+
+pub(super) enum TransferOrigin {
+    Terminal(Uuid),
+    Managed(TransferRoutes),
 }
 
 pub(super) struct TransferRegistry {
@@ -481,15 +618,22 @@ impl TransferRegistry {
         source: String,
         operation: Operation,
         transfer: Arc<Transfer>,
-        terminal_id: Option<Uuid>,
+        origin: TransferOrigin,
     ) -> Result<Arc<TransferRecord>, Failure> {
         let mut records = self.records.lock().unwrap();
         let id = transfer.id;
-        let route = agent2ssh::connection::connection_identity(
-            &resolve_host(&host).map_err(|error| err(StatusCode::BAD_REQUEST, error))?,
-        )
-        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
-        let fingerprint = operation.receipt_identity(route)?;
+        let (terminal_id, expected_routes) = match origin {
+            TransferOrigin::Terminal(id) => (Some(id), None),
+            TransferOrigin::Managed(routes) => (None, Some(routes)),
+        };
+        let routes = TransferRoutes::resolve(&host, &operation)?;
+        if expected_routes.is_some_and(|expected| expected != routes) {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "transfer routing changed during authorization; no transfer dispatched",
+            ));
+        }
+        let fingerprint = operation.receipt_identity(routes)?;
         records.retain(|_, record| {
             record
                 .state
@@ -510,6 +654,12 @@ impl TransferRegistry {
                     ));
                 }
                 let previous_status = previous.state.lock().unwrap().status;
+                if operation.is_exchange() && previous_status == TransferStatus::Unknown {
+                    return Err(err(
+                        StatusCode::CONFLICT,
+                        "exchange outcome unknown; automatic replay is unavailable",
+                    ));
+                }
                 if matches!(
                     previous_status,
                     TransferStatus::Running | TransferStatus::Succeeded
@@ -549,7 +699,27 @@ impl TransferRegistry {
                 ));
             }
         }
-        if let Some(previous) = self.receipts.lookup(id)? {
+        let existing_receipt = self.receipts.lookup(id)?;
+        if operation.is_exchange() && !records.contains_key(&id) && existing_receipt.is_some() {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "exchange history or local staging unavailable; check the previous receipt",
+            ));
+        }
+        let exchange_stage = if operation.is_exchange() {
+            Some(
+                match records
+                    .get(&id)
+                    .and_then(|record| record.exchange_stage.clone())
+                {
+                    Some(stage) => stage,
+                    None => Arc::new(ExchangeStage::new()?),
+                },
+            )
+        } else {
+            None
+        };
+        if let Some(previous) = existing_receipt {
             if matches!(previous.state, ReceiptState::Active | ReceiptState::Unknown)
                 && !operation.is_resumable()
             {
@@ -568,7 +738,9 @@ impl TransferRegistry {
             host,
             source,
             owner: auth.principal,
-            route,
+            route: routes.source,
+            destination_route: routes.destination,
+            exchange_stage,
             receipts: self.receipts.clone(),
             operation,
             transfer,
@@ -646,6 +818,15 @@ pub(super) struct ManagedTransferBody {
     source: Option<String>,
 }
 
+pub(super) fn managed_preflight_error((status, mut body): Failure) -> Failure {
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        body.sftp_retry_after_secs = agent2ssh::limits::load_execution_limits()
+            .ok()
+            .map(|limits| limits.window_secs.max(1));
+    }
+    (status, body)
+}
+
 pub(super) async fn start_managed(
     s: AppState,
     auth: AuthContext,
@@ -659,6 +840,13 @@ pub(super) async fn start_managed(
         .command()
         .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
     let host = body.host;
+    if operation.destination_host() == Some(host.as_str()) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "choose a different destination host for exchange",
+        ));
+    }
+    let expected_routes = TransferRoutes::resolve(&host, &operation)?;
     let source = super::source_or_env_for_request(body.source, "daemon")?;
     let pf = super::preflight_guarded_request(
         &s,
@@ -672,7 +860,35 @@ pub(super) async fn start_managed(
         None,
         None,
     )
-    .await?;
+    .await
+    .map_err(managed_preflight_error)?;
+    let destination_preflight = if let Operation::Exchange {
+        path,
+        destination_host,
+        destination_path,
+        ..
+    } = &operation
+    {
+        let upload_command = format!("sftp upload {host}:{path} -> {destination_path}");
+        Some(
+            super::preflight_guarded_request(
+                &s,
+                &auth,
+                destination_host,
+                super::host_tags(destination_host),
+                pf.source.clone(),
+                &upload_command,
+                None,
+                false,
+                None,
+                None,
+            )
+            .await
+            .map_err(managed_preflight_error)?,
+        )
+    } else {
+        None
+    };
     let id = operation
         .transfer_id()
         .expect("managed operation is transfer");
@@ -687,7 +903,7 @@ pub(super) async fn start_managed(
         pf.source.clone(),
         operation.clone(),
         transfer.clone(),
-        None,
+        TransferOrigin::Managed(expected_routes),
     );
     let record = match reservation {
         Ok(record) => record,
@@ -697,6 +913,10 @@ pub(super) async fn start_managed(
         }
     };
     let response = record.snapshot();
+    let source_already_staged = record
+        .exchange_stage
+        .as_ref()
+        .is_some_and(|stage| stage.digest.lock().unwrap().is_some());
     tokio::spawn(async move {
         let started = Instant::now();
         let shutdown = s.shutdown.clone();
@@ -707,6 +927,9 @@ pub(super) async fn start_managed(
         });
         let result = async {
             check_cancelled(&transfer)?;
+            if operation.is_exchange() {
+                return run_exchange(&record, &operation, &transfer).await;
+            }
             let (profile, session, sftp) = agent2ssh::core::open_managed_sftp(&host, 10).await?;
             let record_route = record.route;
             ensure!(
@@ -733,19 +956,162 @@ pub(super) async fn start_managed(
                 .map(|error| format!("{error:#}"))
                 .unwrap_or_default()
         );
-        agent2ssh::store::append_operation_audit(
-            &pf.source,
-            &host,
-            &command,
-            pf.risk,
-            result.is_ok().then_some(0),
-            started.elapsed().as_millis(),
-            Some(&reason),
-        );
+        let source_completed = record
+            .exchange_stage
+            .as_ref()
+            .map(|stage| stage.digest.lock().unwrap().is_some())
+            .unwrap_or_else(|| result.is_ok());
+        if let (
+            Some(destination_pf),
+            Operation::Exchange {
+                destination_host,
+                destination_path,
+                path,
+                ..
+            },
+        ) = (destination_preflight, &record.operation)
+        {
+            if source_completed {
+                agent2ssh::store::append_operation_audit(
+                    &destination_pf.source,
+                    destination_host,
+                    &format!("sftp upload {host}:{path} -> {destination_path}"),
+                    destination_pf.risk,
+                    result.is_ok().then_some(0),
+                    started.elapsed().as_millis(),
+                    Some(&reason),
+                );
+            }
+        }
+        if !source_already_staged {
+            agent2ssh::store::append_operation_audit(
+                &pf.source,
+                &host,
+                &command,
+                pf.risk,
+                source_completed.then_some(0),
+                started.elapsed().as_millis(),
+                Some(&reason),
+            );
+        }
         record.finish(&result);
         drain.unregister().await;
     });
     Ok(Json(response))
+}
+
+async fn run_exchange(
+    record: &TransferRecord,
+    operation: &Operation,
+    transfer: &Arc<Transfer>,
+) -> Result<Value> {
+    let Operation::Exchange {
+        path,
+        destination_host,
+        destination_path,
+        transfer_id,
+        replace,
+    } = operation
+    else {
+        bail!("exchange operation required");
+    };
+    let stage = record
+        .exchange_stage
+        .as_ref()
+        .context("exchange staging unavailable")?;
+    let local = stage.path()?;
+    let saved_digest = stage.digest.lock().unwrap().clone();
+    let digest = if let Some(digest) = saved_digest {
+        digest
+    } else {
+        let (profile, session, sftp) = agent2ssh::core::open_managed_sftp(&record.host, 10).await?;
+        ensure!(
+            agent2ssh::connection::connection_identity(&profile)? == record.route,
+            "exchange source routing changed"
+        );
+        let track = transfer.clone();
+        let path = path.clone();
+        let local_path = local.clone();
+        let id = *transfer_id;
+        let route = record.route;
+        let downloaded = tokio::task::spawn_blocking(move || {
+            let attachment = Attachment::new(profile, session, route);
+            let result = run(
+                &attachment,
+                &sftp,
+                Operation::Download {
+                    path,
+                    local_path: local_path.to_string_lossy().into_owned(),
+                    transfer_id: id,
+                    replace: false,
+                    resume: true,
+                },
+                Some(&track),
+            );
+            let _ = sftp.close();
+            result
+        })
+        .await
+        .context("exchange download worker failed")?;
+        // The published file here is private staging, not the formal remote destination.
+        transfer.publication_started.store(false, Ordering::SeqCst);
+        transfer.published.store(false, Ordering::SeqCst);
+        downloaded?;
+        let digest = transfer
+            .sha256
+            .lock()
+            .unwrap()
+            .clone()
+            .context("missing verified source digest")?;
+        // Publish the phase marker only after clearing source-phase progress.
+        transfer.resumed_from.store(0, Ordering::Relaxed);
+        transfer.bytes.store(0, Ordering::Relaxed);
+        *transfer.sha256.lock().unwrap() = None;
+        *stage.digest.lock().unwrap() = Some(digest.clone());
+        digest
+    };
+    transfer.publication_started.store(false, Ordering::SeqCst);
+    transfer.published.store(false, Ordering::SeqCst);
+    transfer.resumed_from.store(0, Ordering::Relaxed);
+    transfer.bytes.store(0, Ordering::Relaxed);
+    *transfer.total.lock().unwrap() = Some(fs::metadata(&local)?.len());
+    *transfer.sha256.lock().unwrap() = None;
+    check_cancelled(transfer)?;
+    let (profile, session, sftp) = agent2ssh::core::open_managed_sftp(destination_host, 10).await?;
+    let route = record
+        .destination_route
+        .context("missing destination routing identity")?;
+    ensure!(
+        agent2ssh::connection::connection_identity(&profile)? == route,
+        "exchange destination routing changed"
+    );
+    let track = transfer.clone();
+    let destination_path = destination_path.clone();
+    let id = *transfer_id;
+    let replace = *replace;
+    tokio::task::spawn_blocking(move || {
+        ensure!(
+            digest_reader(File::open(&local)?, &track)? == digest,
+            "exchange staging changed"
+        );
+        let attachment = Attachment::new(profile, session, route);
+        let result = run(
+            &attachment,
+            &sftp,
+            Operation::Upload {
+                path: destination_path,
+                local_path: local.to_string_lossy().into_owned(),
+                transfer_id: id,
+                replace,
+                resume: true,
+            },
+            Some(&track),
+        );
+        let _ = sftp.close();
+        result
+    })
+    .await
+    .context("exchange upload worker failed")?
 }
 
 pub(super) async fn resume_managed(
@@ -1018,6 +1384,7 @@ fn run(
                 "resumed_from": track.resumed_from.load(Ordering::Relaxed),
             }));
         }
+        Operation::Exchange { .. } => bail!("exchange requires a managed transfer"),
         Operation::Read { path, max_bytes } => {
             return read_preview(sftp, Path::new(&path), max_bytes);
         }

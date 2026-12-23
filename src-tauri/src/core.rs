@@ -3629,6 +3629,28 @@ pub async fn sftp_mkdir_core_with_source(
     .await
 }
 
+/// Create exactly one new directory, preserving the same collision contract
+/// as the terminal-bound file panel for a planned directory transfer.
+pub async fn sftp_mkdir_exclusive_core_with_source(
+    host_name: &str,
+    path: &str,
+    timeout_secs: Option<u64>,
+    source: Option<String>,
+) -> Result<ExecResult> {
+    sftp_dir_operation_core(
+        host_name,
+        path,
+        timeout_secs,
+        "mkdir",
+        source,
+        |sftp, path, _timeout| {
+            sftp.mkdir(Path::new(&path), 0o755)?;
+            Ok(format!("created directory {path}\n"))
+        },
+    )
+    .await
+}
+
 // The SFTP rename/remove cluster. Each operation comes in two shapes: a `_core`
 // wrapper that resolves the transport source itself, and a `_with_source`
 // variant that takes it from the caller. The CLI, the MCP server and the daemon
