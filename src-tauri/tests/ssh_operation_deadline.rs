@@ -30,6 +30,7 @@ enum Behavior {
     SilentRequests,
     CloseRequests,
     AcceptRequests,
+    AcceptSftpWithoutVersion,
 }
 
 struct Server(Behavior);
@@ -470,6 +471,7 @@ fn sftp_subsystem_acknowledgements_are_checked_before_initialization() {
         Behavior::CloseRequests,
         Behavior::SilentRequests,
         Behavior::AcceptRequests,
+        Behavior::AcceptSftpWithoutVersion,
     ] {
         let peer = Peer::start(behavior);
         let session = peer.session();
@@ -488,10 +490,17 @@ fn sftp_subsystem_acknowledgements_are_checked_before_initialization() {
             Behavior::CloseRequests => {
                 assert!(result.unwrap_err().to_string().contains("closed before"))
             }
-            _ => {
-                assert_timeout(result, started, "SFTP session open");
+            Behavior::SilentRequests => {
+                assert_timeout(result, started, "SFTP subsystem request");
                 peer.assert_closed();
             }
+            Behavior::AcceptSftpWithoutVersion => {
+                // The server acknowledged the request but never answered INIT.
+                // This must fail in initialization, not in the channel request.
+                assert_timeout(result, started, "SFTP initialization");
+                peer.assert_closed();
+            }
+            _ => unreachable!(),
         }
     }
 }
