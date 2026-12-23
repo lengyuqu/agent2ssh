@@ -70,16 +70,23 @@ permissions:
 jobs:
   macos-native:
     name: macOS native (arm64)
-    runs-on: macos-26
+    # The versioned macos-26 job repeatedly cancelled before receiving a
+    # runner while the macos-latest arm64 build obtained one. The package
+    # verifier checks the actual architecture and minimum Swift version.
+    runs-on: macos-latest
     timeout-minutes: 35
     permissions:
       contents: read
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Select native Xcode
+        run: |
+          if [[ -d /Applications/Xcode_26.6.app/Contents/Developer ]]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer" >> "$GITHUB_ENV"
+          fi
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -288,6 +295,8 @@ jobs:
       # cache key below stays valid.
       CARGO_BUILD_JOBS: ${{ matrix.os == 'windows-latest' && '2' || 'default' }}
     strategy:
+      # Preserve independent platform results when another leg fails.
+      fail-fast: false
       matrix:
         include:
           # macOS ships Apple Silicon only. Intel Macs are no longer supported,
