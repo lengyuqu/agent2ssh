@@ -141,6 +141,16 @@ struct PM26AppearancePreferencesTests {
         #expect(NSApp?.appearance == nil)
     }
 
+    @Test func isolatedPreferencesDoNotChangeTheSharedLanguageSnapshot() async throws {
+        let expected = AppearancePreferences.shared.resolvedLanguage
+        let prefs = AppearancePreferences(defaults: defaults())
+        prefs.setLanguage(expected == .zhHans ? .en : .zhHans)
+        #expect(prefs.resolvedLanguage != expected)
+        let background = await Task.detached { Localization.shared.currentLanguage() }.value
+        #expect(background == expected)
+        #expect(AppearancePreferences.shared.resolvedLanguage == expected)
+    }
+
     @Test func languageResolutionAndFallback() throws {
         #expect(AppearanceLanguage.zhHans.resolved == .zhHans)
         #expect(AppearanceLanguage.en.resolved == .en)

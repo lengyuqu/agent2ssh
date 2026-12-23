@@ -116,7 +116,9 @@ struct MainWindow: View {
             && !overlayDismissed
     }
 
-    var body: some View {
+    // Each group is an opaque View so Swift can type-check the modifier
+    // families independently instead of solving the whole window at once.
+    private var windowChrome: some View {
         chrome
             .background(sizeReader)
             .onAppear {
@@ -145,108 +147,124 @@ struct MainWindow: View {
                 BroadcastStatusBanner(workspace: workspace, model: workspace.broadcast)
                     .padding(.top, 52)
             }
-        .sheet(item: $hostAction) { item in
-            switch item {
-            case .create: HostEditor(workspace: workspace, original: nil)
-            case let .edit(host): HostEditor(workspace: workspace, original: host)
-            case let .delete(host): HostDeleteSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
-            case .importConfig: HostImportSheet(workspace: workspace, revision: workspace.hostRevision)
-            case .importNetcatty: NetcattyImportSheet(workspace: workspace, revision: workspace.hostRevision)
-            case let .fingerprint(host): HostFingerprintSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
+    }
+
+    private var sheetsChrome: some View {
+        windowChrome
+            .sheet(item: $hostAction) { item in
+                switch item {
+                case .create: HostEditor(workspace: workspace, original: nil)
+                case let .edit(host): HostEditor(workspace: workspace, original: host)
+                case let .delete(host): HostDeleteSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
+                case .importConfig: HostImportSheet(workspace: workspace, revision: workspace.hostRevision)
+                case .importNetcatty: NetcattyImportSheet(workspace: workspace, revision: workspace.hostRevision)
+                case let .fingerprint(host): HostFingerprintSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
+                }
             }
-        }
-        // One broadcast sheet for every entry point: the terminal toolbar's "…"
-        // menu and the macOS menu bar both call `openBroadcast`, so the two
-        // cannot drift into different target sets.
-        .sheet(isPresented: Binding(get: { workspace.broadcastPresented },
-                                    set: { if !$0 { workspace.closeBroadcast() } })) {
-            BroadcastSheet(workspace: workspace, model: workspace.broadcast)
-        }
-        // One sheet for every "新建隧道" entry point: the host row's menu, the
-        // activity page and the system menu all set `openTunnelEditor`.
-        .sheet(item: Binding(get: { workspace.openTunnelEditor },
-                             set: { workspace.openTunnelEditor = $0 })) { draft in
-            TunnelEditor(workspace: workspace, draft: draft) {
-                workspace.openTunnelEditor = nil
-                page = .activity
+            // One broadcast sheet for every entry point: the terminal toolbar's "…"
+            // menu and the macOS menu bar both call `openBroadcast`, so the two
+            // cannot drift into different target sets.
+            .sheet(isPresented: Binding(get: { workspace.broadcastPresented },
+                                        set: { if !$0 { workspace.closeBroadcast() } })) {
+                BroadcastSheet(workspace: workspace, model: workspace.broadcast)
             }
-        }
-        // One confirmation for every snippet entry point. The toolbar menu and
-        // the macOS menu bar both park a plan in `pendingSnippet`, so the
-        // multi-line preview cannot exist on one route and not the other — the
-        // drift this replaced.
-        .confirmationDialog(L("插入多行片段「\(workspace.pendingSnippet?.snippet.name ?? "")」？"),
-                            isPresented: Binding(get: { workspace.pendingSnippet != nil },
-                                                 set: { if !$0 { workspace.cancelSnippet() } }),
-                            presenting: workspace.pendingSnippet) { plan in
-            Button(L("插入")) {
-                workspace.confirmSnippet(plan, pageDisplayed: page == .terminal)
+            // One sheet for every "新建隧道" entry point: the host row's menu, the
+            // activity page and the system menu all set `openTunnelEditor`.
+            .sheet(item: Binding(get: { workspace.openTunnelEditor },
+                                 set: { workspace.openTunnelEditor = $0 })) { draft in
+                TunnelEditor(workspace: workspace, draft: draft) {
+                    workspace.openTunnelEditor = nil
+                    page = .activity
+                }
             }
-            Button(L("取消"), role: .cancel) { workspace.cancelSnippet() }
-        } message: { plan in
-            Text(plan.previewText)
-        }
-        // The execution workbench's draft is not replaced behind the user's
-        // back. A prefill that would discard an unsent command asks first, and
-        // cancelling leaves both the command and the target exactly as they were.
-        .confirmationDialog(
-            L("用这条命令替换未提交的草稿？"),
-            isPresented: Binding(get: { workspace.execution.model?.pendingPrefill?.needsConfirmation == true },
-                                 set: { if !$0 { workspace.execution.model?.cancelPrefill() } }),
-            presenting: workspace.execution.model?.pendingPrefill) { prefill in
-            Button(L("替换草稿")) { workspace.execution.model?.applyPrefill(prefill) }
-            Button(L("保留原草稿"), role: .cancel) { workspace.execution.model?.cancelPrefill() }
-        } message: { prefill in
-            // The target is named in full, including when it could not be
-            // mapped: "a local command on poc" is exactly the confusion this
-            // dialog exists to prevent, so the two halves are never summarised
-            // into one line.
-            Text(Self.prefillMessage(prefill,
-                                     current: workspace.execution.model?.singleTarget))
-        }
-        .onChange(of: workspace.hostRevision) { _, _ in hostAction = nil }
-        // A per-pane header exception belongs to that pane's lifetime. Pruning
-        // from the live pane set covers every path that destroys a pane —
-        // closing one pane, closing a whole tab, or ending everything on quit —
-        // so a stale id can never survive into the next pane that happens to
-        // reuse the slot.
-        .onChange(of: paneIdentities, initial: true) { _, ids in
-            layout.prunePaneHeaders(keeping: Set(ids))
-        }
-        .onChange(of: workspace.approvals.map(\.id), initial: true) { previous, pending in
-            // A new request only updates the count. It never takes the first
-            // responder, and it never writes the user's review preference.
-            guard !pending.isEmpty, !Set(pending).isSubset(of: previous) else { return }
-            // A docked panel may open itself when there is room for it. An
-            // overlay never covers the terminal on its own: that would hide
-            // the very command the request is about.
-            autoOpened = !approvalDocked
-                && windowPolicy.width >= LayoutWindowPolicy.approvalDockAlone
-        }
-        .onChange(of: workspace.approvals.isEmpty) { _, empty in
-            if empty { autoOpened = false }
-        }
-        // A tapped notification is navigation and nothing else. The route is
-        // consumed once, and the record it names is re-read from the *current*
-        // daemon instance before the window points at it: a banner from a
-        // previous instance names an id that now belongs to something else.
-        .onChange(of: workspace.notifier.pendingRoute, initial: true) { _, route in
-            guard let route else { return }
-            _ = workspace.notifier.takeRoute()
-            locate(route)
-        }
-        .task(id: promptPollingRevision) {
-            if promptPollingRevision != nil { await workspace.credentials.pollPrompts() }
-        }
-        .onChange(of: page) { _, current in
-            workspace.tabs.displayed = current == .terminal
-            if current == .terminal { workspace.terminal?.focus() }
-        }
-        .onChange(of: layout.mode) { _, _ in
-            // A mode change must not recreate sessions or move the caret into
-            // another pane; it only re-lays out the chrome.
-            workspace.tabs.displayed = page == .terminal
-        }
+    }
+
+    private var confirmationsChrome: some View {
+        sheetsChrome
+            // One confirmation for every snippet entry point. The toolbar menu and
+            // the macOS menu bar both park a plan in `pendingSnippet`, so the
+            // multi-line preview cannot exist on one route and not the other — the
+            // drift this replaced.
+            .confirmationDialog(L("插入多行片段「\(workspace.pendingSnippet?.snippet.name ?? "")」？"),
+                                isPresented: Binding(get: { workspace.pendingSnippet != nil },
+                                                     set: { if !$0 { workspace.cancelSnippet() } }),
+                                presenting: workspace.pendingSnippet) { plan in
+                Button(L("插入")) {
+                    workspace.confirmSnippet(plan, pageDisplayed: page == .terminal)
+                }
+                Button(L("取消"), role: .cancel) { workspace.cancelSnippet() }
+            } message: { plan in
+                Text(plan.previewText)
+            }
+            // The execution workbench's draft is not replaced behind the user's
+            // back. A prefill that would discard an unsent command asks first, and
+            // cancelling leaves both the command and the target exactly as they were.
+            .confirmationDialog(
+                L("用这条命令替换未提交的草稿？"),
+                isPresented: Binding(get: { workspace.execution.model?.pendingPrefill?.needsConfirmation == true },
+                                     set: { if !$0 { workspace.execution.model?.cancelPrefill() } }),
+                presenting: workspace.execution.model?.pendingPrefill) { prefill in
+                Button(L("替换草稿")) { workspace.execution.model?.applyPrefill(prefill) }
+                Button(L("保留原草稿"), role: .cancel) { workspace.execution.model?.cancelPrefill() }
+            } message: { prefill in
+                // The target is named in full, including when it could not be
+                // mapped: "a local command on poc" is exactly the confusion this
+                // dialog exists to prevent, so the two halves are never summarised
+                // into one line.
+                Text(Self.prefillMessage(prefill,
+                                         current: workspace.execution.model?.singleTarget))
+            }
+    }
+
+    private var observedChrome: some View {
+        confirmationsChrome
+            .onChange(of: workspace.hostRevision) { _, _ in hostAction = nil }
+            // A per-pane header exception belongs to that pane's lifetime. Pruning
+            // from the live pane set covers every path that destroys a pane —
+            // closing one pane, closing a whole tab, or ending everything on quit —
+            // so a stale id can never survive into the next pane that happens to
+            // reuse the slot.
+            .onChange(of: paneIdentities, initial: true) { _, ids in
+                layout.prunePaneHeaders(keeping: Set(ids))
+            }
+            .onChange(of: workspace.approvals.map(\.id), initial: true) { previous, pending in
+                // A new request only updates the count. It never takes the first
+                // responder, and it never writes the user's review preference.
+                guard !pending.isEmpty, !Set(pending).isSubset(of: previous) else { return }
+                // A docked panel may open itself when there is room for it. An
+                // overlay never covers the terminal on its own: that would hide
+                // the very command the request is about.
+                autoOpened = !approvalDocked
+                    && windowPolicy.width >= LayoutWindowPolicy.approvalDockAlone
+            }
+            .onChange(of: workspace.approvals.isEmpty) { _, empty in
+                if empty { autoOpened = false }
+            }
+            // A tapped notification is navigation and nothing else. The route is
+            // consumed once, and the record it names is re-read from the *current*
+            // daemon instance before the window points at it: a banner from a
+            // previous instance names an id that now belongs to something else.
+            .onChange(of: workspace.notifier.pendingRoute, initial: true) { _, route in
+                guard let route else { return }
+                _ = workspace.notifier.takeRoute()
+                locate(route)
+            }
+    }
+
+    var body: some View {
+        observedChrome
+            .task(id: promptPollingRevision) {
+                if promptPollingRevision != nil { await workspace.credentials.pollPrompts() }
+            }
+            .onChange(of: page) { _, current in
+                workspace.tabs.displayed = current == .terminal
+                if current == .terminal { workspace.terminal?.focus() }
+            }
+            .onChange(of: layout.mode) { _, _ in
+                // A mode change must not recreate sessions or move the caret into
+                // another pane; it only re-lays out the chrome.
+                workspace.tabs.displayed = page == .terminal
+            }
     }
 
     private var chrome: some View {

@@ -49,9 +49,12 @@ final class Localization: @unchecked Sendable {
     static let shared = Localization()
     private let lock = NSLock()
     private var cache: [ResolvedLanguage: [String: String]] = [:]
-    private var snapshotLanguage: ResolvedLanguage = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true ? .zhHans : .en
+    // Match the isolated test preferences even before the shared main-actor
+    // preferences have been initialized by a view.
+    private var snapshotLanguage: ResolvedLanguage =
+        AppearancePreferences.isTestProcess ? .zhHans : AppearanceLanguage.system.resolved
 
-    /// Called by AppearancePreferences on every change. Keeps non-main calls
+    /// Called by the shared AppearancePreferences on every change. Keeps non-main calls
     /// (very rare: background formatting) consistent with the UI language.
     func setSnapshotLanguage(_ language: ResolvedLanguage) {
         lock.lock(); snapshotLanguage = language; lock.unlock()
