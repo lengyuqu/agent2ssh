@@ -722,6 +722,21 @@ enum HostCommands {
         /// Import hosts but leave passwords and private keys behind
         #[arg(long)]
         skip_credentials: bool,
+        /// Reconcile previously imported source IDs, with previewed updates.
+        #[arg(long)]
+        incremental: bool,
+        /// Plan token returned by dry-run; required for incremental or selective apply.
+        #[arg(long)]
+        expected_plan: Option<String>,
+        /// Select zero-based source record indexes, comma-separated.
+        #[arg(long, value_delimiter = ',')]
+        select: Option<Vec<usize>>,
+        /// Resolve selected conflicts by updating the existing alias.
+        #[arg(long, value_delimiter = ',')]
+        overwrite_conflict: Vec<usize>,
+        /// Resolve selected conflicts by importing under a separate alias.
+        #[arg(long, value_delimiter = ',')]
+        copy_conflict: Vec<usize>,
         #[arg(long)]
         json: bool,
     },
@@ -2008,6 +2023,14 @@ fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Error: {error:?}");
+            if let Some(suggestions) = cli_host_suggestions(&error) {
+                let lookup = if error.is::<agent2ssh::host_suggestions::RemoteUnknownHost>() {
+                    "agent2ssh --daemon <alias> host list"
+                } else {
+                    "agent2ssh host list"
+                };
+                eprintln!("Hint: {}", suggestions.hint_with_lookup(lookup));
+            }
             if json_requested(std::env::args_os().skip(1)) {
                 println!("{}", failure_json(&error));
             }
@@ -2039,6 +2062,25 @@ fn json_requested(args: impl Iterator<Item = std::ffi::OsString>) -> bool {
 /// `timeout`, ...), from `agent2ssh::error_codes::code_for_message`; the message
 /// is the whole cause chain. Successful output is not wrapped, so existing
 /// consumers keep working: a result is a failure when `ok` is `false`.
+fn cli_host_suggestions(
+    error: &anyhow::Error,
+) -> Option<agent2ssh::host_suggestions::HostSuggestions> {
+    if let Some(error) = error.downcast_ref::<agent2ssh::host_suggestions::RemoteUnknownHost>() {
+        return Some(error.suggestions.clone());
+    }
+    // Only in-process host resolution is allowed to consult the local store.
+    // A remote daemon's error must not list aliases on this machine.
+    if let Some(error) = error.downcast_ref::<agent2ssh::host_suggestions::UnknownHost>() {
+        return Some(agent2ssh::host_suggestions::local_suggestions(&error.name));
+    }
+    if let Some(error) = error.downcast_ref::<agent2ssh::ExecFailure>() {
+        if error.code() == "host_not_found" {
+            return Some(agent2ssh::host_suggestions::local_suggestions(&error.host));
+        }
+    }
+    None
+}
+
 fn failure_json(error: &anyhow::Error) -> String {
     let message = format!("{error:#}");
     let mut detail = serde_json::json!({"code":agent2ssh::error_codes::code_for_message(&message),"message":message});
@@ -2050,6 +2092,12 @@ fn failure_json(error: &anyhow::Error) -> String {
         detail["details"] = serde_json::to_value(failure).unwrap_or_default();
     } else if let Some(timeout) = error.downcast_ref::<agent2ssh::ExecTimedOut>() {
         detail["details"] = serde_json::json!({"stdout":timeout.stdout,"stderr":timeout.stderr,"truncated":timeout.truncated,"dropped_bytes":timeout.dropped_bytes,"process_stopped":timeout.process_stopped,"outcome_unknown":!timeout.process_stopped});
+    }
+    if error.is::<agent2ssh::netcatty_import::ImportPlanChanged>() {
+        detail["code"] = serde_json::json!("import_plan_changed");
+    }
+    if let Some(suggestions) = cli_host_suggestions(error) {
+        detail["host_suggestions"] = serde_json::json!(suggestions);
     }
     serde_json::to_string_pretty(&serde_json::json!({"ok":false,"error":detail}))
         .unwrap_or_else(|_| r#"{"ok":false}"#.to_string())
@@ -2216,14 +2264,21 @@ async fn async_main() -> Result<()> {
                 // If --daemon is set and remote, forward via HTTP
                 if let Some(ref alias) = daemon_alias {
                     if alias != "localhost" {
-                        let (url, token) = get_daemon(alias)?;
-                        let client = reqwest::Client::new();
-                        let mut req = client.get(format!("{}/hosts", url.trim_end_matches('/')));
-                        if let Some(ref t) = token {
-                            req = req.bearer_auth(t);
-                        }
-                        let resp = req.send().await?;
-                        let hosts: Vec<HostProfile> = resp.json().await?;
+                        let (url, token, scope) = get_daemon_with_scope(alias)?;
+                        let token = token
+                            .ok_or_else(|| anyhow::anyhow!("no token for daemon '{alias}'"))?;
+                        let hosts = agent2ssh::remote::remote_hosts(&url, &token)
+                            .await?
+                            .into_iter()
+                            .filter(|host| {
+                                scope.as_ref().is_none_or(|scope| {
+                                    agent2ssh::remote::daemon_scope_allows_host(
+                                        scope, &host.name, &host.tags,
+                                    )
+                                })
+                            })
+                            .map(HostProfile::redacted_for_transport)
+                            .collect();
                         let hosts = filter_hosts(hosts, &filter);
                         if json {
                             println!("{}", serde_json::to_string_pretty(&hosts)?);
@@ -2351,6 +2406,11 @@ async fn async_main() -> Result<()> {
                 dry_run,
                 service,
                 skip_credentials,
+                incremental,
+                expected_plan,
+                select,
+                overwrite_conflict,
+                copy_conflict,
                 json,
             } => {
                 let options = agent2ssh::netcatty_import::ImportOptions {
@@ -2358,6 +2418,11 @@ async fn async_main() -> Result<()> {
                     local_state: None,
                     dry_run,
                     skip_credentials,
+                    incremental,
+                    expected_plan,
+                    selected_indices: select,
+                    overwrite_conflicts: overwrite_conflict,
+                    copy_conflicts: copy_conflict,
                 };
                 let report = agent2ssh::netcatty_import::import_netcatty_core(
                     std::path::Path::new(&path),
@@ -2373,6 +2438,47 @@ async fn async_main() -> Result<()> {
                         report.hosts_skipped_existing.len(),
                         report.hosts_renamed.len()
                     );
+                    println!(
+                        "{prefix}updates: {}, conflicts: {}, failed: {}, not selected: {}",
+                        report.hosts_updated.len(),
+                        report.hosts_conflicts.len(),
+                        report.hosts_failed.len(),
+                        report.hosts_not_selected.len()
+                    );
+                    if report.dry_run {
+                        println!("plan token: {}", report.plan_token);
+                    }
+                    for entry in &report.hosts_dispositions {
+                        println!(
+                            "  #{} {} → {} [{}] {}",
+                            entry.record_index,
+                            entry.source_label,
+                            entry.alias,
+                            entry.disposition,
+                            entry.reason
+                        );
+                        if let Some(target) = &entry.target {
+                            println!(
+                                "    target: {}@{}:{} · group: {}",
+                                target.username.as_deref().unwrap_or("default"),
+                                target.hostname,
+                                target.port,
+                                target.group
+                            );
+                            if let Some(path) = &target.key_path {
+                                println!("    key: {path}");
+                            }
+                            if let Some(jump) = &target.jump_alias {
+                                println!("    jump: {jump}");
+                            }
+                            if let Some(proxy) = &target.proxy_id {
+                                println!("    proxy: {proxy}");
+                            }
+                        }
+                        if !entry.changes.is_empty() {
+                            println!("    fields: {}", entry.changes.join(", "));
+                        }
+                    }
                     if !report.hosts_renamed.is_empty() {
                         for (from, to) in &report.hosts_renamed {
                             println!("  renamed {from} → {to} (alias occupied)");
@@ -2486,7 +2592,58 @@ async fn async_main() -> Result<()> {
                         .await?;
                     if !resp.status().is_success() {
                         let body = resp.text().await.unwrap_or_default();
-                        eprintln!("Remote daemon error: {body}");
+                        let decoded =
+                            serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
+                        let message = decoded["error"].as_str().unwrap_or(&body);
+                        if decoded["timed_out"] != true
+                            && agent2ssh::host_suggestions::is_host_not_found(
+                                decoded["code"].as_str(),
+                                message,
+                            )
+                        {
+                            let suggestions = agent2ssh::host_suggestions::remote_suggestions(
+                                &client,
+                                &url,
+                                &token_val,
+                                &req.host,
+                                |host| {
+                                    scope.as_ref().is_none_or(|scope| {
+                                        agent2ssh::remote::daemon_scope_allows_host(
+                                            scope, &host.name, &host.tags,
+                                        )
+                                    })
+                                },
+                            )
+                            .await;
+                            let message = format!("unknown host profile: {}", req.host);
+                            if json {
+                                let mut detail =
+                                    serde_json::json!({"code":"host_not_found","message":message});
+                                if let Some(suggestions) = suggestions {
+                                    detail["host_suggestions"] = serde_json::json!(suggestions);
+                                }
+                                println!(
+                                    "{}",
+                                    serde_json::to_string_pretty(
+                                        &serde_json::json!({"ok":false,"error":detail})
+                                    )?
+                                );
+                            } else {
+                                eprintln!("Remote daemon error: {message}");
+                                if let Some(suggestions) = suggestions {
+                                    eprintln!(
+                                        "{}",
+                                        suggestions.hint_with_lookup(&format!(
+                                            "agent2ssh --daemon {alias} host list"
+                                        ))
+                                    );
+                                } else {
+                                    eprintln!("List hosts on the configured remote daemon.");
+                                }
+                            }
+                        } else {
+                            eprintln!("Remote daemon error: {body}");
+                        }
                         std::process::exit(1);
                     }
                     let result: agent2ssh::types::ExecResult = resp.json().await?;
@@ -6568,11 +6725,7 @@ fn run_interactive_terminal(host_name: &str, cols: Option<u32>, rows: Option<u32
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Duration;
 
-    let host = agent2ssh::store::load_config()?
-        .hosts
-        .into_iter()
-        .find(|h| h.name == host_name)
-        .ok_or_else(|| anyhow::anyhow!("unknown host profile: {host_name}"))?;
+    let host = agent2ssh::session::resolve_host(host_name)?;
 
     let (cols, rows) = match (cols, rows) {
         (Some(c), Some(r)) => (c.max(1), r.max(1)),

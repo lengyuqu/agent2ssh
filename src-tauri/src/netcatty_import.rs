@@ -43,9 +43,11 @@
 //!
 //! ## What the import keeps, and what it drops
 //!
-//! Kept: name/host/user/port, password, group, tags, jump host (Netcatty host
-//! chains are single-hop here; a longer chain is reported rather than
-//! truncated), private keys, startup command, and command snippets.
+//! Kept: name/host/user/port, password, group, tags, private keys, reusable
+//! SSH identities, inherited connection defaults, startup command and snippets.
+//! Incremental/selective migration verifies that an ordered Netcatty jump
+//! chain can be represented exactly by the target profiles. Legacy full
+//! merges retain first-hop mapping with an explicit longer-chain warning.
 //!
 //! Dropped, and reported: terminal appearance (theme/font/size/charset),
 //! `sftpSudo`, vault notes, and port-forwarding rules — this app has no
@@ -54,10 +56,11 @@
 //! being silently discarded.
 
 use crate::store::{self, store_write_lock};
-use crate::types::{HostGroup, HostProfile};
+use crate::types::{AppConfig, HostGroup, HostProfile, NetcattyOrigin};
 use anyhow::{anyhow, Context, Result};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -75,12 +78,13 @@ const DEFAULT_SAFE_STORAGE_SERVICE: &str = "netcatty Safe Storage";
 /// One host as Netcatty stores it. Only the fields this importer maps are
 /// named; everything else in the record is ignored on purpose, so a Netcatty
 /// upgrade that adds fields does not break the import.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NetcattyHost {
     pub id: String,
     pub label: String,
     pub hostname: String,
+    #[serde(deserialize_with = "deserialize_host_port")]
     pub port: Option<u16>,
     pub username: String,
     pub password: Option<String>,
@@ -88,18 +92,42 @@ pub struct NetcattyHost {
     pub tags: Vec<String>,
     pub identity_file_id: Option<String>,
     pub identity_file_paths: Vec<String>,
+    pub identity_id: Option<String>,
+    pub auth_method: Option<String>,
+    pub auth_policy_version: Option<u8>,
+    pub save_password: Option<bool>,
     pub host_chain: Option<NetcattyHostChain>,
     pub startup_command: Option<String>,
     pub protocol: Option<String>,
+    pub proxy_profile_id: Option<String>,
+    pub proxy_config: Option<serde_json::Value>,
+    pub direct_proxy: Option<bool>,
+    pub proxy: Option<String>,
+    pub host_chaining: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+fn deserialize_host_port<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<u16>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(
+        value
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .unwrap_or(0),
+    ))
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NetcattyHostChain {
     pub host_ids: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NetcattyKey {
     pub id: String,
@@ -108,6 +136,18 @@ pub struct NetcattyKey {
     pub public_key: Option<String>,
     pub passphrase: Option<String>,
     pub file_path: Option<String>,
+    pub certificate: Option<String>,
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NetcattyIdentity {
+    pub id: String,
+    pub username: String,
+    pub auth_method: String,
+    pub password: Option<String>,
+    pub key_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -138,9 +178,11 @@ pub struct NetcattyForwardRule {
 pub struct SyncPayload {
     pub hosts: Vec<NetcattyHost>,
     pub keys: Vec<NetcattyKey>,
+    pub identities: Vec<NetcattyIdentity>,
     pub snippets: Vec<NetcattySnippet>,
     pub custom_groups: Vec<String>,
     pub port_forwarding_rules: Vec<NetcattyForwardRule>,
+    pub group_configs: Vec<serde_json::Value>,
 }
 
 // ── Options and report ───────────────────────────────────────────────────────
@@ -159,6 +201,16 @@ pub struct ImportOptions {
     /// Map hosts but leave `password` and `key_path` empty. Keys referenced by
     /// the backup are then not written either.
     pub skip_credentials: bool,
+    /// Reconcile by stable source record identity rather than creating a new
+    /// alias when a previously imported endpoint changes.
+    pub incremental: bool,
+    /// Bind confirmation to the exact source and target snapshot.
+    pub expected_plan: Option<String>,
+    /// Zero-based source record indexes. None means the whole backup.
+    pub selected_indices: Option<Vec<usize>>,
+    /// Resolve individual conflicts by updating the existing alias or copying.
+    pub overwrite_conflicts: Vec<usize>,
+    pub copy_conflicts: Vec<usize>,
 }
 
 /// One planned/applied disposition per source record, including records that
@@ -167,6 +219,7 @@ pub struct ImportOptions {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostImportDisposition {
+    pub record_index: usize,
     pub source_id: String,
     pub source_label: String,
     pub hostname: String,
@@ -175,7 +228,46 @@ pub struct HostImportDisposition {
     pub alias: String,
     pub disposition: &'static str,
     pub key_id: Option<String>,
+    pub key_path: Option<String>,
+    /// The endpoint that will exist after this action, or the existing
+    /// destination for an unselected/blocked row when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<HostImportTarget>,
     pub jump_alias: Option<String>,
+    pub group: String,
+    pub proxy_profile_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict_alias: Option<String>,
+    pub reason: String,
+    pub changes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostImportTarget {
+    pub alias: String,
+    pub hostname: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub group: String,
+    pub key_path: Option<String>,
+    pub jump_alias: Option<String>,
+    pub proxy_id: Option<String>,
+}
+
+impl From<&HostProfile> for HostImportTarget {
+    fn from(host: &HostProfile) -> Self {
+        Self {
+            alias: host.name.clone(),
+            hostname: host.host.clone(),
+            port: host.port.unwrap_or(22),
+            username: host.user.clone(),
+            group: host.group.clone(),
+            key_path: host.key_path.clone(),
+            jump_alias: host.jump_host.clone(),
+            proxy_id: host.proxy_id.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -183,6 +275,12 @@ pub struct HostImportDisposition {
 pub struct ImportReport {
     pub dry_run: bool,
     pub hosts_planned: usize,
+    pub plan_token: String,
+    pub incremental: bool,
+    pub hosts_updated: Vec<String>,
+    pub hosts_conflicts: Vec<usize>,
+    pub hosts_failed: Vec<usize>,
+    pub hosts_not_selected: Vec<usize>,
     pub hosts_imported: Vec<String>,
     pub hosts_skipped_existing: Vec<String>,
     pub hosts_dispositions: Vec<HostImportDisposition>,
@@ -193,6 +291,7 @@ pub struct ImportReport {
     /// Passwords verified as sealed (`SECRET_REF`) in `hosts.json` after the
     /// write. Zero when the backup carried none.
     pub passwords_sealed: usize,
+    pub passphrases_sealed: usize,
     /// Group ids that had to be registered so the hosts would not be folded
     /// into `default` by the save-time normalizer.
     pub groups_created: Vec<String>,
@@ -206,6 +305,213 @@ pub struct ImportReport {
     pub forwards_not_imported: Vec<String>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("Netcatty import plan changed; preview the source and target again before applying")]
+pub struct ImportPlanChanged;
+
+fn digest<T: Serialize>(value: &T) -> Result<String> {
+    let mut value = serde_json::to_value(value)?;
+    value.sort_all_objects();
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&value)?)))
+}
+
+/// Hash the data that can alter the plan. Private contents never leave this
+/// routine; the public token is a digest of the whole source and target.
+fn target_snapshot(directory: &Path) -> Result<String> {
+    fn include(hash: &mut Sha256, path: &Path) -> Result<()> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => {
+                hash.update([1]);
+                hash.update(meta.len().to_be_bytes());
+                let mut file = std::fs::File::open(path)?;
+                let mut buffer = [0u8; 65536];
+                loop {
+                    let count = file.read(&mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    hash.update(&buffer[..count]);
+                }
+            }
+            Ok(meta) if meta.file_type().is_symlink() => {
+                hash.update([2]);
+                let destination = std::fs::read_link(path)?;
+                hash.update(destination.to_string_lossy().as_bytes());
+                // The destination of a managed key reference can change too.
+                if path.is_file() {
+                    let mut file = std::fs::File::open(path)?;
+                    let mut link_hash = Sha256::new();
+                    let mut buffer = [0u8; 65536];
+                    loop {
+                        let count = file.read(&mut buffer)?;
+                        if count == 0 {
+                            break;
+                        }
+                        link_hash.update(&buffer[..count]);
+                    }
+                    hash.update(link_hash.finalize());
+                }
+            }
+            Ok(_) => hash.update([3]),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => hash.update([0]),
+            Err(error) => return Err(error.into()),
+        }
+        hash.update([0xff]);
+        Ok(())
+    }
+    let mut hash = Sha256::new();
+    for name in ["hosts.json", "secrets.enc", "snippets.json"] {
+        include(&mut hash, &directory.join(name))?;
+    }
+    match std::fs::read_dir(directory.join("keys")) {
+        Ok(entries) => {
+            let mut entries = entries.collect::<std::io::Result<Vec<_>>>()?;
+            entries.sort_by_key(|entry| entry.file_name());
+            for entry in entries {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                hash.update(name.len().to_be_bytes());
+                hash.update(name.as_bytes());
+                include(&mut hash, &entry.path())?;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(hex::encode(hash.finalize()))
+}
+
+fn metadata_digest(host: &HostProfile) -> Result<String> {
+    digest(&(
+        &host.host,
+        &host.user,
+        host.port.unwrap_or(22),
+        &host.group,
+        &host.tags,
+        &host.jump_host,
+        &host.init_command,
+    ))
+}
+fn key_file_digest(path: &str) -> Option<String> {
+    let expanded = crate::path_resolver::expand_tilde(path);
+    let path = Path::new(&expanded);
+    if !path.is_file() {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = file.read(&mut buffer).ok()?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    Some(hex::encode(hash.finalize()))
+}
+
+fn credential_digest(
+    host: &HostProfile,
+    planned_keys: Option<&HashMap<String, String>>,
+) -> Result<Option<String>> {
+    if [&host.password, &host.passphrase]
+        .into_iter()
+        .flatten()
+        .any(|value| crate::secrets::is_secret_ref(value))
+    {
+        return Ok(None);
+    }
+    let key_digest = host.key_path.as_ref().and_then(|path| {
+        planned_keys
+            .and_then(|keys| keys.get(path).cloned())
+            .or_else(|| key_file_digest(path))
+    });
+    Ok(Some(digest(&(
+        &host.key_path,
+        key_digest,
+        &host.password,
+        &host.passphrase,
+    ))?))
+}
+fn source_digest(
+    host: &NetcattyHost,
+    payload: &SyncPayload,
+    options: &ImportOptions,
+) -> Result<String> {
+    let mut record = serde_json::to_value(host)?;
+    if options.skip_credentials {
+        for field in [
+            "password",
+            "identityFileId",
+            "identityFilePaths",
+            "identityId",
+            "authMethod",
+            "authPolicyVersion",
+            "savePassword",
+        ] {
+            record.as_object_mut().expect("host object").remove(field);
+        }
+    }
+    let key = if options.skip_credentials {
+        None
+    } else {
+        host.identity_file_id
+            .as_ref()
+            .and_then(|id| payload.keys.iter().find(|key| &key.id == id))
+    };
+    digest(&(record, key, options.skip_credentials))
+}
+
+fn selected(index: usize, options: &ImportOptions) -> bool {
+    options
+        .selected_indices
+        .as_ref()
+        .is_none_or(|indices| indices.contains(&index))
+}
+
+fn validate_options(count: usize, options: &ImportOptions) -> Result<()> {
+    for index in options
+        .selected_indices
+        .iter()
+        .flatten()
+        .chain(&options.overwrite_conflicts)
+        .chain(&options.copy_conflicts)
+    {
+        if *index >= count {
+            return Err(anyhow!("source record index {index} is out of range"));
+        }
+    }
+    if options
+        .overwrite_conflicts
+        .iter()
+        .any(|index| options.copy_conflicts.contains(index))
+    {
+        return Err(anyhow!("a record cannot use both conflict resolutions"));
+    }
+    if (!options.overwrite_conflicts.is_empty() || !options.copy_conflicts.is_empty())
+        && !options.incremental
+    {
+        return Err(anyhow!("conflict resolution requires incremental mode"));
+    }
+    if options
+        .overwrite_conflicts
+        .iter()
+        .chain(&options.copy_conflicts)
+        .any(|index| !selected(*index, options))
+    {
+        return Err(anyhow!("conflict resolution requires a selected record"));
+    }
+    if !options.dry_run
+        && (options.incremental || options.selected_indices.is_some())
+        && options.expected_plan.is_none()
+    {
+        return Err(anyhow!(
+            "incremental or selective import requires expected_plan from a dry run"
+        ));
+    }
+    Ok(())
+}
+
 // ── Entry point ──────────────────────────────────────────────────────────────
 
 /// Read `path`, decode it, and merge it into the configuration.
@@ -214,18 +520,15 @@ pub struct ImportReport {
 /// conflicting alias and repeated labels get deterministic suffixes so no
 /// distinct source destination is silently omitted.
 pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<ImportReport> {
-    let payload = read_backup(path, options)?;
-
-    // Plan first, write second: a dry run must not touch the key directory.
-    let mut report = ImportReport {
-        dry_run: options.dry_run,
-        hosts_planned: payload.hosts.len(),
-        ..ImportReport::default()
-    };
-
-    // Actual imports plan and apply under the same host/key locks so two
-    // concurrent imports cannot claim the same alias or managed key filename.
-    // Preview takes no write lock and must not create the config/key directory.
+    // Decode once: the token identifies these exact source bytes, not a
+    // second read racing an edit to the selected backup.
+    let raw = Zeroizing::new(
+        std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?,
+    );
+    let mut payload = decode_backup(&raw, path, |bytes| decode_safe_storage(bytes, options))?;
+    let source_issues = resolve_source_dependencies(&mut payload, options);
+    validate_options(payload.hosts.len(), options)?;
     let config_dir = store::config_dir()?;
     let _config_lock = if options.dry_run {
         None
@@ -237,135 +540,372 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
     } else {
         Some(store::lock_config_file(".keys.lock")?)
     };
-    let existing_config = if config_dir.exists() {
-        store::load_config()?
+    let _snippets_lock = if options.dry_run || options.selected_indices.is_some() {
+        None
     } else {
-        crate::types::AppConfig::default()
+        Some(store::lock_config_file(".snippets.lock")?)
     };
-    let key_plan = plan_keys(&payload, options, &mut report, &config_dir.join("keys"))?;
-
-    let (hosts, id_to_name) = plan_hosts(
-        &payload,
-        &key_plan,
-        &existing_config.hosts,
-        options,
-        &mut report,
-    );
-    let groups = plan_groups(&payload, &hosts, &existing_config.groups);
-    report.groups_created = groups.iter().map(|g| g.id.clone()).collect();
-    let snippet_plan = plan_snippets(&payload, &mut report);
-
-    collect_dropped(&payload, &id_to_name, &mut report);
-
-    if options.dry_run {
-        report.hosts_imported = hosts.iter().map(|h| h.name.clone()).collect();
-        report.keys_written = key_plan
+    let target = target_snapshot(&config_dir)?;
+    let hosts_path = config_dir.join("hosts.json");
+    let mut config = if hosts_path.exists() {
+        // A preview binding hashes the file bytes. Read the same file rather
+        // than trusting a metadata-keyed cache after an external edit.
+        store::load_config_from_disk(&hosts_path)?
+    } else {
+        AppConfig::default()
+    };
+    let source_key_paths = payload
+        .hosts
+        .iter()
+        .flat_map(|host| host.identity_file_paths.iter().map(String::as_str))
+        .chain(
+            payload
+                .keys
+                .iter()
+                .filter(|key| key.private_key.trim().is_empty())
+                .filter_map(|key| key.file_path.as_deref()),
+        );
+    let reference_paths: std::collections::BTreeSet<_> = config
+        .hosts
+        .iter()
+        .filter_map(|host| host.key_path.as_deref())
+        .chain(source_key_paths)
+        .map(str::to_owned)
+        .collect();
+    let reference_snapshot = || {
+        reference_paths
             .iter()
-            .filter(|key| key.write)
-            .map(|key| key.name.clone())
-            .collect();
-        report.keys_skipped_existing = key_plan
+            .map(|path| (path, key_file_digest(path)))
+            .collect::<Vec<_>>()
+    };
+    let referenced_keys = if options.skip_credentials {
+        Vec::new()
+    } else {
+        reference_snapshot()
+    };
+    let plan_token = digest(&(
+        hex::encode(Sha256::digest(raw.as_bytes())),
+        target.clone(),
+        options.incremental,
+        options.skip_credentials,
+        &options.service,
+        &options.local_state,
+        &source_issues,
+        &referenced_keys,
+        if options.skip_credentials {
+            Vec::new()
+        } else {
+            config
+                .hosts
+                .iter()
+                .map(|host| {
+                    (
+                        host.password
+                            .as_ref()
+                            .map(|value| crate::secrets::is_secret_ref(value)),
+                        host.passphrase
+                            .as_ref()
+                            .map(|value| crate::secrets::is_secret_ref(value)),
+                    )
+                })
+                .collect::<Vec<_>>()
+        },
+    ))?;
+    if !options.dry_run
+        && options
+            .expected_plan
+            .as_ref()
+            .is_some_and(|expected| expected != &plan_token)
+    {
+        return Err(ImportPlanChanged.into());
+    }
+
+    let mut report = ImportReport {
+        dry_run: options.dry_run,
+        incremental: options.incremental,
+        plan_token,
+        hosts_planned: payload.hosts.len(),
+        ..Default::default()
+    };
+    let key_dir = config_dir.join("keys");
+    let mut key_plan = plan_keys(&payload, options, &mut report, &key_dir)?;
+    if !options.copy_conflicts.is_empty() || !options.overwrite_conflicts.is_empty() {
+        let mut unresolved = options.clone();
+        unresolved.copy_conflicts.clear();
+        unresolved.overwrite_conflicts.clear();
+        let (baseline, _) = plan_hosts(
+            &payload,
+            &key_plan,
+            &config,
+            &unresolved,
+            &source_issues,
+            &mut ImportReport::default(),
+        )?;
+        for index in options
+            .copy_conflicts
             .iter()
-            .filter(|key| !key.write && key.source_path.is_none())
-            .map(|key| key.name.clone())
-            .collect();
-        let snippets = existing_snippet_names();
-        for snippet in &snippet_plan {
-            if snippets.contains(&snippet.name) {
-                report.snippets_skipped_existing.push(snippet.name.clone());
-            } else {
-                report.snippets_imported.push(snippet.name.clone());
+            .chain(&options.overwrite_conflicts)
+        {
+            if baseline[*index].disposition.disposition != "conflict" {
+                return Err(anyhow!("source record {index} is not conflicted in this plan; review the selection again"));
             }
         }
-        return Ok(report);
     }
+    let (plans, id_to_name) = plan_hosts(
+        &payload,
+        &key_plan,
+        &config,
+        options,
+        &source_issues,
+        &mut report,
+    )?;
+    let selected_hosts: Vec<_> = plans
+        .iter()
+        .filter(|plan| matches!(plan.disposition.disposition, "imported" | "updated"))
+        .map(|plan| plan.host.clone())
+        .collect();
+    let groups = plan_groups(
+        &payload,
+        &selected_hosts,
+        &config.groups,
+        options.selected_indices.is_none(),
+    );
+    report.groups_created = groups.iter().map(|group| group.id.clone()).collect();
 
-    // Reject early with import-specific guidance before writing any keys.
-    // The shared save path also rejects an unencrypted password if locked.
-    //
-    // An empty automatic store is ready. Preview never initializes it.
-    let with_password = hosts.iter().filter(|h| h.password.is_some()).count();
-    if with_password > 0 && !crate::secrets::can_store_credentials() {
-        let guidance = if crate::secrets::is_initialized() {
-            "the credential store exists but is locked — export AGENT2SSH_MASTER_PASSWORD \
-             for this command"
+    if options.selected_indices.is_some() || options.incremental {
+        // A selection imports only its necessary key dependencies. Unselected
+        // hosts, snippets and unrelated groups/keys must not change.
+        let needed: HashSet<_> = plans
+            .iter()
+            .filter(|plan| {
+                matches!(
+                    plan.disposition.disposition,
+                    "imported" | "updated" | "skipped_existing"
+                )
+            })
+            .filter_map(|plan| plan.host.key_path.as_deref())
+            .collect();
+        key_plan.retain(|key| {
+            let path = key
+                .source_path
+                .clone()
+                .unwrap_or_else(|| key_dir.join(&key.name));
+            // A whole-backup incremental migration may also import standalone
+            // keys, but must not write a new key for a conflicted/failed row.
+            let standalone = options.selected_indices.is_none()
+                && !payload
+                    .hosts
+                    .iter()
+                    .any(|host| host.identity_file_id.as_deref() == Some(key.id.as_str()));
+            standalone || needed.contains(path.to_string_lossy().as_ref())
+        });
+    }
+    let snippet_plan = if options.selected_indices.is_none() {
+        plan_snippets(&payload, &mut report)
+    } else {
+        Vec::new()
+    };
+    let mut snippets = if snippet_plan.is_empty() {
+        Vec::new()
+    } else {
+        crate::snippets::load_snippets()?
+    };
+    let mut snippets_changed = false;
+    for snippet in snippet_plan {
+        if snippets
+            .iter()
+            .any(|existing| existing.name == snippet.name)
+        {
+            report.snippets_skipped_existing.push(snippet.name);
         } else {
-            "no credential store exists yet — create one with \
-             `agent2ssh secrets set-password`, then export AGENT2SSH_MASTER_PASSWORD"
-        };
-        return Err(anyhow!(
-            "{with_password} host(s) in this backup carry passwords, but {guidance}. \
-             Importing now would write them into hosts.json in plaintext. \
-             Alternatively re-run with --skip-credentials to import everything except \
-             the passwords."
-        ));
+            let snippet = crate::snippets::validate_snippet(snippet)?;
+            report.snippets_imported.push(snippet.name.clone());
+            snippets.push(snippet);
+            snippets_changed = true;
+        }
     }
+    collect_dropped(&payload, &id_to_name, &mut report);
 
-    // Keys are written before the config so a host never points at a file that
-    // does not exist yet. A failure here leaves orphan key files at worst —
-    // harmless, and re-running the import skips names that already exist.
+    let planned_key_digests: HashMap<_, _> = key_plan
+        .iter()
+        .filter(|key| key.source_path.is_none() && key.write)
+        .map(|key| {
+            (
+                key_dir.join(&key.name).display().to_string(),
+                hex::encode(Sha256::digest(key.private_key.as_bytes())),
+            )
+        })
+        .collect();
+    let mut config_changed = !groups.is_empty();
+    for group in groups {
+        if !config.groups.iter().any(|existing| existing.id == group.id) {
+            config.groups.push(group);
+        }
+    }
+    let mut with_password = 0;
+    let mut with_passphrase = 0;
+    let mut credentials_to_verify = Vec::new();
+    for plan in plans {
+        let d = &plan.disposition;
+        match d.disposition {
+            "imported" | "updated" => {
+                if d.disposition == "imported" {
+                    report.hosts_imported.push(d.alias.clone());
+                    if d.alias != sanitize_name(&d.source_label, "netcatty-host") {
+                        report
+                            .hosts_renamed
+                            .push((d.source_label.clone(), d.alias.clone()));
+                    }
+                } else {
+                    report.hosts_updated.push(d.alias.clone());
+                }
+                if d.jump_alias.is_some() {
+                    report.jump_hosts_linked += 1;
+                }
+                let old = config.hosts.iter().find(|host| host.name == plan.host.name);
+                let password_changed = !options.skip_credentials
+                    && plan
+                        .host
+                        .password
+                        .as_ref()
+                        .is_some_and(|password| !crate::secrets::is_secret_ref(password))
+                    && old.and_then(|host| host.password.as_ref()) != plan.host.password.as_ref();
+                let passphrase_changed = !options.skip_credentials
+                    && plan
+                        .host
+                        .passphrase
+                        .as_ref()
+                        .is_some_and(|passphrase| !crate::secrets::is_secret_ref(passphrase))
+                    && old.and_then(|host| host.passphrase.as_ref())
+                        != plan.host.passphrase.as_ref();
+                with_password += usize::from(password_changed);
+                with_passphrase += usize::from(passphrase_changed);
+                if password_changed || passphrase_changed {
+                    credentials_to_verify.push((
+                        d.alias.clone(),
+                        password_changed,
+                        passphrase_changed,
+                    ));
+                }
+                if let Some(current) = config
+                    .hosts
+                    .iter_mut()
+                    .find(|host| host.name == plan.host.name)
+                {
+                    *current = plan.host.clone();
+                } else {
+                    config.hosts.push(plan.host.clone());
+                }
+                config_changed = true;
+            }
+            "skipped_existing" => report.hosts_skipped_existing.push(d.alias.clone()),
+            "conflict" => report.hosts_conflicts.push(d.record_index),
+            "failed" => report.hosts_failed.push(d.record_index),
+            "not_selected" => report.hosts_not_selected.push(d.record_index),
+            _ => unreachable!(),
+        }
+        if plan.link_origin
+            && plan.unique_id
+            && matches!(d.disposition, "imported" | "updated" | "skipped_existing")
+        {
+            let target = if d.disposition == "skipped_existing" {
+                config
+                    .hosts
+                    .iter()
+                    .find(|host| host.name == d.alias)
+                    .unwrap_or(&plan.host)
+            } else {
+                &plan.host
+            };
+            let credentials = if options.skip_credentials {
+                config
+                    .netcatty_origins
+                    .get(&d.source_id)
+                    .and_then(|origin| origin.credential_digest.clone())
+                    .or(credential_digest(target, Some(&planned_key_digests))?)
+            } else {
+                credential_digest(target, Some(&planned_key_digests))?
+            };
+            let next = NetcattyOrigin {
+                alias: d.alias.clone(),
+                source_digest: plan.source_digest,
+                metadata_digest: metadata_digest(target)?,
+                credential_digest: credentials,
+            };
+            if config.netcatty_origins.get(&d.source_id) != Some(&next) {
+                config.netcatty_origins.insert(d.source_id.clone(), next);
+                config_changed = true;
+            }
+        }
+        report.hosts_dispositions.push(plan.disposition);
+    }
     for key in &key_plan {
         if key.source_path.is_some() {
-            // A reference to an external key is not an embedded private key.
             continue;
         }
         if key.write {
-            write_key(key)?;
             report.keys_written.push(key.name.clone());
         } else {
             report.keys_skipped_existing.push(key.name.clone());
         }
     }
 
-    let imported_names: Vec<String> = hosts.iter().map(|h| h.name.clone()).collect();
+    // Detect even a preview racing another writer. In apply mode the normal
+    // config/key/snippet locks remain held until publication.
+    if target_snapshot(&config_dir)? != target
+        || (!options.skip_credentials && reference_snapshot() != referenced_keys)
     {
-        let mut config = existing_config;
-        // Groups first: the normalizer runs over hosts *and* groups together.
-        for group in &groups {
-            if !config.groups.iter().any(|existing| existing.id == group.id) {
-                config.groups.push(group.clone());
-            }
+        return Err(ImportPlanChanged.into());
+    }
+    if options.dry_run {
+        return Ok(report);
+    }
+    if with_password + with_passphrase > 0 && !crate::secrets::can_store_credentials() {
+        return Err(anyhow!("the selected backup records carry credentials, but the credential store is locked; unlock it or use --skip-credentials to import everything except the passwords and passphrases"));
+    }
+
+    for key in &key_plan {
+        if key.source_path.is_none() && key.write {
+            write_key(key)?;
         }
-        for host in &hosts {
-            config.hosts.push(host.clone());
-        }
+    }
+    if config_changed {
         config.hosts.sort_by(|a, b| a.name.cmp(&b.name));
         store::save_config_unlocked(&config)?;
     }
-    report.hosts_imported = imported_names;
-
-    // Verify against the file, not against `load_config`: that function resolves
-    // `SECRET_REF` back to plaintext on load, so it cannot tell a sealed value
-    // from a leaked one. Both legacy and content-tagged references are valid.
-    if with_password > 0 {
-        let path = store::config_dir()?.join("hosts.json");
-        let on_disk = std::fs::read_to_string(&path)
-            .with_context(|| format!("failed to re-read {}", path.display()))?;
-        let disk_config: crate::types::AppConfig = serde_json::from_str(&on_disk)
-            .with_context(|| format!("{} is not valid JSON after saving", path.display()))?;
-        let leaked = disk_config
-            .hosts
+    if with_password + with_passphrase > 0 {
+        let disk: AppConfig =
+            serde_json::from_str(&std::fs::read_to_string(config_dir.join("hosts.json"))?)?;
+        if credentials_to_verify
             .iter()
-            .filter(|h| {
-                h.password
-                    .as_deref()
-                    .is_some_and(|value| !crate::secrets::is_resolvable_secret_ref(value))
+            .any(|(alias, password, passphrase)| {
+                disk.hosts
+                    .iter()
+                    .find(|host| &host.name == alias)
+                    .is_none_or(|host| {
+                        (*password
+                            && !host
+                                .password
+                                .as_deref()
+                                .is_some_and(crate::secrets::is_resolvable_secret_ref))
+                            || (*passphrase
+                                && !host
+                                    .passphrase
+                                    .as_deref()
+                                    .is_some_and(crate::secrets::is_resolvable_secret_ref))
+                    })
             })
-            .count();
-        if leaked > 0 {
+        {
             return Err(anyhow!(
-                "{leaked} password(s) landed in hosts.json in plaintext — the credential store \
-                 accepted the write but did not seal them. Unlock the store, then re-save the \
-                 configuration so the values are migrated."
+                "a credential could not be verified as sealed in hosts.json"
             ));
         }
         report.passwords_sealed = with_password;
+        report.passphrases_sealed = with_passphrase;
     }
-
-    drop(_keys_lock);
-    drop(_config_lock);
-    merge_snippets(&snippet_plan, &mut report)?;
-
+    if snippets_changed {
+        crate::snippets::save_snippets_unlocked(&snippets)?;
+    }
     Ok(report)
 }
 
@@ -401,17 +941,29 @@ fn expand_backup(encoded: &[u8], limit: usize) -> Result<Zeroizing<Vec<u8>>> {
     Ok(json)
 }
 
+#[cfg(test)]
 fn read_backup(path: &Path, options: &ImportOptions) -> Result<SyncPayload> {
     read_backup_with(path, |bytes| decode_safe_storage(bytes, options))
 }
 
+#[cfg(test)]
 fn read_backup_with(
     path: &Path,
     decrypt: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<SyncPayload> {
-    let raw = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    let value: serde_json::Value = serde_json::from_str(&raw)
+    let raw = Zeroizing::new(
+        std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?,
+    );
+    decode_backup(&raw, path, decrypt)
+}
+
+fn decode_backup(
+    raw: &str,
+    path: &Path,
+    decrypt: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<SyncPayload> {
+    let value: serde_json::Value = serde_json::from_str(raw)
         .with_context(|| format!("{} is not valid JSON", path.display()))?;
 
     // A broken envelope must not be accepted as an empty bare SyncPayload.
@@ -882,6 +1434,240 @@ fn default_local_state_path() -> Result<PathBuf> {
 }
 
 // ── Planning ─────────────────────────────────────────────────────────────────
+// Resolve the subset of Netcatty's inherited settings used by the importer.
+// The source stores group defaults separately, walking root → child. A host
+// can explicitly choose a direct proxy or a different identity.
+fn group_defaults(group: &str, configs: &[serde_json::Value]) -> Result<NetcattyHost> {
+    const AUTH_FIELDS: &[&str] = &[
+        "username",
+        "password",
+        "savePassword",
+        "authMethod",
+        "identityFileId",
+        "identityFilePaths",
+    ];
+    let mut merged = serde_json::Map::new();
+    let mut path = String::new();
+    for component in group.split('/').filter(|part| !part.is_empty()) {
+        if !path.is_empty() {
+            path.push('/');
+        }
+        path.push_str(component);
+        let Some(config) = configs
+            .iter()
+            .rev()
+            .find(|config| config["path"] == path)
+            .and_then(serde_json::Value::as_object)
+        else {
+            continue;
+        };
+        if config.contains_key("identityId")
+            || (AUTH_FIELDS.iter().any(|field| config.contains_key(*field))
+                && merged.remove("identityId").is_some())
+        {
+            for field in AUTH_FIELDS {
+                merged.remove(*field);
+            }
+        }
+        let direct = config
+            .get("directProxy")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        if direct {
+            merged.remove("proxyProfileId");
+            merged.remove("proxyConfig");
+        } else if config.contains_key("proxyProfileId") || config.contains_key("proxyConfig") {
+            merged.remove("directProxy");
+            merged.remove("proxyProfileId");
+            merged.remove("proxyConfig");
+        }
+        for (field, value) in config {
+            if direct && matches!(field.as_str(), "proxyProfileId" | "proxyConfig") {
+                continue;
+            }
+            if !value.is_null() {
+                merged.insert(field.clone(), value.clone());
+            }
+        }
+    }
+    Ok(serde_json::from_value(serde_json::Value::Object(merged))?)
+}
+
+fn resolve_source_dependencies(
+    payload: &mut SyncPayload,
+    options: &ImportOptions,
+) -> Vec<Vec<String>> {
+    let mut issues = Vec::with_capacity(payload.hosts.len());
+    for host in &mut payload.hosts {
+        let mut row = Vec::new();
+        host.identity_file_id = host
+            .identity_file_id
+            .take()
+            .filter(|id| !id.trim().is_empty());
+        host.proxy_profile_id = host
+            .proxy_profile_id
+            .take()
+            .filter(|id| !id.trim().is_empty());
+        host.auth_method = host
+            .auth_method
+            .take()
+            .filter(|method| !method.trim().is_empty());
+        host.identity_file_paths
+            .retain(|path| !path.trim().is_empty());
+        if let Some(group) = host.group.as_deref() {
+            match group_defaults(group, &payload.group_configs) {
+                Ok(defaults) => {
+                    host.port = host.port.or(defaults.port);
+                    host.protocol = host.protocol.take().or(defaults.protocol);
+                    host.host_chain = host.host_chain.take().or(defaults.host_chain);
+                    host.startup_command = host.startup_command.take().or(defaults.startup_command);
+                    if host.direct_proxy != Some(true)
+                        && host.proxy_profile_id.is_none()
+                        && host.proxy_config.is_none()
+                        && defaults.direct_proxy != Some(true)
+                    {
+                        host.proxy_profile_id = defaults.proxy_profile_id;
+                        host.proxy_config = defaults.proxy_config;
+                    }
+                    let manual = (!host.username.trim().is_empty()
+                        && host.username.trim() != "root")
+                        || host.password.is_some()
+                        || host.save_password == Some(false)
+                        || host.identity_file_id.is_some()
+                        || !host.identity_file_paths.is_empty()
+                        || (host.auth_policy_version == Some(1) && host.auth_method.is_some());
+                    let own_identity = host.identity_id.as_deref().is_some_and(|id| !id.is_empty());
+                    let inherited_identity = defaults
+                        .identity_id
+                        .as_deref()
+                        .is_some_and(|id| !id.is_empty());
+                    if !(own_identity
+                        || inherited_identity
+                            && (host.identity_id.as_deref() == Some("") || manual))
+                    {
+                        if host.username.trim().is_empty() {
+                            host.username = defaults.username;
+                        }
+                        if host.save_password != Some(false) && host.password.is_none() {
+                            host.password = defaults.password;
+                        }
+                        host.identity_id = host.identity_id.take().or(defaults.identity_id);
+                        host.identity_file_id =
+                            host.identity_file_id.take().or(defaults.identity_file_id);
+                        if host.identity_file_paths.is_empty() {
+                            host.identity_file_paths = defaults.identity_file_paths;
+                        }
+                        host.auth_method = host.auth_method.take().or(defaults.auth_method);
+                    }
+                }
+                Err(_) => row.push(
+                    "invalid group defaults; review the inherited connection settings".into(),
+                ),
+            }
+        }
+        if host.direct_proxy == Some(true) {
+            host.proxy_profile_id = None;
+            host.proxy_config = None;
+            host.proxy = None;
+        }
+        if host
+            .proxy_profile_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+            || host.proxy_config.is_some()
+            || host.proxy.as_deref().is_some_and(|proxy| !proxy.is_empty())
+        {
+            row.push("proxy relationship is unsupported; review the source route".into());
+        }
+        if host.host_chain.is_none()
+            && host
+                .host_chaining
+                .as_deref()
+                .is_some_and(|id| !id.is_empty())
+        {
+            row.push(
+                "legacy jump-host relationship is unsupported; review the source route".into(),
+            );
+        }
+        if let Some(id) = host.identity_id.as_deref().filter(|id| !id.is_empty()) {
+            let mut identities = payload
+                .identities
+                .iter()
+                .filter(|identity| identity.id == id);
+            match (identities.next(), identities.next()) {
+                (Some(identity), None) => {
+                    if !identity.username.trim().is_empty() {
+                        host.username = identity.username.clone();
+                    }
+                    if identity.auth_method == "password" {
+                        host.identity_file_id = None;
+                        host.identity_file_paths.clear();
+                    } else if let Some(key_id) = &identity.key_id {
+                        host.identity_file_id = Some(key_id.clone());
+                        host.identity_file_paths.clear();
+                    }
+                    host.password = identity.password.clone().or_else(|| host.password.take());
+                    if !options.skip_credentials && identity.auth_method == "certificate" {
+                        row.push("referenced SSH identity requires a certificate; configure it separately".into());
+                    }
+                }
+                _ => row.push("referenced SSH identity is missing or ambiguous".into()),
+            }
+        }
+        if (strict_migration(options) || host.auth_policy_version == Some(1))
+            && host.auth_method.as_deref() == Some("password")
+            && host.identity_id.as_deref().is_none_or(str::is_empty)
+        {
+            host.identity_file_id = None;
+            host.identity_file_paths.clear();
+        }
+        if !options.skip_credentials {
+            if host.identity_file_id.is_none() || !strict_migration(options) {
+                if host.identity_file_paths.len() > 1 {
+                    row.push(
+                        "multiple identity file paths cannot be represented by one host key".into(),
+                    );
+                }
+                if let Some(path) = host.identity_file_paths.first() {
+                    if !Path::new(&crate::path_resolver::expand_tilde(path)).is_file() {
+                        row.push("referenced identity file is unavailable on this machine".into());
+                    }
+                }
+            }
+            if let Some(id) = &host.identity_file_id {
+                let mut keys = payload.keys.iter().filter(|key| &key.id == id);
+                match (keys.next(), keys.next()) {
+                    (Some(key), None) => {
+                        if key
+                            .certificate
+                            .as_ref()
+                            .is_some_and(|certificate| !certificate.is_empty())
+                            || key.category.as_deref() == Some("certificate")
+                        {
+                            row.push("referenced SSH certificate is unsupported".into());
+                        }
+                        if key.private_key.trim().is_empty()
+                            && key.file_path.as_ref().is_none_or(|path| {
+                                !Path::new(&crate::path_resolver::expand_tilde(path)).is_file()
+                            })
+                        {
+                            row.push(
+                                "referenced key material is unavailable on this machine".into(),
+                            );
+                        }
+                    }
+                    _ => row.push("referenced key ID is missing or ambiguous".into()),
+                }
+            }
+        }
+        issues.push(row);
+    }
+    issues
+}
+
+fn strict_migration(options: &ImportOptions) -> bool {
+    options.incremental || options.selected_indices.is_some()
+}
 
 struct PlannedKey {
     /// Netcatty's key id, kept so a host's `identityFileId` resolves to the
@@ -890,6 +1676,7 @@ struct PlannedKey {
     name: String,
     private_key: String,
     public_key: Option<String>,
+    passphrase: Option<String>,
     /// Set when the backup referenced an on-disk key instead of embedding it.
     source_path: Option<PathBuf>,
     write: bool,
@@ -928,16 +1715,25 @@ fn plan_keys(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashSet::new(),
         Err(error) => return Err(error.into()),
     };
-    let mut occupied = existing.clone();
-    // An orphan public half also occupies its pair's alias.
+    // Reserve both halves of every pair and compare case-insensitively, so
+    // one plan is safe on case-insensitive macOS/Windows filesystems too.
+    let mut occupied: HashSet<String> = existing.iter().map(|name| name.to_lowercase()).collect();
     for name in &existing {
-        if let Some(name) = name.strip_suffix(".pub") {
+        if let Some(name) = name.to_lowercase().strip_suffix(".pub") {
             occupied.insert(name.to_owned());
         }
     }
     let mut assigned = HashSet::new();
     let mut planned = Vec::new();
+    let mut seen_ids = HashSet::new();
     for key in &payload.keys {
+        if !key.id.is_empty() && !seen_ids.insert(key.id.as_str()) {
+            report.warnings.push(format!(
+                "duplicate source key ID '{}'; dependencies use its first planned key",
+                key.id
+            ));
+        }
+
         let embedded = !key.private_key.trim().is_empty();
         if !embedded && key.file_path.is_none() {
             report.warnings.push(format!(
@@ -946,7 +1742,32 @@ fn plan_keys(
             ));
             continue;
         }
-        let base = sanitize_name(&key.label, "netcatty-key");
+        let original_base = sanitize_name(&key.label, "netcatty-key");
+        let mut base: String = original_base
+            .chars()
+            .map(|character| {
+                if matches!(character, ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                    '-'
+                } else {
+                    character
+                }
+            })
+            .collect();
+        let stem = base
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (stem.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.as_bytes()[3].is_ascii_digit())
+        {
+            base = format!("key-{base}");
+        }
+        if base.to_lowercase().ends_with(".pub") {
+            base.push_str("-key");
+        }
         if !embedded
             && key
                 .file_path
@@ -959,24 +1780,41 @@ fn plan_keys(
             ));
         }
         let (name, write) = if embedded {
-            let matching = suffixed_aliases(&base, existing.iter().map(String::as_str))
-                .into_iter()
-                .find(|name| {
-                    !assigned.contains(*name)
-                        && std::fs::read_to_string(directory.join(name))
-                            .is_ok_and(|current| current.trim() == key.private_key.trim())
-                });
+            let mut candidates = suffixed_aliases(&base, existing.iter().map(String::as_str));
+            if base != original_base {
+                candidates.extend(suffixed_aliases(
+                    &original_base,
+                    existing.iter().map(String::as_str),
+                ));
+            }
+            let matching = candidates.into_iter().find(|name| {
+                !assigned.contains(&name.to_lowercase())
+                    && std::fs::read_to_string(directory.join(name))
+                        .is_ok_and(|current| current.trim() == key.private_key.trim())
+            });
             let chosen = matching
                 .map(str::to_owned)
-                .unwrap_or_else(|| unique_name(&base, &occupied));
+                .unwrap_or_else(|| unique_key_name(&base, &occupied));
             if chosen != base && matching.is_none() {
                 report.warnings.push(format!(
                     "key '{}' conflicts with an existing name; imported as '{}'",
                     key.label, chosen
                 ));
             }
-            occupied.insert(chosen.clone());
-            assigned.insert(chosen.clone());
+            occupied.insert(chosen.to_lowercase());
+            occupied.insert(format!("{}.pub", chosen.to_lowercase()));
+            assigned.insert(chosen.to_lowercase());
+            if matching.is_some()
+                && key.public_key.as_ref().is_some_and(|public| {
+                    std::fs::read_to_string(directory.join(format!("{chosen}.pub")))
+                        .is_ok_and(|current| current.trim() != public.trim())
+                })
+            {
+                report.warnings.push(format!(
+                    "key '{}' has a different existing public half; kept existing pair",
+                    key.label
+                ));
+            }
             (chosen, matching.is_none())
         } else {
             (base, false)
@@ -986,6 +1824,7 @@ fn plan_keys(
             name,
             private_key: key.private_key.clone(),
             public_key: key.public_key.clone(),
+            passphrase: key.passphrase.clone().filter(|value| !value.is_empty()),
             source_path: if embedded {
                 None
             } else {
@@ -997,21 +1836,83 @@ fn plan_keys(
     Ok(planned)
 }
 
-fn write_key(key: &PlannedKey) -> Result<()> {
-    let dir = store::config_dir()?.join("keys");
-    std::fs::create_dir_all(&dir)?;
-    let private_path = dir.join(&key.name);
-    store::write_private_text(&private_path, &key.private_key)
-        .with_context(|| format!("failed to write {}", private_path.display()))?;
-    if let Some(public) = &key.public_key {
-        let public_path = dir.join(format!("{}.pub", key.name));
-        std::fs::write(&public_path, format!("{}\n", public.trim()))
-            .with_context(|| format!("failed to write {}", public_path.display()))?;
+fn unique_key_name(base: &str, occupied: &HashSet<String>) -> String {
+    for suffix in 1usize.. {
+        let candidate = if suffix == 1 {
+            base.to_owned()
+        } else {
+            format!("{base}-{suffix}")
+        };
+        let folded = candidate.to_lowercase();
+        if !occupied.contains(&folded) && !occupied.contains(&format!("{folded}.pub")) {
+            return candidate;
+        }
     }
-    Ok(())
+    unreachable!()
 }
 
-/// Compare the first represented jump hop recursively, as well as a source
+fn write_key(key: &PlannedKey) -> Result<()> {
+    crate::keys::publish_imported_key_locked(&key.name, &key.private_key, key.public_key.as_deref())
+        .with_context(|| format!("failed to publish imported key '{}'", key.name))
+}
+
+fn selected_source_key<'a>(
+    host: &NetcattyHost,
+    keys: &'a HashMap<&str, &PlannedKey>,
+    key_dir: &Path,
+    options: &ImportOptions,
+) -> (Option<String>, Option<&'a PlannedKey>) {
+    if options.skip_credentials {
+        return (None, None);
+    }
+    let referenced = host
+        .identity_file_id
+        .as_deref()
+        .and_then(|id| keys.get(id).copied());
+    if !strict_migration(options) || referenced.is_none() {
+        if let Some(path) = host.identity_file_paths.first() {
+            return (Some(path.clone()), None);
+        }
+    }
+    let path = referenced.map(|key| {
+        key.source_path
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| key_dir.join(&key.name).display().to_string())
+    });
+    (path, referenced)
+}
+
+fn host_endpoint_matches(
+    source: &NetcattyHost,
+    existing: &HostProfile,
+    options: &ImportOptions,
+    keys: &HashMap<&str, &PlannedKey>,
+    key_dir: Option<&Path>,
+) -> bool {
+    if existing.host != source.hostname.trim()
+        || existing.port.unwrap_or(22) != source.port.unwrap_or(22)
+        || existing.user != non_empty(&source.username)
+        || existing.proxy_id.is_some()
+    {
+        return false;
+    }
+    if !options.skip_credentials {
+        let source_key = selected_source_key(
+            source,
+            keys,
+            key_dir.unwrap_or_else(|| Path::new("")),
+            options,
+        )
+        .0;
+        if source_key.is_some() && existing.key_path != source_key {
+            return false;
+        }
+    }
+    true
+}
+
+/// Compare the represented jump route as well as a source
 /// key reference when present. Distinct connection routes must not be skipped
 /// merely because they share an alias, endpoint and login name.
 #[allow(clippy::too_many_arguments)]
@@ -1024,37 +1925,41 @@ fn host_route_matches<'a>(
     keys: &HashMap<&str, &PlannedKey>,
     key_dir: Option<&Path>,
 ) -> bool {
-    let mut seen = HashSet::new();
-    loop {
-        if existing.host != source.hostname
-            || existing.port.unwrap_or(22) != source.port.unwrap_or(22)
-            || existing.user != non_empty(&source.username)
-            || existing.proxy_id.is_some()
-        {
-            return false;
-        }
-        if !options.skip_credentials {
-            let source_key = source.identity_file_paths.first().cloned().or_else(|| {
-                source
-                    .identity_file_id
-                    .as_deref()
-                    .and_then(|id| keys.get(id))
-                    .map(|key| {
-                        key.source_path
-                            .as_ref()
-                            .map(|path| path.display().to_string())
-                            .unwrap_or_else(|| {
-                                key_dir
-                                    .map(|directory| {
-                                        directory.join(&key.name).display().to_string()
-                                    })
-                                    .unwrap_or_else(|| key.name.clone())
-                            })
-                    })
-            });
-            if source_key.is_some() && existing.key_path != source_key {
+    if strict_migration(options) {
+        let chain = source
+            .host_chain
+            .as_ref()
+            .map(|chain| chain.host_ids.as_slice())
+            .unwrap_or_default();
+        let mut expected = std::iter::once(source).chain(chain.iter().rev().filter_map(|id| {
+            payload
+                .hosts
+                .iter()
+                .find(|host| !host.id.is_empty() && host.id == *id)
+        }));
+        // The chain is ordered from the client to the target in Netcatty.
+        // Compare each target-side hop and require the first hop to be direct.
+        let mut current = Some(existing);
+        let mut matched = 0;
+        while let (Some(source), Some(candidate)) = (expected.next(), current) {
+            if !host_endpoint_matches(source, candidate, options, keys, key_dir) {
                 return false;
             }
+            matched += 1;
+            current = candidate
+                .jump_host
+                .as_deref()
+                .and_then(|name| by_name.get(name).copied());
+            if matched == chain.len() + 1 {
+                return candidate.jump_host.is_none();
+            }
+        }
+        return false;
+    }
+    let mut seen = HashSet::new();
+    loop {
+        if !host_endpoint_matches(source, existing, options, keys, key_dir) {
+            return false;
         }
         // A cyclic/overlong source route is still the same imported record
         // when re-imported; connection validation rejects unusable chains.
@@ -1087,35 +1992,199 @@ fn host_route_matches<'a>(
 
 /// Build the host profiles and the id→final-name map a jump host resolves
 /// through.
+struct HostPlan {
+    host: HostProfile,
+    disposition: HostImportDisposition,
+    source_digest: String,
+    unique_id: bool,
+    link_origin: bool,
+}
+
+// The planner supplies both the source and the resolved key/jump mappings.
+fn desired_host(
+    host: &NetcattyHost,
+    name: String,
+    key_by_id: &HashMap<&str, &PlannedKey>,
+    key_dir: &Path,
+    id_to_name: &HashMap<String, String>,
+    options: &ImportOptions,
+    report: &mut ImportReport,
+) -> HostProfile {
+    let (key_path, key) = selected_source_key(host, key_by_id, key_dir, options);
+    let passphrase = key.and_then(|key| key.passphrase.clone());
+    if !options.skip_credentials && key.is_some() && !host.identity_file_paths.is_empty() {
+        report.warnings.push(format!(
+            "host '{}' uses its referenced key; additional identity file paths are not imported",
+            host.label
+        ));
+    }
+    let jump_host = host
+        .host_chain
+        .as_ref()
+        .and_then(|chain| {
+            if strict_migration(options) {
+                chain.host_ids.last()
+            } else {
+                chain.host_ids.first()
+            }
+        })
+        .and_then(|id| id_to_name.get(id))
+        .cloned();
+    if let Some(chain) = &host.host_chain {
+        for id in chain
+            .host_ids
+            .iter()
+            .filter(|id| !id_to_name.contains_key(*id))
+        {
+            report.warnings.push(format!(
+                "host '{}' references missing jump host id '{id}'",
+                host.label
+            ));
+        }
+        if chain.host_ids.len() > 1 && !strict_migration(options) {
+            report.warnings.push(format!(
+                "host '{}' has a {}-hop chain; only the first hop can be mapped",
+                host.label,
+                chain.host_ids.len()
+            ));
+        }
+    }
+    if host.proxy_profile_id.is_some() || host.proxy_config.is_some() {
+        report.warnings.push(format!(
+            "host '{}' has a Netcatty proxy relationship that is not imported",
+            host.label
+        ));
+    }
+    HostProfile {
+        ai_allowed: true,
+        name,
+        host: host.hostname.trim().to_owned(),
+        user: non_empty(&host.username),
+        port: host.port,
+        key_path,
+        password: if options.skip_credentials {
+            None
+        } else {
+            host.password.clone().filter(|value| !value.is_empty())
+        },
+        jump_host,
+        proxy_id: None,
+        risk_override: None,
+        tags: host.tags.clone(),
+        group: host
+            .group
+            .as_deref()
+            .and_then(non_empty)
+            .unwrap_or_else(crate::types::default_host_group),
+        env: None,
+        role: None,
+        owner: None,
+        init_command: host
+            .startup_command
+            .clone()
+            .filter(|value| !value.trim().is_empty()),
+        passphrase,
+    }
+}
+
+fn merge_imported_host(
+    existing: &HostProfile,
+    mut desired: HostProfile,
+    skip_credentials: bool,
+) -> HostProfile {
+    // Preserve application-owned fields and any credential not supplied by
+    // the source. A changed key must not inherit the previous key's passphrase.
+    desired.ai_allowed = existing.ai_allowed;
+    desired.risk_override = existing.risk_override;
+    desired.proxy_id = existing.proxy_id.clone();
+    desired.env = existing.env.clone();
+    desired.role = existing.role.clone();
+    desired.owner = existing.owner.clone();
+    if skip_credentials {
+        desired.key_path = existing.key_path.clone();
+        desired.password = existing.password.clone();
+        desired.passphrase = existing.passphrase.clone();
+    } else {
+        if desired.password.is_none() {
+            desired.password = existing.password.clone();
+        }
+        if desired.key_path.is_none() {
+            desired.key_path = existing.key_path.clone();
+        }
+        if desired.passphrase.is_none() && desired.key_path == existing.key_path {
+            desired.passphrase = existing.passphrase.clone();
+        }
+    }
+    desired
+}
+
+fn changed_fields(old: &HostProfile, new: &HostProfile) -> Vec<String> {
+    let mut fields = Vec::new();
+    for (name, changed) in [
+        ("host", old.host != new.host),
+        ("port", old.port.unwrap_or(22) != new.port.unwrap_or(22)),
+        ("user", old.user != new.user),
+        ("key", old.key_path != new.key_path),
+        ("password", old.password != new.password),
+        ("passphrase", old.passphrase != new.passphrase),
+        ("group", old.group != new.group),
+        ("tags", old.tags != new.tags),
+        ("jump_host", old.jump_host != new.jump_host),
+        ("startup_command", old.init_command != new.init_command),
+    ] {
+        if changed {
+            fields.push(name.into());
+        }
+    }
+    fields
+}
+
 fn plan_hosts(
     payload: &SyncPayload,
     keys: &[PlannedKey],
-    existing: &[HostProfile],
+    config: &AppConfig,
     options: &ImportOptions,
+    source_issues: &[Vec<String>],
     report: &mut ImportReport,
-) -> (Vec<HostProfile>, HashMap<String, String>) {
-    let key_by_id: HashMap<&str, &PlannedKey> = keys
-        .iter()
-        .map(|planned| (planned.id.as_str(), planned))
-        .collect();
-    let key_dir = store::config_dir().map(|d| d.join("keys")).ok();
+) -> Result<(Vec<HostPlan>, HashMap<String, String>)> {
+    let mut key_by_id = HashMap::new();
+    for key in keys.iter().filter(|key| !key.id.is_empty()) {
+        key_by_id.entry(key.id.as_str()).or_insert(key);
+    }
 
-    // A matching destination is an existing import; an alias alone is not
-    // enough. Reserve each name once per source record so repeated labels
-    // and repeated imports get the same deterministic suffixes.
-    let mut id_to_name: HashMap<String, String> = HashMap::new();
+    let key_dir = store::config_dir()?.join("keys");
+    let existing = &config.hosts;
     let by_name: HashMap<_, _> = existing
         .iter()
         .map(|host| (host.name.as_str(), host))
         .collect();
-    let mut assigned = HashSet::new();
-    let mut planned_names = Vec::with_capacity(payload.hosts.len());
+    let mut counts = HashMap::new();
     for host in &payload.hosts {
+        *counts.entry(host.id.as_str()).or_insert(0usize) += 1;
+    }
+    let unique =
+        |host: &NetcattyHost| !host.id.is_empty() && counts.get(host.id.as_str()) == Some(&1);
+    let origin_aliases: HashSet<_> = config
+        .netcatty_origins
+        .values()
+        .map(|origin| origin.alias.clone())
+        .collect();
+    let mut assigned = HashSet::new();
+    let mut names = Vec::new();
+    let mut id_to_name = HashMap::new();
+    for (index, host) in payload.hosts.iter().enumerate() {
         let base = sanitize_name(&host.label, "netcatty-host");
+        let origin = if unique(host) {
+            config.netcatty_origins.get(&host.id)
+        } else {
+            None
+        };
         let matching = suffixed_aliases(&base, by_name.keys().copied())
             .into_iter()
             .find(|name| {
                 !assigned.contains(*name)
+                    && (!origin_aliases.contains(*name)
+                        || origin.is_some_and(|origin| origin.alias == *name))
                     && host_route_matches(
                         host,
                         by_name[*name],
@@ -1123,138 +2192,341 @@ fn plan_hosts(
                         &by_name,
                         options,
                         &key_by_id,
-                        key_dir.as_deref(),
+                        Some(&key_dir),
                     )
             });
-        let name = if let Some(existing) = matching {
-            existing.to_owned()
+        let copy = options.copy_conflicts.contains(&index);
+        let overwrite = options.overwrite_conflicts.contains(&index);
+        let recorded = if options.incremental {
+            origin.map(|origin| origin.alias.as_str())
         } else {
-            let mut taken: HashSet<String> = by_name.keys().map(|name| name.to_string()).collect();
-            taken.extend(assigned.iter().cloned());
+            None
+        };
+        let conflict_alias = recorded
+            .or(matching)
+            .or_else(|| by_name.contains_key(base.as_str()).then_some(base.as_str()));
+        let mut taken: HashSet<String> = by_name.keys().map(|name| name.to_string()).collect();
+        taken.extend(assigned.iter().cloned());
+        taken.extend(origin_aliases.iter().cloned());
+        let proposed = if copy {
+            unique_name(&base, &taken)
+        } else if let Some(alias) = recorded {
+            if !assigned.contains(alias) {
+                alias.to_owned()
+            } else {
+                unique_name(&base, &taken)
+            }
+        } else if let Some(alias) = matching {
+            alias.to_owned()
+        } else if overwrite
+            && !assigned.contains(&base)
+            && !origin_aliases.contains(&base)
+            && by_name.contains_key(base.as_str())
+        {
+            base.clone()
+        } else {
             unique_name(&base, &taken)
         };
-        assigned.insert(name.clone());
-        if name != base && !by_name.contains_key(name.as_str()) {
-            report
-                .hosts_renamed
-                .push((host.label.clone(), name.clone()));
-        }
+        assigned.insert(proposed.clone());
         if !host.id.is_empty() {
             if id_to_name.contains_key(&host.id) {
                 report.warnings.push(format!(
-                    "duplicate source host id '{}' (label '{}'); dependencies use its first record",
+                    "duplicate source host id '{}' (label '{}'); dependencies use the first record",
                     host.id, host.label
                 ));
             } else {
-                id_to_name.insert(host.id.clone(), name.clone());
+                id_to_name.insert(host.id.clone(), proposed.clone());
             }
         }
-        planned_names.push(name);
+        names.push((
+            proposed,
+            conflict_alias.map(str::to_owned),
+            base,
+            matching.is_some(),
+        ));
     }
-
-    let mut profiles = Vec::new();
-    for (host, name) in payload.hosts.iter().zip(planned_names) {
-        let existing = by_name.contains_key(name.as_str());
-        let mut key_path = None;
-        if !options.skip_credentials {
-            // An explicit path wins: it is what the user's own ssh setup reads.
-            if let Some(path) = host.identity_file_paths.first() {
-                key_path = Some(path.clone());
-            } else if let Some(id) = &host.identity_file_id {
-                match key_by_id.get(id.as_str()) {
-                    Some(planned) => {
-                        key_path = Some(match &planned.source_path {
-                            Some(source) => source.display().to_string(),
-                            None => key_dir
-                                .as_ref()
-                                .map(|d| d.join(&planned.name).display().to_string())
-                                .unwrap_or_else(|| planned.name.clone()),
-                        });
+    let mut plans = Vec::new();
+    for (index, (host, (name, conflict_alias, _base, matched))) in
+        payload.hosts.iter().zip(names).enumerate()
+    {
+        let source_digest = source_digest(host, payload, options)?;
+        let origin = if unique(host) {
+            config.netcatty_origins.get(&host.id)
+        } else {
+            None
+        };
+        let current = by_name.get(name.as_str()).copied();
+        let desired = desired_host(
+            host,
+            name.clone(),
+            &key_by_id,
+            &key_dir,
+            &id_to_name,
+            options,
+            report,
+        );
+        let mut profile = if let Some(current) = current {
+            merge_imported_host(current, desired, options.skip_credentials)
+        } else {
+            desired
+        };
+        let mut changes = current
+            .map(|current| changed_fields(current, &profile))
+            .unwrap_or_else(|| vec!["new_host".into()]);
+        let mut link_origin = false;
+        let (disposition, reason) = if !selected(index, options) {
+            ("not_selected", "source record not selected".into())
+        } else if host.hostname.trim().is_empty() || host.port == Some(0) {
+            ("failed", "missing address or invalid port".into())
+        } else if host
+            .protocol
+            .as_deref()
+            .is_some_and(|protocol| !protocol.is_empty() && !protocol.eq_ignore_ascii_case("ssh"))
+        {
+            ("failed", "source protocol is not SSH".into())
+        } else if !options.skip_credentials
+            && host
+                .password
+                .as_deref()
+                .is_some_and(crate::secrets::is_secret_ref)
+        {
+            (
+                "failed",
+                "source password is an unusable stored credential reference".into(),
+            )
+        } else if strict_migration(options) && !source_issues[index].is_empty() {
+            ("failed", source_issues[index].join("; "))
+        } else if options.incremental && !unique(host) {
+            (
+                "failed",
+                "missing or duplicate source ID cannot be bound to an incremental record".into(),
+            )
+        } else if !options.incremental {
+            link_origin =
+                unique(host) && origin.is_none() && (current.is_none() || changes.is_empty());
+            if current.is_some() {
+                (
+                    "skipped_existing",
+                    "equivalent connection route already exists".into(),
+                )
+            } else {
+                ("imported", "new source record".into())
+            }
+        } else if options.copy_conflicts.contains(&index) && current.is_none() {
+            link_origin = unique(host);
+            (
+                "imported",
+                "explicit conflict resolution: import as a separate alias".into(),
+            )
+        } else if let Some(origin) = origin {
+            if let Some(current) = current {
+                if origin.alias != name {
+                    (
+                        "conflict",
+                        "recorded alias is assigned to another source record".into(),
+                    )
+                } else if origin.source_digest == source_digest {
+                    (
+                        "skipped_existing",
+                        "source unchanged; target edits retained".into(),
+                    )
+                } else {
+                    let metadata_matches = metadata_digest(current)? == origin.metadata_digest;
+                    let creds = credential_digest(current, None)?;
+                    let credential_matches = options.skip_credentials
+                        || origin.credential_digest.is_some() && origin.credential_digest == creds;
+                    if changes.is_empty()
+                        || (metadata_matches && credential_matches)
+                        || options.overwrite_conflicts.contains(&index)
+                    {
+                        link_origin = true;
+                        (
+                            "updated",
+                            if options.overwrite_conflicts.contains(&index) {
+                                "explicit conflict resolution: update existing alias".into()
+                            } else {
+                                "source changed; stable alias retained".into()
+                            },
+                        )
+                    } else {
+                        ("conflict","target changed since the previous migration; explicit resolution required".into())
                     }
-                    None => report.warnings.push(format!(
-                        "host '{}' references key id '{id}', which the backup does not contain",
-                        host.label
-                    )),
                 }
+            } else if options.overwrite_conflicts.contains(&index) {
+                link_origin = true;
+                (
+                    "imported",
+                    "explicitly recreate missing recorded alias".into(),
+                )
+            } else {
+                ("conflict", "previously imported alias is missing".into())
             }
-        }
-
-        let jump_host = host
-            .host_chain
-            .as_ref()
-            .and_then(|chain| chain.host_ids.first())
-            .and_then(|id| id_to_name.get(id).cloned());
-        if jump_host.is_some() && !existing {
-            report.jump_hosts_linked += 1;
-        }
-        if let Some(chain) = &host.host_chain {
-            if let Some(id) = chain.host_ids.first().filter(|_| jump_host.is_none()) {
-                report.warnings.push(format!(
-                    "host '{}' references missing jump host id '{id}'",
-                    host.label
-                ));
+        } else if current.is_some() {
+            if changes.is_empty() {
+                link_origin = unique(host);
+                (
+                    "skipped_existing",
+                    "existing equivalent record; link source identity".into(),
+                )
+            } else if options.overwrite_conflicts.contains(&index) {
+                link_origin = unique(host);
+                (
+                    "updated",
+                    "explicit conflict resolution: update existing alias".into(),
+                )
+            } else {
+                (
+                    "conflict",
+                    "existing alias has local differences and no migration provenance".into(),
+                )
             }
-            if chain.host_ids.len() > 1 {
-                report.warnings.push(format!(
-                    "host '{}' has a {}-hop chain; only the first hop was kept \
-                     (this app's jump_host is a single alias)",
-                    host.label,
-                    chain.host_ids.len()
-                ));
-            }
+        } else if conflict_alias.is_some() && !matched {
+            (
+                "conflict",
+                "source label conflicts with a different destination; choose copy or update".into(),
+            )
+        } else {
+            link_origin = unique(host);
+            ("imported", "new source record".into())
+        };
+        let mut reason = reason;
+        for issue in &source_issues[index] {
+            report
+                .warnings
+                .push(format!("host '{}': {issue}", host.label));
         }
-
-        report.hosts_dispositions.push(HostImportDisposition {
+        if !strict_migration(options) && !source_issues[index].is_empty() {
+            reason.push_str("; ");
+            reason.push_str(&source_issues[index].join("; "));
+        }
+        if matches!(disposition, "skipped_existing" | "not_selected") {
+            if let Some(current) = current {
+                profile = current.clone();
+            }
+            changes.clear();
+        }
+        let disposition = HostImportDisposition {
+            record_index: index,
             source_id: host.id.clone(),
             source_label: host.label.clone(),
             hostname: host.hostname.clone(),
             port: host.port.unwrap_or(22),
             username: non_empty(&host.username),
-            alias: name.clone(),
-            disposition: if existing {
-                "skipped_existing"
-            } else {
-                "imported"
-            },
+            alias: name,
+            disposition,
             key_id: host.identity_file_id.clone(),
-            jump_alias: jump_host.clone(),
-        });
-        if existing {
-            report.hosts_skipped_existing.push(name);
-            continue;
-        }
-        profiles.push(HostProfile {
-            ai_allowed: true,
-            name,
-            host: host.hostname.clone(),
-            user: non_empty(&host.username),
-            port: host.port,
-            key_path,
-            password: if options.skip_credentials {
-                None
-            } else {
-                host.password.clone().filter(|p| !p.is_empty())
-            },
-            jump_host,
-            proxy_id: None,
-            risk_override: None,
-            tags: host.tags.clone(),
-            group: host
-                .group
-                .clone()
-                .filter(|g| !g.trim().is_empty())
-                .unwrap_or_else(crate::types::default_host_group),
-            env: None,
-            role: None,
-            owner: None,
-            init_command: host
-                .startup_command
-                .clone()
-                .filter(|c| !c.trim().is_empty()),
-            passphrase: None,
+            key_path: profile.key_path.clone(),
+            target: None,
+            jump_alias: profile.jump_host.clone(),
+            group: profile.group.clone(),
+            proxy_profile_id: host.proxy_profile_id.clone(),
+            conflict_alias,
+            reason,
+            changes,
+        };
+        plans.push(HostPlan {
+            host: profile,
+            disposition,
+            source_digest,
+            unique_id: unique(host),
+            link_origin,
         });
     }
-    (profiles, id_to_name)
+    // Validate the actual post-selection route, including the unchanged
+    // profiles for skipped and unselected records. Netcatty lists hops in
+    // client order; Agent2SSH recursively follows the last hop's jump_host.
+    if strict_migration(options) {
+        loop {
+            let available: HashMap<_, _> = plans
+                .iter()
+                .filter(|plan| {
+                    matches!(
+                        plan.disposition.disposition,
+                        "imported" | "updated" | "skipped_existing"
+                    ) || plan.disposition.disposition == "not_selected"
+                        && by_name.contains_key(plan.host.name.as_str())
+                })
+                .map(|plan| (plan.host.name.clone(), plan.host.clone()))
+                .collect();
+            let mut changed = false;
+            for (plan, source) in plans.iter_mut().zip(&payload.hosts) {
+                if !matches!(plan.disposition.disposition, "imported" | "updated") {
+                    continue;
+                }
+                let chain = source
+                    .host_chain
+                    .as_ref()
+                    .map(|chain| chain.host_ids.as_slice())
+                    .unwrap_or_default();
+                if chain.is_empty() {
+                    continue;
+                }
+                let mut next = plan.host.jump_host.as_deref();
+                let mut seen = HashSet::from([plan.host.name.as_str()]);
+                let valid = chain.len() <= 4
+                    && chain.iter().rev().all(|id| {
+                        if counts.get(id.as_str()) != Some(&1) {
+                            return false;
+                        }
+                        let Some(alias) = id_to_name.get(id) else {
+                            return false;
+                        };
+                        let Some(hop) = available.get(alias) else {
+                            return false;
+                        };
+                        let Some(hop_source) = payload.hosts.iter().find(|host| &host.id == id)
+                        else {
+                            return false;
+                        };
+                        if next != Some(alias.as_str())
+                            || !seen.insert(alias)
+                            || !host_endpoint_matches(
+                                hop_source,
+                                hop,
+                                options,
+                                &key_by_id,
+                                Some(&key_dir),
+                            )
+                        {
+                            return false;
+                        }
+                        next = hop.jump_host.as_deref();
+                        true
+                    })
+                    && next.is_none();
+                if !valid {
+                    plan.disposition.disposition = "conflict";
+                    plan.disposition.reason = "required jump route is missing, conflicted, unselected or cannot be represented by the target profiles".into();
+                    plan.link_origin = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+    let mut actual_names = HashMap::new();
+    for plan in &mut plans {
+        let row = &mut plan.disposition;
+        let materialized = matches!(row.disposition, "imported" | "updated" | "skipped_existing");
+        let target = if materialized {
+            Some(&plan.host)
+        } else {
+            by_name.get(row.alias.as_str()).copied().or_else(|| {
+                row.conflict_alias
+                    .as_deref()
+                    .and_then(|alias| by_name.get(alias).copied())
+            })
+        };
+        row.target = target.map(HostImportTarget::from);
+        if materialized && !row.source_id.is_empty() {
+            actual_names
+                .entry(row.source_id.clone())
+                .or_insert(row.alias.clone());
+        }
+    }
+    Ok((plans, actual_names))
 }
 
 /// Register the groups the imported hosts refer to.
@@ -1267,10 +2539,18 @@ fn plan_groups(
     payload: &SyncPayload,
     hosts: &[HostProfile],
     existing: &[HostGroup],
+    include_custom: bool,
 ) -> Vec<HostGroup> {
     let default_group = crate::types::default_host_group();
-    let mut wanted: Vec<String> = payload.custom_groups.clone();
+    let mut wanted: Vec<String> = if include_custom {
+        payload.custom_groups.clone()
+    } else {
+        Vec::new()
+    };
     wanted.extend(hosts.iter().map(|h| h.group.clone()));
+    for group in &mut wanted {
+        *group = group.trim().to_owned();
+    }
     wanted.retain(|group| {
         let trimmed = group.trim();
         !trimmed.is_empty() && trimmed != default_group
@@ -1323,43 +2603,16 @@ fn plan_snippets(
     planned
 }
 
-fn merge_snippets(planned: &[crate::snippets::Snippet], report: &mut ImportReport) -> Result<()> {
-    if planned.is_empty() {
-        return Ok(());
-    }
-    let mut existing = crate::snippets::load_snippets()?;
-    let mut names: HashSet<String> = existing.iter().map(|s| s.name.clone()).collect();
-    for snippet in planned {
-        if names.contains(&snippet.name) {
-            report.snippets_skipped_existing.push(snippet.name.clone());
-            continue;
-        }
-        names.insert(snippet.name.clone());
-        existing.push(snippet.clone());
-        report.snippets_imported.push(snippet.name.clone());
-    }
-    crate::snippets::save_snippets(&existing)?;
-    Ok(())
-}
-
-fn existing_snippet_names() -> HashSet<String> {
-    crate::snippets::load_snippets()
-        .map(|list| list.into_iter().map(|s| s.name).collect())
-        .unwrap_or_default()
-}
-
 fn collect_dropped(
     payload: &SyncPayload,
     id_to_name: &HashMap<String, String>,
     report: &mut ImportReport,
 ) {
     for rule in &payload.port_forwarding_rules {
-        let host = rule
-            .host_id
-            .as_ref()
-            .and_then(|id| id_to_name.get(id))
-            .cloned()
-            .unwrap_or_else(|| "<unknown host>".to_string());
+        let Some(host) = rule.host_id.as_ref().and_then(|id| id_to_name.get(id)) else {
+            report.warnings.push(format!("forward '{}' references a host without an applied mapping; configure the host before recreating it", rule.label.as_deref().unwrap_or("forward")));
+            continue;
+        };
         let bind = rule.bind_address.as_deref().unwrap_or("127.0.0.1");
         let local = rule
             .local_port

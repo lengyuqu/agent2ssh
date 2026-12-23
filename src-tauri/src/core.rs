@@ -251,6 +251,13 @@ fn update_host_locked(
         ));
     }
     config.hosts[original_idx] = host.clone();
+    if renamed {
+        for origin in config.netcatty_origins.values_mut() {
+            if origin.alias == original_name {
+                origin.alias = host.name.clone();
+            }
+        }
+    }
     config.hosts.sort_by(|a, b| a.name.cmp(&b.name));
     save_config_unlocked(&config)?;
     // K1: the encrypted secret account is keyed by host name. On a rename,
@@ -485,6 +492,11 @@ fn remove_host_locked(mut config: crate::types::AppConfig, name: &str) -> Result
         }
     }
 
+    // Once the user deletes the profile, a later unrelated host with the
+    // same alias must not inherit its migration identity.
+    config
+        .netcatty_origins
+        .retain(|_, origin| origin.alias != name);
     save_config_unlocked(&config)?;
     crate::embedded_ssh::passphrase_cache_evict(&format!("host:{name}"));
     Ok(())
@@ -3309,7 +3321,7 @@ where
     let host_name = host_name.to_owned();
     let operation = operation.to_owned();
     let audit_path = path.to_owned();
-    tokio::spawn(async move {
+    tokio::spawn(crate::store::inherit_exec_audit(async move {
         let task_result = tokio::task::spawn_blocking(move || {
             let (_session, sftp) = open_operation_sftp(&host, timeout, retained)?;
             task(&sftp, remote_path, timeout)
@@ -3357,7 +3369,7 @@ where
                 Err(error)
             }
         }
-    })
+    }))
     .await
     .context("SFTP result task failed")?
 }
@@ -6103,6 +6115,7 @@ mod tests {
             schema_version: 0,
             groups: vec![],
             proxies: vec![],
+            netcatty_origins: Default::default(),
             hosts: vec![HostProfile {
                 ai_allowed: true,
                 name: "password-host".into(),
@@ -6215,6 +6228,7 @@ mod tests {
             schema_version: 0,
             groups: vec![],
             proxies: vec![],
+            netcatty_origins: Default::default(),
             hosts: vec![HostProfile {
                 ai_allowed: true,
                 name: "existing-host".into(),
@@ -6309,6 +6323,7 @@ mod tests {
             schema_version: 0,
             groups: vec![],
             proxies: vec![],
+            netcatty_origins: Default::default(),
             hosts: vec![HostProfile {
                 ai_allowed: true,
                 name: "existing-host".into(),

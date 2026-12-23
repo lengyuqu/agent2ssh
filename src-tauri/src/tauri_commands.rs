@@ -208,12 +208,22 @@ pub fn netcatty_import(
     dry_run: Option<bool>,
     service: Option<String>,
     skip_credentials: Option<bool>,
+    incremental: Option<bool>,
+    expected_plan: Option<String>,
+    selected_indices: Option<Vec<usize>>,
+    overwrite_conflicts: Option<Vec<usize>>,
+    copy_conflicts: Option<Vec<usize>>,
 ) -> Result<ImportReport, String> {
     let options = ImportOptions {
         service,
         local_state: None,
         dry_run: dry_run.unwrap_or(false),
         skip_credentials: skip_credentials.unwrap_or(false),
+        incremental: incremental.unwrap_or(false),
+        expected_plan,
+        selected_indices,
+        overwrite_conflicts: overwrite_conflicts.unwrap_or_default(),
+        copy_conflicts: copy_conflicts.unwrap_or_default(),
     };
     import_netcatty_core(std::path::Path::new(&path), &options).map_err(|e| e.to_string())
 }

@@ -42,7 +42,7 @@ Agent2SSH is a local SSH workspace for operators, agents, and scripts. The nativ
 | `src-tauri/src/types.rs` | Shared types: `HostProfile`, `ExecRequest`, `ExecResult`, `RiskLevel`, etc. |
 | `src-tauri/src/tauri_commands.rs` | Tauri IPC commands wrapping the core |
 | `src-tauri/src/bin/agent2ssh.rs` | CLI binary |
-| `src-tauri/src/bin/agent2ssh-mcp.rs` | MCP stdio server (JSON-RPC 2.0, 94 tools; `tools/list` offers the 35 `core` ones by default — `agent2ssh_mcp/catalog.rs` holds each tool's group and annotations, `AGENT2SSH_MCP_TOOLS` widens the listing) |
+| `src-tauri/src/bin/agent2ssh-mcp.rs` | MCP stdio server (JSON-RPC 2.0, 95 tools; `tools/list` offers the 35 `core` ones by default — `agent2ssh_mcp/catalog.rs` holds each tool's group and annotations, `AGENT2SSH_MCP_TOOLS` widens the listing) |
 | `src-tauri/src/bin/agent2ssh-daemon.rs` | Local HTTP, WebSocket, and SSE service for native clients and automation, and the browser console server |
 | `apps/macos/` | Native SwiftUI/AppKit client with Ghostty VT, daemon management, terminals, SFTP, approvals, and audit |
 | `apps/windows/` | Native WinUI 3 client with Ghostty VT and Win2D, daemon management, terminals, SFTP, approvals, and audit |

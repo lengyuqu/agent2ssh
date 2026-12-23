@@ -2681,3 +2681,293 @@ fn review_unused_static_playbook_approval_cannot_label_a_later_exec() {
         .unwrap();
     assert_eq!(ran["decision"], "auto_allowed", "{ran}");
 }
+
+#[test]
+#[cfg(unix)]
+fn batch4_sftp_mixed_results_are_ordered_budgeted_and_retry_safe() {
+    use base64::Engine;
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(mut rig) = Rig::new("batch4-files") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("中文 batch");
+    let file = dir.join("hello.txt");
+    let renamed = dir.join("renamed.txt");
+    let absent = tmp.path().join("missing");
+    let id = uuid::Uuid::new_v4().to_string();
+    let args = json!({"batch_id":id,"host":"fixture","max_read_bytes":5,"max_list_entries":2,"items":[
+        {"id":"create","operation":"mkdir","path":dir},
+        {"id":"missing","operation":"read","path":absent},
+        {"id":"write","operation":"write","path":file,"content_base64":base64::engine::general_purpose::STANDARD.encode("abcdefgh")},
+        {"id":"conflict","operation":"write","path":file,"content_base64":base64::engine::general_purpose::STANDARD.encode("overwrite")},
+        {"id":"page","operation":"read","path":file,"max_bytes":100},
+        {"id":"budget","operation":"read","path":file},
+        {"id":"rename","operation":"rename","old_path":file,"new_path":renamed},
+        {"id":"ls","operation":"ls","path":dir},
+        {"id":"unknown","operation":"stat","host":"fixtuer","path":file},
+        {"id":"malformed","operation":"rename","old_path":file},
+        {"id":"wrong-host-type","operation":"rm","host":123,"path":renamed},
+        {"id":"null-host","operation":"rm","host":null,"path":renamed},
+        {"id":{"bad":true},"operation":"rm","path":renamed}
+    ]});
+    let result = batch3_value(rig.call(1, "ssh_sftp_batch", args.clone()));
+    assert_eq!(result["finished"], true);
+    assert_eq!(result["total"], 13);
+    assert_eq!(result["completed"], 13);
+    assert_eq!(result["successful"], 5, "{result}");
+    assert_eq!(result["failed"], 8);
+    let rows = result["results"].as_array().unwrap();
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row["index"], index);
+    }
+    assert_eq!(rows[1]["error"]["code"], "sftp_not_found");
+    assert_eq!(rows[4]["result"]["next_offset"], 5);
+    assert_eq!(rows[4]["result"]["truncated"], true);
+    assert_eq!(rows[5]["error"]["code"], "batch_output_budget");
+    assert_eq!(rows[8]["error"]["code"], "host_not_found");
+    assert_eq!(
+        rows[8]["error"]["details"]["host_suggestions"]["candidates"],
+        json!(["fixture"])
+    );
+    for row in &rows[10..] {
+        assert_eq!(row["error"]["code"], "invalid_arguments", "{row}");
+    }
+    assert!(rows[12]["id"].is_null());
+    assert_eq!(std::fs::read(&renamed).unwrap(), b"abcdefgh");
+    assert_eq!(result["read_bytes"], 5);
+    let accepted = rig.proxy.accepted();
+    rig.mcp = McpSession::start(&rig.daemon);
+    assert_eq!(
+        batch3_value(rig.call(2, "ssh_sftp_batch", json!({"batch_id":id}))),
+        result
+    );
+    assert_eq!(
+        batch3_value(rig.call(3, "ssh_sftp_batch", args.clone())),
+        result
+    );
+    assert_eq!(rig.proxy.accepted(), accepted);
+    let mut changed = args.clone();
+    changed["items"][0]["path"] = json!("/tmp/another-dir");
+    assert_eq!(
+        error_code(&rig.call(4, "ssh_sftp_batch", changed)),
+        "sftp_batch_conflict"
+    );
+    let audit = batch3_value(rig.call(5, "ssh_audit", json!({"search":id,"limit":30})));
+    assert!(audit.to_string().contains("item_index=0"), "{audit}");
+    let pid = rig.daemon.child.id() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    assert!(rig.daemon.child.wait().unwrap().success());
+    rig.daemon.child = TestDaemon::spawn(&rig.daemon.dir, &rig.daemon.addr);
+    rig.daemon.wait_until_serving().unwrap();
+    rig.mcp = McpSession::start(&rig.daemon);
+    let denied = rig.call(6, "ssh_sftp_batch", args);
+    assert_eq!(error_code(&denied), "work_result_unavailable");
+    assert_eq!(std::fs::read(renamed).unwrap(), b"abcdefgh");
+}
+
+#[test]
+fn batch4_host_suggestions_use_bearer_and_remote_scope() {
+    let Some(mut rig) = Rig::new("batch4-suggestions") else {
+        return;
+    };
+    let path = rig.daemon.dir.join("hosts.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for alias in ["prod-web", "prod-wbe2", "backup"] {
+        let mut host = config["hosts"][0].clone();
+        host["name"] = json!(alias);
+        host["tags"] = if alias == "prod-wbe2" {
+            json!(["hidden"])
+        } else {
+            json!(["visible"])
+        };
+        config["hosts"].as_array_mut().unwrap().push(host);
+    }
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    std::fs::write(rig.daemon.dir.join("daemon_tokens.toml"),"[[tokens]]\ntoken = \"batch4-scoped\"\n[tokens.scope]\nallowed_hosts = [\"prod-wbe\",\"prod-web\",\"backup\"]\n").unwrap();
+    let response = rig
+        .daemon
+        .client()
+        .post(rig.daemon.url("/exec"))
+        .bearer_auth("batch4-scoped")
+        .json(&json!({"host":"prod-wbe","command":"uptime"}))
+        .send()
+        .unwrap();
+    assert!(!response.status().is_success());
+    let failure: Value = response.json().unwrap();
+    assert_eq!(failure["code"], "host_not_found", "{failure}");
+    assert_eq!(
+        failure["details"]["host_suggestions"]["candidates"],
+        json!(["prod-web"])
+    );
+    assert_eq!(failure["details"]["host_suggestions"]["visible_total"], 2);
+    assert!(!failure.to_string().contains("prod-wbe2"));
+    // The remote uses an admin bearer, yet the local remote alias scope
+    // deliberately narrows its visible hosts. No unscoped server hints leak.
+    let remotes=format!("[[remotes]]\nalias = \"narrow\"\nurl = \"http://{}\"\ntoken = \"{}\"\n[remotes.scope]\nallowed_hosts = [\"prod-wbe\",\"prod-web\",\"backup\"]\n",rig.daemon.addr,rig.daemon.token);
+    std::fs::write(rig.daemon.dir.join("remotes.toml"), remotes).unwrap();
+    let response = rig.call(
+        2,
+        "ssh_exec",
+        json!({"host":"prod-wbe","command":"uptime","daemon_alias":"narrow"}),
+    );
+    assert_eq!(error_code(&response), "host_not_found");
+    let value = &response["result"]["structuredContent"];
+    assert_eq!(
+        value["host_suggestions"]["candidates"],
+        json!(["prod-web"]),
+        "{response}"
+    );
+    assert_eq!(value["host_suggestions"]["visible_total"], 2);
+    assert!(!response.to_string().contains("prod-wbe2"));
+
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
+        .env("AGENT2SSH_CONFIG_DIR", &rig.daemon.dir)
+        .env("AGENT2SSH_SECRETS_BACKEND", "memory")
+        .args(["--daemon", "narrow", "exec", "prod-wbe", "uptime", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(cli.status.code(), Some(1));
+    let result: Value = serde_json::from_slice(&cli.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&cli.stderr)));
+    assert_eq!(result["error"]["code"], "host_not_found");
+    assert_eq!(
+        result["error"]["host_suggestions"]["candidates"],
+        json!(["prod-web"])
+    );
+    assert_eq!(result["error"]["host_suggestions"]["visible_total"], 2);
+    assert!(!result.to_string().contains("prod-wbe2"));
+
+    let proxy = rig
+        .daemon
+        .client()
+        .post(rig.daemon.url("/daemons/narrow/exec"))
+        .bearer_auth(&rig.daemon.token)
+        .json(&json!({"host":"prod-wbe","command":"uptime"}))
+        .send()
+        .unwrap();
+    assert!(!proxy.status().is_success());
+    let result: Value = proxy.json().unwrap();
+    assert_eq!(result["code"], "host_not_found", "{result}");
+    assert_eq!(
+        result["details"]["host_suggestions"]["candidates"],
+        json!(["prod-web"])
+    );
+    assert_eq!(result["details"]["host_suggestions"]["visible_total"], 2);
+    assert!(!result.to_string().contains("prod-wbe2"));
+
+    // A configured tag scope discovers a missing host before command
+    // dispatch. All surfaces must preserve the scoped error and make the
+    // actual remote host lookup available to the caller.
+    let remotes = format!("[[remotes]]\nalias = \"narrow\"\nurl = \"http://{}\"\ntoken = \"{}\"\n[remotes.scope]\nallowed_tags = [\"visible\"]\n", rig.daemon.addr, rig.daemon.token);
+    std::fs::write(rig.daemon.dir.join("remotes.toml"), remotes).unwrap();
+    let response = rig.call(
+        3,
+        "ssh_exec",
+        json!({"host":"prod-wbe","command":"uptime","daemon_alias":"narrow"}),
+    );
+    assert_eq!(error_code(&response), "host_not_found", "{response}");
+    let value = &response["result"]["structuredContent"];
+    assert_eq!(value["host_suggestions"]["candidates"], json!(["prod-web"]));
+    assert_eq!(value["host_suggestions"]["visible_total"], 2);
+    assert!(!response.to_string().contains("prod-wbe2"));
+    assert!(response.to_string().contains("daemon_alias"));
+    let list = batch3_value(rig.call(4, "ssh_list_hosts", json!({"daemon_alias":"narrow"})));
+    assert_eq!(list["result"].as_array().unwrap().len(), 2);
+    assert!(!list.to_string().contains("prod-wbe2"));
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
+        .env("AGENT2SSH_CONFIG_DIR", &rig.daemon.dir)
+        .env("AGENT2SSH_SECRETS_BACKEND", "memory")
+        .args(["--daemon", "narrow", "exec", "prod-wbe", "uptime", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(cli.status.code(), Some(1));
+    let result: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(result["error"]["code"], "host_not_found");
+    assert_eq!(result["error"]["host_suggestions"]["visible_total"], 2);
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
+        .env("AGENT2SSH_CONFIG_DIR", &rig.daemon.dir)
+        .env("AGENT2SSH_SECRETS_BACKEND", "memory")
+        .args(["--daemon", "narrow", "host", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    let result: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(result.as_array().unwrap().len(), 2);
+    assert!(!result.to_string().contains("prod-wbe2"));
+    let proxy = rig
+        .daemon
+        .client()
+        .post(rig.daemon.url("/daemons/narrow/exec"))
+        .bearer_auth(&rig.daemon.token)
+        .json(&json!({"host":"prod-wbe","command":"uptime"}))
+        .send()
+        .unwrap();
+    let result: Value = proxy.json().unwrap();
+    assert_eq!(result["code"], "host_not_found");
+    assert_eq!(result["details"]["host_suggestions"]["visible_total"], 2);
+    assert!(!result.to_string().contains("prod-wbe2"));
+}
+
+#[test]
+#[cfg(unix)]
+fn batch4_review_pending_approval_survives_client_disconnect_and_rejection_is_per_item() {
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(mut rig) = Rig::new("batch4-review-reconnect") else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let blocked = tmp.path().join("needs-approval-marker");
+    let allowed = tmp.path().join("allowed");
+    let id = uuid::Uuid::new_v4().to_string();
+    let args = json!({"batch_id":id,"host":"fixture","items":[
+        {"id":"ask","operation":"write","path":blocked,"content_base64":"YQ=="},
+        {"id":"write","operation":"write","path":allowed,"content_base64":"YWJj"},
+        {"id":"read","operation":"read","path":allowed,"max_bytes":null},
+        {"id":"list","operation":"ls","path":tmp.path(),"limit":null}
+    ]});
+    rig.mcp.call(1, "ssh_sftp_batch", args.clone());
+    let approval = rig.pending_approval();
+    assert!(approval["command"]
+        .as_str()
+        .unwrap()
+        .contains("needs-approval-marker"));
+    assert!(!blocked.exists());
+    let accepted = rig.proxy.accepted();
+    rig.mcp = McpSession::start(&rig.daemon);
+    let pending = batch3_value(rig.call(2, "ssh_sftp_batch", json!({"batch_id":id})));
+    assert_eq!(pending["completed"], 0);
+    assert_eq!(pending["finished"], false);
+    rig.mcp.call(3, "ssh_sftp_batch", args);
+    assert!(rig
+        .api(
+            reqwest::Method::POST,
+            &format!("/approvals/{}/reject", approval["id"].as_str().unwrap())
+        )
+        .status()
+        .is_success());
+    let result = batch3_value(rig.mcp.next_response());
+    assert_eq!(result["successful"], 3, "{result}");
+    assert_eq!(result["failed"], 1);
+    assert_eq!(result["results"][0]["error"]["code"], "approval_rejected");
+    assert!(!blocked.exists());
+    assert_eq!(std::fs::read(allowed).unwrap(), b"abc");
+    assert_eq!(result["read_bytes"], 3);
+    assert_eq!(result["list_entries"], 1);
+    assert!(rig.proxy.accepted() > accepted);
+    let accepted = rig.proxy.accepted();
+    assert_eq!(
+        batch3_value(rig.call(4, "ssh_sftp_batch", json!({"batch_id":id}))),
+        result
+    );
+    assert_eq!(rig.proxy.accepted(), accepted);
+}

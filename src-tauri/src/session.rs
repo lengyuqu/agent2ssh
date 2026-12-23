@@ -59,7 +59,12 @@ pub fn resolve_host(name: &str) -> Result<HostProfile> {
         .hosts
         .into_iter()
         .find(|h| h.name == name)
-        .ok_or_else(|| anyhow!("unknown host profile: {name}"))
+        .ok_or_else(|| {
+            crate::host_suggestions::UnknownHost {
+                name: name.to_owned(),
+            }
+            .into()
+        })
 }
 
 fn apply_session_event(handle: &mut SessionHandle, event: TerminalEvent) -> Result<()> {

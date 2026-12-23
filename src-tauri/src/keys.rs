@@ -201,6 +201,23 @@ fn publish_key_pair(
     Ok(())
 }
 
+/// Import already-decoded private material while the caller holds .keys.lock.
+/// Use the same exclusive staged publication as ordinary key import/generation.
+pub(crate) fn publish_imported_key_locked(
+    name: &str,
+    private: &str,
+    public: Option<&str>,
+) -> Result<()> {
+    let (private_path, public_path) = managed_destination(name)?;
+    publish_key_pair(
+        name,
+        &private_path,
+        &public_path,
+        |file| file.write_all(private.as_bytes()),
+        public.unwrap_or_default().trim(),
+    )
+}
+
 /// Bits used for generated RSA keys.
 ///
 /// 3072 is the smallest size that reaches a 128-bit security level, and is what

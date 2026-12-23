@@ -570,7 +570,7 @@ pub fn refresh_resolved_credentials() {
     HOSTS_CACHE.invalidate();
 }
 
-fn load_config_from_disk(path: &Path) -> Result<AppConfig> {
+pub(crate) fn load_config_from_disk(path: &Path) -> Result<AppConfig> {
     let mut config = load_config_without_resolving(path)?;
     internalize_secrets(&mut config, false);
     Ok(config)

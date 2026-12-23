@@ -253,8 +253,9 @@ async fn redact_highlight_algo_help_and_local_crud_contract() {
     assert_ne!(code, Some(0), "a duplicate pattern must be refused");
     assert!(stderr.contains("already exists"), "stderr: {stderr}");
 
+    let builtin_pattern = seeded[0]["pattern"].as_str().expect("built-in pattern");
     let (_stdout, stderr, code) =
-        run_cli_in_dir(&dir, &["redact", "add", "AKIA[0-9A-Z]{16}", "<x>"]).await;
+        run_cli_in_dir(&dir, &["redact", "add", builtin_pattern, "<x>"]).await;
     assert_ne!(
         code,
         Some(0),

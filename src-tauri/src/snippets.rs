@@ -107,7 +107,7 @@ pub fn save_snippets(snippets: &[Snippet]) -> Result<()> {
     save_snippets_unlocked(snippets)
 }
 
-fn save_snippets_unlocked(snippets: &[Snippet]) -> Result<()> {
+pub(crate) fn save_snippets_unlocked(snippets: &[Snippet]) -> Result<()> {
     ensure_config_dir()?;
     let path = config_dir()?.join(SNIPPETS_FILE);
     let validated = snippets

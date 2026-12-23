@@ -57,8 +57,7 @@ use agent2ssh::redaction::{
 };
 use agent2ssh::remote::{
     check_daemon_scope, check_daemon_version, daemon_scope_allows_host, diagnose_daemon,
-    get_daemon_with_scope, get_daemons_unified_view, list_daemons_core,
-    tags_for_remote_scope_check, DaemonScope,
+    get_daemon_with_scope, get_daemons_unified_view, list_daemons_core, DaemonScope,
 };
 use agent2ssh::risk_config::classify_with_user_rules;
 use agent2ssh::session::*;
@@ -101,6 +100,8 @@ mod agent2ssh_daemon_auth;
 mod agent2ssh_daemon_trace;
 #[path = "agent2ssh_daemon/exec_tasks.rs"]
 mod exec_tasks;
+#[path = "agent2ssh_daemon/sftp_batch.rs"]
+mod sftp_batch;
 #[path = "agent2ssh_daemon/terminal_input.rs"]
 mod terminal_input;
 #[path = "agent2ssh_daemon/terminal_sftp.rs"]
@@ -422,6 +423,7 @@ struct AppState {
     playbook_runs: Arc<Mutex<HashMap<Uuid, PlaybookRunRecord>>>,
     playbook_receipts: Arc<work_receipts::Receipts>,
     batch_receipts: Arc<work_receipts::Receipts>,
+    sftp_batches: Arc<sftp_batch::Registry>,
 }
 
 #[derive(Clone)]
@@ -1744,7 +1746,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "netcatty.import", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
                          "playbooks.write", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
@@ -2191,9 +2193,25 @@ struct NetcattyImportBody {
     service: Option<String>,
     #[serde(default, rename = "skipCredentials", alias = "skip_credentials")]
     skip_credentials: bool,
+    #[serde(default)]
+    incremental: bool,
+    #[serde(default, rename = "expectedPlan", alias = "expected_plan")]
+    expected_plan: Option<String>,
+    #[serde(default, rename = "selectedIndices", alias = "selected_indices")]
+    selected_indices: Option<Vec<usize>>,
+    #[serde(default, rename = "overwriteConflicts", alias = "overwrite_conflicts")]
+    overwrite_conflicts: Vec<usize>,
+    #[serde(default, rename = "copyConflicts", alias = "copy_conflicts")]
+    copy_conflicts: Vec<usize>,
 }
 
 fn netcatty_import_error(error: anyhow::Error) -> CredentialError {
+    if error.is::<agent2ssh::netcatty_import::ImportPlanChanged>() {
+        return (
+            StatusCode::CONFLICT,
+            Json(ErrorBody::coded("import_plan_changed", error)),
+        );
+    }
     let detail = format!("{error:#}");
     let lower = detail.to_ascii_lowercase();
     let status = if lower.contains("credential store") {
@@ -2228,6 +2246,11 @@ async fn import_netcatty(
         local_state: None,
         dry_run: body.dry_run,
         skip_credentials: body.skip_credentials,
+        incremental: body.incremental,
+        expected_plan: body.expected_plan,
+        selected_indices: body.selected_indices,
+        overwrite_conflicts: body.overwrite_conflicts,
+        copy_conflicts: body.copy_conflicts,
     };
     let path = body.path;
     run_management(move || {
@@ -3678,6 +3701,21 @@ struct SftpContentBody<T> {
     #[serde(default)]
     source: Option<String>,
 }
+async fn sftp_batch_start(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<sftp_batch::BatchBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    sftp_batch::start(State(s), Extension(auth), Json(body)).await
+}
+async fn sftp_batch_status(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    sftp_batch::status(State(s), Extension(auth), Path(id)).await
+}
+
 async fn sftp_entries(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -6863,9 +6901,32 @@ async fn proxy_exec(
             format!("no token configured for daemon '{}'", alias),
         )
     })?;
-    let remote_tags = tags_for_remote_scope_check(&scope, &url, &token, &req.host, local_tags)
-        .await
-        .map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
+    let remote_tags = agent2ssh::remote::tags_for_remote_scope_check_visible(
+        &scope,
+        &url,
+        &token,
+        &req.host,
+        local_tags,
+        |host| {
+            auth.scope.as_ref().is_none_or(|scope| {
+                daemon_scope_allows_host(scope, &host.name, &host_tags(&host.name))
+            })
+        },
+    )
+    .await
+    .map_err(|error| {
+        if let Some(missing) =
+            error.downcast_ref::<agent2ssh::host_suggestions::RemoteUnknownHost>()
+        {
+            let mut body = ErrorBody::coded("host_not_found", &error);
+            body.details = Some(Box::new(
+                serde_json::json!({"host_suggestions": missing.suggestions}),
+            ));
+            (StatusCode::BAD_REQUEST, Json(body))
+        } else {
+            err(StatusCode::BAD_GATEWAY, error)
+        }
+    })?;
     check_daemon_scope(&scope, &req.host, &remote_tags, &req.command)
         .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
 
@@ -6887,6 +6948,35 @@ async fn proxy_exec(
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
+        let decoded = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
+        let message = decoded["error"].as_str().unwrap_or(&body);
+        if decoded["timed_out"] != true
+            && agent2ssh::host_suggestions::is_host_not_found(decoded["code"].as_str(), message)
+        {
+            let mut error = ErrorBody::coded(
+                "host_not_found",
+                format!("unknown host profile: {}", req.host),
+            );
+            if let Some(hints) = agent2ssh::host_suggestions::remote_suggestions(
+                &client,
+                &url,
+                &token,
+                &req.host,
+                |host| {
+                    scope
+                        .as_ref()
+                        .is_none_or(|scope| daemon_scope_allows_host(scope, &host.name, &host.tags))
+                        && auth.scope.as_ref().is_none_or(|scope| {
+                            daemon_scope_allows_host(scope, &host.name, &host_tags(&host.name))
+                        })
+                },
+            )
+            .await
+            {
+                error.details = Some(Box::new(serde_json::json!({"host_suggestions":hints})));
+            }
+            return Err((status, Json(error)));
+        }
         return Err(err(
             StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
             body,
@@ -8892,6 +8982,7 @@ async fn main() -> anyhow::Result<()> {
         tasks: Arc::new(exec_tasks::Registry::persistent(&config_dir)),
         transfers: Arc::new(terminal_sftp::TransferRegistry::persistent(&config_dir)),
         playbook_runs: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        sftp_batches: Arc::new(sftp_batch::Registry::persistent(&config_dir)),
         batch_receipts: Arc::new(work_receipts::Receipts::persistent(
             &config_dir,
             "batch_task_receipts.json",
@@ -9104,6 +9195,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/transfers/{id}", get(managed_transfer_status))
         .route("/transfers/{id}/pause", post(managed_transfer_pause))
         .route("/transfers/{id}/resume", post(managed_transfer_resume))
+        .route(
+            "/sftp/batch",
+            post(sftp_batch_start).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route("/sftp/batch/{id}", get(sftp_batch_status))
         .route("/sftp/read", post(sftp_read_content))
         .route("/sftp/file", post(sftp_file_operation))
         .route("/sftp/entries", post(sftp_entries))
@@ -9899,6 +9995,7 @@ mod tests {
             tasks: Arc::new(exec_tasks::Registry::new()),
             transfers: Arc::new(terminal_sftp::TransferRegistry::new()),
             playbook_runs: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            sftp_batches: Arc::new(sftp_batch::Registry::new()),
             batch_receipts: Arc::new(work_receipts::Receipts::memory()),
             playbook_receipts: Arc::new(work_receipts::Receipts::memory()),
         }
@@ -10431,6 +10528,11 @@ denied_commands = ["rm *"]
                 dry_run: true,
                 service: None,
                 skip_credentials: false,
+                incremental: false,
+                expected_plan: None,
+                selected_indices: None,
+                overwrite_conflicts: vec![],
+                copy_conflicts: vec![],
             }),
         )
         .await;

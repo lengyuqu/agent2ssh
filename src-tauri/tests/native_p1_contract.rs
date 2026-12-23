@@ -459,6 +459,8 @@ fn health_lists_p1_capabilities() {
     for expected in [
         "forwards.stats",
         "netcatty.import",
+        "netcatty.incremental",
+        "sftp.batch",
         "sftp.terminal.read",
         "sftp.terminal.resume",
     ] {
@@ -2507,4 +2509,173 @@ fn pa03_r1_download_resume_matrix() {
 
     // Original terminal PTY stays usable after the resume matrix.
     assert_terminal_pty_alive(&mut terminal, "pty-alive-after-download-matrix");
+}
+
+#[test]
+fn batch4_netcatty_http_and_cli_preview_share_the_same_bound_plan() {
+    let daemon = TestDaemon::start("batch4-import-http");
+    let backup = daemon.dir.join("batch4.json");
+    fs::write(
+        &backup,
+        json!({"hosts":[
+            {"id":"a","label":"alpha","hostname":"192.0.2.10","username":"fixture"},
+            {"id":"b","label":"beta","hostname":"192.0.2.11","username":"fixture"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let request = json!({"path":backup,"dryRun":true,"incremental":true,"skipCredentials":true});
+    let (status, http) = api(
+        &daemon,
+        reqwest::Method::POST,
+        "/hosts/import-netcatty",
+        Some(request.clone()),
+    );
+    assert_eq!(status, 200, "{http}");
+    assert!(!daemon.dir.join("hosts.json").exists());
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
+        .env("AGENT2SSH_CONFIG_DIR", &daemon.dir)
+        .env("AGENT2SSH_SECRETS_BACKEND", "memory")
+        .args(["host", "import-netcatty"])
+        .arg(&backup)
+        .args(["--incremental", "--dry-run", "--skip-credentials", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let cli: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(cli, http);
+    let token = http["planToken"].as_str().unwrap();
+    let (status, applied) = api(
+        &daemon,
+        reqwest::Method::POST,
+        "/hosts/import-netcatty",
+        Some(
+            json!({"path":backup,"incremental":true,"skipCredentials":true,"expectedPlan":token,"selectedIndices":[0]}),
+        ),
+    );
+    assert_eq!(status, 200, "{applied}");
+    assert_eq!(applied["hostsImported"], json!(["alpha"]));
+    assert_eq!(applied["hostsNotSelected"], json!([1]));
+    let (status, stale) = api(
+        &daemon,
+        reqwest::Method::POST,
+        "/hosts/import-netcatty",
+        Some(
+            json!({"path":backup,"incremental":true,"skipCredentials":true,"expectedPlan":token,"selectedIndices":[1]}),
+        ),
+    );
+    assert_eq!(status, 409, "{stale}");
+    assert_eq!(stale["code"], "import_plan_changed");
+    let (_, fresh) = api(
+        &daemon,
+        reqwest::Method::POST,
+        "/hosts/import-netcatty",
+        Some(request),
+    );
+    let (status, applied) = api(
+        &daemon,
+        reqwest::Method::POST,
+        "/hosts/import-netcatty",
+        Some(
+            json!({"path":backup,"incremental":true,"skipCredentials":true,"expectedPlan":fresh["planToken"],"selectedIndices":[1]}),
+        ),
+    );
+    assert_eq!(status, 200, "{applied}");
+    assert_eq!(applied["hostsImported"], json!(["beta"]));
+}
+
+#[test]
+fn batch4_review_origin_follows_rename_but_does_not_claim_a_reused_deleted_alias() {
+    let daemon = TestDaemon::start("origin-rename");
+    let file = daemon.dir.join("source.json");
+    let mut payload = json!({"hosts":[{"id":"a","label":"original","hostname":"192.0.2.1"}]});
+    let save = |payload: &Value| fs::write(&file, payload.to_string()).unwrap();
+    save(&payload);
+    let preview = || {
+        let (status, value) = api(
+            &daemon,
+            reqwest::Method::POST,
+            "/hosts/import-netcatty",
+            Some(json!({"path":file,"dryRun":true,"incremental":true,"skipCredentials":true})),
+        );
+        assert_eq!(status, 200, "{value}");
+        value
+    };
+    let apply = |token: &Value| {
+        api(
+            &daemon,
+            reqwest::Method::POST,
+            "/hosts/import-netcatty",
+            Some(
+                json!({"path":file,"incremental":true,"skipCredentials":true,"expectedPlan":token}),
+            ),
+        )
+    };
+    let first = preview();
+    assert_eq!(apply(&first["planToken"]).0, 200);
+    let (_, before) = api(&daemon, reqwest::Method::GET, "/hosts", None);
+    let mut updated = before[0].clone();
+    updated["name"] = json!("renamed");
+    let (status, value) = api(
+        &daemon,
+        reqwest::Method::PUT,
+        "/hosts",
+        Some(
+            json!({"intent":"update","original_name":"original","expected":before[0],"host":updated}),
+        ),
+    );
+    assert_eq!(status, 200, "{value}");
+    payload["hosts"][0]["hostname"] = json!("192.0.2.2");
+    save(&payload);
+    let changed = preview();
+    assert_eq!(changed["hostsUpdated"], json!(["renamed"]));
+    assert_eq!(
+        changed["hostsDispositions"][0]["target"]["alias"],
+        "renamed"
+    );
+    // An edit to the source after preview must fail without changing the target.
+    payload["hosts"][0]["hostname"] = json!("192.0.2.3");
+    save(&payload);
+    let (status, error) = apply(&changed["planToken"]);
+    assert_eq!(status, 409);
+    assert_eq!(error["code"], "import_plan_changed");
+    let (_, hosts) = api(&daemon, reqwest::Method::GET, "/hosts", None);
+    assert_eq!(hosts[0]["host"], "192.0.2.1");
+    let fresh = preview();
+    assert_eq!(apply(&fresh["planToken"]).0, 200);
+    assert_eq!(
+        api(&daemon, reqwest::Method::DELETE, "/hosts/renamed", None).0,
+        200
+    );
+    let (_, config): (u16, Value) = api(
+        &daemon,
+        reqwest::Method::POST,
+        "/hosts",
+        Some(json!({"name":"original","host":"198.51.100.9"})),
+    );
+    assert_eq!(config["host"], "198.51.100.9", "{config}");
+    let again = preview();
+    assert_eq!(again["hostsConflicts"], json!([0]));
+    assert_eq!(
+        again["hostsDispositions"][0]["target"]["hostname"],
+        "198.51.100.9"
+    );
+    let (status, copied) = api(
+        &daemon,
+        reqwest::Method::POST,
+        "/hosts/import-netcatty",
+        Some(
+            json!({"path":file,"incremental":true,"skipCredentials":true,
+                    "expectedPlan":again["planToken"],"selectedIndices":[0],"copyConflicts":[0]}),
+        ),
+    );
+    assert_eq!(status, 200, "{copied}");
+    assert_eq!(copied["hostsImported"], json!(["original-2"]));
+    let repeat = preview();
+    assert_eq!(repeat["hostsImported"], json!([]));
+    assert_eq!(repeat["hostsSkippedExisting"], json!(["original-2"]));
 }
