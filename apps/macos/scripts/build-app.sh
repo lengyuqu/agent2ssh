@@ -3,6 +3,7 @@ set -euo pipefail
 
 project="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$project/../.." && pwd)"
+source "$project/scripts/localization-bundle.sh"
 profile="${1:-debug}"
 cargo_profile=()
 case "$profile" in
@@ -45,14 +46,7 @@ test -d "$resource_bundle" || {
     echo "build-app: SwiftPM resource bundle is missing: $resource_bundle" >&2
     exit 1
 }
-test -f "$resource_bundle/Contents/Resources/en.lproj/Localizable.strings" || {
-    echo "build-app: English localization table missing from $resource_bundle" >&2
-    exit 1
-}
-test -f "$resource_bundle/Contents/Resources/zh-Hans.lproj/Localizable.strings" || {
-    echo "build-app: Chinese localization table missing from $resource_bundle" >&2
-    exit 1
-}
+localization_resource_root "$resource_bundle" >/dev/null
 rm -rf "$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
 cp -R "$resource_bundle" "$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
 install -m 644 "$project/Info.plist" "$app/Contents/Info.plist"

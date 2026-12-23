@@ -135,9 +135,12 @@ import Testing
     /// The audit source must not contain a path that runs a command from a
     /// detail action. `/exec/compare` in particular re-executes.
     @Test func theAuditViewNeverCallsAnExecRoute() throws {
-        let source = try String(contentsOf: URL(
-            fileURLWithPath: "/Users/yuqu/Vbercodeing/agent2ssh/apps/macos/Sources/Agent2SSHNative/Views/AuditView.swift"),
-            encoding: .utf8)
+        let path = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appending(path: "Sources/Agent2SSHNative/Views/AuditView.swift")
+        let source = try String(contentsOf: path, encoding: .utf8)
         for route in ["/exec/compare", "/exec-multi", "\"/exec\"", "/local-exec"] {
             #expect(!source.contains(route), "审计页不得调用 \(route)")
         }

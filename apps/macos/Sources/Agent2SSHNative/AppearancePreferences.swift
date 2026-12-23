@@ -214,11 +214,17 @@ final class AppearancePreferences {
     // SwiftPM may run live scenarios and renders in different processes
     // concurrently. Their temporary language and font choices must not be
     // published to the app's preferences suite or to another test process.
+    nonisolated static let isTestProcess =
+        Bundle(for: AppearancePreferences.self).bundleURL.pathExtension == "xctest"
+
     static let shared: AppearancePreferences = {
-        if Bundle(for: AppearancePreferences.self).bundleURL.pathExtension == "xctest" {
-            return AppearancePreferences(storage: SessionStorage())
+        if isTestProcess {
+            // Source-language contract assertions are deterministic on Chinese
+            // and English runners. Localization tests select English explicitly.
+            return AppearancePreferences(storage: SessionStorage(),
+                                         initialLanguage: .zhHans, publishesSnapshot: true)
         }
-        return AppearancePreferences()
+        return AppearancePreferences(publishesSnapshot: true)
     }()
 
     private final class SessionStorage: AppearanceStorage {
@@ -234,16 +240,21 @@ final class AppearancePreferences {
     private(set) var state: AppearancePersistenceState = .saved
 
     @ObservationIgnored private let storage: any AppearanceStorage
+    @ObservationIgnored private let publishesSnapshot: Bool
     @ObservationIgnored private var appearanceObservation: NSKeyValueObservation?
 
     deinit {
         appearanceObservation?.invalidate()
     }
 
-    init(storage: (any AppearanceStorage)? = nil) {
+    init(storage: (any AppearanceStorage)? = nil,
+         initialLanguage: AppearanceLanguage = .system,
+         publishesSnapshot: Bool = false) {
         let store: any AppearanceStorage = storage ?? UserDefaultsAppearanceStorage()
         self.storage = store
+        self.publishesSnapshot = publishesSnapshot
         var loaded = AppearanceDocument.fresh
+        loaded.language = initialLanguage
         if let data = store.read() {
             if let document = try? JSONDecoder().decode(AppearanceDocument.self, from: data),
                document.version >= 1, document.version <= AppearanceDocument.currentVersion {
@@ -258,7 +269,7 @@ final class AppearancePreferences {
         theme = loaded.theme
         terminalPalette = loaded.terminalPalette
         terminalFontSize = loaded.terminalFontSize
-        Localization.shared.setSnapshotLanguage(loaded.language.resolved)
+        if publishesSnapshot { Localization.shared.setSnapshotLanguage(loaded.language.resolved) }
     }
 
     /// Convenience for tests: inject a throwaway defaults suite.
@@ -359,7 +370,7 @@ final class AppearancePreferences {
         } catch {
             state = .sessionOnly
         }
-        Localization.shared.setSnapshotLanguage(language.resolved)
+        if publishesSnapshot { Localization.shared.setSnapshotLanguage(language.resolved) }
         NotificationCenter.default.post(name: .appearancePreferencesChanged, object: self)
     }
 }
