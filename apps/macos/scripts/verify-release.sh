@@ -60,6 +60,13 @@ app="$scratch/Agent2SSH Native.app"
 AGENT2SSH_NATIVE_APP_PATH="$app" "$project/scripts/build-app.sh" release
 
 plist="$app/Contents/Info.plist"
+verify_app_icon() {
+    local bundle="$1" icon
+    icon="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$bundle/Contents/Info.plist")"
+    [[ "$icon" == "icon.icns" ]]
+    cmp "$repo/src-tauri/icons/icon.icns" "$bundle/Contents/Resources/$icon"
+}
+verify_app_icon "$app"
 cli_version="$("$app/Contents/Helpers/agent2ssh" --version)"
 daemon_version="$("$app/Contents/Helpers/agent2ssh-daemon" --version)"
 # The MCP helper has no --version of its own; it answers the JSON-RPC handshake.
@@ -114,6 +121,7 @@ archive=Agent2SSH-Native-arm64.zip
 ditto -c -k --sequesterRsrc --keepParent "$app" "$scratch/$archive"
 ditto -x -k "$scratch/$archive" "$scratch/unpacked"
 unpacked="$scratch/unpacked/Agent2SSH Native.app"
+verify_app_icon "$unpacked"
 codesign --verify --deep --strict --verbose=2 "$unpacked" 2>&1 | tee -a "$output/signature.txt"
 diff -qr "$app" "$unpacked"
 unpacked_bundle="$unpacked/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
@@ -133,6 +141,6 @@ printf 'Localization resources survived archive round-trip: en=%s zh-Hans=%s\n' 
 mv "$scratch/$archive" "$output/$archive"
 (cd "$output" && shasum -a 256 "$archive") | tee "$output/archive-sha256.txt"
 cat <<'EOF' | tee "$output/coverage.txt"
-Covered: Swift tests, loopback SSH and fault smoke, helper provenance (CLI, daemon and MCP), architecture, ad hoc signatures and archive round-trip.
+Covered: Swift tests, loopback SSH and fault smoke, helper provenance (CLI, daemon and MCP), app icon, architecture, ad hoc signatures and archive round-trip.
 Pending manual verification in this job: Finder install, native windows, input sources and system Keychain.
 EOF

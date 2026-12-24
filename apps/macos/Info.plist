@@ -8,6 +8,8 @@
     <string>Agent2SSHNative</string>
     <key>CFBundleName</key>
     <string>Agent2SSH Native</string>
+    <key>CFBundleIconFile</key>
+    <string>icon.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
