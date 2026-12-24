@@ -16,6 +16,8 @@ struct TerminalCell {
 
 struct TerminalFrame {
     let grid: [[TerminalCell]]
+    let screenRows: [Int]
+    let commandRanges: [TerminalCommandRange]
     let cursorX: Int
     let cursorY: Int
     let cursorInViewport: Bool
@@ -40,6 +42,7 @@ final class GhosttyTerminalModel {
     private var writes: [Data] = []
     let commands = TerminalCommandJournal()
     private let trackCommands: Bool
+    private var foldedCommands: Set<UUID> = []
 
     init(cols: UInt16, rows height: UInt16, trackCommands: Bool = false) {
         self.trackCommands = trackCommands
@@ -132,7 +135,13 @@ final class GhosttyTerminalModel {
                 commands.afterWrite(terminal)
             }
         }
-        if trackCommands { commands.afterFeed(terminal) }
+        if trackCommands {
+            commands.afterFeed(terminal)
+            if !foldedCommands.isEmpty {
+                foldedCommands.subtract(commands.invalidatedFolds(foldedCommands, terminal: terminal))
+                discardLostFolds()
+            }
+        }
     }
 
     func acceptedCommandInput(_ bytes: Data) { commands.acceptedInput(bytes, terminal: terminal) }
@@ -141,8 +150,54 @@ final class GhosttyTerminalModel {
     func commandBlockText(_ id: UUID, limit: Int = 1_048_576) -> String? {
         commands.text(id: id, terminal: terminal, limit: limit)
     }
-    func locateCommandBlock(_ id: UUID) -> Bool { commands.locate(id: id, terminal: terminal) }
-    func visibleCommandRanges() -> [TerminalCommandRange] { commands.visibleRanges(terminal: terminal) }
+    var commandFoldStates: [UUID: TerminalCommandFoldState] { scrollbackLayout().foldStates }
+
+    func locateCommandBlock(_ id: UUID) -> Bool {
+        let layout = scrollbackLayout()
+        guard let row = commands.startRow(id: id, terminal: terminal) else { return false }
+        scroll(to: layout.visibleRow(for: row), in: layout)
+        return true
+    }
+
+    func toggleCommandFold(_ id: UUID) -> Bool {
+        let before = scrollbackLayout()
+        guard let state = before.foldStates[id],
+              let span = before.spans.first(where: { $0.id == id }) else { return false }
+        let anchor = before.rawRow(for: before.top)
+        switch state {
+        case .expanded:
+            guard commands.canFold(id: id, terminal: terminal) else { return false }
+            foldedCommands.insert(id)
+            if before.isAtBottom { return true }
+        case .folded:
+            foldedCommands.remove(id)
+        }
+        // Show the restored rows, even when a folded block was expanded
+        // from the live edge. The next input still jumps to the live prompt.
+        let after = scrollbackLayout()
+        let top = state == .expanded ? anchor : min(anchor, span.rows.lowerBound)
+        scroll(to: after.visibleRow(for: top), in: after)
+        return true
+    }
+
+    private func discardLostFolds() {
+        if !foldedCommands.isEmpty { foldedCommands.formIntersection(commands.summaries.map(\.id)) }
+    }
+
+    private var scrollbar: GhosttyTerminalScrollbar {
+        value(GHOSTTY_TERMINAL_DATA_SCROLLBAR, GhosttyTerminalScrollbar())
+    }
+
+    private func scrollbackLayout() -> TerminalScrollbackLayout {
+        let bar = scrollbar
+        let total = Int(bar.total)
+        let height = Int(bar.len)
+        let cursor = mouseTracking ? 0 :
+            max(0, total - height) + Int(value(GHOSTTY_TERMINAL_DATA_CURSOR_Y, UInt16(0)))
+        let spans = trackCommands ? commands.screenSpans(terminal: terminal) : []
+        return TerminalScrollbackLayout(total: total, height: height, rawTop: Int(bar.offset),
+                                        spans: spans, folded: foldedCommands, foldBefore: cursor)
+    }
 
     func feed(_ string: String) { feed(Data(string.utf8)) }
 
@@ -153,9 +208,17 @@ final class GhosttyTerminalModel {
     }
 
     func resize(cols: UInt16, rows: UInt16, cellWidth: UInt32, cellHeight: UInt32) {
+        let gridChanged = size.columns != cols || size.rows != rows
+        if trackCommands && gridChanged {
+            foldedCommands.subtract(commands.invalidatedFolds(terminal: terminal))
+        }
         size = GhosttySizeReportSize(rows: rows, columns: cols, cell_width: cellWidth, cell_height: cellHeight)
         checked(ghostty_terminal_resize(terminal, cols, rows, cellWidth, cellHeight))
-        if trackCommands { commands.anchorsChanged() }
+        if trackCommands && gridChanged {
+            commands.anchorsChanged()
+            commands.refreshFoldWatches(terminal: terminal)
+            discardLostFolds()
+        }
     }
 
     func setColors(background: GhosttyColorRgb, foreground: GhosttyColorRgb) {
@@ -170,11 +233,35 @@ final class GhosttyTerminalModel {
     }
 
     func scroll(lines: Int) {
+        if !foldedCommands.isEmpty {
+            let layout = scrollbackLayout()
+            if !layout.hidden.isEmpty {
+                scroll(to: layout.top + lines, in: layout)
+                return
+            }
+        }
         checked(ghostty_terminal_scroll_viewport(terminal, .init(
             tag: GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA, value: .init(delta: lines))))
     }
 
+    private func scroll(to row: Int, in layout: TerminalScrollbackLayout) {
+        if row >= layout.bottom { scroll(GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM) }
+        else { scrollRaw(to: layout.rawRow(for: max(0, row))) }
+    }
+
+    private func scrollRaw(to row: Int) {
+        checked(ghostty_terminal_scroll_viewport(terminal, .init(
+            tag: GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW, value: .init(row: row))))
+    }
+
     var mouseTracking: Bool { value(GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, false) }
+
+    var forwardsMouse: Bool {
+        guard mouseTracking else { return false }
+        let bar = scrollbar
+        // Clicks and wheel events over history have no live PTY coordinate.
+        return bar.offset + bar.len == bar.total
+    }
 
     func mouse(action: GhosttyMouseAction, button: GhosttyMouseButton, position: GhosttyMousePosition,
                geometry: GhosttyMouseEncoderSize, modifiers: GhosttyMods, buttonPressed: Bool) -> Data {
@@ -208,6 +295,7 @@ final class GhosttyTerminalModel {
     func selectionEvent(
         _ type: GhosttySelectionGestureEventType,
         at point: GhosttyPointCoordinate,
+        space: GhosttyPointTag = GHOSTTY_POINT_TAG_VIEWPORT,
         x: Double,
         y: Double,
         geometry: GhosttySelectionGestureGeometry,
@@ -215,7 +303,7 @@ final class GhosttyTerminalModel {
         repeatInterval: UInt64
     ) {
         var ref = GhosttyGridRef()
-        let mapped = ghostty_terminal_grid_ref(terminal, .init(tag: GHOSTTY_POINT_TAG_VIEWPORT,
+        let mapped = ghostty_terminal_grid_ref(terminal, .init(tag: space,
             value: .init(coordinate: point)), &ref) == GHOSTTY_SUCCESS
         var event: GhosttySelectionGestureEvent?
         guard ghostty_selection_gesture_event_new(nil, &event, type) == GHOSTTY_SUCCESS else { return }
@@ -258,6 +346,69 @@ final class GhosttyTerminalModel {
         var selected = GhosttySelection()
         guard ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &selected)
             == GHOSTTY_SUCCESS else { return nil }
+        guard !foldedCommands.isEmpty else { return nonemptySelection(&selected) }
+        let hidden = scrollbackLayout().hidden
+        guard !hidden.isEmpty else { return nonemptySelection(&selected) }
+
+        var ordered = GhosttySelection()
+        var start = GhosttyPointCoordinate()
+        var end = GhosttyPointCoordinate()
+        guard ghostty_terminal_selection_ordered(terminal, &selected, GHOSTTY_SELECTION_ORDER_FORWARD, &ordered)
+                == GHOSTTY_SUCCESS,
+              ghostty_terminal_point_from_grid_ref(terminal, &ordered.start, GHOSTTY_POINT_TAG_SCREEN, &start)
+                == GHOSTTY_SUCCESS,
+              ghostty_terminal_point_from_grid_ref(terminal, &ordered.end, GHOSTTY_POINT_TAG_SCREEN, &end)
+                == GHOSTTY_SUCCESS else { return nil }
+
+        let top = Int(start.y)
+        let bottom = Int(end.y)
+        let excluded = hidden.filter { $0.lowerBound <= bottom && top <= $0.upperBound }
+        guard !excluded.isEmpty else { return nonemptySelection(&selected) }
+
+        let lastColumn = value(GHOSTTY_TERMINAL_DATA_COLS, UInt16(1)) - 1
+        var pieces: [String] = []
+        var next = top
+        for gap in excluded {
+            if next < gap.lowerBound {
+                let last = gap.lowerBound - 1
+                guard let piece = formatSelectionRows(next...last, start: start, end: end,
+                                                      lastColumn: lastColumn, rectangle: ordered.rectangle)
+                else { return nil }
+                pieces.append(piece)
+            }
+            next = gap.upperBound + 1
+        }
+        if next <= bottom {
+            guard let piece = formatSelectionRows(next...bottom, start: start, end: end,
+                                                  lastColumn: lastColumn, rectangle: ordered.rectangle)
+            else { return nil }
+            pieces.append(piece)
+        }
+        let text = pieces.joined(separator: "\n")
+        return text.isEmpty ? nil : text
+    }
+
+    private func nonemptySelection(_ selected: inout GhosttySelection) -> String? {
+        guard let text = formatSelection(&selected), !text.isEmpty else { return nil }
+        return text
+    }
+
+    private func formatSelectionRows(_ rows: ClosedRange<Int>, start: GhosttyPointCoordinate,
+                                     end: GhosttyPointCoordinate, lastColumn: UInt16, rectangle: Bool) -> String? {
+        let firstColumn = rectangle ? min(start.x, end.x) : rows.lowerBound == Int(start.y) ? start.x : 0
+        let finalColumn = rectangle ? max(start.x, end.x) : rows.upperBound == Int(end.y) ? end.x : lastColumn
+        let first = GhosttyPoint(tag: GHOSTTY_POINT_TAG_SCREEN,
+            value: .init(coordinate: .init(x: firstColumn, y: UInt32(rows.lowerBound))))
+        let last = GhosttyPoint(tag: GHOSTTY_POINT_TAG_SCREEN,
+            value: .init(coordinate: .init(x: finalColumn, y: UInt32(rows.upperBound))))
+        var fragment = GhosttySelection()
+        fragment.rectangle = rectangle
+        guard ghostty_terminal_grid_ref(terminal, first, &fragment.start) == GHOSTTY_SUCCESS,
+              ghostty_terminal_grid_ref(terminal, last, &fragment.end) == GHOSTTY_SUCCESS else { return nil }
+        return formatSelection(&fragment)
+    }
+
+    private func formatSelection(_ selected: inout GhosttySelection) -> String? {
         var formatter: GhosttyFormatter?
         guard ghostty_formatter_terminal_new(nil, &formatter, terminal) == GHOSTTY_SUCCESS else { return nil }
         defer { ghostty_formatter_free(formatter) }
@@ -265,9 +416,9 @@ final class GhosttyTerminalModel {
         checked(ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap))
         checked(ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selected))
         var written = 0
-        guard ghostty_formatter_format_buf(formatter, nil, 0, &written) == GHOSTTY_OUT_OF_SPACE else {
-            return nil
-        }
+        let probe = ghostty_formatter_format_buf(formatter, nil, 0, &written)
+        if probe == GHOSTTY_SUCCESS && written == 0 { return "" }
+        guard probe == GHOSTTY_OUT_OF_SPACE else { return nil }
         var bytes = [UInt8](repeating: 0, count: written)
         guard ghostty_formatter_format_buf(formatter, &bytes, bytes.count, &written) == GHOSTTY_SUCCESS else {
             return nil
@@ -340,27 +491,70 @@ final class GhosttyTerminalModel {
     }
 
     func frame() -> TerminalFrame {
-        checked(ghostty_render_state_update(state, terminal))
+        let layout = scrollbackLayout()
+        let requested = layout.screenRows
+        let grid = readScreenRows(requested, layout: layout)
+        let screenRows = Array(requested.prefix(grid.count))
         var cursor = GhosttyRenderStateCursor()
         ghostty_sized_init(&cursor, MemoryLayout<GhosttyRenderStateCursor>.size)
         checked(ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor))
-        checked(ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rows))
-        var grid: [[TerminalCell]] = []
-        while ghostty_render_state_row_iterator_next(rows) {
-            checked(ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells))
-            var row: [TerminalCell] = []
-            while ghostty_render_state_row_cells_next(cells) { row.append(readCell()) }
-            grid.append(row)
-        }
+        let rawCursorRow = max(0, layout.total - layout.height) +
+            Int(value(GHOSTTY_TERMINAL_DATA_CURSOR_Y, UInt16(0)))
+        let cursorRow = screenRows.firstIndex(of: rawCursorRow)
         var colors = GhosttyRenderStateColors()
         ghostty_sized_init(&colors, MemoryLayout<GhosttyRenderStateColors>.size)
         checked(ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors))
-        return TerminalFrame(grid: grid,
-                             cursorX: cursor.viewport_has_value ? Int(cursor.viewport_x) : 0,
-                             cursorY: cursor.viewport_has_value ? Int(cursor.viewport_y) : 0,
-                             cursorInViewport: cursor.viewport_has_value, cursorVisible: cursor.visible,
+        return TerminalFrame(grid: grid, screenRows: screenRows,
+                             commandRanges: layout.commandRanges(in: screenRows),
+                             cursorX: cursor.viewport_has_value ? Int(cursor.viewport_x) :
+                                Int(value(GHOSTTY_TERMINAL_DATA_CURSOR_X, UInt16(0))),
+                             cursorY: cursorRow ?? 0,
+                             cursorInViewport: cursorRow != nil, cursorVisible: cursor.visible,
                              cursorStyle: cursor.visual_style, foreground: colors.foreground,
                              background: colors.background, cursorColor: colors.cursor_has_value ? colors.cursor : nil)
+    }
+
+    /// The C renderer reads a viewport-sized window. Read only the requested
+    /// rows across any folds and restore the actual viewport before returning
+    /// to input processing. At the live edge, keep Ghostty's follow mode.
+    private func readScreenRows(_ requested: [Int], layout: TerminalScrollbackLayout) -> [[TerminalCell]] {
+        var top = layout.rawTop
+        var moved = false
+        var next = 0
+        var grid: [[TerminalCell]] = []
+        let bottom = max(0, layout.total - layout.height)
+        defer {
+            if moved {
+                if layout.isAtBottom { scroll(GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM) }
+                else { scrollRaw(to: layout.rawTop) }
+                checked(ghostty_render_state_update(state, terminal))
+            }
+        }
+
+        repeat {
+            if next < requested.count, requested[next] < top || requested[next] >= top + layout.height {
+                top = min(requested[next], bottom)
+                scrollRaw(to: top)
+                moved = true
+            }
+            checked(ghostty_render_state_update(state, terminal))
+            checked(ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rows))
+            var screenRow = top
+            while next < requested.count, ghostty_render_state_row_iterator_next(rows) {
+                defer { screenRow += 1 }
+                guard screenRow == requested[next] else { continue }
+                checked(ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells))
+                var row: [TerminalCell] = []
+                while ghostty_render_state_row_cells_next(cells) { row.append(readCell()) }
+                grid.append(row)
+                next += 1
+            }
+            // A renderer returning fewer rows than its scrollbar advertises
+            // must not loop indefinitely.
+            if next < requested.count, requested[next] < top + layout.height { break }
+        } while next < requested.count
+
+        return grid
     }
 
     private func readCell() -> TerminalCell {

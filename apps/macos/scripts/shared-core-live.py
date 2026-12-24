@@ -90,7 +90,7 @@ def drive_app(app, root, env, evidence, file_batches=False, terminal_commands=Fa
             args += [str(root)]
         subprocess.run(args, check=True, timeout=120)
         if terminal_commands:
-            assert (root / "ui-journal").read_bytes() == b"xxxy", "history insertion or focus restoration did not execute the expected commands exactly once"
+            assert (root / "ui-journal").read_bytes() == b"xxxyz", "history insertion or input after folding did not execute the expected commands exactly once"
             print("PASS packaged terminal command search, output lookup and exactly-once history replay", flush=True)
             return
         if file_batches:

@@ -219,6 +219,15 @@ struct TerminalCommandPanel: View {
                         .accessibilityIdentifier("terminal-command-block")
                         if expanded == block.id {
                             HStack(spacing: 10) {
+                                if let fold = session.commandFolds[block.id] {
+                                    Button(fold == .expanded ? L("折叠终端输出") : L("展开终端输出"),
+                                           systemImage: fold == .expanded ? "chevron.up" : "chevron.down") {
+                                        session.view.toggleCommandFold(block.id)
+                                    }
+                                    .labelStyle(.iconOnly)
+                                    .help(fold == .expanded ? L("折叠终端输出") : L("展开终端输出"))
+                                    .accessibilityIdentifier("terminal-command-fold")
+                                }
                                 Button(L("定位"), systemImage: "arrow.up.left") { locate(block.id) }
                                 Button(L("复制命令块"), systemImage: "doc.on.doc") { copy(block.id, image: false) }
                                 Button(L("复制为图片"), systemImage: "photo") { copy(block.id, image: true) }

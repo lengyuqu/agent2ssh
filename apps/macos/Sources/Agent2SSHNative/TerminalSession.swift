@@ -16,6 +16,7 @@ final class TerminalSession: Identifiable {
     let view: TerminalInputView
     let files = TerminalFiles()
     private(set) var commandBlocks: [TerminalCommandBlockInfo] = []
+    private(set) var commandFolds: [UUID: TerminalCommandFoldState] = [:]
     private(set) var commandHistory: [TerminalHistoryEntry] = []
     private(set) var commandInputReady = false
     private(set) var commandPanel: TerminalCommandPanelMode?
@@ -27,13 +28,20 @@ final class TerminalSession: Identifiable {
         let history = view.terminal.commands.history
         if commandBlocks != blocks { commandBlocks = blocks }
         if commandHistory != history { commandHistory = history }
+        if commandPanel == .blocks { updateCommandFolds() }
         let ready = isAttached && view.terminal.canSearchCommandHistory && !view.terminal.mouseTracking
         if commandInputReady != ready { commandInputReady = ready }
+    }
+
+    private func updateCommandFolds() {
+        let folds = view.terminal.commandFoldStates
+        if commandFolds != folds { commandFolds = folds }
     }
 
     func openCommandPanel(_ mode: TerminalCommandPanelMode, block: UUID? = nil) {
         commandPanelID = UUID()
         selectedCommandBlock = block
+        if mode == .blocks { updateCommandFolds() }
         commandPanel = mode
     }
 

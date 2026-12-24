@@ -24,7 +24,7 @@ import Testing
     #expect(vt.commands.summaries.count == 2)
     #expect(vt.commandBlockText(first.id) == text)
     #expect(vt.locateCommandBlock(first.id))
-    #expect(vt.visibleCommandRanges().contains { $0.id == first.id })
+    #expect(vt.frame().commandRanges.contains { $0.id == first.id })
     vt.resize(cols: 24, rows: 5, cellWidth: 8, cellHeight: 18)
     #expect(vt.commandBlockText(first.id)?.contains("hello") == true)
     #expect(vt.commands.history.map(\.text) == ["ls", "printf hello"])

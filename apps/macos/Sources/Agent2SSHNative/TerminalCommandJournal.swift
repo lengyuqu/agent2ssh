@@ -40,12 +40,6 @@ struct TerminalHistoryEntry: Identifiable, Equatable, Sendable {
     let origin: TerminalCommandOrigin
 }
 
-struct TerminalCommandRange {
-    let id: UUID
-    let firstRow: Int
-    let lastRow: Int
-}
-
 /// Ghostty owns the page list. Tracked references survive scrolling and reflow,
 /// and become invalid when the referenced cells are discarded.
 private final class CommandGridAnchor {
@@ -256,10 +250,19 @@ private struct SemanticCommandEvent {
 /// No VT parsing in this object. Ghostty reports integration events, and we
 /// sample the exact grid at an OSC boundary after the C write returns.
 final class TerminalCommandJournal {
+    private struct FoldWatch {
+        let start: CommandGridAnchor
+        let end: CommandGridAnchor
+        let fingerprint: Int
+    }
+
     private final class Block {
         var info: TerminalCommandBlockInfo
         let start: CommandGridAnchor
         var end: CommandGridAnchor?
+        var endSharesRow = false
+        var foldWatch: FoldWatch?
+        var foldInvalidated = false
         var mayBeContinuation = false
 
         init(info: TerminalCommandBlockInfo, start: CommandGridAnchor) {
@@ -448,25 +451,93 @@ final class TerminalCommandJournal {
         return format(terminal, from: first, through: last, limit: limit)
     }
 
-    func locate(id: UUID, terminal: GhosttyTerminal?) -> Bool {
-        guard isPrimary(terminal), let row = blocks.first(where: { $0.info.id == id })?.start.point()?.y else { return false }
-        return ghostty_terminal_scroll_viewport(terminal, .init(
-            tag: GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW, value: .init(row: Int(row)))) == GHOSTTY_SUCCESS
+    func startRow(id: UUID, terminal: GhosttyTerminal?) -> Int? {
+        guard isPrimary(terminal) else { return nil }
+        return blocks.first(where: { $0.info.id == id })?.start.point().map { Int($0.y) }
     }
 
-    func visibleRanges(terminal: GhosttyTerminal?) -> [TerminalCommandRange] {
+    func screenSpans(terminal: GhosttyTerminal?) -> [TerminalCommandSpan] {
         guard isPrimary(terminal) else { return [] }
-        let scrollbar = value(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, GhosttyTerminalScrollbar())
-        let top = Int(scrollbar.offset)
-        let height = Int(value(terminal, GHOSTTY_TERMINAL_DATA_ROWS, UInt16(0)))
-        return blocks.compactMap { block in
-            guard let first = block.start.point(),
-                  let last = endPoint(block, terminal: terminal) else { return nil }
-            let low = max(0, Int(first.y) - top)
-            let high = min(height - 1, Int(last.y) - top)
-            guard low <= high else { return nil }
-            return TerminalCommandRange(id: block.info.id, firstRow: low, lastRow: high)
+        let starts = blocks.map { $0.start.point() }
+        let promptRow = active == nil ? promptAnchor?.point().map { Int($0.y) } : nil
+        return blocks.enumerated().compactMap { index, block in
+            guard let first = starts[index], let last = endPoint(block, terminal: terminal),
+                  ordered(first, last) else { return nil }
+            let firstRow = Int(first.y)
+            let lastRow = Int(last.y)
+            var foldEnd: Int?
+            if block.info.endedAt != nil, !block.foldInvalidated {
+                // Never hide a row shared with a subsequent block or prompt.
+                // OSC D can also land partway through an output row.
+                let nextRow = starts.dropFirst(index + 1).lazy.compactMap { $0 }.first.map { Int($0.y) }
+                let lastOwned = min(lastRow - (block.endSharesRow ? 1 : 0),
+                                    (nextRow ?? promptRow ?? lastRow + 1) - 1)
+                if firstRow < lastOwned { foldEnd = lastOwned }
+            }
+            return TerminalCommandSpan(id: block.info.id, rows: firstRow...lastRow, lastFoldableRow: foldEnd)
         }
+    }
+
+    /// A program can repaint active rows without allocating new grid cells.
+    /// Record only the mutable suffix when the command completes. Check it
+    /// before folding and while folded, without scanning older scrollback.
+    private func watchFold(_ block: Block, from top: Int, through bottom: Int, terminal: GhosttyTerminal?) {
+        block.foldWatch = nil
+        let activeTop = value(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, 0)
+        guard bottom > top, bottom >= activeTop else { return }
+        let first = GhosttyPointCoordinate(x: 0, y: UInt32(max(activeTop, top)))
+        let last = GhosttyPointCoordinate(x: value(terminal, GHOSTTY_TERMINAL_DATA_COLS, UInt16(1)) - 1,
+                                         y: UInt32(bottom))
+        guard let start = anchor(terminal, point: first), let end = anchor(terminal, point: last),
+              let digest = fingerprint(terminal, from: first, through: last) else {
+            block.foldInvalidated = true
+            return
+        }
+        block.foldWatch = FoldWatch(start: start, end: end, fingerprint: digest)
+    }
+
+    func canFold(id: UUID, terminal: GhosttyTerminal?) -> Bool {
+        guard isPrimary(terminal), let block = blocks.first(where: { $0.info.id == id }) else { return false }
+        return validateFold(block, activeTop: value(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, 0),
+                            terminal: terminal)
+    }
+
+    /// A nil scope is used before a resize, when all watched anchors need to
+    /// be checked before reflow changes their row boundaries.
+    func invalidatedFolds(_ folded: Set<UUID>? = nil, terminal: GhosttyTerminal?) -> [UUID] {
+        guard isPrimary(terminal) else { return [] }
+        let activeTop = value(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, 0)
+        return blocks.compactMap { block in
+            if let folded, !folded.contains(block.info.id) { return nil }
+            return validateFold(block, activeTop: activeTop, terminal: terminal) ? nil : block.info.id
+        }
+    }
+
+    func refreshFoldWatches(terminal: GhosttyTerminal?) {
+        guard isPrimary(terminal) else { return }
+        let byID = Dictionary(uniqueKeysWithValues: blocks.map { ($0.info.id, $0) })
+        for span in screenSpans(terminal: terminal) {
+            guard let block = byID[span.id] else { continue }
+            block.foldWatch = nil
+            if let last = span.lastFoldableRow {
+                watchFold(block, from: span.rows.lowerBound, through: last, terminal: terminal)
+            }
+        }
+    }
+
+    private func validateFold(_ block: Block, activeTop: Int, terminal: GhosttyTerminal?) -> Bool {
+        guard !block.foldInvalidated else { return false }
+        guard let watch = block.foldWatch else { return true }
+        guard let first = watch.start.point(), let last = watch.end.point(), ordered(first, last),
+              fingerprint(terminal, from: first, through: last) == watch.fingerprint else {
+            block.foldWatch = nil
+            block.foldInvalidated = true
+            return false
+        }
+        // Compare once more after a write that moves the defended rows into
+        // scrollback. Their last active write may also repaint them.
+        if Int(last.y) < activeTop { block.foldWatch = nil }
+        return true
     }
 
     private func endPoint(_ block: Block, terminal: GhosttyTerminal?) -> GhosttyPointCoordinate? {
@@ -615,6 +686,11 @@ final class TerminalCommandJournal {
         guard let block = active else { return }
         if isPrimary(terminal), let last = lastOutputPoint(terminal, before: boundary, atCursor: atCursor) {
             block.end = anchor(terminal, point: last)
+            block.endSharesRow = boundary?.point()?.y == last.y
+            if let first = block.start.point() {
+                watchFold(block, from: Int(first.y), through: Int(last.y) - (block.endSharesRow ? 1 : 0),
+                          terminal: terminal)
+            }
         }
         block.info.endedAt = .now
         block.info.state = state
@@ -769,6 +845,36 @@ final class TerminalCommandJournal {
         guard ordered(first, last) else { return nil }
         guard let text = format(terminal, from: first, through: last, limit: TerminalInputEstimate.byteLimit) else { return nil }
         return String(text.dropLast(text.reversed().prefix { $0 == " " || $0 == "\n" }.count))
+    }
+
+    private func fingerprint(_ terminal: GhosttyTerminal?, from first: GhosttyPointCoordinate,
+                             through last: GhosttyPointCoordinate) -> Int? {
+        var selection = GhosttySelection()
+        let a = GhosttyPoint(tag: GHOSTTY_POINT_TAG_SCREEN, value: .init(coordinate: first))
+        let b = GhosttyPoint(tag: GHOSTTY_POINT_TAG_SCREEN, value: .init(coordinate: last))
+        var formatter: GhosttyFormatter?
+        guard ghostty_terminal_grid_ref(terminal, a, &selection.start) == GHOSTTY_SUCCESS,
+              ghostty_terminal_grid_ref(terminal, b, &selection.end) == GHOSTTY_SUCCESS,
+              ghostty_formatter_terminal_new(nil, &formatter, terminal) == GHOSTTY_SUCCESS else { return nil }
+        defer { ghostty_formatter_free(formatter) }
+        var emit = GHOSTTY_FORMATTER_FORMAT_VT
+        var extras: GhosttyFormatterExtras = 0
+        var trim = false
+        guard ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &emit) == GHOSTTY_SUCCESS,
+              ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EXTRAS, &extras) == GHOSTTY_SUCCESS,
+              ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &trim) == GHOSTTY_SUCCESS,
+              ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS
+        else { return nil }
+        var hasher = Hasher()
+        let status = withUnsafeMutablePointer(to: &hasher) { pointer in
+            ghostty_formatter_format(formatter, GhosttyWriter(write: { context, bytes, count in
+                guard let context else { return false }
+                let hash = context.assumingMemoryBound(to: Hasher.self)
+                for byte in UnsafeBufferPointer(start: bytes, count: count) { hash.pointee.combine(byte) }
+                return true
+            }, userdata: UnsafeMutableRawPointer(pointer)))
+        }
+        return status == GHOSTTY_SUCCESS ? hasher.finalize() : nil
     }
 
     private func format(_ terminal: GhosttyTerminal?, from first: GhosttyPointCoordinate,

@@ -193,7 +193,7 @@ if arguments.count == 4 {
             if predicate(terminalText()) { return }
             Thread.sleep(forTimeInterval: 0.15)
         }
-        fputs("Terminal condition failed: \(label)\n", stderr)
+        fputs("Terminal condition failed: \(label)\n\(terminalText().split(separator: "\n").prefix(5).joined(separator: "\n"))\n", stderr)
         exit(1)
     }
     func waitForReceipt(_ expected: String) {
@@ -255,8 +255,7 @@ if arguments.count == 4 {
         }
         Thread.sleep(forTimeInterval: 0.3)
     }
-    func focusTerminal() {
-        ensureActive()
+    func terminalFrame() -> CGRect {
         let terminal = byID("terminal")
         guard let position = attribute(terminal, kAXPositionAttribute),
               let dimensions = attribute(terminal, kAXSizeAttribute) else { exit(1) }
@@ -264,10 +263,59 @@ if arguments.count == 4 {
         var size = CGSize.zero
         AXValueGetValue(position as! AXValue, .cgPoint, &point)
         AXValueGetValue(dimensions as! AXValue, .cgSize, &size)
-        let target = CGPoint(x: point.x + size.width * 0.24, y: point.y + size.height * 0.55)
-        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: target, mouseButton: .left)?.postToPid(pid)
+        return CGRect(origin: point, size: size)
+    }
+    func postPointer(_ event: CGEvent?, at target: CGPoint) {
+        guard let event else { exit(1) }
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        guard let window = windows.first(where: { item in
+            guard item[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = item[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
+            return rect.contains(target)
+        }), window[kCGWindowOwnerPID as String] as? Int32 == pid,
+              let number = window[kCGWindowNumber as String] as? Int64 else {
+            fputs("Pointer target is outside the frontmost fixture window.\n", stderr)
+            exit(1)
         }
+        var hit: AXUIElement?
+        var hitPID: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),
+                  Float(target.x), Float(target.y), &hit) == .success,
+              let hit, AXUIElementGetPid(hit, &hitPID) == .success, hitPID == pid else {
+            fputs("Fixture is covered at the pointer target.\n", stderr)
+            exit(1)
+        }
+        event.location = target
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: number)
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: number)
+        // AppKit performs hit-testing for the scrollback gutter using the
+        // window server's actual pointer dispatch. Only the fixture's
+        // frontmost window is eligible for these pointer events.
+        event.post(tap: .cgSessionEventTap)
+    }
+    func clickTerminal(at target: CGPoint) {
+        ensureActive()
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: target, mouseButton: .left)
+            event?.setIntegerValueField(.mouseEventClickState, value: 1)
+            postPointer(event, at: target)
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+    }
+    func focusTerminal() {
+        let frame = terminalFrame()
+        clickTerminal(at: CGPoint(x: frame.minX + frame.width * 0.24, y: frame.minY + frame.height * 0.55))
+    }
+    func clickTopFoldMarker() {
+        let frame = terminalFrame()
+        clickTerminal(at: CGPoint(x: frame.minX + 11, y: frame.minY + 15))
+    }
+    func scrollTerminal(_ wheel: Int32) {
+        let frame = terminalFrame()
+        ensureActive()
+        let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: wheel, wheel2: 0, wheel3: 0)
+        postPointer(event, at: CGPoint(x: frame.midX, y: frame.midY))
         Thread.sleep(forTimeInterval: 0.3)
     }
     press(byID("page-terminal"))
@@ -364,6 +412,52 @@ if arguments.count == 4 {
     try! Data().write(to: root.appendingPathComponent("release-ui-finish"))
     press(byID("close-command-panel"))
     waitForPrompt()
+    // Keep later scrollback so the command's header can anchor the viewport
+    // in both layouts. The second command's output should move into view
+    // when the first command's body is hidden.
+    typeTerminal("printf 'FOLD_%s\\n' BODY_A BODY_B; seq 1 60")
+    key(36)
+    waitForPrompt()
+    typeTerminal("printf 'AFTER_%s\\n' FOLD_MARK; seq 61 120")
+    key(36)
+    waitForPrompt()
+    press(byID("open-terminal-command-blocks"))
+    setValue("terminal-command-search", "FOLD_BODY_A")
+    press(byID("terminal-command-block"))
+    press(enabledID("terminal-command-fold"))
+    waitForTerminal("panel folds the original terminal rows") {
+        $0.contains("已折叠") && !$0.contains("FOLD_BODY_A") && $0.contains("AFTER_FOLD_MARK")
+    }
+    _ = byID("terminal-command-output")
+    press(enabledID("terminal-command-fold"))
+    press(byID("close-command-panel"))
+    waitForTerminal("expanded block at viewport top") { $0.hasPrefix("poc> printf 'FOLD_") && $0.contains("FOLD_BODY_A") && !$0.contains("AFTER_FOLD_MARK") }
+    screenshot("app-scrollback-block-expanded")
+
+    clickTopFoldMarker()
+    waitForTerminal("fold hides body and moves later output up") {
+        $0.hasPrefix("poc> printf 'FOLD_") && $0.contains("已折叠") &&
+            !$0.contains("FOLD_BODY_A") && $0.contains("AFTER_FOLD_MARK")
+    }
+    screenshot("app-scrollback-block-folded")
+    scrollTerminal(-4)
+    waitForTerminal("scroll down from folded header") { !$0.contains("已折叠") && !$0.contains("FOLD_BODY_A") }
+    scrollTerminal(4)
+    waitForTerminal("scroll back to folded header") { $0.hasPrefix("poc> printf 'FOLD_") && $0.contains("已折叠") }
+
+    clickTopFoldMarker()
+    waitForTerminal("unfold restores original body in place") {
+        $0.hasPrefix("poc> printf 'FOLD_") && $0.contains("FOLD_BODY_A") &&
+            !$0.contains("已折叠") && !$0.contains("AFTER_FOLD_MARK")
+    }
+    screenshot("app-scrollback-block-restored")
+    clickTopFoldMarker()
+    waitForTerminal("fold again before typing") { $0.contains("已折叠") && !$0.contains("FOLD_BODY_A") }
+    typeTerminal("printf z >> ui-journal")
+    key(36)
+    waitForReceipt("xxxyz")
+    waitForPrompt()
+    print("PASS actual scrollback fold and unfold via gutter, projected scrolling, and input to the original live PTY")
     print("PASS actual command output search while running, Control-R, click and keyboard insertion without submit, Escape focus, explicit Return executes once")
     exit(0)
 }

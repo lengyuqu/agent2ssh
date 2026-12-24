@@ -82,6 +82,18 @@ struct TerminalCommandLiveTests {
         #expect(first.view.locateCommandBlock(block.id))
         #expect(first.view.visibleText().contains("LIVE_OUTPUT_ONLY"))
         #expect(first.commandHistory.count == 2)
+        let longBlock = try #require(first.commandBlocks.last)
+        let uncompressed = try #require(first.view.terminal.commandBlockText(longBlock.id))
+        let dimensions = first.view.terminalDimensions
+        #expect(first.view.locateCommandBlock(longBlock.id))
+        #expect(first.view.toggleCommandFold(longBlock.id))
+        #expect(first.view.terminal.commandFoldStates[longBlock.id] == .folded(hiddenRows: 90))
+        #expect(!first.view.visibleText().split(separator: "\n").contains("10"))
+        #expect(first.view.terminal.commandBlockText(longBlock.id) == uncompressed)
+        #expect(first.view.terminalDimensions == dimensions)
+        #expect(first.view.toggleCommandFold(longBlock.id))
+        #expect(first.view.visibleText().split(separator: "\n").contains("10"))
+        #expect(first.view.toggleCommandFold(longBlock.id))
 
         // An interactive program may print a prompt-like line; only the
         // original shell prompt can re-arm inferred history.
@@ -97,6 +109,24 @@ struct TerminalCommandLiveTests {
         }
         #expect(first.commandHistory.first?.text == readCommand)
         #expect(!first.commandHistory.contains { $0.text == "program-input" })
+
+        // Repainting an active row can reuse the same Ghostty reference.
+        // The new screen content must be visible without an explicit unfold.
+        let watched = "printf 'OLD_FOLD_WATCH\\n'"
+        type(watched + "\r", into: first)
+        try await until("repaint fixture block completed") {
+            first.commandHistory.first?.text == watched && first.commandInputReady
+        }
+        let watchedID = try #require(first.commandBlocks.last?.id)
+        try #require(first.view.toggleCommandFold(watchedID))
+        #expect(!first.view.visibleText().split(separator: "\n").contains("OLD_FOLD_WATCH"))
+        let repaint = "printf '\\033[2A\\r\\033[2KREPAINTED\\033[2B\\r\\n'"
+        type(repaint + "\r", into: first)
+        try await until("replacement in former folded row is visible") {
+            first.commandInputReady && first.view.visibleText().split(separator: "\n").contains("REPAINTED")
+        }
+        #expect(first.view.terminal.commandFoldStates[watchedID] == nil)
+        #expect(!first.view.toggleCommandFold(watchedID))
 
         // New SSH shell with real Bash prompt integration. The marker file
         // only exists within this disposable fixture and selects its rcfile.
@@ -135,7 +165,7 @@ struct TerminalCommandLiveTests {
         #expect(second.commandBlocks.count == 2)
         #expect(second.commandBlocks.last?.exitCode == 0)
         #expect(second.commandHistory.map(\.text) == [firstLine + "\n" + secondLine, "false"])
-        #expect(first.commandHistory.map(\.text) == [readCommand, "seq 1 90", command])
-        print("PASS native command blocks: real SSH fallback and interactive input, scrollback, redacted copy PNG, OSC 133 exit code and multiline continuation, independent split history")
+        #expect(first.commandHistory.map(\.text) == [repaint, watched, readCommand, "seq 1 90", command])
+        print("PASS native command blocks: real SSH fallback and interactive input, in-place fold and unfold, active-row repaint, redacted copy PNG, OSC 133 exit code and multiline continuation, independent split history")
     }
 }

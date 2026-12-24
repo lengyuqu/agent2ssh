@@ -3268,3 +3268,6 @@
 "搜索命令历史 · Control-R" = "Search Command History · Control-R";
 
 "输出预览已截断，可复制完整命令块。" = "Output preview truncated. The full command block can be copied.";
+"已折叠 %@ 行" = "%@ rows folded";
+"折叠终端输出" = "Fold Terminal Output";
+"展开终端输出" = "Unfold Terminal Output";
