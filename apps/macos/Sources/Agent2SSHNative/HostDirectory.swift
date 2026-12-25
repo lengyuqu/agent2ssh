@@ -10,7 +10,8 @@ struct HostDirectory {
     let sections: [HostSection]
     var matches: [Host] { sections.flatMap(\.hosts) }
 
-    init(hosts: [Host], groups: [HostGroup], query: String) {
+    init(hosts: [Host], groups: [HostGroup], query: String,
+         attributeFilter: HostAttributeFilter = HostAttributeFilter()) {
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         let buckets = Dictionary(grouping: hosts) { $0.group ?? "default" }
         let missing = buckets.keys.filter { key in !groups.contains { $0.id == key } }.sorted()
@@ -20,7 +21,7 @@ struct HostDirectory {
             let found = groups.first { $0.id == id }?.name
             let title = id == "default" && (found == nil || found == "Default") ? L("默认分组") : (found ?? id)
             let members = (buckets[id] ?? []).filter { host in
-                words.allSatisfy { word in
+                attributeFilter.matches(host) && words.allSatisfy { word in
                     host.matches(word) || title.localizedStandardContains(word)
                 }
             }
@@ -39,7 +40,24 @@ struct HostDirectory {
         return items[min(max(0, index + offset), items.count - 1)].name
     }
 
-    static func isSectionExpanded(sectionId: String, query: String, foldedGroups: Set<String>) -> Bool {
-        !query.isEmpty || !foldedGroups.contains(sectionId)
+    static func hasSearch(_ query: String) -> Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Whether any temporary narrowing is active. Used for expansion, zero-match
+    /// wording and the "clear filter" action, so search and attribute filters
+    /// always travel as one condition over the same result set.
+    static func isFiltering(query: String, attributeFilter: HostAttributeFilter) -> Bool {
+        hasSearch(query) || attributeFilter.isActive
+    }
+
+    /// A folded group opens temporarily while a search or attribute filter is
+    /// active and returns to the user's folded state when it is cleared. The
+    /// folded preference itself is never written here.
+    static func isSectionExpanded(sectionId: String, query: String,
+                                  attributeFilter: HostAttributeFilter = HostAttributeFilter(),
+                                  foldedGroups: Set<String>) -> Bool {
+        isFiltering(query: query, attributeFilter: attributeFilter)
+            || !foldedGroups.contains(sectionId)
     }
 }

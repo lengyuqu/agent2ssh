@@ -8,6 +8,13 @@ struct HostSidebar: View {
     @Bindable var layout: LayoutPreferences
     var compact = false
     @State private var search = ""
+    /// The temporary attribute filter. Deliberately `@State` only: it is never
+    /// written to preferences, unlike the display-field choice below.
+    @State private var filter = HostAttributeFilter()
+    @State private var filterExpanded = false
+    /// Which optional host attributes the rows show. Persisted under its own
+    /// key in `HostDisplayPreferences`, separate from the temporary filter.
+    @State private var displayPreferences = HostDisplayPreferences.load()
     @FocusState private var searchFocused: Bool
 
     /// Batch selection mode. While it is on, a click toggles a host instead of
@@ -24,7 +31,8 @@ struct HostSidebar: View {
     @State private var batchPlan: HostBatchPlan?
 
     private var directory: HostDirectory {
-        HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: search)
+        HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: search,
+                      attributeFilter: filter)
     }
 
     var body: some View {
@@ -33,6 +41,7 @@ struct HostSidebar: View {
             HStack(spacing: 7) {
                 Text(L("主机")).font(.headline)
                 Text(results.matches.count.formatted()).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("host-match-count")
                 Spacer()
                 if workspace.canImportHosts || workspace.canImportNetcatty {
                     // One import menu rather than two buttons: the two
@@ -69,56 +78,9 @@ struct HostSidebar: View {
             .labelStyle(.iconOnly).buttonStyle(.borderless)
             .padding(.horizontal, 12).padding(.vertical, compact ? 6 : 10)
             searchField(results)
+            filterBar(results)
             if results.sections.isEmpty {
-                if !search.isEmpty {
-                    VStack(spacing: 8) {
-                        Text(L("没有匹配的主机")).foregroundStyle(.secondary)
-                        Button(L("清除筛选")) { search = "" }.buttonStyle(.link)
-                    }
-                    .frame(maxWidth: .infinity).padding(.top, 18)
-                } else if !workspace.available {
-                    VStack(spacing: 8) {
-                        Text(L("正在等待本地服务")).foregroundStyle(.secondary)
-                        Text(workspace.status)
-                            .font(.caption).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity).padding(.top, 18)
-                    .accessibilityIdentifier("hosts-waiting-service")
-                } else if let error = workspace.hostsReadError {
-                    VStack(spacing: 8) {
-                        Label(L("读取主机列表失败"), systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
-                        Text(error)
-                            .font(.caption).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button(L("重试")) { workspace.refresh() }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity).padding(.top, 18)
-                    .accessibilityIdentifier("hosts-read-failed")
-                } else if !workspace.hostsLoaded {
-                    VStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(L("正在读取主机列表…"))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity).padding(.top, 18)
-                    .accessibilityIdentifier("hosts-loading")
-                } else if workspace.isFirstUse {
-                    // First use is only shown after a successful host read
-                    // returned an empty list; loading, offline and failed reads
-                    // are separate states above.
-                    HostOnboardingCard(workspace: workspace, action: $action)
-                } else {
-                    VStack(spacing: 8) {
-                        Text(L("还没有主机")).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity).padding(.top, 18)
-                }
+                emptyState(results)
                 Spacer()
             } else {
                 hostList(results)
@@ -149,7 +111,12 @@ struct HostSidebar: View {
         .onChange(of: workspace.searchFocus) {
             searchFocused = true
         }
-        .onChange(of: workspace.hostRevision) { search = "" }
+        .onChange(of: filter) { _, _ in reconcileSelection() }
+        .onChange(of: workspace.hostRevision) {
+            search = ""
+            filter.clearAll()
+            filterExpanded = false
+        }
         .sheet(item: $batchPlan) { plan in
             HostBatchDeleteSheet(workspace: workspace, plan: plan, revision: workspace.hostRevision) {
                 // Leaving the sheet always exits selection: the ticks described
@@ -160,6 +127,295 @@ struct HostSidebar: View {
                 anchor = nil
             }
         }
+    }
+
+    /// Distinct empty/zero-match/read-failure presentations. The ordering
+    /// lives in `HostSidebarEmptyState`, so a failed read never looks like an
+    /// empty configuration and a filter with no hits never looks like no hosts.
+    @ViewBuilder private func emptyState(_ results: HostDirectory) -> some View {
+        let state = HostSidebarEmptyState.resolve(
+            available: workspace.available, status: workspace.status,
+            hostsLoaded: workspace.hostsLoaded, hostsReadError: workspace.hostsReadError,
+            totalHosts: workspace.hosts.count, matchCount: results.matches.count,
+            isFirstUse: workspace.isFirstUse)
+        if let state {
+            switch state {
+            case .waitingService:
+                VStack(spacing: 8) {
+                    Text(L("正在等待本地服务")).foregroundStyle(.secondary)
+                    Text(workspace.status)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity).padding(.top, 18)
+                .accessibilityIdentifier("hosts-waiting-service")
+            case .loading:
+                VStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(L("正在读取主机列表…"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity).padding(.top, 18)
+                .accessibilityIdentifier("hosts-loading")
+            case .readFailed(let error):
+                VStack(spacing: 8) {
+                    Label(L("读取主机列表失败"), systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                    Text(error)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(L("重试")) { workspace.refresh() }
+                }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity).padding(.top, 18)
+                .accessibilityIdentifier("hosts-read-failed")
+            case .noMatch(let total):
+                VStack(spacing: 8) {
+                    Text(L("没有匹配的主机")).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("hosts-no-match")
+                    Text(L("当前搜索或属性筛选没有命中任何主机。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(L("清除筛选")) { clearSearchAndFilters() }.buttonStyle(.link)
+                        .accessibilityIdentifier("host-clear-filters")
+                    Text(L("\(total) 台主机"))
+                        .font(.caption2).foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity).padding(.top, 18)
+                .accessibilityIdentifier("hosts-no-match-panel")
+            case .firstUse:
+                // First use is only shown after a successful host read
+                // returned an empty list; loading, offline and failed reads
+                // are separate states above.
+                HostOnboardingCard(workspace: workspace, action: $action)
+            case .noHosts:
+                VStack(spacing: 8) {
+                    Text(L("还没有主机")).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity).padding(.top, 18)
+                .accessibilityIdentifier("hosts-empty")
+            }
+        }
+    }
+
+    // MARK: Attribute filter and display fields
+
+    /// The temporary attribute filter bar. The filter itself is never stored;
+    /// the display-field choice beside it has its own persisted preference.
+    private func filterBar(_ results: HostDirectory) -> some View {
+        let catalog = HostAttributeCatalog(hosts: workspace.hosts)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Button {
+                    filterExpanded.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: filter.isActive
+                              ? "line.3.horizontal.decrease.circle.fill"
+                              : "line.3.horizontal.decrease.circle")
+                        Text(L("属性筛选"))
+                        if filter.activeCount > 0 {
+                            Text("\(filter.activeCount)")
+                                .font(.caption2.monospacedDigit())
+                                .padding(.horizontal, 4)
+                                .background(Color.accentColor.opacity(0.2), in: Capsule())
+                        }
+                    }
+                }
+                .buttonStyle(.borderless).font(.caption)
+                .help(L("按环境、角色、负责人或标签筛选主机"))
+                .accessibilityLabel(L("属性筛选"))
+                .accessibilityValue("\(filter.activeCount)")
+                .accessibilityIdentifier("host-filter-toggle")
+                if filter.isActive {
+                    Button(L("清除全部")) { filter.clearAll() }
+                        .buttonStyle(.link).font(.caption)
+                        .accessibilityIdentifier("host-filter-clear-all")
+                }
+                Spacer(minLength: 0)
+                displayFieldsMenu
+            }
+            if filterExpanded {
+                VStack(spacing: 4) {
+                    ForEach(HostAttribute.allCases) { attribute in
+                        filterMenu(attribute, catalog: catalog)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("host-filter-panel")
+            }
+            if filter.isActive {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(filter.tokens) { token in
+                            filterChip(token)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("host-filter-chips")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+    }
+
+    private func filterMenu(_ attribute: HostAttribute,
+                            catalog: HostAttributeCatalog) -> some View {
+        let options = catalog.options(for: attribute)
+        let selection = filter[attribute]
+        let summary = filter.summary(for: attribute)
+        return Menu {
+            if options.values.isEmpty && !options.hasUnset {
+                Text(L("没有可选值"))
+            }
+            if options.hasUnset {
+                Toggle(L("未设置"), isOn: Binding(
+                    get: { filter[attribute].includesUnset },
+                    set: { _ in filter.toggleUnset(attribute) }))
+                    .accessibilityIdentifier("host-filter-\(attribute.rawValue)-unset")
+            }
+            if !options.values.isEmpty {
+                if options.hasUnset { Divider() }
+                ForEach(options.values, id: \.self) { value in
+                    Toggle(value, isOn: Binding(
+                        get: { filter[attribute].values.contains(value) },
+                        set: { _ in filter.toggle(attribute, value: value) }))
+                        .accessibilityIdentifier("host-filter-\(attribute.rawValue)-value")
+                }
+            }
+            Divider()
+            Button(L("清除 \(attribute.title) 筛选")) { filter.clear(attribute) }
+                .disabled(selection.isEmpty)
+                .accessibilityIdentifier("host-filter-\(attribute.rawValue)-clear")
+        } label: {
+            HStack(spacing: 5) {
+                Text(attribute.title).font(.caption.weight(.medium))
+                Spacer(minLength: 4)
+                Text(summary ?? L("全部"))
+                    .font(.caption)
+                    .foregroundStyle(selection.isEmpty ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .frame(maxWidth: .infinity)
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.borderlessButton)
+        .frame(maxWidth: .infinity)
+        .help(selection.isEmpty ? attribute.title : L("\(attribute.title)：\(summary ?? "")"))
+        .accessibilityLabel(L("\(attribute.title)：\(summary ?? L("全部"))"))
+        .accessibilityValue(summary ?? L("全部"))
+        .accessibilityIdentifier("host-filter-\(attribute.rawValue)")
+    }
+
+    private func filterChip(_ token: HostAttributeFilter.Token) -> some View {
+        Button { filter.remove(token) } label: {
+            HStack(spacing: 3) {
+                Text(token.display).lineLimit(1).truncationMode(.tail)
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+            }
+            .font(.caption2)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .frame(maxWidth: 160, alignment: .leading)
+            .background(Color.accentColor.opacity(0.16), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(token.label)
+        .accessibilityLabel(token.label)
+        .accessibilityIdentifier(token.accessibilityIdentifier)
+    }
+
+    private var displayFieldsMenu: some View {
+        Menu {
+            ForEach(HostAttribute.allCases) { attribute in
+                Toggle(attribute.title, isOn: Binding(
+                    get: { displayPreferences.shows(attribute) },
+                    set: { value in
+                        var next = displayPreferences
+                        next.set(attribute, value)
+                        displayPreferences = next
+                        next.save()
+                    }))
+                    .accessibilityIdentifier("host-fields-\(attribute.rawValue)")
+            }
+            Divider()
+            Button(L("全部隐藏")) {
+                displayPreferences = .none
+                displayPreferences.save()
+            }
+            .disabled(!displayPreferences.isActive)
+            .accessibilityIdentifier("host-fields-hide-all")
+        } label: {
+            Image(systemName: displayPreferences.isActive
+                  ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
+        }
+        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+        .help(L("显示字段"))
+        .accessibilityLabel(L("显示字段"))
+        .accessibilityIdentifier("host-fields-menu")
+    }
+
+    /// Optional attribute rows on a host row. Long values truncate inside the
+    /// row, with the full text in help and the combined row accessibility
+    /// label; the compact layout joins them into up to two short lines.
+    @ViewBuilder private func hostAttributes(_ host: Host) -> some View {
+        let rows = displayPreferences.displayRows(for: host)
+        if !rows.isEmpty {
+            if compact {
+                Text(rows.map(\.accessibleText).joined(separator: " · "))
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(rows.map(\.accessibleText).joined(separator: "\n"))
+                    .accessibilityHidden(true)
+            } else {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(rows) { row in
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(row.label).font(.caption2).foregroundStyle(.tertiary)
+                                .fixedSize()
+                            Text(row.value).font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .help(row.accessibleText)
+                        .accessibilityHidden(true)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keeps the browsed selection on a host that actually survives the
+    /// current filter, and lets keyboard arrows start from the first match.
+    private func reconcileSelection() {
+        let names = directory.matches.map(\.name)
+        if let selected = workspace.selected, names.contains(selected) { return }
+        workspace.selected = names.first
+    }
+
+    /// The zero-match action clears both the search text and the temporary
+    /// attribute filter, since both narrow the same result list.
+    private func clearSearchAndFilters() {
+        search = ""
+        filter.clearAll()
+        let all = HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: "")
+        if let selected = workspace.selected,
+           all.matches.contains(where: { $0.name == selected }) { return }
+        workspace.selected = all.matches.first?.name
     }
 
     private func searchField(_ results: HostDirectory) -> some View {
@@ -235,6 +491,7 @@ struct HostSidebar: View {
                         groupHeader(section)
                             .padding(.horizontal, 8).padding(.top, 6)
                         if HostDirectory.isSectionExpanded(sectionId: section.id, query: search,
+                                                           attributeFilter: filter,
                                                            foldedGroups: layout.profile.foldedGroups) {
                             ForEach(section.hosts) { host in
                                 hostRow(host, in: section.hosts)
@@ -268,6 +525,7 @@ struct HostSidebar: View {
     /// the daemon's stable group id, never the display name.
     private func groupHeader(_ section: HostSection) -> some View {
         let folded = !HostDirectory.isSectionExpanded(sectionId: section.id, query: search,
+                                                      attributeFilter: filter,
                                                       foldedGroups: layout.profile.foldedGroups)
         return Button {
             layout.toggleGroup(section.id)
@@ -307,15 +565,18 @@ struct HostSidebar: View {
                     .frame(width: 16)
                     .foregroundStyle(current ? Color.accentColor : .secondary)
             }
-            VStack(alignment: .leading, spacing: compact ? 0 : 2) {
+            VStack(alignment: .leading, spacing: compact ? 1 : 2) {
                 Text(host.name).fontWeight(.medium).lineLimit(1)
                 if !compact {
-                    Text(host.address).font(.caption).foregroundStyle(.secondary).truncationMode(.middle)
+                    Text(host.address).font(.caption).foregroundStyle(.secondary)
+                        .truncationMode(.middle).lineLimit(1)
                 }
+                hostAttributes(host)
                 if host.aiAllowed == false {
-                    Text(L("仅人工操作")).font(.caption2).foregroundStyle(.orange)
+                    Text(L("仅人工操作")).font(.caption2).foregroundStyle(.orange).lineLimit(1)
                 }
-            }.lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Spacer(minLength: 0)
             if !sessions.isEmpty {
                 Text("\(sessions.count)").font(.caption.weight(.medium)).monospacedDigit()
@@ -362,8 +623,9 @@ struct HostSidebar: View {
         // before, every child inherited it and VoiceOver read the same sentence
         // once per child; a hint on the combined element is read once.
         .accessibilityLabel(selecting
-                            ? L("\(rowLabel(host, sessions: sessions.count, retained: retained))，\(ticked ? L("已选择") : L("未选择"))")
-                            : rowLabel(host, sessions: sessions.count, retained: retained))
+                            ? L("\(rowLabel(host, sessions: sessions.count, retained: retained, display: displayPreferences))，\(ticked ? L("已选择") : L("未选择"))")
+                            : rowLabel(host, sessions: sessions.count, retained: retained, display: displayPreferences))
+        .accessibilityIdentifier("host-row-\(host.name)")
         .accessibilityHint(selecting ? L("点按切换选择；Shift 点按选择一段连续主机") : L("双击打开终端，右键查看更多操作"))
         .help(selecting ? L("\(host.name) · 点按选择，Shift 点按连续选择")
                         : L("\(host.name) · \(host.address)\n双击打开终端，右键查看更多操作"))
@@ -379,7 +641,8 @@ struct HostSidebar: View {
 
     /// One complete sentence for the combined row: alias, address, live
     /// terminals, and the two states that are drawn as colour or an icon.
-    private func rowLabel(_ host: Host, sessions: Int, retained: Connection?) -> String {
+    private func rowLabel(_ host: Host, sessions: Int, retained: Connection?,
+                          display: HostDisplayPreferences = .none) -> String {
         var parts = [L("\(host.name)，\(host.address)")]
         if host.aiAllowed == false { parts.append(L("仅人工操作")) }
         if sessions > 0 { parts.append(L("已打开 \(sessions) 个终端")) }
@@ -387,6 +650,7 @@ struct HostSidebar: View {
             parts.append(retained?.healthy == true ? L("已保持连接") : L("保持连接异常"))
         }
         if workspace.selected == host.name { parts.append(L("已选中")) }
+        for row in display.displayRows(for: host) { parts.append(row.accessibleText) }
         return parts.joined(separator: L("，"))
     }
 
@@ -479,6 +743,7 @@ struct HostSidebar: View {
         Set(results.sections
             .filter {
                 HostDirectory.isSectionExpanded(sectionId: $0.id, query: search,
+                                                attributeFilter: filter,
                                                 foldedGroups: layout.profile.foldedGroups)
             }
             .flatMap { $0.hosts.map(\.name) })
@@ -486,7 +751,8 @@ struct HostSidebar: View {
 
     private func selectAll(_ results: HostDirectory) {
         // "All" means all *matching* hosts, including ones in folded groups:
-        // the filter is the user's stated scope, folding is just a view state.
+        // the search/attribute filters are the user's stated scope, folding is
+        // just a view state.
         selection.formUnion(results.matches.map(\.name))
         anchor = results.matches.last?.name
     }
@@ -497,7 +763,11 @@ struct HostSidebar: View {
     /// line prevents.
     private func batchBar(_ results: HostDirectory) -> some View {
         let visible = visibleNames(results)
-        let hidden = selection.subtracting(visible)
+        let existing = Set(workspace.hosts.map(\.name))
+        let missing = selection.subtracting(existing)
+        // Only hosts that still exist can be hidden by a filter; a renamed or
+        // deleted selection is reported separately as skipped by the plan.
+        let hidden = selection.intersection(existing).subtracting(visible)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(L("已选 \(selection.count) 台")).font(.callout.weight(.medium))
@@ -520,7 +790,10 @@ struct HostSidebar: View {
             }
             HStack(spacing: 6) {
                 Button(L("删除所选（\(selection.count)）…"), role: .destructive) {
-                    batchPlan = workspace.planBatchDelete(selected: selection, visible: visible)
+                    // Missing hosts are added to the plan's visible set so the
+                    // sheet reports them as skipped instead of filter-hidden.
+                    batchPlan = workspace.planBatchDelete(selected: selection,
+                                                          visible: visible.union(missing))
                 }
                 .buttonStyle(.borderedProminent).tint(.red)
                 .disabled(selection.isEmpty || !workspace.canWriteHosts)

@@ -3279,3 +3279,12 @@
 "新增主机…" = "Add Host…";
 "收起侧栏与辅助面板，专注终端操作" = "Collapse sidebars and auxiliary panels to focus on the terminal";
 "文件与传输" = "Files and Transfers";
+"属性筛选" = "Attribute Filters";
+"按环境、角色、负责人或标签筛选主机" = "Filter hosts by environment, role, owner, or tags";
+"清除全部" = "Clear All";
+"没有可选值" = "No values available";
+"清除 %@ 筛选" = "Clear %@ filter";
+"显示字段" = "Display Fields";
+"全部隐藏" = "Hide All";
+"当前搜索或属性筛选没有命中任何主机。" = "The current search or attribute filters matched no hosts.";
+"移除筛选：%@ %@" = "Remove filter: %@ %@";
