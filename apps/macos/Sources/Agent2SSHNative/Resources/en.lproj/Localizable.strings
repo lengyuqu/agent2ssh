@@ -3291,3 +3291,5 @@
 "拖放已失效：源文件已不在列表中，未发送传输。" = "Stale drop: a source file is no longer listed. No transfer was sent.";
 "拖放已失效：包含不可传输的项目，未发送传输。" = "Stale drop: an item cannot be transferred. No transfer was sent.";
 "拖放已失效：无法识别的拖放内容，未发送传输。" = "Stale drop: unrecognized drag content. No transfer was sent.";
+"纯文本" = "Plain Text";
+"语法着色仅影响显示，不改变原文或复制内容。" = "Syntax coloring only affects display; the source text and copied text are unchanged.";
