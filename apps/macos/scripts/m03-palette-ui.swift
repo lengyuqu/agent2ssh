@@ -234,14 +234,19 @@ func openPalette() {
 
 func setQuery(_ value: String) {
     openPalette()
-    let field = byID("palette-search")
-    guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
-        fputs("Unable to focus palette-search\n", stderr)
-        exit(1)
+    // Changing first responder can clear input during presentation. Retry
+    // only the text edit, never the selection or any action.
+    for _ in 0..<3 {
+        let field = byID("palette-search")
+        _ = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        Thread.sleep(forTimeInterval: 0.12)
+        postKey(0, flags: .maskCommand)
+        typeText(value)
+        Thread.sleep(forTimeInterval: 0.15)
+        if string(field, kAXValueAttribute) == value { return }
     }
-    postKey(0, flags: .maskCommand)
-    typeText(value)
-    Thread.sleep(forTimeInterval: 0.15)
+    fputs("Palette failed to accept query: \(value)\n", stderr)
+    exit(1)
 }
 
 func rowInfo(_ tool: String) -> [String: Any] {
@@ -294,6 +299,7 @@ let openings: [Opening] = [
     Opening(tool: "ssh_forward_control", category: "forwards", expectedID: "activity-section", expectedLabel: "隧道"),
     Opening(tool: "ssh_session_usage", category: "sessions", expectedID: "session-kind", expectedLabel: "占用"),
     Opening(tool: "ssh_playbook_save", category: "playbooks", expectedID: "playbooks-window", expectedLabel: nil),
+    Opening(tool: "ssh_snippet_run", category: "snippets", expectedID: "settings-nav-snippets", expectedLabel: "命令片段"),
     Opening(tool: "ssh_load_tools", category: "mcp_session", expectedID: "settings-nav-integrations", expectedLabel: "Agent 集成"),
 ]
 
@@ -323,7 +329,7 @@ for opening in openings {
     print("OPEN \(opening.tool) -> \(opening.expectedID) value=\(value) labelVisible=\(extra)")
     screenshot("open-\(opening.category)-\(opening.tool)")
     // Close the secondary window/sheet opened by this destination before the next one.
-    if opening.category == "playbooks" || opening.category == "mcp_session" {
+    if ["playbooks", "snippets", "mcp_session"].contains(opening.category) {
         postKey(13, flags: [.maskCommand])
         Thread.sleep(forTimeInterval: 0.3)
     }
@@ -344,6 +350,7 @@ if (attribute(readRow, kAXEnabledAttribute) as? Bool) == true {
     _ = waitFor("file-remote-list", seconds: 10) { string($0, kAXIdentifierAttribute) == "file-remote-list" }
     appendJSON(["tool": "ssh_sftp_read", "category": "files", "destination_id": "file-remote-list",
                 "palette_closed": !exists("palette-search")], "opens.jsonl")
+    _ = byID("file-remote-entry-palette-readonly.txt")
     print("OPEN ssh_sftp_read -> file-remote-list")
     screenshot("open-files-ssh_sftp_read")
 } else {
@@ -361,3 +368,5 @@ postKey(53)
 Thread.sleep(forTimeInterval: 0.2)
 appendJSON(["esc_cleared_query": cleared, "esc_closed_palette": !exists("palette-search")], "keyboard.json")
 print("KEYBOARD cleared=\(cleared) closed=\(!exists("palette-search"))")
+
+guard cleared, !exists("palette-search") else { exit(1) }

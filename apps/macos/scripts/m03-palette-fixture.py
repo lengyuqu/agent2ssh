@@ -69,23 +69,36 @@ class CountingRelay(threading.Thread):
 
         def client_to_server():
             buf = b""
-            pos = 0
+            upgraded = False
             try:
                 while True:
                     chunk = client.recv(65536)
                     if not chunk:
                         break
-                    buf += chunk
-                    while True:
-                        end = buf.find(b"\r\n\r\n", pos)
-                        if end < 0:
+                    if not upgraded:
+                        buf += chunk
+                    while not upgraded and b"\r\n\r\n" in buf:
+                        header, body = buf.split(b"\r\n\r\n", 1)
+                        lines = header.decode("latin1").split("\r\n")
+                        fields = {k.lower(): v.strip() for line in lines[1:]
+                                  for k, sep, v in [line.partition(":")] if sep}
+                        length = int(fields.get("content-length", "0"))
+                        if len(body) < length:
                             break
-                        first = buf[pos:end].split(b"\r\n", 1)[0].decode("latin1")
-                        parts = first.split()
-                        if len(parts) >= 2:
-                            with self.lock:
-                                self.requests.append({"method": parts[0], "path": parts[1], "ts": time.time()})
-                        pos = end + 4
+                        method, path, _ = lines[0].split(" ", 2)
+                        row = {"method": method, "path": path, "ts": time.time()}
+                        # This read-only listing uses POST on a PTY-bound route.
+                        # Classify only decoded list operations as reads.
+                        if method == "POST" and path.startswith("/sftp/terminal/"):
+                            try:
+                                if json.loads(body[:length]).get("operation") == "list":
+                                    row["listing"] = True
+                            except (ValueError, AttributeError):
+                                pass
+                        with self.lock:
+                            self.requests.append(row)
+                        upgraded = "upgrade" in fields
+                        buf = body[length:] if not upgraded else b""
                     server.sendall(chunk)
             except OSError:
                 pass
@@ -184,7 +197,7 @@ def release_lock():
 
 def request_delta(relay, before_count, before_state, after_state):
     new_requests = list(relay.requests)[before_count:]
-    writes = [r for r in new_requests if r["method"] in ("POST", "PUT", "DELETE", "PATCH")]
+    writes = [r for r in new_requests if r["method"] in ("POST", "PUT", "DELETE", "PATCH") and not r.get("listing")]
     executions = [r for r in new_requests if r["method"] == "POST" and
                   any(part in r["path"] for part in ("/exec", "/tasks", "/transfers", "/sftp/batch"))]
     core_before = {k: v for k, v in before_state.items() if k != "requests_total"}
@@ -229,7 +242,7 @@ def main():
 
 
 def run_fixture(app, evidence, live, ui):
-    with ef.Fixture(app, evidence=evidence / "fixture") as fx:
+    with ef.Fixture(app, evidence=evidence / "fixture", sftp=ui) as fx:
         status, health = ef.request(fx, "GET", "/health")
         assert status == 200, (status, health)
         assert Path(health["config_dir"]).resolve() == fx.profile.resolve(), health
@@ -313,7 +326,19 @@ def run_fixture(app, evidence, live, ui):
                     after_state = state_snapshot(fx)
                     new_requests, writes, executions, equal = request_delta(
                         relay, before_count, before_state, after_state)
+                    status, audit = ef.request(fx, "GET", "/audit")
+                    # Opening the file panel records each directory listing in
+                    # audit. No other change or command is permitted here.
+                    listings = sum(1 for r in new_requests if r.get("listing"))
+                    actions = [a.get("action") for a in audit] if status == 200 else []
+                    if (listings > 0 and before_state.get("audit") == 0
+                            and actions == ["sftp_list"] * listings):
+                        expected = dict(before_state, audit=listings)
+                        _, _, _, equal = request_delta(relay, before_count, expected, after_state)
                     summary["ui"] = {
+                        "observed_actions": actions,
+                        "before": before_state, "after": after_state,
+                        "listings": listings,
                         "fixture_app": str(fixture_app),
                         "driver_exit": result.returncode,
                         "requests": len(new_requests),
@@ -326,7 +351,7 @@ def run_fixture(app, evidence, live, ui):
                           "state_equal:", equal, flush=True)
                     if result.returncode != 0:
                         sys.exit(result.returncode)
-                    assert not writes and not executions and equal
+                    assert listings > 0 and not writes and not executions and equal
                 finally:
                     process.terminate()
                     try:

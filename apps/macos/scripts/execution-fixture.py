@@ -60,7 +60,7 @@ def wait_daemon(process, base_url, profile):
     raise RuntimeError("Fixture daemon did not become ready")
 
 
-def make_fixture(root, profile, env):
+def make_fixture(root, profile, env, *, sftp=False):
     user = getpass.getuser()
     profile.mkdir(mode=0o700)
     for name in ("client",):
@@ -109,6 +109,12 @@ X11Forwarding no
 SetEnv ZDOTDIR={directory} ENV=/dev/null
 ForceCommand {shell}
 """)
+        if sftp:
+            remote = directory / "remote"
+            remote.mkdir()
+            (remote / "palette-readonly.txt").write_text("fixture")
+            with config.open("a") as stream:
+                stream.write(f"Subsystem sftp /usr/libexec/sftp-server -d {remote}\n")
         process = subprocess.Popen(
             ["/usr/sbin/sshd", "-D", "-e", "-f", str(config)],
             env=env, stdout=log, stderr=log, start_new_session=True,
@@ -165,7 +171,8 @@ def make_env(root, profile, addr):
 
 
 class Fixture:
-    def __init__(self, app, evidence=None):
+    def __init__(self, app, evidence=None, *, sftp=False):
+        self.sftp = sftp
         self.app = app.resolve()
         self.evidence = evidence
         self.scratch = tempfile.TemporaryDirectory(prefix="a2s-pm03-", dir="/private/tmp")
@@ -181,7 +188,7 @@ class Fixture:
             daemon_port = daemon_socket.getsockname()[1]
         self.addr = f"127.0.0.1:{daemon_port}"
         env = make_env(self.root, self.profile, self.addr)
-        self.hosts, self.sshds, _ = make_fixture(self.root, self.profile, env)
+        self.hosts, self.sshds, _ = make_fixture(self.root, self.profile, env, sftp=self.sftp)
         env["AGENT2SSH_NATIVE_CLI"] = str(self.app / "Contents/Helpers/agent2ssh")
         if self.evidence:
             self.evidence.mkdir(parents=True, exist_ok=True)
