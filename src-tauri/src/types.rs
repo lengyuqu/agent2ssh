@@ -1186,9 +1186,12 @@ pub struct ForwardRule {
     pub via: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConnectionStatus {
     pub host: String,
+    /// Short-lived daemon reuse is separate from a user-held connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_reuse: Option<AutoReuseStatus>,
     pub connected: bool,
     pub socket_path: Option<String>,
     /// True when the last keepalive probe succeeded (K5). Distinct from
@@ -1219,6 +1222,14 @@ pub struct ConnectionStatus {
     pub last_contact_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
     pub attempt: Option<crate::connection_diagnostics::ConnectionAttempt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoReuseStatus {
+    pub state: String,
+    pub active_channels: usize,
+    pub reused_channels: u64,
+    pub idle_remaining_secs: Option<u64>,
 }
 
 /// B24: Terminal highlight rule. Each rule defines a regex pattern to match

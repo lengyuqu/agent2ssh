@@ -59,6 +59,9 @@ try {
     $win2d = $deps.'Microsoft.Graphics.Win2D'.resolved
     $win2dSpec = [xml](Get-Content "$packages/microsoft.graphics.win2d/$win2d/microsoft.graphics.win2d.nuspec" -Raw)
     $win2dSpec.package.metadata.licenseUrl | Set-Content -LiteralPath "$licenses/Win2D-license-url.txt"
+    $yamlVersion = $deps.'YamlDotNet'.resolved
+    $yamlSpec = [xml](Get-Content "$packages/yamldotnet/$yamlVersion/yamldotnet.nuspec" -Raw)
+    $yamlSpec.package.metadata.licenseUrl | Set-Content -LiteralPath "$licenses/YamlDotNet-license-url.txt"
 
     $dllHash = (Get-FileHash -LiteralPath "$out/ghostty-vt.dll").Hash
     if ($dllHash -ne (Get-FileHash "$vt/bin/ghostty-vt.dll").Hash) { throw 'Published Ghostty DLL mismatch' }

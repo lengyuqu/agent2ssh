@@ -899,12 +899,12 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_connection_status",
-                    "description": "List all configured hosts and their current embedded SSH connection status.",
+                    "description": "List configured hosts, explicitly retained connections and any automatic daemon reuse under auto_reuse.",
                     "inputSchema": { "type": "object", "properties": {} }
                 },
                 {
                     "name": "ssh_connect",
-                    "description": "Establish and retain an embedded SSH connection to a host. While it is retained, ssh_exec calls to that host reuse it — a channel instead of a new connection, so repeated commands are several times faster — and fall back to their own connection if it is unhealthy. Call this once before a series of commands on one host.",
+                    "description": "Keep an SSH connection open explicitly. The daemon promotes a healthy automatic connection in place. Ordinary daemon commands and SFTP already reuse connections automatically.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["host"],
@@ -916,7 +916,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_disconnect",
-                    "description": "Close a retained embedded SSH connection. Later ssh_exec calls to that host connect for themselves again.",
+                    "description": "Release the current SSH connection or cancel its pending handshake. Later daemon operations can open a new connection automatically.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["host"],

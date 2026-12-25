@@ -514,6 +514,8 @@ struct Inner {
 #[derive(Clone)]
 pub struct Session {
     inner: Arc<Inner>,
+    // Clones of a borrowed handle share one loan, released with the last clone.
+    pub(crate) loan: Option<Arc<crate::connection::Loan>>,
     /// The blocking/timeout state this handle's operations run under. The same
     /// `Arc` as `inner.settings` unless the handle came from [`Session::lease`].
     ops: Arc<channel::Settings>,
@@ -540,6 +542,7 @@ impl Session {
     pub fn new() -> Result<Self, Error> {
         let settings = Arc::new(channel::Settings::new());
         Ok(Self {
+            loan: None,
             ops: Arc::clone(&settings),
             inner: Arc::new(Inner {
                 forwards: Arc::new(forward::Registry::new(Arc::clone(&settings))),
@@ -661,6 +664,7 @@ impl Session {
     /// shared, while a leased request timing out does not abort the link.
     pub(crate) fn lease(&self, timeout_ms: u32) -> Session {
         Session {
+            loan: self.loan.clone(),
             inner: Arc::clone(&self.inner),
             ops: Arc::new(self.inner.settings.view(timeout_ms)),
         }
@@ -681,7 +685,13 @@ impl Session {
     /// A connection with an abandoned open can still have active borrowers,
     /// but must be replaced before it is lent to another operation.
     pub(crate) fn accepts_new_leases(&self) -> bool {
-        self.authenticated() && !self.inner.retired_for_leasing.load(Ordering::SeqCst)
+        self.authenticated()
+            && !self.inner.retired_for_leasing.load(Ordering::SeqCst)
+            && self
+                .inner
+                .handle
+                .try_read()
+                .is_ok_and(|handle| handle.as_ref().is_some_and(|handle| !handle.is_closed()))
     }
 
     pub fn authenticated(&self) -> bool {

@@ -65,7 +65,7 @@ def mcp_task(app, env):
             process.wait()
 
 
-def drive_app(app, root, env, evidence, file_batches=False):
+def drive_app(app, root, env, evidence, file_batches=False, terminal_commands=False):
     fixture_app = root / "Agent2SSH Shared Fixture.app"
     shutil.copytree(app, fixture_app, symlinks=True)
     subprocess.run(["/usr/libexec/PlistBuddy", "-c", "Set :CFBundleIdentifier org.agent2ssh.native-shared-fixture",
@@ -86,7 +86,13 @@ def drive_app(app, root, env, evidence, file_batches=False):
         args = ["swift", str(PROJECT / "scripts" / "shared-core-ui.swift"), str(process.pid), str(evidence)]
         if file_batches:
             args += [str(root), str(root / "peer-b")]
+        elif terminal_commands:
+            args += [str(root)]
         subprocess.run(args, check=True, timeout=120)
+        if terminal_commands:
+            assert (root / "ui-journal").read_bytes() == b"xxxyz", "history insertion or input after folding did not execute the expected commands exactly once"
+            print("PASS packaged terminal command search, output lookup and exactly-once history replay", flush=True)
+            return
         if file_batches:
             for name in ["a.bin", "b.bin"]:
                 original = (ui_source / name).read_bytes()
@@ -136,11 +142,14 @@ def main():
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--file-batches", action="store_true", help="use two separate sshd servers and run parallel/cross-host tests")
-    parser.add_argument("--ui-only", action="store_true", help="for file-batch UI iterations, skip Swift live suite")
+    parser.add_argument("--terminal-commands", action="store_true", help="run terminal command block and history tests")
+    parser.add_argument("--ui-only", action="store_true", help="for UI iterations, skip Swift live suite")
     parser.add_argument("--ui", action="store_true", help="also drive the packaged app via macOS Accessibility")
     args = parser.parse_args()
-    if args.ui_only and not (args.file_batches and args.ui):
-        parser.error("--ui-only requires --file-batches --ui")
+    if args.file_batches and args.terminal_commands:
+        parser.error("choose one live suite")
+    if args.ui_only and not ((args.file_batches or args.terminal_commands) and args.ui):
+        parser.error("--ui-only requires --file-batches or --terminal-commands together with --ui")
     evidence = args.evidence.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
     app = args.app.resolve()
@@ -155,6 +164,31 @@ def main():
             ssh_port = sock_ssh.getsockname()[1]
             address = f"127.0.0.1:{sock_daemon.getsockname()[1]}"
             profile, config = smoke.make_fixture(root, ssh_port, extended=True)
+        if args.terminal_commands:
+            # The first shell is an ordinary fixture; subsequent shells can
+            # use a Bash integration that reports actual command exit status.
+            rcfile = root / "semantic.bashrc"
+            rcfile.write_text(r"""__a2s_pending=0
+__a2s_prompt() {
+    local status=$?
+    printf '\033]133;D;%s\a\033]133;A\a' "$status"
+    __a2s_pending=1
+}
+__a2s_preexec() {
+    if [ "$__a2s_pending" = 1 ] && [ "$BASH_COMMAND" != "__a2s_prompt" ]; then
+        __a2s_pending=0
+        printf '\033]133;C\a'
+    fi
+}
+PROMPT_COMMAND=__a2s_prompt
+PS1='\[\e]133;P;k=i\a\]semantic> \[\e]133;B\a\]'
+PS2='\[\e]133;P;k=s\a\]continuation> \[\e]133;B\a\]'
+trap '__a2s_preexec' DEBUG
+""")
+            shell = root / "fixture-shell"
+            shell.write_text(shell.read_text().replace("exec /bin/sh -i",
+                f'if [ -f "{root / "semantic-mode"}" ]; then\n'
+                f'    exec /bin/bash --noprofile --rcfile "{rcfile}" -i\nfi\nexec /bin/sh -i'))
         config.write_text(config.read_text().replace("AllowTcpForwarding no", "AllowTcpForwarding yes")
                           + "Subsystem sftp /usr/libexec/sftp-server\n")
         home = root / "home"
@@ -257,6 +291,8 @@ ttl_secs = 30
                    AGENT2SSH_SHARED_LIVE_SSH_PORT=str(ssh_port))
         if args.file_batches:
             env.update(AGENT2SSH_FILE_BATCH_ROOT=str(root), AGENT2SSH_FILE_PEER_ROOT=str(peer_root))
+        if args.terminal_commands:
+            env.update(AGENT2SSH_TERMINAL_COMMAND_ROOT=str(root))
         sshd = peer_sshd = daemon = None
         try:
             with (root / "sshd.log").open("w") as log:
@@ -284,14 +320,16 @@ ttl_secs = 30
             if not args.ui_only:
                 subprocess.run(["swift", "test", "--package-path", PROJECT,
                                 "--disable-automatic-resolution", "--no-parallel", "--filter",
-                                "ManagedFileBatchesLiveTests" if args.file_batches else "SharedOperationsLiveTests"],
+                                "ManagedFileBatchesLiveTests" if args.file_batches else
+                                "TerminalCommandLiveTests" if args.terminal_commands else "SharedOperationsLiveTests"],
                                env=env, check=True)
                 if args.file_batches:
                     print(f"PASS actual two SSH listener endpoints; source connections={relay.count}, destination connections={peer_relay.count}", flush=True)
                     assert relay.count > 0 and peer_relay.count > 0
-                mcp_task(app, env)
+                if not args.terminal_commands:
+                    mcp_task(app, env)
             if args.ui:
-                drive_app(app, root, env, evidence, args.file_batches)
+                drive_app(app, root, env, evidence, args.file_batches, args.terminal_commands)
         finally:
             stop_watcher.set()
             watcher.join(timeout=2)

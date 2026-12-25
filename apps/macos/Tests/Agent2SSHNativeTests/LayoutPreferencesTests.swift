@@ -9,10 +9,12 @@ private func preferences(_ storage: MemoryLayoutStorage = MemoryLayoutStorage())
 
 @MainActor
 @Test func threeModesHaveTheirDocumentedDefaultMatrix() {
+    let alwaysVisible = Set(LayoutRegion.allCases.filter { !$0.isCollapsible })
+    #expect(LayoutRegion.collapsibleCases == [.side, .headers, .files, .queue, .review])
     for (mode, expected) in [
-        (LayoutMode.standard, Set(LayoutRegion.allCases).subtracting([.review])),
-        (LayoutMode.compact, Set(LayoutRegion.allCases).subtracting([.review, .filebar, .hosts, .activity, .audit, .creds, .gate])),
-        (LayoutMode.focus, Set<LayoutRegion>())
+        (LayoutMode.standard, alwaysVisible.union([.side, .headers, .files, .queue])),
+        (LayoutMode.compact, alwaysVisible.union([.side, .headers, .files, .queue])),
+        (LayoutMode.focus, alwaysVisible)
     ] {
         let profile = LayoutProfile.defaults(for: mode)
         let open = Set(LayoutRegion.allCases.filter { profile.shown($0) })
@@ -45,50 +47,67 @@ private func preferences(_ storage: MemoryLayoutStorage = MemoryLayoutStorage())
 
 @MainActor @Test func eachModeRemembersItsOwnSwitchesIndependently() {
     let prefs = preferences()
-    prefs.set(.local, shown: false)
+    prefs.set(.headers, shown: false)
     prefs.setWidth(300)
     prefs.select(.compact)
-    #expect(prefs.shown(.local))
+    #expect(prefs.shown(.headers))
     #expect(prefs.profile.width == 210)
-    prefs.set(.tabs, shown: false)
+    prefs.set(.files, shown: false)
     prefs.select(.focus)
-    #expect(!prefs.shown(.local))
+    #expect(!prefs.shown(.headers))
+    #expect(!prefs.shown(.files))
+    #expect(prefs.shown(.tabs) && prefs.shown(.tools) && prefs.shown(.nav) && prefs.shown(.foot))
     prefs.select(.standard)
-    #expect(!prefs.shown(.local), "标准模式的定制被紧凑模式改写")
-    #expect(prefs.shown(.tabs), "紧凑模式的定制被标准模式改写")
+    #expect(!prefs.shown(.headers), "标准模式的定制被紧凑模式改写")
+    #expect(prefs.shown(.files), "紧凑模式的定制被标准模式改写")
     #expect(prefs.profile.width == 300)
+}
+
+@MainActor @Test func nonCollapsibleToolbarsStayVisibleEvenWhenRequestedOffOrLoadedLegacy() {
+    let legacy = #"{"version":1,"mode":"compact","back":"standard","profiles":{"compact":{"shown":{"tabs":false,"tools":false,"nav":false,"foot":false,"hosts":false,"filebar":false,"local":false,"remote":false,"gate":false,"activity":false,"audit":false,"creds":false,"files":false},"width":9999,"height":0.1}}}"#
+    let prefs = preferences(MemoryLayoutStorage(data: Data(legacy.utf8)))
+    for region in LayoutRegion.allCases where !region.isCollapsible {
+        #expect(prefs.shown(region), "旧偏好中的 \(region.rawValue)=false 必须归一化为常驻显示")
+        prefs.set(region, shown: false)
+        #expect(prefs.shown(region), "\(region.rawValue) 不得被收起")
+        prefs.toggle(region)
+        #expect(prefs.shown(region), "\(region.rawValue) toggle 不得将其收起")
+    }
+    #expect(!prefs.shown(.files), "大面板仍应保留用户的折叠偏好")
 }
 
 @MainActor @Test func collapsingAParentKeepsTheChildPreference() {
     let prefs = preferences()
-    prefs.set(.remote, shown: false)
     prefs.set(.files, shown: false)
+    // Toolbars inside the file panel stay configured as shown; visibility follows their parent.
     #expect(!prefs.visible(.remote))
-    #expect(prefs.shown(.remote) == false)
-    // Reopening the parent must not resurrect or clear the child's own value.
-    prefs.set(.files, shown: true)
-    #expect(!prefs.visible(.remote))
-    prefs.set(.remote, shown: true)
-    #expect(prefs.visible(.remote))
-    // And a child left "on" while its parent is folded reports why.
-    prefs.set(.files, shown: false)
+    #expect(prefs.shown(.remote))
     #expect(prefs.blockedByParent(.remote) == .files)
     prefs.set(.files, shown: true)
+    #expect(prefs.visible(.remote))
     #expect(prefs.blockedByParent(.remote) == nil)
+    // Review panel stays independently collapsible with its gate toolbar intact.
+    prefs.set(.review, shown: false)
+    #expect(!prefs.visible(.gate))
+    #expect(prefs.shown(.gate))
+    #expect(prefs.blockedByParent(.gate) == .review)
+    prefs.set(.review, shown: true)
+    #expect(prefs.visible(.gate))
+    #expect(prefs.blockedByParent(.gate) == nil)
 }
 
 @MainActor @Test func restoringDefaultsTouchesOnlyTheCurrentMode() {
     let prefs = preferences()
-    prefs.set(.local, shown: false)
+    prefs.set(.headers, shown: false)
     prefs.setWidth(310)
     prefs.setFoldedGroups(["prod"])
     prefs.select(.compact)
-    prefs.set(.tabs, shown: false)
+    prefs.set(.files, shown: false)
     prefs.restoreDefaults()
-    #expect(prefs.shown(.tabs))
+    #expect(prefs.shown(.files))
     #expect(prefs.profile.width == 210)
     prefs.select(.standard)
-    #expect(!prefs.shown(.local), "复位紧凑模式时改动了标准模式")
+    #expect(!prefs.shown(.headers), "复位紧凑模式时改动了标准模式")
     #expect(prefs.profile.width == 310)
     #expect(prefs.profile.foldedGroups == ["prod"])
 }
@@ -126,12 +145,13 @@ private func preferences(_ storage: MemoryLayoutStorage = MemoryLayoutStorage())
     #expect(brokenPrefs.state == .recovered, "解码失败必须标记为 .recovered")
 
     // Missing fields and unknown region ids are filled in or ignored.
-    let partial = #"{"version":1,"mode":"compact","back":"standard","profiles":{"compact":{"shown":{"tabs":false,"nope":true},"width":9999,"height":0.1}}}"#
+    let partial = #"{"version":1,"mode":"compact","back":"standard","profiles":{"compact":{"shown":{"files":false,"nope":true},"width":9999,"height":0.1}}}"#
     let prefs = preferences(MemoryLayoutStorage(data: Data(partial.utf8)))
     #expect(prefs.mode == .compact)
     #expect(prefs.state == .saved)
-    #expect(prefs.shown(.tabs) == false)
-    #expect(prefs.shown(.files), "缺字段应按当前模式补默认")
+    #expect(prefs.shown(.files) == false)
+    #expect(prefs.shown(.tabs), "常驻区域应保持显示")
+    #expect(prefs.shown(.side), "缺字段应按当前模式补默认")
     #expect(prefs.profile.width == 320, "越界尺寸应夹紧")
     #expect(prefs.profile.height == 0.26)
     prefs.select(.standard)
@@ -149,11 +169,11 @@ private func preferences(_ storage: MemoryLayoutStorage = MemoryLayoutStorage())
     let storage = MemoryLayoutStorage()
     storage.readOnly = true
     let prefs = preferences(storage)
-    prefs.set(.local, shown: false)
-    #expect(prefs.shown(.local) == false, "写入失败时内存布局仍应生效")
+    prefs.set(.files, shown: false)
+    #expect(prefs.shown(.files) == false, "写入失败时内存布局仍应生效")
     #expect(prefs.state == .sessionOnly)
     storage.readOnly = false
-    prefs.set(.local, shown: true)
+    prefs.set(.files, shown: true)
     #expect(prefs.state == .saved)
 }
 
@@ -212,12 +232,17 @@ private func preferences(_ storage: MemoryLayoutStorage = MemoryLayoutStorage())
 
 @MainActor @Test func everyRegionRoundTripsThroughItsOwnSwitch() {
     let prefs = preferences()
-    for region in LayoutRegion.allCases {
+    for region in LayoutRegion.collapsibleCases {
         let initial = prefs.shown(region)
         prefs.toggle(region)
         #expect(prefs.shown(region) != initial, "\(region.rawValue) 开关无效")
         prefs.toggle(region)
         #expect(prefs.shown(region) == initial)
     }
+    for region in LayoutRegion.allCases where !region.isCollapsible {
+        prefs.toggle(region)
+        #expect(prefs.shown(region), "\(region.rawValue) 应保持常驻显示")
+    }
     #expect(LayoutRegion.allCases.count == 17)
+    #expect(LayoutRegion.collapsibleCases.count == 5)
 }

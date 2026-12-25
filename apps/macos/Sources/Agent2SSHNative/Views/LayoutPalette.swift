@@ -15,7 +15,7 @@ struct LayoutPalette: View {
                 VStack(alignment: .leading, spacing: 14) {
                     modes
                     persistenceNote
-                    ForEach(LayoutRegion.groups, id: \.self) { group in
+                    ForEach(LayoutRegion.collapsibleGroups, id: \.self) { group in
                         section(group)
                     }
                     sizes
@@ -102,7 +102,7 @@ struct LayoutPalette: View {
     }
 
     private func section(_ group: String) -> some View {
-        let regions = LayoutRegion.allCases.filter { $0.group == group }
+        let regions = LayoutRegion.collapsibleCases.filter { $0.group == group }
         return VStack(alignment: .leading, spacing: 6) {
             Text(group).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 6) {

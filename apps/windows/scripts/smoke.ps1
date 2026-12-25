@@ -9,6 +9,9 @@ $source = (Resolve-Path -LiteralPath $Package).Path
 $manifest = Get-Content -LiteralPath "$source/versions.json" -Raw | ConvertFrom-Json
 $work = [IO.Directory]::CreateTempSubdirectory('Agent2SSH-W0-').FullName
 $copy = Join-Path $work '独立目录 Windows 11'
+$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$listener.Start()
+try { $fixtureDaemonPort = ([Net.IPEndPoint]$listener.LocalEndpoint).Port } finally { $listener.Stop() }
 
 function Find-Control($Window, [string]$Id) {
     $condition = [System.Windows.Automation.PropertyCondition]::new(
@@ -45,6 +48,7 @@ function New-IsolatedProcess([string]$Name) {
     $info.UseShellExecute = $false
     $info.Environment['PATH'] = "$env:WINDIR\System32;$env:WINDIR"
     $info.Environment['AGENT2SSH_CONFIG_DIR'] = Join-Path $work 'profile'
+    $info.Environment['AGENT2SSH_DAEMON_ADDR'] = "127.0.0.1:$fixtureDaemonPort"
     foreach ($key in @($info.Environment.Keys)) {
         if ($key -like 'DOTNET_*' -or $key -like 'NUGET_*') { [void]$info.Environment.Remove($key) }
     }
@@ -105,6 +109,19 @@ try {
     Write-Host 'PASS: two independent launches, VT recreation, missing DLL diagnostic and normal exits'
 }
 finally {
+    # The app can start a daemon on first launch. Stop only the daemon tied to
+    # this fixture's own port and config before removing its executable.
+    if (Test-Path -LiteralPath "$copy/tools/agent2ssh.exe") {
+        try {
+            $stopInfo = New-IsolatedProcess 'tools/agent2ssh.exe'
+            $stopInfo.CreateNoWindow = $true
+            $stopInfo.ArgumentList.Add('daemon')
+            $stopInfo.ArgumentList.Add('stop')
+            $stop = [Diagnostics.Process]::Start($stopInfo)
+            if (!$stop.WaitForExit(10000)) { $stop.Kill(); $stop.WaitForExit() }
+            $stop.Dispose()
+        } catch { Write-Warning "Fixture daemon stop failed: $($_.Exception.Message)" }
+    }
     $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
     if ([IO.Path]::GetDirectoryName($work) -eq $temp -and [IO.Path]::GetFileName($work) -like 'Agent2SSH-W0-*') {
         Remove-Item -LiteralPath $work -Recurse -Force

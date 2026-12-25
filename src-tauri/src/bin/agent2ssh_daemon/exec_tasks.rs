@@ -165,6 +165,9 @@ impl ExecObserver for Task {
         state.dispatched = true;
         true
     }
+    fn cancellation_token(&self) -> Option<ShutdownToken> {
+        Some(self.cancel_token())
+    }
     fn stop_requested(&self) -> bool {
         self.cancel.is_cancelled_now()
     }

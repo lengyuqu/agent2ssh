@@ -61,6 +61,10 @@ struct Rig {
 
 impl Rig {
     fn new(label: &str) -> Option<Self> {
+        Self::with_reuse(label, true)
+    }
+
+    fn with_reuse(label: &str, reuse: bool) -> Option<Self> {
         let Some(target) = target() else {
             assert!(
                 std::env::var("AGENT2SSH_TEST_REQUIRE_SSH").as_deref() != Ok("1"),
@@ -72,7 +76,7 @@ impl Rig {
             return None;
         };
         let proxy = Proxy::start(&target.host, target.port);
-        let daemon = TestDaemon::start(label);
+        let daemon = TestDaemon::start_with_reuse(label, None, reuse);
         std::fs::write(
             daemon.dir.join("hosts.json"),
             serde_json::to_vec_pretty(&json!({
@@ -363,7 +367,11 @@ fn ssh_connect_and_ssh_exec_meet_in_the_daemon() {
     );
     let response = rig.call(31, "ssh_exec", exec_args("echo after-disconnect"));
     assert!(result_text(&response).contains("after-disconnect"));
-    assert_eq!(rig.proxy.accepted(), 2, "back to one connection per exec");
+    assert_eq!(
+        rig.proxy.accepted(),
+        2,
+        "disconnect requires a fresh connection"
+    );
 }
 
 /// The one way the daemon-first route could make things worse: a daemon that
@@ -1848,6 +1856,367 @@ fn multi_exec_summary_preserves_per_host_timeout_evidence() {
 fn batch3_value(response: Value) -> Value {
     assert_ne!(response["result"]["isError"], true, "{response}");
     response["result"]["structuredContent"].clone()
+}
+
+fn fixture_status(rig: &mut Rig) -> Value {
+    let hosts = batch3_value(rig.call(80, "ssh_connection_status", json!({})));
+    hosts["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|host| host["host"] == "fixture")
+        .unwrap()
+        .clone()
+}
+
+fn auto_metrics(rig: &Rig) -> Value {
+    let metrics: Value = rig.api(reqwest::Method::GET, "/metrics").json().unwrap();
+    metrics["ssh_auto_reuse"].clone()
+}
+
+fn wait_for_dial(rig: &Rig) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rig.proxy.accepted() == 0 {
+        assert!(Instant::now() < deadline, "no SSH handshake");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn automatic_reuse_twenty_execs_and_sftp_across_mcp_processes() {
+    let Some(mut rig) = Rig::new("auto-twenty") else {
+        return;
+    };
+    // The default per-host limit is 20. This case measures more than 20 operations.
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "enabled = false\n",
+    )
+    .unwrap();
+    let mut second = McpSession::start_as(&rig.daemon.dir, &rig.daemon.addr, "second_agent");
+    let mut durations = Vec::new();
+    for n in 0..20 {
+        let mcp = if n % 2 == 0 {
+            &mut rig.mcp
+        } else {
+            &mut second
+        };
+        mcp.call(n, "ssh_exec", exec_args(&format!("printf auto-{n}")));
+        let result = batch3_value(mcp.next_response());
+        assert_eq!(result["stdout"], format!("auto-{n}"));
+        durations.push(result["duration_ms"].as_u64().unwrap());
+    }
+    let status = fixture_status(&mut rig);
+    assert_eq!(status["connected"], false);
+    assert_eq!(status["healthy"], false);
+    assert_eq!(status["auto_reuse"]["state"], "idle");
+    assert_eq!(status["auto_reuse"]["reused_channels"], 19);
+    assert_eq!(rig.proxy.accepted(), 1);
+    let metrics = auto_metrics(&rig);
+    assert_eq!(metrics["established"], 1);
+    assert_eq!(metrics["reused_channels"], 19);
+    eprintln!(
+        "automatic: 20 execs, {} SSH connections, timings in ms: {durations:?}",
+        rig.proxy.accepted()
+    );
+    let audit = std::fs::read_to_string(rig.daemon.dir.join("audit.jsonl")).unwrap();
+    let entries: Vec<Value> = audit
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(entries.len(), 20);
+    for source in [common::daemon::MCP_SOURCE, "second_agent"] {
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|row| row["source"] == source && row["action"] == "exec")
+                .count(),
+            10
+        );
+    }
+
+    let file = format!("/tmp/a2s-auto-{}", uuid::Uuid::new_v4());
+    batch3_value(rig.call(
+        30,
+        "ssh_sftp_write",
+        json!({"host":"fixture","path":file,"content_base64":"YWJj"}),
+    ));
+    second.call(31, "ssh_exec", exec_args(&format!("cat {file}")));
+    assert_eq!(batch3_value(second.next_response())["stdout"], "abc");
+    batch3_value(rig.call(32, "ssh_sftp_rm", json!({"host":"fixture","path":file})));
+    assert_eq!(rig.proxy.accepted(), 1);
+    assert_eq!(
+        fixture_status(&mut rig)["auto_reuse"]["reused_channels"],
+        22
+    );
+
+    // A warm connection does not bypass the approval card.
+    second.call(33, "ssh_exec", exec_args(NEEDS_APPROVAL));
+    let card = rig.pending_approval();
+    assert!(rig
+        .api(
+            reqwest::Method::POST,
+            &format!("/approvals/{}/reject", card["id"].as_str().unwrap())
+        )
+        .status()
+        .is_success());
+    assert_eq!(error_code(&second.next_response()), "approval_rejected");
+    assert_eq!(
+        fixture_status(&mut rig)["auto_reuse"]["reused_channels"],
+        22
+    );
+}
+
+#[test]
+fn automatic_reuse_concurrent_cold_start_and_manual_promotion() {
+    let Some(mut rig) = Rig::new("auto-concurrent") else {
+        return;
+    };
+    let mut second = McpSession::start(&rig.daemon);
+    rig.proxy.set_delay_ms(60);
+    rig.mcp.call(1, "ssh_exec", exec_args("printf first"));
+    wait_for_dial(&rig);
+    second.call(2, "ssh_exec", exec_args("printf second"));
+    assert_eq!(batch3_value(rig.mcp.next_response())["stdout"], "first");
+    assert_eq!(batch3_value(second.next_response())["stdout"], "second");
+    assert_eq!(rig.proxy.accepted(), 1);
+    assert_eq!(auto_metrics(&rig)["joined"], 1);
+    assert_eq!(fixture_status(&mut rig)["auto_reuse"]["reused_channels"], 1);
+    rig.proxy.set_delay_ms(0);
+
+    batch3_value(rig.call(3, "ssh_connect", json!({"host":"fixture"})));
+    let promoted = fixture_status(&mut rig);
+    assert_eq!(promoted["connected"], true);
+    assert!(promoted.get("auto_reuse").is_none());
+    assert_eq!(promoted["reused_channels"], 2);
+    assert_eq!(rig.proxy.accepted(), 1);
+    batch3_value(rig.call(4, "ssh_disconnect", json!({"host":"fixture"})));
+    batch3_value(rig.call(5, "ssh_exec", exec_args("printf new")));
+    assert_eq!(rig.proxy.accepted(), 2);
+    assert_eq!(fixture_status(&mut rig)["auto_reuse"]["reused_channels"], 0);
+    batch3_value(rig.call(6, "ssh_connect", json!({"host":"fixture","reconnect":true})));
+    assert_eq!(rig.proxy.accepted(), 3);
+}
+
+#[test]
+fn automatic_reuse_disabled_keeps_explicit_connections_available() {
+    let Some(mut rig) = Rig::with_reuse("auto-disabled", false) else {
+        return;
+    };
+    for n in 0..3 {
+        batch3_value(rig.call(n, "ssh_exec", exec_args("printf independent")));
+    }
+    assert_eq!(rig.proxy.accepted(), 3);
+    assert!(fixture_status(&mut rig).get("auto_reuse").is_none());
+    batch3_value(rig.call(4, "ssh_connect", json!({"host":"fixture"})));
+    for n in 5..8 {
+        batch3_value(rig.call(n, "ssh_exec", exec_args("printf retained")));
+    }
+    assert_eq!(rig.proxy.accepted(), 4);
+    assert_eq!(fixture_status(&mut rig)["reused_channels"], 3);
+}
+
+#[test]
+fn automatic_reuse_recovers_from_a_silent_peer_before_dispatch() {
+    let Some(mut rig) = Rig::new("auto-silent") else {
+        return;
+    };
+    batch3_value(rig.call(1, "ssh_exec", exec_args("printf warm")));
+    rig.proxy.silence_existing();
+    let mut second = McpSession::start(&rig.daemon);
+    rig.mcp.call(2, "ssh_exec", exec_args("printf recovered"));
+    second.call(3, "ssh_exec", exec_args("printf peer"));
+    assert_eq!(batch3_value(rig.mcp.next_response())["stdout"], "recovered");
+    assert_eq!(batch3_value(second.next_response())["stdout"], "peer");
+    assert_eq!(rig.proxy.accepted(), 2, "only one replacement handshake");
+    assert_eq!(fixture_status(&mut rig)["auto_reuse"]["reused_channels"], 1);
+}
+
+#[test]
+fn automatic_reuse_disconnect_during_handshake_discards_late_result() {
+    let Some(mut rig) = Rig::new("auto-disconnect") else {
+        return;
+    };
+    let mut second = McpSession::start(&rig.daemon);
+    rig.proxy.set_delay_ms(80);
+    rig.mcp
+        .call(1, "ssh_exec", exec_args("printf must-not-run"));
+    wait_for_dial(&rig);
+    second.call(2, "ssh_disconnect", json!({"host":"fixture"}));
+    batch3_value(second.next_response());
+    let stopped = rig.mcp.next_response();
+    assert_eq!(stopped["result"]["isError"], true, "{stopped}");
+    assert_eq!(stopped["result"]["structuredContent"]["dispatched"], false);
+    rig.proxy.set_delay_ms(0);
+    batch3_value(rig.call(3, "ssh_exec", exec_args("printf fresh")));
+    assert_eq!(rig.proxy.accepted(), 2);
+    assert_eq!(auto_metrics(&rig)["established"], 1);
+}
+
+#[test]
+fn automatic_reuse_cancelled_job_does_not_interrupt_a_waiting_peer() {
+    let Some(mut rig) = Rig::new("auto-cancel") else {
+        return;
+    };
+    let mut second = McpSession::start(&rig.daemon);
+    rig.proxy.set_delay_ms(90);
+    let job = batch3_value(rig.call(1, "ssh_task_start", exec_args("printf cancelled")));
+    let id = job["task_id"].as_str().unwrap();
+    wait_for_dial(&rig);
+    second.call(2, "ssh_exec", exec_args("printf survives"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while auto_metrics(&rig)["joined"] != 1 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    batch3_value(rig.call(3, "ssh_task_stop", json!({"task_id":id})));
+    let result = wait_task(&mut rig, id, Duration::from_secs(5));
+    assert_eq!(result["status"], "cancelled", "{result}");
+    assert_eq!(result["dispatched"], false);
+    assert_eq!(batch3_value(second.next_response())["stdout"], "survives");
+    assert_eq!(rig.proxy.accepted(), 1);
+}
+
+#[test]
+fn automatic_reuse_profile_change_during_dial_rejects_stale_transport() {
+    let Some(mut rig) = Rig::new("auto-profile") else {
+        return;
+    };
+    let target = target().unwrap();
+    let other = Proxy::start(&target.host, target.port);
+    rig.proxy.set_delay_ms(70);
+    rig.mcp.call(1, "ssh_exec", exec_args("printf stale"));
+    wait_for_dial(&rig);
+    let path = rig.daemon.dir.join("hosts.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["hosts"][0]["port"] = json!(other.port);
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    let result = rig.mcp.next_response();
+    assert_eq!(
+        result["result"]["structuredContent"]["dispatched"], false,
+        "{result}"
+    );
+    assert!(result_text(&result).contains("profile changed"), "{result}");
+    assert_eq!(auto_metrics(&rig)["established"], 0);
+    assert_eq!(other.accepted(), 0);
+    batch3_value(rig.call(2, "ssh_exec", exec_args("printf current")));
+    batch3_value(rig.call(3, "ssh_exec", exec_args("printf current")));
+    assert_eq!(other.accepted(), 1);
+
+    // Replacing a warm profile also invalidates its transport.
+    config["hosts"][0]["port"] = json!(rig.proxy.port);
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    rig.proxy.set_delay_ms(0);
+    batch3_value(rig.call(4, "ssh_exec", exec_args("printf updated")));
+    assert_eq!(rig.proxy.accepted(), 2);
+    assert_eq!(other.accepted(), 1);
+}
+
+#[test]
+fn automatic_reuse_short_caller_deadline_leaves_other_waiter_alive() {
+    let Some(mut rig) = Rig::new("auto-deadline") else {
+        return;
+    };
+    let mut second = McpSession::start(&rig.daemon);
+    rig.proxy.set_delay_ms(180);
+    rig.mcp.call(
+        1,
+        "ssh_exec",
+        json!({"host":"fixture","command":"printf short","timeout_secs":1}),
+    );
+    wait_for_dial(&rig);
+    second.call(2, "ssh_exec", exec_args("printf long"));
+    let stopped = rig.mcp.next_response();
+    assert_eq!(
+        stopped["result"]["structuredContent"]["dispatched"], false,
+        "{stopped}"
+    );
+    assert!(result_text(&stopped).contains("timed out"), "{stopped}");
+    assert_eq!(batch3_value(second.next_response())["stdout"], "long");
+    assert_eq!(rig.proxy.accepted(), 1);
+    assert_eq!(auto_metrics(&rig)["joined"], 1);
+}
+
+#[test]
+fn automatic_reuse_first_command_timeout_only_closes_its_channel() {
+    let Some(mut rig) = Rig::new("auto-first-timeout") else {
+        return;
+    };
+    let mut second = McpSession::start(&rig.daemon);
+    rig.mcp.call(
+        1,
+        "ssh_exec",
+        json!({"host":"fixture","command":"sleep 3","timeout_secs":1}),
+    );
+    wait_for_dial(&rig);
+    second.call(2, "ssh_exec", exec_args("sleep 2; printf peer"));
+    let stopped = rig.mcp.next_response();
+    assert_eq!(
+        stopped["result"]["structuredContent"]["timed_out"], true,
+        "{stopped}"
+    );
+    assert_eq!(batch3_value(second.next_response())["stdout"], "peer");
+    batch3_value(rig.call(3, "ssh_exec", exec_args("printf after")));
+    assert_eq!(rig.proxy.accepted(), 1);
+}
+
+#[test]
+fn automatic_reuse_reset_replaces_transport_once_and_reuses_the_replacement() {
+    let Some(mut rig) = Rig::new("auto-reset") else {
+        return;
+    };
+    batch3_value(rig.call(1, "ssh_exec", exec_args("printf warm")));
+    rig.proxy.sever_all();
+    for n in 2..=3 {
+        let result = batch3_value(rig.call(n, "ssh_exec", exec_args("printf again")));
+        assert_eq!(result["stdout"], "again");
+    }
+    assert_eq!(rig.proxy.accepted(), 2);
+    assert_eq!(fixture_status(&mut rig)["auto_reuse"]["reused_channels"], 1);
+}
+
+#[test]
+fn automatic_reuse_manual_connect_joins_a_pending_handshake() {
+    let Some(mut rig) = Rig::new("auto-promotion") else {
+        return;
+    };
+    let mut second = McpSession::start(&rig.daemon);
+    rig.proxy.set_delay_ms(60);
+    rig.mcp.call(1, "ssh_exec", exec_args("printf first"));
+    wait_for_dial(&rig);
+    second.call(2, "ssh_connect", json!({"host":"fixture"}));
+    assert_eq!(batch3_value(second.next_response())["backend"], "daemon");
+    assert_eq!(batch3_value(rig.mcp.next_response())["stdout"], "first");
+    assert_eq!(fixture_status(&mut rig)["connected"], true);
+    assert_eq!(rig.proxy.accepted(), 1);
+}
+
+#[test]
+fn automatic_reuse_disconnect_does_not_interrupt_a_dispatched_task() {
+    let Some(mut rig) = Rig::new("auto-drain") else {
+        return;
+    };
+    let job = batch3_value(rig.call(
+        1,
+        "ssh_task_start",
+        exec_args("printf started; sleep 2; printf finished"),
+    ));
+    let id = job["task_id"].as_str().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let current = batch3_value(rig.call(2, "ssh_task_status", json!({"task_id":id})));
+        if current["stdout_bytes"].as_u64().unwrap() > 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{current}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    batch3_value(rig.call(3, "ssh_disconnect", json!({"host":"fixture"})));
+    batch3_value(rig.call(4, "ssh_exec", exec_args("printf new")));
+    let status = wait_task(&mut rig, id, Duration::from_secs(5));
+    assert_eq!(status["status"], "succeeded", "{status}");
+    assert_eq!(rig.proxy.accepted(), 2);
+    assert_eq!(fixture_status(&mut rig)["auto_reuse"]["reused_channels"], 0);
 }
 
 fn batch3_loopback() -> bool {

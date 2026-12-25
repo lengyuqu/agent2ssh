@@ -2,12 +2,73 @@ import AppKit
 import GhosttyVt
 
 final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
-    let terminal = GhosttyTerminalModel(cols: 80, rows: 24)
+    let terminal = GhosttyTerminalModel(cols: 80, rows: 24, trackCommands: true)
     var sendUserInput: (Data) -> Void = { _ in }
     var sendTerminalReply: (Data) -> Void = { _ in }
+    var sendUserControl: ((Data) -> Void)?
+    var sendUserPaste: (([Data]) -> Bool)?
     var resizePTY: (Int, Int) -> Void = { _, _ in }
     var pasteRefused: () -> Void = {}
     var activatePane: () -> Void = {}
+    var commandJournalChanged: () -> Void = {}
+    var requestCommandPanel: (TerminalCommandPanelMode, UUID?) -> Bool = { _, _ in false }
+    private var highlightedCommandBlock: UUID?
+
+    func highlightCommandBlock(_ id: UUID?) {
+        highlightedCommandBlock = id
+        needsDisplay = true
+    }
+
+    func locateCommandBlock(_ id: UUID) -> Bool {
+        guard terminal.locateCommandBlock(id) else { return false }
+        highlightCommandBlock(id)
+        refresh()
+        return true
+    }
+
+    @discardableResult
+    func toggleCommandFold(_ id: UUID) -> Bool {
+        let changed = terminal.toggleCommandFold(id)
+        refresh()
+        commandJournalChanged()
+        return changed
+    }
+
+    func copyCommandBlock(_ id: UUID, image: Bool, imagePasteboard: NSPasteboard? = nil) async -> ClipboardCopyResult {
+        guard let text = terminal.commandBlockText(id), !text.isEmpty else {
+            return .failed(L("命令块内容已超出滚屏范围或复制上限。"))
+        }
+        guard let center = copyCenter else {
+            return .failed(L("复制脱敏服务不可用，未写入剪贴板；原有剪贴板内容保持不变。"))
+        }
+        let writer: ((String) -> Bool)? = image ? { [weak self] redacted in
+            self?.writeCommandImage(redacted, pasteboard: imagePasteboard ?? .general) ?? false
+        } : nil
+        return await center.copy(text: text, sourceId: instanceId, writer: writer)
+    }
+
+    private func writeCommandImage(_ text: String, pasteboard: NSPasteboard) -> Bool {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font, .foregroundColor: palette.foregroundNSColor
+        ]
+        let content = NSAttributedString(string: text, attributes: attributes)
+        let width = min(CGFloat(1024), max(280, bounds.width))
+        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        let measured = content.boundingRect(with: NSSize(width: width - 32, height: .greatestFiniteMagnitude), options: options)
+        let height = ceil(measured.height) + 32
+        guard height <= 4096 else { return false }
+        let image = NSImage(size: NSSize(width: width, height: max(height, 48)), flipped: false) { rect in
+            self.palette.backgroundNSColor.setFill()
+            rect.fill()
+            content.draw(with: rect.insetBy(dx: 16, dy: 16), options: options)
+            return true
+        }
+        guard let tiff = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff),
+              let png = bitmap.representation(using: .png, properties: [:]) else { return false }
+        pasteboard.clearContents()
+        return pasteboard.setData(png, forType: .png)
+    }
     /// Carries selected terminal text into the execution window as a draft,
     /// without executing it. Set by the workspace that owns the session.
     var runSelection: ((String) -> Void)?
@@ -71,6 +132,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     private var cellWidth: CGFloat { metrics.cellWidth }
     private var cellHeight: CGFloat { metrics.cellHeight }
     private let inset: CGFloat = 8
+    private let leftInset: CGFloat = 18
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
@@ -120,6 +182,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     func feed(_ data: Data) {
         terminal.feed(data)
         flushReplies()
+        commandJournalChanged()
         refresh()
     }
 
@@ -127,16 +190,22 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         for bytes in terminal.takeWrites() { sendTerminalReply(bytes) }
     }
 
-    func visibleText() -> String {
-        snapshot().grid.map { row in
-            row.map { cell in
+    func visibleText(includeFolds: Bool = false) -> String {
+        let frame = snapshot()
+        return frame.grid.enumerated().map { index, row in
+            let text = row.map { cell in
                 if cell.width == GHOSTTY_CELL_WIDE_SPACER_TAIL { return "" }
                 return cell.text.isEmpty ? " " : cell.text
             }.joined().trimmingCharacters(in: .whitespaces)
+            if includeFolds, let marker = frame.commandRanges.first(where: { $0.headerRow == index }),
+               case let .folded(hiddenRows) = marker.foldState {
+                return text + "  " + foldedLabel(hiddenRows)
+            }
+            return text
         }.joined(separator: "\n")
     }
 
-    override func accessibilityValue() -> Any? { visibleText() }
+    override func accessibilityValue() -> Any? { visibleText(includeFolds: true) }
 
     override func layout() {
         super.layout()
@@ -149,8 +218,8 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     private func updateSize() {
-        guard bounds.width >= inset * 2 + cellWidth, bounds.height >= inset * 2 + cellHeight else { return }
-        let cols = UInt16(clamping: Int((bounds.width - 2 * inset) / cellWidth))
+        guard bounds.width >= leftInset + inset + cellWidth, bounds.height >= inset * 2 + cellHeight else { return }
+        let cols = UInt16(clamping: Int((bounds.width - leftInset - inset) / cellWidth))
         let rows = UInt16(clamping: Int((bounds.height - 2 * inset) / cellHeight))
         let scale = window?.backingScaleFactor ?? 1
         let dimensions = (Int(cols), Int(rows))
@@ -166,6 +235,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             resizePTY(dimensions.0, dimensions.1)
         }
         flushReplies()
+        commandJournalChanged()
         refresh()
     }
 
@@ -183,7 +253,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     private func box(x: Int, y: Int) -> NSRect {
-        NSRect(x: inset + CGFloat(x) * cellWidth, y: inset + CGFloat(y) * cellHeight,
+        NSRect(x: leftInset + CGFloat(x) * cellWidth, y: inset + CGFloat(y) * cellHeight,
                width: cellWidth, height: cellHeight)
     }
 
@@ -204,6 +274,18 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let defaultForeground = palette.foregroundNSColor
         defaultBackground.setFill()
         damage.fill()
+
+        for range in frame.commandRanges {
+            let selected = range.id == highlightedCommandBlock
+            let color = selected ? NSColor.controlAccentColor : palette.foregroundNSColor.withAlphaComponent(0.35)
+            color.setFill()
+            let y = inset + CGFloat(range.firstRow) * cellHeight
+            NSRect(x: 2, y: y + 1, width: selected ? 4 : 2,
+                   height: max(2, CGFloat(range.lastRow - range.firstRow + 1) * cellHeight - 2)).fill()
+            if let row = range.headerRow, let state = range.foldState {
+                drawFoldChevron(state, row: row, color: selected ? color : palette.foregroundNSColor)
+            }
+        }
 
         for (y, row) in frame.grid.enumerated() {
             let rowRect = box(x: 0, y: y)
@@ -226,7 +308,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
                     guard column >= 0, column < row.count else { continue }
                     let span = row[column].width == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1
                     NSColor(srgbRed: color.red, green: color.green, blue: color.blue, alpha: 0.42).setFill()
-                    NSRect(x: inset + CGFloat(column) * cellWidth, y: rowRect.minY,
+                    NSRect(x: leftInset + CGFloat(column) * cellWidth, y: rowRect.minY,
                            width: cellWidth * CGFloat(span), height: cellHeight).fill()
                 }
             }
@@ -267,6 +349,12 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             }
         }
 
+        for marker in frame.commandRanges {
+            if let row = marker.headerRow, case let .folded(hiddenRows) = marker.foldState {
+                drawFoldLabel(hiddenRows, row: row, cells: frame.grid[row])
+            }
+        }
+
         let cursor = cursorBox(frame)
         if frame.cursorInViewport && frame.cursorVisible {
             let color = palette.cursorNSColor
@@ -302,6 +390,46 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             }
             overlay.draw(at: cursor.origin)
         }
+    }
+
+    private func foldedLabel(_ rows: Int) -> String { L("已折叠 \(rows) 行") }
+
+    private func drawFoldChevron(_ state: TerminalCommandFoldState, row: Int, color: NSColor) {
+        let center = box(x: 0, y: row).midY
+        let path = NSBezierPath()
+        switch state {
+        case .expanded:
+            path.move(to: NSPoint(x: 7, y: center - 2))
+            path.line(to: NSPoint(x: 11, y: center + 2))
+            path.line(to: NSPoint(x: 15, y: center - 2))
+        case .folded:
+            path.move(to: NSPoint(x: 9, y: center - 4))
+            path.line(to: NSPoint(x: 13, y: center))
+            path.line(to: NSPoint(x: 9, y: center + 4))
+        }
+        path.lineWidth = 1.5
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        color.setStroke()
+        path.stroke()
+    }
+
+    private func drawFoldLabel(_ count: Int, row: Int, cells: [TerminalCell]) {
+        let last = cells.lastIndex { !$0.text.isEmpty || $0.background != nil ||
+            $0.width == GHOSTTY_CELL_WIDE_SPACER_TAIL } ?? -1
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: max(9, font.pointSize - 2), weight: .medium),
+            .foregroundColor: palette.foregroundNSColor
+        ]
+        let title = NSAttributedString(string: foldedLabel(count), attributes: attributes)
+        let size = title.size()
+        let x = box(x: last + 1, y: row).minX + 8
+        guard x + size.width + 12 <= bounds.width - inset else { return }
+        let y = box(x: 0, y: row).midY - size.height / 2
+        let rect = NSRect(x: x, y: y, width: size.width + 12, height: size.height)
+        palette.foregroundNSColor.withAlphaComponent(0.12).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+        title.draw(at: NSPoint(x: x + 6, y: y))
     }
 
     override func viewDidMoveToWindow() {
@@ -346,6 +474,8 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             if focused != reportedFocus {
                 reportedFocus = focused
                 let report = terminal.focusReport(focused: focused)
+                // A focus-loss report must reach the old pane after the tab
+                // has marked it invisible. It is a terminal protocol reply.
                 if !report.isEmpty { sendTerminalReply(report) }
                 needsDisplay = true
             }
@@ -362,10 +492,24 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     override func mouseDown(with event: NSEvent) {
         activatePane()
         window?.makeFirstResponder(self)
-        remoteDrag = terminal.mouseTracking && !event.modifierFlags.contains(.shift)
+        selectionDrag = false
+        remoteDrag = terminal.forwardsMouse && !event.modifierFlags.contains(.shift)
         if remoteDrag {
             sendMouse(event, action: GHOSTTY_MOUSE_ACTION_PRESS, button: GHOSTTY_MOUSE_BUTTON_LEFT)
             return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        if point.x >= 0, point.x < leftInset, point.y >= inset,
+           !event.modifierFlags.contains(.shift) {
+            let row = Int((point.y - inset) / cellHeight)
+            let ranges = snapshot().commandRanges
+            if point.x >= 6, let header = ranges.last(where: { $0.headerRow == row && $0.foldState != nil }),
+               toggleCommandFold(header.id) { return }
+            if let block = ranges.last(where: { $0.firstRow <= row && row <= $0.lastRow }),
+               requestCommandPanel(.blocks, block.id) {
+                highlightCommandBlock(block.id)
+                return
+            }
         }
         selectionDrag = true
         select(with: event, type: GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS)
@@ -373,13 +517,21 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
     override func mouseDragged(with event: NSEvent) {
         if remoteDrag {
-            sendMouse(event, action: GHOSTTY_MOUSE_ACTION_MOTION, button: GHOSTTY_MOUSE_BUTTON_LEFT)
+            if terminal.forwardsMouse {
+                sendMouse(event, action: GHOSTTY_MOUSE_ACTION_MOTION, button: GHOSTTY_MOUSE_BUTTON_LEFT)
+            }
             return
         }
         guard selectionDrag else { return }
         let point = convert(event.locationInWindow, from: nil)
-        if point.y < inset { terminal.scroll(lines: -1) }
-        if point.y > bounds.maxY - inset { terminal.scroll(lines: 1) }
+        if point.y < inset {
+            terminal.scroll(lines: -1)
+            refresh()
+        }
+        if point.y > bounds.maxY - inset {
+            terminal.scroll(lines: 1)
+            refresh()
+        }
         select(with: event, type: GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG)
     }
 
@@ -403,7 +555,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         size.screen_height = UInt32(bounds.height * scale)
         size.cell_width = UInt32(cellWidth * scale)
         size.cell_height = UInt32(cellHeight * scale)
-        size.padding_left = UInt32(inset * scale)
+        size.padding_left = UInt32(leftInset * scale)
         size.padding_top = UInt32(inset * scale)
         size.padding_right = size.screen_width - min(size.screen_width,
             size.padding_left + UInt32(terminalDimensions.cols) * size.cell_width)
@@ -416,16 +568,19 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let report = terminal.mouse(action: action, button: button,
             position: .init(x: Float(point.x * scale), y: Float(point.y * scale)),
             geometry: size, modifiers: modifiers, buttonPressed: remoteDrag)
-        if !report.isEmpty { sendUserInput(report) }
+        if !report.isEmpty { (sendUserControl ?? sendUserInput)(report) }
     }
 
     private func select(with event: NSEvent, type: GhosttySelectionGestureEventType) {
         let location = convert(event.locationInWindow, from: nil)
-        let col = max(0, min(terminalDimensions.cols - 1, Int((location.x - inset) / cellWidth)))
-        let row = max(0, min(terminalDimensions.rows - 1, Int((location.y - inset) / cellHeight)))
-        terminal.selectionEvent(type, at: .init(x: UInt16(col), y: UInt32(row)),
-            x: Double(location.x), y: Double(location.y), geometry: .init(columns: UInt32(terminalDimensions.cols),
-                cell_width: UInt32(cellWidth), padding_left: UInt32(inset),
+        let rows = snapshot().screenRows
+        guard !rows.isEmpty else { return }
+        let col = max(0, min(terminalDimensions.cols - 1, Int((location.x - leftInset) / cellWidth)))
+        let row = max(0, min(rows.count - 1, Int((location.y - inset) / cellHeight)))
+        terminal.selectionEvent(type, at: .init(x: UInt16(col), y: UInt32(rows[row])),
+            space: GHOSTTY_POINT_TAG_SCREEN, x: Double(location.x), y: Double(location.y),
+            geometry: .init(columns: UInt32(terminalDimensions.cols),
+                cell_width: UInt32(cellWidth), padding_left: UInt32(leftInset),
                 screen_height: UInt32(max(1, bounds.height))),
             timestamp: UInt64(event.timestamp * 1_000_000_000),
             repeatInterval: UInt64(NSEvent.doubleClickInterval * 1_000_000_000))
@@ -438,7 +593,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let lines = Int(scrollRemainder)
         guard lines != 0 else { return }
         scrollRemainder -= CGFloat(lines)
-        if terminal.mouseTracking && !event.modifierFlags.contains(.shift) {
+        if terminal.forwardsMouse && !event.modifierFlags.contains(.shift) {
             let button = lines > 0 ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE
             for _ in 0..<abs(lines) { sendMouse(event, action: GHOSTTY_MOUSE_ACTION_PRESS, button: button) }
         } else {
@@ -504,7 +659,47 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let selectAllItem = NSMenuItem(title: L("全选"), action: #selector(selectAll(_:)), keyEquivalent: "")
         selectAllItem.target = self
         menu.addItem(selectAllItem)
+        menu.addItem(.separator())
+        let point = convert(event.locationInWindow, from: nil)
+        let row = Int(floor((point.y - inset) / cellHeight))
+        if let block = snapshot().commandRanges.last(where: {
+            $0.firstRow <= row && row <= $0.lastRow && $0.foldState != nil
+        }), let state = block.foldState {
+            let item = NSMenuItem(title: state == .expanded ? L("折叠终端输出") : L("展开终端输出"),
+                                  action: #selector(toggleCommandFoldFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = block.id
+            menu.addItem(item)
+        }
+        let blocks = NSMenuItem(title: L("命令块"), action: #selector(openBlocks(_:)), keyEquivalent: "")
+        blocks.target = self
+        menu.addItem(blocks)
+        let history = NSMenuItem(title: L("搜索命令历史"), action: #selector(openHistory(_:)), keyEquivalent: "")
+        history.target = self
+        menu.addItem(history)
         return menu
+    }
+
+    @objc private func toggleCommandFoldFromMenu(_ item: NSMenuItem) {
+        if let id = item.representedObject as? UUID { toggleCommandFold(id) }
+    }
+
+    @objc private func openBlocks(_ sender: Any?) {
+        activatePane()
+        _ = requestCommandPanel(.blocks, nil)
+    }
+
+    @objc private func openHistory(_ sender: Any?) {
+        activatePane()
+        _ = requestCommandPanel(.history, nil)
+    }
+
+    private func searchHistory(with event: NSEvent) -> Bool {
+        guard holdsFirstResponder, !isComposing, !terminal.mouseTracking,
+              terminal.canSearchCommandHistory,
+              event.modifierFlags.intersection([.command, .shift, .control, .option]) == .control,
+              event.charactersIgnoringModifiers?.lowercased() == "r" else { return false }
+        return requestCommandPanel(.history, nil)
     }
 
     @objc private func prefillExecution(_ sender: Any?) {
@@ -532,6 +727,8 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         /// Ghostty refused the paste outright — multi-line text with bracketed
         /// paste off is the usual cause. Zero blocks were written.
         case refused
+        /// The complete encoded paste would not fit the outgoing queue.
+        case queueRejected
         /// Ghostty accepted it but produced no output at all.
         case empty
     }
@@ -548,7 +745,14 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         guard result == GHOSTTY_SUCCESS, pasted else { return .refused }
         let writes = terminal.takeWrites()
         guard !writes.isEmpty else { return .empty }
-        for bytes in writes { emit(bytes) }
+        if let sendUserPaste {
+            guard sendUserPaste(writes) else { return .queueRejected }
+            terminal.clearSelection()
+            terminal.scroll(GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM)
+            refresh()
+        } else {
+            for bytes in writes { emit(bytes) }
+        }
         return .accepted(chunks: writes.count)
     }
 
@@ -558,6 +762,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     var isComposing: Bool { hasMarkedText() }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if searchHistory(with: event) { return true }
         guard window?.firstResponder === self,
               event.modifierFlags.intersection([.command, .shift, .control, .option]) == .command else {
             return super.performKeyEquivalent(with: event)
@@ -572,6 +777,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func keyDown(with event: NSEvent) {
+        if searchHistory(with: event) { return }
         keyEvent = event
         interpretingComposition = hasMarkedText()
         defer {
@@ -592,7 +798,8 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let data = encodedKey(event, text: text, action: action)
         guard !data.isEmpty else { return }
         if action != GHOSTTY_KEY_ACTION_RELEASE { pressedKeys.insert(event.keyCode) }
-        emit(data)
+        if action == GHOSTTY_KEY_ACTION_RELEASE { (sendUserControl ?? sendUserInput)(data) }
+        else { emit(data) }
     }
 
     private func emit(_ data: Data) {

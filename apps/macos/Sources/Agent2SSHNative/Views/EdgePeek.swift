@@ -89,10 +89,10 @@ enum LayoutEdge: String, CaseIterable, Sendable {
     /// The region a peek on this edge reveals, in preference order.
     var regions: [LayoutRegion] {
         switch self {
-        case .leading: [.side, .hosts]
-        case .trailing: [.review, .gate]
-        case .top: [.nav, .tabs, .tools]
-        case .bottom: [.foot, .files, .queue]
+        case .leading: [.side]
+        case .trailing: [.review]
+        case .top: []
+        case .bottom: [.files, .queue]
         }
     }
 
@@ -101,7 +101,7 @@ enum LayoutEdge: String, CaseIterable, Sendable {
         case .leading: L("主机")
         case .trailing: L("审批")
         case .top: L("导航与标签")
-        case .bottom: L("状态与文件")
+        case .bottom: L("文件与传输")
         }
     }
 }

@@ -95,6 +95,17 @@ pub(crate) fn control_lock(config: &Path) -> Result<fs::File> {
 /// Open an existing PID lock for nonblocking diagnostics without creating or
 /// following it. This never changes the lock file's permissions.
 pub(crate) fn open_existing_lock(config: &Path) -> Result<Option<fs::File>> {
+    // On first launch the profile itself does not exist yet. There cannot be
+    // a lock inside it. Keep status read-only and apply the same parent check
+    // as profile creation, without treating denied access as absence.
+    match fs::symlink_metadata(config) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            validate_config_parent(config)?;
+            return Ok(None);
+        }
+        Err(e) => return Err(e.into()),
+        Ok(_) => {}
+    }
     let dir = owner_dir(config)?;
     let path = dir.join(LOCK);
     let file = match OpenOptions::new()
@@ -234,6 +245,15 @@ pub fn validate_config(path: &Path) -> Result<()> {
     owner_dir(path).map(|_| ())
 }
 
+fn validate_config_parent(path: &Path) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    owner_dir(parent).context("cannot safely create daemon config directory")?;
+    Ok(())
+}
+
 /// Create only the final directory after validating its existing parent; never
 /// walk through an untrusted path while recursively creating directories.
 pub fn prepare_config(path: &Path) -> Result<()> {
@@ -241,11 +261,7 @@ pub fn prepare_config(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            owner_dir(parent).context("cannot safely create daemon config directory")?;
+            validate_config_parent(path)?;
             match fs::DirBuilder::new().mode(0o700).create(path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}

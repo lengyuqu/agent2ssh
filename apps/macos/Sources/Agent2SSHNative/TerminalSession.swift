@@ -15,6 +15,49 @@ final class TerminalSession: Identifiable {
     func matches(_ host: Host) -> Bool { !host.changesConnection(from: profile) }
     let view: TerminalInputView
     let files = TerminalFiles()
+    private(set) var commandBlocks: [TerminalCommandBlockInfo] = []
+    private(set) var commandFolds: [UUID: TerminalCommandFoldState] = [:]
+    private(set) var commandHistory: [TerminalHistoryEntry] = []
+    private(set) var commandInputReady = false
+    private(set) var commandPanel: TerminalCommandPanelMode?
+    private(set) var commandPanelID = UUID()
+    private(set) var selectedCommandBlock: UUID?
+
+    func updateCommands() {
+        let blocks = view.terminal.commands.summaries
+        let history = view.terminal.commands.history
+        if commandBlocks != blocks { commandBlocks = blocks }
+        if commandHistory != history { commandHistory = history }
+        if commandPanel == .blocks { updateCommandFolds() }
+        let ready = isAttached && view.terminal.canSearchCommandHistory && !view.terminal.mouseTracking
+        if commandInputReady != ready { commandInputReady = ready }
+    }
+
+    private func updateCommandFolds() {
+        let folds = view.terminal.commandFoldStates
+        if commandFolds != folds { commandFolds = folds }
+    }
+
+    func openCommandPanel(_ mode: TerminalCommandPanelMode, block: UUID? = nil) {
+        commandPanelID = UUID()
+        selectedCommandBlock = block
+        if mode == .blocks { updateCommandFolds() }
+        commandPanel = mode
+    }
+
+    func dismissCommandPanel() {
+        commandPanel = nil
+        selectedCommandBlock = nil
+        view.highlightCommandBlock(nil)
+    }
+
+    func insertHistory(_ entry: TerminalHistoryEntry, pageDisplayed: Bool) -> SnippetInsertionOutcome {
+        guard isAttached, visible, commandInputReady, view.terminal.canSearchCommandHistory, !view.terminal.mouseTracking else {
+            return .notConnected
+        }
+        guard let insertion = SnippetInsertion.prepare(entry.text) else { return .emptySnippet }
+        return insertSnippet(insertion, pageDisplayed: pageDisplayed)
+    }
     private(set) var cwd: String?
     /// The working directory as the pane header shows it. Only an OSC 7 report
     /// supplies it — nothing is probed, and no path is invented.
@@ -45,6 +88,7 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored var visible = true {
         didSet {
             if visible { hasNewOutput = false }
+            else { dismissCommandPanel() }
             if !visible, let window = view.window, window.firstResponder === view {
                 window.makeFirstResponder(nil)
             }
@@ -76,9 +120,28 @@ final class TerminalSession: Identifiable {
         view.setAccessibilityLabel(L("SSH 终端 \(title)"))
         view.sendUserInput = { [weak self] data in
             guard let self, visible else { return }
+            if enqueue(data) {
+                view.terminal.acceptedCommandInput(data)
+                updateCommands()
+            }
+        }
+        view.commandJournalChanged = { [weak self] in self?.updateCommands() }
+        view.requestCommandPanel = { [weak self] mode, block in
+            guard let self, visible || isClosed else { return false }
+            openCommandPanel(mode, block: block)
+            return true
+        }
+        view.sendUserPaste = { [weak self] writes in
+            guard let self, visible, enqueue(writes) else { return false }
+            for bytes in writes { view.terminal.acceptedCommandInput(bytes) }
+            updateCommands()
+            return true
+        }
+        view.sendTerminalReply = { [weak self] data in _ = self?.enqueue(data) }
+        view.sendUserControl = { [weak self] data in
+            guard let self, visible else { return }
             enqueue(data)
         }
-        view.sendTerminalReply = { [weak self] data in self?.enqueue(data) }
         view.resizePTY = { [weak self] cols, rows in self?.sizeChanged(cols: cols, rows: rows) }
         view.pasteRefused = { [weak self] in
             self?.error = L("无法粘贴此文本。多行粘贴需要远端启用括号粘贴模式。")
@@ -143,6 +206,7 @@ final class TerminalSession: Identifiable {
         switch control.type {
         case "connected":
             phase = .attached
+            updateCommands()
             status = L("SSH 已连接")
             terminalId = control.terminalId
             if let revision, let id = control.terminalId.flatMap(UUID.init(uuidString:)) {
@@ -159,6 +223,7 @@ final class TerminalSession: Identifiable {
             error = control.error ?? L("终端错误")
         case "shutdown":
             phase = .draining
+            updateCommands()
             files.disconnect()
             status = control.message ?? L("daemon 正在关闭…")
             pending.removeAll()
@@ -211,6 +276,7 @@ final class TerminalSession: Identifiable {
         switch view.deliver(insertion.text) {
         case .accepted: return .inserted
         case .refused: return .refusedByTerminal
+        case .queueRejected: return .queueRejected
         case .empty: return .refusedByTerminal
         }
     }
@@ -233,6 +299,8 @@ final class TerminalSession: Identifiable {
         guard phase != .closed else { return }
         visible = false
         phase = .closed
+        view.terminal.commandConnectionClosed()
+        updateCommands()
         view.cancelPendingCopy()
         files.disconnect()
         status = L("终端已关闭")
@@ -249,15 +317,25 @@ final class TerminalSession: Identifiable {
         nextSize = nil
     }
 
-    private func enqueue(_ data: Data) {
-        guard phase == .attached, !data.isEmpty else { return }
-        guard pendingBytes + data.count <= Self.inputQueueLimit else {
+    @discardableResult
+    private func enqueue(_ data: Data) -> Bool {
+        enqueue([data])
+    }
+
+    /// Admit the complete encoded paste or none of its chunks. A rejected
+    /// end delimiter must never leave the shell in bracketed-paste mode.
+    @discardableResult
+    private func enqueue(_ chunks: [Data]) -> Bool {
+        let bytes = chunks.reduce(0) { $0 + $1.count }
+        guard phase == .attached, bytes > 0 else { return false }
+        guard pendingBytes + bytes <= Self.inputQueueLimit else {
             error = L("终端输入队列已满。请先核对远端输入行。")
-            return
+            return false
         }
-        pending.append(.data(data))
-        pendingBytes += data.count
+        pending.append(contentsOf: chunks.filter { !$0.isEmpty }.map { .data($0) })
+        pendingBytes += bytes
         flush()
+        return true
     }
 
     private func sizeChanged(cols newCols: Int, rows newRows: Int) {

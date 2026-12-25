@@ -74,9 +74,8 @@ pub struct AppState {
     // forward.rs — port forwarding handles
     pub forwards: TokioMutex<HashMap<Uuid, crate::forward::ForwardHandle>>,
 
-    // connection.rs — retained SSH connections + per-host locks
-    pub connections: TokioMutex<HashMap<String, crate::connection::RetainedConnection>>,
-    pub host_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
+    // connection.rs — retained SSH connections and in-flight handshakes
+    pub(crate) connections: TokioMutex<crate::connection::ConnectionStore>,
 
     // sftp_transfer.rs — transfer cancellation flags
     pub transfer_cancels: Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
@@ -142,8 +141,7 @@ impl AppState {
             sessions: TokioMutex::new(HashMap::new()),
             resident_sessions: TokioMutex::new(HashMap::new()),
             forwards: TokioMutex::new(HashMap::new()),
-            connections: TokioMutex::new(HashMap::new()),
-            host_locks: TokioMutex::new(HashMap::new()),
+            connections: TokioMutex::new(Default::default()),
             transfer_cancels: Mutex::new(HashMap::new()),
             desktop_session_buffers: TokioMutex::new(HashMap::new()),
             error_times: Mutex::new(std::collections::VecDeque::new()),

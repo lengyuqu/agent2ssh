@@ -829,7 +829,15 @@ components:
       type: object
       properties:
         host:        { type: string }
-        connected:   { type: boolean }
+        connected:   { type: boolean, description: "A user-held connection exists." }
+        auto_reuse:
+          type: object
+          description: "Present for an automatic daemon connection. The first channel is excluded from reused_channels."
+          properties:
+            state: { type: string, enum: [connecting, active, idle] }
+            active_channels: { type: integer }
+            reused_channels: { type: integer }
+            idle_remaining_secs: { type: integer, nullable: true }
         socket_path: { type: string, nullable: true }
         # K5 connection self-healing: liveness/reconnect state from the supervisor.
         healthy:      { type: boolean, description: "Last keepalive probe succeeded (distinct from connected)." }
@@ -5374,7 +5382,7 @@ paths:
       description: |
         Applies bearer-token scope, execution gate, execution limits, effective
         risk, and approval policy using an `sftp upload ...` operation string.
-        The operation borrows a retained matching SSH connection when available.
+        The daemon automatically reuses a matching SSH transport for SFTP and exec.
         `timeout_secs` bounds connection/subsystem opening and individual request waits.
         `transfer_id` is registered within the daemon. Ordinary transfers have no
         HTTP cancellation endpoint; `resume` can continue a partial transfer.
@@ -7411,7 +7419,7 @@ paths:
               schema: { type: string }
   /connections:
     get:
-      summary: List retained embedded SSH connection states
+      summary: List explicit SSH connections and automatic reuse status
       responses:
         "200":
           content:
@@ -7428,7 +7436,7 @@ paths:
 
   /connections/{host}/connect:
     post:
-      summary: Establish a retained embedded SSH connection to a host
+      summary: Retain a healthy automatic connection or establish a new SSH connection
       description: |
         Runs the same four checks as the forward routes, in the same order:
         execution gate, execution limits, caller scope, then authorization using
@@ -7482,7 +7490,7 @@ paths:
 
   /connections/{host}/disconnect:
     post:
-      summary: Close a retained embedded SSH connection to a host
+      summary: Release a host connection and invalidate any pending handshake
       description: Applies execution gate, execution limits, bearer-token scope, effective risk, and approval policy using `disconnect` — the same sequence as `connect`, and in the same order.
       parameters:
         - name: host
@@ -7531,9 +7539,44 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /playbooks/documents:
+    get:
+      summary: List exact playbook JSON documents
+      description: Requires capability playbooks.documents_checked. Unknown fields and explicit null are retained.
+      responses:
+        "200":
+          description: Exact stored definitions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: object, additionalProperties: true }
+        "401": { description: Missing or invalid bearer token. }
+        "500": { description: The playbook store could not be read. }
+    post:
+      summary: Atomically compare and save one exact playbook document
+      description: Requires an admin token. Supply the exact current destination as expected, or null if it must not exist. A mismatch leaves the store untouched.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [document, expected]
+              properties:
+                document: { type: object, additionalProperties: true }
+                expected: { type: object, nullable: true, additionalProperties: true }
+      responses:
+        "200": { description: Saved document. }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: An unrestricted administrator token is required. }
+        "400": { description: Invalid or unrepresentable definition. }
+        "409": { description: The destination changed since it was read. }
+
   /playbooks:
     get:
       summary: List configured playbooks
+      description: Returns the complete stored JSON definitions, including extension fields and explicit nulls. Legacy TOML values that cannot be represented in JSON are refused instead of silently changed.
       responses:
         "200":
           content:
@@ -8022,6 +8065,17 @@ paths:
                   exec_total:             { type: integer }
                   exec_blocked_total:     { type: integer }
                   exec_total_duration_ms: { type: integer }
+                  ssh_auto_reuse:
+                    type: object
+                    description: "Aggregate daemon counters. No host names, commands or credentials are included."
+                    properties:
+                      established: { type: integer }
+                      reused_channels: { type: integer }
+                      joined: { type: integer, description: "Requests that joined an in-flight automatic handshake." }
+                      fallbacks: { type: integer, description: "Automatic channel openings that needed a fallback." }
+                      idle_reaped: { type: integer }
+                      connect_ms: { type: integer, description: "Total duration of successful automatic handshakes." }
+                      wait_ms: { type: integer, description: "Total time callers waited for automatic handshakes." }
                   approvals_total:
                     type: integer
                     description: >

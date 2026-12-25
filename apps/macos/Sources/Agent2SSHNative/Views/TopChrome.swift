@@ -31,10 +31,8 @@ enum ConsolePage: String, CaseIterable, Identifiable {
     }
 }
 
-/// The always-present top strip. With `nav` open it is the full navigation row;
-/// with `nav` folded it shrinks to the minimal resident bar that still carries
-/// the mode entry, the approval count and the real input target, so no region
-/// ever becomes unreachable by folding another.
+/// The always-present top strip carrying navigation, mode controls, approval
+/// status and settings so core controls never become unreachable.
 struct TopChrome: View {
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
@@ -60,14 +58,10 @@ struct TopChrome: View {
             .accessibilityLabel(layout.shown(.side) ? L("收起主机侧栏") : L("显示主机侧栏"))
             .accessibilityIdentifier("toggle-hosts")
 
-            if layout.shown(.nav) {
-                Text("Agent2SSH")
-                    .font(.system(size: density == .compact ? 13 : 14, weight: .semibold))
-                    .lineLimit(1)
-                pages
-            } else {
-                residentTarget
-            }
+            Text("Agent2SSH")
+                .font(.system(size: density == .compact ? 13 : 14, weight: .semibold))
+                .lineLimit(1)
+            pages
 
             Spacer(minLength: 6)
             if workspace.gate?.paused == true { pausedBadge }
@@ -79,14 +73,7 @@ struct TopChrome: View {
             approvalsButton
             modeButton
             if mode == .focus { exitFocusButton }
-            // The navigation row carries its own fold entry, at the end of the
-            // row next to settings, so folding it never depends on the layout
-            // palette. Folded, the same strip keeps `residentTarget` and this
-            // button, so the row can always be restored from itself.
-            if layout.shown(.nav) { settingsButton }
-            RegionFoldButton(region: .nav, shown: layout.shown(.nav)) {
-                layout.set(.nav, shown: !layout.shown(.nav))
-            }
+            settingsButton
         }
         .padding(.horizontal, 10)
         .frame(height: stripHeight)
@@ -141,32 +128,6 @@ struct TopChrome: View {
             }
         }
         .fixedSize()
-    }
-
-    /// The minimal resident bar: the actual input target plus the folding
-    /// entry, so a collapsed navigation never hides where keys will land.
-    @ViewBuilder private var residentTarget: some View {
-        if let session = workspace.terminal {
-            Button {
-                page = .terminal
-                workspace.selectTerminal(session)
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "terminal").font(.system(size: 11))
-                    Text(session.title).font(.system(size: 12, weight: .semibold))
-                    if density != .compact {
-                        Text(session.address).font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary).truncationMode(.middle)
-                    }
-                }
-                .lineLimit(1)
-            }
-            .buttonStyle(.plain)
-            .help("\(session.address) · \(session.status)")
-            .accessibilityIdentifier("resident-target")
-        } else {
-            Text(L("没有活动终端")).font(.system(size: 12)).foregroundStyle(.secondary)
-        }
     }
 
     /// Shown only while execution is paused. Opens the shared confirmation

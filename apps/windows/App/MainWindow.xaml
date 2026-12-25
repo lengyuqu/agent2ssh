@@ -154,41 +154,22 @@
                             <TextBlock Text="按模式单独记忆，更改立即生效。" FontSize="12" Foreground="#8A99B0" TextWrapping="Wrap"/>
                             <ScrollViewer MaxHeight="330">
                                 <StackPanel Spacing="8">
-                                    <TextBlock Text="窗口" FontSize="12" FontWeight="SemiBold" Foreground="#A4B4CD"/>
-                                    <StackPanel Orientation="Horizontal" Spacing="10">
-                                        <ToggleButton x:Name="RegionNav" Tag="Nav" Content="功能导航" Click="LayoutRegionClick"/>
-                                        <ToggleButton x:Name="RegionFoot" Tag="Foot" Content="状态栏" Click="LayoutRegionClick"/>
-                                    </StackPanel>
                                     <TextBlock Text="主机" FontSize="12" FontWeight="SemiBold" Foreground="#A4B4CD"/>
                                     <StackPanel Orientation="Horizontal" Spacing="10">
                                         <ToggleButton x:Name="RegionSide" Tag="Side" Content="主机面板" Click="LayoutRegionClick"/>
-                                        <ToggleButton x:Name="RegionHosts" Tag="Hosts" Content="主机工具栏" Click="LayoutRegionClick"/>
                                     </StackPanel>
                                     <TextBlock Text="终端" FontSize="12" FontWeight="SemiBold" Foreground="#A4B4CD"/>
                                     <StackPanel Orientation="Horizontal" Spacing="10">
-                                        <ToggleButton x:Name="RegionTabs" Tag="Tabs" Content="会话标签" Click="LayoutRegionClick"/>
-                                        <ToggleButton x:Name="RegionTools" Tag="Tools" Content="终端工具栏" Click="LayoutRegionClick"/>
                                         <ToggleButton x:Name="RegionHeaders" Tag="Headers" Content="分屏标题栏" Click="LayoutRegionClick"/>
                                     </StackPanel>
                                     <TextBlock Text="文件" FontSize="12" FontWeight="SemiBold" Foreground="#A4B4CD"/>
                                     <StackPanel Orientation="Horizontal" Spacing="10">
                                         <ToggleButton x:Name="RegionFiles" Tag="Files" Content="文件面板" Click="LayoutRegionClick"/>
-                                        <ToggleButton x:Name="RegionFileBar" Tag="FileBar" Content="文件总工具栏" Click="LayoutRegionClick"/>
                                         <ToggleButton x:Name="RegionQueue" Tag="Queue" Content="传输进度条" Click="LayoutRegionClick"/>
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal" Spacing="10">
-                                        <ToggleButton x:Name="RegionLocal" Tag="Local" Content="本机工具栏" Click="LayoutRegionClick"/>
-                                        <ToggleButton x:Name="RegionRemote" Tag="Remote" Content="远端工具栏" Click="LayoutRegionClick"/>
                                     </StackPanel>
                                     <TextBlock Text="审阅与管理" FontSize="12" FontWeight="SemiBold" Foreground="#A4B4CD"/>
                                     <StackPanel Orientation="Horizontal" Spacing="10">
                                         <ToggleButton x:Name="RegionReview" Tag="Review" Content="审批侧栏" Click="LayoutRegionClick"/>
-                                        <ToggleButton x:Name="RegionGate" Tag="Gate" Content="审批工具栏" Click="LayoutRegionClick"/>
-                                        <ToggleButton x:Name="RegionActivity" Tag="Activity" Content="活动工具栏" Click="LayoutRegionClick"/>
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal" Spacing="10">
-                                        <ToggleButton x:Name="RegionAudit" Tag="Audit" Content="审计筛选栏" Click="LayoutRegionClick"/>
-                                        <ToggleButton x:Name="RegionCreds" Tag="Creds" Content="凭据工具栏" Click="LayoutRegionClick"/>
                                     </StackPanel>
                                 </StackPanel>
                             </ScrollViewer>
@@ -293,12 +274,31 @@
             </Button>
         </StackPanel>
 
-        <!-- tabs: session tabs. Its own row so collapsing returns the whole height. -->
+        <!-- tabs: always-visible session tabs with a prominent new-terminal menu immediately to their right. -->
         <TabView Grid.Row="1" Grid.Column="2" x:Name="SshTabs" Height="42" TabWidthMode="SizeToContent"
-                 CanDragTabs="False" CloseButtonOverlayMode="Always" AddTabButtonClick="AddTerminalTab"
+                 CanDragTabs="False" CloseButtonOverlayMode="Always" IsAddTabButtonVisible="False"
                  TabCloseRequested="CloseTerminalTab" SelectionChanged="TerminalTabChanged"
                  AutomationProperties.Name="终端标签">
             <TabViewItem x:Name="DemoTab" Header="离线样例" IsClosable="False"/>
+            <TabView.TabStripFooter>
+                <Button x:Name="NewTerminalButton" HorizontalAlignment="Left" VerticalAlignment="Center"
+                        Margin="6,0,6,0" Padding="10,4" CornerRadius="6"
+                        Background="#243B55" BorderBrush="#3E6B99" BorderThickness="1" Foreground="#EAF2FF"
+                        AutomationProperties.AutomationId="NewTerminalButton"
+                        AutomationProperties.Name="新建终端"
+                        ToolTipService.ToolTip="新建终端标签页（可为当前主机新建或选择其他主机） · Ctrl+Shift+T">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon Glyph="&#xE710;" FontSize="12" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="NewTerminalLabel" Text="新建终端" FontSize="12" FontWeight="SemiBold"
+                                   VerticalAlignment="Center"/>
+                        <FontIcon Glyph="&#xE70D;" FontSize="9" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="NewTerminalMenu" Placement="BottomEdgeAlignedLeft"
+                                    Opening="PopulateNewTerminalMenu"/>
+                    </Button.Flyout>
+                </Button>
+            </TabView.TabStripFooter>
         </TabView>
 
         <!-- tools: the command bar. Hidden means the row is gone, not blank. -->
@@ -1853,12 +1853,6 @@
                 VerticalAlignment="Stretch" Padding="0" Background="Transparent" BorderThickness="0"
                 AutomationProperties.Name="临时查看审批侧栏" ToolTipService.ToolTip="临时查看审批侧栏，点击固定">
             <Border Width="4" Height="88" VerticalAlignment="Center" HorizontalAlignment="Center"
-                    Background="#3A4A61" CornerRadius="2"/>
-        </Button>
-        <Button x:Name="TopGrip" Grid.Row="4" Grid.Column="2" Height="9" VerticalAlignment="Top"
-                HorizontalAlignment="Stretch" Padding="0" Background="Transparent" BorderThickness="0"
-                AutomationProperties.Name="临时查看标签和工具栏" ToolTipService.ToolTip="临时查看标签与工具栏，点击固定">
-            <Border Height="4" Width="112" HorizontalAlignment="Center" VerticalAlignment="Center"
                     Background="#3A4A61" CornerRadius="2"/>
         </Button>
         <Button x:Name="BottomGrip" Grid.Row="4" Grid.Column="2" Height="9" VerticalAlignment="Bottom"

@@ -25,6 +25,8 @@
     <!-- P3 batch 2 pure models: WebDAV update rules, container quoting/playbook binding, algo warnings. -->
     <Compile Include="../App/WebDavModel.cs" LinkBase="App" />
     <Compile Include="../App/ContainerModel.cs" LinkBase="App" />
+    <Compile Include="../App/PlaybookYaml.cs" LinkBase="App" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
     <Compile Include="../App/SettingsModel.cs" LinkBase="App" />
     <!-- U5 webhook wording/redaction and draft/result rules. -->
     <Compile Include="../App/WebhookModel.cs" LinkBase="App" />

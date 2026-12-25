@@ -39,8 +39,7 @@ struct TerminalFilesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if layout.shown(.filebar) { fileBar }
-            else { foldedFileBar }
+            fileBar
             Divider()
             // The columns are budgeted from the *file area's* width, not each
             // side's: the spec's thresholds are about the panel as a whole, and
@@ -214,26 +213,9 @@ struct TerminalFilesView: View {
             Button(L("收起文件"), systemImage: "xmark", action: close)
                 .labelStyle(.iconOnly)
                 .accessibilityIdentifier("close-files")
-            RegionFoldButton(region: .filebar, shown: true) { layout.set(.filebar, shown: false) }
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12).padding(.vertical, 5)
-    }
-
-    /// With the file bar folded the panel keeps a read-only target, the restore
-    /// entry and the close button — the three things a user still needs.
-    private var foldedFileBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "folder").font(.caption).foregroundStyle(.secondary)
-            Text(L("文件 · \(session.title)")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            Spacer()
-            Button(L("收起文件"), systemImage: "xmark", action: close)
-                .labelStyle(.iconOnly)
-                .accessibilityIdentifier("close-files")
-            RegionFoldButton(region: .filebar, shown: false) { layout.set(.filebar, shown: true) }
-        }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 12).padding(.vertical, 4)
     }
 
     @ViewBuilder private var prompt: some View {
@@ -311,7 +293,6 @@ struct TerminalFilesView: View {
                           columns: FileColumnBudget) -> some View {
         @Bindable var browser = browser
         return VStack(spacing: 0) {
-            if layout.shown(side == .local ? .local : .remote) {
             HStack(spacing: 8) {
                 Text(side.title).font(.subheadline.weight(.semibold))
                 Spacer()
@@ -358,9 +339,6 @@ struct TerminalFilesView: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .padding(.horizontal, 8).padding(.bottom, 4)
-            } else {
-                foldedToolbar(side, browser: browser)
-            }
             if let error = browser.error {
                 // A policy refusal is explained once, in the empty state below,
                 // with no retry button — retrying cannot change it. An I/O
@@ -450,23 +428,6 @@ struct TerminalFilesView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("file-\(side.rawValue)-empty")
-    }
-
-    /// One side's toolbar folded: the confirmed path and the list stay, and the
-    /// side's primary direction remains available from the row context menu.
-    private func foldedToolbar(_ side: FileSide, browser: FileBrowser) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: side == .local ? "laptopcomputer" : "server.rack")
-                .font(.caption).foregroundStyle(.secondary)
-            Text(browser.path).font(.system(.caption, design: .monospaced))
-                .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-            Spacer()
-            RegionFoldButton(region: side == .local ? .local : .remote, shown: false) {
-                layout.set(side == .local ? .local : .remote, shown: true)
-            }
-        }
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .help(L("\(side.title)工具栏已收起，路径仍为 \(browser.path)"))
     }
 
     private func actions(_ side: FileSide, browser: FileBrowser, enabled: Bool) -> some View {

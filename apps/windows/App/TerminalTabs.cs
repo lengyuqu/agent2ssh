@@ -76,7 +76,78 @@ public sealed partial class MainWindow
         if (HostList.SelectedItem is Item item) OpenTerminal(item.Host, alwaysNew: true);
     }
 
-    private void AddTerminalTab(TabView sender, object args) => NewTerminalTab();
+    private void PopulateNewTerminalMenu(object sender, object e)
+    {
+        NewTerminalMenu.Items.Clear();
+        bool canOpen = CanOpenNewTerminal();
+        if (currentPane is { } tab &&
+            inventory?.Hosts.FirstOrDefault(host => host.Name == tab.Host.Name) is { } currentProfile)
+        {
+            var currentItem = new MenuFlyoutItem
+            {
+                Text = $"为 {currentProfile.Name} 新建终端",
+                Icon = new FontIcon { Glyph = "\uE710" },
+                IsEnabled = canOpen
+            };
+            AutomationProperties.SetAutomationId(currentItem, "NewTerminalCurrentHost");
+            currentItem.Click += (_, _) => OpenTerminal(currentProfile, alwaysNew: true);
+            NewTerminalMenu.Items.Add(currentItem);
+            NewTerminalMenu.Items.Add(new MenuFlyoutSeparator());
+        }
+
+        var groups = inventory?.Hosts
+            .GroupBy(host => host.Group)
+            .OrderBy(group => GroupOrder(group.Key))
+            .ThenBy(group => GroupName(group.Key))
+            .ToArray() ?? [];
+        if (groups.Length == 0)
+        {
+            NewTerminalMenu.Items.Add(new MenuFlyoutItem
+            {
+                Text = "还没有保存的主机",
+                IsEnabled = false
+            });
+        }
+        else
+        {
+            for (int i = 0; i < groups.Length; i++)
+            {
+                if (i > 0) NewTerminalMenu.Items.Add(new MenuFlyoutSeparator());
+                foreach (var host in groups[i].OrderBy(item => item.Name))
+                {
+                    var hostItem = new MenuFlyoutItem
+                    {
+                        Text = $"{host.Name}  ·  {host.Address}",
+                        Icon = new FontIcon { Glyph = "\uE756" },
+                        IsEnabled = canOpen
+                    };
+                    AutomationProperties.SetAutomationId(hostItem, $"NewTerminalHost-{host.Name}");
+                    hostItem.Click += (_, _) => OpenTerminal(host, alwaysNew: true);
+                    NewTerminalMenu.Items.Add(hostItem);
+                }
+            }
+        }
+
+        NewTerminalMenu.Items.Add(new MenuFlyoutSeparator());
+        var searchItem = new MenuFlyoutItem
+        {
+            Text = "搜索主机…",
+            Icon = new FontIcon { Glyph = "\uE721" }
+        };
+        AutomationProperties.SetAutomationId(searchItem, "NewTerminalSearchHosts");
+        searchItem.Click += (_, _) => SetHostSidebar(true, focusSearch: true);
+        NewTerminalMenu.Items.Add(searchItem);
+
+        var createItem = new MenuFlyoutItem
+        {
+            Text = "新增主机…",
+            Icon = new FontIcon { Glyph = "\uE968" },
+            IsEnabled = HostCreate.IsEnabled
+        };
+        AutomationProperties.SetAutomationId(createItem, "NewTerminalAddHost");
+        createItem.Click += (_, _) => CreateHost(sender, new RoutedEventArgs());
+        NewTerminalMenu.Items.Add(createItem);
+    }
 
     private void NewTerminalTab()
     {
@@ -524,7 +595,7 @@ public sealed partial class MainWindow
         int live = Panes.Count(tab => tab.Session.State != PtyState.Closed);
         // Closed transcripts do not require confirmation. This also lets the
         // window exit while a management page is refreshing after its dialog.
-        if (exiting || (live == 0 && closingPanes.All(task => task.IsCompleted))) return;
+        if (exiting || (live == 0 && closingPanes.All(task => task.IsCompleted) && !PlaybooksWindow.BlocksParentClose)) return;
         args.Cancel = true;
         if (closeDialog || managementBusy || editDialogOpen)
         {
@@ -537,6 +608,9 @@ public sealed partial class MainWindow
         }
         if (live > 0 && !await ConfirmTerminalAction("退出 Agent2SSH？",
             $"退出窗口将关闭 {live} 个 SSH 终端。共享 daemon 将继续运行。", "退出")) return;
+        closeDialog = true;
+        try { if (!await PlaybooksWindow.CloseForParentAsync()) return; }
+        finally { closeDialog = false; }
         exiting = true;
         LeaveTerminalInput();
         EndPointerGesture();

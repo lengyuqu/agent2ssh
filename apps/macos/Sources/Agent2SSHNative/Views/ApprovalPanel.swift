@@ -128,7 +128,7 @@ struct ApprovalPanel: View {
                     .padding(.horizontal, 12).padding(.bottom, 5)
                     .accessibilityIdentifier("approval-mode-plan-expired")
             }
-            if layout.shown(.gate) { gateBar } else { foldedGateBar }
+            gateBar
             Divider()
             if filtering { filterBar }
             if let plan = batchPlan {
@@ -645,24 +645,8 @@ struct ApprovalPanel: View {
             .popover(isPresented: $gateMenu, arrowEdge: .bottom) {
                 GateControlPopover(workspace: workspace, paused: paused, isPresented: $gateMenu)
             }
-            RegionFoldButton(region: .gate, shown: true) { layout.set(.gate, shown: false) }
         }
         .padding(.horizontal, 12).padding(.bottom, 6)
-    }
-
-    /// Folded, the gate still reports its state; only the control is folded in.
-    private var foldedGateBar: some View {
-        let paused = workspace.gate?.paused == true
-        return HStack(spacing: 6) {
-            Label(paused ? L("执行已暂停") : L("允许执行"),
-                  systemImage: paused ? "pause.fill" : "play.fill")
-                .font(.caption2)
-                .foregroundStyle(paused ? .orange : .secondary)
-                .accessibilityIdentifier("gate-status")
-            Spacer(minLength: 0)
-            RegionFoldButton(region: .gate, shown: false) { layout.set(.gate, shown: true) }
-        }
-        .padding(.horizontal, 12).padding(.bottom, 4)
     }
 
     private func card(_ request: Approval, status: String) -> some View {

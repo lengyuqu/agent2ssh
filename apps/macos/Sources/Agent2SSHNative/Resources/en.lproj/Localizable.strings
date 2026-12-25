@@ -3255,3 +3255,39 @@
 "将覆盖 %@ 个目标文件" = "Will overwrite %@ destination files";
 "完成 %@/%@ · 并发 %@/%@" = "Completed %@/%@ · Concurrent %@/%@";
 "已选 %@ 项" = "%@ items selected";
+
+/* Terminal command blocks and history */
+"已提交输入" = "Input submitted";
+"提示符已返回" = "Prompt returned";
+"命令块内容已超出滚屏范围或复制上限。" = "The command block is outside scrollback or exceeds the copy limit.";
+"命令块" = "Command Blocks";
+"搜索命令历史" = "Search Command History";
+"搜索命令" = "Search commands";
+"搜索命令或输出" = "Search commands or output";
+"当前会话的历史 · 选择后插入输入行，按回车执行" = "Current session history · Select to insert, press Return to run";
+"当前会话的历史 · 等待 Shell 提示符后可插入" = "Current session history · Wait for the shell prompt to insert";
+"插入（不执行）" = "Insert without running";
+"命令文本不可用" = "Command text unavailable";
+"Shell 标记" = "Shell marker";
+"提示符推断" = "Inferred prompt";
+"复制命令块" = "Copy Block";
+"复制为图片" = "Copy Image";
+"当前会话尚无命令记录" = "No command records in this session";
+"没有匹配的命令" = "No matching commands";
+"已复制脱敏命令块图片" = "Copied redacted command block image";
+"已复制脱敏命令块" = "Copied redacted command block";
+"等待 Shell 提示符后可插入历史命令。" = "Wait for the shell prompt to insert a history command.";
+"搜索命令历史 · Control-R" = "Search Command History · Control-R";
+
+"输出预览已截断，可复制完整命令块。" = "Output preview truncated. The full command block can be copied.";
+"已折叠 %@ 行" = "%@ rows folded";
+"折叠终端输出" = "Fold Terminal Output";
+"展开终端输出" = "Unfold Terminal Output";
+"新建终端" = "New Terminal";
+"为 %@ 新建终端  ⌘T" = "New Terminal for %@  ⌘T";
+"新建终端标签页（可为当前主机新建或选择其他主机）  ⌘T" = "New terminal tab (current host or choose another host)  ⌘T";
+"还没有保存的主机" = "No saved hosts yet";
+"搜索主机…  ⌘F" = "Search Hosts…  ⌘F";
+"新增主机…" = "Add Host…";
+"收起侧栏与辅助面板，专注终端操作" = "Collapse sidebars and auxiliary panels to focus on the terminal";
+"文件与传输" = "Files and Transfers";

@@ -161,12 +161,10 @@ struct ActivityView: View {
             return
         }
         var clearedFilter = false
-        // The event is only reachable on the events segment, and only when the
-        // region is unfolded.
+        // The event is only reachable on the events segment.
         if section != .events {
             section = .events
         }
-        if !layout.shown(.activity) { layout.set(.activity, shown: true) }
         if !filter.matches(event) {
             filterBeforeReveal = filter
             filteringBeforeReveal = filtering
@@ -192,35 +190,26 @@ struct ActivityView: View {
     }
 
     @ViewBuilder private var eventsSection: some View {
-        if layout.shown(.activity) {
-            HStack(spacing: 8) {
-                Button(newestFirst ? L("最新在前") : L("最早在前"), systemImage: "arrow.up.arrow.down") {
-                    newestFirst.toggle()
-                }
-                .buttonStyle(.borderless).font(.caption)
-                .accessibilityIdentifier("activity-order")
-                Button {
-                    filtering.toggle()
-                } label: {
-                    Image(systemName: filter.isEmpty
-                          ? "line.3.horizontal.decrease.circle"
-                          : "line.3.horizontal.decrease.circle.fill")
-                }
-                .buttonStyle(.borderless).font(.caption)
-                .help(filter.isEmpty ? L("筛选事件") : L("筛选生效中：\(filter.summary)"))
-                .accessibilityIdentifier("activity-filter-toggle")
-                Spacer()
-                RegionFoldButton(region: .activity, shown: true) { layout.set(.activity, shown: false) }
+        HStack(spacing: 8) {
+            Button(newestFirst ? L("最新在前") : L("最早在前"), systemImage: "arrow.up.arrow.down") {
+                newestFirst.toggle()
             }
-            .padding(.horizontal, 12).padding(.bottom, 4)
-        } else {
-            HStack {
-                Spacer()
-                RegionFoldButton(region: .activity, shown: false) { layout.set(.activity, shown: true) }
+            .buttonStyle(.borderless).font(.caption)
+            .accessibilityIdentifier("activity-order")
+            Button {
+                filtering.toggle()
+            } label: {
+                Image(systemName: filter.isEmpty
+                      ? "line.3.horizontal.decrease.circle"
+                      : "line.3.horizontal.decrease.circle.fill")
             }
-            .padding(.horizontal, 12).padding(.bottom, 2)
+            .buttonStyle(.borderless).font(.caption)
+            .help(filter.isEmpty ? L("筛选事件") : L("筛选生效中：\(filter.summary)"))
+            .accessibilityIdentifier("activity-filter-toggle")
+            Spacer()
         }
-        if filtering && layout.shown(.activity) { filterBar }
+        .padding(.horizontal, 12).padding(.bottom, 4)
+        if filtering { filterBar }
         Divider()
         if review.activity.isEmpty {
             ContentUnavailableView(L("暂无活动"), systemImage: "list.bullet",

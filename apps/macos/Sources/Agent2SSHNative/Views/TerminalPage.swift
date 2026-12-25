@@ -63,7 +63,8 @@ struct TerminalPage: View {
         VStack(spacing: 0) {
             if let tab = workspace.tabs.currentTab {
                 let session = tab.active
-                TerminalTabBar(workspace: workspace, layout: layout, newTab: newTab)
+                TerminalTabBar(workspace: workspace, layout: layout, action: $action,
+                               open: open, search: search, newTab: newTab)
                 if tab.sessions.count == 1, session.isClosed || session.error != nil {
                     sessionNotice(session)
                 }
@@ -305,32 +306,36 @@ struct TerminalPage: View {
     }
 }
 
-/// The tab strip and the terminal tools share one row. Either can fold on its
-/// own; the row is only given back when both are folded.
+/// The tab strip, prominent new-terminal menu and terminal tools share one
+/// always-visible row so session creation and core controls are never folded away.
 private struct TerminalTabBar: View {
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
+    @Binding var action: HostAction?
+    let open: (String, Bool) -> Void
+    let search: () -> Void
     let newTab: () -> Void
     @State private var renaming: TerminalTab?
 
     private var density: LayoutDensity { layout.mode.density }
-    private var tabsShown: Bool { layout.shown(.tabs) }
-    private var toolsShown: Bool { layout.shown(.tools) }
-    private var rowHeight: CGFloat {
-        if tabsShown || toolsShown { return density.tabHeight + 4 }
-        return 0
-    }
+    private var rowHeight: CGFloat { density.tabHeight + 4 }
 
     var body: some View {
-        HStack(spacing: 6) {
-            if tabsShown { tabScroll }
-            if tabsShown && toolsShown { Divider().frame(height: 16) }
-            if toolsShown { tools }
-            Spacer(minLength: 0)
-            RegionFoldButton(region: .tabs, shown: tabsShown) { layout.toggle(.tabs) }
-            if !tabsShown {
-                RegionFoldButton(region: .tools, shown: toolsShown) { layout.toggle(.tools) }
+        HStack(alignment: .bottom, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 3) {
+                    ForEach(workspace.tabs.tabs) { item in
+                        tab(item)
+                    }
+                }
+                tabScroll
             }
+            newTerminalMenu
+                .padding(.bottom, 3)
+            Spacer(minLength: 6)
+            Divider().frame(height: 16).padding(.bottom, 6)
+            tools
+                .padding(.bottom, 5)
         }
         .padding(.horizontal, 8)
         .frame(height: rowHeight, alignment: .bottom)
@@ -339,6 +344,83 @@ private struct TerminalTabBar: View {
         .sheet(item: $renaming, onDismiss: { workspace.terminal?.focus() }) { tab in
             TabTitleEditor(tab: tab)
         }
+    }
+
+    private var newTerminalMenu: some View {
+        let sections = HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: "").sections
+        let current = workspace.terminal.flatMap { session in
+            workspace.hosts.contains(where: session.matches) ? session : nil
+        }
+        return Menu {
+            if let current {
+                Button(L("为 \(current.host) 新建终端  ⌘T"), systemImage: "plus.square") {
+                    newTab()
+                }
+                .disabled(!workspace.available)
+                .accessibilityIdentifier("new-terminal-current-host")
+                Divider()
+            }
+            if sections.isEmpty {
+                Text(L("还没有保存的主机"))
+            } else if sections.count == 1 {
+                Section(L("连接到主机")) {
+                    ForEach(sections[0].hosts) { host in
+                        Button {
+                            open(host.name, true)
+                        } label: {
+                            Label("\(host.name)  ·  \(host.address)", systemImage: "terminal")
+                        }
+                        .disabled(!workspace.available)
+                        .accessibilityIdentifier("new-terminal-host-\(host.name)")
+                    }
+                }
+            } else {
+                ForEach(sections) { section in
+                    Section(section.title) {
+                        ForEach(section.hosts) { host in
+                            Button {
+                                open(host.name, true)
+                            } label: {
+                                Label("\(host.name)  ·  \(host.address)", systemImage: "terminal")
+                            }
+                            .disabled(!workspace.available)
+                            .accessibilityIdentifier("new-terminal-host-\(host.name)")
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button(L("搜索主机…  ⌘F"), systemImage: "magnifyingglass", action: search)
+                .accessibilityIdentifier("new-terminal-search-hosts")
+            if workspace.canWriteHosts {
+                Button(L("新增主机…"), systemImage: "server.rack") {
+                    action = .create
+                }
+                .accessibilityIdentifier("new-terminal-add-host")
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "plus").font(.system(size: 11, weight: .bold))
+                if density != .compact {
+                    Text(L("新建终端")).font(.system(size: 12, weight: .medium))
+                }
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+            }
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, density == .compact ? 7 : 9)
+            .frame(height: density.tabHeight - 6)
+            .background(Color.accentColor.opacity(0.28), in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(Color.accentColor.opacity(0.55), lineWidth: 1)
+            }
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(L("新建终端标签页（可为当前主机新建或选择其他主机）  ⌘T"))
+        .accessibilityLabel(L("新建终端"))
+        .accessibilityIdentifier("new-terminal-tab")
     }
 
     private var tabScroll: some View {
@@ -359,13 +441,21 @@ private struct TerminalTabBar: View {
 
     private var tools: some View {
         HStack(spacing: 4) {
-            Button(L("新建标签页"), systemImage: "plus", action: newTab)
-                .disabled(!workspace.available)
-                .help(L("为 \(workspace.terminal?.host ?? L("当前主机")) 新建终端标签页  ⌘T"))
-                .accessibilityIdentifier("new-terminal-tab")
             splitMenu
             SnippetMenu(workspace: workspace, pageDisplayed: workspace.tabs.displayed)
             filesButton
+            Button(L("命令块"), systemImage: "square.stack") {
+                workspace.terminal?.openCommandPanel(.blocks)
+            }
+            .disabled(workspace.terminal == nil)
+            .help(L("命令块"))
+            .accessibilityIdentifier("open-terminal-command-blocks")
+            Button(L("搜索命令历史"), systemImage: "clock.arrow.circlepath") {
+                workspace.terminal?.openCommandPanel(.history)
+            }
+            .disabled(workspace.terminal == nil)
+            .help(L("搜索命令历史 · Control-R"))
+            .accessibilityIdentifier("open-terminal-command-history")
             Menu {
                 Button(L("命名当前标签页…")) { renaming = workspace.tabs.currentTab }
                     .accessibilityIdentifier("rename-current-tab")

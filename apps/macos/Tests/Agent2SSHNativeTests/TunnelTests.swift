@@ -562,10 +562,8 @@ import Testing
 @MainActor @Test func pm01TheTunnelsSectionFoldsWithTheActivityRegionNotANewOne() throws {
     let view = try repairSource("Views/TunnelsView.swift")
     #expect(!view.contains("region: .tunnels"), "隧道分段不应引入第 18 个布局区域")
-    #expect(view.contains("region: .activity"))
-    // It still has its own visible count and a way back when folded.
+    #expect(!view.contains("foldedToolbar"), "隧道工具栏应常驻显示，不再折叠")
     #expect(view.contains("tunnel-running-count"))
-    #expect(view.contains("foldedToolbar"))
 }
 
 @MainActor @Test func pm01TheStatsPollIsReadOnlyAndStopsWithTheView() throws {
