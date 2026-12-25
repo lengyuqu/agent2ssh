@@ -2861,7 +2861,22 @@ extension Workspace: RulesService {
     func saveWebhookConfig(_ config: WebhookConfig) async throws -> WebhookConfig {
         let (daemon, revision) = try rulesService()
         return try await daemon.mutateDefinitive(WebhookConfig.self, "/webhook/config", method: "PUT",
-                                       body: config, revision: revision, timeout: 15)
+                                       body: config.updateBody, revision: revision, timeout: 15)
+    }
+
+    /// Read-only delivery results; never sends anything to the receiver.
+    func webhookStatus() async throws -> WebhookStatusView {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.get(WebhookStatusView.self, "/webhook/status", revision: revision, timeout: 15)
+    }
+
+    /// One explicitly confirmed synthetic delivery. The daemon checks
+    /// `expected_revision` against the saved configuration before sending.
+    func testWebhook(expectedRevision: String) async throws -> WebhookTestResponse {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive(WebhookTestResponse.self, "/webhook/test",
+                                       method: "POST", body: WebhookTestBody(expectedRevision: expectedRevision),
+                                       revision: revision, timeout: 20)
     }
 }
 

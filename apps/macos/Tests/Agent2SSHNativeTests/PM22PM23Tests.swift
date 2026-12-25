@@ -31,14 +31,18 @@ private final class FakeRulesService: RulesService {
     var redact = builtinRedactRules()
     var highlights = builtinHighlightRules()
     var webhook = WebhookConfig(url: "https://hooks.example/a",
-                                events: ["approval_required"], secret: "s3cr3t")
+                                events: ["approval_required"], secret: "s3cr3t",
+                                revision: "rev-00000001")
+    var webhookStatusView: WebhookStatusView?
+    var webhookTestResponse: WebhookTestResponse?
     var errors: [String: any Error] = [:]
     var delays: [String: Int] = [:]
     var calls: [String] = []
     var savedAlgo: [SshAlgoPrefs] = []
     var savedRedact: [(pattern: String, replacement: String, newPattern: String?)] = []
     var savedHighlights: [(keyword: String, rule: HighlightRule)] = []
-    var savedWebhookBodies: [WebhookConfig] = []
+    var savedWebhookBodies: [WebhookConfigUpdate] = []
+    var webhookTestExpectedRevisions: [String] = []
 
     private func record(_ name: String) async throws {
         calls.append(name)
@@ -166,10 +170,44 @@ private final class FakeRulesService: RulesService {
     }
 
     func saveWebhookConfig(_ config: WebhookConfig) async throws -> WebhookConfig {
-        savedWebhookBodies.append(config)
+        savedWebhookBodies.append(config.updateBody)
         try await record("saveWebhook")
-        webhook = config
-        return config
+        let nextRevision = "rev-" + String(format: "%08x", savedWebhookBodies.count + 1)
+        webhook = WebhookConfig(url: config.url, events: config.events,
+                                secret: config.secret, revision: nextRevision)
+        webhookStatusView = nil
+        webhookTestResponse = nil
+        return webhook
+    }
+
+    func webhookStatus() async throws -> WebhookStatusView {
+        try await record("webhookStatus")
+        if let webhookStatusView { return webhookStatusView }
+        return WebhookStatusView(revision: webhook.revision ?? "",
+                                 configured: !(webhook.url ?? "").isEmpty,
+                                 lastTest: webhookTestResponse?.delivery,
+                                 lastBusiness: nil)
+    }
+
+    func testWebhook(expectedRevision: String) async throws -> WebhookTestResponse {
+        webhookTestExpectedRevisions.append(expectedRevision)
+        try await record("testWebhook")
+        guard expectedRevision == webhook.revision else {
+            throw DaemonError(message: "webhook configuration changed since it was confirmed",
+                              status: 409, kind: .response, code: "webhook_config_changed")
+        }
+        guard let url = webhook.url, !url.isEmpty else {
+            throw DaemonError(message: "no webhook URL is configured",
+                              status: 400, kind: .response, code: "webhook_not_configured")
+        }
+        let response = webhookTestResponse ?? WebhookTestResponse(
+            revision: expectedRevision,
+            delivery: WebhookDeliveryRecord(kind: "test", event: "webhook_test",
+                                            at: "2026-12-25T12:00:00.000Z", result: "delivered",
+                                            httpStatus: 200, reason: nil))
+        webhookStatusView = WebhookStatusView(revision: expectedRevision, configured: true,
+                                              lastTest: response.delivery, lastBusiness: nil)
+        return response
     }
 }
 

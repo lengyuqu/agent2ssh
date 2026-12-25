@@ -111,24 +111,82 @@ struct HighlightRuleDeleteBody: Encodable, Equatable, Sendable {
     let force: Bool
 }
 
-// MARK: - Webhook configuration (F22)
+// MARK: - Webhook configuration (F57)
 
+/// The daemon's `GET/PUT /webhook/config` view: saved fields plus a stable
+/// digest of their exact contents. `revision` is a configuration revision,
+/// deliberately distinct from the daemon instance's `/health` revision.
+/// `PUT` sends `WebhookConfigUpdate` so the digest is never written back.
 struct WebhookConfig: Codable, Equatable, Sendable {
     var url: String?
     var events: [String]
     var secret: String?
+    var revision: String?
+
+    init(url: String?, events: [String], secret: String?, revision: String? = nil) {
+        self.url = url
+        self.events = events
+        self.secret = secret
+        self.revision = revision
+    }
+
+    var updateBody: WebhookConfigUpdate {
+        WebhookConfigUpdate(url: url, events: events, secret: secret)
+    }
 
     static var knownEvents: [(id: String, title: String, detail: String)] {
         [
             ("approval_required", L("审批请求"), L("出现需要人工决定的审批请求时发送")),
             ("exec_completed", L("命令执行结束"), L("受控执行结束（含结果未知）时发送")),
+            ("exec_blocked", L("执行被阻止"), L("受控执行被策略或门禁阻止时发送")),
             ("anomaly_detected", L("异常检测"), L("daemon 检测到异常时发送")),
+            ("diagnostic_error", L("诊断错误"), L("daemon 记录错误级诊断时发送")),
         ]
+    }
+
+    static func isKnownEvent(_ id: String) -> Bool {
+        knownEvents.contains { $0.id == id }
     }
 
     static func eventTitle(_ id: String) -> String {
         knownEvents.first(where: { $0.id == id })?.title ?? id
     }
+}
+
+struct WebhookConfigUpdate: Encodable, Equatable, Sendable {
+    let url: String?
+    let events: [String]
+    let secret: String?
+}
+
+struct WebhookDeliveryRecord: Decodable, Equatable, Sendable {
+    let kind: String
+    let event: String
+    let at: String
+    let result: String
+    let httpStatus: Int?
+    let reason: String?
+}
+
+struct WebhookStatusView: Decodable, Equatable, Sendable {
+    let revision: String
+    let configured: Bool
+    let lastTest: WebhookDeliveryRecord?
+    let lastBusiness: WebhookDeliveryRecord?
+
+    func with(lastTest: WebhookDeliveryRecord?) -> WebhookStatusView {
+        WebhookStatusView(revision: revision, configured: configured,
+                          lastTest: lastTest, lastBusiness: lastBusiness)
+    }
+}
+
+struct WebhookTestResponse: Decodable, Equatable, Sendable {
+    let revision: String
+    let delivery: WebhookDeliveryRecord
+}
+
+struct WebhookTestBody: Encodable, Equatable, Sendable {
+    let expectedRevision: String
 }
 
 // MARK: - Clipboard redaction (PA14, contract `redact.clipboard`)
@@ -163,6 +221,8 @@ protocol RulesService: AnyObject {
 
     func webhookConfig() async throws -> WebhookConfig
     func saveWebhookConfig(_ config: WebhookConfig) async throws -> WebhookConfig
+    func webhookStatus() async throws -> WebhookStatusView
+    func testWebhook(expectedRevision: String) async throws -> WebhookTestResponse
 }
 
 @MainActor
