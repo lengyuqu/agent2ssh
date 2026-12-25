@@ -76,6 +76,7 @@ def drive_app(app, root, env, evidence, file_batches=False, terminal_commands=Fa
     ui_exchange = root / "peer-b" / "ui-exchange"
     if file_batches:
         ui_source.mkdir(parents=True)
+        (ui_source.parent / "preview.json").write_text('{"test": 42}\n')
         ui_target.mkdir()
         ui_exchange.mkdir()
         (ui_source / "a.bin").write_bytes(b"a" * (2 * 1024 * 1024))

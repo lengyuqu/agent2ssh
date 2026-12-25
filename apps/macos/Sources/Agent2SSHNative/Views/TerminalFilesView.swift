@@ -17,9 +17,8 @@ struct TerminalFilesView: View {
     /// Which side's list last took keyboard focus. Space only previews while a
     /// list holds focus, so the terminal, a path box, the filter field and an
     /// input method's composition all keep their own space bar.
-    @State private var focusedSide: FileSide?
+    @FocusState private var focusedSide: FileSide?
     @State private var restarting: TransferFile?
-    @State private var listFocus = FileListFocusRegistry()
     @State private var dropTargetSide: FileSide?
 
     private struct NameAction: Identifiable {
@@ -100,17 +99,6 @@ struct TerminalFilesView: View {
                 .transition(.opacity)
                 .accessibilityIdentifier("file-preview-overlay")
             }
-        }
-        .background {
-            FilePanelKeyMonitor(
-                registry: listFocus,
-                preview: { side in openPreview(side) },
-                closePreview: { closePreview() },
-                onSideChange: { side in
-                    guard side != focusedSide else { return }
-                    focusedSide = side
-                })
-                .frame(width: 0, height: 0)
         }
         .task(id: remoteEnabled) {
             if remoteEnabled || !files.local.hasListing { files.loadInitial() }
@@ -375,10 +363,14 @@ struct TerminalFilesView: View {
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: true))
                 .accessibilityIdentifier("file-\(side.rawValue)-list")
-                // Registers the real table so the space bar can ask "does this
-                // list have the keyboard" instead of guessing.
-                .background(FileListFocusProbe(side: side, registry: listFocus)
-                    .frame(width: 0, height: 0))
+                .focused($focusedSide, equals: side)
+                .onKeyPress(.space, phases: .down) { key in
+                    guard key.modifiers.isEmpty, enabled, !files.preview.isPresented,
+                          (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
+                    else { return .ignored }
+                    openPreview(side)
+                    return .handled
+                }
                 .overlay {
                     if browser.loading && !browser.hasListing {
                         ProgressView().controlSize(.small)
@@ -860,6 +852,9 @@ struct TerminalFilesView: View {
             files.note(entry.isDirectory ? L("目录不能预览；双击进入") : L("只能预览普通文件"))
             return
         }
+        // A double click or a context-menu preview can precede SwiftUI's
+        // selection update. Keep Space bound to the file just opened.
+        files.browser(side).selection = [entry.id]
         files.previewFile(side, entry: entry)
     }
 
@@ -884,10 +879,7 @@ struct TerminalFilesView: View {
         guard files.preview.isPresented else { return false }
         let side = files.preview.request?.side
         files.preview.close()
-        if let side, let window = session.view.window {
-            window.makeFirstResponder(nil)
-            _ = side
-        }
+        focusedSide = side
         return true
     }
 

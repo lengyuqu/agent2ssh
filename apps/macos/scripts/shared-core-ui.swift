@@ -478,6 +478,32 @@ if arguments.count == 5 {
     press(enabledID("file-remote-go"))
     Thread.sleep(forTimeInterval: 0.7)
     screenshot("app-file-panel-source")
+    // Space is local to the focused list. Esc from the text view must
+    // return to that list, preserving the row for the second Space.
+    func fileKey(_ code: CGKeyCode) {
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            event?.flags = []
+            event?.postToPid(pid)
+        }
+        Thread.sleep(forTimeInterval: 0.25)
+    }
+    selectFile("file-local-entry-preview.json")
+    let fileList = byID("file-local-list")
+    guard AXUIElementSetAttributeValue(fileList, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+    else { exit(1) }
+    for _ in 0..<2 {
+        fileKey(49)
+        let text = byID("file-preview-text")
+        guard string(text, kAXValueAttribute) == "{\"test\": 42}\n" else { exit(1) }
+        _ = AXUIElementSetAttributeValue(text, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        fileKey(53)
+        _ = wait("focus restored to file list") { element in
+            string(element, kAXIdentifierAttribute) == "file-local-list" &&
+            attribute(element, kAXFocusedAttribute) as? Bool == true
+        }
+    }
+    print("PASS Space opened the same preview twice, Esc restored list focus")
     selectFile("file-local-entry-ui-parallel")
     press(byID("file-shared-operations"))
     press(byLabel(["并行传输", "Parallel Transfers"], roles: [kAXMenuItemRole, kAXCheckBoxRole, kAXButtonRole]))
