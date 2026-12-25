@@ -2,10 +2,56 @@ import Foundation
 import Testing
 @testable import Agent2SSHNative
 
-/// The tool names in `src-tauri/src/bin/agent2ssh_mcp/catalog.rs`.
-private let mcpCatalog: [String] = """
-ssh_list_hosts ssh_add_host ssh_exec ssh_exec_multi ssh_ping ssh_risk_check ssh_audit ssh_sftp_ls ssh_sftp_stat ssh_sftp_mkdir ssh_sftp_rename ssh_sftp_rm ssh_sftp_upload ssh_sftp_download ssh_session_open ssh_session_write ssh_session_read ssh_session_close ssh_session_list ssh_connect ssh_disconnect ssh_connection_status local_exec resident_session_open resident_session_exec resident_session_close ssh_exec_compare ssh_preview_exec ssh_sftp_rmdir ssh_sftp_rm_rf ssh_forward_add ssh_forward_list ssh_forward_remove ssh_playbook_list ssh_playbook_run ssh_playbook_dry_run ssh_snippet_list ssh_snippet_save ssh_snippet_delete containers_start_service ssh_list_daemons ssh_import_config ssh_remove_host ssh_gate_status ssh_approval_list ssh_approval_respond ssh_approval_policies_list ssh_approval_check ssh_webhook_config ssh_config_export ssh_config_import ssh_config_import_preview ssh_sync_diff ssh_sync_export ssh_redact_rule_list ssh_redact_rule_add ssh_redact_rule_update ssh_redact_rule_remove ssh_redact_rule_reset ssh_highlight_rule_list ssh_highlight_rule_add ssh_highlight_rule_update ssh_highlight_rule_remove ssh_highlight_rule_reset ssh_algo_prefs_get ssh_algo_prefs_set ssh_algo_prefs_clear ssh_audit_export ssh_doctor ssh_metrics ssh_metrics_trend ssh_health_snapshot ssh_daemon_diagnose ssh_daemon_version_check ssh_daemons_view ssh_events_subscribe
-""".split(whereSeparator: \.isWhitespace).map(String.init)
+/// Reads the authoritative Rust catalog instead of hand-copying tool names.
+/// Both `CATALOG` (group + hints) and `tool_definitions()` (registered tools)
+/// are parsed so a missing, extra or duplicated tool fails the Swift suite.
+private enum RustCatalogReader {
+    struct Table {
+        let catalog: [String]
+        let core: [String]
+        let registered: [String]
+    }
+
+    static func load() throws -> Table {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let catalogSource = try String(
+            contentsOf: root.appending(path: "src-tauri/src/bin/agent2ssh_mcp/catalog.rs"),
+            encoding: .utf8)
+        let start = try #require(catalogSource.range(of: "const CATALOG: &[(&str, Group, u8)] = &[")?.upperBound)
+        let end = try #require(catalogSource[start...].range(of: "\n];")?.lowerBound)
+        let block = String(catalogSource[start..<end])
+        let row = try NSRegularExpression(
+            pattern: #"\("([a-z0-9_]+)",\s*(Core|Ops|Admin|Rules|Diagnostics),"#)
+        var catalog: [String] = []
+        var core: [String] = []
+        for match in row.matches(in: block, range: NSRange(location: 0, length: block.utf16.count)) {
+            guard let nameRange = Range(match.range(at: 1), in: block),
+                  let groupRange = Range(match.range(at: 2), in: block) else { continue }
+            let name = String(block[nameRange])
+            catalog.append(name)
+            if block[groupRange] == "Core" { core.append(name) }
+        }
+        let toolsSource = try String(
+            contentsOf: root.appending(path: "src-tauri/src/bin/agent2ssh_mcp/tools.rs"),
+            encoding: .utf8)
+        let defsStart = try #require(toolsSource.range(of: "pub(super) fn tool_definitions()")?.upperBound)
+        let defsEnd = try #require(toolsSource[defsStart...].range(of: "])")?.lowerBound)
+        let defs = String(toolsSource[defsStart..<defsEnd])
+        let field = try NSRegularExpression(pattern: #""name":\s*"([a-z0-9_]+)""#)
+        let registered = field.matches(in: defs, range: NSRange(location: 0, length: defs.utf16.count))
+            .compactMap { match -> String? in
+                guard let range = Range(match.range(at: 1), in: defs) else { return nil }
+                return String(defs[range])
+            }
+        return Table(catalog: catalog, core: core, registered: registered)
+    }
+}
+
 
 private func paletteHost(_ name: String, address: String, user: String = "ops",
                          tags: [String] = [], group: String? = nil) -> Agent2SSHNative.Host {
@@ -190,10 +236,39 @@ struct PM25PaletteTests {
         #expect(state.selected(in: updated) == nil)
     }
 
+    @Test func mcpDirectoryMatchesFullRustCatalogBidirectionally() throws {
+        let table = try RustCatalogReader.load()
+        // Rust registration and CATALOG must be the same complete set (95),
+        // not the 35-tool default core profile.
+        #expect(table.catalog.count == 95)
+        #expect(table.core.count == 35)
+        #expect(table.registered.count == 95)
+        #expect(Set(table.catalog) == Set(table.registered), "Rust CATALOG 与注册表不一致")
+        #expect(table.catalog.count == Set(table.catalog).count, "Rust CATALOG 不得重复")
+
+        let entries = McpPaletteDirectory.entries
+        let swiftNames = entries.map(\.tool)
+        #expect(entries.count == Set(swiftNames).count, "Swift 条目不得重复")
+        #expect(entries.count == table.catalog.count)
+        let missing = Set(table.catalog).subtracting(swiftNames).sorted()
+        let extra = Set(swiftNames).subtracting(table.catalog).sorted()
+        #expect(missing.isEmpty, "Swift 目录漏项：\(missing)")
+        #expect(extra.isEmpty, "Swift 目录多项：\(extra)")
+        #expect(Set(swiftNames) == Set(table.catalog))
+        #expect(swiftNames == swiftNames.sorted(), "目录按工具名稳定排序")
+        for entry in entries {
+            #expect(!entry.title.isEmpty && !entry.summary.isEmpty, "\(entry.tool) 缺少中英文描述")
+            #expect(!entry.keywords.isEmpty, "\(entry.tool) 缺少搜索词")
+        }
+        // M13 owns ssh_audit_export; navigation destination stays aligned.
+        #expect(McpPaletteDirectory.entry(named: "ssh_audit_export")?.destination == .page(.audit))
+    }
+
     @Test func mcpDirectoryCoversEntireCatalogAndOnlyJumps() throws {
         let entries = McpPaletteDirectory.entries
-        #expect(entries.count == 76)
-        #expect(Set(entries.map(\.tool)) == Set(mcpCatalog))
+        let catalog = try RustCatalogReader.load().catalog
+        #expect(entries.count == catalog.count)
+        #expect(Set(entries.map(\.tool)) == Set(catalog))
         #expect(entries.count == Set(entries.map(\.tool)).count, "工具名不得重复")
         // > prefix lookup.
         let exec = PaletteSearch.mcpResults(entries, query: ">ssh_exec")
@@ -214,6 +289,151 @@ struct PM25PaletteTests {
         #expect(source.contains("onChoose(command.destination)"))
         #expect(!source.contains("callTool"))
         #expect(!source.contains("URLSession"))
+        #expect(source.contains("mcpCommands(query: state.query, workspace: workspace)"))
+    }
+
+    @Test func mcpNewNineteenEntriesHaveBilingualMetadataConditionsAndRoutes() throws {
+        let table = try RustCatalogReader.load()
+        let expectedNew = Set([
+            "ssh_task_start", "ssh_task_start_multi", "ssh_task_poll", "ssh_task_status",
+            "ssh_task_stop", "ssh_task_list", "ssh_task_result",
+            "ssh_sftp_read", "ssh_sftp_write", "ssh_sftp_file", "ssh_sftp_batch", "ssh_transfer",
+            "ssh_forward_control", "ssh_session_usage", "ssh_snippet_run",
+            "ssh_playbook_save", "ssh_playbook_delete", "ssh_playbook_status", "ssh_load_tools"
+        ])
+        // The 19 additions span both the default core profile and optional groups.
+        #expect(expectedNew.count == 19)
+        #expect(expectedNew.isSubset(of: Set(table.catalog)))
+        #expect(expectedNew.contains("ssh_task_start") && expectedNew.contains("ssh_load_tools"))
+        #expect(!Set(table.core).contains("ssh_forward_control"))
+        #expect(Set(table.core).contains("ssh_playbook_save") == false)
+        #expect(Set(table.core).union(expectedNew).count > table.core.count)
+
+        let ws = seededWorkspace()
+        ws.selected = "api-prod"
+        let commands = PaletteModel.mcpCommands(query: ">", workspace: ws)
+        let byTool = Dictionary(uniqueKeysWithValues: commands.map { ($0.title, $0) })
+        let routes: [String: PaletteDestination] = [
+            "ssh_task_start": .openExecution(host: "api-prod"),
+            "ssh_task_start_multi": .openExecution(host: "api-prod"),
+            "ssh_task_poll": .activity(.jobs),
+            "ssh_task_status": .activity(.jobs),
+            "ssh_task_stop": .activity(.jobs),
+            "ssh_task_list": .activity(.jobs),
+            "ssh_task_result": .activity(.jobs),
+            "ssh_sftp_read": .openFiles,
+            "ssh_sftp_write": .openFiles,
+            "ssh_sftp_file": .openFiles,
+            "ssh_sftp_batch": .openFiles,
+            "ssh_transfer": .activity(.jobs),
+            "ssh_forward_control": .activity(.tunnels),
+            "ssh_session_usage": .activity(.sessions),
+            "ssh_snippet_run": .settings(.snippets),
+            "ssh_playbook_save": .openPlaybooks,
+            "ssh_playbook_delete": .openPlaybooks,
+            "ssh_playbook_status": .activity(.jobs),
+            "ssh_load_tools": .settings(.integrations)
+        ]
+        for tool in expectedNew {
+            let row = try #require(byTool[tool], "\(tool) 未在 > 检索中出现")
+            #expect(row.destination == routes[tool], "\(tool) 目的地错误")
+            #expect(row.detail.contains("·"), "\(tool) 缺少中英文说明")
+            #expect(PaletteSearch.mcpResults(McpPaletteDirectory.entries, query: ">" + tool)
+                .contains { $0.tool == tool })
+        }
+        // Every new tool is searchable by a Chinese keyword as well.
+        for (query, tool) in [("后台 任务", "ssh_task_list"), ("托管 传输", "ssh_transfer"),
+                              ("会话 占用", "ssh_session_usage"), ("工具组", "ssh_load_tools"),
+                              ("剧本 保存", "ssh_playbook_save")] {
+            #expect(PaletteSearch.mcpResults(McpPaletteDirectory.entries, query: ">" + query)
+                .contains { $0.tool == tool }, "中文关键词未命中 \(tool)")
+        }
+        // Explicit unavailable reasons where no native capability exists.
+        for (tool, fragment) in [("ssh_sftp_write", "不支持直接写入"),
+                                 ("ssh_sftp_file", "sftp.batch"),
+                                 ("ssh_snippet_run", "snippets.params")] {
+            let row = try #require(byTool[tool])
+            #expect(!row.isEnabled)
+            #expect(row.availability.reason?.contains(fragment) == true)
+        }
+        // ssh_load_tools explains the per-MCP-session profile behavior.
+        let loadTools = try #require(byTool["ssh_load_tools"])
+        #expect(loadTools.isEnabled)
+        #expect(loadTools.detail.contains("MCP 会话"))
+        #expect(loadTools.detail.contains("35"))
+        #expect(loadTools.detail.contains("60"))
+        #expect(McpPaletteDirectory.entry(named: "ssh_audit_export")?.destination == .page(.audit))
+    }
+
+    @Test func mcpAvailabilityHonorsPrerequisitesAndOffline() throws {
+        let empty = Workspace()
+        empty.seedForTest(hosts: [], online: false, hostsLoaded: true)
+        let offlineRows = Dictionary(uniqueKeysWithValues:
+            PaletteModel.mcpCommands(query: ">", workspace: empty).map { ($0.title, $0) })
+        for tool in ["ssh_task_start", "ssh_sftp_read", "ssh_transfer", "ssh_forward_control",
+                     "ssh_session_usage", "ssh_playbook_save"] {
+            let row = try #require(offlineRows[tool])
+            #expect(!row.isEnabled, "\(tool) 离线时不得可用")
+            #expect(row.availability.reason?.contains("离线") == true)
+        }
+
+        let online = Workspace()
+        online.seedForTest(
+            hosts: [paletteHost("api-prod", address: "10.0.0.8")],
+            online: true, hostsLoaded: true, version: "0.6.0",
+            capabilities: ["exec.tasks", "exec.multi_tasks", "sftp.terminal", "sftp.terminal.read",
+                           "sftp.batch", "snippets.params", "sftp.managed_transfers", "forwards.control",
+                           "sessions.usage", "playbooks.write", "playbooks.runs"])
+        let rows = Dictionary(uniqueKeysWithValues:
+            PaletteModel.mcpCommands(query: ">", workspace: online).map { ($0.title, $0) })
+        #expect(rows["ssh_task_start"]?.isEnabled == true)
+        #expect(rows["ssh_task_start_multi"]?.isEnabled == false)
+        #expect(rows["ssh_task_start_multi"]?.availability.reason?.contains("至少 2 台") == true)
+        #expect(rows["ssh_forward_control"]?.isEnabled == true)
+        #expect(rows["ssh_playbook_save"]?.isEnabled == true)
+        #expect(rows["ssh_playbook_status"]?.isEnabled == true)
+        #expect(rows["ssh_session_usage"]?.isEnabled == true)
+        #expect(rows["ssh_transfer"]?.isEnabled == true)
+        #expect(rows["ssh_sftp_batch"]?.availability.reason?.contains("终端窗格") == true)
+        #expect(rows["ssh_sftp_read"]?.availability.reason?.contains("终端窗格") == true)
+        #expect(rows["ssh_snippet_run"]?.isEnabled == true)
+        #expect(rows["ssh_snippet_run"]?.destination == .settings(.snippets))
+        #expect(rows["ssh_snippet_run"]?.detail.contains("一台主机") == true)
+        #expect(rows["ssh_sftp_file"]?.availability.reason?.contains("终端窗格") == true)
+        #expect(McpPaletteDirectory.entry(named: "ssh_sftp_file")?.note.contains("SHA-256") == true)
+
+        let richer = Workspace()
+        richer.seedForTest(
+            hosts: [paletteHost("api-prod", address: "10.0.0.8"),
+                    paletteHost("db-staging", address: "10.0.0.9")],
+            online: true, hostsLoaded: true, version: "0.6.0",
+            capabilities: ["exec.tasks", "exec.multi_tasks", "sftp.terminal",
+                           "sftp.terminal.read", "sftp.batch"])
+        let richerRows = Dictionary(uniqueKeysWithValues:
+            PaletteModel.mcpCommands(query: ">", workspace: richer).map { ($0.title, $0) })
+        #expect(richerRows["ssh_task_start_multi"]?.isEnabled == true)
+        #expect(richerRows["ssh_sftp_read"]?.isEnabled == false, "无终端窗格时不可跳转读取远端文件")
+        #expect(richerRows["ssh_sftp_read"]?.availability.reason?.contains("浏览远端文件") == true)
+    }
+
+    @Test func mcpPaletteHasNoSideEffectDestinations() throws {
+        let source = try String(contentsOf: sourceURL("Agent2SSHNative.swift"), encoding: .utf8)
+        let start = try #require(source.range(of: "private func runPaletteCommand")?.lowerBound)
+        let end = try #require(source[start...].range(of: "private func overviewNavigate")?.lowerBound)
+        let router = String(source[start..<end])
+            .split(separator: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            .joined(separator: "\n")
+        for forbidden in ["POST", "DELETE", "PUT", "approve", "reject", "run()", "start()"] {
+            #expect(!router.contains(forbidden), "runPaletteCommand 不得包含 \(forbidden)")
+        }
+        let palette = try String(contentsOf: sourceURL("PaletteModel.swift"), encoding: .utf8)
+        let enumStart = try #require(palette.range(of: "enum McpPaletteDestination")?.lowerBound)
+        let enumEnd = try #require(palette[enumStart...].range(of: "enum McpPaletteCondition")?.lowerBound)
+        let enumText = String(palette[enumStart..<enumEnd]).lowercased()
+        for forbidden in ["call", "invoke", "execute", "stop", "delete", "write", "approve"] {
+            #expect(!enumText.contains(forbidden), "MCP 目标不得包含执行语义 \(forbidden)")
+        }
     }
 
     @Test func imeAndLayeredKeyboardPolicy() throws {
