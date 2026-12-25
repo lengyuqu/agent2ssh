@@ -585,17 +585,19 @@ function Test-Review {
             $faultRunFailed = $true
             throw
         } finally {
+            try { if (!$relay.HasExited) { $relay.Kill(); $relay.WaitForExit() } } catch {}
+            try { $relay.Dispose() } catch {}
             $closeFailed = $false
-            if ($probe) {
-                if (!$probe.HasExited) {
-                    [void]$probe.CloseMainWindow()
-                    if (!$probe.WaitForExit(5000)) { $probe.Kill(); $probe.WaitForExit(); $closeFailed = $true }
+            try {
+                if ($probe) {
+                    if (!$probe.HasExited) {
+                        [void]$probe.CloseMainWindow()
+                        if (!$probe.WaitForExit(5000)) { $probe.Kill(); $probe.WaitForExit(); $closeFailed = $true }
+                    }
+                    if ($probe.ExitCode) { $closeFailed = $true }
+                    $probe.Dispose()
                 }
-                if ($probe.ExitCode) { $closeFailed = $true }
-                $probe.Dispose()
-            }
-            if (!$relay.HasExited) { $relay.Kill(); $relay.WaitForExit() }
-            $relay.Dispose()
+            } catch { $closeFailed = $true }
             if ($closeFailed -and !$faultRunFailed) { throw 'Fault-run window did not close normally' }
             if ($closeFailed) { Write-Warning 'Fault-run window did not close normally' }
         }
