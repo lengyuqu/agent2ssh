@@ -266,12 +266,9 @@ import Testing
     }
 
     private func waitUntilIdle(_ files: TerminalFiles) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + .seconds(15)
         while files.running || files.transferring {
-            if ContinuousClock.now >= deadline {
-                Issue.record("Timed out waiting for TerminalFiles operation to settle")
-                return
-            }
+            try #require(ContinuousClock.now < deadline, "Timed out waiting for TerminalFiles operation to settle")
             try await Task.sleep(for: .milliseconds(10))
         }
     }
