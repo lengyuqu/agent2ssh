@@ -117,7 +117,7 @@ func find(id: String, timeout: TimeInterval = 12) -> AXUIElement? {
 func knownIDs() -> String {
     descendants(app).compactMap { element -> String? in
         let ident = string(element, kAXIdentifierAttribute)
-        guard !ident.isEmpty else { return nil }
+        guard ident.hasPrefix("host") || ident.hasPrefix("group-") || ident.hasPrefix("batch-") else { return nil }
         let role = string(element, kAXRoleAttribute)
         return "\(role) id=\(ident) value=\(elementText(element))"
     }.joined(separator: "\n")
@@ -204,12 +204,21 @@ func activate() {
 func postPointer(_ event: CGEvent, at point: CGPoint) {
     var hit: AXUIElement?
     var owner: pid_t = 0
-    guard nsApp?.isActive == true,
+    let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+    guard let window = windows.first(where: { item in
+        guard item[kCGWindowLayer as String] as? Int == 0,
+              let bounds = item[kCGWindowBounds as String] as? [String: Any],
+              let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
+        return rect.contains(point)
+    }), window[kCGWindowOwnerPID as String] as? Int32 == pid,
+          let number = window[kCGWindowNumber as String] as? Int64,
           AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
                                            Float(point.y), &hit) == .success,
           let hit, AXUIElementGetPid(hit, &owner) == .success, owner == pid else {
         fail("The fixture is not frontmost at the pointer target")
     }
+    event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: number)
+    event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: number)
     event.setIntegerValueField(.mouseEventClickState, value: 1)
     event.post(tap: .cgSessionEventTap)
 }
@@ -643,6 +652,7 @@ func runPhase1() {
 
     // Narrow the sidebar by dragging its divider to the 200pt floor, and check
     // the long values stay inside the row instead of overflowing the window.
+    activate()
     let divider = requireID("sidebar-divider")
     let dividerRect = frame(divider) ?? .zero
     let beforeRow = frame(findRow("staging-long") ?? divider) ?? .zero

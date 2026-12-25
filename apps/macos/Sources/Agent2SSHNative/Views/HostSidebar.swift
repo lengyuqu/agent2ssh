@@ -187,6 +187,7 @@ struct HostSidebar: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity).padding(.top, 18)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("hosts-no-match-panel")
             case .firstUse:
                 // First use is only shown after a successful host read
