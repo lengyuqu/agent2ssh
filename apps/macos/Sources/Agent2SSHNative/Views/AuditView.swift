@@ -31,7 +31,6 @@ struct AuditView: View {
     @State private var copyNotice: String?
     @State private var bulkNotice: String?
     @State private var columns = AuditColumns()
-    @State private var contentWidth: CGFloat = 0
     @State private var exporter = AuditExportController()
     /// The insertion the user has confirmed and which is waiting for the terminal
     /// page to be on screen. Frozen: the pane, its identity and the exact text.
@@ -51,14 +50,22 @@ struct AuditView: View {
     }
 
     var body: some View {
+        // Use the proposed viewport, not the minimum width requested by
+        // the currently visible columns. The latter can prevent folding.
+        GeometryReader { viewport in
+            content(width: viewport.size.width)
+        }
+    }
+
+    private func content(width contentWidth: CGFloat) -> some View {
         let review = workspace.review
         let rows = AuditSelection.visibleRows(review.audit, resultFilter: result)
         let narrow = AuditColumns.isNarrow(width: contentWidth > 0 ? contentWidth : nil)
         let renderedColumns = columns.rendered(width: contentWidth > 0 ? contentWidth : nil)
-        VStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 0) {
             filters
             Divider()
-            actionsBar(rows: rows)
+            actionsBar(rows: rows, width: contentWidth)
             Divider()
             statusBar(rows: rows)
             if chartsExpanded { statistics(rows) } else { foldedCharts }
@@ -97,12 +104,6 @@ struct AuditView: View {
             }
         }
         .background(.background)
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(key: AuditWidthKey.self, value: proxy.size.width)
-            }
-        )
-        .onPreferenceChange(AuditWidthKey.self) { width in contentWidth = width }
         .onAppear {
             applyPrefillIfNeeded()
             draft = review.auditQuery
@@ -188,7 +189,7 @@ struct AuditView: View {
         .accessibilityIdentifier("audit-columns-menu")
     }
 
-    private func actionsBar(rows: [AuditEntry]) -> some View {
+    private func actionsBar(rows: [AuditEntry], width contentWidth: CGFloat) -> some View {
         let selectedCount = AuditSelection.selectedRows(rows, resultFilter: result, ids: selection).count
         let allSelected = AuditSelection.allSelected(rows, resultFilter: result, ids: selection)
         return VStack(alignment: .leading, spacing: 4) {
@@ -240,7 +241,7 @@ struct AuditView: View {
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("audit-export-scope")
-            if let folded = narrowFoldedNote() {
+            if let folded = narrowFoldedNote(width: contentWidth) {
                 Text(folded)
                     .font(.caption2).foregroundStyle(.secondary)
                     .accessibilityIdentifier("audit-narrow-columns")
@@ -264,7 +265,7 @@ struct AuditView: View {
         .padding(.horizontal, 10).padding(.vertical, 6)
     }
 
-    private func narrowFoldedNote() -> String? {
+    private func narrowFoldedNote(width contentWidth: CGFloat) -> String? {
         guard contentWidth > 0 else { return nil }
         let folded = columns.foldedByNarrowLayout(width: contentWidth)
         guard !folded.isEmpty else { return nil }
@@ -336,8 +337,8 @@ struct AuditView: View {
             let panel = NSSavePanel()
             panel.title = L("导出审计记录")
             panel.message = message
-            panel.nameFieldStringValue = suggested
             panel.allowedContentTypes = [Self.utType(for: fmt)]
+            panel.nameFieldStringValue = suggested
             panel.canCreateDirectories = true
             panel.isExtensionHidden = false
             return panel.runModal() == .OK ? panel.url : nil
@@ -961,12 +962,5 @@ struct AuditView: View {
         }
         .frame(idealHeight: 115, maxHeight: 150)
         .accessibilityIdentifier("audit-detail")
-    }
-}
-
-private struct AuditWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
     }
 }
