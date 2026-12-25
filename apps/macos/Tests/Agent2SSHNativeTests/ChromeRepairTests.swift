@@ -487,14 +487,20 @@ import Testing
 
 // MARK: - MF10 主机行读屏文本重复 5 次
 
-/// Before the repair `.help` was applied before `.accessibilityElement(children:
-/// .combine)`, so every child inherited it and VoiceOver read it once per child.
-@MainActor @Test func mf10TheRowHintIsAppliedAfterTheChildrenAreCombined() throws {
+/// Attach a single spoken label and hint to the text block. Combining the
+/// enclosing HStack would hide its independently actionable menu.
+@MainActor @Test func mf10RowHintAppliesOnceWithoutAbsorbingTheMenu() throws {
     let source = try repairSource("Views/HostSidebar.swift")
-    let lines = source.split(separator: "\n")
-    let combine = try #require(lines.firstIndex { $0.contains("accessibilityElement(children: .combine)") })
-    let hint = try #require(lines.firstIndex { $0.contains("accessibilityHint(") })
-    #expect(combine < hint, "hint 必须在 combine 之后，否则每个子元素都会继承它")
+    let start = try #require(source.range(of: "private func hostRow(")?.lowerBound)
+    let end = try #require(source[start...].range(of: "private func rowLabel(")?.lowerBound)
+    let row = source[start..<end]
+    let group = try #require(row.range(of: ".accessibilityElement(children: .ignore)"))
+    let label = try #require(row.range(of: ".accessibilityLabel(selecting"))
+    let hint = try #require(row.range(of: ".accessibilityHint("))
+    let menu = try #require(row.range(of: "host-more-"))
+    #expect(group.lowerBound < label.lowerBound && label.lowerBound < hint.lowerBound)
+    #expect(hint.lowerBound < menu.lowerBound)
+    #expect(!row[menu.upperBound...].contains(".accessibilityElement(children:"))
 }
 
 /// One description, not five: the combined label names the alias, the address
