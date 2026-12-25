@@ -60,8 +60,18 @@ function Find-Ctl($window, [string]$id) {
 function Get-MainWindow($app) {
     if ($app.HasExited) { throw "app exited early (code $($app.ExitCode))" }
     $app.Refresh()
-    if ($app.MainWindowHandle -eq [IntPtr]::Zero) { return $null }
-    return [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+    $fallback = $null
+    if ($app.MainWindowHandle -ne [IntPtr]::Zero) {
+        $el = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+        if ($null -ne (Find-Ctl $el 'TerminalTab') -and $null -ne (Find-Ctl $el 'ApprovalsTab')) { return $el }
+        $fallback = $el
+    }
+    # Process.MainWindowHandle can point at a newly opened child window once several top-level
+    # windows exist; identify the real main window by its NavRail buttons instead.
+    foreach ($w in (Get-AppWindows $app.Id)) {
+        if ($null -ne (Find-Ctl $w 'TerminalTab') -and $null -ne (Find-Ctl $w 'ApprovalsTab')) { return $w }
+    }
+    return $fallback
 }
 function Get-AppWindows([int]$procId) {
     $cond = [System.Windows.Automation.PropertyCondition]::new(
@@ -166,27 +176,30 @@ function Select-PivotTab($window, [string]$pivotId, [string]$name) {
 function Select-ComboItem($window, [string]$id, [string]$label) {
     $combo = Find-Ctl $window $id
     if (!$combo) { throw "combo missing: $id" }
-    $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Start-Sleep -Milliseconds 300
+    try { [void][Wa04Win]::SetForegroundWindow([IntPtr]$window.Current.NativeWindowHandle) } catch { }
+    $expand = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $expand.Expand()
+    Start-Sleep -Milliseconds 400
+    # Only search descendants of the ComboBox itself; searching RootElement also matches HostList
+    # ListItems in the main window behind the dialog.
     $cond = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::ListItem)
-    $scope = [System.Windows.Automation.AutomationElement]::RootElement
     for ($i = 0; $i -lt 40; $i++) {
-        foreach ($item in $scope.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
+        foreach ($item in $combo.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
             try {
-                if ($item.Current.ProcessId -eq $combo.Current.ProcessId -and $item.Current.Name -like "*$label*") {
+                if ($item.Current.Name -like "*$label*") {
                     $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
                     Start-Sleep -Milliseconds 250
-                    try { $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse() } catch { }
+                    try { $expand.Collapse() } catch { }
                     return
                 }
             } catch { }
         }
         Start-Sleep -Milliseconds 100
     }
-    try { $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse() } catch { }
-    throw "combo item '$label' not found for $id"
+    try { $expand.Collapse() } catch { }
+    throw "combo item '$label' not found under $id"
 }
 
 $testRoot = [IO.Directory]::CreateTempSubdirectory('Agent2SSH-WA04-').FullName
@@ -374,8 +387,24 @@ try {
     $win1 = Get-MainWindow $app1
     Invoke-Ui $win1 'TerminalTab'
     Start-Sleep -Milliseconds 300
-    Invoke-Ui $win1 'Discover'
-    Wait-Cond { $null -ne (Test-DaemonHealth) } 'manual Discover restarted daemon' 30
+    # Discover button reads 取消 while any discovery (incl. ReviewDiscover / auto-rediscover) is in
+    # flight: clicking it then only cancels the in-flight probe. Click only in idle (刷新) state.
+    $manualStarted = $false
+    $manualDeadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $manualDeadline -and !$manualStarted) {
+        $wNow = Get-MainWindow $app1
+        $discBtn = Find-Ctl $wNow 'Discover'
+        if ($discBtn -and $discBtn.Current.Name -eq '刷新') {
+            Invoke-Ui $wNow 'Discover'
+            for ($k = 0; $k -lt 30 -and !$manualStarted; $k++) {
+                if ($null -ne (Test-DaemonHealth)) { $manualStarted = $true; break }
+                Start-Sleep -Milliseconds 200
+            }
+        } else {
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    Assert-True $manualStarted 'manual Discover failed to restart daemon within 60s'
     $pid2 = [int](Test-DaemonHealth).pid
     Assert-True ($pid2 -ne $pid1) 'restarted daemon kept old PID'
     Start-Sleep -Seconds 2
@@ -548,7 +577,17 @@ try {
     $execHwnd = $execWin.Current.NativeWindowHandle
     Select-ComboItem $execWin 'SingleTarget' 'wa04-a'
     Set-UiText $execWin 'CommandInput' 'echo WA04-C3-EXEC-OK'
-    Invoke-Ui $execWin 'RunSingleButton' 20
+    Start-Sleep -Seconds 1
+    try {
+        $singleEl = Find-Ctl $execWin 'SingleTarget'
+        $selNames = @($singleEl.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() | ForEach-Object { $_.Current.Name })
+        $localToggle = (Find-Ctl $execWin 'LocalMode').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState
+        $modeSel = @((Find-Ctl $execWin 'ModeTabs').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() | ForEach-Object { $_.Current.Name }) -join ','
+        $prevBtn = Find-Ctl $execWin 'PreviewRisk'
+        $resEl = Find-Ctl $execWin 'ResultStatus'
+        Log-Line ("exec state: selected=[$($selNames -join ',')] localMode=$localToggle modeTabs=[$modeSel] cmd=[$(Get-UiText $execWin 'CommandInput')] previewEnabled=$(if($prevBtn){$prevBtn.Current.IsEnabled}else{'?'}) result=[$(if($resEl){$resEl.Current.Name}else{'?'})]")
+    } catch { Log-Line "exec diag note: $($_.Exception.Message)" }
+    Invoke-Ui $execWin 'RunSingle' 20
     Wait-Cond { (Get-UiText $execWin 'OutputBox') -like '*WA04-C3-EXEC-OK*' } 'ExecutionWindow real SSH output' 30
     $cmdAfterRun = Get-UiText $execWin 'CommandInput'
     Log-Line 'PASS ExecutionWindow foreground single run over real SSH produced expected output'
