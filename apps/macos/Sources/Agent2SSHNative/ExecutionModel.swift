@@ -363,7 +363,8 @@ final class ExecutionModel {
     @ObservationIgnored private var singleTask: Task<Void, Never>?
     @ObservationIgnored private var batchTask: Task<Void, Never>?
     @ObservationIgnored private var pingTask: Task<Void, Never>?
-    @ObservationIgnored private var previewTask: Task<Void, Never>?
+    // Tests can await a specific generation, including a superseded request.
+    @ObservationIgnored private(set) var previewTask: Task<Void, Never>?
     @ObservationIgnored private var previewGeneration = 0
 
     init(service: any ExecutionService, hosts: [Host] = [], groups: [HostGroup] = [],
