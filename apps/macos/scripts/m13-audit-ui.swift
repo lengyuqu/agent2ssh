@@ -104,7 +104,7 @@ func dumpAXText() -> String {
         lines.append("\(String(repeating: "  ", count: depth))\(role)/\(sub) id=[\(ident)] title=[\(title)] desc=[\(desc)] val=[\(val.prefix(120))] en=\(enabled)")
         for child in children(element) { walk(child, depth + 1) }
     }
-    for root in appRoots() { walk(root, 0) }
+    for root in windows() { walk(root, 0) }
     return lines.joined(separator: "\n") + "\n"
 }
 
@@ -266,19 +266,17 @@ func choosePicker(id: String, option: String) {
 }
 
 func setField(_ id: String, _ value: String, label: String = "") {
-    let field = byID(id)
-    _ = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-    Thread.sleep(forTimeInterval: 0.1)
-    key(0, flags: .maskCommand) // ⌘A
-    if value.isEmpty {
-        key(51) // delete
-    } else {
-        typeText(value)
-    }
-    let deadline = Date().addingTimeInterval(5)
-    while Date() < deadline {
-        if string(field, kAXValueAttribute) == value { return }
-        Thread.sleep(forTimeInterval: 0.05)
+    for _ in 0..<3 {
+        ensureActive()
+        let field = byID(id)
+        _ = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        Thread.sleep(forTimeInterval: 0.2)
+        if AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, value as CFString) != .success {
+            key(0, flags: .maskCommand)
+            if value.isEmpty { key(51) } else { typeText(value) }
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        if string(byID(id), kAXValueAttribute) == value { return }
     }
     // SwiftUI sometimes reports the previous value for one runloop; check anew.
     let current = string(byID(id), kAXValueAttribute)
@@ -314,9 +312,17 @@ func screenshot(_ name: String) {
     }
 }
 
-func capturePasteboard(_ name: String) {
-    let text = NSPasteboard.general.string(forType: .string) ?? ""
-    try? text.write(to: evidence.appendingPathComponent(name), atomically: true, encoding: .utf8)
+func copySelected(_ name: String) {
+    let board = NSPasteboard.general
+    let before = board.changeCount
+    press(byID("audit-copy-selected"))
+    guard board.changeCount != before, let text = board.string(forType: .string),
+          let rows = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[String: Any]],
+          !rows.isEmpty, rows.allSatisfy({ $0["id"] is String && $0["host"] is String }) else {
+        fail("The selected audit rows were not copied")
+    }
+    do { try text.write(to: evidence.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+    catch { fail("Could not save fixture copy: \(error)") }
 }
 
 // MARK: - Save panel
@@ -332,19 +338,13 @@ func panelWindows() -> [AXUIElement] {
 }
 
 func findSaveNameField() -> AXUIElement? {
-    // The save panel's name field holds the suggested filename ending in the
-    // chosen extension, or has identifier "saveAsNameTextField".
+    // Expanded panels also expose previously exported files as editable
+    // cells. Never choose a field by matching a file extension.
     for window in panelWindows() {
-        if let field = first(window, depth: 0, where: { element in
-            let role = string(element, kAXRoleAttribute)
-            guard role == "AXTextField" || role == "AXTextArea" else { return false }
-            let ident = string(element, kAXIdentifierAttribute)
-            let value = string(element, kAXValueAttribute)
-            return ident.contains("save") || ident.contains("name") ||
-                value.hasSuffix(".jsonl") || value.hasSuffix(".csv")
-        }) {
-            return field
-        }
+        if let field = first(window, where: {
+            string($0, kAXRoleAttribute) == "AXTextField" &&
+            string($0, kAXIdentifierAttribute) == "saveAsNameTextField"
+        }) { return field }
     }
     return nil
 }
@@ -370,15 +370,67 @@ func setPanelName(_ name: String, field: AXUIElement) {
 func finishSavePanel(filename: String, directory: URL, expectedFile: URL?,
                      waitForFile: Bool = true) {
     _ = waitPanelNameField()
-    // Navigate to the target directory with the real Go-to-folder sheet.
-    ensureActive()
-    key(5, flags: [.maskCommand, .maskShift]) // ⌘⇧G
-    Thread.sleep(forTimeInterval: 0.6)
-    key(0, flags: .maskCommand) // select existing text in the path sheet
-    typeText(directory.path)
-    Thread.sleep(forTimeInterval: 0.3)
-    key(36) // Return -> go
-    Thread.sleep(forTimeInterval: 0.7)
+    // Only save once AppKit confirms the fixture folder. Never use the
+    // user's last save location if the Go to Folder shortcut was missed.
+    func atDestination() -> Bool {
+        panelWindows().contains { window in
+            first(window, where: { item in
+                guard ["AXPopUpButton", "AXMenuButton"].contains(string(item, kAXRoleAttribute)) else { return false }
+                return [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains {
+                    string(item, $0) == directory.lastPathComponent
+                }
+            }) != nil
+        }
+    }
+    if !atDestination() {
+        ensureActive()
+        if let disclosure = firstInApp(where: { string($0, kAXIdentifierAttribute) == "NS_OPEN_SAVE_DISCLOSURE_TRIANGLE" }),
+           string(disclosure, kAXDescriptionAttribute).contains("more") {
+            press(disclosure)
+        }
+        guard nsApp?.isActive == true, findSaveNameField() != nil else { fail("Lost save panel focus") }
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: 5, keyDown: down)
+            event?.flags = [.maskCommand, .maskShift]
+            event?.post(tap: .cgSessionEventTap)
+        }
+        Thread.sleep(forTimeInterval: 0.6)
+        guard let field = attribute(app, kAXFocusedUIElementAttribute),
+              CFGetTypeID(field) == AXUIElementGetTypeID() else { fail("Go to Folder has no input") }
+        let pathField = field as! AXUIElement
+        let fieldID = string(pathField, kAXIdentifierAttribute)
+        let role = string(pathField, kAXRoleAttribute)
+        guard fieldID != "saveAsNameTextField", ["AXTextField", "AXComboBox"].contains(role) else {
+            fail("Go to Folder did not open: \(role) / \(fieldID)")
+        }
+        // Use actual key events so the Open/Save service updates the
+        // selected completion as well as the AX value of the text field.
+        guard fieldID == "PathTextField" else { fail("Unexpected go-to responder") }
+        func send(_ code: CGKeyCode, flags: CGEventFlags = [], text: String = "") {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                fail("Fixture lost keyboard focus")
+            }
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+                event?.flags = flags
+                if down, !text.isEmpty {
+                    var chars = Array(text.utf16)
+                    event?.keyboardSetUnicodeString(stringLength: chars.count, unicodeString: &chars)
+                }
+                event?.post(tap: .cgSessionEventTap)
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+        }
+        send(0, flags: .maskCommand)
+        for component in directory.path.split(separator: "/") {
+            send(0, text: "/" + component)
+        }
+        _ = byID(directory.path, timeout: 4)
+        guard string(pathField, kAXValueAttribute) == directory.path else { fail("Wrong folder selection") }
+        send(36)
+        Thread.sleep(forTimeInterval: 1)
+    }
+    guard atDestination() else { fail("Save panel did not navigate to the fixture folder") }
     let again = waitPanelNameField()
     setPanelName(filename, field: again)
     key(36) // Return -> save
@@ -404,9 +456,9 @@ func finishSavePanel(filename: String, directory: URL, expectedFile: URL?,
         Thread.sleep(forTimeInterval: 0.3)
     }
     if waitForFile, let expectedFile {
-        fail("保存面板未写出文件：\(expectedFile.path)；AX:\n\(dumpAXText())")
+        fail("保存面板未写出文件：\(expectedFile.path)")
     } else if findSaveNameField() != nil {
-        fail("保存面板未关闭；AX:\n\(dumpAXText())")
+        fail("保存面板未关闭")
     }
 }
 
@@ -423,29 +475,20 @@ func cancelSavePanel() {
 
 // MARK: - Row selection
 
-func rowElement(_ entryID: String) -> AXUIElement {
-    let element = byID("audit-entry-\(entryID)")
-    var current = element
-    for _ in 0..<15 {
-        if string(current, kAXRoleAttribute) == "AXRow" { return current }
-        guard let parent = attribute(current, kAXParentAttribute),
-              CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
-        current = parent as! AXUIElement
-    }
-    fail("找不到记录行 AXRow：\(entryID)，命中 role=\(string(element, kAXRoleAttribute)) id=\(string(element, kAXIdentifierAttribute))")
-    exit(1)
-}
-
 func selectRows(_ ids: [String]) {
     ensureActive()
-    let rows = ids.map { rowElement($0) }
-    guard let firstRow = rows.first else { return }
-    guard let parentRef = attribute(firstRow, kAXParentAttribute),
-          CFGetTypeID(parentRef) == AXUIElementGetTypeID() else {
-        fail("记录行没有父容器")
-        return
+    let table = byID("audit-list")
+    // SwiftUI can flatten the parent chain for a static cell. Resolve
+    // selection from the actual AXRows supplied by this specific outline.
+    guard let all = attribute(table, kAXRowsAttribute) as? [AXUIElement] else {
+        fail("Audit list did not expose its rows")
     }
-    let table = parentRef as! AXUIElement
+    let rows = ids.map { id -> AXUIElement in
+        guard let row = all.first(where: { row in
+            first(row, where: { string($0, kAXIdentifierAttribute) == "audit-entry-" + id }) != nil
+        }) else { fail("Missing audit row: \(id)") }
+        return row
+    }
     let result = AXUIElementSetAttributeValue(table, kAXSelectedRowsAttribute as CFString, rows as CFArray)
     if result != .success {
         fail("设置多选失败：\(result.rawValue)，table role=\(string(table, kAXRoleAttribute))")
@@ -575,12 +618,26 @@ screenshot("02-audit-columns")
 // 3. Narrow window folds columns without changing preferences.
 let originalSize = windowSize()
 report["windowSizeOriginal"] = "\(Int(originalSize.width))x\(Int(originalSize.height))"
-setWindowSize(CGSize(width: 950, height: 680))
-let narrowText = waitText("audit-narrow-columns", contains: "窄窗已自动收起列", timeout: 8)
-report["narrowNote"] = narrowText
+// A 950pt window folds both sidebars, leaving a *wide* audit table.
+// At 1000pt only approvals can dock. Measure the actual audit viewport.
+setWindowSize(CGSize(width: 1000, height: 680))
+let openApprovals = firstInApp { string($0, kAXIdentifierAttribute) == "approval-count" } == nil
+if openApprovals { press(byID("toggle-approvals")) }
+
+Thread.sleep(forTimeInterval: 0.7)
+if let size = attribute(byID("audit-list"), kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID() {
+    var measured = CGSize.zero
+    AXValueGetValue(size as! AXValue, .cgSize, &measured)
+    report["auditViewportWidth"] = measured.width
+}
+report["narrowNote"] = waitText("audit-narrow-columns", contains: "窄窗已自动收起列", timeout: 8)
 report["narrowColumns"] = textByID("audit-column-header")
 screenshot("03-audit-narrow")
+if openApprovals { press(byID("toggle-approvals")) }
 setWindowSize(originalSize)
+if firstInApp(where: { string($0, kAXIdentifierAttribute) == "approval-count" }) != nil {
+    press(byID("toggle-approvals"))
+}
 waitGone("audit-narrow-columns", timeout: 8, "窄窗收起提示")
 report["columnsAfterWiden"] = textByID("audit-column-header")
 
@@ -674,10 +731,9 @@ report["resultSelectionBefore"] = textByID("audit-selection-summary")
 press(byID("audit-select-all"))
 let selectionAll = waitText("audit-selection-summary", contains: "已选 \(errorVisible) / 可见 \(errorVisible) 条", timeout: 8)
 report["selectionAllVisible"] = selectionAll
-press(byID("audit-copy-selected"))
+copySelected("clipboard-all-visible.json")
 let copyAllNotice = waitText("audit-bulk-notice", contains: "已复制所选", timeout: 8)
 report["copyAllVisibleNotice"] = copyAllNotice
-capturePasteboard("clipboard-all-visible.json")
 screenshot("08-audit-select-all-visible")
 
 // 10. Clear the local result filter; select-all again toggles to none, then a
@@ -697,10 +753,9 @@ report["selectionCleared"] = textByID("audit-selection-summary")
 selectRows([redactedID, sameTSID, multilineID])
 let selectionThree = waitText("audit-selection-summary", contains: "已选 3 / 可见 50 条", timeout: 8)
 report["selectionThree"] = selectionThree
-press(byID("audit-copy-selected"))
+copySelected("clipboard-selected.json")
 let copySelectedNotice = waitText("audit-bulk-notice", contains: "已复制所选 3 条", timeout: 8)
 report["copySelectedNotice"] = copySelectedNotice
-capturePasteboard("clipboard-selected.json")
 screenshot("09-audit-selected-three")
 
 // The single-record detail stays separate from selection; its copy-command
