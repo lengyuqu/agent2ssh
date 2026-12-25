@@ -1,0 +1,92 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Agent2SSHNative
+
+/// M03 catalog against the real isolated daemon started by
+/// `scripts/m03-palette-fixture.py --live`. Read-only: builds palette commands
+/// and checks availability/destinations without choosing or invoking anything.
+@Suite(.serialized,
+       .enabled(if: ProcessInfo.processInfo.environment["AGENT2SSH_M03_MANIFEST"] != nil,
+                "Run scripts/m03-palette-fixture.py --live to run M03 live catalog checks"))
+@MainActor
+struct M03PaletteCatalogLiveTests {
+    struct Manifest: Decodable {
+        let addr: String
+        let config_dir: String
+        let cli: String
+        let relay_port: Int
+    }
+
+    private func manifest() throws -> Manifest {
+        let path = try #require(ProcessInfo.processInfo.environment["AGENT2SSH_M03_MANIFEST"])
+        return try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+    }
+
+    @Test func allNineteenEntriesResolveAgainstRealDaemonCapabilities() async throws {
+        let manifest = try manifest()
+        _ = NSApplication.shared
+        let settings = try DaemonSettings(environment: [
+            "AGENT2SSH_CONFIG_DIR": manifest.config_dir,
+            "AGENT2SSH_DAEMON_ADDR": manifest.addr,
+            "AGENT2SSH_NATIVE_CLI": manifest.cli
+        ])
+        let daemon = Daemon(settings: settings)
+        let workspace = Workspace(daemon: daemon)
+        workspace.start()
+        defer { workspace.stop() }
+
+        let deadline = ContinuousClock.now + .seconds(20)
+        while !(workspace.available && workspace.hostsLoaded && !workspace.hosts.isEmpty) {
+            guard ContinuousClock.now < deadline else {
+                throw DaemonError(message: "Timed out waiting for real fixture daemon state")
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let expectedDisabled = Set([
+            "ssh_sftp_write", "ssh_sftp_file", "ssh_snippet_run",
+            "ssh_sftp_batch", "ssh_sftp_read"
+        ])
+        let rows = Dictionary(uniqueKeysWithValues:
+            PaletteModel.mcpCommands(query: ">", workspace: workspace).map { ($0.title, $0) })
+        #expect(rows.count == 95)
+        let expectedRoutes: [String: PaletteDestination] = [
+            "ssh_task_start": .openExecution(host: nil),
+            "ssh_task_start_multi": .openExecution(host: nil),
+            "ssh_task_poll": .activity(.jobs),
+            "ssh_task_status": .activity(.jobs),
+            "ssh_task_stop": .activity(.jobs),
+            "ssh_task_list": .activity(.jobs),
+            "ssh_task_result": .activity(.jobs),
+            "ssh_sftp_read": .openFiles,
+            "ssh_sftp_write": .openFiles,
+            "ssh_sftp_file": .openFiles,
+            "ssh_sftp_batch": .openFiles,
+            "ssh_transfer": .activity(.jobs),
+            "ssh_forward_control": .activity(.tunnels),
+            "ssh_session_usage": .activity(.sessions),
+            "ssh_snippet_run": .settings(.snippets),
+            "ssh_playbook_save": .openPlaybooks,
+            "ssh_playbook_delete": .openPlaybooks,
+            "ssh_playbook_status": .activity(.jobs),
+            "ssh_load_tools": .settings(.integrations)
+        ]
+        for (tool, route) in expectedRoutes {
+            let row = try #require(rows[tool], "\(tool) missing from > search")
+            #expect(row.destination == route, "\(tool) destination mismatch")
+            #expect(row.group == .mcp)
+            if expectedDisabled.contains(tool) {
+                #expect(!row.isEnabled, "\(tool) should explain why it is unavailable here")
+                #expect(row.availability.reason?.isEmpty == false)
+            } else {
+                #expect(row.isEnabled, "\(tool) should be enabled: \(row.availability.reason ?? "")")
+            }
+        }
+        #expect(rows["ssh_task_start_multi"]?.isEnabled == true)
+        #expect(rows["ssh_sftp_read"]?.availability.reason?.contains("终端窗格") == true)
+        #expect(rows["ssh_sftp_write"]?.availability.reason?.contains("不支持直接写入") == true)
+        #expect(rows["ssh_snippet_run"]?.availability.reason?.contains("不自动执行") == true)
+        #expect(rows["ssh_load_tools"]?.detail.contains("MCP 会话") == true)
+        #expect(rows["ssh_audit_export"]?.destination == .page(.audit))
+    }
+}

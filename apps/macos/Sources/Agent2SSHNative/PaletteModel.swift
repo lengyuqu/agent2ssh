@@ -259,6 +259,7 @@ struct McpPaletteEntry: Identifiable, Equatable, Sendable {
     let destination: McpPaletteDestination?
     let note: String
     let keywords: [String]
+    let condition: McpPaletteCondition
 
     var id: String { tool }
 }
@@ -269,6 +270,7 @@ enum McpPaletteDestination: Equatable, Sendable {
     case settings(SettingsSection)
     case topology
     case openExecution
+    case openExecutionForSelectedHost
     case openPlaybooks
     case newHost
     case newTunnel
@@ -286,17 +288,75 @@ enum McpPaletteDestination: Equatable, Sendable {
     case overview
 }
 
+/// Prerequisite for an MCP palette entry. Evaluated against the current
+/// workspace so a missing host, terminal pane or daemon capability is reported
+/// as a disabled reason instead of navigating to an empty or misleading page.
+enum McpPaletteCondition: Equatable, Sendable {
+    case enabled
+    case disabled(LocalizedStringValue)
+    case daemonCapability(String)
+    case hostCount(Int)
+    case activeTerminal
+    case remoteRead
+    case all([McpPaletteCondition])
+
+    @MainActor
+    func availability(in workspace: Workspace?) -> PaletteAvailability {
+        guard let workspace else { return .enabled }
+        switch self {
+        case .enabled:
+            return .enabled
+        case .disabled(let reason):
+            return .disabled(L(reason))
+        case .daemonCapability(let capability):
+            guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
+            return workspace.supportsShared(capability)
+                ? .enabled : .disabled(L("当前 daemon 不支持 \(capability) 能力"))
+        case .hostCount(let count):
+            return workspace.hosts.count >= count
+                ? .enabled : .disabled(L("需要至少 \(count) 台已配置主机"))
+        case .activeTerminal:
+            guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
+            guard workspace.supportsTerminalFiles else {
+                return .disabled(L("需要已连接的终端窗格才能浏览远端文件"))
+            }
+            return (workspace.terminal != nil || !workspace.tabs.live.isEmpty)
+                ? .enabled : .disabled(L("需要已连接的终端窗格"))
+        case .remoteRead:
+            guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
+            guard workspace.supportsTerminalFiles,
+                  workspace.terminal != nil || !workspace.tabs.live.isEmpty else {
+                return .disabled(L("需要已连接的终端窗格才能浏览远端文件"))
+            }
+            return workspace.hostCapabilities.contains("sftp.terminal.read")
+                ? .enabled : .disabled(L("当前 daemon 不支持 sftp.terminal.read 能力"))
+        case .all(let conditions):
+            for condition in conditions {
+                let result = condition.availability(in: workspace)
+                if !result.isEnabled { return result }
+            }
+            return .enabled
+        }
+    }
+}
+
 enum McpPaletteDirectory {
+    fileprivate static let navigationNote = L("选择后仅打开对应原生界面，不会调用 MCP 工具或自动执行。")
+
     private static func host(_ tool: String, _ title: String, _ summary: String,
                              _ destination: McpPaletteDestination?,
                              _ note: String = L("仅跳转到对应界面，不会自动调用该工具。"),
-                             _ keywords: [String] = []) -> McpPaletteEntry {
+                             _ keywords: [String] = [],
+                             _ condition: McpPaletteCondition = .enabled) -> McpPaletteEntry {
         McpPaletteEntry(tool: tool, title: title, summary: summary, destination: destination,
-                        note: destination == nil ? note : L("选择后仅打开对应原生界面，不会调用 MCP 工具或自动执行。"), keywords: keywords)
+                        note: destination == nil || !note.isEmpty ? note : navigationNote,
+                        keywords: keywords,
+                        condition: destination == nil ? .disabled(LocalizedStringValue(note)) : condition)
     }
 
-    /// Mirrors `src-tauri/src/bin/agent2ssh_mcp/catalog.rs` (76 tools). Tests
-    /// assert every tool name from that catalog appears here.
+    /// Mirrors the full `CATALOG` in `src-tauri/src/bin/agent2ssh_mcp/catalog.rs`
+    /// (95 tools), not the 35-tool default `core` profile. The consistency test
+    /// reads that Rust table and compares both directions with these entries.
     // These strings are resolved at runtime. Do not freeze the first locale.
     static var entries: [McpPaletteEntry] {
         [
@@ -381,6 +441,121 @@ enum McpPaletteDirectory {
             host("ssh_daemon_version_check", L("daemon 版本检查"), L("检查 daemon 版本兼容性"), .settingsDiagnostics, "", ["version"]),
             host("ssh_daemons_view", L("远端 daemon 视图"), L("查看已配置的远端 daemon"), .settingsDiagnostics, L("原生界面未提供远端 daemon 视图，可查看本地服务诊断。"), ["daemon"]),
             host("ssh_events_subscribe", L("活动事件流"), L("查看实时活动事件"), .activity(.events), L("原生界面自动订阅事件流，无需手动调用。"), ["events"]),
+            // M03 · remaining 19 catalog tools (full 95, not the 35-tool core default)
+            host("ssh_task_start", L("启动后台 SSH 任务"),
+                 L("在 daemon 中启动可轮询的 SSH 任务并立即返回 task_id；需至少一台已配置主机"),
+                 .openExecutionForSelectedHost,
+                 L("任务启动会预填当前主机，不会自动运行命令。"),
+                 ["task", "后台", "任务", "daemon", "start"],
+                 .all([.daemonCapability("exec.tasks"), .hostCount(1)])),
+            host("ssh_task_start_multi", L("批量启动后台 SSH 任务"),
+                 L("预检多台主机并启动各自独立的后台任务；需至少两台已配置主机"),
+                 .openExecutionForSelectedHost,
+                 L("任务启动会预填当前主机，不会自动运行命令。"),
+                 ["task", "multi", "批量", "后台", "任务"],
+                 .all([.daemonCapability("exec.multi_tasks"), .hostCount(2)])),
+            host("ssh_task_poll", L("读取任务增量输出"),
+                 L("按字节偏移分页读取后台任务的 stdout/stderr"),
+                 .activity(.jobs),
+                 L("仅打开活动 → 任务，不会启动、停止或读取任何任务。"),
+                 ["task", "poll", "stdout", "stderr", "输出", "任务"],
+                 .daemonCapability("exec.tasks")),
+            host("ssh_task_status", L("查看后台任务状态"),
+                 L("读取后台任务状态而不消费输出"),
+                 .activity(.jobs),
+                 L("仅打开活动 → 任务，不会启动、停止或读取任何任务。"),
+                 ["task", "status", "状态", "任务"],
+                 .daemonCapability("exec.tasks")),
+            host("ssh_task_stop", L("停止后台任务"),
+                 L("请求按通道终止后台任务（仅定位任务视图，不执行停止）"),
+                 .activity(.jobs),
+                 L("仅打开活动 → 任务，不会启动、停止或读取任何任务。"),
+                 ["task", "stop", "停止", "取消", "任务"],
+                 .daemonCapability("exec.tasks")),
+            host("ssh_task_list", L("后台任务列表"),
+                 L("列出当前令牌可见的 daemon 后台任务"),
+                 .activity(.jobs),
+                 L("仅打开活动 → 任务，不会启动、停止或读取任何任务。"),
+                 ["task", "list", "列表", "任务"],
+                 .daemonCapability("exec.tasks")),
+            host("ssh_task_result", L("读取任务最终结果"),
+                 L("读取已结束任务的受限最终结果或错误"),
+                 .activity(.jobs),
+                 L("仅打开活动 → 任务，不会启动、停止或读取任何任务。"),
+                 ["task", "result", "结果", "任务"],
+                 .daemonCapability("exec.tasks")),
+            host("ssh_sftp_read", L("读取远端文件内容"),
+                 L("按字节或行范围只读远端文件；需已连接的终端窗格"),
+                 .openFiles,
+                 L("仅打开文件面板，不会读取或写入文件。"),
+                 ["sftp", "file", "read", "文件", "读取", "预览"],
+                 .remoteRead),
+            host("ssh_sftp_write", L("写入远端文件"),
+                 L("以 Base64 写入远端文件，可独占创建或按 SHA-256 替换"),
+                 .openFiles,
+                 L("原生文件面板不支持直接写入远端文件内容；可上传本地文件，或使用 CLI / MCP。"),
+                 ["sftp", "file", "write", "写入", "文件"],
+                 .disabled("原生文件面板不支持直接写入远端文件内容；可上传本地文件，或使用 CLI / MCP。")),
+            host("ssh_sftp_file", L("远端文件附加操作"),
+                 L("主目录、路径解析、chmod、软链读取、校验和或 glob 搜索"),
+                 .openFiles,
+                 L("原生文件面板不提供 chmod、校验和或 glob 搜索；请使用 CLI 或 MCP。"),
+                 ["sftp", "file", "chmod", "checksum", "glob", "文件"],
+                 .disabled("原生文件面板不提供 chmod、校验和或 glob 搜索；请使用 CLI 或 MCP。")),
+            host("ssh_sftp_batch", L("远程文件批处理"),
+                 L("一次提交最多 32 项有序 SFTP 操作；需先在文件面板选中文件"),
+                 .openFiles,
+                 L("仅打开文件面板，不会读取或写入文件。"),
+                 ["sftp", "batch", "批处理", "文件"],
+                 .all([.daemonCapability("sftp.batch"), .activeTerminal])),
+            host("ssh_transfer", L("托管文件传输"),
+                 L("启动、查询、暂停或继续可校验可续传的 SFTP 传输"),
+                 .activity(.jobs),
+                 L("仅打开活动 → 任务 → 文件传输，不会发起或取消传输。"),
+                 ["sftp", "transfer", "传输", "续传"],
+                 .all([.daemonCapability("sftp.managed_transfers"), .hostCount(1)])),
+            host("ssh_forward_control", L("转发规则控制"),
+                 L("查看转发状态与健康状况，启停、重启或探测转发规则；需至少一台已配置主机"),
+                 .activity(.tunnels),
+                 L("仅打开活动 → 隧道，不会启停或删除转发规则。"),
+                 ["forward", "tunnel", "转发", "隧道", "control"],
+                 .all([.daemonCapability("forwards.control"), .hostCount(1)])),
+            host("ssh_session_usage", L("会话占用情况"),
+                 L("查看 daemon 会话限额及按来源、主机、标签的实时占用"),
+                 .activity(.sessions),
+                 L("仅打开活动 → 会话 → 占用，不会关闭或写入会话。"),
+                 ["session", "usage", "occupancy", "占用", "会话"],
+                 .daemonCapability("sessions.usage")),
+            host("ssh_snippet_run", L("执行参数化片段"),
+                 L("预览或跨主机执行带参数的命令片段"),
+                 .settingsSnippets,
+                 L("原生界面仅管理片段并向终端插入文本（不自动执行），没有跨主机参数化运行片段的界面。"),
+                 ["snippet", "run", "参数", "片段", "执行"],
+                 .disabled("原生界面仅管理片段并向终端插入文本（不自动执行），没有跨主机参数化运行片段的界面。")),
+            host("ssh_playbook_save", L("保存 Playbook"),
+                 L("新建或更新剧本定义（仅打开剧本窗口，不保存）"),
+                 .openPlaybooks,
+                 L("仅打开剧本窗口，不会保存、覆盖或删除剧本。"),
+                 ["playbook", "save", "保存", "剧本"],
+                 .daemonCapability("playbooks.write")),
+            host("ssh_playbook_delete", L("删除 Playbook"),
+                 L("删除指定名称的剧本（仅打开剧本窗口，须人工确认）"),
+                 .openPlaybooks,
+                 L("仅打开剧本窗口，不会保存、覆盖或删除剧本。"),
+                 ["playbook", "delete", "删除", "剧本"],
+                 .daemonCapability("playbooks.write")),
+            host("ssh_playbook_status", L("Playbook 运行状态"),
+                 L("读取剧本运行的增量审计与结果，或列出最近运行"),
+                 .activity(.jobs),
+                 L("仅打开活动 → 任务 → 剧本运行，不触发运行。"),
+                 ["playbook", "status", "run", "状态", "剧本"],
+                 .daemonCapability("playbooks.runs")),
+            host("ssh_load_tools", L("加载 MCP 工具组"),
+                 L("列出并在当前 MCP 会话中动态加载可选工具组"),
+                 .settings(.integrations),
+                 L("仅作用于当前 MCP 会话：默认列出 core 组 35 项，调用该工具或设置 AGENT2SSH_MCP_TOOLS=all 后可列出其余 60 项；不改变权限，也不改变面板的 95 项目录。"),
+                 ["load_tools", "mcp", "tools", "groups", "工具组", "动态加载"],
+                 .enabled),
         ].sorted { $0.tool < $1.tool }
     }
 
@@ -686,34 +861,44 @@ enum PaletteModel {
     }
 
     /// Builds MCP palette commands for `>` mode. Selecting one only opens the
-    /// mapped native surface; it never calls the tool.
-    static func mcpCommands(query: String) -> [PaletteCommand] {
+    /// mapped native surface; it never calls the tool. `workspace` supplies
+    /// live prerequisites (hosts, terminal pane, daemon capabilities) so a
+    /// disabled entry shows why instead of navigating to an empty page.
+    @MainActor
+    static func mcpCommands(query: String, workspace: Workspace? = nil) -> [PaletteCommand] {
         PaletteSearch.mcpResults(McpPaletteDirectory.entries, query: query).map { entry in
             let availability: PaletteAvailability
             let destination: PaletteDestination
             if let target = entry.destination {
-                availability = .enabled
-                destination = map(target)
+                availability = entry.condition.availability(in: workspace)
+                destination = map(target, workspace: workspace)
             } else {
                 availability = .disabled(entry.note.isEmpty ? L("原生客户端没有对应界面") : entry.note)
                 destination = .page(.activity)
             }
+            let extra = entry.note.isEmpty || entry.note == McpPaletteDirectory.navigationNote
+                ? "" : " · \(entry.note)"
+            let detail = "\(entry.title) · \(entry.summary)" + (availability.isEnabled ? extra : "")
             return PaletteCommand(
                 id: "mcp:\(entry.tool)", group: .mcp, title: entry.tool,
-                detail: "\(entry.title) · \(entry.summary)",
+                detail: detail,
                 shortcut: nil, systemImage: "puzzlepiece.extension",
                 keywords: entry.keywords + [entry.note],
                 availability: availability, destination: destination)
         }
     }
 
-    private static func map(_ destination: McpPaletteDestination) -> PaletteDestination {
+    @MainActor
+    private static func map(_ destination: McpPaletteDestination,
+                            workspace: Workspace?) -> PaletteDestination {
         switch destination {
         case .page(let page): .page(page)
         case .activity(let section): .activity(section)
         case .settings(let section): .settings(section)
         case .topology: .openTopology
         case .openExecution: .openExecution(host: nil)
+        case .openExecutionForSelectedHost:
+            .openExecution(host: workspace?.selected ?? workspace?.terminal?.host)
         case .openPlaybooks: .openPlaybooks
         case .newHost: .newHost
         case .newTunnel: .newTunnel(host: nil)
