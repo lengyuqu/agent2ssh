@@ -199,6 +199,21 @@ func activate() {
     Thread.sleep(forTimeInterval: 0.5)
 }
 
+// A PID-directed mouse event without a window number is ignored by
+// SwiftUI gestures. Only post while the fixture actually owns the point.
+func postPointer(_ event: CGEvent, at point: CGPoint) {
+    var hit: AXUIElement?
+    var owner: pid_t = 0
+    guard nsApp?.isActive == true,
+          AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
+                                           Float(point.y), &hit) == .success,
+          let hit, AXUIElementGetPid(hit, &owner) == .success, owner == pid else {
+        fail("The fixture is not frontmost at the pointer target")
+    }
+    event.setIntegerValueField(.mouseEventClickState, value: 1)
+    event.post(tap: .cgSessionEventTap)
+}
+
 func clickElement(_ element: AXUIElement, flags: CGEventFlags = [], file: StaticString = #fileID, line: UInt = #line) {
     guard let rect = frame(element), rect.width > 1, rect.height > 1 else {
         fail("no frame for click (\(file):\(line)) id=\(string(element, kAXIdentifierAttribute))")
@@ -209,14 +224,18 @@ func clickElement(_ element: AXUIElement, flags: CGEventFlags = [], file: Static
         guard let event = CGEvent(mouseEventSource: source, mouseType: type,
                                   mouseCursorPosition: point, mouseButton: .left) else { continue }
         event.flags = flags
-        event.postToPid(pid)
+        postPointer(event, at: point)
         Thread.sleep(forTimeInterval: 0.04)
     }
     Thread.sleep(forTimeInterval: 0.3)
 }
 
-func clickID(_ id: String, flags: CGEventFlags = []) {
-    clickElement(requireID(id), flags: flags)
+func clickID(_ id: String) {
+    if id == "host-search" {
+        _ = AXUIElementSetAttributeValue(requireID(id), kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        return
+    }
+    press(requireID(id))
 }
 
 func clickRow(_ name: String, flags: CGEventFlags = []) {
@@ -258,7 +277,7 @@ func drag(from start: CGPoint, to end: CGPoint, steps: Int = 8) {
         let event = CGEvent(mouseEventSource: source, mouseType: type,
                             mouseCursorPosition: point, mouseButton: .left)
         event?.flags = flags
-        event?.postToPid(pid)
+        if let event { postPointer(event, at: point) }
     }
     post(.mouseMoved, start)
     Thread.sleep(forTimeInterval: 0.08)
@@ -330,7 +349,7 @@ func chooseMenuItem(_ title: String, file: StaticString = #fileID, line: UInt = 
 
 func openFilterMenu(_ attribute: String) {
     if find(id: "host-filter-panel", timeout: 1) == nil {
-        clickID("host-filter-toggle")
+        press(requireID("host-filter-toggle"))
         _ = requireID("host-filter-panel")
     }
     clickID("host-filter-\(attribute)")
@@ -482,18 +501,19 @@ func runPhase1() {
     Thread.sleep(forTimeInterval: 0.6)
     expectRows(initialNames, "initial")
     expectHitCount(9, "initial")
+    _ = requireID("host-more-prod-db-01")
     screenshot("00-initial")
     pass("initial host table: \(rowNames().count) rows, count=\(currentHitCount())")
 
     // A. Fold 生产组, then filter env=生产: the folded group must open
     // temporarily even before clearing, and clear restores folding.
-    clickID("group-prod")
+    press(requireID("group-prod"))
     waitUntil("prod folded") { !rowNames().contains("prod-db-01") }
     let foldedNames = ["staging-db", "staging-long", "dev-blank", "dev-box", "edge-ops"]
     expectRows(foldedNames, "folded-prod")
     record("folded-prod", ["rows": rowNames(), "hit_count": currentHitCount()])
 
-    clickID("host-filter-toggle")
+    press(requireID("host-filter-toggle"))
     _ = requireID("host-filter-panel")
     clickID("host-filter-env")
     waitUntil("env menu open") { menuItem(titled: "生产", timeout: 0.2) != nil }
@@ -532,7 +552,7 @@ func runPhase1() {
 
     // Remove one chip: 标签 核心, leaving env+role.
     let chip = requireID("host-filter-chip-tags-核心")
-    clickElement(chip)
+    press(chip)
     expectRows(["prod-db-01", "prod-db-02"], "chip-remove-tags")
     waitUntil("filter active 2 after chip") { filterActiveCount() == 2 }
     record("chip-remove-tags", ["actual": rowNames(), "filter_active_count": filterActiveCount()])
@@ -562,8 +582,8 @@ func runPhase1() {
 
     pressKey(53) // Esc clears non-empty search, leaving the attribute filter
     waitUntil("escape clears search") { searchValue().isEmpty }
-    expectRows(["prod-db-01", "prod-db-02", "prod-web-01"], "esc-search-filter-remains")
-    expectHitCount(3, "esc-search-filter-remains")
+    expectRows(["prod-db-01", "prod-db-02", "prod-web-01", "edge-ops"], "esc-search-filter-remains")
+    expectHitCount(4, "esc-search-filter-remains")
     record("esc-search-filter-remains", ["actual": rowNames(), "hit_count": currentHitCount()])
 
     clickID("host-filter-clear-all")
@@ -597,7 +617,7 @@ func runPhase1() {
     pass("keyboard arrow navigation follows the filtered result set")
 
     // D. Unfold prod, enable display fields, verify full values and narrow window.
-    clickID("group-prod")
+    press(requireID("group-prod"))
     expectRows(initialNames, "prod-unfolded")
     for field in ["环境", "角色", "负责人", "标签"] {
         toggleDisplayField(field)
@@ -645,6 +665,7 @@ func runPhase1() {
 
     // E. Batch selection while filtered: Shift range only selects rendered
     // filtered rows; changing the filter hides one selected host and names it.
+    chooseFilter("env", "生产")
     clickID("host-select-toggle")
     waitUntil("selection mode on") { quickElement("host-select-toggle") != nil }
     clickRow("prod-db-01")

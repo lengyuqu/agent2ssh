@@ -564,6 +564,7 @@ struct HostSidebar: View {
                 Image(systemName: current ? "terminal.fill" : "server.rack")
                     .frame(width: 16)
                     .foregroundStyle(current ? Color.accentColor : .secondary)
+                    .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: compact ? 1 : 2) {
                 Text(host.name).fontWeight(.medium).lineLimit(1)
@@ -577,15 +578,32 @@ struct HostSidebar: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Combine the text only. The adjacent actions menu must remain
+            // a separate keyboard and VoiceOver target.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(selecting
+                                ? L("\(rowLabel(host, sessions: sessions.count, retained: retained, display: displayPreferences))，\(ticked ? L("已选择") : L("未选择"))")
+                                : rowLabel(host, sessions: sessions.count, retained: retained, display: displayPreferences))
+            .accessibilityIdentifier("host-row-\(host.name)")
+            .accessibilityHint(selecting ? L("点按切换选择；Shift 点按选择一段连续主机") : L("双击打开终端，右键查看更多操作"))
+            // The default accessibility action must follow the mode, or a VoiceOver
+            // user pressing a row in selection mode would browse instead of tick —
+            // the mouse gesture and the AX action would disagree.
+            .accessibilityAction(.default) {
+                if selecting { toggle(host) } else { workspace.selected = host.name }
+            }
+            .accessibilityAction(named: Text(L("打开终端"))) { open(host.name, false) }
             Spacer(minLength: 0)
             if !sessions.isEmpty {
                 Text("\(sessions.count)").font(.caption.weight(.medium)).monospacedDigit()
                     .padding(.horizontal, 5).padding(.vertical, 1).background(.quaternary, in: Capsule())
                     .help(L("已打开 \(sessions.count) 个终端"))
+                    .accessibilityHidden(true)
             }
             if retained?.connected == true || retained?.reconnecting == true {
                 Image(systemName: "link").font(.caption).foregroundStyle(retained?.healthy == true ? .green : .orange)
                     .help(L("已为自动化保持 SSH 连接"))
+                    .accessibilityHidden(true)
             }
             // A discoverable "more" entry, so the row's actions are not
             // right-click-only. Hidden while picking hosts: the row's whole
@@ -618,25 +636,9 @@ struct HostSidebar: View {
                 Capsule().fill(Color.accentColor).frame(width: 2.5).padding(.vertical, 4)
             }
         }
-        .accessibilityElement(children: .combine)
-        // The hint must be applied *after* the children are combined. Applied
-        // before, every child inherited it and VoiceOver read the same sentence
-        // once per child; a hint on the combined element is read once.
-        .accessibilityLabel(selecting
-                            ? L("\(rowLabel(host, sessions: sessions.count, retained: retained, display: displayPreferences))，\(ticked ? L("已选择") : L("未选择"))")
-                            : rowLabel(host, sessions: sessions.count, retained: retained, display: displayPreferences))
-        .accessibilityIdentifier("host-row-\(host.name)")
-        .accessibilityHint(selecting ? L("点按切换选择；Shift 点按选择一段连续主机") : L("双击打开终端，右键查看更多操作"))
         .help(selecting ? L("\(host.name) · 点按选择，Shift 点按连续选择")
                         : L("\(host.name) · \(host.address)\n双击打开终端，右键查看更多操作"))
         .contextMenu { rowActions(host) }
-        // The default accessibility action must follow the mode, or a VoiceOver
-        // user pressing a row in selection mode would browse instead of tick —
-        // the mouse gesture and the AX action would disagree.
-        .accessibilityAction(.default) {
-            if selecting { toggle(host) } else { workspace.selected = host.name }
-        }
-        .accessibilityAction(named: Text(L("打开终端"))) { open(host.name, false) }
     }
 
     /// One complete sentence for the combined row: alias, address, live
