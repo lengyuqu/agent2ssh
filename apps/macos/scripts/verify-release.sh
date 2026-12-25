@@ -124,6 +124,7 @@ unpacked="$scratch/unpacked/Agent2SSH Native.app"
 verify_app_icon "$unpacked"
 codesign --verify --deep --strict --verbose=2 "$unpacked" 2>&1 | tee -a "$output/signature.txt"
 diff -qr "$app" "$unpacked"
+/usr/bin/python3 -B "$project/scripts/smoke.py" --app "$unpacked" --first-launch
 unpacked_bundle="$unpacked/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
 unpacked_root="$(localization_resource_root "$unpacked_bundle")"
 unpacked_en="$unpacked_root/en.lproj/Localizable.strings"
@@ -141,6 +142,6 @@ printf 'Localization resources survived archive round-trip: en=%s zh-Hans=%s\n' 
 mv "$scratch/$archive" "$output/$archive"
 (cd "$output" && shasum -a 256 "$archive") | tee "$output/archive-sha256.txt"
 cat <<'EOF' | tee "$output/coverage.txt"
-Covered: Swift tests, loopback SSH and fault smoke, helper provenance (CLI, daemon and MCP), app icon, architecture, ad hoc signatures and archive round-trip.
+Covered: Swift tests, loopback SSH and fault smoke, first launch without a profile, helper provenance (CLI, daemon and MCP), app icon, architecture, ad hoc signatures and archive round-trip.
 Pending manual verification in this job: Finder install, native windows, input sources and system Keychain.
 EOF

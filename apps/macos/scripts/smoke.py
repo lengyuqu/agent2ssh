@@ -126,6 +126,84 @@ def release(process, group=False):
         process.wait(timeout=5)
 
 
+def stop_fixture_daemon(pid):
+    if not pid:
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    for _ in range(60):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    raise RuntimeError("Timed out waiting for the fixture daemon to exit")
+
+
+def fixture_environment(root, profile, addr):
+    home = root / "home"
+    home.mkdir(mode=0o700)
+    # A successful unlock can write a wrap even when automatic reads are off.
+    stub_bin = root / "bin"
+    stub_bin.mkdir(mode=0o700)
+    security = stub_bin / "security"
+    security.write_text("#!/bin/sh\nexit 1\n")
+    security.chmod(0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT2SSH_")} | {
+        "HOME": str(home),
+        "CFFIXED_USER_HOME": str(home),
+        "AGENT2SSH_CONFIG_DIR": str(profile),
+        "AGENT2SSH_DAEMON_ADDR": addr,
+        "AGENT2SSH_AUTO_UNLOCK": "0",
+        "PATH": f"{stub_bin}:{os.environ.get('PATH', os.defpath)}",
+    }
+    for key in ("SSH_AUTH_SOCK", "SSH_AGENT_PID"):
+        env.pop(key, None)
+    return env
+
+
+def first_launch(app):
+    """Start the extracted app with no profile, preinstalled CLI or daemon."""
+    helpers = app / "Contents/Helpers"
+    executable = helpers / "agent2ssh-daemon"
+    if not os.access(executable, os.X_OK):
+        raise RuntimeError(f"Missing or non-executable bundled daemon: {executable}")
+    with tempfile.TemporaryDirectory(prefix="a2s-first-", dir="/private/tmp") as scratch:
+        root = Path(scratch)
+        profile = root / "home/.agent2ssh"
+        with reserve_port() as port:
+            address = f"127.0.0.1:{port.getsockname()[1]}"
+        env = fixture_environment(root, profile, address)
+        env["PATH"] = f"{root / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin"
+        if profile.exists():
+            raise RuntimeError("First-launch profile must not exist")
+        app_process = subprocess.Popen([app / "Contents/MacOS/Agent2SSHNative"], env=env,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pid = None
+        try:
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline:
+                if app_process.poll() is not None:
+                    raise RuntimeError("Native app exited before starting its daemon")
+                pid = fixture_daemon(f"http://{address}", profile)
+                if pid:
+                    break
+                time.sleep(0.1)
+            if not pid:
+                raise RuntimeError("Native app did not start its bundled daemon on a fresh profile")
+            path = subprocess.check_output(["/bin/ps", "-p", str(pid), "-o", "comm="], text=True)
+            if Path(path.strip()).resolve() != executable.resolve():
+                raise RuntimeError("Native app started a daemon outside the application bundle")
+            if profile.stat().st_mode & 0o777 != 0o700:
+                raise RuntimeError("New daemon profile should be private")
+            print("PASS native first launch: missing profile, bundled daemon and matching health")
+        finally:
+            release(app_process)
+            stop_fixture_daemon(pid or fixture_daemon(f"http://{address}", profile))
+
+
 class FaultProxy(ThreadingTCPServer):
     """Close one response after the real daemon processes it, and interrupt only SSE."""
     daemon_threads = True
@@ -217,11 +295,15 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--ui", action="store_true", help="launch the app for interactive testing")
     mode.add_argument("--faults", action="store_true", help="interrupt SSE and drop a successful response")
+    mode.add_argument("--first-launch", action="store_true", help="verify startup with no profile or preinstalled helpers")
     args = parser.parse_args()
     app = args.app.resolve()
     cli = app / "Contents" / "Helpers" / "agent2ssh"
     if not cli.is_file():
         parser.error("Build the native app with scripts/build-app.sh first.")
+    if args.first_launch:
+        first_launch(app)
+        return
 
     # Short, canonical path for the daemon's macOS IPC socket and profile checks.
     with tempfile.TemporaryDirectory(prefix="a2sn-", dir="/private/tmp") as scratch:
@@ -231,26 +313,8 @@ def main():
             daemon_port = daemon_socket.getsockname()[1]
             profile, config = make_fixture(root, ssh_port, extended=args.ui or args.faults)
         addr = f"127.0.0.1:{daemon_port}"
-        home = root / "home"
-        home.mkdir(mode=0o700)
-        # A user can explicitly initialize or unlock in --ui. AUTO_UNLOCK=0
-        # skips automatic reads but does not prevent a successful unlock from
-        # writing a wrap. Keep every security invocation away from Keychain.
-        stub_bin = root / "bin"
-        stub_bin.mkdir(mode=0o700)
-        security = stub_bin / "security"
-        security.write_text("#!/bin/sh\nexit 1\n")
-        security.chmod(0o700)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT2SSH_")} | {
-            "HOME": str(home),
-            "AGENT2SSH_CONFIG_DIR": str(profile),
-            "AGENT2SSH_DAEMON_ADDR": addr,
-            "AGENT2SSH_AUTO_UNLOCK": "0",
-            "PATH": f"{stub_bin}:{os.environ.get('PATH', os.defpath)}",
-            "AGENT2SSH_NATIVE_SMOKE_ROOT": str(root),
-        }
-        for key in ("SSH_AUTH_SOCK", "SSH_AGENT_PID"):
-            env.pop(key, None)
+        env = fixture_environment(root, profile, addr)
+        env["AGENT2SSH_NATIVE_SMOKE_ROOT"] = str(root)
         log = root / "sshd.log"
         with log.open("w") as output:
             sshd = subprocess.Popen(
@@ -308,18 +372,8 @@ def main():
                 relay.server_close()
             if daemon:
                 release(daemon)
-            pid = fixture_daemon(f"http://{addr}", profile)
             try:
-                if pid:
-                    os.kill(pid, signal.SIGTERM)
-                    for _ in range(60):
-                        try:
-                            os.kill(pid, 0)
-                        except ProcessLookupError:
-                            break
-                        time.sleep(0.1)
-                    else:
-                        raise RuntimeError("Timed out waiting for the fixture daemon to exit")
+                stop_fixture_daemon(fixture_daemon(f"http://{addr}", profile))
             finally:
                 release(sshd, group=True)
 

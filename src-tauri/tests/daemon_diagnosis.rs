@@ -181,6 +181,27 @@ fn no_record_and_no_endpoint_reports_not_running() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn fresh_profile_reports_free_lock_without_creating_the_directory() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let home = tempfile::tempdir().unwrap();
+    let profile = home.path().join(".agent2ssh");
+    let report = status_json(&profile, &dead_addr());
+    assert_eq!(report["record"]["state"], "missing");
+    assert_eq!(report["health"]["state"], "inactive");
+    assert_eq!(report["pid_lock"], "free");
+    assert_eq!(report["verdict"], "unverified");
+    assert!(!profile.exists());
+
+    symlink(home.path().join("missing"), &profile).unwrap();
+    assert_eq!(status_json(&profile, &dead_addr())["pid_lock"], "unknown");
+    std::fs::remove_file(&profile).unwrap();
+    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(status_json(&profile, &dead_addr())["pid_lock"], "unknown");
+    assert!(!profile.exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn leftover_instance_does_not_report_not_running_or_suggest_unsafe_cleanup() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("daemon.instance.json"), "partial").unwrap();
