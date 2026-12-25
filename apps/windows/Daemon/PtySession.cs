@@ -51,6 +51,18 @@ internal sealed class PtySession : IDisposable
             return Writable && (bytes.Length == 0 || outgoing.Writer.TryWrite(bytes));
     }
 
+    /// <summary>User-authored input that actually entered the PTY send queue. Protocol replies,
+    /// mouse reports and focus events must keep using Send so they never pollute shell history.</summary>
+    internal bool SendUserInput(byte[] bytes)
+    {
+        lock (sync)
+        {
+            bool queued = Writable && (bytes.Length == 0 || outgoing.Writer.TryWrite(bytes));
+            if (queued && bytes.Length > 0) Vt.AcceptedUserInput(bytes);
+            return queued;
+        }
+    }
+
     internal bool Resize(ushort cols, ushort rows)
     {
         lock (sync)
@@ -180,6 +192,7 @@ internal sealed class PtySession : IDisposable
                 socket.Dispose();
                 stop.Dispose();
             }
+            try { Vt.NotifyConnectionEnded(); } catch { /* Terminal may already be disposed. */ }
         }
     }
 

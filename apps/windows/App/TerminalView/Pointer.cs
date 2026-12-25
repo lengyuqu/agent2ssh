@@ -30,9 +30,11 @@ public sealed partial class MainWindow
         surface.PointerPressed += (_, e) =>
         {
             var point = e.GetCurrentPoint(surface);
+            mousePosition = point.Position;
             if (!point.Properties.IsLeftButtonPressed) return;
             if (pane != currentPane) ActivatePane(pane);
             if (pane != currentPane) return;
+            if (commandPanelMode != null) CloseCommandPanels(false);
             if (terminal == null || frame == null) return;
             FocusTerminal();
             selection = null;
@@ -81,7 +83,12 @@ public sealed partial class MainWindow
         int end = Hit(position);
         if (end == anchor && selection == null) return;
         int first = Math.Min(anchor.Value, end), last = Math.Max(anchor.Value, end);
-        CellWidth Width(int i) => frame.Rows[i / columns - frame.Offset][i % columns].Width;
+        CellWidth Width(int i)
+        {
+            int rawY = i / columns, x = i % columns;
+            int visY = frame.RawRows != null ? Array.FindIndex(frame.RawRows, r => r == rawY) : rawY - frame.Offset;
+            return visY >= 0 && visY < frame.Rows.Length ? frame.Rows[visY][x].Width : CellWidth.Narrow;
+        }
         if (Width(first) == CellWidth.Tail) first--;
         if (Width(last) == CellWidth.Wide) last++;
         selection = (first, last);
@@ -92,7 +99,8 @@ public sealed partial class MainWindow
     {
         int x = Math.Clamp((int)(position.X / cellWidth), 0, columns - 1);
         int y = Math.Clamp((int)(position.Y / cellHeight), 0, rows - 1);
-        return (frame!.Offset + y) * columns + x;
+        int rawRow = frame!.RawRows != null && y < frame.RawRows.Length ? frame.RawRows[y] : frame.Offset + y;
+        return rawRow * columns + x;
     }
 
     private void ReportButton(bool down, Point point)
@@ -114,14 +122,11 @@ public sealed partial class MainWindow
         Refresh();
     }
 
-    private int copyGeneration;
-
-    /// <summary>PW22 / F23. Every terminal copy entry (Ctrl+Shift+C, toolbar, title menu) ends
-    /// here. The text only reaches the clipboard after the daemon's copy-redaction endpoint
-    /// returns `redacted`; any failure keeps the existing clipboard and says so. A stale reply
-    /// from an earlier copy or another pane is discarded instead of overwriting a newer copy.</summary>
+    /// <summary>Selection copy always passes through /redact/clipboard via the shared
+    /// fail-closed coordinator; folded body rows are already excluded by SelectScreen.</summary>
     private async void Copy(object sender, RoutedEventArgs e)
     {
+        if (commandPanelMode != null) CloseCommandPanels(false);
         FocusTerminal();
         if (terminal == null || selection is not { } range) { Bytes.Text = "请先拖选终端文本"; return; }
         string text;
@@ -131,35 +136,13 @@ public sealed partial class MainWindow
                 (ushort)(range.End % columns), (uint)(range.End / columns));
         }
         catch (Exception error) { Bytes.Text = error.Message; return; }
-        int generation = ++copyGeneration;
-        var pane = currentPane;
-        var source = client;
-        if (source == null || !source.Supports("redact.clipboard"))
-        {
-            Bytes.Text = "未复制：当前 daemon 不支持复制脱敏（redact.clipboard）；剪贴板保持不变，不会静默复制原文。";
-            return;
-        }
+
+        Guid sourceId = CopySourceIdFor(terminal);
         Bytes.Text = "正在按复制脱敏规则处理选区…";
-        try
-        {
-            var result = await source.RedactClipboard(text, System.Threading.CancellationToken.None);
-            if (closed || generation != copyGeneration || currentPane != pane || client != source)
-            {
-                if (!closed && generation == copyGeneration)
-                    Bytes.Text = "复制已取消：窗格或 daemon 已切换；剪贴板保持不变。";
-                return;
-            }
-            var data = new DataPackage();
-            data.SetText(result.Redacted);
-            Clipboard.SetContent(data);
-            Bytes.Text = result.Redacted == text
-                ? "已复制选区（已按复制脱敏规则检查，文本未变化）"
-                : "已复制选区（已按复制脱敏规则替换敏感内容）";
-        }
-        catch (Exception error)
-        {
-            if (!closed && generation == copyGeneration && currentPane == pane && client == source)
-                Bytes.Text = $"复制已取消：脱敏失败（{error.Message}）；未写入剪贴板，剪贴板保持不变。";
-        }
+        var result = await CopyRedactedTextAsync(text, sourceId);
+        if (!closed && result.Status != ClipboardCopyStatus.Superseded)
+            Bytes.Text = result.Status == ClipboardCopyStatus.Copied
+                ? $"已复制选区（{result.Message}）"
+                : result.Message;
     }
 }
