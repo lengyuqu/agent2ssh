@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct TerminalFilesView: View {
     let session: TerminalSession
@@ -18,6 +20,7 @@ struct TerminalFilesView: View {
     @State private var focusedSide: FileSide?
     @State private var restarting: TransferFile?
     @State private var listFocus = FileListFocusRegistry()
+    @State private var dropTargetSide: FileSide?
 
     private struct NameAction: Identifiable {
         let side: FileSide
@@ -385,7 +388,24 @@ struct TerminalFilesView: View {
                 }
             }
         }
-
+        .overlay {
+            if dropTargetSide == side {
+                RoundedRectangle(cornerRadius: 4)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .padding(2)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("file-\(side.rawValue)-drop-target")
+            }
+        }
+        .onDrop(of: [.data], delegate: FilePaneDropDelegate(
+            side: side,
+            isTargeted: Binding(
+                get: { dropTargetSide == side },
+                set: { targeted in
+                    if targeted { dropTargetSide = side }
+                    else if dropTargetSide == side { dropTargetSide = nil }
+                }),
+            onDrop: { data in handleDrop(data, targetSide: side) }))
     }
 
     private func unavailableState(_ side: FileSide, error: String, browser: FileBrowser) -> some View {
@@ -492,6 +512,20 @@ struct TerminalFilesView: View {
         // cells keep their own ids underneath it.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-\(side.rawValue)-entry-\(entry.name)")
+        // Dragging an unselected row carries only that row; dragging a row
+        // inside the current selection carries the whole selection.
+        .onDrag {
+            let dragged = browser.selection.contains(entry.id) ? browser.selected : [entry]
+            guard let payload = files.dragPayload(side, entries: dragged, host: session.host),
+                  let data = payload.encode() else { return NSItemProvider() }
+            let provider = NSItemProvider()
+            provider.registerDataRepresentation(forTypeIdentifier: UTType.data.identifier,
+                                                 visibility: .all) { completion in
+                completion(data, nil)
+                return nil
+            }
+            return provider
+        }
         .onTapGesture(count: 2) {
             guard enabled else { return }
             // A directory still enters itself. A regular file now opens the
@@ -529,20 +563,22 @@ struct TerminalFilesView: View {
         }
     }
 
-    /// The column labels. They appear and disappear with their column, so a
-    /// narrow file area never shows a heading with nothing under it.
+    /// The column labels double as independent sort toggles for this side.
+    /// They appear and disappear with their column, so a narrow file area
+    /// never shows a heading with nothing under it.
     private func columnHeader(_ side: FileSide, columns: FileColumnBudget) -> some View {
-        HStack(spacing: 6) {
-            Text(L("名称"))
+        @Bindable var browser = files.browser(side)
+        return HStack(spacing: 6) {
+            sortButton(side, browser: browser, key: .name, label: L("名称"), width: nil, alignment: .leading)
             Spacer(minLength: 4)
             if columns.showsSize {
-                Text(L("大小")).frame(width: 62, alignment: .trailing)
+                sortButton(side, browser: browser, key: .size, label: L("大小"), width: 62, alignment: .trailing)
             }
             if columns.showsType {
                 Text(L("类型")).frame(width: 62, alignment: .leading)
             }
             if columns.showsModified {
-                Text(L("修改时间")).frame(width: 108, alignment: .trailing)
+                sortButton(side, browser: browser, key: .modified, label: L("修改时间"), width: 108, alignment: .trailing)
             }
         }
         .font(.caption2).foregroundStyle(.tertiary)
@@ -550,7 +586,26 @@ struct TerminalFilesView: View {
         .frame(maxWidth: .infinity)
         .background(.quaternary.opacity(0.25))
         .accessibilityIdentifier("file-\(side.rawValue)-columns")
-        .accessibilityHidden(true)
+    }
+
+    private func sortButton(_ side: FileSide, browser: FileBrowser, key: FileSortKey,
+                            label: String, width: CGFloat?, alignment: Alignment) -> some View {
+        let active = browser.sort.key == key
+        let hint = L("按\(label)\(browser.sort.direction.label)")
+        return Button {
+            browser.sort = browser.sort.toggling(key)
+        } label: {
+            HStack(spacing: 2) {
+                Text(label)
+                if active { Text(browser.sort.direction.indicator) }
+            }
+            .frame(width: width, alignment: alignment)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(active ? Color.accentColor : Color.secondary)
+        .help(hint)
+        .accessibilityLabel(hint)
+        .accessibilityIdentifier("file-\(side.rawValue)-sort-\(key.rawValue)")
     }
 
     private func transferButton(_ side: FileSide) -> some View {
@@ -854,17 +909,35 @@ struct TerminalFilesView: View {
         deleting = DeleteAction(side: side, directory: browser.path, entries: entries)
     }
 
-    private func prepareTransfer(_ side: FileSide, entries: [FileEntry]? = nil) {
+    private func prepareTransfer(_ side: FileSide, entries: [FileEntry]? = nil,
+                                 plan prepared: FileTransferPlan? = nil) {
         if preparingManagedBatch { return }
         if parallelTransfers && workspace.supportsShared("sftp.managed_transfers") {
-            prepareManaged(side, entries: entries)
+            prepareManaged(side, entries: prepared?.entries ?? entries)
             return
         }
         do {
-            let plan = try files.plan(side, entries: entries)
+            let plan = try prepared ?? files.plan(side, entries: entries)
             if plan.replacing.isEmpty { files.transfer(plan, host: session.host) }
             else { replacing = plan }
         } catch { files.report(error) }
+    }
+
+    /// A drop goes through the same plan, overwrite confirmation and cancel
+    /// semantics as the transfer buttons. A stale or ineligible drag only
+    /// produces a status note — never a request.
+    private func handleDrop(_ data: Data, targetSide: FileSide) {
+        guard let payload = FileDragPayload.decode(data) else {
+            files.note(L("拖放已失效：无法识别的拖放内容，未发送传输。"))
+            return
+        }
+        let directory = files.browser(targetSide).path
+        do {
+            let plan = try files.planDrop(payload, targetSide: targetSide, dropTargetDirectory: directory)
+            prepareTransfer(targetSide, plan: plan)
+        } catch {
+            files.note(error.localizedDescription)
+        }
     }
 
     private func chooseLocalFolder() {
@@ -880,5 +953,36 @@ struct TerminalFilesView: View {
 
     private static func bytes(_ value: UInt64) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .file)
+    }
+}
+
+/// Receives the in-app drag payload on a pane. The actual gate runs on the
+/// main actor after decoding, so directory or connection changes between the
+/// drag and the callback are always detected against live state.
+private struct FilePaneDropDelegate: DropDelegate {
+    let side: FileSide
+    @Binding var isTargeted: Bool
+    let onDrop: (Data) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [.data])
+    }
+
+    func dropEntered(info: DropInfo) {
+        isTargeted = true
+    }
+
+    func dropExited(info: DropInfo) {
+        isTargeted = false
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        isTargeted = false
+        guard let provider = info.itemProviders(for: [.data]).first else { return false }
+        provider.loadDataRepresentation(forTypeIdentifier: UTType.data.identifier) { data, _ in
+            guard let data else { return }
+            Task { @MainActor in onDrop(data) }
+        }
+        return true
     }
 }
