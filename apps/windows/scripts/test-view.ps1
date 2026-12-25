@@ -481,13 +481,51 @@ function Test-Review {
             Wait-Decision $id '已批准'
             if ((Control-Relay 'counts').$approve -ne 1) { throw 'Approve was replayed after EOF' }
 
+            # WA04 C4: cancel in the confirmation prompt writes zero requests and leaves Gate untouched.
+            Invoke-Button GateAction
+            $gateExplain = $null
+            for ($i = 0; $i -lt 30 -and !$gateExplain; $i++) {
+                $gateExplain = Get-Control GatePromptExplanation
+                if (!$gateExplain) { Wait-Ui 60 }
+            }
+            if (!$gateExplain -or $gateExplain.Current.Name -notlike '*423*' -or $gateExplain.Current.Name -notlike '*desktop*') {
+                throw 'Gate pause confirmation did not explain blocked scope and exemptions'
+            }
+            Invoke-Button CloseButton
+            Wait-Review { (Get-Control GateAction).Current.IsEnabled } 'Gate prompt cancelled back to idle'
+            if ((Control-Relay 'counts').'/gate/pause' -or (Get-Label GateLabel) -notlike '允许执行*') {
+                throw 'Cancelling Gate pause sent a write or changed Gate'
+            }
+            # WA04 C4: explicit HTTP 403 refusal is reported as refused (never fake success, no replay).
+            [void](Control-Relay 'fail?code=403&path=/gate/pause')
+            Invoke-Button GateAction
+            Invoke-Button PrimaryButton
+            Wait-Review { (Get-Label GateNotice) -like '*拒绝*' -and (Get-Label GateNotice) -like '*已重新读取*' } 'Gate 403 refusal notice'
+            if ((Get-Label GateLabel) -notlike '允许执行*' -or (Control-Relay 'counts').'/gate/pause' -ne 0) {
+                throw 'Rejected Gate pause showed success or reached daemon'
+            }
+            # WA04 C4: lost pause reply is read back once, never replayed, and never claims fake ack.
             [void](Control-Relay 'drop?/gate/pause')
             Invoke-Button GateAction
+            Invoke-Button PrimaryButton
             Wait-Review { (Get-Label GateLabel) -like '执行已暂停*' } 'Pause read back after EOF'
             if ((Control-Relay 'counts').'/gate/pause' -ne 1 -or
-                (Get-Label GateNotice) -notlike '*已重新读取*') { throw 'Pause replay or missing read-back status' }
+                (Get-Label GateNotice) -notlike '*已重新读取*' -or (Get-Label GateNotice) -like '*已暂停执行（已重新读取*') {
+                throw 'Pause replay, fake success or missing read-back status'
+            }
+            # Resume with a double-click on confirm: the second click is ignored and only one POST is sent.
             Invoke-Button GateAction
+            $resumeConfirm = $null
+            for ($i = 0; $i -lt 30 -and !$resumeConfirm; $i++) {
+                $resumeConfirm = Get-Control PrimaryButton
+                if (!$resumeConfirm) { Wait-Ui 60 }
+            }
+            if (!$resumeConfirm) { throw 'Gate resume confirmation button missing' }
+            $resumePattern = $resumeConfirm.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $resumePattern.Invoke()
+            try { $resumePattern.Invoke() } catch {}
             Wait-Review { (Get-Label GateLabel) -like '允许执行*' } 'Gate active after fault test'
+            if ((Control-Relay 'counts').'/gate/resume' -ne 1) { throw 'Double-click resume sent more than one POST' }
             Invoke-Button ActivityTab
             Wait-Review { (Get-Label DaemonActivity) -like '*事件流已恢复*事件流中断*' } 'Visible gap and recovery markers'
             Write-Host 'PASS real SSE cut and recovery, lost approve/pause replies, one POST each and read-back'
@@ -567,11 +605,13 @@ function Test-Review {
         Write-Host 'PASS external exec approval, repeated click, rejection, expiry and external decision'
 
         Invoke-Button GateAction
+        Invoke-Button PrimaryButton
         Wait-Review { (Get-Label GateLabel) -like '执行已暂停*' } 'Gate pause'
         $response = (Start-Exec 'echo W4CHECK_paused').GetAwaiter().GetResult()
         try { if ([int]$response.StatusCode -ne 423) { throw "Expected HTTP 423 while paused, got $($response.StatusCode)" } }
         finally { $response.Dispose() }
         Invoke-Button GateAction
+        Invoke-Button PrimaryButton
         Wait-Review { (Get-Label GateLabel) -like '允许执行*' -and (Get-Control GateAction).Current.IsEnabled } 'Gate resume'
         Write-Host 'PASS pause blocks a new request, resume reads back active'
 

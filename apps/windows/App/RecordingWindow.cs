@@ -33,10 +33,23 @@ public sealed partial class RecordingWindow : Window
     private double lastFed;
     private double speed = 1;
     private bool playing, closed;
+    private static readonly HashSet<RecordingWindow> openWindows = new();
+
+    internal static int OpenCount => openWindows.Count;
+
+    internal static void CloseAll()
+    {
+        foreach (var window in openWindows.ToArray())
+        {
+            try { window.Close(); } catch { }
+        }
+        openWindows.Clear();
+    }
 
     internal RecordingWindow(RecordingInfo info, string body)
     {
         InitializeComponent();
+        openWindows.Add(this);
         Title = $"回放 · {info.Host}";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
@@ -73,7 +86,7 @@ public sealed partial class RecordingWindow : Window
         clock.Tick += (_, _) => Advance();
         PlayPause.Click += (_, _) => TogglePlay();
         Scrubber.ValueChanged += (_, args) => Seek(args.NewValue);
-        Closed += (_, _) => { closed = true; clock.Stop(); vt.Dispose(); surface.Dispose(); };
+        Closed += (_, _) => { openWindows.Remove(this); closed = true; clock.Stop(); vt.Dispose(); surface.Dispose(); };
     }
 
     private static string ForwardMetrics(long bytes) => ForwardStatus.Bytes(bytes);

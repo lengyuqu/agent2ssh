@@ -48,11 +48,31 @@ internal sealed class SnippetRunWindow : Window
     private SharedHostRoute? previewRoute;
     private string? previewKey;
     private Snippet? previewExpected;
-    private bool busy, closed;
+    private bool busy, closed, executingRun, submissionSent, previewingRun, unconfirmedExecution, allowClose, closePromptActive;
+    private Guid? lastRunId;
+    private static Guid? lastKnownRunId;
+    private static string? unconfirmedSnippetName, unconfirmedTarget, unconfirmedInstance;
+    internal static SnippetRunWindow? Open => open;
+    internal static string? RecoverableSnippetFor(string identityKey) =>
+        identityKey.Length > 0 && unconfirmedInstance == identityKey ? unconfirmedSnippetName : null;
 
     internal static void Show(DaemonClient client, HostEntry[] hosts, HostProxy[] proxies, Snippet snippet, string? selectedHost)
     {
-        open?.Close();
+        if (open is { } existing)
+        {
+            // Never overwrite a window whose execution/preview is in flight or outcome is unknown.
+            if (existing.executingRun || existing.previewingRun || existing.unconfirmedExecution)
+            {
+                existing.Activate();
+                existing.SetStatus(existing.unconfirmedExecution
+                    ? "当前窗口有尚未确认的执行结果；请先核对主机/审计并关闭本窗口后再发起新执行。"
+                    : "当前窗口正在预览或执行中，请等待完成后操作；未覆盖原窗口。");
+                return;
+            }
+            existing.allowClose = true;
+            existing.Close();
+            if (ReferenceEquals(open, existing)) open = null;
+        }
         var window = new SnippetRunWindow(client, hosts, proxies, snippet, selectedHost);
         open = window;
         window.Activate();
@@ -62,8 +82,13 @@ internal sealed class SnippetRunWindow : Window
     {
         var existing = open;
         open = null;
+        if (existing != null) existing.allowClose = true;
         existing?.Close();
     }
+
+    internal SnippetRunLifecycle LifecycleSnapshot =>
+        new(executingRun && submissionSent, unconfirmedExecution, previewingRun, snippet.Name,
+            lastRunId ?? lastKnownRunId, hostBox.SelectedItem as string ?? unconfirmedTarget);
 
     private static SolidColorBrush Brush(byte r, byte g, byte b, byte a) => new(Windows.UI.Color.FromArgb(a, r, g, b));
 
@@ -165,8 +190,39 @@ internal sealed class SnippetRunWindow : Window
         Grid.SetRow(footer, 5);
         root.Children.Add(footer);
         Content = root;
+        AppWindow.Closing += ProtectSnippetOnClose;
         Closed += (_, _) => { closed = true; if (ReferenceEquals(open, this)) open = null; };
+        if (unconfirmedInstance == client.IdentityKey && unconfirmedSnippetName == snippet.Name)
+        {
+            unconfirmedExecution = true;
+            SetStatus($"上次执行结果未确认（片段「{snippet.Name}」可能已在 {unconfirmedTarget} 生效）；不会自动重发，请先核对主机与审计。");
+        }
         UpdateButtons();
+    }
+
+    private async void ProtectSnippetOnClose(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (allowClose || (!(executingRun && submissionSent) && !unconfirmedExecution)) return;
+        args.Cancel = true;
+        if (closePromptActive) return;
+        closePromptActive = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = Content.XamlRoot,
+                Title = "片段执行结果尚未确认",
+                Content = $"片段「{snippet.Name}」可能已发送并在 {hostBox.SelectedItem as string} 执行。关闭窗口不会中止远端已下发的命令；不会自动重发，重开窗口会保留核对提示。" +
+                    (lastRunId is { } runId ? $"最近一次运行 ID：{runId:D}。" : ""),
+                PrimaryButtonText = "仍然关闭",
+                CloseButtonText = "继续查看",
+                DefaultButton = ContentDialogButton.Close
+            };
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            allowClose = true;
+            Close();
+        }
+        finally { closePromptActive = false; }
     }
 
     private Dictionary<string, string> CurrentParams()
@@ -206,7 +262,7 @@ internal sealed class SnippetRunWindow : Window
         bool current = previewExpected != null && previewRoute != null && previewKey == CurrentKey(host, values);
         previewButton.IsEnabled = !busy && inputValid;
         runButton.IsEnabled = !busy && inputValid && current;
-        closeButton.IsEnabled = !busy;
+        closeButton.IsEnabled = !closePromptActive;
         if (!busy)
         {
             if (missing != null) SetStatus(missing);
@@ -226,6 +282,7 @@ internal sealed class SnippetRunWindow : Window
         if (route == null) { SetStatus("主机或跳板/代理配置无法解析，无法预览。"); return; }
         string key = CurrentKey(host, values);
         busy = true;
+        previewingRun = true;
         InvalidatePreview();
         SetStatus("正在预览…");
         UpdateButtons();
@@ -260,6 +317,7 @@ internal sealed class SnippetRunWindow : Window
         finally
         {
             busy = false;
+            previewingRun = false;
             if (!closed) UpdateButtons();
         }
     }
@@ -277,6 +335,9 @@ internal sealed class SnippetRunWindow : Window
         previewKey = null;
         previewExpected = null;
         busy = true;
+        executingRun = true;
+        submissionSent = false;
+        unconfirmedExecution = false;
         SetStatus("正在执行…");
         UpdateButtons();
         try
@@ -289,7 +350,14 @@ internal sealed class SnippetRunWindow : Window
                 SetStatus("主机、跳板或代理配置已变化，未执行；请重新选择目标并预览。");
                 return;
             }
+            if (closed) return;
+            submissionSent = true;
             var response = await client.RunSnippet(snippet, host, values, expected, force, CancellationToken.None);
+            lastRunId = response.RunId;
+            lastKnownRunId = response.RunId;
+            unconfirmedExecution = false;
+            if (unconfirmedSnippetName == snippet.Name && unconfirmedInstance == client.IdentityKey)
+            { unconfirmedSnippetName = null; unconfirmedTarget = null; unconfirmedInstance = null; }
             if (closed) return;
             resultBox.Text = RenderResponse(response);
             AutomationProperties.SetHelpText(resultBox, resultBox.Text);
@@ -297,19 +365,41 @@ internal sealed class SnippetRunWindow : Window
         }
         catch (ManagementResultUnknownException)
         {
-            if (!closed) SetStatus("执行结果待确认；请求可能已发送并生效，不会自动重发，请先核对主机与审计状态。");
+            if (submissionSent)
+            {
+                unconfirmedExecution = true;
+                unconfirmedSnippetName = snippet.Name;
+                unconfirmedTarget = host;
+                unconfirmedInstance = client.IdentityKey;
+            }
+            if (!closed) SetStatus($"执行结果待确认；请求可能已发送并生效，不会自动重发，请先核对主机与审计状态。" +
+                (lastRunId is { } prior ? $"最近一次已确认运行 ID：{prior:D}。" : ""));
         }
-        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
+        catch (HttpRequestException ex) when (ex.StatusCode.HasValue)
         {
-            if (!closed) SetStatus($"片段定义可能已变化或运行被拒绝（409）· {SharedCoreModel.ErrorText(ex)}；未执行，请刷新片段并重新预览。");
+            unconfirmedExecution = false;
+            if (unconfirmedSnippetName == snippet.Name && unconfirmedInstance == client.IdentityKey)
+            { unconfirmedSnippetName = null; unconfirmedTarget = null; unconfirmedInstance = null; }
+            if (!closed) SetStatus(ex.StatusCode == HttpStatusCode.Conflict
+                ? $"片段定义可能已变化或运行被拒绝（409）· {SharedCoreModel.ErrorText(ex)}；未执行，请刷新片段并重新预览。"
+                : $"片段执行被 daemon 拒绝 · {SharedCoreModel.ErrorText(ex)}；未显示为成功。");
         }
         catch (Exception ex)
         {
-            if (!closed) SetStatus($"执行失败 · {SharedCoreModel.ErrorText(ex)}");
+            if (submissionSent)
+            {
+                unconfirmedExecution = true;
+                unconfirmedSnippetName = snippet.Name;
+                unconfirmedTarget = host;
+                unconfirmedInstance = client.IdentityKey;
+            }
+            if (!closed) SetStatus($"执行失败且结果可能未确认 · {SharedCoreModel.ErrorText(ex)}；不会自动重发，请先核对。");
         }
         finally
         {
             busy = false;
+            executingRun = false;
+            submissionSent = false;
             if (!closed) UpdateButtons();
         }
     }

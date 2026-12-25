@@ -8,6 +8,7 @@ import pathlib
 import socket
 import sys
 import threading
+import urllib.parse
 
 
 class Relay(http.server.BaseHTTPRequestHandler):
@@ -16,6 +17,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
     posts = collections.Counter()
     interrupted = False
     drop_next = None
+    fail_next = None
 
     def log_message(self, *_args):
         pass
@@ -47,6 +49,13 @@ class Relay(http.server.BaseHTTPRequestHandler):
             with self.lock:
                 cls.drop_next = self.path.removeprefix("/__fixture/drop?")
             self.reply(200, b'{"ok":true}')
+        elif self.path.startswith("/__fixture/fail?"):
+            # /__fixture/fail?code=403&path=/gate/pause : next matching POST is refused by the
+            # fixture itself (never forwarded to the daemon), verifying explicit-refusal handling.
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            with self.lock:
+                cls.fail_next = (int(query["code"][0]), query["path"][0])
+            self.reply(200, b'{"ok":true}')
         else:
             self.forward()
 
@@ -73,6 +82,13 @@ class Relay(http.server.BaseHTTPRequestHandler):
         cls = type(self)
         headers = {key: self.headers[key] for key in ("Authorization", "Content-Type", "Accept") if key in self.headers}
         body = self.request_body()
+        if self.command == "POST":
+            with self.lock:
+                if cls.fail_next is not None and self.path == cls.fail_next[1]:
+                    status, _ = cls.fail_next
+                    cls.fail_next = None
+                    self.reply(status, json.dumps({"error": f"fixture forced HTTP {status}", "code": "fixture_forced"}).encode())
+                    return
         upstream = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=45)
         is_stream = self.path == "/events/stream"
         try:

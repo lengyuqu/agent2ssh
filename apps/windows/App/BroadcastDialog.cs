@@ -123,8 +123,9 @@ public sealed partial class MainWindow
         bool sending = false;
         confirm.Click += async (_, _) =>
         {
-            if (plan == null || sending) return;
+            if (plan == null || sending || exiting || closed) return;
             sending = true;
+            broadcastSending = true;
             try
             {
                 // Re-check the identity of what is about to be sent against what was previewed.
@@ -155,15 +156,16 @@ public sealed partial class MainWindow
                 // A reply that never arrived is indeterminate: the batch may already be in
                 // flight, so this does not re-enable the button. Re-preview to send again.
                 if (error is System.Net.Http.HttpRequestException { StatusCode: null }
-                    or OperationCanceledException)
+                    or OperationCanceledException or ManagementResultUnknownException)
                 {
+                    broadcastUnconfirmed = true;
                     notice.Text += " · 结果未确认，请重新预览后再决定是否重发";
                     plan = null;
                     generation++;
                 }
                 else confirm.IsEnabled = true;
             }
-            finally { sending = false; }
+            finally { sending = false; broadcastSending = false; }
         };
 
         broadcastBusy = true;

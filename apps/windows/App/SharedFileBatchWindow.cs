@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,22 +37,46 @@ internal sealed class SharedFileBatchWindow : Window
     private readonly Button closeButton = new() { Content = "关闭" };
     private readonly List<(TerminalFileEntry Entry, TextBlock Outcome, TextBlock Detail)> rowViews = [];
     private Guid? batchId;
-    private bool busy, closed;
+    private bool busy, closed, submittingBatch, unconfirmedBatch, batchKnownRunning, batchFinishedState, allowClose, closePromptActive;
+    private static Guid? recoverableBatchId;
+    internal static SharedFileBatchWindow? Open => open;
+    private static string? recoverableInstance;
+    internal static Guid? RecoverableBatchFor(string identityKey) =>
+        identityKey.Length > 0 && recoverableInstance == identityKey ? recoverableBatchId : null;
 
     internal static void Show(DaemonClient client, SharedHostRoute route, string directory, TerminalFileEntry[] entries)
     {
-        open?.Close();
+        if (open is { } existing)
+        {
+            // Never overwrite a window whose batch is still submitting or whose outcome is unknown.
+            if (existing.submittingBatch || (existing.unconfirmedBatch && !existing.batchKnownRunning))
+            {
+                existing.Activate();
+                existing.SetStatus($"已有批处理窗口正在提交或结果待核对（批次 ID {(existing.batchId is { } id ? id.ToString("D") : "—")}）；未覆盖该窗口，不会自动重发。");
+                return;
+            }
+            existing.allowClose = true;
+            existing.Close();
+            if (ReferenceEquals(open, existing)) open = null;
+        }
         var window = new SharedFileBatchWindow(client, route, directory, entries);
         open = window;
         window.Activate();
     }
 
+    /// <summary>Force-close is used by daemon change and the confirmed main-window exit flow.</summary>
     internal static void CloseIfOpen()
     {
         var existing = open;
         open = null;
+        if (existing != null) existing.allowClose = true;
         existing?.Close();
     }
+
+    internal SharedFileBatchLifecycle LifecycleSnapshot =>
+        new(busy, submittingBatch, batchId, batchFinishedState, unconfirmedBatch);
+
+    internal bool DaemonBatchContinues => batchId != null && batchKnownRunning && !submittingBatch && !unconfirmedBatch;
 
     private static SolidColorBrush Brush(byte r, byte g, byte b, byte a) => new(Windows.UI.Color.FromArgb(a, r, g, b));
 
@@ -156,8 +181,40 @@ internal sealed class SharedFileBatchWindow : Window
         Grid.SetRow(footer, 5);
         root.Children.Add(footer);
         Content = root;
+        AppWindow.Closing += ProtectBatchOnClose;
         Closed += (_, _) => { closed = true; if (ReferenceEquals(open, this)) open = null; };
+        if (recoverableBatchId is { } savedId && recoverableInstance == client.IdentityKey)
+        {
+            batchId = savedId;
+            unconfirmedBatch = true;
+            queryButton.Visibility = Visibility.Visible;
+            SetStatus($"已恢复未确认批次（批次 ID {savedId:D}）；不会自动重发，请点「查询批次」只读核对实际结果。");
+        }
         UpdateButtons();
+    }
+
+    private async void ProtectBatchOnClose(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (allowClose || (!submittingBatch && !unconfirmedBatch)) return;
+        args.Cancel = true;
+        if (closePromptActive) return;
+        closePromptActive = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = Content.XamlRoot,
+                Title = "批处理提交或结果尚未确认",
+                Content = $"批处理可能已发送并生效（批次 ID {(batchId is { } id ? id.ToString("D") : "—")}）。关闭窗口不会取消 daemon 上的批次，重开后仍可按该批次 ID 查询；不会自动重发。",
+                PrimaryButtonText = "仍然关闭",
+                CloseButtonText = "继续查看",
+                DefaultButton = ContentDialogButton.Close
+            };
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            allowClose = true;
+            Close();
+        }
+        finally { closePromptActive = false; }
     }
 
     private void SetStatus(string text)
@@ -172,7 +229,7 @@ internal sealed class SharedFileBatchWindow : Window
         actionPicker.IsEnabled = !busy && batchId == null;
         queryButton.Visibility = batchId != null ? Visibility.Visible : Visibility.Collapsed;
         queryButton.IsEnabled = !busy && batchId != null;
-        closeButton.IsEnabled = !busy;
+        closeButton.IsEnabled = !closePromptActive;
         batchLabel.Text = batchId is { } id ? $"批次 ID {id:D}" : "";
     }
 
@@ -217,28 +274,52 @@ internal sealed class SharedFileBatchWindow : Window
             }).ToArray();
             SetStatus("正在执行批处理…");
             UpdateButtons();
+            submittingBatch = true;
+            UpdateButtons();
             var report = await client.RunSftpBatch(new SftpBatchRequest(hostAlias, items, BatchId: id), CancellationToken.None);
+            unconfirmedBatch = false;
+            batchKnownRunning = !report.Finished;
+            batchFinishedState = report.Finished;
+            if (report.Finished) { recoverableBatchId = null; recoverableInstance = null; }
+            else { recoverableBatchId = id; recoverableInstance = client.IdentityKey; }
             if (closed) return;
             ApplyReport(report);
         }
         catch (DaemonInstanceChangedException)
         {
+            if (submittingBatch) { unconfirmedBatch = true; batchKnownRunning = false; }
             if (!closed) SetStatus("daemon 实例或认证已变化，请关闭窗口并重新打开后再试；本次不会自动重发。");
         }
         catch (ManagementResultUnknownException)
         {
-            if (!closed) SetStatus($"批处理结果待确认；批次 ID {batchId:D}，不会自动重发，请点「查询批次」核对。");
+            unconfirmedBatch = true;
+            batchKnownRunning = false;
+            if (batchId is { } pendingId)
+            {
+                recoverableBatchId = pendingId;
+                recoverableInstance = client.IdentityKey;
+            }
+            if (!closed) SetStatus($"批处理结果待确认；批次 ID {batchId:D}，不会自动重发，请点「查询批次」核对。关闭窗口后重开仍可恢复该批次 ID。");
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode.HasValue)
+        {
+            unconfirmedBatch = false;
+            batchKnownRunning = false;
+            if (!closed) SetStatus($"批处理请求被 daemon 拒绝 · {SharedCoreModel.ErrorText(ex)}；未显示为成功，可点「查询批次」核对批次 ID。");
         }
         catch (Exception ex)
         {
-            if (!closed) SetStatus($"批处理失败 · {SharedCoreModel.ErrorText(ex)}");
+            unconfirmedBatch = true;
+            if (!closed) SetStatus($"批处理失败且结果未确认 · {SharedCoreModel.ErrorText(ex)}；不会自动重发，请查询批次核对。");
         }
         finally
         {
+            submittingBatch = false;
             busy = false;
             if (!closed) UpdateButtons();
         }
     }
+
 
     private async Task QueryBatch()
     {
@@ -249,6 +330,11 @@ internal sealed class SharedFileBatchWindow : Window
         {
             SetStatus("正在查询批次结果…");
             var report = await client.SftpBatchStatus(id, CancellationToken.None);
+            unconfirmedBatch = false;
+            batchKnownRunning = !report.Finished;
+            batchFinishedState = report.Finished;
+            if (report.Finished) { recoverableBatchId = null; recoverableInstance = null; }
+            else { recoverableBatchId = id; recoverableInstance = client.IdentityKey; }
             if (closed) return;
             ApplyReport(report);
         }
