@@ -3276,7 +3276,6 @@
 "新建终端标签页（可为当前主机新建或选择其他主机）  ⌘T" = "New terminal tab (current host or choose another host)  ⌘T";
 "还没有保存的主机" = "No saved hosts yet";
 "搜索主机…  ⌘F" = "Search Hosts…  ⌘F";
-"新增主机…" = "Add Host…";
 "收起侧栏与辅助面板，专注终端操作" = "Collapse sidebars and auxiliary panels to focus on the terminal";
 "文件与传输" = "Files and Transfers";
 "升序" = "Ascending";
