@@ -182,8 +182,9 @@ struct SharedTasksView: View {
             if let batchLookupMessage { Text(batchLookupMessage).foregroundStyle(.orange).font(.caption).textSelection(.enabled) }
             if let batchLookup {
                 ForEach(Array(batchLookup.results.enumerated()), id: \.offset) { _, row in
-                    Text(row.host + " · " + (row.task?.statusTitle ?? L("结果不可用，可能已执行")) +
-                         ((row.task?.id ?? row.taskId).map { " · " + $0 } ?? ""))
+                    let status = row.task?.statusTitle ?? L("结果不可用，可能已执行")
+                    let suffix = (row.task?.id ?? row.taskId).map { " · " + $0 } ?? ""
+                    Text("\(row.host) · \(status)\(suffix)")
                         .font(.caption).textSelection(.enabled)
                 }
                 Text(L("只读查询；不可用不代表未执行，请勿重发。"))
@@ -562,10 +563,12 @@ struct ManagedTransfersView: View {
     }
 
     private func transferRow(_ row: ManagedTransfer) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let operation = row.operation
+        let isExchange = operation.operation == "exchange"
+        let icon = isExchange ? "arrow.left.arrow.right" : (operation.operation == "upload" ? "arrow.up" : "arrow.down")
+        return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Label(row.host, systemImage: row.operation.operation == "exchange" ? "arrow.left.arrow.right" :
-                    (row.operation.operation == "upload" ? "arrow.up" : "arrow.down"))
+                Label(row.host, systemImage: icon)
                 Spacer()
                 Text(row.statusTitle).foregroundStyle(row.status == "unknown" ? .orange : .secondary)
                 if row.canPause {
@@ -584,8 +587,10 @@ struct ManagedTransfersView: View {
             if row.status == "running" {
                 Text("\(Int(row.bytesPerSecond).formatted()) B/s").font(.caption)
             }
-            if row.operation.operation == "exchange" {
-                Text(row.host + " · " + row.operation.path + " → " + (row.operation.destinationHost ?? "") + " · " + (row.operation.destinationPath ?? ""))
+            if isExchange {
+                let origin = "\(row.host) · \(operation.path)"
+                let destination = "\(operation.destinationHost ?? "") · \(operation.destinationPath ?? "")"
+                Text("\(origin) → \(destination)")
                     .font(.caption.monospaced()).textSelection(.enabled)
                 if let phase = row.phase {
                     Text(phase == "downloading" ? L("源端下载") : L("目标端上传"))
