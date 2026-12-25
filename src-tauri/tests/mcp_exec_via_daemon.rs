@@ -1883,6 +1883,62 @@ fn wait_for_dial(rig: &Rig) {
 }
 
 #[test]
+fn bound_exec_and_background_tasks_share_only_the_matching_transport() {
+    let Some(mut rig) = Rig::new("auto-bound") else {
+        return;
+    };
+    let path = rig.daemon.dir.join("hosts.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let route = json!({"profiles": config["hosts"], "proxies": []});
+    let post =
+        |rig: &Rig, path: &str, body: Value| rig.api_with(reqwest::Method::POST, path, Some(body));
+    let single = json!({"host":"fixture", "command":"printf bound", "expected_route":route});
+    let result: Value = post(&rig, "/exec", single.clone())
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(result["stdout"], "bound");
+
+    let batch = json!({"hosts":["fixture"], "command":"printf batch", "expected_routes":[route]});
+    let result: Value = post(&rig, "/exec-multi", batch.clone())
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(result["results"][0]["result"]["stdout"], "batch");
+
+    let task: Value = post(&rig, "/tasks", single.clone())
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    let id = task["task_id"].as_str().unwrap();
+    assert_eq!(
+        wait_task(&mut rig, id, Duration::from_secs(15))["status"],
+        "succeeded"
+    );
+    assert_eq!(rig.proxy.accepted(), 1);
+    assert_eq!(auto_metrics(&rig)["reused_channels"], 2);
+
+    // An old confirmation must fail even while its former transport is warm.
+    let target = target().unwrap();
+    let other = Proxy::start(&target.host, target.port);
+    config["hosts"][0]["port"] = json!(other.port);
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    for (path, body) in [("/exec", single), ("/exec-multi", batch)] {
+        let response = post(&rig, path, body);
+        assert_eq!(response.status(), reqwest::StatusCode::CONFLICT, "{path}");
+        let error: Value = response.json().unwrap();
+        assert_eq!(error["code"], "route_changed", "{error}");
+    }
+    assert_eq!(rig.proxy.accepted(), 1);
+    assert_eq!(other.accepted(), 0);
+    batch3_value(rig.call(1, "ssh_exec", exec_args("printf current")));
+    assert_eq!(other.accepted(), 1);
+}
+
+#[test]
 fn automatic_reuse_twenty_execs_and_sftp_across_mcp_processes() {
     let Some(mut rig) = Rig::new("auto-twenty") else {
         return;
