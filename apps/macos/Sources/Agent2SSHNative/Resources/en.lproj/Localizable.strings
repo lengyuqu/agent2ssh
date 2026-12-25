@@ -3279,3 +3279,15 @@
 "新增主机…" = "Add Host…";
 "收起侧栏与辅助面板，专注终端操作" = "Collapse sidebars and auxiliary panels to focus on the terminal";
 "文件与传输" = "Files and Transfers";
+"升序" = "Ascending";
+"降序" = "Descending";
+"按%@%@" = "Sort by %@, %@";
+"拖放已失效：不属于此文件面板，未发送传输。" = "Stale drop: this file panel does not own the drag. No transfer was sent.";
+"拖放已失效：连接已换代，未发送传输。" = "Stale drop: the connection changed. No transfer was sent.";
+"拖放已失效：只能在同一面板的两栏之间传输。" = "Stale drop: transfers are only supported between the two columns of one panel. No transfer was sent.";
+"拖放已失效：目录尚未就绪或正在传输，未发送传输。" = "Stale drop: a directory is not ready or a transfer is running. No transfer was sent.";
+"拖放已失效：源目录已改变，未发送传输。" = "Stale drop: the source directory changed. No transfer was sent.";
+"拖放已失效：目标目录已改变，未发送传输。" = "Stale drop: the destination directory changed. No transfer was sent.";
+"拖放已失效：源文件已不在列表中，未发送传输。" = "Stale drop: a source file is no longer listed. No transfer was sent.";
+"拖放已失效：包含不可传输的项目，未发送传输。" = "Stale drop: an item cannot be transferred. No transfer was sent.";
+"拖放已失效：无法识别的拖放内容，未发送传输。" = "Stale drop: unrecognized drag content. No transfer was sent.";
