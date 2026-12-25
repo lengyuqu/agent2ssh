@@ -17,7 +17,7 @@ Agent2SSH is a local SSH workspace for operators, agents, and scripts. The nativ
 | `src-tauri/src/highlight.rs` | Terminal highlight rules in `highlight_rules.json` — persistence only; the ANSI decoration happens in the frontend xterm.js layer, never in the PTY byte stream |
 | `src-tauri/src/session.rs` | Persistent PTY sessions |
 | `src-tauri/src/forward.rs` | SSH port forward tunnel management |
-| `src-tauri/src/connection.rs` | Retained embedded SSH connection management with keepalive/health/auto-reconnect supervisor (K5), `lease_session` (lends a healthy retained connection to an exec) and `~/.ssh/config` parser |
+| `src-tauri/src/connection.rs` | SSH connection reuse for exec and SFTP (`open_operation`), with on-demand daemon handshakes, idle expiry and explicit retention with keepalive and reconnect (K5) |
 | `src-tauri/src/secrets.rs` | App-managed encrypted credential store (K1): Argon2id master-password KDF + AES-256-GCM in `secrets.enc`; disk holds only a reference marker, no OS keychain |
 | `src-tauri/src/sftp_transfer.rs` | SFTP transfer cancellation registry + cancellable copy + resume-offset logic (K6) |
 | `src-tauri/src/telemetry.rs` | Opt-in, local-only crash/usage telemetry, off by default (K10) |
@@ -168,7 +168,7 @@ Runtime SSH transport and local Ed25519 key generation do not depend on system `
 | WebSocket `/terminal` and REST/MCP/Tauri PTY sessions | Embedded `russh` terminal worker |
 | HTTP CONNECT / SOCKS5 proxy connections | Embedded TCP proxy handshake before SSH session handshake |
 | Jump-host / ProxyJump-style connections | Embedded `direct-tcpip` bastion channel |
-| Connection status/connect/disconnect | Retained embedded `russh` sessions; an SSH exec to a retained host borrows the session and opens a channel on it (`connection::lease_session`, falling back to a connection of its own) |
+| Connection status/connect/disconnect | The daemon shares authenticated `russh` connections across exec and SFTP. Each operation opens a separate channel. Explicitly retained connections use the supervisor, automatic connections expire after 120 idle seconds. |
 | Local and remote port forwards | Embedded `direct-tcpip` forwarding |
 | Local SSH key generation | Embedded Rust key generator + OS CSPRNG |
 | Daemon process status/stop and health check | Rust process APIs + Rust HTTP client |

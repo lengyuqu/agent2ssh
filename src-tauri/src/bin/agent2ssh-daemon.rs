@@ -1765,6 +1765,7 @@ async fn health() -> Json<serde_json::Value> {
 
 async fn metrics() -> Json<serde_json::Value> {
     Json(serde_json::json!({
+        "ssh_auto_reuse": agent2ssh::connection::auto_reuse_metrics(),
         "requests_total": REQUEST_COUNT.load(Ordering::Relaxed),
         "exec_total": EXEC_COUNT.load(Ordering::Relaxed),
         "exec_blocked_total": EXEC_BLOCKED_COUNT.load(Ordering::Relaxed),
@@ -9038,6 +9039,7 @@ async fn main() -> anyhow::Result<()> {
     let prompt_waiter = agent2ssh::prompt_waiter::PromptWaiter::new();
     agent2ssh::embedded_ssh::set_prompt_waiter(prompt_waiter.clone());
     let shutdown = agent2ssh::ws_drain::ShutdownToken::new();
+    agent2ssh::connection::start_daemon_connections(shutdown.clone()).await;
     DAEMON_SHUTDOWN
         .set(shutdown.clone())
         .map_err(|_| anyhow::anyhow!("daemon shutdown already initialized"))?;
@@ -9462,6 +9464,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("WebSocket handlers did not finish before shutdown deadline");
     }
 
+    agent2ssh::connection::close_daemon_connections().await;
     #[cfg(target_os = "macos")]
     let pid_removed = {
         identity_task.abort();

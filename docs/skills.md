@@ -258,14 +258,15 @@ Agent2SSH can retain embedded SSH sessions for faster connection checks and prec
 - Use `ssh_connect` to pre-establish a connection, `ssh_disconnect` to tear one down
 - Jump-host connections use the same embedded direct-tcpip bastion channel as exec, SFTP, terminal, sessions, and forwards
 
-**`ssh_exec` reuses a retained connection.** After `ssh_connect` to a host, every `ssh_exec` to it in the same process opens a channel on that connection instead of a new one — no TCP connect, key exchange or authentication, and for a host behind a jump host none of the chain either. Measured against a local sshd, a call went from about 240 ms to about 30 ms; the saving grows with network latency and with every jump host. The rules:
+**The daemon reuses connections automatically.** The first authorized SSH command or SFTP operation opens the connection. Later operations on the same host share it across MCP processes, including the jump chain. Concurrent first requests share one handshake.
 
-- **Opt-in.** Only a host that was explicitly retained is ever reused; a host that was never `ssh_connect`ed behaves exactly as before. Retained connections are process-local, so this applies to the process that ran `ssh_connect` (the MCP server, the daemon, the desktop app) — separate CLI invocations never share one.
-- **Concurrent.** Calls on one retained connection run in parallel as separate channels. A call that times out closes only its own channel and never takes the connection down for the others.
-- **Never worse than before.** If the retained connection is unhealthy, reconnecting, made for a host profile that has since changed (address, port, user, key, jump host, proxy), cannot open a channel within 5 seconds, or is already at the server's channel limit (`MaxSessions`, 10 on OpenSSH by default), that call quietly connects for itself. This is decided before the command is sent, so a command is never run twice.
+- **Idle lifetime.** The daemon retains up to 16 automatic connections for 120 seconds after the last borrower finishes. It evicts the least recently used idle connection first. If all slots are busy, the operation uses an independent connection. Set `AGENT2SSH_AUTO_REUSE=0` on the daemon to disable automatic reuse.
+- **Explicit retention.** `ssh_connect` promotes an existing healthy connection and enables the normal keepalive and reconnect policy. `ssh_disconnect` releases the current connection. A subsequent operation can establish a new one. Separate CLI invocations have separate processes.
+- **Concurrency.** Each operation opens a new SSH channel. A timeout closes only that channel. The daemon checks authorization for each operation, even when the transport is already authenticated.
+- **Recovery.** A changed host, jump or proxy profile requires a fresh connection. A failed channel open can fall back before dispatch, including when the server's `MaxSessions` limit is reached. Once a command or file request has been sent, the daemon never replays it.
 - **A timed-out command still occupies a server-side session slot** until it exits, because closing a channel does not stop a pty-less remote process (see `timeout_secs`). Many timed-out long-running commands on one retained connection therefore exhaust its slots; later calls fall back to their own connections until the commands end. Wrap long work in `timeout <secs>` on the remote side.
 
-SFTP, PTY sessions, port forwards and the other tools still open connections of their own.
+PTY sessions, port forwards and probes use their own connections. The optional `auto_reuse` field of `ssh_connection_status` reports automatic connection state, active channels, reuse count and idle time remaining. The daemon’s `/metrics` endpoint reports aggregate `ssh_auto_reuse` counters.
 
 ## Webhook Notifications
 

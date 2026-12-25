@@ -787,7 +787,15 @@ components:
       type: object
       properties:
         host:        { type: string }
-        connected:   { type: boolean }
+        connected:   { type: boolean, description: "A user-held connection exists." }
+        auto_reuse:
+          type: object
+          description: "Present for an automatic daemon connection. The first channel is excluded from reused_channels."
+          properties:
+            state: { type: string, enum: [connecting, active, idle] }
+            active_channels: { type: integer }
+            reused_channels: { type: integer }
+            idle_remaining_secs: { type: integer, nullable: true }
         socket_path: { type: string, nullable: true }
         # K5 connection self-healing: liveness/reconnect state from the supervisor.
         healthy:      { type: boolean, description: "Last keepalive probe succeeded (distinct from connected)." }
@@ -5327,7 +5335,7 @@ paths:
       description: |
         Applies bearer-token scope, execution gate, execution limits, effective
         risk, and approval policy using an `sftp upload ...` operation string.
-        The operation borrows a retained matching SSH connection when available.
+        The daemon automatically reuses a matching SSH transport for SFTP and exec.
         `timeout_secs` bounds connection/subsystem opening and individual request waits.
         `transfer_id` is registered within the daemon. Ordinary transfers have no
         HTTP cancellation endpoint; `resume` can continue a partial transfer.
@@ -7364,7 +7372,7 @@ paths:
               schema: { type: string }
   /connections:
     get:
-      summary: List retained embedded SSH connection states
+      summary: List explicit SSH connections and automatic reuse status
       responses:
         "200":
           content:
@@ -7381,7 +7389,7 @@ paths:
 
   /connections/{host}/connect:
     post:
-      summary: Establish a retained embedded SSH connection to a host
+      summary: Retain a healthy automatic connection or establish a new SSH connection
       description: |
         Runs the same four checks as the forward routes, in the same order:
         execution gate, execution limits, caller scope, then authorization using
@@ -7435,7 +7443,7 @@ paths:
 
   /connections/{host}/disconnect:
     post:
-      summary: Close a retained embedded SSH connection to a host
+      summary: Release a host connection and invalidate any pending handshake
       description: Applies execution gate, execution limits, bearer-token scope, effective risk, and approval policy using `disconnect` — the same sequence as `connect`, and in the same order.
       parameters:
         - name: host
@@ -8010,6 +8018,17 @@ paths:
                   exec_total:             { type: integer }
                   exec_blocked_total:     { type: integer }
                   exec_total_duration_ms: { type: integer }
+                  ssh_auto_reuse:
+                    type: object
+                    description: "Aggregate daemon counters. No host names, commands or credentials are included."
+                    properties:
+                      established: { type: integer }
+                      reused_channels: { type: integer }
+                      joined: { type: integer, description: "Requests that joined an in-flight automatic handshake." }
+                      fallbacks: { type: integer, description: "Automatic channel openings that needed a fallback." }
+                      idle_reaped: { type: integer }
+                      connect_ms: { type: integer, description: "Total duration of successful automatic handshakes." }
+                      wait_ms: { type: integer, description: "Total time callers waited for automatic handshakes." }
                   approvals_total:
                     type: integer
                     description: >

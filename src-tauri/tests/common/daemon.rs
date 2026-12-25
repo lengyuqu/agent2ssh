@@ -42,6 +42,10 @@ impl TestDaemon {
     }
 
     pub fn start_seeded(label: &str, environments: Option<&str>) -> Self {
+        Self::start_with_reuse(label, environments, true)
+    }
+
+    pub fn start_with_reuse(label: &str, environments: Option<&str>, reuse: bool) -> Self {
         let _ = label;
         #[cfg(target_os = "macos")]
         let root = PathBuf::from("/tmp");
@@ -67,7 +71,7 @@ impl TestDaemon {
         }
 
         let addr = free_loopback_addr();
-        let child = Self::spawn(&dir, &addr);
+        let child = Self::spawn_with_reuse(&dir, &addr, reuse);
         let mut daemon = Self {
             child,
             dir,
@@ -79,7 +83,7 @@ impl TestDaemon {
                 Ok(()) => return daemon,
                 Err((true, _)) if attempt < 4 => {
                     daemon.addr = free_loopback_addr();
-                    daemon.child = Self::spawn(&daemon.dir, &daemon.addr);
+                    daemon.child = Self::spawn_with_reuse(&daemon.dir, &daemon.addr, reuse);
                 }
                 Err((_, detail)) => panic!("{detail}"),
             }
@@ -88,9 +92,18 @@ impl TestDaemon {
     }
 
     pub fn spawn(dir: &std::path::Path, addr: &str) -> Child {
+        Self::spawn_with_reuse(dir, addr, true)
+    }
+
+    fn spawn_with_reuse(dir: &std::path::Path, addr: &str, reuse: bool) -> Child {
         let stderr =
             std::fs::File::create(dir.join("daemon.stderr")).expect("create daemon stderr");
-        Command::new(env!("CARGO_BIN_EXE_agent2ssh-daemon"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agent2ssh-daemon"));
+        command.env_remove("AGENT2SSH_AUTO_REUSE");
+        if !reuse {
+            command.env("AGENT2SSH_AUTO_REUSE", "0");
+        }
+        command
             .env(CONFIG_DIR_ENV, dir)
             .env("AGENT2SSH_DAEMON_ADDR", addr)
             .env("AGENT2SSH_LOG", "warn")
@@ -205,15 +218,20 @@ impl McpSession {
     /// said to be at `daemon_addr` — which need not be a real daemon, for the
     /// tests that stand in for a misbehaving one.
     pub fn start_in(dir: &std::path::Path, daemon_addr: &str) -> Self {
-        std::fs::write(
-            dir.join("mcp_bindings.json"),
-            serde_json::json!({ "keys": { MCP_SOURCE: MCP_BINDING_KEY } }).to_string(),
-        )
-        .expect("seed the MCP binding");
+        Self::start_as(dir, daemon_addr, MCP_SOURCE)
+    }
+
+    pub fn start_as(dir: &std::path::Path, daemon_addr: &str, source: &str) -> Self {
+        let path = dir.join("mcp_bindings.json");
+        let mut bindings = std::fs::read_to_string(&path)
+            .map(|text| serde_json::from_str::<serde_json::Value>(&text).unwrap())
+            .unwrap_or_else(|_| serde_json::json!({"keys": {}}));
+        bindings["keys"][source] = serde_json::json!(MCP_BINDING_KEY);
+        std::fs::write(path, bindings.to_string()).expect("seed the MCP binding");
         let mut child = Command::new(env!("CARGO_BIN_EXE_agent2ssh-mcp"))
             .env(CONFIG_DIR_ENV, dir)
             .env("AGENT2SSH_DAEMON_ADDR", daemon_addr)
-            .env("AGENT2SSH_SOURCE", MCP_SOURCE)
+            .env("AGENT2SSH_SOURCE", source)
             .env("AGENT2SSH_BINDING_KEY", MCP_BINDING_KEY)
             .env_remove("AGENT2SSH_MCP_MAX_OUTPUT_BYTES")
             .env_remove("AGENT2SSH_MCP_OUTPUT_DIR")
