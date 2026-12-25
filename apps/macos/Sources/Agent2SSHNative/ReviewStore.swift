@@ -30,6 +30,9 @@ final class ReviewStore {
     private(set) var approvalTime: Date?
     private(set) var activity = [Activity]()
     var audit = [AuditEntry]()
+    /// Raw wire objects keyed by record ID, so copy/export keep the daemon's
+    /// original fields and values instead of a lossy re-encoding.
+    var auditRaw = [String: AuditJSONValue]()
     var auditTime: Date?
     var auditError: String?
     var auditLoading = false
@@ -114,6 +117,7 @@ final class ReviewStore {
         recentEvents = RecentEvents(capacity: 512)
         activity.removeAll()
         audit.removeAll()
+        auditRaw.removeAll()
         auditTime = nil
         auditError = nil
     }

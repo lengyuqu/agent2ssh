@@ -88,7 +88,7 @@ struct ApprovalModeUpdate: Encodable, Sendable {
     let mode: String
 }
 
-struct AuditQuery: Equatable {
+struct AuditQuery: Equatable, Sendable {
     static let limit = 50
 
     var host = ""
