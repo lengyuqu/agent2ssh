@@ -1149,8 +1149,9 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
                     self.send_response(404); self.end_headers()
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        with open(port_file, "w") as f:
+        with open(port_file + ".tmp", "w") as f:
             f.write(str(srv.server_address[1]))
+        os.replace(port_file + ".tmp", port_file)
         srv.serve_forever()
         """.write(to: serverScript, atomically: true, encoding: .utf8)
 
@@ -1158,14 +1159,25 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
         server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         server.arguments = ["-B", serverScript.path, root.path, portFile.path, token]
         try server.run()
-        defer { server.terminate(); server.waitUntilExit() }
+        defer {
+            if server.isRunning { server.terminate() }
+            server.waitUntilExit()
+        }
 
-        let portDeadline = ContinuousClock.now + .seconds(3)
-        while !FileManager.default.fileExists(atPath: portFile.path) && ContinuousClock.now < portDeadline {
+        // Cold Python startup can outlast a short polling window on a busy runner.
+        // The server publishes the port atomically only after binding the listener.
+        let portDeadline = ContinuousClock.now + .seconds(30)
+        while !FileManager.default.fileExists(atPath: portFile.path) {
+            guard server.isRunning else {
+                throw DaemonError(message: "Mock SSE daemon exited before binding (status \(server.terminationStatus))")
+            }
+            guard ContinuousClock.now < portDeadline else {
+                throw DaemonError(message: "Mock SSE daemon did not publish its port within 30 seconds")
+            }
             try await Task.sleep(for: .milliseconds(20))
         }
         let port = try String(contentsOf: portFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        #expect(!port.isEmpty)
+        try #require((UInt16(port) ?? 0) > 0)
 
         let fakeCLI = root.appending(path: "fake-cli")
         try """
