@@ -464,7 +464,14 @@ func finishSavePanel(filename: String, directory: URL, expectedFile: URL?,
 
 func cancelSavePanel() {
     _ = waitPanelNameField()
-    key(53) // Escape
+    // Escape in an expanded save dialog may dismiss an editor or popover.
+    // Act on the panel's own Cancel button instead.
+    let cancel = wait("save panel cancel button") {
+        panelWindows().compactMap { window in
+            first(window, where: { string($0, kAXIdentifierAttribute) == "CancelButton" })
+        }.first
+    }
+    press(cancel)
     let deadline = Date().addingTimeInterval(10)
     while Date() < deadline {
         if findSaveNameField() == nil { return }
