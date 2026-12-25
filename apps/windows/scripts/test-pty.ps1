@@ -126,7 +126,7 @@ command_pattern = "*W3CHECK*"
 requires_approval = true
 ttl_secs = 5
 '@ | Set-Content "$test/approval_policies.toml"
-    if ($Review -or $Workspace) {
+    if ($Review -or $ReviewFaultsOnly -or $Workspace) {
         @'
 
 [[policies]]
