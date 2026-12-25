@@ -421,12 +421,22 @@ func finishSavePanel(filename: String, directory: URL, expectedFile: URL?,
                 Thread.sleep(forTimeInterval: 0.025)
             }
         }
-        send(0, flags: .maskCommand)
-        for component in directory.path.split(separator: "/") {
-            send(0, text: "/" + component)
+        // The first text event can race the system's initial selection.
+        // Retry only path entry, and only while the same sheet has focus.
+        for _ in 0..<3 {
+            guard let focused = attribute(app, kAXFocusedUIElementAttribute), CFEqual(focused, pathField) else {
+                fail("Go to Folder lost focus")
+            }
+            send(0, flags: .maskCommand)
+            Thread.sleep(forTimeInterval: 0.15)
+            for component in directory.path.split(separator: "/") {
+                send(0, text: "/" + component)
+            }
+            Thread.sleep(forTimeInterval: 0.3)
+            if string(pathField, kAXValueAttribute) == directory.path { break }
         }
-        _ = byID(directory.path, timeout: 4)
         guard string(pathField, kAXValueAttribute) == directory.path else { fail("Wrong folder selection") }
+        _ = byID(directory.path, timeout: 4)
         send(36)
         Thread.sleep(forTimeInterval: 1)
     }
