@@ -542,6 +542,38 @@ function Test-Review {
             Wait-Review { (Get-Label ReviewConnectionStatus) -like "daemon $newPid*事件流在线*" } 'Rediscovered restarted daemon' 25
             if ((Get-Label DaemonActivity) -like '*事件流已恢复*事件流中断*') { throw 'Old instance activity leaked into new instance' }
             Write-Host 'PASS daemon restart and clean rediscovery'
+
+            # WA04 C4: daemon applied the write, reply delayed past the 20 s client timeout. Must not
+            # auto-replay and must not print the acknowledged-success wording; read-back tells truth.
+            $pauseBefore = [int]((Control-Relay 'counts').'/gate/pause')
+            [void](Control-Relay 'delay?ms=26000&path=/gate/pause')
+            Invoke-Button GateAction
+            Invoke-Button PrimaryButton
+            Wait-Review { (Get-Label GateNotice) -like '*结果未确认*' -and (Get-Label GateNotice) -like '*当前为已暂停*' } 'Gate timeout read-back notice' 40
+            if ((Get-Label GateLabel) -notlike '执行已暂停*' -or (Get-Label GateNotice) -like '*已暂停执行（已重新读取*' -or
+                [int]((Control-Relay 'counts').'/gate/pause') -ne ($pauseBefore + 1)) {
+                throw 'Gate timeout replayed request or reported unconfirmed success'
+            }
+            Invoke-Button GateAction
+            Invoke-Button PrimaryButton
+            Wait-Review { (Get-Label GateLabel) -like '允许执行*' } 'Gate resumed after timeout case'
+            Write-Host 'PASS Gate timeout after daemon apply: one POST, honest read-back notice'
+
+            # WA04 C4/C5: daemon instance replaced while a Gate write is in flight. Old epoch reply
+            # must be discarded, dialog closed/reset by instance change and new instance surfaced.
+            [void](Control-Relay 'delay?ms=8000&path=/gate/pause')
+            Invoke-Button GateAction
+            Invoke-Button PrimaryButton
+            Start-Sleep -Milliseconds 1200
+            & $cli daemon stop | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture daemon stop during Gate failed' }
+            & $cli daemon start
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture daemon restart during Gate failed' }
+            $thirdPid = (Review-Get 'health').pid
+            Wait-Review { (Get-Label ReviewConnectionStatus) -like "daemon $thirdPid*事件流在线*" } 'Gate reconnect to replacement instance' 30
+            Wait-Review { (Get-Control GateAction).Current.IsEnabled -and $null -eq (Get-Control GatePromptExplanation) } 'Old Gate dialog cleared after instance switch' 15
+            if ((Get-Label GateNotice) -like '*已暂停执行（已重新读取*') { throw 'Late reply from replaced daemon instance wrote into new UI' }
+            Write-Host 'PASS Gate instance replacement during submit: stale epoch dropped, new instance live'
         } catch {
             $faultRunFailed = $true
             throw

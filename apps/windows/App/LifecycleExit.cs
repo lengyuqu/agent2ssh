@@ -217,37 +217,37 @@ public sealed partial class MainWindow
     {
         if (exiting || closed) return;
         args.Cancel = true;
-
-        var initial = CollectExitSnapshot();
-        if (!initial.RequiresConfirmation && !PlaybooksWindow.BlocksParentClose)
-        {
-            if (closeFlowRunning) return;
-            closeFlowRunning = true;
-            try
-            {
-                closeDialog = true;
-                if (!await PlaybooksWindow.CloseForParentAsync() || exiting || closed) return;
-                closeDialog = false;
-                await ReleaseMainWindowForExitAsync();
-            }
-            finally
-            {
-                closeDialog = exiting;
-                closeFlowRunning = false;
-            }
-            return;
-        }
-
-        if (closeFlowRunning || closeDialog || editDialogOpen || gateDialog != null)
-        {
-            SetExitStatusText("当前有对话框或退出确认正在进行，请先完成当前对话框后再退出。");
-            return;
-        }
+        if (closeFlowRunning) return;
 
         closeFlowRunning = true;
-        closeDialog = true;
         try
         {
+            // sharedTasks / sharedTransfers are page-scoped caches only refreshed while the
+            // Activity → 任务 pane is visible. Refresh them read-only so closing from another page
+            // still summarizes daemon-managed work accurately; failure never blocks exit.
+            await RefreshExitSharedJobsAsync();
+
+            var initial = CollectExitSnapshot();
+            if (!initial.RequiresConfirmation && !PlaybooksWindow.BlocksParentClose)
+            {
+                if (closeDialog || editDialogOpen || gateDialog != null)
+                {
+                    SetExitStatusText("当前有对话框正在显示，请先关闭对话框后再退出。");
+                    return;
+                }
+                closeDialog = true;
+                if (!await PlaybooksWindow.CloseForParentAsync() || exiting || closed) return;
+                await ReleaseMainWindowForExitAsync();
+                return;
+            }
+
+            if (closeDialog || editDialogOpen || gateDialog != null)
+            {
+                SetExitStatusText("当前有对话框或退出确认正在进行，请先完成当前对话框后再退出。");
+                return;
+            }
+
+            closeDialog = true;
             var confirmedSnapshot = initial;
             bool confirmed = false;
             exitConfirmations = 0;
@@ -274,11 +274,43 @@ public sealed partial class MainWindow
             if (!confirmed || exiting || closed) return;
             await ReleaseMainWindowForExitAsync();
         }
+        catch (Exception ex)
+        {
+            SetExitStatusText("退出流程已中止：" + ex.Message);
+        }
         finally
         {
             closeDialog = exiting;
             closeFlowRunning = false;
         }
+    }
+
+    private async Task RefreshExitSharedJobsAsync()
+    {
+        if (client is not { } source) return;
+        using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var tasks = Task.Run(async () =>
+        {
+            try
+            {
+                if (!source.Supports("exec.tasks")) return;
+                var report = await source.Tasks(cts.Token);
+                if (!closed && !exiting && ReferenceEquals(client, source)) sharedTasks = report.Tasks;
+            }
+            catch { }
+        });
+        var transfers = Task.Run(async () =>
+        {
+            try
+            {
+                if (!source.Supports("sftp.managed_transfers")) return;
+                var report = await source.Transfers(cts.Token);
+                if (!closed && !exiting && ReferenceEquals(client, source)) sharedTransfers = report.Transfers;
+            }
+            catch { }
+        });
+        try { await Task.WhenAll(tasks, transfers).WaitAsync(TimeSpan.FromSeconds(3)); }
+        catch { }
     }
 
     private void SetExitStatusText(string text)
@@ -347,8 +379,8 @@ public sealed partial class MainWindow
         try { stopActiveManagementDialog?.Invoke(); } catch { }
         PlaybooksWindow.ForceCloseForExit();
         ExecutionWindow.CloseIfOpen();
-        SharedFileBatchWindow.CloseIfOpen();
-        SnippetRunWindow.CloseIfOpen();
+        SharedFileBatchWindow.ForceCloseForExit();
+        SnippetRunWindow.ForceCloseForExit();
         RecordingWindow.CloseAll();
 
         var releases = Panes.Select(ReleasePane).Concat(closingPanes).ToArray();

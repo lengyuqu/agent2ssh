@@ -193,6 +193,15 @@ internal sealed class SharedFileBatchWindow : Window
         UpdateButtons();
     }
 
+    /// <summary>Called only after the parent main window has already completed unified exit confirmation.</summary>
+    internal static void ForceCloseForExit()
+    {
+        if (open is not { } window) return;
+        window.allowClose = true;
+        window.Close();
+        if (ReferenceEquals(open, window)) open = null;
+    }
+
     private async void ProtectBatchOnClose(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (allowClose || (!submittingBatch && !unconfirmedBatch)) return;

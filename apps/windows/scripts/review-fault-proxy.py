@@ -18,6 +18,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
     interrupted = False
     drop_next = None
     fail_next = None
+    delay_next = None
 
     def log_message(self, *_args):
         pass
@@ -55,6 +56,13 @@ class Relay(http.server.BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             with self.lock:
                 cls.fail_next = (int(query["code"][0]), query["path"][0])
+            self.reply(200, b'{"ok":true}')
+        elif self.path.startswith("/__fixture/delay?"):
+            # /__fixture/delay?ms=25000&path=/gate/pause : forward to daemon immediately, then
+            # delay the reply so the client hits its own timeout after the daemon already applied.
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            with self.lock:
+                cls.delay_next = (int(query["ms"][0]), query["path"][0])
             self.reply(200, b'{"ok":true}')
         else:
             self.forward()
@@ -123,7 +131,17 @@ class Relay(http.server.BaseHTTPRequestHandler):
                         cls.drop_next = None
                         # The daemon has handled the request, but the client sees EOF.
                         return
-                self.reply(response.status, data, mime)
+                delay_ms = 0
+                with self.lock:
+                    if self.command == "POST" and cls.delay_next is not None and self.path == cls.delay_next[1]:
+                        delay_ms, _ = cls.delay_next
+                        cls.delay_next = None
+                if delay_ms > 0:
+                    threading.Event().wait(delay_ms / 1000.0)
+                try:
+                    self.reply(response.status, data, mime)
+                except OSError:
+                    self.close_connection = True
         except (OSError, http.client.HTTPException):
             self.close_connection = True
         finally:

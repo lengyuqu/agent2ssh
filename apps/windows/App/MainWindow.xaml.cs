@@ -112,8 +112,8 @@ public sealed partial class MainWindow : Window
             RecordingWindow.CloseAll();
             PlaybooksWindow.ForceCloseForExit();
             ExecutionWindow.CloseIfOpen();
-            SharedFileBatchWindow.CloseIfOpen();
-            SnippetRunWindow.CloseIfOpen();
+            SharedFileBatchWindow.ForceCloseForExit();
+            SnippetRunWindow.ForceCloseForExit();
             StopReview();
             if (ReferenceEquals(Active, this)) Active = null;
             foreach (var tab in Panes.ToArray()) _ = ReleasePane(tab);
