@@ -87,14 +87,6 @@ private final class FakeDirTransport: TerminalFileTransport, @unchecked Sendable
     func cancel(_ id: UUID) async throws {}
 }
 
-@MainActor private func waitForFilesIdle(_ files: TerminalFiles) async {
-    let deadline = ContinuousClock.now + .seconds(3)
-    while files.running || files.transferring {
-        if ContinuousClock.now >= deadline { return }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-}
-
 @Test @MainActor func dualDirectoriesWithSameNamedChildUseDistinctTransferIDs() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let dirA = root.appendingPathComponent("dirA")
@@ -114,7 +106,7 @@ private final class FakeDirTransport: TerminalFileTransport, @unchecked Sendable
         FileEntry(name: "dirB", kind: .directory, size: nil, modifiedUnix: nil),
     ]
     files.transfer(FileTransferPlan(direction: .local, source: root.path, destination: "/remote", entries: entries, replacing: []), host: "lab")
-    await waitForFilesIdle(files)
+    await files.waitForWorkForTest()
 
     let task = try #require(files.task)
     #expect(task.files.count == 2, "目录项不应保留永久 .waiting 占位记录")
@@ -136,7 +128,7 @@ private final class FakeDirTransport: TerminalFileTransport, @unchecked Sendable
 
     let entries = [FileEntry(name: missingDir.lastPathComponent, kind: .directory, size: nil, modifiedUnix: nil)]
     files.transfer(FileTransferPlan(direction: .local, source: root.path, destination: "/remote", entries: entries, replacing: []), host: "lab")
-    await waitForFilesIdle(files)
+    await files.waitForWorkForTest()
 
     #expect(files.failed, "directoryPlan 失败后 failed 必须为 true")
     #expect(files.task?.state == .failed, "directoryPlan 失败后 task.state 不得为 .finished")
@@ -160,7 +152,7 @@ private final class FakeDirTransport: TerminalFileTransport, @unchecked Sendable
 
     let entries = [FileEntry(name: "emptyDir", kind: .directory, size: nil, modifiedUnix: nil)]
     files.transfer(FileTransferPlan(direction: .local, source: root.path, destination: "/remote", entries: entries, replacing: []), host: "lab")
-    await waitForFilesIdle(files)
+    await files.waitForWorkForTest()
 
     #expect(files.failed, "mkdir 失败后 failed 必须为 true")
     #expect(files.task?.state == .failed, "mkdir 失败后 task.state 不得为 .finished")

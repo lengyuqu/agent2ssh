@@ -921,6 +921,9 @@ final class TerminalFiles {
     }
 
     /// Test seams: the state machine is exercised without a daemon or a socket.
+    /// Await the current operation, including error classification and cleanup.
+    func waitForWorkForTest() async { await work?.value }
+
     func seedForTest(task: TransferTask) { self.task = task }
 
     /// Marks one record resumable, for a fixture that constructs the partial

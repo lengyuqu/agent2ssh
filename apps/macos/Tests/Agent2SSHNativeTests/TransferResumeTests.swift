@@ -265,17 +265,6 @@ import Testing
         }
     }
 
-    private func waitUntilIdle(_ files: TerminalFiles) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while files.running || files.transferring {
-            if ContinuousClock.now >= deadline {
-                Issue.record("Timed out waiting for TerminalFiles operation to settle")
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-    }
-
     @Test func fiveFileBatchInterruptedAtSecondResumesAndCompletesAll() async throws {
         let transport = MockTransport()
         let files = TerminalFiles()
@@ -296,7 +285,7 @@ import Testing
         let entries = (1...5).map { FileEntry(name: "f\($0)", kind: .regular, size: 100, modifiedUnix: nil) }
         let plan = FileTransferPlan(direction: .local, source: "/local", destination: "/remote", entries: entries, replacing: [])
         files.transfer(plan, host: "lab")
-        try await waitUntilIdle(files)
+        await files.waitForWorkForTest()
 
         let taskAfterDrop = try #require(files.task)
         #expect(taskAfterDrop.files.count == 5)
@@ -309,7 +298,7 @@ import Testing
         let originalF2ID = taskAfterDrop.files[1].id
 
         files.continueResumable()
-        try await waitUntilIdle(files)
+        await files.waitForWorkForTest()
 
         let finalTask = try #require(files.task)
         #expect(finalTask.files.allSatisfy { $0.state == .done })
@@ -340,11 +329,11 @@ import Testing
 
         let entries = (1...5).map { FileEntry(name: "f\($0)", kind: .regular, size: 100, modifiedUnix: nil) }
         files.transfer(FileTransferPlan(direction: .local, source: "/local", destination: "/remote", entries: entries, replacing: []), host: "lab")
-        try await waitUntilIdle(files)
+        await files.waitForWorkForTest()
 
         let f2ID = try #require(files.task?.files[1].id)
         files.continueFile(f2ID)
-        try await waitUntilIdle(files)
+        await files.waitForWorkForTest()
 
         let midTask = try #require(files.task)
         #expect(midTask.files[0].state == .done)
@@ -355,7 +344,7 @@ import Testing
         #expect(midTask.continuableCount == 3)
 
         files.continueResumable()
-        try await waitUntilIdle(files)
+        await files.waitForWorkForTest()
         #expect(files.task?.state == .finished)
         #expect(files.task?.files.allSatisfy { $0.state == .done } == true)
     }
@@ -379,10 +368,10 @@ import Testing
 
         let entries = (1...4).map { FileEntry(name: "f\($0)", kind: .regular, size: 100, modifiedUnix: nil) }
         files.transfer(FileTransferPlan(direction: .local, source: "/local", destination: "/remote", entries: entries, replacing: []), host: "lab")
-        try await waitUntilIdle(files)
+        await files.waitForWorkForTest()
 
         files.continueResumable()
-        try await waitUntilIdle(files)
+        await files.waitForWorkForTest()
 
         let mid = try #require(files.task)
         #expect(mid.files[0].state == .done)
