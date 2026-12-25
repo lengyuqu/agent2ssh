@@ -44,6 +44,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
 }
 
 struct MainWindow: View {
+    @Environment(\.openSettings) private var openSettings
     let workspace: Workspace
     /// Injected by the render harness so a test never writes the real
     /// preference domain. The app itself uses the shared instance.
@@ -373,7 +374,8 @@ struct MainWindow: View {
                 workspace.insertSnippet(snippet, from: .systemMenu, pageDisplayed: page == .terminal)
             },
             showSnippets: {
-                workspace.openSettings(.snippets)
+                workspace.settingsSection = .snippets
+                openSettings()
             },
             openExecution: { workspace.execution.launch() },
             openPlaybooks: { workspace.playbooks.launch() },
@@ -435,7 +437,8 @@ struct MainWindow: View {
             workspace.activitySection = section
             page = .activity
         case .settings(let section):
-            workspace.openSettings(section)
+            workspace.settingsSection = section
+            openSettings()
         case .hostConnect(let host):
             guard workspace.hosts.contains(where: { $0.name == host }) else {
                 workspace.noteAction(L("该主机已不在当前主机列表中。"))
@@ -537,7 +540,8 @@ struct MainWindow: View {
         case .credentials:
             page = .credentials
         case .diagnostics:
-            workspace.openSettings(.diagnostics)
+            workspace.settingsSection = .diagnostics
+            openSettings()
         case .topology:
             workspace.topology.launch()
         }

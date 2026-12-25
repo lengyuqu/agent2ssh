@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct AuditView: View {
     let workspace: Workspace
@@ -19,12 +21,17 @@ struct AuditView: View {
     @State private var start = Calendar.current.date(byAdding: .day, value: -1, to: .now) ?? .now
     @State private var end = Date.now
     @State private var dateMenu = false
-    @State private var selected: String?
+    /// Multi-selection is keyed by record ID, never by row index.
+    @State private var selection = Set<String>()
+    @State private var detailID: String?
     @State private var appliedPrefill: UUID?
     /// Charts are collapsed by default so the list keeps the space it had.
     @State private var chartsExpanded = false
     @State private var chartRange = AuditStatistics.Range.day
     @State private var copyNotice: String?
+    @State private var bulkNotice: String?
+    @State private var columns = AuditColumns()
+    @State private var exporter = AuditExportController()
     /// The insertion the user has confirmed and which is waiting for the terminal
     /// page to be on screen. Frozen: the pane, its identity and the exact text.
     @State private var pendingInsertion: AuditInsertion?
@@ -43,56 +50,51 @@ struct AuditView: View {
     }
 
     var body: some View {
+        // Use the proposed viewport, not the minimum width requested by
+        // the currently visible columns. The latter can prevent folding.
+        GeometryReader { viewport in
+            content(width: viewport.size.width)
+        }
+    }
+
+    private func content(width contentWidth: CGFloat) -> some View {
         let review = workspace.review
-        let rows = review.audit.filter { result.isEmpty || $0.result == result }
-        VStack(alignment: .leading, spacing: 0) {
+        let rows = AuditSelection.visibleRows(review.audit, resultFilter: result)
+        let narrow = AuditColumns.isNarrow(width: contentWidth > 0 ? contentWidth : nil)
+        let renderedColumns = columns.rendered(width: contentWidth > 0 ? contentWidth : nil)
+        return VStack(alignment: .leading, spacing: 0) {
             filters
             Divider()
-            HStack {
-                if review.auditLoading {
-                    ProgressView().controlSize(.small)
-                    Text(L("正在查询…"))
-                } else if let failure = review.auditError {
-                    Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                } else if !workspace.available {
-                    Text(L("daemon 离线，显示上次查询结果"))
-                } else {
-                    Text(L("本次查询最多返回 \(AuditQuery.limit) 条 · 显示 \(rows.count) 条"))
-                }
-                Spacer(minLength: 4)
-                if let time = review.auditTime { Text(time.formatted(date: .omitted, time: .standard)) }
-            }
-            .font(.caption).foregroundStyle(.secondary).padding(9)
-            .accessibilityIdentifier("audit-status")
+            actionsBar(rows: rows, width: contentWidth)
+            Divider()
+            statusBar(rows: rows)
             if chartsExpanded { statistics(rows) } else { foldedCharts }
             if rows.isEmpty, !review.auditLoading {
                 ContentUnavailableView(L("没有符合条件的记录"), systemImage: "doc.text.magnifyingglass")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if renderedColumns.isEmpty {
+                ContentUnavailableView(L("没有可见列。可在「列」中启用或恢复默认。"),
+                                       systemImage: "columns")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(rows, selection: $selected) { entry in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text(entry.host).fontWeight(.medium)
-                            if let source = entry.source { Text(source).foregroundStyle(.secondary) }
-                            Spacer(minLength: 5)
-                            if let date = APITime.date(entry.ts) {
-                                Text(date.formatted(date: .omitted, time: .standard)).foregroundStyle(.secondary)
-                            }
-                        }.font(.caption)
-                        Text(entry.command).font(.system(.callout, design: .monospaced)).lineLimit(2)
-                        HStack(spacing: 10) {
-                            if let decision = entry.decision { Text(ReviewLabels.decision(decision)) }
-                            Text(ReviewLabels.outcome(entry.result))
-                            if let exit = entry.executionExitCode { Text(L("退出码 \(exit)")) }
-                        }.font(.caption).foregroundStyle(.secondary)
-                    }
-                    .contentShape(Rectangle())
-                    .padding(.vertical, 3)
-                    .tag(entry.id)
-                    .accessibilityIdentifier("audit-entry")
+                columnHeader(renderedColumns, narrow: narrow)
+                List(rows, selection: $selection) { entry in
+                    auditRow(entry, columns: renderedColumns, narrow: narrow)
                 }
                 .listStyle(.inset).accessibilityIdentifier("audit-list")
-                if let entry = rows.first(where: { $0.id == selected }) {
+                .onChange(of: selection) { old, new in
+                    if new.isEmpty {
+                        detailID = nil
+                    } else if new.count == 1 {
+                        detailID = new.first
+                    } else if let current = detailID, !new.contains(current) {
+                        let added = new.subtracting(old)
+                        detailID = rows.first(where: { added.contains($0.id) })?.id
+                            ?? rows.first(where: { new.contains($0.id) })?.id
+                    }
+                }
+                .onChange(of: rows.map(\.id)) { _, _ in pruneSelection(rows) }
+                if let entry = detailEntry(rows) {
                     Divider()
                     if let insertion = pendingInsertion {
                         insertionConfirm(insertion)
@@ -110,6 +112,354 @@ struct AuditView: View {
             if let since = draft.since { start = since }
             if let until = draft.until { end = until }
             workspace.queryAudit(draft)
+        }
+        .onChange(of: workspace.instanceToken) { _, _ in
+            exporter.cancelPending(reason: .daemonChanged)
+        }
+        .onChange(of: review.auditQuery) { _, _ in
+            exporter.cancelPending(reason: .superseded)
+        }
+        .onDisappear {
+            exporter.cancelPending(reason: .cancelled)
+        }
+    }
+
+    // MARK: - Status, selection and export
+
+    private var pendingQuery: AuditQuery {
+        var query = draft
+        query.since = startEnabled ? start : nil
+        query.until = endEnabled ? end : nil
+        return query
+    }
+
+    private var hasUnsubmittedDraft: Bool {
+        pendingQuery != workspace.review.auditQuery
+    }
+
+    private func statusBar(rows: [AuditEntry]) -> some View {
+        let review = workspace.review
+        return HStack(spacing: 8) {
+            if review.auditLoading {
+                ProgressView().controlSize(.small)
+                Text(L("正在查询…"))
+            } else if let failure = review.auditError {
+                Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            } else if !workspace.available {
+                Text(L("daemon 离线，显示上次查询结果"))
+            } else {
+                Text(L("本次查询最多返回 \(AuditQuery.limit) 条 · 已载入 \(review.audit.count) 条 · 显示 \(rows.count) 条"))
+                if review.audit.count >= AuditQuery.limit {
+                    Text(L("已达上限：更早记录未载入，本页不是全量。"))
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("audit-cap-note")
+                }
+            }
+            Spacer(minLength: 4)
+            if let time = review.auditTime { Text(time.formatted(date: .omitted, time: .standard)) }
+        }
+        .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("audit-status")
+    }
+
+    private var columnsMenu: some View {
+        Menu {
+            ForEach(AuditColumn.allCases) { column in
+                Button {
+                    columns.toggle(column)
+                } label: {
+                    if columns.visible.contains(column) {
+                        Label(column.title, systemImage: "checkmark")
+                    } else {
+                        Text(column.title)
+                    }
+                }
+                .accessibilityIdentifier("audit-column-\(column.rawValue)")
+            }
+            Divider()
+            Button(L("恢复默认列")) { columns.restoreDefaults() }
+                .disabled(columns.isDefault)
+                .accessibilityIdentifier("audit-columns-reset")
+        } label: {
+            Label(L("列"), systemImage: "columns")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .accessibilityIdentifier("audit-columns-menu")
+    }
+
+    private func actionsBar(rows: [AuditEntry], width contentWidth: CGFloat) -> some View {
+        let selectedCount = AuditSelection.selectedRows(rows, resultFilter: result, ids: selection).count
+        let allSelected = AuditSelection.allSelected(rows, resultFilter: result, ids: selection)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                columnsMenu
+                Button(allSelected ? L("取消全选") : L("全选当前可见")) {
+                    AuditSelection.toggleAll(&selection, rows: rows, resultFilter: result)
+                    if selection.isEmpty {
+                        detailID = nil
+                    } else if selection.count == 1 {
+                        detailID = selection.first
+                    } else if let current = detailID, selection.contains(current) {
+                        // Keep the single-record detail the user was reading.
+                    } else {
+                        detailID = rows.first(where: { selection.contains($0.id) })?.id
+                    }
+                }
+                .disabled(rows.isEmpty)
+                .accessibilityIdentifier("audit-select-all")
+                Button(L("复制所选 JSON")) { copySelectedJSON(rows) }
+                    .disabled(selectedCount == 0)
+                    .accessibilityIdentifier("audit-copy-selected")
+                exportMenu(rows: rows)
+                if exporter.busy {
+                    ProgressView().controlSize(.small)
+                    Text(L("正在导出…")).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("audit-export-busy")
+                }
+                Spacer(minLength: 4)
+                Text(L("已选 \(selectedCount) / 可见 \(rows.count) 条（按记录 ID）"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("audit-selection-summary")
+            }
+            .buttonStyle(.borderless).font(.caption)
+            Text(L("已应用的服务端条件：\(AuditAppliedScope.summary(workspace.review.auditQuery))"))
+                .font(.caption2).foregroundStyle(.secondary)
+                .accessibilityIdentifier("audit-applied-scope")
+            if hasUnsubmittedDraft {
+                Text(L("筛选草稿尚未提交：查询与导出只使用已应用条件。"))
+                    .font(.caption2).foregroundStyle(.orange)
+                    .accessibilityIdentifier("audit-draft-note")
+            }
+            if !result.isEmpty {
+                Text(L("本地结果筛选：\(ReviewLabels.outcome(result))（仅作用于已载入记录，不是服务端条件）"))
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("audit-result-filter-note")
+            }
+            Text(exportScopeLine(rows: rows))
+                .font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("audit-export-scope")
+            if let folded = narrowFoldedNote(width: contentWidth) {
+                Text(folded)
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("audit-narrow-columns")
+            }
+            if let notice = exporter.notice {
+                Text(notice)
+                    .font(.caption2)
+                    .foregroundStyle(exporter.lastFailure == nil ? Color.secondary : Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("audit-export-notice")
+            }
+            if let bulkNotice {
+                Text(bulkNotice)
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("audit-bulk-notice")
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+    }
+
+    private func narrowFoldedNote(width contentWidth: CGFloat) -> String? {
+        guard contentWidth > 0 else { return nil }
+        let folded = columns.foldedByNarrowLayout(width: contentWidth)
+        guard !folded.isEmpty else { return nil }
+        return L("窄窗已自动收起列：\(folded.map(\.title).joined(separator: "、"))（列偏好未改变）")
+    }
+
+    private func exportScopeLine(rows: [AuditEntry]) -> String {
+        if !result.isEmpty {
+            return L("导出范围：本地当前可见项 \(rows.count) 条（本地结果筛选「\(ReviewLabels.outcome(result))」生效；daemon 导出无法表达该条件，已禁用）；格式 JSONL / CSV。")
+        }
+        if !workspace.available || workspace.review.auditTime == nil {
+            return L("导出范围：本地当前可见项 \(rows.count) 条（daemon 离线或尚无查询结果）；格式 JSONL / CSV。")
+        }
+        let summary = AuditAppliedScope.summary(workspace.review.auditQuery)
+        return L("导出范围：服务端条件「\(summary)」最多 \(AuditQuery.limit) 条（沿用 daemon 权限与脱敏），或本地当前可见项 \(rows.count) 条；格式 JSONL / CSV。")
+    }
+
+    private func exportMenu(rows: [AuditEntry]) -> some View {
+        let serverEnabled = AuditExportPolicy.serverAllowed(
+            resultFilter: result, online: workspace.available,
+            loaded: workspace.review.auditTime != nil) && !exporter.busy
+        let localEnabled = AuditExportPolicy.localVisibleAllowed(
+            visibleCount: rows.count, busy: exporter.busy)
+        return Menu {
+            Section(L("已应用筛选（由 daemon 生成，最多 \(AuditQuery.limit) 条）")) {
+                ForEach(AuditExportFormat.allCases) { format in
+                    Button(L("导出已应用筛选 · \(format.title)（最多 \(AuditQuery.limit) 条）…")) {
+                        startExport(scope: .server, format: format, rows: rows)
+                    }
+                    .disabled(!serverEnabled)
+                    .accessibilityIdentifier("audit-export-server-\(format.rawValue)")
+                }
+            }
+            Section(L("当前可见项（本地导出，\(rows.count) 条；含本地结果筛选）")) {
+                ForEach(AuditExportFormat.allCases) { format in
+                    Button(L("导出当前可见项 · \(format.title)（\(rows.count) 条，本地）…")) {
+                        startExport(scope: .localVisible, format: format, rows: rows)
+                    }
+                    .disabled(!localEnabled)
+                    .accessibilityIdentifier("audit-export-local-\(format.rawValue)")
+                }
+            }
+        } label: {
+            Label(L("导出…"), systemImage: "square.and.arrow.up")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .accessibilityIdentifier("audit-export-menu")
+    }
+
+    private func startExport(scope: AuditExportScope, format: AuditExportFormat, rows: [AuditEntry]) {
+        guard !exporter.busy else { return }
+        if scope == .server, !AuditExportPolicy.serverAllowed(
+            resultFilter: result, online: workspace.available,
+            loaded: workspace.review.auditTime != nil) { return }
+        if scope == .localVisible, !AuditExportPolicy.localVisibleAllowed(
+            visibleCount: rows.count, busy: exporter.busy) { return }
+        let snapshot = AuditExportSnapshot(scope: scope, query: workspace.review.auditQuery,
+                                           resultFilter: result, format: format)
+        let frozenRows = rows
+        let workspaceRef = workspace
+        let message: String
+        if scope == .server {
+            message = L("服务端导出：\(AuditAppliedScope.summary(workspace.review.auditQuery))；最多 \(AuditExport.limit) 条；\(format.title)；沿用 daemon 权限与脱敏。")
+        } else {
+            message = L("本地导出：当前可见 \(rows.count) 条；\(format.title)。")
+        }
+        let save: @MainActor (String, AuditExportFormat) -> URL? = { suggested, fmt in
+            let panel = NSSavePanel()
+            panel.title = L("导出审计记录")
+            panel.message = message
+            panel.allowedContentTypes = [Self.utType(for: fmt)]
+            panel.nameFieldStringValue = suggested
+            panel.canCreateDirectories = true
+            panel.isExtensionHidden = false
+            return panel.runModal() == .OK ? panel.url : nil
+        }
+        exporter.start(
+            snapshot: snapshot,
+            rows: scope == .localVisible ? frozenRows : [],
+            rawByID: workspace.review.auditRaw,
+            instanceToken: workspace.instanceToken,
+            currentInstance: { workspaceRef.instanceToken },
+            savePanel: save,
+            fetchServer: { query, fmt in
+                try await workspaceRef.exportAudit(query, format: fmt)
+            }
+        )
+    }
+
+    private static func utType(for format: AuditExportFormat) -> UTType {
+        switch format {
+        case .jsonl: return UTType(filenameExtension: "jsonl") ?? .json
+        case .csv: return .commaSeparatedText
+        }
+    }
+
+    private func copySelectedJSON(_ rows: [AuditEntry]) {
+        let targets = AuditSelection.selectedRows(rows, resultFilter: result, ids: selection)
+        guard let text = AuditSelection.copyJSON(rows: rows, resultFilter: result,
+                                                 ids: selection,
+                                                 rawByID: workspace.review.auditRaw) else {
+            bulkNotice = L("没有可复制的所选记录。")
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        bulkNotice = L("已复制所选 \(targets.count) 条记录（JSON，按显示顺序），未执行任何命令。")
+    }
+
+    private func detailEntry(_ rows: [AuditEntry]) -> AuditEntry? {
+        if let detailID, selection.contains(detailID),
+           let entry = rows.first(where: { $0.id == detailID }) {
+            return entry
+        }
+        return rows.first(where: { selection.contains($0.id) })
+    }
+
+    private func pruneSelection(_ rows: [AuditEntry]) {
+        let pruned = AuditSelection.prune(selection, rows: rows, resultFilter: result)
+        if pruned != selection { selection = pruned }
+        if let detailID, !pruned.contains(detailID) {
+            self.detailID = pruned.count == 1 ? pruned.first : nil
+        }
+    }
+
+    private func columnHeader(_ columns: [AuditColumn], narrow: Bool) -> some View {
+        HStack(spacing: 8) {
+            ForEach(columns) { column in
+                Text(column.title)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(width: column.width(narrow: narrow), alignment: .leading)
+                    .frame(maxWidth: column.prefersFlexibleWidth ? .infinity : nil, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 4)
+        .background(.quaternary.opacity(0.35))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("audit-column-header")
+    }
+
+    private func auditRow(_ entry: AuditEntry, columns: [AuditColumn], narrow: Bool) -> some View {
+        HStack(spacing: 8) {
+            ForEach(columns) { column in
+                columnCell(column, entry: entry)
+                    .frame(width: column.width(narrow: narrow), alignment: .leading)
+                    .frame(maxWidth: column.prefersFlexibleWidth ? .infinity : nil, alignment: .leading)
+            }
+        }
+        .contentShape(Rectangle())
+        .padding(.vertical, 3)
+        .tag(entry.id)
+        .accessibilityIdentifier("audit-entry-\(entry.id)")
+    }
+
+    @ViewBuilder private func columnCell(_ column: AuditColumn, entry: AuditEntry) -> some View {
+        switch column {
+        case .host:
+            Text(entry.host).font(.caption.weight(.medium)).lineLimit(1)
+        case .source:
+            Text(entry.source ?? "—").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        case .time:
+            Text(APITime.date(entry.ts)?.formatted(date: .omitted, time: .standard) ?? entry.ts)
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        case .command:
+            Text(entry.command).font(.system(.callout, design: .monospaced)).lineLimit(2)
+        case .decision:
+            Text(entry.decision.map(ReviewLabels.decision) ?? "—")
+                .font(.caption2).lineLimit(1)
+        case .result:
+            Text(ReviewLabels.outcome(entry.result)).font(.caption2).lineLimit(1)
+        case .exitCode:
+            Text(entry.executionExitCode.map(String.init) ?? "—")
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        case .risk:
+            Text(ReviewLabels.risk(entry.riskLevel))
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        case .duration:
+            Text("\(entry.durationMs.formatted()) ms")
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        case .changeID:
+            Text(entry.changeId ?? "—")
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        case .reason:
+            Text(entry.reason ?? "—")
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        case .id:
+            Text(entry.id)
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help(entry.id)
         }
     }
 
@@ -164,7 +514,9 @@ struct AuditView: View {
     private func query() {
         draft.since = startEnabled ? start : nil
         draft.until = endEnabled ? end : nil
-        selected = nil
+        selection.removeAll()
+        detailID = nil
+        bulkNotice = nil
         workspace.queryAudit(draft)
     }
 

@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import Observation
 
-enum FileSide: String, CaseIterable, Sendable {
+enum FileSide: String, CaseIterable, Codable, Sendable {
     case local, remote
     var title: String { self == .local ? L("本机") : L("远端") }
     var other: FileSide { self == .local ? .remote : .local }
@@ -15,7 +15,19 @@ final class FileBrowser {
     var selection = Set<Data>()
     var showHidden = false
     var filter = ""
-    private(set) var entries: [FileEntry] = []
+    var sort = FileSort.default {
+        didSet { rebuildOrder() }
+    }
+    private(set) var entries: [FileEntry] = [] {
+        didSet { rebuildOrder() }
+    }
+    /// Entries in their final display order, rebuilt once per listing or sort
+    /// change. Filtering and row rendering only scan this array; a large
+    /// directory is never re-sorted for every row.
+    private(set) var ordered: [FileEntry] = []
+    /// Test probe: counts actual sort passes, so a regression that re-sorts on
+    /// every `visible` access is caught without a profiling harness.
+    @ObservationIgnored var sortComputations = 0
     private(set) var history: [String] = []
     private(set) var loading = false
     private(set) var error: String?
@@ -31,7 +43,7 @@ final class FileBrowser {
     }
 
     var visible: [FileEntry] {
-        entries.filter { entry in
+        ordered.filter { entry in
             (showHidden || !entry.name.hasPrefix(".")) &&
             (filter.isEmpty || entry.name.localizedStandardContains(filter))
         }
@@ -89,6 +101,11 @@ final class FileBrowser {
         reading?.cancel()
         reading = nil
         loading = false
+    }
+
+    private func rebuildOrder() {
+        sortComputations += 1
+        ordered = FileEntrySort.sorted(entries, by: sort)
     }
 }
 
@@ -278,9 +295,16 @@ struct TransferTask: Identifiable, Sendable {
 
 @MainActor @Observable
 final class TerminalFiles {
+    /// Identity of this file panel instance, frozen for its lifetime. A drag
+    /// is only valid between the two columns of the same panel.
+    let paneID = UUID()
     let local = FileBrowser(path: ProcessInfo.processInfo.environment["HOME"]
                             ?? FileManager.default.homeDirectoryForCurrentUser.path)
     let remote = FileBrowser(path: ".")
+    /// The terminal attachment and daemon revision this panel is bound to.
+    /// Both change when the connection is replaced, invalidating old drags.
+    private(set) var sessionID: UUID?
+    private(set) var revision: UUID?
     private(set) var connected = false
     private(set) var running = false
     private(set) var transferring = false
@@ -309,12 +333,15 @@ final class TerminalFiles {
     func bind(_ api: any TerminalFileTransport) {
         self.api = api
         connected = true
+        sessionID = api.terminal
+        revision = api.revision
         canResume = api.supportsResume
         canPreview = api.supportsPreview
     }
 
     func disconnect() {
         connected = false
+        sessionID = nil
         api = nil
         local.cancelRead()
         remote.cancelRead()
@@ -387,6 +414,42 @@ final class TerminalFiles {
         }
         return FileTransferPlan(direction: side, source: source ?? browser(side).path,
                                 destination: target.path, entries: selected, replacing: replacing)
+    }
+
+    /// Freezes the pane, session, connection, settled directory and the exact
+    /// dragged file identities into an in-app drag. Returns nil when no live
+    /// attachment exists, so an unbound pane can never originate a transfer.
+    func dragPayload(_ side: FileSide, entries: [FileEntry], host: String) -> FileDragPayload? {
+        guard connected, let sessionID, let revision, !entries.isEmpty else { return nil }
+        return FileDragPayload(paneID: paneID, sessionID: sessionID, revision: revision,
+                               side: side, directory: browser(side).path,
+                               destination: browser(side.other).path, names: entries.map(\.name), host: host)
+    }
+
+    /// Validates a dropped payload against the *current* pane state and then
+    /// uses the existing `plan` route, so overwrite confirmation, conflict
+    /// handling, resumable transfers and the serial queue are shared verbatim.
+    func planDrop(_ payload: FileDragPayload, targetSide: FileSide) throws -> FileTransferPlan {
+        let source = payload.side
+        let gate = FileDropEvaluator.Context(
+            payload: payload,
+            targetPaneID: paneID,
+            targetSessionID: sessionID ?? UUID(),
+            targetRevision: revision ?? UUID(),
+            targetSide: targetSide,
+            currentTargetDirectory: browser(targetSide).path,
+            sourceDirectory: browser(source).path,
+            sourceEntries: browser(source).entries,
+            sourceSettled: browser(source).settled,
+            targetSettled: browser(targetSide).settled,
+            connected: connected,
+            running: running)
+        switch FileDropEvaluator.evaluate(gate) {
+        case .rejected(let message):
+            throw DaemonError(message: message)
+        case .accepted(let side, let entries):
+            return try plan(side, entries: entries)
+        }
     }
 
     /// A plain status line with no work behind it, for a refused gesture such
@@ -987,12 +1050,7 @@ final class TerminalFiles {
         } else {
             listing = try await Task.detached { try LocalFiles.list(path) }.value
         }
-        return FileListing(path: listing.path, entries: listing.entries.sorted {
-            if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
-            let order = $0.name.localizedStandardCompare($1.name)
-            if order == .orderedSame { return $0.id.lexicographicallyPrecedes($1.id) }
-            return order == .orderedAscending
-        })
+        return FileListing(path: listing.path, entries: FileEntrySort.sorted(listing.entries, by: .default))
     }
 
     private static func apply(_ side: FileSide, _ request: FileRequest, _ api: (any TerminalFileTransport)?) async throws {

@@ -45,6 +45,13 @@ struct FilePreviewView: View {
                     Text(L("只读"))
                         .font(.caption2).foregroundStyle(.secondary)
                         .accessibilityIdentifier("file-preview-readonly")
+                    Text(languageName)
+                        .font(.caption2)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                        .foregroundStyle(.secondary)
+                        .help(L("语法着色仅影响显示，不改变原文或复制内容。"))
+                        .accessibilityIdentifier("file-preview-language")
                 }
                 Text(request.path)
                     .font(.system(.caption2, design: .monospaced))
@@ -57,6 +64,10 @@ struct FilePreviewView: View {
             metadata
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
+    }
+
+    private var languageName: String {
+        PreviewLanguage.detect(fileName: request.name).displayName
     }
 
     private var closeButton: some View {
@@ -129,18 +140,14 @@ struct FilePreviewView: View {
         }
     }
 
+    /// Syntax coloring is display-only attributes over the exact source text:
+    /// selection and Copy return the original characters byte-for-byte
+    /// (including tabs, CRLF and a trailing newline), and long lines scroll
+    /// horizontally. Tokenization runs off the main actor, keyed by request
+    /// identity, so a closed or replaced preview can never paint stale colors.
     private func textBody(_ text: String) -> some View {
-        ScrollView {
-            Text(text)
-                // Monospaced so columns, indentation and CJK stay aligned; the
-                // system font stack still renders Chinese correctly.
-                .font(.system(size: 11.5, design: .monospaced))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .accessibilityIdentifier("file-preview-text")
-        }
-        .accessibilityIdentifier("file-preview-scroll")
+        PreviewTextPane(text: text, fileName: request.name, requestID: request.id, onEscape: close)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func notice(icon: String, title: String, detail: String, identifier: String) -> some View {
@@ -196,179 +203,5 @@ struct FilePreviewView: View {
 
     static func bytes(_ value: UInt64) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .file)
-    }
-}
-
-/// Remembers which `NSTableView` backs which side of the panel.
-///
-/// SwiftUI does not expose "does this list have keyboard focus", and the guard
-/// the space bar needs is exactly that: a bare space belongs to the terminal,
-/// the path box, the filter field and the input method too. Registering the
-/// real tables lets the monitor answer the question from the actual first
-/// responder instead of guessing from state.
-@MainActor
-final class FileListFocusRegistry {
-    private var tables: [FileSide: WeakBox] = [:]
-
-    private struct WeakBox { weak var table: NSTableView? }
-
-    func register(_ table: NSTableView?, side: FileSide) {
-        guard let table else {
-            tables[side] = nil
-            return
-        }
-        tables[side] = WeakBox(table: table)
-    }
-
-    /// The side whose table contains `responder`, if any.
-    func side(of responder: NSResponder?) -> FileSide? {
-        guard let responder else { return nil }
-        for (side, box) in tables {
-            guard let table = box.table else { continue }
-            if responder === table { return side }
-            if let view = responder as? NSView, view.isDescendant(of: table) { return side }
-        }
-        return nil
-    }
-
-    var isEmpty: Bool { tables.values.allSatisfy { $0.table == nil } }
-}
-
-/// Reports the table that hosts one side's list. Placed in the list's own
-/// background, so it can only ever register the table it sits inside.
-struct FileListFocusProbe: NSViewRepresentable {
-    let side: FileSide
-    let registry: FileListFocusRegistry
-
-    func makeNSView(context: Context) -> ProbeView {
-        let view = ProbeView()
-        view.side = side
-        view.registry = registry
-        return view
-    }
-
-    func updateNSView(_ nsView: ProbeView, context: Context) {
-        nsView.side = side
-        nsView.registry = registry
-        nsView.refresh()
-    }
-
-    static func dismantleNSView(_ nsView: ProbeView, coordinator: ()) {
-        nsView.registry?.register(nil, side: nsView.side)
-    }
-
-    @MainActor
-    final class ProbeView: NSView {
-        var side: FileSide = .local
-        var registry: FileListFocusRegistry?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            refresh()
-        }
-
-        override func layout() {
-            super.layout()
-            refresh()
-        }
-
-        func refresh() {
-            guard let registry else { return }
-            registry.register(hostTable(), side: side)
-        }
-
-        /// The nearest enclosing table. The probe is placed inside the list, so
-        /// this is that list's table and never the other side's.
-        private func hostTable() -> NSTableView? {
-            var node: NSView? = superview
-            while let current = node {
-                if let table = current as? NSTableView { return table }
-                node = current.superview
-            }
-            return nil
-        }
-    }
-}
-
-/// Installs a local key monitor for exactly the keys the file list owns, and
-/// only while a file list actually holds keyboard focus.
-///
-/// A monitor rather than a SwiftUI `onKeyPress` because the guard has to be
-/// about *the first responder*: the same space bar belongs to the terminal, the
-/// path box, the filter field and the input method. Anything that is not a
-/// registered file table is left untouched, so a bare space still reaches the
-/// terminal and a composition still belongs to the IME.
-struct FilePanelKeyMonitor: NSViewRepresentable {
-    let registry: FileListFocusRegistry
-    let preview: (FileSide) -> Void
-    /// Closes the preview if one is open; returns whether it consumed the key.
-    let closePreview: () -> Bool
-    /// Reports which list (if any) owns the keyboard, for the panel's own
-    /// state. Purely informational — the guard above does not depend on it.
-    let onSideChange: (FileSide?) -> Void
-
-    func makeNSView(context: Context) -> MonitorView {
-        let view = MonitorView()
-        view.registry = registry
-        view.preview = preview
-        view.closePreview = closePreview
-        view.onSideChange = onSideChange
-        return view
-    }
-
-    func updateNSView(_ nsView: MonitorView, context: Context) {
-        nsView.registry = registry
-        nsView.preview = preview
-        nsView.closePreview = closePreview
-        nsView.onSideChange = onSideChange
-    }
-
-    static func dismantleNSView(_ nsView: MonitorView, coordinator: ()) {
-        nsView.remove()
-    }
-
-    @MainActor
-    final class MonitorView: NSView {
-        var registry: FileListFocusRegistry?
-        var onSideChange: ((FileSide?) -> Void)?
-        var preview: ((FileSide) -> Void)?
-        var closePreview: (() -> Bool)?
-        private var monitor: Any?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            remove()
-            guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self else { return event }
-                // A local monitor always runs on the main thread.
-                let consumed = MainActor.assumeIsolated { self.handle(event) }
-                return consumed ? nil : event
-            }
-        }
-
-        func remove() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-        }
-
-        private func handle(_ event: NSEvent) -> Bool {
-            guard let window, window.isKeyWindow, window.attachedSheet == nil else { return false }
-            let responder = window.firstResponder
-            let side = registry?.side(of: responder)
-            onSideChange?(side)
-            guard let side else { return false }
-
-            if event.keyCode == 53 {  // Escape
-                return closePreview?() ?? false
-            }
-            // Space, with no modifiers and no autorepeat: a held space must not
-            // fire a stream of previews.
-            guard event.keyCode == 49,
-                  event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
-                  !event.isARepeat else { return false }
-            preview?(side)
-            return true
-        }
     }
 }

@@ -7,6 +7,7 @@ import SwiftUI
 /// still in flight, or after a failed read — those states each have their own
 /// explanation in the sidebar.
 struct HostOnboardingCard: View {
+    @Environment(\.openSettings) private var openSettings
     @Bindable var workspace: Workspace
     @Binding var action: HostAction?
 
@@ -44,7 +45,8 @@ struct HostOnboardingCard: View {
                 }
 
                 Button {
-                    workspace.openSettings(.keys)
+                    workspace.settingsSection = .keys
+                    openSettings()
                 } label: {
                     Label(L("生成密钥"), systemImage: "key")
                 }
@@ -53,7 +55,8 @@ struct HostOnboardingCard: View {
                 .accessibilityIdentifier("onboarding-generate-key")
 
                 Button {
-                    workspace.openSettings(.diagnostics)
+                    workspace.settingsSection = .diagnostics
+                    openSettings()
                 } label: {
                     Label(L("打开设置"), systemImage: "gearshape")
                 }

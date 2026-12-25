@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct TerminalFilesView: View {
     let session: TerminalSession
@@ -15,9 +17,9 @@ struct TerminalFilesView: View {
     /// Which side's list last took keyboard focus. Space only previews while a
     /// list holds focus, so the terminal, a path box, the filter field and an
     /// input method's composition all keep their own space bar.
-    @State private var focusedSide: FileSide?
+    @FocusState private var focusedSide: FileSide?
     @State private var restarting: TransferFile?
-    @State private var listFocus = FileListFocusRegistry()
+    @State private var dropTargetSide: FileSide?
 
     private struct NameAction: Identifiable {
         let side: FileSide
@@ -98,17 +100,6 @@ struct TerminalFilesView: View {
                 .accessibilityIdentifier("file-preview-overlay")
             }
         }
-        .background {
-            FilePanelKeyMonitor(
-                registry: listFocus,
-                preview: { side in openPreview(side) },
-                closePreview: { closePreview() },
-                onSideChange: { side in
-                    guard side != focusedSide else { return }
-                    focusedSide = side
-                })
-                .frame(width: 0, height: 0)
-        }
         .task(id: remoteEnabled) {
             if remoteEnabled || !files.local.hasListing { files.loadInitial() }
         }
@@ -132,28 +123,26 @@ struct TerminalFilesView: View {
         }
     }
 
-    private func prepareManaged(_ side: FileSide, entries: [FileEntry]? = nil) {
+    private func prepareManaged(_ plan: FileTransferPlan) {
         guard canUseSharedFiles, workspace.supportsShared("sftp.managed_transfers"),
               let revision = workspace.hostRevision, let route = workspace.sharedHostRoute(session.host) else { return }
-        do {
-            let plan = try files.plan(side, entries: entries)
-            let sourceEndpoint: ManagedFileEndpoint = side == .local ? .local : .remote(route)
-            let destinationEndpoint: ManagedFileEndpoint = side == .local ? .remote(route) : .local
-            let source = ManagedFileBatchSource(endpoint: sourceEndpoint, directory: plan.source,
-                entries: plan.entries, revision: revision)
-            preparingManagedBatch = true
-            files.note(L("正在准备传输…"))
-            Task {
-                defer { preparingManagedBatch = false }
-                do {
-                    let batch = try await ManagedFilePlanner.build(workspace: workspace, source: source,
-                        destination: destinationEndpoint, destinationPath: plan.destination)
-                    guard revision == workspace.hostRevision else { return }
-                    workspace.sharedFiles.openTransferBatch(workspace: workspace, plan: batch)
-                    files.note(L("传输计划已准备"))
-                } catch { files.report(error) }
-            }
-        } catch { files.report(error) }
+        let side = plan.direction
+        let sourceEndpoint: ManagedFileEndpoint = side == .local ? .local : .remote(route)
+        let destinationEndpoint: ManagedFileEndpoint = side == .local ? .remote(route) : .local
+        let source = ManagedFileBatchSource(endpoint: sourceEndpoint, directory: plan.source,
+            entries: plan.entries, revision: revision)
+        preparingManagedBatch = true
+        files.note(L("正在准备传输…"))
+        Task {
+            defer { preparingManagedBatch = false }
+            do {
+                let batch = try await ManagedFilePlanner.build(workspace: workspace, source: source,
+                    destination: destinationEndpoint, destinationPath: plan.destination)
+                guard revision == workspace.hostRevision else { return }
+                workspace.sharedFiles.openTransferBatch(workspace: workspace, plan: batch)
+                files.note(L("传输计划已准备"))
+            } catch { files.report(error) }
+        }
     }
 
     private func prepareExchange(entries: [FileEntry]? = nil) {
@@ -191,9 +180,9 @@ struct TerminalFilesView: View {
                     if workspace.supportsShared("sftp.managed_transfers") {
                         Toggle(L("并行传输"), isOn: $parallelTransfers)
                             .accessibilityIdentifier("file-parallel-toggle")
-                        Button(L("后台上传所选文件…")) { prepareManaged(.local) }
+                        Button(L("后台上传所选文件…")) { prepareTransfer(.local, managed: true) }
                             .disabled(!canUseSharedFiles || files.local.selected.isEmpty || !files.local.settled || !files.remote.settled)
-                        Button(L("后台下载所选文件…")) { prepareManaged(.remote) }
+                        Button(L("后台下载所选文件…")) { prepareTransfer(.remote, managed: true) }
                             .disabled(!canUseSharedFiles || files.remote.selected.isEmpty || !files.remote.settled || !files.local.settled)
                     }
                     if workspace.supportsShared("sftp.managed_exchange") {
@@ -374,10 +363,14 @@ struct TerminalFilesView: View {
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: true))
                 .accessibilityIdentifier("file-\(side.rawValue)-list")
-                // Registers the real table so the space bar can ask "does this
-                // list have the keyboard" instead of guessing.
-                .background(FileListFocusProbe(side: side, registry: listFocus)
-                    .frame(width: 0, height: 0))
+                .focused($focusedSide, equals: side)
+                .onKeyPress(.space, phases: .down) { key in
+                    guard key.modifiers.isEmpty, enabled, !files.preview.isPresented,
+                          (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
+                    else { return .ignored }
+                    openPreview(side)
+                    return .handled
+                }
                 .overlay {
                     if browser.loading && !browser.hasListing {
                         ProgressView().controlSize(.small)
@@ -385,7 +378,24 @@ struct TerminalFilesView: View {
                 }
             }
         }
-
+        .overlay {
+            if dropTargetSide == side {
+                RoundedRectangle(cornerRadius: 4)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .padding(2)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("file-\(side.rawValue)-drop-target")
+            }
+        }
+        .onDrop(of: [.data], delegate: FilePaneDropDelegate(
+            side: side,
+            isTargeted: Binding(
+                get: { dropTargetSide == side },
+                set: { targeted in
+                    if targeted { dropTargetSide = side }
+                    else if dropTargetSide == side { dropTargetSide = nil }
+                }),
+            onDrop: { data in handleDrop(data, targetSide: side) }))
     }
 
     private func unavailableState(_ side: FileSide, error: String, browser: FileBrowser) -> some View {
@@ -492,6 +502,20 @@ struct TerminalFilesView: View {
         // cells keep their own ids underneath it.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-\(side.rawValue)-entry-\(entry.name)")
+        // Dragging an unselected row carries only that row; dragging a row
+        // inside the current selection carries the whole selection.
+        .onDrag {
+            let dragged = browser.selection.contains(entry.id) ? browser.selected : [entry]
+            guard let payload = files.dragPayload(side, entries: dragged, host: session.host),
+                  let data = payload.encode() else { return NSItemProvider() }
+            let provider = NSItemProvider()
+            provider.registerDataRepresentation(forTypeIdentifier: UTType.data.identifier,
+                                                 visibility: .all) { completion in
+                completion(data, nil)
+                return nil
+            }
+            return provider
+        }
         .onTapGesture(count: 2) {
             guard enabled else { return }
             // A directory still enters itself. A regular file now opens the
@@ -529,28 +553,50 @@ struct TerminalFilesView: View {
         }
     }
 
-    /// The column labels. They appear and disappear with their column, so a
-    /// narrow file area never shows a heading with nothing under it.
+    /// The column labels double as independent sort toggles for this side.
+    /// They appear and disappear with their column, so a narrow file area
+    /// never shows a heading with nothing under it.
     private func columnHeader(_ side: FileSide, columns: FileColumnBudget) -> some View {
-        HStack(spacing: 6) {
-            Text(L("名称"))
+        @Bindable var browser = files.browser(side)
+        return HStack(spacing: 6) {
+            sortButton(side, browser: browser, key: .name, label: L("名称"), width: nil, alignment: .leading)
             Spacer(minLength: 4)
             if columns.showsSize {
-                Text(L("大小")).frame(width: 62, alignment: .trailing)
+                sortButton(side, browser: browser, key: .size, label: L("大小"), width: 62, alignment: .trailing)
             }
             if columns.showsType {
                 Text(L("类型")).frame(width: 62, alignment: .leading)
             }
             if columns.showsModified {
-                Text(L("修改时间")).frame(width: 108, alignment: .trailing)
+                sortButton(side, browser: browser, key: .modified, label: L("修改时间"), width: 108, alignment: .trailing)
             }
         }
         .font(.caption2).foregroundStyle(.tertiary)
         .padding(.horizontal, 10).padding(.vertical, 3)
         .frame(maxWidth: .infinity)
         .background(.quaternary.opacity(0.25))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-\(side.rawValue)-columns")
-        .accessibilityHidden(true)
+    }
+
+    private func sortButton(_ side: FileSide, browser: FileBrowser, key: FileSortKey,
+                            label: String, width: CGFloat?, alignment: Alignment) -> some View {
+        let active = browser.sort.key == key
+        let hint = L("按\(label)\(browser.sort.direction.label)")
+        return Button {
+            browser.sort = browser.sort.toggling(key)
+        } label: {
+            HStack(spacing: 2) {
+                Text(label)
+                if active { Text(browser.sort.direction.indicator) }
+            }
+            .frame(width: width, alignment: alignment)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(active ? Color.accentColor : Color.secondary)
+        .help(hint)
+        .accessibilityLabel(hint)
+        .accessibilityIdentifier("file-\(side.rawValue)-sort-\(key.rawValue)")
     }
 
     private func transferButton(_ side: FileSide) -> some View {
@@ -806,6 +852,9 @@ struct TerminalFilesView: View {
             files.note(entry.isDirectory ? L("目录不能预览；双击进入") : L("只能预览普通文件"))
             return
         }
+        // A double click or a context-menu preview can precede SwiftUI's
+        // selection update. Keep Space bound to the file just opened.
+        files.browser(side).selection = [entry.id]
         files.previewFile(side, entry: entry)
     }
 
@@ -830,10 +879,7 @@ struct TerminalFilesView: View {
         guard files.preview.isPresented else { return false }
         let side = files.preview.request?.side
         files.preview.close()
-        if let side, let window = session.view.window {
-            window.makeFirstResponder(nil)
-            _ = side
-        }
+        focusedSide = side
         return true
     }
 
@@ -854,17 +900,38 @@ struct TerminalFilesView: View {
         deleting = DeleteAction(side: side, directory: browser.path, entries: entries)
     }
 
-    private func prepareTransfer(_ side: FileSide, entries: [FileEntry]? = nil) {
-        if preparingManagedBatch { return }
-        if parallelTransfers && workspace.supportsShared("sftp.managed_transfers") {
-            prepareManaged(side, entries: entries)
+    private func prepareTransfer(_ side: FileSide, entries: [FileEntry]? = nil, managed: Bool = false) {
+        do { dispatchTransfer(try files.plan(side, entries: entries), managed: managed) }
+        catch { files.report(error) }
+    }
+
+    /// A drop already has a validated source and destination. The receiving
+    /// column must never be used as the source of a second plan.
+    private func dispatchTransfer(_ plan: FileTransferPlan, managed: Bool = false) {
+        guard !preparingManagedBatch else { return }
+        if managed || (parallelTransfers && workspace.supportsShared("sftp.managed_transfers")) {
+            prepareManaged(plan)
+        } else if plan.replacing.isEmpty {
+            files.transfer(plan, host: session.host)
+        } else {
+            replacing = plan
+        }
+    }
+
+    /// A drop goes through the same plan, overwrite confirmation and cancel
+    /// semantics as the transfer buttons. A stale or ineligible drag only
+    /// produces a status note — never a request.
+    private func handleDrop(_ data: Data, targetSide: FileSide) {
+        guard let payload = FileDragPayload.decode(data) else {
+            files.note(L("拖放已失效：无法识别的拖放内容，未发送传输。"))
             return
         }
         do {
-            let plan = try files.plan(side, entries: entries)
-            if plan.replacing.isEmpty { files.transfer(plan, host: session.host) }
-            else { replacing = plan }
-        } catch { files.report(error) }
+            let plan = try files.planDrop(payload, targetSide: targetSide)
+            dispatchTransfer(plan)
+        } catch {
+            files.note(error.localizedDescription)
+        }
     }
 
     private func chooseLocalFolder() {
@@ -880,5 +947,36 @@ struct TerminalFilesView: View {
 
     private static func bytes(_ value: UInt64) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .file)
+    }
+}
+
+/// Receives the in-app drag payload on a pane. The actual gate runs on the
+/// main actor after decoding, so directory or connection changes between the
+/// drag and the callback are always detected against live state.
+private struct FilePaneDropDelegate: DropDelegate {
+    let side: FileSide
+    @Binding var isTargeted: Bool
+    let onDrop: (Data) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [.data])
+    }
+
+    func dropEntered(info: DropInfo) {
+        isTargeted = true
+    }
+
+    func dropExited(info: DropInfo) {
+        isTargeted = false
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        isTargeted = false
+        guard let provider = info.itemProviders(for: [.data]).first else { return false }
+        provider.loadDataRepresentation(forTypeIdentifier: UTType.data.identifier) { data, _ in
+            guard let data else { return }
+            Task { @MainActor in onDrop(data) }
+        }
+        return true
     }
 }

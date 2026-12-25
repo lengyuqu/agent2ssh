@@ -26,7 +26,7 @@ struct CommandPalette: View {
 
     private var commands: [PaletteCommand] {
         if PaletteSearch.isMCPQuery(state.query) {
-            return PaletteModel.mcpCommands(query: state.query)
+            return PaletteModel.mcpCommands(query: state.query, workspace: workspace)
         }
         return PaletteSearch.filter(PaletteModel.commands(for: workspace), query: state.query)
     }

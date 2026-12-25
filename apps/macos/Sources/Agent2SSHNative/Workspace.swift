@@ -338,12 +338,6 @@ final class Workspace {
         }
     }
 
-    /// Open the Settings window, optionally on a specific page.
-    func openSettings(_ section: SettingsSection? = nil) {
-        if let section { settingsSection = section }
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-    }
-
     /// Diagnostics → 重新发现: look for a running daemon without starting one.
     func rediscoverDaemon() async {
         guard !lifecycleBusy else { return }
@@ -835,6 +829,7 @@ final class Workspace {
         auditRequested = true
         if query != review.auditQuery {
             review.audit.removeAll()
+            review.auditRaw.removeAll()
             review.auditTime = nil
         }
         review.auditQuery = query
@@ -848,14 +843,43 @@ final class Workspace {
                 if generation == self.generation, !Task.isCancelled { self.review.auditLoading = false }
             }
             do {
-                let rows = try await daemon.get([AuditEntry].self, "/audit", query: query.parameters, revision: revision)
+                let payload = try await AuditService.fetchRows(daemon: daemon, revision: revision, query: query)
                 guard generation == self.generation, !Task.isCancelled else { return }
-                self.review.audit = rows
+                self.review.audit = payload.entries
+                self.review.auditRaw = payload.raw
                 self.review.auditTime = .now
             } catch {
                 guard generation == self.generation, !Task.isCancelled else { return }
                 self.review.auditError = error.localizedDescription
             }
+        }
+    }
+
+    /// Daemon-side audit export for the applied server filters. The returned
+    /// bytes are the daemon's own JSONL/CSV output (already redacted at write
+    /// time); permission and capability failures surface as typed failures.
+    func exportAudit(_ query: AuditQuery, format: AuditExportFormat) async throws -> Data {
+        guard query.valid else { throw AuditExportFailure.superseded }
+        guard available, let daemon, let revision else { throw AuditExportFailure.daemonUnavailable }
+        let generation = self.generation
+        do {
+            let data = try await AuditService.export(daemon: daemon, revision: revision,
+                                                     query: query, format: format)
+            guard generation == self.generation, revision == self.revision else {
+                throw AuditExportFailure.daemonChanged
+            }
+            return data
+        } catch let failure as AuditExportFailure {
+            throw failure
+        } catch {
+            if generation != self.generation || revision != self.revision {
+                throw AuditExportFailure.daemonChanged
+            }
+            if let daemon = error as? DaemonError, daemon.status == nil,
+               daemon.message == L("daemon 实例已变化，请刷新。") {
+                throw AuditExportFailure.daemonChanged
+            }
+            throw AuditExportFailure.classify(error)
         }
     }
 
@@ -2861,7 +2885,22 @@ extension Workspace: RulesService {
     func saveWebhookConfig(_ config: WebhookConfig) async throws -> WebhookConfig {
         let (daemon, revision) = try rulesService()
         return try await daemon.mutateDefinitive(WebhookConfig.self, "/webhook/config", method: "PUT",
-                                       body: config, revision: revision, timeout: 15)
+                                       body: config.updateBody, revision: revision, timeout: 15)
+    }
+
+    /// Read-only delivery results; never sends anything to the receiver.
+    func webhookStatus() async throws -> WebhookStatusView {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.get(WebhookStatusView.self, "/webhook/status", revision: revision, timeout: 15)
+    }
+
+    /// One explicitly confirmed synthetic delivery. The daemon checks
+    /// `expected_revision` against the saved configuration before sending.
+    func testWebhook(expectedRevision: String) async throws -> WebhookTestResponse {
+        let (daemon, revision) = try rulesService()
+        return try await daemon.mutateDefinitive(WebhookTestResponse.self, "/webhook/test",
+                                       method: "POST", body: WebhookTestBody(expectedRevision: expectedRevision),
+                                       revision: revision, timeout: 20)
     }
 }
 
