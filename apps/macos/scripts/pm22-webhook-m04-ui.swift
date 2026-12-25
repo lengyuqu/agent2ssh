@@ -137,10 +137,10 @@ func setValue(_ element: AXUIElement, _ value: String) {
 }
 
 func pressCommandComma() {
-    let down = CGEvent(keyboardEventSource: nil, virtualKey: 44, keyDown: true)
+    let down = CGEvent(keyboardEventSource: nil, virtualKey: 43, keyDown: true)
     down?.flags = .maskCommand
     down?.postToPid(pid)
-    let up = CGEvent(keyboardEventSource: nil, virtualKey: 44, keyDown: false)
+    let up = CGEvent(keyboardEventSource: nil, virtualKey: 43, keyDown: false)
     up?.flags = .maskCommand
     up?.postToPid(pid)
 }
@@ -171,8 +171,14 @@ _ = nsApp?.activate(options: [.activateAllWindows])
 switch step {
 case "open-settings":
     pressCommandComma()
-    _ = byID("settings-nav-notifications")
-    press(byID("settings-nav-notifications"))
+    var row = byID("settings-nav-notifications")
+    for _ in 0..<6 {
+        if string(row, kAXRoleAttribute) == kAXRowRole { break }
+        guard let parent = attribute(row, kAXParentAttribute) else { break }
+        row = parent as! AXUIElement
+    }
+    _ = AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+    Thread.sleep(forTimeInterval: 0.6)
     _ = byID("webhook-url")
     dumpSnapshot("open-settings")
 
@@ -193,6 +199,11 @@ case "fill-and-save":
     press(byID("webhook-save"))
     _ = waitText("webhook-notice", contains: "已保存并已回读")
     dumpSnapshot("fill-and-save")
+
+case "test-cancel":
+    press(byID("webhook-test"))
+    press(byID("webhook-test-cancel"))
+    dumpSnapshot("test-cancel")
 
 case "test-confirm":
     press(byID("webhook-test"))

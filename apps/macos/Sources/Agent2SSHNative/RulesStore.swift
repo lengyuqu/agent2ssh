@@ -993,10 +993,28 @@ final class RulesStore {
         pendingConfirmation = nil
     }
 
+    // Claim the exact dialog synchronously. Its dismissal can clear the
+    // binding before the first turn of an async button task.
+    @discardableResult
+    func confirmWebhookTest(_ plan: RulesConfirmation) -> Task<Bool, Never>? {
+        guard case .webhookTest = plan.action, busy == nil,
+              pendingConfirmation?.id == plan.id, plan.epoch == epoch else { return nil }
+        pendingConfirmation = nil
+        return Task {
+            guard plan.epoch == epoch, pendingConfirmation == nil else { return false }
+            return await performConfirmed(plan)
+        }
+    }
+
     @discardableResult
     func confirmPending() async -> Bool {
         guard busy == nil, let plan = pendingConfirmation else { return false }
         pendingConfirmation = nil
+        return await performConfirmed(plan)
+    }
+
+    private func performConfirmed(_ plan: RulesConfirmation) async -> Bool {
+        guard busy == nil else { return false }
         guard plan.epoch == epoch else {
             setError(for: plan.action, L("daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。"))
             return false

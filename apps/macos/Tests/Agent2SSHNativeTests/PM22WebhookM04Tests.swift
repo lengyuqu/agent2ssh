@@ -201,6 +201,31 @@ import Testing
         #expect(svc3.testRevisions.isEmpty)
     }
 
+    @Test func confirmButtonClaimsOnceBeforeSheetDismissal() async throws {
+        let (store, service) = await readyStore()
+        store.beginWebhookTest()
+        let cancelled = try #require(store.pendingConfirmation)
+        store.cancelConfirmation()
+        store.beginWebhookTest()
+        let current = try #require(store.pendingConfirmation)
+        #expect(store.confirmWebhookTest(cancelled) == nil)
+        let delivery = try #require(store.confirmWebhookTest(current))
+        store.cancelConfirmation()
+        #expect(store.confirmWebhookTest(current) == nil)
+        #expect(await delivery.value)
+        #expect(service.testRevisions == ["cfg-00000001"])
+    }
+
+    @Test func draftChangedAfterClickCancelsQueuedTest() async throws {
+        let (store, service) = await readyStore()
+        store.beginWebhookTest()
+        let current = try #require(store.pendingConfirmation)
+        let delivery = try #require(store.confirmWebhookTest(current))
+        store.setWebhookURL("https://hooks.example/b")
+        #expect(await delivery.value == false)
+        #expect(service.testRevisions.isEmpty)
+    }
+
     @Test func http200StillInspectsDeliveryResult() async throws {
         let cases: [(String, Int?, String)] = [
             ("delivered", 200, "成功"),

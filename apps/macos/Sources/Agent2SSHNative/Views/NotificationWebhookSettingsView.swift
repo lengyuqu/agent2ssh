@@ -42,23 +42,30 @@ struct NotificationWebhookSettingsView: View {
         .task(id: workspace.instanceToken) {
             await store.loadWebhook()
         }
-        .confirmationDialog(
-            store.pendingConfirmation?.title ?? L("确认操作？"),
-            isPresented: Binding(
-                get: {
-                    guard let action = store.pendingConfirmation?.action else { return false }
-                    if case .webhookTest = action { return true }
-                    return false
-                },
-                set: { if !$0 { store.cancelConfirmation() } }),
-            presenting: store.pendingConfirmation
-        ) { plan in
-            Button(plan.confirmTitle) { Task { await store.confirmPending() } }
-                .accessibilityIdentifier("webhook-test-confirm")
-            Button(L("取消"), role: .cancel) { store.cancelConfirmation() }
-                .accessibilityIdentifier("webhook-test-cancel")
-        } message: { plan in
-            Text(plan.message)
+        .sheet(item: Binding(
+            get: { () -> RulesConfirmation? in
+                guard let plan = store.pendingConfirmation, case .webhookTest = plan.action else { return nil }
+                return plan
+            },
+            set: { if $0 == nil, case .webhookTest = store.pendingConfirmation?.action {
+                store.cancelConfirmation()
+            } }
+        )) { plan in
+            VStack(alignment: .leading, spacing: 16) {
+                Text(plan.title).font(.headline)
+                Text(plan.message).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button(L("取消"), role: .cancel) { store.cancelConfirmation() }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("webhook-test-cancel")
+                    Button(plan.confirmTitle) { store.confirmWebhookTest(plan) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("webhook-test-confirm")
+                }
+            }
+            .padding(22)
+            .frame(width: 440)
         }
     }
 
@@ -216,6 +223,7 @@ struct NotificationWebhookSettingsView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption.weight(.medium))
             Text(presentation.text)
+                .accessibilityIdentifier(identifier)
                 .font(.caption2)
                 .foregroundStyle(toneColor(presentation.tone))
                 .fixedSize(horizontal: false, vertical: true)
@@ -224,7 +232,6 @@ struct NotificationWebhookSettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
         .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
-        .accessibilityIdentifier(identifier)
     }
 
     private func toneColor(_ tone: WebhookResultTone) -> Color {
