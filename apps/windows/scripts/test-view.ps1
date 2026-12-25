@@ -187,12 +187,19 @@ function Wait-Review([scriptblock]$Condition, [string]$Case, [int]$Seconds=15) {
 }
 
 function Set-PtyText([string]$text) {
-    $inputBox = Get-Control Input
     Activate-TestWindow
-    $inputBox.SetFocus()
-    Wait-Review { (Get-Label FocusLabel) -eq '终端已聚焦' } 'PTY focused'
+    (Get-Control Input).SetFocus()
+    # A closing modal dialog can drop the first SetFocus; retry with a freshly resolved editor
+    # (SetCurrentPane replaces the IME host). Requires an unlocked input desktop (active window).
+    Wait-Review {
+        if ((Get-Label FocusLabel) -eq '终端已聚焦') { return $true }
+        Activate-TestWindow
+        try { (Get-Control Input).SetFocus() } catch {}
+        Wait-Ui 80
+        return $false
+    } "PTY focused (focus=$(Get-Label FocusLabel) fg=$([WindowProbe]::GetForegroundWindow()))"
     Check-Foreground
-    $inputBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text)
+    (Get-Control Input).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text)
     Wait-Ui
 }
 function Send-PtyLine([string]$text) {
