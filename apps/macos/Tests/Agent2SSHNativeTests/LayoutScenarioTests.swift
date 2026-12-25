@@ -6,7 +6,7 @@ import Testing
 /// to break while refactoring the chrome.
 @MainActor @Test func u13EachRegionFoldsAloneAndOnlyItsOwnPreferenceMoves() {
     let prefs = testLayoutPreferences()
-    for region in LayoutRegion.allCases {
+    for region in LayoutRegion.collapsibleCases {
         let before = LayoutRegion.allCases.map { prefs.shown($0) }
         prefs.toggle(region)
         let after = LayoutRegion.allCases.map { prefs.shown($0) }
@@ -17,48 +17,63 @@ import Testing
     }
 }
 
-@MainActor @Test func u13TheTabRowIsReturnedOnlyWhenTabsAndToolsBothFold() {
+@MainActor @Test func u13TheTabRowStaysAlwaysVisibleAndMountsNewTerminalMenu() throws {
     let prefs = testLayoutPreferences()
-    func rowPresent() -> Bool { prefs.shown(.tabs) || prefs.shown(.tools) }
-    #expect(rowPresent())
     prefs.set(.tabs, shown: false)
-    #expect(rowPresent(), "只收起标签栏时终端工具栏仍在，整行不应归还")
     prefs.set(.tools, shown: false)
-    #expect(!rowPresent(), "两者都收起才归还整行")
-    prefs.set(.tabs, shown: true)
-    #expect(rowPresent())
+    #expect(prefs.shown(.tabs), "标签栏应常驻不可折叠")
+    #expect(prefs.shown(.tools), "终端工具栏应常驻不可折叠")
+
+    let page = try repairSource("Views/TerminalPage.swift")
+    #expect(page.contains("newTerminalMenu"), "标签栏右侧缺少常驻新建终端菜单")
+    #expect(page.contains("accessibilityIdentifier(\"new-terminal-tab\")"))
+    #expect(page.contains("accessibilityIdentifier(\"new-terminal-current-host\")"))
+    #expect(page.contains("new-terminal-host-"))
+    #expect(!page.contains("RegionFoldButton(region: .tabs"))
+    #expect(!page.contains("RegionFoldButton(region: .tools"))
+}
+
+@MainActor @Test func noNonCollapsibleRegionRendersAFoldButtonInSources() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()      // Agent2SSHNativeTests
+        .deletingLastPathComponent()      // Tests
+        .deletingLastPathComponent()      // apps/macos
+        .appending(path: "Sources/Agent2SSHNative", directoryHint: .isDirectory)
+    let forbidden = LayoutRegion.allCases.filter { !$0.isCollapsible }.map { "RegionFoldButton(region: .\($0.rawValue)" }
+    let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
+    while let url = enumerator?.nextObject() as? URL {
+        guard url.pathExtension == "swift" else { continue }
+        let content = try String(contentsOf: url, encoding: .utf8)
+        for pattern in forbidden {
+            #expect(!content.contains(pattern), "\(url.lastPathComponent) 不应挂载 \(pattern)")
+        }
+    }
 }
 
 @MainActor @Test func u13FoldingTheFilePanelKeepsBothSideToolbarsRemembered() {
     let prefs = testLayoutPreferences()
-    prefs.set(.local, shown: false)
-    prefs.set(.remote, shown: true)
     prefs.set(.files, shown: false)
     #expect(!prefs.visible(.local) && !prefs.visible(.remote))
     prefs.set(.files, shown: true)
-    #expect(prefs.shown(.local) == false, "重新打开文件面板不应恢复本机工具栏")
-    #expect(prefs.visible(.remote), "远端工具栏的偏好应保持")
-    // The two sides never affect each other.
-    prefs.set(.remote, shown: false)
-    #expect(prefs.shown(.local) == false)
-    prefs.set(.local, shown: true)
-    #expect(prefs.shown(.remote) == false)
+    #expect(prefs.visible(.local) && prefs.visible(.remote))
 }
 
 @MainActor @Test func u14EnteringAndLeavingFocusKeepsThreeIndependentCustomisations() {
     let prefs = testLayoutPreferences()
-    // standard hides the local toolbar, compact hides the tab bar, focus pins files.
-    prefs.set(.local, shown: false)
+    // standard hides headers, compact hides queue, focus pins files.
+    prefs.set(.headers, shown: false)
     prefs.select(.compact)
-    prefs.set(.tabs, shown: false)
+    prefs.set(.queue, shown: false)
     prefs.select(.focus)
     prefs.set(.files, shown: true)
     #expect(prefs.shown(.files))
+    #expect(!prefs.shown(.side) && !prefs.shown(.headers) && !prefs.shown(.queue) && !prefs.shown(.review))
+    #expect(prefs.shown(.tabs) && prefs.shown(.tools) && prefs.shown(.nav) && prefs.shown(.foot))
     prefs.leaveFocus()
     #expect(prefs.mode == .compact)
-    #expect(prefs.shown(.tabs) == false)
+    #expect(prefs.shown(.queue) == false)
     prefs.select(.standard)
-    #expect(prefs.shown(.local) == false)
+    #expect(prefs.shown(.headers) == false)
     // Focus's own customisation survived the round trip.
     prefs.select(.focus)
     #expect(prefs.shown(.files))
@@ -79,13 +94,11 @@ import Testing
 @MainActor @Test func u18EveryRegionCanBeRestoredAfterAFullFold() {
     let prefs = testLayoutPreferences()
     for region in LayoutRegion.allCases { prefs.set(region, shown: false) }
-    #expect(LayoutRegion.allCases.allSatisfy { !prefs.shown($0) })
-    // The layout palette can always restore any region, including ones whose
-    // parent is folded, because the switch writes the region itself.
+    #expect(LayoutRegion.collapsibleCases.allSatisfy { !prefs.shown($0) })
+    #expect(LayoutRegion.allCases.filter { !$0.isCollapsible }.allSatisfy { prefs.shown($0) })
+    // The layout palette can always restore every collapsible region.
     prefs.set(.side, shown: true)
     #expect(prefs.visible(.side))
-    prefs.set(.hosts, shown: true)
-    #expect(prefs.visible(.hosts))
     prefs.set(.files, shown: true)
     prefs.set(.queue, shown: true)
     #expect(prefs.visible(.queue))
@@ -104,9 +117,9 @@ import Testing
     let titles = LayoutRegion.allCases.map(\.title)
     #expect(titles.count == 17)
     #expect(Set(titles).count == 17, "区域名称必须唯一，读屏标签不能重复")
-    // Every group in the palette is populated.
-    for group in LayoutRegion.groups {
-        #expect(LayoutRegion.allCases.contains { $0.group == group }, "分组 \(group) 为空")
+    // Every collapsible group in the palette is populated.
+    for group in LayoutRegion.collapsibleGroups {
+        #expect(LayoutRegion.collapsibleCases.contains { $0.group == group }, "分组 \(group) 为空")
     }
 }
 

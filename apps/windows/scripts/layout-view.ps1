@@ -1,4 +1,4 @@
-#requires -Version 7.3
+﻿#requires -Version 7.3
 # Layout acceptance: three modes, partial collapse, edge preview, full screen.
 # Runs against a release package and writes one PNG per state.
 [CmdletBinding()]
@@ -165,32 +165,27 @@ try {
     $compact = Terminal-Rect
     Assert-Grew 'compact mode' $standard $compact
 
-    # 3. Focus: all seventeen regions collapse, only the resident strip remains.
+    # 3. Focus: only the 5 collapsible panels collapse; nav, tabs, tools and status stay visible.
     Open-Layout
     Set-Mode LayoutFocus
     Close-Layout
     Save-Shot '03-focus'
     $focus = Terminal-Rect
-    # Focus keeps a 36 DIP resident strip and gives up the tab row, so the terminal
-    # height barely moves; what matters is that it beats standard and keeps the target.
     Assert-Grew 'focus mode' $standard $focus
-    if ((Get-Label ResidentTarget) -ne '离线终端') { throw 'The resident strip lost the target' }
-    if (Get-Control TerminalTab) { throw 'Focus kept the navigation rail' }
-    if (Get-Control FocusLabel) { throw 'Focus kept the status bar' }
-    if (Get-Control SshTabs) { throw 'Focus kept the session tabs' }
+    if (!(Get-Control TerminalTab)) { throw 'Focus hid the navigation rail' }
+    if (!(Get-Control SshTabs)) { throw 'Focus hid the session tabs' }
+    if (!(Get-Control NewTerminalButton)) { throw 'Focus hid the new terminal menu' }
 
     # The exit control must be reachable without hovering anything.
     if (!(Get-Control ExitFocus)) { throw 'Focus has no exit control' }
     if ((Get-Control ExitFocus).Current.IsOffscreen) { throw 'Exit focus is off screen' }
 
-    # 4. Partial collapse in standard: keep remote tools, hide the local toolbar and status.
+    # 4. Partial collapse in standard: keep nav/tools/status, hide collapsible queue strip.
     Invoke-Button ExitFocus
     Wait-Ui 800
     if ((Get-Label ModeName) -ne '紧凑') { throw "Exit focus did not return to compact: $(Get-Label ModeName)" }
     Open-Layout
     Set-Mode LayoutStandard
-    Set-Region RegionLocal $false
-    Set-Region RegionFoot $false
     Set-Region RegionQueue $false
     Close-Layout
     Save-Shot '04-partial'

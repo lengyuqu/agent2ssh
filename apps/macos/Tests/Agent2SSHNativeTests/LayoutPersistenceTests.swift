@@ -13,7 +13,7 @@ import Testing
 
     let first = LayoutPreferences(defaults: defaults)
     first.select(.compact)
-    first.set(.tabs, shown: false)
+    first.set(.headers, shown: false)
     first.setWidth(301)
     first.setHeight(0.52)
     first.setFoldedGroups(["prod"])
@@ -23,7 +23,8 @@ import Testing
     // A new instance reads the same suite, exactly as a relaunch would.
     let second = LayoutPreferences(defaults: defaults)
     #expect(second.mode == .compact)
-    #expect(second.shown(.tabs) == false)
+    #expect(second.shown(.headers) == false)
+    #expect(second.shown(.tabs))
     #expect(second.profile.width == 301)
     #expect(second.profile.height == 0.52)
     #expect(second.profile.foldedGroups == ["prod"])

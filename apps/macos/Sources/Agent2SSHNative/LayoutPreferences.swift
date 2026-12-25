@@ -60,6 +60,22 @@ enum LayoutRegion: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// Only large panels/bars stay collapsible; toolbars, navigation, tabs,
+    /// footer and filter strips stay always visible so core actions are never hidden.
+    var isCollapsible: Bool {
+        switch self {
+        case .side, .headers, .files, .queue, .review: true
+        case .nav, .foot, .hosts, .tabs, .tools, .filebar, .local, .remote,
+             .gate, .activity, .audit, .creds: false
+        }
+    }
+
+    static var collapsibleCases: [LayoutRegion] { allCases.filter(\.isCollapsible) }
+
+    static var collapsibleGroups: [String] {
+        groups.filter { group in collapsibleCases.contains { $0.group == group } }
+    }
+
     static var groups: [String] { [L("窗口"), L("主机"), L("终端"), L("文件"), L("审阅与管理")] }
 }
 
@@ -88,7 +104,7 @@ enum LayoutMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .standard: L("全称与图标，完整行高，适合找主机与核对")
         case .compact: L("图标优先，行高变矮，适合小屏与多窗格")
-        case .focus: L("默认收起工具栏，只留内容与最小常驻条")
+        case .focus: L("收起侧栏与辅助面板，专注终端操作")
         }
     }
 
@@ -114,10 +130,12 @@ struct LayoutProfile: Equatable, Sendable {
     static func defaults(for mode: LayoutMode) -> LayoutProfile {
         var shown = [LayoutRegion: Bool]()
         for region in LayoutRegion.allCases {
+            if !region.isCollapsible {
+                shown[region] = true
+                continue
+            }
             switch mode {
-            case .standard: shown[region] = region != .review
-            case .compact:
-                shown[region] = ![.review, .filebar, .hosts, .activity, .audit, .creds, .gate].contains(region)
+            case .standard, .compact: shown[region] = region != .review
             case .focus: shown[region] = false
             }
         }
@@ -130,7 +148,9 @@ struct LayoutProfile: Equatable, Sendable {
         )
     }
 
-    func shown(_ region: LayoutRegion) -> Bool { shown[region] ?? false }
+    func shown(_ region: LayoutRegion) -> Bool {
+        region.isCollapsible ? (shown[region] ?? false) : true
+    }
 }
 
 enum LayoutLimits {
@@ -509,6 +529,7 @@ final class LayoutPreferences {
     }
 
     func set(_ region: LayoutRegion, shown value: Bool) {
+        guard region.isCollapsible else { return }
         var profile = self.profile
         guard profile.shown(region) != value else { return }
         profile.shown[region] = value
@@ -617,8 +638,12 @@ final class LayoutPreferences {
                 document.profiles[mode] = fallback
                 continue
             }
-            for region in LayoutRegion.allCases where profile.shown[region] == nil {
-                profile.shown[region] = fallback.shown(region)
+            for region in LayoutRegion.allCases {
+                if !region.isCollapsible {
+                    profile.shown[region] = true
+                } else if profile.shown[region] == nil {
+                    profile.shown[region] = fallback.shown(region)
+                }
             }
             profile.width = LayoutLimits.clampWidth(profile.width)
             profile.height = LayoutLimits.clampHeight(profile.height)

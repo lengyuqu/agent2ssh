@@ -1,4 +1,4 @@
-#requires -Version 7.3
+﻿#requires -Version 7.3
 # U14 / U16 / U18 on a live SSH fixture: switching layout must not rebuild a session,
 # drop terminal state, interrupt a transfer or steal the IME focus.
 [CmdletBinding()]
@@ -122,13 +122,13 @@ try {
 
     # U14: standard -> compact -> focus -> exit, checking the session each time.
     Open-Layout; Set-Mode LayoutCompact; Close-Layout; Wait-Ui 800
-    if (Get-Control ActivityTab) { throw 'Compact kept the navigation rail' }
+    if (!(Get-Control ActivityTab)) { throw 'Compact hid the navigation rail' }
     Open-Menu; Invoke-Button MenuActivity; Wait-Ui 700
     $midInfo = Get-Label SessionInfo
     if ($midInfo -notmatch "PTY  $idBefore") { throw "Compact mode changed the PTY: $midInfo" }
     Open-Menu; Invoke-Button MenuTerminal; Wait-Ui 700
     Open-Layout; Set-Mode LayoutFocus; Close-Layout; Wait-Ui 900
-    if ((Get-Control TerminalTab)) { throw 'Focus kept the navigation rail' }
+    if (!(Get-Control TerminalTab)) { throw 'Focus hid the navigation rail' }
     Open-Menu; Invoke-Button MenuActivity; Wait-Ui 700
     $focusInfo = Get-Label SessionInfo
     if ($focusInfo -notmatch "PTY  $idBefore") { throw "Focus mode changed the PTY: $focusInfo" }
@@ -142,9 +142,9 @@ try {
         throw "Switching modes changed the uncommitted input: [$bufferBefore] -> [$bufferAfter]"
     }
 
-    # U18: with everything collapsed, the target and the way out are still readable.
+    # U18: in focus mode, nav, tabs, new terminal entry and exit-focus stay reachable.
     Open-Layout; Set-Mode LayoutFocus; Close-Layout; Wait-Ui 900
-    if ((Get-Label ResidentTarget) -notmatch 'w3-one') { throw "Resident strip lost the target: $(Get-Label ResidentTarget)" }
+    if (!(Get-Control NewTerminalButton)) { throw 'New terminal entry is missing in focus mode' }
     if ((Get-Control ExitFocus).Current.IsOffscreen) { throw 'Exit focus is not reachable in focus mode' }
     if ((Get-Control LayoutButton).Current.IsOffscreen) { throw 'The layout entry is not reachable in focus mode' }
 

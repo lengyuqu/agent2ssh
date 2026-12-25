@@ -56,29 +56,31 @@ public sealed partial class MainWindow
             bool compact = mode == LayoutMode.Compact;
             bool terminal = !remotePage;
 
-            Show(LayoutRegion.Nav, set.Shows(LayoutRegion.Nav));
-            Show(LayoutRegion.Foot, set.Shows(LayoutRegion.Foot));
-            Show(LayoutRegion.Tabs, terminal && set.Shows(LayoutRegion.Tabs));
-            Show(LayoutRegion.Tools, terminal && set.Shows(LayoutRegion.Tools));
+            Show(LayoutRegion.Nav, true);
+            Show(LayoutRegion.Foot, true);
+            Show(LayoutRegion.Tabs, terminal);
+            Show(LayoutRegion.Tools, terminal);
             Show(LayoutRegion.Headers, terminal && set.Shows(LayoutRegion.Headers));
-            Show(LayoutRegion.Hosts, set.Shows(LayoutRegion.Hosts));
-            Show(LayoutRegion.FileBar, set.Shows(LayoutRegion.FileBar));
-            Show(LayoutRegion.Local, set.Shows(LayoutRegion.Local));
-            Show(LayoutRegion.Remote, set.Shows(LayoutRegion.Remote));
+            Show(LayoutRegion.Hosts, true);
+            Show(LayoutRegion.FileBar, true);
+            Show(LayoutRegion.Local, true);
+            Show(LayoutRegion.Remote, true);
             Show(LayoutRegion.Queue, set.Shows(LayoutRegion.Queue));
-            Show(LayoutRegion.Gate, set.Shows(LayoutRegion.Gate));
-            Show(LayoutRegion.Activity, set.Shows(LayoutRegion.Activity));
-            Show(LayoutRegion.Audit, set.Shows(LayoutRegion.Audit));
-            Show(LayoutRegion.Creds, set.Shows(LayoutRegion.Creds));
+            Show(LayoutRegion.Gate, true);
+            Show(LayoutRegion.Activity, true);
+            Show(LayoutRegion.Audit, true);
+            Show(LayoutRegion.Creds, true);
 
-            // A collapsed region returns its whole extent: no spacer rows or empty columns.
-            NavColumn.Width = Shown(LayoutRegion.Nav) ? new GridLength(64) : new GridLength(0);
-            TabRow.Height = Shown(LayoutRegion.Tabs) ? new GridLength(compact ? 38 : 42) : new GridLength(0);
+            // Only the five large panels/bars return their extent when collapsed.
+            NavColumn.Width = new GridLength(64);
+            TabRow.Height = terminal ? new GridLength(compact ? 38 : 42) : new GridLength(0);
             SshTabs.Height = compact ? 38 : 42;
-            ToolsRow.Height = Shown(LayoutRegion.Tools) ? new GridLength(compact ? 40 : 48) : new GridLength(0);
-            ResidentRow.Height = mode == LayoutMode.Focus ? new GridLength(36) : new GridLength(0);
+            if (NewTerminalLabel != null)
+                NewTerminalLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            ToolsRow.Height = terminal ? new GridLength(compact ? 40 : 48) : new GridLength(0);
+            ResidentRow.Height = new GridLength(0);
             QueueRow.Height = Shown(LayoutRegion.Queue) ? new GridLength(compact ? 42 : 50) : new GridLength(0);
-            FootRow.Height = Shown(LayoutRegion.Foot) ? new GridLength(32) : new GridLength(0);
+            FootRow.Height = new GridLength(32);
 
             // files / review are panels, not strips: their switch decides whether they exist.
             bool files = terminal && set.Shows(LayoutRegion.Files);
@@ -137,21 +139,10 @@ public sealed partial class MainWindow
 
     private void RegisterRegion(LayoutRegion region, FrameworkElement host) => layoutHosts[region] = host;
 
-    /// <summary>The smallest resident strip: target, pending work and the way out of focus.</summary>
+    /// <summary>The resident strip stays hidden because nav, tabs, tools and status remain visible in focus mode.</summary>
     private void UpdateResidentBar()
     {
-        ResidentBar.Visibility = mode == LayoutMode.Focus ? Visibility.Visible : Visibility.Collapsed;
-        if (mode != LayoutMode.Focus) return;
-        ResidentTarget.Text = currentPane?.Label ?? (remotePage ? "非终端页" : "离线终端");
-        ToolTipService.SetToolTip(ResidentTarget, currentPane?.Host.Address ?? "离线样例");
-        int pending = cards.Values.Count(card => card.Approval.Status == "pending");
-        ResidentPending.Text = pending == 0 ? "" : $"待审批 {pending}";
-        ResidentPending.Visibility = pending == 0 ? Visibility.Collapsed : Visibility.Visible;
-        int transfers = Panes.Count(tab => tab.Files.Transfer != null);
-        ResidentTransfer.Text = transfers == 0 ? "" : $"传输 {transfers}";
-        ResidentTransfer.Visibility = transfers == 0 ? Visibility.Collapsed : Visibility.Visible;
-        string warnings = currentPane?.Warning is { } warning ? $" · {warning}" : "";
-        AutomationProperties.SetName(ResidentBar, $"专注常驻条 · {ResidentTarget.Text}{warnings}");
+        ResidentBar.Visibility = Visibility.Collapsed;
     }
 
     private void SelectMode(LayoutMode next)
@@ -183,6 +174,7 @@ public sealed partial class MainWindow
 
     private void ToggleRegion(LayoutRegion region, bool visible)
     {
+        if (!LayoutRegionInfo.IsCollapsible(region)) return;
         var set = ModePreferences;
         set[region] = visible ? RegionState.On : RegionState.Off;
         ApplyLayout();
@@ -294,7 +286,7 @@ public sealed partial class MainWindow
     private void StartPeek(LayoutRegion region)
     {
         if (!ModePreferences.EdgePeek || composing || closeDialog || peeking != null) return;
-        if (region is not (LayoutRegion.Side or LayoutRegion.Review or LayoutRegion.Files or LayoutRegion.Tabs)) return;
+        if (region is not (LayoutRegion.Side or LayoutRegion.Review or LayoutRegion.Files)) return;
         peeking = region;
         ApplyLayout();
     }
@@ -307,7 +299,7 @@ public sealed partial class MainWindow
         ApplyLayout();
     }
 
-    /// <summary>Wires the seventeen switches once the window is constructed.</summary>
+    /// <summary>Wires the layout hosts and the five collapsible switches once the window is constructed.</summary>
     private void BindLayoutRegions()
     {
         RegisterRegion(LayoutRegion.Nav, NavRail);
@@ -327,9 +319,7 @@ public sealed partial class MainWindow
         RegisterRegion(LayoutRegion.Audit, AuditFilterRow);
         RegisterRegion(LayoutRegion.Creds, CredentialTools);
 
-        foreach (var toggle in new[] { RegionNav, RegionFoot, RegionSide, RegionHosts, RegionTabs, RegionTools,
-                     RegionHeaders, RegionFiles, RegionFileBar, RegionLocal, RegionRemote, RegionQueue, RegionReview,
-                     RegionGate, RegionActivity, RegionAudit, RegionCreds })
+        foreach (var toggle in new[] { RegionSide, RegionHeaders, RegionFiles, RegionQueue, RegionReview })
         {
             if (Enum.TryParse<LayoutRegion>(toggle.Tag as string, out var region))
                 layoutSwitches[region] = toggle;
@@ -338,7 +328,6 @@ public sealed partial class MainWindow
 
         BindGrip(LeftGrip, LayoutRegion.Side);
         BindGrip(RightGrip, LayoutRegion.Review);
-        BindGrip(TopGrip, LayoutRegion.Tabs);
         BindGrip(BottomGrip, LayoutRegion.Files);
         BindEdgePreview();
         SyncGrips();
@@ -427,8 +416,6 @@ public sealed partial class MainWindow
         if (!set.Shows(LayoutRegion.Side) && point.X <= Band) return LayoutRegion.Side;
         if (!set.Shows(LayoutRegion.Review) && point.X >= bounds.Width - Band) return LayoutRegion.Review;
         if (!set.Shows(LayoutRegion.Files) && point.Y >= bounds.Height - Band) return LayoutRegion.Files;
-        if ((!set.Shows(LayoutRegion.Tabs) || !set.Shows(LayoutRegion.Tools)) && point.Y <= Band)
-            return LayoutRegion.Tabs;
         return null;
     }
 
@@ -448,8 +435,6 @@ public sealed partial class MainWindow
         var set = ModePreferences;
         LeftGrip.Visibility = set.Shows(LayoutRegion.Side) ? Visibility.Collapsed : Visibility.Visible;
         RightGrip.Visibility = set.Shows(LayoutRegion.Review) ? Visibility.Collapsed : Visibility.Visible;
-        TopGrip.Visibility = set.Shows(LayoutRegion.Tabs) && set.Shows(LayoutRegion.Tools)
-            ? Visibility.Collapsed : Visibility.Visible;
         BottomGrip.Visibility = set.Shows(LayoutRegion.Files) ? Visibility.Collapsed : Visibility.Visible;
 
         bool peekingAllowed = set.EdgePeek;

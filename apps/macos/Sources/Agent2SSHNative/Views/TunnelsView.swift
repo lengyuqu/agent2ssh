@@ -22,10 +22,7 @@ struct TunnelsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            // Folded with the activity page's own toolbar rather than a new
-            // region: the 17-region model is a fixed contract this card must
-            // not extend.
-            if layout.shown(.activity) { toolbar } else { foldedToolbar }
+            toolbar
             if let batchMessage {
                 Text(batchMessage).font(.caption).foregroundStyle(.orange).padding(.horizontal, 12)
             }
@@ -115,23 +112,9 @@ struct TunnelsView: View {
                     .accessibilityIdentifier("tunnel-totals")
             }
             Spacer()
-            RegionFoldButton(region: .activity, shown: true) { layout.set(.activity, shown: false) }
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12).padding(.bottom, 4)
-    }
-
-    /// Folded, the section keeps its count and the way back — the same shape the
-    /// other toolbars use.
-    private var foldedToolbar: some View {
-        HStack(spacing: 6) {
-            Text(store.rules.isEmpty ? L("无隧道") : L("\(store.rules.count) 条隧道"))
-                .font(.caption).foregroundStyle(.secondary)
-            Spacer()
-            RegionFoldButton(region: .activity, shown: false) { layout.set(.activity, shown: true) }
-        }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 12).padding(.bottom, 3)
     }
 
     private var canManage: Bool { store.capability != .unsupported && workspace.available }
