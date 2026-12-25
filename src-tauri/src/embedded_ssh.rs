@@ -1723,6 +1723,9 @@ fn write_all_channel(
 pub trait ExecObserver: Send + Sync {
     fn begin_dispatch(&self) -> bool;
     fn stop_requested(&self) -> bool;
+    fn cancellation_token(&self) -> Option<crate::ws_drain::ShutdownToken> {
+        None
+    }
     fn output(&self, stderr: bool, bytes: &[u8]);
 }
 
@@ -1841,13 +1844,6 @@ const DRAIN_IDLE_PASSES_AFTER_EOF: u8 = 2;
 /// Sleep between non-productive drain passes.
 const DRAIN_IDLE_SLEEP: Duration = Duration::from_millis(5);
 
-/// How long a borrowed connection gets to open a channel before it is taken for
-/// dead. Opening one is a single round trip to a live server, so five seconds is
-/// generous; a connection that has silently gone away (a NAT mapping that
-/// expired, a laptop that slept) would otherwise cost the full command timeout
-/// before the exec fell back to a fresh connection.
-const LEASE_OPEN_TIMEOUT_MS: u32 = 5_000;
-
 /// Bound on closing a channel that is being abandoned on a borrowed connection
 /// (a timeout, a cancellation, an error after the command was sent).
 const LEASE_RELEASE_TIMEOUT_MS: u32 = 5_000;
@@ -1855,12 +1851,12 @@ const LEASE_RELEASE_TIMEOUT_MS: u32 = 5_000;
 /// One exec channel, and whether the connection under it is ours to tear down.
 ///
 /// A connection this exec opened is simply aborted on any failure, as it always
-/// was. A borrowed one (see [`crate::connection::lease_session`]) is shared, so
+/// was. A borrowed one (see [`crate::connection::open_operation`]) is shared, so
 /// a failure must free only this channel: an SSH server caps the channels per
 /// connection (`MaxSessions`, 10 by default), and a channel left open on a
 /// retained connection is a slot gone for good. `Drop` does that, which is what
 /// lets every early `?` below stay a plain `?`.
-struct ExecChannel {
+pub(crate) struct ExecChannel {
     session: Session,
     channel: crate::transport::Channel,
     /// True when this exec opened the connection and may abort it.
@@ -1892,45 +1888,44 @@ impl Drop for ExecChannel {
     }
 }
 
-/// Open the channel an exec runs on: on `reuse` if it offers one, else on a
-/// connection of its own.
-///
-/// Falling back is only safe because nothing has been sent yet — a borrowed
-/// connection that cannot open a channel (dead, or already holding its maximum)
-/// has not seen the command. Once the command is on the wire this function is
-/// done, and a failure after that point is the caller's error to report.
-fn open_exec_channel(
+/// Set up the transport before starting the command clock. A stopped job
+/// releases its own wait on a shared handshake without cancelling its peers.
+pub(crate) async fn open_exec_channel(
     host: &HostProfile,
     timeout_secs: u64,
     shutdown: Option<&crate::ws_drain::ShutdownToken>,
-    reuse: Option<Session>,
+    observer: Option<&dyn ExecObserver>,
+    snapshot: Option<std::sync::Arc<crate::types::AppConfig>>,
 ) -> Result<ExecChannel> {
-    if let Some(lease) = reuse {
-        lease.set_timeout(LEASE_OPEN_TIMEOUT_MS);
-        if let Ok(channel) = lease.channel_session() {
-            lease.set_timeout(session_timeout_ms(timeout_secs));
-            return Ok(ExecChannel {
-                session: lease,
-                channel,
-                owned: false,
-                finished: false,
-            });
-        }
-        // A shutdown during the attempt is reported as one by the checks below.
-    }
-    let session = connect_embedded_ssh(host, timeout_secs)
-        .map_err(|error| map_shutdown_error(error, shutdown, None, false))?;
     if shutdown.is_some_and(|token| token.is_cancelled_now()) {
-        session.abort();
         return Err(ExecShutdown::BEFORE_DISPATCH.into());
     }
-    let channel = session
-        .channel_session()
-        .map_err(|error| map_shutdown_error(error, shutdown, Some(&session), false))?;
+    if observer.is_some_and(|observer| observer.stop_requested()) {
+        return Err(anyhow!("cancelled before dispatch"));
+    }
+    if Instant::now()
+        .checked_add(Duration::from_secs(timeout_secs))
+        .is_none()
+    {
+        return Err(anyhow!("timeout_secs is out of range"));
+    }
+    let open =
+        crate::connection::open_operation(host, timeout_secs, snapshot, Session::channel_session);
+    let result = if let Some(token) = observer.and_then(ExecObserver::cancellation_token) {
+        tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(anyhow!("cancelled before dispatch")),
+            result = open => result,
+        }
+    } else {
+        open.await
+    };
+    let (session, channel) =
+        result.map_err(|error| map_shutdown_error(error, shutdown, None, false))?;
     Ok(ExecChannel {
+        owned: session.loan.is_none(),
         session,
         channel,
-        owned: true,
         finished: false,
     })
 }
@@ -1948,34 +1943,32 @@ pub(crate) fn run_command_capture(
     max_bytes: usize,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
 ) -> Result<CapturedExec> {
-    run_command_capture_on(
-        host,
-        command,
-        stdin,
-        timeout_secs,
-        max_bytes,
-        shutdown,
-        None,
-    )
-}
-
-/// [`run_command_capture`] on a connection somebody else keeps open.
-///
-/// `reuse` is a lease from [`crate::connection::lease_session`]: the same live
-/// connection with blocking and timeout state of its own. The command gets a
-/// fresh channel on it, which saves the TCP connect, the key exchange and the
-/// authentication — and, for a host behind a jump host, the whole chain of them.
-/// If the lease cannot open a channel the exec quietly uses a connection of its
-/// own, exactly as `None` would.
-pub(crate) fn run_command_capture_on(
-    host: &HostProfile,
-    command: &str,
-    stdin: Option<&[u8]>,
-    timeout_secs: u64,
-    max_bytes: usize,
-    shutdown: Option<crate::ws_drain::ShutdownToken>,
-    reuse: Option<Session>,
-) -> Result<CapturedExec> {
+    // Health probes deliberately establish their own connection.
+    let opened = (|| {
+        if Instant::now()
+            .checked_add(Duration::from_secs(timeout_secs))
+            .is_none()
+        {
+            return Err(anyhow!("timeout_secs is out of range"));
+        }
+        if shutdown
+            .as_ref()
+            .is_some_and(|token| token.is_cancelled_now())
+        {
+            return Err(ExecShutdown::BEFORE_DISPATCH.into());
+        }
+        let session = connect_embedded_ssh(host, timeout_secs)
+            .map_err(|error| map_shutdown_error(error, shutdown.as_ref(), None, false))?;
+        let channel = session
+            .channel_session()
+            .map_err(|error| map_shutdown_error(error, shutdown.as_ref(), Some(&session), false))?;
+        Ok(ExecChannel {
+            session,
+            channel,
+            owned: true,
+            finished: false,
+        })
+    })();
     run_command_capture_observed(
         host,
         command,
@@ -1983,7 +1976,7 @@ pub(crate) fn run_command_capture_on(
         timeout_secs,
         max_bytes,
         shutdown,
-        reuse,
+        opened,
         None,
     )
 }
@@ -1996,7 +1989,7 @@ pub(crate) fn run_command_capture_observed(
     timeout_secs: u64,
     max_bytes: usize,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
-    reuse: Option<Session>,
+    opened: Result<ExecChannel>,
     observer: Option<&dyn ExecObserver>,
 ) -> Result<CapturedExec> {
     let mut stdout = BoundedCapture::new(max_bytes);
@@ -2036,7 +2029,10 @@ pub(crate) fn run_command_capture_observed(
             stderr,
         ));
     }
-    let mut exec = match open_exec_channel(host, timeout_secs, shutdown.as_ref(), reuse) {
+    let mut exec = match opened.and_then(|exec| {
+        crate::connection::check_route(&exec.session, host)?;
+        Ok(exec)
+    }) {
         Ok(exec) => exec,
         Err(error) if error.is::<ExecShutdown>() => return Err(error),
         Err(error) => {

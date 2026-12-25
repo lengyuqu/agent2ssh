@@ -34,6 +34,7 @@ public sealed partial class MainWindow
     private string? taskDetailError;
     private ManagedTransfer[] sharedTransfers = [];
     private Guid? selectedTransferId;
+    private int batchLookupGeneration;
     private BackgroundPlaybookSummary[] backgroundRuns = [];
     private Guid? selectedPlaybookRunId;
     private BackgroundPlaybookRun? backgroundRunDetail;
@@ -50,12 +51,13 @@ public sealed partial class MainWindow
 
     /// <summary>Called by the execution window after a task submission so the operator lands
     /// on the live task list.</summary>
-    internal void OpenSharedJobs()
+    internal void OpenSharedJobs(string? batchRequestId = null)
     {
         if (closed) return;
         Page(ActivityPage);
         UpdateActivity();
         if (ReviewTabs.SelectedIndex != JobsPaneIndex) ReviewTabs.SelectedIndex = JobsPaneIndex;
+        if (batchRequestId != null) { TaskBatchId.Text = batchRequestId; TaskBatchResult.Text = "输入已填入；点击只读查询核对，不会重新提交。"; }
         if (review == null && finding == null) _ = DiscoverHosts();
         else OpenReview();
         _ = RefreshJobs(force: true);
@@ -63,6 +65,7 @@ public sealed partial class MainWindow
 
     private void ResetSharedJobs()
     {
+        batchLookupGeneration++;
         jobsGeneration++;
         jobsInFlight = false;
         jobsPainting = false;
@@ -106,6 +109,31 @@ public sealed partial class MainWindow
     }
 
     private void RefreshSharedJobsClick(object sender, RoutedEventArgs e) => _ = RefreshJobs(force: true);
+
+    private void TaskBatchIdChanged(object sender, TextChangedEventArgs e)
+    {
+        batchLookupGeneration++;
+        if (TaskBatchResult != null) TaskBatchResult.Text = "批次 ID 已变更，请重新只读查询；不会重发任务。";
+    }
+
+    private async void LookupTaskBatchClick(object sender, RoutedEventArgs e)
+    {
+        if (closed || client is not { } source) return;
+        string id = TaskBatchId.Text.Trim();
+        int generation = ++batchLookupGeneration;
+        if (id.Length == 0) { TaskBatchResult.Text = "请输入批次请求 ID。"; return; }
+        if (!source.Supports("exec.tasks.batch_lookup")) { TaskBatchResult.Text = "当前 daemon 不支持只读批次查询，请升级；不要重新提交结果不明的任务。"; return; }
+        try
+        {
+            var report = await source.LookupTaskBatch(id, CancellationToken.None);
+            if (closed || client != source || generation != batchLookupGeneration || TaskBatchId.Text.Trim() != id) return;
+            TaskBatchResult.Text = string.Join("\n", report.Results.Select(row => row.Task is { } task
+                ? $"{row.Host} · {task.StatusTitle} · {task.TaskId}"
+                : $"{row.Host} · 结果不可用，可能已执行 · {row.TaskId ?? "无任务记录"}")) +
+                "\n只读查询；不可用不代表未执行，请勿自动重发。";
+        }
+        catch (Exception error) { if (!closed && client == source && generation == batchLookupGeneration && TaskBatchId.Text.Trim() == id) TaskBatchResult.Text = $"查询失败，结果可能未知，请勿重发 · {SharedCoreModel.ErrorText(error)}"; }
+    }
 
     private void TickSharedJobs()
     {
@@ -498,6 +526,7 @@ public sealed partial class MainWindow
         SharedTaskHeading.Text = $"{row.Host} · {row.StatusTitle}" + (row.OutcomeUnknown ? " · 结果待确认" : "");
         SharedTaskMeta.Text = $"任务 ID {row.TaskId}" +
             (row.RequestId is { Length: > 0 } request ? $"\n请求 ID {request}" : "") +
+            (row.BatchRequestId is { Length: > 0 } batch ? $"\n批次请求 ID {batch}" : "") +
             $"\n来源 {row.Source} · 派发 {(row.Dispatched ? "是" : "否")} · 标准输出 {row.StdoutBytes} B · 标准错误 {row.StderrBytes} B" +
             $"\n命令：{row.Command}";
         string text = taskStdout.Text;

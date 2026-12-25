@@ -165,6 +165,56 @@ async fn run(command: &str) -> ExecResult {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn bound_snapshot_connects_to_captured_route_after_live_change() {
+    let Some(rig) = Rig::new("bound-fresh") else {
+        return;
+    };
+    let snapshot = std::sync::Arc::new(agent2ssh::store::load_config().unwrap());
+    let mut changed = (*snapshot).clone();
+    changed.hosts[0].port = Some(1);
+    agent2ssh::store::save_config(&changed).unwrap();
+    let result = agent2ssh::core::exec_ssh_core_with_snapshot(
+        request("echo bound-fresh", 30),
+        agent2ssh::ws_drain::ShutdownToken::new(),
+        snapshot,
+    )
+    .await
+    .expect("fresh connection must use snapshot rather than changed live port");
+    assert_eq!(result.stdout.trim(), "bound-fresh");
+    assert_eq!(rig.proxy.accepted(), 1);
+}
+
+/// A bound execution must use the captured route even if hosts.json changes before connect.
+/// The retained connection, when present, must be matched against that same snapshot.
+#[tokio::test]
+#[serial_test::serial]
+async fn bound_snapshot_survives_live_route_change_and_reuses_matching_connection() {
+    let Some(rig) = Rig::new("bound-snapshot") else {
+        return;
+    };
+    connect_host("fixture").await.expect("retain fixture");
+    assert_eq!(rig.proxy.accepted(), 1);
+    let snapshot = std::sync::Arc::new(agent2ssh::store::load_config().unwrap());
+    let mut changed = (*snapshot).clone();
+    changed.hosts[0].port = Some(1);
+    agent2ssh::store::save_config(&changed).unwrap();
+    let result = agent2ssh::core::exec_ssh_core_with_snapshot(
+        request("echo bound-snapshot", 30),
+        agent2ssh::ws_drain::ShutdownToken::new(),
+        snapshot,
+    )
+    .await
+    .expect("snapshot execution must not use changed live port");
+    assert_eq!(result.stdout.trim(), "bound-snapshot");
+    assert_eq!(
+        rig.proxy.accepted(),
+        1,
+        "matching retained connection must be reused"
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn an_exec_without_a_retained_connection_dials_its_own() {
     let Some(rig) = Rig::new("baseline") else {
         return;

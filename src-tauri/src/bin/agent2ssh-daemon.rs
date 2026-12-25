@@ -48,8 +48,8 @@ use agent2ssh::notify::{
     WebhookEvent, WebhookStatus, WebhookTestError, WebhookTestResponse,
 };
 use agent2ssh::playbook::{
-    delete_playbook_core, dry_run_playbook_definition, list_playbooks_core, load_playbook_core,
-    save_playbook_core, validate_playbook, Playbook, PlaybookDryRun, PlaybookRunResult,
+    delete_playbook_core, dry_run_playbook_definition, save_playbook_core, validate_playbook,
+    Playbook, PlaybookDryRun, PlaybookRunResult,
 };
 use agent2ssh::redaction::{
     delete_rule as delete_redact_rule, insert_rule as insert_redact_rule,
@@ -1520,6 +1520,14 @@ struct PingBody {
     timeout_secs: Option<u64>,
 }
 #[derive(Deserialize)]
+struct ExecBody {
+    #[serde(flatten)]
+    request: ExecRequest,
+    #[serde(default)]
+    expected_route: Option<agent2ssh::route_binding::ExpectedRoute>,
+}
+
+#[derive(Deserialize)]
 struct ExecMultiBody {
     hosts: Vec<String>,
     command: String,
@@ -1536,6 +1544,8 @@ struct ExecMultiBody {
     grouped: bool,
     #[serde(default)]
     only_anomalies: bool,
+    #[serde(default)]
+    expected_routes: Option<Vec<agent2ssh::route_binding::ExpectedRoute>>,
     #[serde(default)]
     reason: Option<String>,
     #[serde(default)]
@@ -1746,13 +1756,13 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
-                         "playbooks.write", "playbooks.run_expected",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
+                         "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
-                         "approval.mode", "local-environments.list",
+                         "approval.mode", "local-environments.list", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status"],
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -1765,6 +1775,7 @@ async fn health() -> Json<serde_json::Value> {
 
 async fn metrics() -> Json<serde_json::Value> {
     Json(serde_json::json!({
+        "ssh_auto_reuse": agent2ssh::connection::auto_reuse_metrics(),
         "requests_total": REQUEST_COUNT.load(Ordering::Relaxed),
         "exec_total": EXEC_COUNT.load(Ordering::Relaxed),
         "exec_blocked_total": EXEC_BLOCKED_COUNT.load(Ordering::Relaxed),
@@ -2732,6 +2743,7 @@ async fn snippet_run(
             strict_preflight: true,
             grouped: false,
             only_anomalies: false,
+            expected_routes: None,
             reason: Some(reason),
             change_id: None,
             source: body.source,
@@ -3034,8 +3046,10 @@ async fn ping(
 async fn exec(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(mut req): Json<ExecRequest>,
+    Json(body): Json<ExecBody>,
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
+    let mut req = body.request;
+    let expected_route = body.expected_route;
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let source = source_or_env_for_request(req.source.clone(), "daemon")?;
     req.source = Some(source.clone());
@@ -3063,9 +3077,36 @@ async fn exec(
         req.force = true;
     }
 
+    let snapshot = if let Some(expected) = expected_route {
+        let config = agent2ssh::store::load_config().map_err(|e| {
+            (
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded("route_unavailable", e)),
+            )
+        })?;
+        agent2ssh::route_binding::validate_routes(
+            &config,
+            std::slice::from_ref(&req.host),
+            std::slice::from_ref(&expected),
+        )
+        .map_err(|e| {
+            (
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded("route_changed", e)),
+            )
+        })?;
+        Some(Arc::new(config))
+    } else {
+        None
+    };
     let host_clone = req.host.clone();
     let cmd_clone = req.command.clone();
-    let result = exec_ssh_core_with_shutdown(req, s.shutdown.clone()).await;
+    let result = match snapshot {
+        Some(config) => {
+            agent2ssh::core::exec_ssh_core_with_snapshot(req, s.shutdown.clone(), config).await
+        }
+        None => exec_ssh_core_with_shutdown(req, s.shutdown.clone()).await,
+    };
     let shutdown_outcome = result.as_ref().err().and_then(ssh_shutdown_outcome);
     EXEC_COUNT.fetch_add(1, Ordering::Relaxed);
     EXEC_TOTAL_DURATION_MS.fetch_add(exec_start.elapsed().as_millis() as u64, Ordering::Relaxed);
@@ -3125,6 +3166,93 @@ struct MultiTaskBody {
     request_id: Option<String>,
     source: Option<String>,
     reason: Option<String>,
+    #[serde(default)]
+    expected_routes: Option<Vec<agent2ssh::route_binding::ExpectedRoute>>,
+}
+
+fn batch_child_request_id(request_id: &str, host: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(
+        serde_json::to_vec(&(request_id, host)).expect("serialize request key"),
+    ))
+}
+
+fn batch_receipt_id(
+    auth: &AuthContext,
+    source: &str,
+    request_id: &str,
+) -> Result<Uuid, (StatusCode, Json<ErrorBody>)> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(
+        serde_json::to_vec(&(auth.principal, source, request_id))
+            .map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
+    );
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    Ok(Uuid::from_bytes(bytes))
+}
+
+async fn task_batch_lookup(
+    State(s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(request_id): Path<String>,
+    Query(query): Query<SourceQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    if request_id.trim().is_empty() || request_id.len() > 128 {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "request_id must be 1–128 bytes",
+        ));
+    }
+    let source = source_or_env_for_request(query.source, "daemon")?;
+    let id = batch_receipt_id(&auth, &source, &request_id)?;
+    let receipt = s
+        .batch_receipts
+        .lookup(id)
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorBody::coded(
+                    "batch_receipt_unreadable",
+                    "batch receipt cannot be read; previous outcomes may be unknown; do not replay",
+                )),
+            )
+        })?
+        .filter(|r| r.owned_by(&auth) && r.host == "batch")
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(ErrorBody::coded(
+                    "batch_receipt_unavailable",
+                    "batch receipt unavailable or expired; outcome may be unknown; do not replay",
+                )),
+            )
+        })?;
+    let targets = receipt.batch_targets.ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(ErrorBody::coded(
+                "batch_targets_unavailable",
+                "older batch receipt has no target list; outcome may be unknown; do not replay",
+            )),
+        )
+    })?;
+    if targets
+        .iter()
+        .any(|host| !scope_allows_observe_host(&auth, host))
+    {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "batch target unavailable to this token",
+        ));
+    }
+    let results = s
+        .tasks
+        .inspect_batch(&auth, &source, &request_id, &targets)?;
+    Ok(Json(
+        serde_json::json!({"request_id":request_id, "source":source, "results":results,
+        "notice":"Read only. Unavailable records do not establish that a command did not run; do not replay automatically."}),
+    ))
 }
 
 async fn task_start_multi(
@@ -3132,10 +3260,14 @@ async fn task_start_multi(
     Extension(auth): Extension<AuthContext>,
     Json(body): Json<MultiTaskBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    use sha2::{Digest, Sha256};
     ensure_command_length(&body.command)?;
     let targets = agent2ssh::core::validate_exec_multi_targets(body.hosts, body.tags)
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    if let Some(expected) = &body.expected_routes {
+        let config = agent2ssh::store::load_config().map_err(|e| err(StatusCode::CONFLICT, e))?;
+        agent2ssh::route_binding::validate_routes(&config, &targets, expected)
+            .map_err(|e| err(StatusCode::CONFLICT, e))?;
+    }
     let source = source_or_env_for_request(body.source, "daemon")?;
     for host in &targets {
         check_daemon_scope(&auth.scope, host, &host_tags(host), &body.command)
@@ -3154,26 +3286,31 @@ async fn task_start_multi(
     let request_id = body
         .request_id
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let digest = Sha256::digest(
-        serde_json::to_vec(&(auth.principal, &source, &request_id))
-            .map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
-    );
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    let batch_id = Uuid::from_bytes(bytes);
-    let fingerprint = work_receipts::fingerprint(&(
-        &targets,
-        &body.command,
-        body.force,
-        body.timeout_secs,
-        &body.reason,
-    ))?;
+    let batch_id = batch_receipt_id(&auth, &source, &request_id)?;
+    let fingerprint = if let Some(routes) = &body.expected_routes {
+        work_receipts::fingerprint(&(
+            &targets,
+            &body.command,
+            body.force,
+            body.timeout_secs,
+            &body.reason,
+            routes,
+        ))?
+    } else {
+        work_receipts::fingerprint(&(
+            &targets,
+            &body.command,
+            body.force,
+            body.timeout_secs,
+            &body.reason,
+        ))?
+    };
     let drain = s.drain_registry.register().await;
     // Bind the entire target set before creating any per-host task. A
     // retry after a tag edit cannot silently add a new target to this batch.
     if let Err(error) = s
         .batch_receipts
-        .reserve(batch_id, &auth, "batch", fingerprint, true)
+        .reserve_batch(batch_id, &auth, fingerprint, &targets)
     {
         drain.unregister().await;
         return Err(error);
@@ -3181,9 +3318,7 @@ async fn task_start_multi(
     tokio::spawn(async move {
         let mut results = Vec::new();
         for host in targets {
-            let key = Some(hex::encode(Sha256::digest(
-                serde_json::to_vec(&(&request_id, &host)).expect("serialize request key"),
-            )));
+            let key = Some(batch_child_request_id(&request_id, &host));
             let request = ExecRequest {
                 host: host.clone(),
                 command: body.command.clone(),
@@ -3202,6 +3337,19 @@ async fn task_start_multi(
                 Json(exec_tasks::StartBody {
                     request,
                     request_id: key,
+                    batch_request_id: Some(request_id.clone()),
+                    expected_route: body
+                        .expected_routes
+                        .as_ref()
+                        .and_then(|routes| {
+                            routes.iter().find(|route| {
+                                route
+                                    .profiles
+                                    .first()
+                                    .is_some_and(|profile| profile.name == host)
+                            })
+                        })
+                        .cloned(),
                 }),
             )
             .await
@@ -3388,7 +3536,14 @@ async fn exec_multi(
         let actual=targets.iter().map(|(name,_)|agent2ssh::session::resolve_host(name)).collect::<anyhow::Result<Vec<_>>>().map_err(|e|err(StatusCode::BAD_REQUEST,e))?;
         if profiles!=actual {return Err(err(StatusCode::CONFLICT,"target profile changed during preflight; no commands dispatched"));}
     }
-    let mut batch_result = exec_multi_with_strategy(ExecMultiBatchRequest {
+    let snapshot = if let Some(expected) = &body.expected_routes {
+        let config = agent2ssh::store::load_config().map_err(|e| (StatusCode::CONFLICT, Json(ErrorBody::coded("route_unavailable", e))))?;
+        let names: Vec<String> = targets.iter().map(|(host, _)| host.clone()).collect();
+        agent2ssh::route_binding::validate_routes(&config, &names, expected)
+            .map_err(|e| (StatusCode::CONFLICT, Json(ErrorBody::coded("route_changed", e))))?;
+        Some(Arc::new(config))
+    } else { None };
+    let request = ExecMultiBatchRequest {
         request: ExecMultiRequest {
             hosts: targets.iter().map(|(host,_)| host.clone()).collect(),
             command: body.command,
@@ -3401,9 +3556,11 @@ async fn exec_multi(
             source: Some(source),
         },
         strategy: body.strategy,
-    })
-    .await
-    .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    };
+    let mut batch_result = match snapshot {
+        Some(config) => agent2ssh::core::exec_multi_with_snapshot(request, config).await,
+        None => exec_multi_with_strategy(request).await,
+    }.map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     if body.grouped || body.only_anomalies {
         agent2ssh::core::group_exec_multi_results(&mut batch_result, body.only_anomalies);
     }
@@ -3570,6 +3727,12 @@ async fn terminal_sftp_operation(
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
     let attachment = terminal_sftp::attachment(&s, &auth, id).await?;
+    if body.is_exchange() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "exchange requires a managed transfer",
+        ));
+    }
     let command = body
         .command()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
@@ -3610,7 +3773,7 @@ async fn terminal_sftp_operation(
                 preflight.source.clone(),
                 body.clone(),
                 reservation.track(),
-                Some(id),
+                terminal_sftp::TransferOrigin::Terminal(id),
             )
         })
         .transpose();
@@ -3951,10 +4114,21 @@ async fn sftp_stat(
         sftp_stat_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source)).await,
     )
 }
+#[derive(Deserialize)]
+struct SftpMkdirBody {
+    host: String,
+    path: String,
+    timeout_secs: Option<u64>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    exclusive: bool,
+}
+
 async fn sftp_mkdir(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(body): Json<SftpDirBody>,
+    Json(body): Json<SftpMkdirBody>,
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let command = format!("sftp mkdir {}", body.path);
@@ -3970,10 +4144,20 @@ async fn sftp_mkdir(
         None,
         None,
     )
-    .await?;
-    finish_sftp_operation(
-        sftp_mkdir_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source)).await,
-    )
+    .await
+    .map_err(terminal_sftp::managed_preflight_error)?;
+    let outcome = if body.exclusive {
+        agent2ssh::core::sftp_mkdir_exclusive_core_with_source(
+            &body.host,
+            &body.path,
+            body.timeout_secs,
+            Some(source),
+        )
+        .await
+    } else {
+        sftp_mkdir_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source)).await
+    };
+    finish_sftp_operation(outcome)
 }
 
 /// Shared body of the four destructive SFTP handlers below.
@@ -6045,11 +6229,65 @@ async fn get_webhook_status(
 async fn list_playbooks(
     State(_s): State<AppState>,
     Extension(_auth): Extension<AuthContext>,
-) -> Result<Json<Vec<Playbook>>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Json<Vec<serde_json::Value>>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    list_playbooks_core()
+    agent2ssh::playbook::load_playbook_documents()
         .map(Json)
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+// A raw snapshot and its executable projection must always come from the same read.
+fn playbook_snapshot(
+    name: &str,
+) -> Result<(serde_json::Value, Playbook), (StatusCode, Json<ErrorBody>)> {
+    let document = agent2ssh::playbook::load_playbook_documents()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .into_iter()
+        .find(|p| p.get("name").and_then(|n| n.as_str()) == Some(name))
+        .ok_or_else(|| {
+            err(
+                StatusCode::BAD_REQUEST,
+                format!("playbook not found: '{name}'"),
+            )
+        })?;
+    let typed = serde_json::from_value(document.clone())
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok((document, typed))
+}
+
+async fn list_playbook_documents(
+    State(_s): State<AppState>,
+    Extension(_auth): Extension<AuthContext>,
+) -> Result<Json<Vec<serde_json::Value>>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    agent2ssh::playbook::load_playbook_documents()
+        .map(Json)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+#[derive(Deserialize)]
+struct CheckedPlaybookDocument {
+    document: serde_json::Value,
+    // Mandatory: explicit null means the target must not exist.
+    expected: serde_json::Value,
+}
+
+async fn save_playbook_document(
+    State(_s): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<CheckedPlaybookDocument>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    let expected = if body.expected.is_null() {
+        None
+    } else {
+        Some(&body.expected)
+    };
+    agent2ssh::playbook::save_playbook_document_checked(body.document, expected)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?
+        .map(Json)
+        .ok_or_else(|| err(StatusCode::CONFLICT, "playbook changed since it was loaded"))
 }
 
 async fn run_playbook_owned(
@@ -6080,21 +6318,16 @@ async fn run_playbook_owned(
     // an edit or delete by another client after this point cannot change what
     // runs. The lock for playbooks.toml is not held here or while waiting for
     // an approval: only the short read/write in the store takes it.
-    let playbook =
-        load_playbook_core(&body.playbook).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    if let Some(expected) = body.expected_playbook.as_ref() {
-        let expected: Playbook = serde_json::from_value(expected.clone()).map_err(|e| {
-            err(
-                StatusCode::BAD_REQUEST,
-                format!("invalid expected_playbook: {e}"),
-            )
-        })?;
-        if expected != playbook {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "playbook definition changed since the preview; reload, preview and confirm again",
-            ));
-        }
+    let (document, playbook) = playbook_snapshot(&body.playbook)?;
+    if body
+        .expected_playbook
+        .as_ref()
+        .is_some_and(|expected| expected != &document)
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "playbook definition changed since the preview; reload, preview and confirm again",
+        ));
     }
     let params_for_dry_run = body.params.clone().unwrap_or_default();
     let dry_run = dry_run_playbook_definition(&playbook, &params_for_dry_run)
@@ -6352,22 +6585,17 @@ async fn playbook_start(
                 agent2ssh::connection::connection_identity(&profile)
                     .map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
             );
-            let definition =
-                load_playbook_core(&body.playbook).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-            if body.expected_playbook.as_ref().is_some_and(|expected| {
-                serde_json::from_value::<Playbook>(expected.clone())
-                    .ok()
-                    .as_ref()
-                    != Some(&definition)
-            }) {
+            let (document, definition) = playbook_snapshot(&body.playbook)?;
+            if body
+                .expected_playbook
+                .as_ref()
+                .is_some_and(|expected| expected != &document)
+            {
                 return Err(err(StatusCode::CONFLICT, "playbook changed since preview"));
             }
             dry_run_playbook_definition(&definition, &body.params.clone().unwrap_or_default())
                 .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-            body.expected_playbook = Some(
-                serde_json::to_value(definition)
-                    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?,
-            );
+            body.expected_playbook = Some(document);
             let oldest = if runs.len() >= 64 {
                 Some(
                     runs.iter()
@@ -6538,20 +6766,16 @@ async fn dry_run_playbook_handler(
     // the template resolution must see the same authoritative copy. A 409
     // here means the preview would have shown commands from another version;
     // nothing is executed by a dry-run handler either way.
-    let playbook = load_playbook_core(&name).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    if let Some(expected) = body.expected_playbook.as_ref() {
-        let expected: Playbook = serde_json::from_value(expected.clone()).map_err(|e| {
-            err(
-                StatusCode::BAD_REQUEST,
-                format!("invalid expected_playbook: {e}"),
-            )
-        })?;
-        if expected != playbook {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "playbook definition changed since it was loaded; reload and preview again",
-            ));
-        }
+    let (document, playbook) = playbook_snapshot(&name)?;
+    if body
+        .expected_playbook
+        .as_ref()
+        .is_some_and(|expected| expected != &document)
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "playbook definition changed since it was loaded; reload and preview again",
+        ));
     }
     let params = body.params.unwrap_or_default();
     dry_run_playbook_definition(&playbook, &params)
@@ -8971,6 +9195,7 @@ async fn main() -> anyhow::Result<()> {
     let prompt_waiter = agent2ssh::prompt_waiter::PromptWaiter::new();
     agent2ssh::embedded_ssh::set_prompt_waiter(prompt_waiter.clone());
     let shutdown = agent2ssh::ws_drain::ShutdownToken::new();
+    agent2ssh::connection::start_daemon_connections(shutdown.clone()).await;
     DAEMON_SHUTDOWN
         .set(shutdown.clone())
         .map_err(|_| anyhow::anyhow!("daemon shutdown already initialized"))?;
@@ -9165,6 +9390,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/exec/stream", get(exec_stream))
         .route("/tasks", post(task_start).get(task_list))
         .route("/tasks/multi", post(task_start_multi))
+        .route("/tasks/batches/{id}", get(task_batch_lookup))
         .route("/tasks/{id}", get(task_status))
         .route("/tasks/{id}/output", post(task_poll))
         .route("/tasks/{id}/result", get(task_result))
@@ -9260,6 +9486,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/connections/{host}/reconnect", post(ssh_reconnect))
         .route("/connections/{host}/disconnect", post(ssh_disconnect))
         .route("/playbooks", get(list_playbooks).post(playbook_save))
+        .route(
+            "/playbooks/documents",
+            get(list_playbook_documents).post(save_playbook_document),
+        )
         .route("/playbooks/run", post(run_playbook))
         .route(
             "/playbooks/runs",
@@ -9391,6 +9621,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("WebSocket handlers did not finish before shutdown deadline");
     }
 
+    agent2ssh::connection::close_daemon_connections().await;
     #[cfg(target_os = "macos")]
     let pid_removed = {
         identity_task.abort();
@@ -9482,13 +9713,13 @@ async fn playbook_save(
 ) -> Result<Json<Playbook>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    let normalized = validate_playbook(playbook).map_err(|error| {
+    validate_playbook(playbook.clone()).map_err(|error| {
         err(
             StatusCode::BAD_REQUEST,
             format!("invalid playbook: {error}"),
         )
     })?;
-    let saved = save_playbook_core(normalized).map_err(|error| {
+    let saved = save_playbook_core(playbook).map_err(|error| {
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("failed to save playbook: {error}"),
@@ -9673,6 +9904,26 @@ async fn cli_path_remove(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exec_body_accepts_bound_and_legacy_shapes() {
+        let route = serde_json::json!({
+            "profiles": [{"name":"a", "host":"127.0.0.1", "user":null,
+                "port":22, "key_path":null, "jump_host":null, "proxy_id":null}],
+            "proxies": []
+        });
+        let bound: super::ExecBody = serde_json::from_value(serde_json::json!({
+            "host":"a", "command":"echo ok", "expected_route":route
+        }))
+        .unwrap();
+        assert_eq!(bound.request.host, "a");
+        assert_eq!(bound.expected_route.unwrap().profiles[0].name, "a");
+        let legacy: super::ExecBody = serde_json::from_value(serde_json::json!({
+            "host":"a", "command":"echo ok"
+        }))
+        .unwrap();
+        assert!(legacy.expected_route.is_none());
+    }
+
     #[test]
     fn version_and_help_are_answered_before_the_listener_starts() {
         assert_eq!(

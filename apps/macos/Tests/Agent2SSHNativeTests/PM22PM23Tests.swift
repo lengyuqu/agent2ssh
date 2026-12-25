@@ -1040,13 +1040,12 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
             "AGENT2SSH_NATIVE_CLI": "/nonexistent/agent2ssh-cli",
         ])))
         workspace.start()
-        let deadline = ContinuousClock.now + .seconds(3)
-        while workspace.discovering || workspace.hasActiveLifecycleForTest {
-            if ContinuousClock.now >= deadline { break }
-            try await Task.sleep(for: .milliseconds(20))
+        defer { workspace.stop() }
+        // Discovery can spend ten seconds waiting for a daemon to become ready.
+        try await waitUntilPM22(.seconds(20)) {
+            !workspace.discovering && !workspace.hasActiveLifecycleForTest
         }
         #expect(!workspace.hasActiveLifecycleForTest, "冷启失败后必须清空 self.lifecycle，防止僵尸 Task 阻塞恢复")
-        workspace.stop()
 
         // 2. configDidChange must force-refresh rules (algo, redact, highlight, webhook)
         //    and recordings, pushing updated highlight rules to live terminal panes.
@@ -1074,12 +1073,8 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
         session.view.highlightRules = []
 
         refreshWS.configDidChange()
-        let waitDeadline = ContinuousClock.now + .seconds(3)
-        while ContinuousClock.now < waitDeadline {
-            if rulesService.calls.count >= callsBefore + 4 && recService.calls.count >= recCallsBefore + 2 {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(20))
+        try await waitUntilPM22(.seconds(20)) {
+            rulesService.calls.count >= callsBefore + 4 && recService.calls.count >= recCallsBefore + 2
         }
         #expect(rulesService.calls.suffix(4).contains("algoPrefs"))
         #expect(rulesService.calls.contains("redactRules"))

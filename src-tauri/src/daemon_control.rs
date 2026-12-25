@@ -1238,6 +1238,11 @@ fn rotate_daemon_log_if_needed(log_path: &Path, max_size_bytes: u64) {
 
 fn append_log_file() -> Result<File> {
     let log_path = daemon_log_path()?;
+    // The CLI opens the log before spawning the daemon. Create the profile
+    // with the same ownership and permissions as a direct daemon launch.
+    #[cfg(target_os = "macos")]
+    crate::daemon_identity::macos::prepare_config(&config_dir_absolute()?)?;
+    #[cfg(not(target_os = "macos"))]
     if let Some(parent) = log_path.parent() {
         std::fs::create_dir_all(parent)?;
     }

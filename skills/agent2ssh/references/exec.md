@@ -63,14 +63,11 @@ Linux prod 6.8.0 ...
 
 ### Several commands on one host
 
-Call `ssh_connect` once first. While the connection is retained, every
-`ssh_exec` to that host opens a channel on it instead of a new connection —
-about 240 ms → 30 ms per call on a local sshd, much more through a jump host —
-and calls on it run in parallel. If the retained connection is unhealthy the
-call connects for itself, so it is never slower or less reliable than not
-retaining. `ssh_disconnect` when the series is done. This only applies to
-`ssh_exec` in the process that made the connection (the MCP server or the
-daemon); the CLI is one process per call and does not share it.
+The daemon shares a connection across commands and SFTP operations on the same
+host. Each operation opens its own channel. The connection expires after two
+idle minutes. Use `ssh_connection_status` to inspect `auto_reuse`, or
+`ssh_connect` to keep the connection open explicitly. `ssh_disconnect` releases
+the current connection. Separate CLI invocations have separate processes.
 
 ### With stdin
 

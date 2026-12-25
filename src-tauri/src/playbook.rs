@@ -97,7 +97,7 @@ fn playbooks_path() -> Result<std::path::PathBuf> {
 
 /// Load playbooks from ~/.agent2ssh/playbooks.toml.
 /// Returns an empty Vec when the file does not exist.
-pub fn load_playbooks() -> Result<Vec<Playbook>> {
+pub fn load_playbook_documents() -> Result<Vec<serde_json::Value>> {
     let path = playbooks_path()?;
     if !path.exists() {
         return Ok(Vec::new());
@@ -106,7 +106,58 @@ pub fn load_playbooks() -> Result<Vec<Playbook>> {
         .map_err(|e| anyhow!("failed to read {}: {e}", path.display()))?;
     let file: PlaybookFile =
         toml::from_str(&raw).map_err(|e| anyhow!("failed to parse {}: {e}", path.display()))?;
-    Ok(file.playbooks)
+    let table: toml::Value = toml::from_str(&raw)?;
+    if let Some(encoded) = table.get("raw_definitions_json") {
+        let text = encoded
+            .as_str()
+            .ok_or_else(|| anyhow!("invalid raw_definitions_json"))?;
+        let documents: Vec<serde_json::Value> = serde_json::from_str(text)?;
+        let projected: Vec<Playbook> = documents
+            .iter()
+            .cloned()
+            .map(serde_json::from_value)
+            .collect::<std::result::Result<_, _>>()?;
+        if projected != file.playbooks {
+            return Err(anyhow!(
+                "playbook mirror and raw definitions differ; refusing to overwrite"
+            ));
+        }
+        Ok(documents)
+    } else {
+        // Migrate the TOML tree itself, not its typed projection: old files
+        // may already contain fields this version does not know about.
+        fn representable(value: &toml::Value) -> bool {
+            match value {
+                toml::Value::Datetime(_) => false,
+                toml::Value::Float(n) => n.is_finite(),
+                toml::Value::Array(items) => items.iter().all(representable),
+                toml::Value::Table(items) => items.values().all(representable),
+                _ => true,
+            }
+        }
+        let entries = match table.get("playbooks") {
+            None => return Ok(Vec::new()),
+            Some(value) => value
+                .as_array()
+                .ok_or_else(|| anyhow!("invalid playbooks array"))?,
+        };
+        if !entries.iter().all(representable) {
+            return Err(anyhow!(
+                "legacy playbook contains a TOML value that JSON cannot preserve"
+            ));
+        }
+        entries
+            .iter()
+            .map(|p| serde_json::to_value(p).map_err(Into::into))
+            .collect()
+    }
+}
+
+pub fn load_playbooks() -> Result<Vec<Playbook>> {
+    load_playbook_documents()?
+        .into_iter()
+        .map(|p| serde_json::from_value(p).map_err(Into::into))
+        .collect()
 }
 
 /// List all configured playbooks.
@@ -126,15 +177,82 @@ pub fn load_playbook_core(name: &str) -> Result<Playbook> {
         .ok_or_else(|| anyhow!("playbook not found: '{name}'"))
 }
 
-fn save_playbooks(playbooks: &[Playbook]) -> Result<()> {
+fn save_playbook_documents(documents: &[serde_json::Value]) -> Result<()> {
     let path = playbooks_path()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let raw = toml::to_string_pretty(&PlaybookFile {
-        playbooks: playbooks.to_vec(),
-    })?;
+    let playbooks: Vec<Playbook> = documents
+        .iter()
+        .cloned()
+        .map(serde_json::from_value)
+        .collect::<std::result::Result<_, _>>()?;
+    let mirror = toml::Value::try_from(PlaybookFile { playbooks })?;
+    let mut root = if path.exists() {
+        toml::from_str::<toml::Value>(&std::fs::read_to_string(&path)?)?
+    } else {
+        toml::Value::Table(Default::default())
+    };
+    let table = root
+        .as_table_mut()
+        .ok_or_else(|| anyhow!("invalid playbook file"))?;
+    table.insert(
+        "playbooks".into(),
+        mirror
+            .get("playbooks")
+            .cloned()
+            .unwrap_or_else(|| toml::Value::Array(Vec::new())),
+    );
+    table.insert(
+        "raw_definitions_json".into(),
+        toml::Value::String(serde_json::to_string(documents)?),
+    );
+    let raw = toml::to_string_pretty(&root)?;
     write_private_text(&path, &raw).map_err(|e| anyhow!("failed to write {}: {e}", path.display()))
+}
+
+fn raw_name(value: &serde_json::Value) -> Option<&str> {
+    value.get("name").and_then(|v| v.as_str())
+}
+
+/// Store an exact JSON definition if the destination still equals the expected snapshot.
+/// `None` expects no existing definition. The comparison and write share the writer lock.
+pub fn save_playbook_document_checked(
+    document: serde_json::Value,
+    expected: Option<&serde_json::Value>,
+) -> Result<Option<serde_json::Value>> {
+    let typed: Playbook = serde_json::from_value(document.clone())?;
+    // Validate without replacing the submitted tree with the normalized
+    // projection: whitespace and trailing newlines in commands are data.
+    normalize_playbook(typed.clone())?;
+    if typed.name != typed.name.trim() {
+        return Err(anyhow!(
+            "playbook name must not have leading or trailing whitespace"
+        ));
+    }
+    if typed.steps.iter().any(|step| step.trim().is_empty()) {
+        return Err(anyhow!("simple steps must not be empty"));
+    }
+    let name = typed.name;
+    // Bulk imports, sync and snapshot restore hold .hosts.lock while replacing
+    // playbooks.toml. Take it first so the comparison and write cannot race them.
+    let _bulk_guard = crate::store::lock_config_file(".hosts.lock")?;
+    let _guard = crate::store::lock_config_file(".playbooks.lock")?;
+    let mut documents = load_playbook_documents()?;
+    let position = documents
+        .iter()
+        .position(|p| raw_name(p) == Some(name.as_str()));
+    if position.map(|i| &documents[i]) != expected {
+        return Ok(None);
+    }
+    if let Some(i) = position {
+        documents[i] = document.clone();
+    } else {
+        documents.push(document.clone());
+    }
+    documents.sort_by(|a, b| raw_name(a).cmp(&raw_name(b)));
+    save_playbook_documents(&documents)?;
+    Ok(Some(document))
 }
 
 /// Validate and normalize one playbook without writing it. The daemon calls
@@ -180,34 +298,87 @@ fn normalize_playbook(mut playbook: Playbook) -> Result<Playbook> {
 
 /// Create or update one playbook in ~/.agent2ssh/playbooks.toml.
 pub fn save_playbook_core(playbook: Playbook) -> Result<Playbook> {
+    let requested = playbook.clone();
     let playbook = normalize_playbook(playbook)?;
+    let _bulk_guard = crate::store::lock_config_file(".hosts.lock")?;
     let _guard = crate::store::lock_config_file(".playbooks.lock")?;
-    let mut playbooks = load_playbooks()?;
-    if let Some(existing) = playbooks.iter_mut().find(|item| item.name == playbook.name) {
-        *existing = playbook.clone();
+    let mut documents = load_playbook_documents()?;
+    let value = serde_json::to_value(&playbook)?;
+    if let Some(existing) = documents
+        .iter_mut()
+        .find(|item| raw_name(item) == Some(playbook.name.as_str()))
+    {
+        // Apply only fields that the typed caller actually changed. This keeps
+        // unknown fields, explicit null and absent fields elsewhere intact.
+        let old: Playbook = serde_json::from_value(existing.clone())?;
+        if old.advanced_steps != requested.advanced_steps {
+            let canonical = serde_json::to_value(&old)?;
+            if existing.get("advanced_steps") != canonical.get("advanced_steps") {
+                return Err(anyhow!(
+                    "advanced steps contain fields requiring a raw-aware editor"
+                ));
+            }
+        }
+        let target = existing
+            .as_object_mut()
+            .ok_or_else(|| anyhow!("playbook must be an object"))?;
+        for (key, changed) in [
+            ("description", old.description != requested.description),
+            ("steps", old.steps != requested.steps),
+            ("tags", old.tags != requested.tags),
+            (
+                "risk_override",
+                old.risk_override != requested.risk_override,
+            ),
+            (
+                "advanced_steps",
+                old.advanced_steps != requested.advanced_steps,
+            ),
+        ] {
+            if changed {
+                target.insert(key.into(), value[key].clone());
+            }
+        }
     } else {
-        playbooks.push(playbook.clone());
+        documents.push(value);
     }
-    playbooks.sort_by(|a, b| a.name.cmp(&b.name));
-    save_playbooks(&playbooks)?;
-    Ok(playbook)
+    documents.sort_by(|a, b| raw_name(a).cmp(&raw_name(b)));
+    let saved = documents
+        .iter()
+        .find(|item| raw_name(item) == Some(playbook.name.as_str()))
+        .ok_or_else(|| anyhow!("saved playbook missing"))?
+        .clone();
+    save_playbook_documents(&documents)?;
+    Ok(serde_json::from_value(saved)?)
 }
 
-/// Delete one playbook by name. Returns true when a playbook was removed.
+/// Typed compare-and-save, retained for callers without extension fields.
+pub fn save_playbook_checked_core(
+    playbook: Playbook,
+    expected: Option<&Playbook>,
+) -> Result<Option<Playbook>> {
+    let playbook = normalize_playbook(playbook)?;
+    let value = serde_json::to_value(&playbook)?;
+    let expected_value = expected.map(serde_json::to_value).transpose()?;
+    Ok(save_playbook_document_checked(value, expected_value.as_ref())?.map(|_| playbook))
+}
+
+/// Delete one playbook by name without rewriting the other raw definitions.
 pub fn delete_playbook_core(name: &str) -> Result<bool> {
     let name = name.trim();
     if name.is_empty() {
         return Err(anyhow!("playbook name is required"));
     }
+    let _bulk_guard = crate::store::lock_config_file(".hosts.lock")?;
     let _guard = crate::store::lock_config_file(".playbooks.lock")?;
-    let mut playbooks = load_playbooks()?;
-    let before = playbooks.len();
-    playbooks.retain(|item| item.name != name);
-    let removed = playbooks.len() != before;
-    if removed {
-        save_playbooks(&playbooks)?;
+    let mut documents = load_playbook_documents()?;
+    let before = documents.len();
+    documents.retain(|item| raw_name(item) != Some(name));
+    if documents.len() != before {
+        save_playbook_documents(&documents)?;
+        return Ok(true);
     }
-    Ok(removed)
+    Ok(false)
 }
 
 // ── Template resolution ─────────────────────────────────────────────────────
@@ -812,6 +983,214 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn checked_save_serializes_competing_writers() {
+        const CHILD: &str = "AGENT2SSH_WA02_CHECKED_SAVE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("playbook::tests::checked_save_serializes_competing_writers")
+                .arg("--nocapture")
+                .env(CHILD, "1")
+                .env("AGENT2SSH_CONFIG_DIR", dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        use std::sync::{Arc, Barrier};
+        let original = Playbook {
+            name: "wa02".into(),
+            description: "initial".into(),
+            steps: vec!["true".into()],
+            tags: vec![],
+            risk_override: None,
+            advanced_steps: None,
+        };
+        save_playbook_core(original.clone()).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let handles: Vec<_> = ["first", "second"]
+            .into_iter()
+            .map(|description| {
+                let barrier = barrier.clone();
+                let expected = original.clone();
+                std::thread::spawn(move || {
+                    let mut replacement = expected.clone();
+                    replacement.description = description.into();
+                    barrier.wait();
+                    save_playbook_checked_core(replacement, Some(&expected))
+                        .unwrap()
+                        .is_some()
+                })
+            })
+            .collect();
+        let outcomes: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(outcomes.iter().filter(|success| **success).count(), 1);
+        assert_ne!(load_playbooks().unwrap()[0].description, "initial");
+        assert!(save_playbook_checked_core(original, None)
+            .unwrap()
+            .is_none());
+        let raw = serde_json::json!({"name":"extended", "description":"中文", "steps":[], "tags":[],
+            "risk_override":null, "custom":{"a":null}, "advanced_steps":[{
+                "command":"printf '%s' {{x}}", "description":null,
+                "params":[{"name":"x", "description":null, "default":"true", "required":true, "extension":null}],
+                "capture_stdout_as":"result", "extension":{"x":null}}]});
+        assert_eq!(
+            save_playbook_document_checked(raw.clone(), None).unwrap(),
+            Some(raw.clone())
+        );
+        assert_eq!(
+            load_playbook_documents()
+                .unwrap()
+                .into_iter()
+                .find(|v| raw_name(v) == Some("extended")),
+            Some(raw.clone())
+        );
+        let mut changed = raw.clone();
+        changed["description"] = "修改".into();
+        assert!(
+            save_playbook_document_checked(changed.clone(), Some(&serde_json::json!({})))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            save_playbook_document_checked(changed.clone(), Some(&raw)).unwrap(),
+            Some(changed.clone())
+        );
+        let barrier = Arc::new(Barrier::new(2));
+        let writers: Vec<_> = ["并发一", "并发二"]
+            .into_iter()
+            .map(|description| {
+                let barrier = barrier.clone();
+                let expected = changed.clone();
+                std::thread::spawn(move || {
+                    let mut next = expected.clone();
+                    next["description"] = description.into();
+                    barrier.wait();
+                    save_playbook_document_checked(next, Some(&expected))
+                        .unwrap()
+                        .is_some()
+                })
+            })
+            .collect();
+        assert_eq!(
+            writers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .filter(|ok| *ok)
+                .count(),
+            1
+        );
+        let current = load_playbook_documents()
+            .unwrap()
+            .into_iter()
+            .find(|v| raw_name(v) == Some("extended"))
+            .unwrap();
+        assert!(current["custom"]["a"].is_null());
+        let mut typed: Playbook = serde_json::from_value(current.clone()).unwrap();
+        typed.description = "legacy edit".into();
+        save_playbook_core(typed.clone()).unwrap();
+        let preserved = load_playbook_documents()
+            .unwrap()
+            .into_iter()
+            .find(|v| raw_name(v) == Some("extended"))
+            .unwrap();
+        assert!(preserved["custom"]["a"].is_null());
+        assert!(preserved["advanced_steps"][0]["params"][0]["extension"].is_null());
+        typed.advanced_steps.as_mut().unwrap()[0].command = "changed".into();
+        assert!(save_playbook_core(typed).is_err());
+        let multiline = serde_json::json!({"name":"multi", "description":"", "steps":["  printf '你好'\n"], "tags":[]});
+        assert_eq!(
+            save_playbook_document_checked(multiline.clone(), None).unwrap(),
+            Some(multiline.clone())
+        );
+        assert!(load_playbook_documents().unwrap().contains(&multiline));
+        assert!(delete_playbook_core("multi").unwrap());
+        assert!(delete_playbook_core("wa02").unwrap());
+        assert_eq!(load_playbook_documents().unwrap(), vec![preserved]);
+
+        // An old TOML file may already contain fields unknown to Playbook.
+        std::fs::write(
+            playbooks_path().unwrap(),
+            r#"
+future_global_setting = "keep top level"
+[[playbooks]]
+name = "legacy"
+description = "before"
+steps = ["  true  "]
+custom = "keep"
+[[playbooks.advanced_steps]]
+command = "echo hello"
+extra = "keep nested"
+"#,
+        )
+        .unwrap();
+        let legacy = load_playbook_documents().unwrap().remove(0);
+        assert_eq!(legacy["custom"], "keep");
+        assert_eq!(legacy["advanced_steps"][0]["extra"], "keep nested");
+        let mut legacy_typed: Playbook = serde_json::from_value(legacy).unwrap();
+        legacy_typed.description = "after".into();
+        save_playbook_core(legacy_typed).unwrap();
+        let migrated = load_playbook_documents().unwrap().remove(0);
+        assert_eq!(migrated["custom"], "keep");
+        assert_eq!(migrated["advanced_steps"][0]["extra"], "keep nested");
+        assert_eq!(migrated["description"], "after");
+        assert_eq!(migrated["steps"][0], "  true  ");
+        let saved_toml: toml::Value =
+            toml::from_str(&std::fs::read_to_string(playbooks_path().unwrap()).unwrap()).unwrap();
+        assert_eq!(
+            saved_toml["future_global_setting"].as_str(),
+            Some("keep top level")
+        );
+
+        // JSON extensions can contain integers/decimals outside f64 precision.
+        let exact: serde_json::Value = serde_json::from_str(r#"{"name":"precision","description":"test","steps":["true"],"number":9007199254740993.01234567890123456789}"#).unwrap();
+        save_playbook_document_checked(exact.clone(), None)
+            .unwrap()
+            .unwrap();
+        let reread = load_playbook_documents()
+            .unwrap()
+            .into_iter()
+            .find(|p| raw_name(p) == Some("precision"))
+            .unwrap();
+        assert_eq!(reread, exact);
+        assert_eq!(
+            reread["number"].to_string(),
+            "9007199254740993.01234567890123456789"
+        );
+
+        // A bulk config writer holds the host lock; a checked save must wait
+        // and compare against its replacement rather than overwrite it.
+        let guard = crate::store::lock_config_file(".hosts.lock").unwrap();
+        let expected = reread.clone();
+        let (sent, received) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut next = expected.clone();
+            next["description"] = "stale".into();
+            sent.send(save_playbook_document_checked(next, Some(&expected)).unwrap())
+                .unwrap();
+        });
+        assert!(received
+            .recv_timeout(std::time::Duration::from_millis(150))
+            .is_err());
+        std::fs::write(
+            playbooks_path().unwrap(),
+            "[[playbooks]]\nname = 'precision'\ndescription = 'imported'\nsteps = ['true']\n",
+        )
+        .unwrap();
+        drop(guard);
+        assert!(received
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .is_none());
+        worker.join().unwrap();
+        assert_eq!(
+            load_playbook_documents().unwrap()[0]["description"],
+            "imported"
+        );
+    }
 
     #[test]
     fn test_playbook_toml_roundtrip() {

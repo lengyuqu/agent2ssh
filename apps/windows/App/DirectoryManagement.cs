@@ -143,7 +143,7 @@ public sealed partial class MainWindow
         await RunManagement(async (source, ct) =>
         {
             var affected = inventory?.Hosts.Where(host => host.ProxyId == proxy.Id).Select(host => host.Name).ToArray() ?? [];
-            await ConfirmManagement($"删除代理 {proxy.Name}？", "删除", $"将解除主机的代理绑定。\n{References(affected)}",
+            await ConfirmManagement($"删除代理 {proxy.Name}？", "删除", $"受影响的主机将保留失效代理引用，须重新选择代理才能连接。\n{References(affected)}",
                 async () =>
                 {
                     await source.DeleteProxy(proxy.Id, ct);

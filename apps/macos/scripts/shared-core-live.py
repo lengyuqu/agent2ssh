@@ -65,17 +65,55 @@ def mcp_task(app, env):
             process.wait()
 
 
-def drive_app(app, root, env, evidence):
+def drive_app(app, root, env, evidence, file_batches=False, terminal_commands=False):
     fixture_app = root / "Agent2SSH Shared Fixture.app"
     shutil.copytree(app, fixture_app, symlinks=True)
     subprocess.run(["/usr/libexec/PlistBuddy", "-c", "Set :CFBundleIdentifier org.agent2ssh.native-shared-fixture",
                     fixture_app / "Contents/Info.plist"], check=True)
     subprocess.run(["codesign", "--force", "--sign", "-", fixture_app], check=True, stdout=subprocess.DEVNULL)
+    ui_source = root / "ui-source" / "ui-parallel"
+    ui_target = root / "ui-target"
+    ui_exchange = root / "peer-b" / "ui-exchange"
+    if file_batches:
+        ui_source.mkdir(parents=True)
+        ui_target.mkdir()
+        ui_exchange.mkdir()
+        (ui_source / "a.bin").write_bytes(b"a" * (2 * 1024 * 1024))
+        (ui_source / "b.bin").write_bytes(b"b" * (2 * 1024 * 1024))
     process = subprocess.Popen([fixture_app / "Contents/MacOS/Agent2SSHNative",
                                 "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"], env=env)
     try:
-        subprocess.run(["swift", str(PROJECT / "scripts" / "shared-core-ui.swift"),
-                        str(process.pid), str(evidence)], check=True, timeout=90)
+        args = ["swift", str(PROJECT / "scripts" / "shared-core-ui.swift"), str(process.pid), str(evidence)]
+        if file_batches:
+            args += [str(root), str(root / "peer-b")]
+        elif terminal_commands:
+            args += [str(root)]
+        subprocess.run(args, check=True, timeout=120)
+        if terminal_commands:
+            assert (root / "ui-journal").read_bytes() == b"xxxyz", "history insertion or input after folding did not execute the expected commands exactly once"
+            print("PASS packaged terminal command search, output lookup and exactly-once history replay", flush=True)
+            return
+        if file_batches:
+            for name in ["a.bin", "b.bin"]:
+                original = (ui_source / name).read_bytes()
+                assert (ui_target / "ui-parallel" / name).read_bytes() == original
+                assert (ui_exchange / "ui-parallel" / name).read_bytes() == original
+            token = (Path(env["AGENT2SSH_CONFIG_DIR"]) / "daemon.token").read_text().strip()
+            query = Request(f"http://{env['AGENT2SSH_DAEMON_ADDR']}/transfers",
+                            headers={"Authorization": f"Bearer {token}"})
+            with urlopen(query, timeout=5) as reply:
+                rows = json.load(reply)["transfers"]
+            for name in ["a.bin", "b.bin"]:
+                upload = [row for row in rows if row["operation"]["operation"] == "upload" and
+                          row["operation"]["path"] == str(ui_target / "ui-parallel" / name)]
+                exchange = [row for row in rows if row["operation"]["operation"] == "exchange" and
+                            row["operation"]["destination_path"] == str(ui_exchange / "ui-parallel" / name)]
+                assert len(upload) == len(exchange) == 1
+                assert upload[0]["host"] == "poc"
+                assert upload[0]["status"] == exchange[0]["status"] == "succeeded"
+                assert exchange[0]["host"] == "poc" and exchange[0]["operation"]["destination_host"] == "poc-b"
+            print("PASS actual file panel parallel upload and cross-host copy, all four receipts verified", flush=True)
+            return
         token = (Path(env["AGENT2SSH_CONFIG_DIR"]) / "daemon.token").read_text().strip()
         request = Request(f"http://{env['AGENT2SSH_DAEMON_ADDR']}/tasks",
                           headers={"Authorization": f"Bearer {token}"})
@@ -103,8 +141,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--file-batches", action="store_true", help="use two separate sshd servers and run parallel/cross-host tests")
+    parser.add_argument("--terminal-commands", action="store_true", help="run terminal command block and history tests")
+    parser.add_argument("--ui-only", action="store_true", help="for UI iterations, skip Swift live suite")
     parser.add_argument("--ui", action="store_true", help="also drive the packaged app via macOS Accessibility")
     args = parser.parse_args()
+    if args.file_batches and args.terminal_commands:
+        parser.error("choose one live suite")
+    if args.ui_only and not ((args.file_batches or args.terminal_commands) and args.ui):
+        parser.error("--ui-only requires --file-batches or --terminal-commands together with --ui")
     evidence = args.evidence.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
     app = args.app.resolve()
@@ -119,6 +164,31 @@ def main():
             ssh_port = sock_ssh.getsockname()[1]
             address = f"127.0.0.1:{sock_daemon.getsockname()[1]}"
             profile, config = smoke.make_fixture(root, ssh_port, extended=True)
+        if args.terminal_commands:
+            # The first shell is an ordinary fixture; subsequent shells can
+            # use a Bash integration that reports actual command exit status.
+            rcfile = root / "semantic.bashrc"
+            rcfile.write_text(r"""__a2s_pending=0
+__a2s_prompt() {
+    local status=$?
+    printf '\033]133;D;%s\a\033]133;A\a' "$status"
+    __a2s_pending=1
+}
+__a2s_preexec() {
+    if [ "$__a2s_pending" = 1 ] && [ "$BASH_COMMAND" != "__a2s_prompt" ]; then
+        __a2s_pending=0
+        printf '\033]133;C\a'
+    fi
+}
+PROMPT_COMMAND=__a2s_prompt
+PS1='\[\e]133;P;k=i\a\]semantic> \[\e]133;B\a\]'
+PS2='\[\e]133;P;k=s\a\]continuation> \[\e]133;B\a\]'
+trap '__a2s_preexec' DEBUG
+""")
+            shell = root / "fixture-shell"
+            shell.write_text(shell.read_text().replace("exec /bin/sh -i",
+                f'if [ -f "{root / "semantic-mode"}" ]; then\n'
+                f'    exec /bin/bash --noprofile --rcfile "{rcfile}" -i\nfi\nexec /bin/sh -i'))
         config.write_text(config.read_text().replace("AllowTcpForwarding no", "AllowTcpForwarding yes")
                           + "Subsystem sftp /usr/libexec/sftp-server\n")
         home = root / "home"
@@ -152,13 +222,29 @@ def main():
                             pass
 
         relay = DisconnectingRelay(ssh_port).start()
+        peer_relay = None
+        peer_config = None
+        peer_port = None
+        peer_root = root / "peer-b"
+        if args.file_batches:
+            peer_root.mkdir()
+            with smoke.reserve_port() as peer_socket:
+                peer_port = peer_socket.getsockname()[1]
+                peer_profile, peer_config = smoke.make_fixture(peer_root, peer_port)
+            (peer_root / "home").mkdir()
+            peer_config.write_text(peer_config.read_text() + "Subsystem sftp /usr/libexec/sftp-server\n")
+            peer_relay = DisconnectingRelay(peer_port).start()
+            peer_relay.slow.set()
         stop_watcher = threading.Event()
 
         def watch_disconnect():
             marker = root / "disconnect"
             while not stop_watcher.wait(.02):
                 if marker.exists():
-                    relay.cut()
+                    if marker.read_text(errors="replace") == "destination" and peer_relay:
+                        peer_relay.cut()
+                    else:
+                        relay.cut()
                     marker.unlink(missing_ok=True)
 
         watcher = threading.Thread(target=watch_disconnect, daemon=True)
@@ -167,15 +253,28 @@ def main():
         hosts = json.loads((profile / "hosts.json").read_text())
         for host in hosts["hosts"]:
             host["port"] = relay.port
+            if args.file_batches and host["name"] == "poc-b":
+                host["port"] = peer_relay.port
+                host["key_path"] = str(peer_root / "client")
         (profile / "hosts.json").write_text(json.dumps(hosts))
         public = (root / "server.pub").read_text().split()[:2]
-        (root / "known_hosts").write_text(f"[127.0.0.1]:{relay.port} {' '.join(public)}\n")
+        known = f"[127.0.0.1]:{relay.port} {' '.join(public)}\n"
+        if args.file_batches:
+            peer_public = (peer_root / "server.pub").read_text().split()[:2]
+            known += f"[127.0.0.1]:{peer_relay.port} {' '.join(peer_public)}\n"
+        (root / "known_hosts").write_text(known)
         with (profile / "approval_policies.toml").open("a") as policies:
             policies.write("""
 [[policies]]
 name = "Approve shared batch delete"
 hosts = ["poc"]
 command_pattern = "sftp rm *batch-approval.txt"
+requires_approval = true
+ttl_secs = 30
+[[policies]]
+name = "Approve cross host destination"
+hosts = ["poc-b"]
+command_pattern = "sftp upload *copy-approval.bin"
 requires_approval = true
 ttl_secs = 30
 """)
@@ -190,12 +289,21 @@ ttl_secs = 30
                    AGENT2SSH_NATIVE_CLI=str(cli), AGENT2SSH_SHARED_LIVE_ROOT=str(root),
                    AGENT2SSH_SHARED_LIVE_EVIDENCE=str(evidence),
                    AGENT2SSH_SHARED_LIVE_SSH_PORT=str(ssh_port))
-        sshd = daemon = None
+        if args.file_batches:
+            env.update(AGENT2SSH_FILE_BATCH_ROOT=str(root), AGENT2SSH_FILE_PEER_ROOT=str(peer_root))
+        if args.terminal_commands:
+            env.update(AGENT2SSH_TERMINAL_COMMAND_ROOT=str(root))
+        sshd = peer_sshd = daemon = None
         try:
             with (root / "sshd.log").open("w") as log:
                 sshd = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", config],
                                         env=env, stdout=log, stderr=log, start_new_session=True)
             smoke.wait_sshd(sshd, ssh_port, root / "sshd.log")
+            if peer_config:
+                with (peer_root / "sshd.log").open("w") as log:
+                    peer_sshd = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", peer_config],
+                        env=env, stdout=log, stderr=log, start_new_session=True)
+                smoke.wait_sshd(peer_sshd, peer_port, peer_root / "sshd.log")
             subprocess.run([cli, "known-hosts", "import", "--path", root / "known_hosts"],
                            env=env, check=True, stdout=subprocess.DEVNULL)
             with (root / "daemon.log").open("w") as log:
@@ -209,12 +317,19 @@ ttl_secs = 30
             else:
                 raise RuntimeError("daemon not ready")
             env.update(AGENT2SSH_SHARED_LIVE_HOST_PORT=str(relay.port))
-            subprocess.run(["swift", "test", "--package-path", PROJECT,
-                            "--disable-automatic-resolution", "--filter", "SharedOperationsLiveTests"],
-                           env=env, check=True)
-            mcp_task(app, env)
+            if not args.ui_only:
+                subprocess.run(["swift", "test", "--package-path", PROJECT,
+                                "--disable-automatic-resolution", "--no-parallel", "--filter",
+                                "ManagedFileBatchesLiveTests" if args.file_batches else
+                                "TerminalCommandLiveTests" if args.terminal_commands else "SharedOperationsLiveTests"],
+                               env=env, check=True)
+                if args.file_batches:
+                    print(f"PASS actual two SSH listener endpoints; source connections={relay.count}, destination connections={peer_relay.count}", flush=True)
+                    assert relay.count > 0 and peer_relay.count > 0
+                if not args.terminal_commands:
+                    mcp_task(app, env)
             if args.ui:
-                drive_app(app, root, env, evidence)
+                drive_app(app, root, env, evidence, args.file_batches, args.terminal_commands)
         finally:
             stop_watcher.set()
             watcher.join(timeout=2)
@@ -222,7 +337,11 @@ ttl_secs = 30
                 smoke.release(daemon)
             if sshd:
                 smoke.release(sshd, group=True)
+            if peer_sshd:
+                smoke.release(peer_sshd, group=True)
             relay.close()
+            if peer_relay:
+                peer_relay.close()
 
 
 if __name__ == "__main__":

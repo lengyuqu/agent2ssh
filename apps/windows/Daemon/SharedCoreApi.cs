@@ -19,6 +19,7 @@ internal sealed record ExecTaskStatus
     public string Source { get; init; } = "";
     public string Command { get; init; } = "";
     public string? RequestId { get; init; }
+    public string? BatchRequestId { get; init; }
     public DateTimeOffset? CreatedAt { get; init; }
     public bool? Created { get; init; }
     public string Status { get; init; } = "";
@@ -35,6 +36,21 @@ internal sealed record ExecTaskStatus
 internal sealed record ExecTaskList
 {
     public ExecTaskStatus[] Tasks { get; init; } = [];
+}
+
+internal sealed record ExecBatchLookupRow
+{
+    public string Host { get; init; } = "";
+    public string State { get; init; } = "";
+    public string? TaskId { get; init; }
+    public ExecTaskStatus? Task { get; init; }
+}
+
+internal sealed record ExecBatchLookup
+{
+    public string RequestId { get; init; } = "";
+    public ExecBatchLookupRow[] Results { get; init; } = [];
+    public string? Notice { get; init; }
 }
 
 internal sealed record ExecTaskOutputPage
@@ -224,6 +240,9 @@ internal sealed partial class DaemonClient
 
     internal Task<ExecTaskList> Tasks(CancellationToken ct) =>
         Manage<ExecTaskList>(HttpMethod.Get, "tasks", null, ct, readOnly: true);
+
+    internal Task<ExecBatchLookup> LookupTaskBatch(string id, CancellationToken ct) =>
+        Manage<ExecBatchLookup>(HttpMethod.Get, $"tasks/batches/{TaskSegment(id)}?source=native", null, ct, readOnly: true);
 
     internal Task<ExecTaskStatus> TaskStatus(string id, CancellationToken ct) =>
         Manage<ExecTaskStatus>(HttpMethod.Get, $"tasks/{TaskSegment(id)}", null, ct, readOnly: true);

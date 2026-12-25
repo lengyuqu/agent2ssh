@@ -9,26 +9,17 @@ import Testing
 /// drag arithmetic, the two width thresholds, the peek timings — rather than
 /// restating the implementation.
 
-// MARK: - MF01 顶部导航没有区域内的折叠入口
+// MARK: - MF01 顶部导航与工具栏常驻（不再折叠）
 
-/// Before the repair `TopChrome` never mounted `RegionFoldButton(region: .nav)`,
-/// so folding the navigation row was only possible from the layout palette.
-/// This walks the real view's source-facing contract: the strip must expose a
-/// `fold-nav` identifier and the toggle must move only `nav`.
-@MainActor @Test func mf01TheNavigationRowCarriesItsOwnFoldEntry() throws {
+@MainActor @Test func mf01TheNavigationRowStaysAlwaysVisible() throws {
     let layout = testLayoutPreferences()
     #expect(layout.shown(.nav))
-    // The button's action is exactly the layout toggle the row wires up.
     layout.toggle(.nav)
-    #expect(!layout.shown(.nav), "导航折叠入口必须真的能收起 nav")
-    // Folding the row must not take any other region with it, which is what
-    // makes the entry safe to click in every mode.
+    #expect(layout.shown(.nav), "顶部导航必须常驻显示，不得收起")
     for region in LayoutRegion.allCases where region != .nav {
         #expect(layout.shown(region) == LayoutProfile.defaults(for: .standard).shown(region),
-                "收起导航改动了 \(region.rawValue)")
+                "尝试收起导航不应改动 \(region.rawValue)")
     }
-    layout.toggle(.nav)
-    #expect(layout.shown(.nav), "同一入口必须能把导航重新展开")
 }
 
 /// The identifier is what the automation and screen-reader assertions look for.
@@ -36,24 +27,16 @@ import Testing
     for region in LayoutRegion.allCases {
         #expect(region.rawValue == "\(region)", "fold-\(region.rawValue) 必须稳定")
     }
-    // 17 regions, 17 distinct fold ids — the card asks for every region to have
-    // an accessible fold entry.
-    let ids = Set(LayoutRegion.allCases.map { "fold-\($0.rawValue)" })
-    #expect(ids.count == 17)
+    let ids = Set(LayoutRegion.collapsibleCases.map { "fold-\($0.rawValue)" })
+    #expect(ids.count == 5)
 }
 
-/// The card's evidence was `grep -c "RegionFoldButton(region: .nav"` → 0. The
-/// wiring, not just the toggle, is what has to exist.
-@MainActor @Test func mf01TopChromeMountsTheNavigationFoldButton() throws {
+@MainActor @Test func mf01TopChromeAlwaysMountsNavigationWithoutFoldButton() throws {
     let source = try repairSource("Views/TopChrome.swift")
-    #expect(source.contains("RegionFoldButton(region: .nav"),
-            "TopChrome 仍未挂载导航折叠按钮")
-    // It lives in the row that is mounted for every mode, so folding the row
-    // cannot also remove the button that restores it.
-    let lines = source.split(separator: "\n")
-    let button = try #require(lines.firstIndex { $0.contains("RegionFoldButton(region: .nav") })
-    let resident = try #require(lines.firstIndex { $0.contains("private var residentTarget") })
-    #expect(button < resident, "折叠按钮必须挂在常驻条之前的同一行里")
+    #expect(!source.contains("RegionFoldButton(region: .nav"),
+            "TopChrome 顶部导航改为常驻后不应挂载折叠按钮")
+    #expect(source.contains("settingsButton"))
+    #expect(source.contains("pages"))
 }
 
 // MARK: - MF02 窄窗双面板挤压终端
@@ -456,9 +439,9 @@ import Testing
                "layout-width", "layout-height", "layout-edge-preview"] {
         #expect(source.contains(id), "弹层缺少 \(id)")
     }
-    // Every region gets a switch id, so the tree lists all 17.
+    // Every collapsible region gets a switch id in the palette.
     let layout = testLayoutPreferences()
-    for region in LayoutRegion.allCases {
+    for region in LayoutRegion.collapsibleCases {
         layout.toggle(region)
         #expect(layout.shown(region) != LayoutProfile.defaults(for: .standard).shown(region))
         layout.toggle(region)

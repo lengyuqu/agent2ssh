@@ -106,6 +106,29 @@ final class SharedFileWindows: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
+    func openTransferHistory(workspace: Workspace) {
+        let window = makeWindow(title: L("文件传输"), width: 680, height: 620)
+        window.contentView = NSHostingView(rootView: ManagedTransfersView(workspace: workspace))
+        transfers.insert(window)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func openTransferBatch(workspace: Workspace, plan: ManagedFileBatchPlan) {
+        let window = makeWindow(title: L("文件传输"), width: 680, height: 620)
+        window.contentView = NSHostingView(rootView: ManagedTransfersView(workspace: workspace, batchSubmission: plan))
+        transfers.insert(window)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func openExchange(workspace: Workspace, source: ManagedFileBatchSource) {
+        let window = makeWindow(title: L("跨主机复制"), width: 680, height: 620)
+        window.contentView = NSHostingView(rootView: CrossHostCopyView(workspace: workspace, source: source) {
+            [weak window] in window?.performClose(nil)
+        })
+        transfers.insert(window)
+        window.makeKeyAndOrderFront(nil)
+    }
+
     private func makeWindow(title: String, width: CGFloat, height: CGFloat) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)

@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Diagnostics;
+using System.Text;
 using System.Net.Http;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -48,4 +50,44 @@ internal sealed partial class DaemonClient
         var list = await ReadReview<LocalEnvironmentList>("local-environments", ct).ConfigureAwait(false);
         return list.Environments ?? [];
     }
+    /// <summary>Augment the daemon catalog with distributions confirmed by Windows itself.
+    /// The daemon catalog lists local:wsl but does not enumerate local:wsl:&lt;distro&gt;.</summary>
+    internal async Task<LocalEnvironment[]> ExecutionEnvironments(CancellationToken ct)
+    {
+        var catalog = await LocalEnvironments(ct).ConfigureAwait(false);
+        try
+        {
+            using var process = new Process { StartInfo = new ProcessStartInfo
+            {
+                FileName = "wsl.exe", Arguments = "--list --quiet", UseShellExecute = false,
+                CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.Unicode, StandardErrorEncoding = Encoding.Unicode
+            }};
+            if (!process.Start()) return catalog;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var error = process.StandardError.ReadToEndAsync(timeout.Token);
+            try { await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                ct.ThrowIfCancellationRequested();
+                return catalog;
+            }
+            var text = await output.ConfigureAwait(false);
+            _ = await error.ConfigureAwait(false);
+            if (process.ExitCode != 0) return catalog;
+            var known = catalog.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+            var distros = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .Select(name => name.Trim().TrimStart('\ufeff'))
+                .Where(name => name.Length > 0 && known.Add("local:wsl:" + name))
+                .Select(name => new LocalEnvironment("local:wsl:" + name, "wsl", "WSL 发行版", 0,
+                    "builtin", true, null));
+            return catalog.Concat(distros).ToArray();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception) { return catalog; }
+    }
+
 }

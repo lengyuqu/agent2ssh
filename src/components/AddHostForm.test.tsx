@@ -89,6 +89,20 @@ describe("AddHostForm edit round trip", () => {
     addHost.mockClear();
   });
 
+  it("shows a missing proxy and allows an explicit direct selection", async () => {
+    renderEditingForm(editingHost({ proxy_id: "missing-proxy" }));
+    const select = screen.getByLabelText("Proxy") as HTMLSelectElement;
+    expect(select.value).toBe("missing-proxy");
+    expect(screen.getByRole("option", { name: "Missing proxy: missing-proxy" })).toHaveProperty("disabled", true);
+    fireEvent.submit(screen.getByText("Update host").closest("form")!);
+    expect(updateHost).not.toHaveBeenCalled();
+    expect(screen.getByText("The selected proxy no longer exists. Choose another proxy or a direct connection.")).toBeTruthy();
+    fireEvent.change(select, { target: { value: "" } });
+    fireEvent.submit(screen.getByText("Update host").closest("form")!);
+    await waitFor(() => expect(updateHost).toHaveBeenCalledTimes(1));
+    expect(updateHost.mock.calls[0][1].proxy_id).toBeNull();
+  });
+
   it("carries init_command through an edit it cannot show", async () => {
     // `update_host` replaces the stored profile wholesale; a payload that omits
     // this field turns the host's post-connect command off silently. The form

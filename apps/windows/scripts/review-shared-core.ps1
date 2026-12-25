@@ -10,7 +10,10 @@
 param(
     [Parameter(Mandatory)][string]$Package,
     [string]$OutputDirectory,
-    [switch]$Ui
+    [switch]$Ui,
+    [int]$ExternalSshPort,
+    [string]$ExternalSshKey,
+    [string]$ExternalSshUser
 )
 
 $ErrorActionPreference = 'Stop'
@@ -117,11 +120,16 @@ $testRoot = [IO.Directory]::CreateTempSubdirectory('Agent2SSH-SHARED-').FullName
 $cfg = Join-Path $testRoot 'cfg'
 New-Item -ItemType Directory -Force -Path $cfg | Out-Null
 $container = "a2s-shared-$([Guid]::NewGuid().ToString('N').Substring(0,10))"
-$sshPort = Get-FreePort
+$sshPort = if ($ExternalSshPort) { $ExternalSshPort } else { Get-FreePort }
 $daemonPort = Get-FreePort
 $daemonBase = "http://127.0.0.1:$daemonPort"
 $script:exit = 1
 try {
+    if ($ExternalSshPort) {
+        if (!$ExternalSshKey -or !$ExternalSshUser) { throw 'External SSH requires an explicit key and user' }
+        Copy-Item -LiteralPath $ExternalSshKey -Destination "$cfg/client"
+        $sshUser = $ExternalSshUser
+    } else {
     $sshOut = Join-Path $testRoot 'sshd.out'
     $sshErr = Join-Path $testRoot 'sshd.err'
     $sshProc = Start-Process -FilePath 'docker.exe' -ArgumentList @(
@@ -141,6 +149,7 @@ try {
     if (!$sshUser) { throw "SSH fixture did not start: [out=$(Get-Content -Raw $sshOut -ErrorAction SilentlyContinue)] [err=$(Get-Content -Raw $sshErr -ErrorAction SilentlyContinue)]" }
     & docker.exe cp "$($container):/tmp/fixture-client" "$cfg\client" 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not copy fixture client key' }
+    }
     Write-Host "fixture ssh port=$sshPort user=$sshUser daemon port=$daemonPort"
 
     $seedHosts = @(
@@ -318,7 +327,12 @@ finally {
             -RedirectStandardOutput $stopOut -RedirectStandardError $stopErr -PassThru -WindowStyle Hidden
         if (!$stop.WaitForExit(10000)) { try { $stop.Kill() } catch { } }
     } catch { }
-    try { & docker.exe rm -f $container *> $null } catch { }
-    try { Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+    if (!$ExternalSshPort) { try { & docker.exe rm -f $container *> $null } catch { } }
+    $resolved = [IO.Path]::GetFullPath($testRoot)
+    $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+    if ($resolved.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and
+        [IO.Path]::GetFileName($resolved) -like 'Agent2SSH-SHARED-*') {
+        try { Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+    }
 }
 exit $script:exit

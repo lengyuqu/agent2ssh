@@ -344,7 +344,7 @@ pub(super) fn listed_tools(definitions: Vec<Value>, profile: &Profile) -> Vec<Va
 ///
 /// Short on purpose — it is read on every session. It says what the tool
 /// descriptions cannot: how results and failures are shaped, the two habits that
-/// matter (confirm before `force`, `ssh_connect` before a series), and that some
+/// matter (confirm before `force`, automatic daemon reuse), and that some
 /// tools are not listed.
 pub(super) fn instructions(profile: &Profile, hidden_tools: usize) -> String {
     let mut text = String::from(
@@ -358,8 +358,8 @@ pub(super) fn instructions(profile: &Profile, hidden_tools: usize) -> String {
          - Confirm with the user before passing force=true for a high-risk command. When the \
          Agent2SSH daemon is running, a command covered by an approval policy waits for the user \
          to approve it in the app.\n\
-         - For several commands on one host, call ssh_connect first: later ssh_exec calls reuse \
-         the connection and are several times faster.",
+         - The daemon automatically reuses SSH connections for commands and SFTP. Use ssh_connect \
+         to keep a connection open explicitly, and ssh_disconnect to release it.",
     );
     if hidden_tools > 0 {
         let groups = profile

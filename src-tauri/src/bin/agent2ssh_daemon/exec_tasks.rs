@@ -102,6 +102,7 @@ pub(super) struct Task {
     host: String,
     source: String,
     request_id: Option<String>,
+    batch_request_id: Option<String>,
     created_at: chrono::DateTime<Utc>,
     cancel: ShutdownToken,
     state: StdMutex<JobState>,
@@ -134,7 +135,7 @@ impl Task {
     }
     fn metadata(&self, state: &JobState) -> Value {
         serde_json::json!({"task_id":self.id,"host":self.host,"source":self.source,
-            "request_id":self.request_id,"command":state.command,"status":state.status,
+            "request_id":self.request_id,"batch_request_id":self.batch_request_id,"command":state.command,"status":state.status,
             "created_at":self.created_at,"finished":state.status.finished(),"dispatched":state.dispatched,
             "outcome_unknown":matches!(state.status,TaskState::Unknown|TaskState::TimedOut),
             "stdout_bytes":state.stdout.total,"stderr_bytes":state.stderr.total})
@@ -163,6 +164,9 @@ impl ExecObserver for Task {
         state.status = TaskState::Running;
         state.dispatched = true;
         true
+    }
+    fn cancellation_token(&self) -> Option<ShutdownToken> {
+        Some(self.cancel_token())
     }
     fn stop_requested(&self) -> bool {
         self.cancel.is_cancelled_now()
@@ -254,16 +258,62 @@ impl Registry {
         let task = self.lock().get(id).cloned();
         task.filter(|task| task.visible(auth)).ok_or_else(|| (StatusCode::NOT_FOUND, Json(ErrorBody::coded("task_expired_or_unknown", "task is expired, unknown or unavailable to this token; do not replay automatically"))))
     }
+
+    pub(super) fn inspect_batch(
+        &self,
+        auth: &AuthContext,
+        source: &str,
+        batch_id: &str,
+        targets: &[String],
+    ) -> Result<Vec<Value>, HttpError> {
+        let receipts = self.receipts.lock().unwrap_or_else(|e| e.into_inner());
+        let receipts = receipts.as_ref().map_err(|_| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "task receipt store unavailable; outcomes unknown",
+            )
+        })?;
+        let tasks = self.lock();
+        let mut rows = Vec::new();
+        for host in targets {
+            let child = super::batch_child_request_id(batch_id, host);
+            let receipt = receipts
+                .iter()
+                .find(|r| r.owner == auth.principal && r.source == source && r.request_id == child);
+            let row = match receipt {
+                Some(receipt) => match tasks
+                    .get(&receipt.task_id)
+                    .filter(|task| task.visible(auth))
+                {
+                    Some(task) => {
+                        serde_json::json!({"host":host, "task":task.metadata(&task.lock()), "state":"available"})
+                    }
+                    None => {
+                        serde_json::json!({"host":host, "task_id":receipt.task_id, "state":"result_unavailable", "outcome_unknown":true})
+                    }
+                },
+                None => {
+                    serde_json::json!({"host":host, "state":"reservation_unavailable", "outcome_unknown":true})
+                }
+            };
+            rows.push(row);
+        }
+        Ok(rows)
+    }
     fn insert(
         &self,
         auth: &AuthContext,
         request: &ExecRequest,
         request_id: Option<String>,
+        expected_route: Option<&agent2ssh::route_binding::ExpectedRoute>,
+        batch_request_id: Option<String>,
     ) -> Result<(Arc<Task>, bool), HttpError> {
-        let fingerprint: [u8; 32] = Sha256::digest(
-            serde_json::to_vec(request).map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
-        )
-        .into();
+        let bytes = match expected_route {
+            Some(route) => serde_json::to_vec(&(request, route)),
+            None => serde_json::to_vec(request),
+        }
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+        let fingerprint: [u8; 32] = Sha256::digest(bytes).into();
         let source = request.source.as_deref().unwrap_or("daemon");
         // Insertion is serialized across the durable reservation and the live
         // registry. Persist before publishing a job which could dispatch.
@@ -381,6 +431,7 @@ impl Registry {
             host: request.host.clone(),
             source: request.source.clone().unwrap_or_else(|| "daemon".into()),
             request_id,
+            batch_request_id,
             created_at: Utc::now(),
             cancel: ShutdownToken::new(),
             state: StdMutex::new(JobState {
@@ -406,6 +457,9 @@ pub(super) struct StartBody {
     #[serde(flatten)]
     pub(super) request: ExecRequest,
     pub(super) request_id: Option<String>,
+    pub(super) expected_route: Option<agent2ssh::route_binding::ExpectedRoute>,
+    #[serde(skip)]
+    pub(super) batch_request_id: Option<String>,
 }
 
 pub(super) async fn start_task(
@@ -450,8 +504,16 @@ pub(super) async fn start_task(
         let registry = state.tasks.clone();
         let reservation_auth = auth.clone();
         let reservation_request = request.clone();
+        let expected_route = body.expected_route;
+        let reservation_route = expected_route.clone();
         let reservation = tokio::task::spawn_blocking(move || {
-            registry.insert(&reservation_auth, &reservation_request, body.request_id)
+            registry.insert(
+                &reservation_auth,
+                &reservation_request,
+                body.request_id,
+                reservation_route.as_ref(),
+                body.batch_request_id,
+            )
         })
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
@@ -470,7 +532,7 @@ pub(super) async fn start_task(
                 let task_id = task.id.clone();
                 agent2ssh::store::with_exec_task_audit(
                     task_id,
-                    run_task(state, auth, task, request),
+                    run_task(state, auth, task, request, expected_route),
                 )
                 .await;
                 drain.unregister().await;
@@ -484,7 +546,13 @@ pub(super) async fn start_task(
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
 }
 
-async fn run_task(state: AppState, auth: AuthContext, task: Arc<Task>, mut request: ExecRequest) {
+async fn run_task(
+    state: AppState,
+    auth: AuthContext,
+    task: Arc<Task>,
+    mut request: ExecRequest,
+    expected_route: Option<agent2ssh::route_binding::ExpectedRoute>,
+) {
     let task_note = format!("task_id={}", task.id);
     request.reason = Some(match request.reason.take() {
         Some(reason) if !reason.is_empty() => format!("{reason}; {task_note}"),
@@ -548,8 +616,65 @@ async fn run_task(state: AppState, auth: AuthContext, task: Arc<Task>, mut reque
     if pf.approved && pf.risk == RiskLevel::High {
         request.force = true;
     }
+    let snapshot = if let Some(expected) = expected_route {
+        let config = match agent2ssh::store::load_config() {
+            Ok(config) => config,
+            Err(error) => {
+                append_rejected_exec_audit(
+                    &task.source,
+                    &request.host,
+                    &request.command,
+                    pf.risk,
+                    "route configuration unavailable; no command dispatched",
+                    request.change_id.as_deref(),
+                );
+                task.finish(
+                    TaskState::Failed,
+                    None,
+                    Some(
+                        serde_json::json!({"code":"route_unavailable","message":error.to_string()}),
+                    ),
+                );
+                return;
+            }
+        };
+        if let Err(error) = agent2ssh::route_binding::validate_routes(
+            &config,
+            std::slice::from_ref(&request.host),
+            std::slice::from_ref(&expected),
+        ) {
+            append_rejected_exec_audit(
+                &task.source,
+                &request.host,
+                &request.command,
+                pf.risk,
+                "route changed; no command dispatched",
+                request.change_id.as_deref(),
+            );
+            task.finish(
+                TaskState::Failed,
+                None,
+                Some(serde_json::json!({"code":"route_changed","message":error.to_string()})),
+            );
+            return;
+        }
+        Some(Arc::new(config))
+    } else {
+        None
+    };
     let started = Instant::now();
-    let result = exec_ssh_core_observed(request, state.shutdown.clone(), task.clone()).await;
+    let result = match snapshot {
+        Some(config) => {
+            agent2ssh::core::exec_ssh_core_observed_with_snapshot(
+                request,
+                state.shutdown.clone(),
+                task.clone(),
+                config,
+            )
+            .await
+        }
+        None => exec_ssh_core_observed(request, state.shutdown.clone(), task.clone()).await,
+    };
     EXEC_COUNT.fetch_add(1, Ordering::Relaxed);
     EXEC_TOTAL_DURATION_MS.fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);
     let unknown = result.as_ref().err().and_then(|error| {
@@ -715,6 +840,76 @@ pub(super) async fn stop_task(
 mod tests {
     use super::*;
     #[test]
+    fn batch_lookup_is_read_only_and_survives_restart_with_unknown_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthContext {
+            scope: None,
+            principal: [7; 32],
+        };
+        let request: ExecRequest = serde_json::from_value(
+            serde_json::json!({"host":"one","command":"true","source":"native"}),
+        )
+        .unwrap();
+        let registry = Registry::persistent(dir.path());
+        let key = super::super::batch_child_request_id("batch-1", "one");
+        let (task, _) = registry
+            .insert(&auth, &request, Some(key), None, Some("batch-1".into()))
+            .unwrap();
+        let targets = vec!["one".to_string(), "two".to_string()];
+        let rows = registry
+            .inspect_batch(&auth, "native", "batch-1", &targets)
+            .unwrap();
+        assert_eq!(rows[0]["task"]["batch_request_id"], "batch-1");
+        assert_eq!(rows[1]["state"], "reservation_unavailable");
+        let other = AuthContext {
+            scope: None,
+            principal: [8; 32],
+        };
+        let hidden = registry
+            .inspect_batch(&other, "native", "batch-1", &targets)
+            .unwrap();
+        assert_eq!(hidden[0]["state"], "reservation_unavailable");
+        let reopened = Registry::persistent(dir.path());
+        let rows = reopened
+            .inspect_batch(&auth, "native", "batch-1", &targets)
+            .unwrap();
+        assert_eq!(rows[0]["state"], "result_unavailable");
+        assert_eq!(rows[0]["task_id"], task.id);
+        assert_eq!(rows[0]["outcome_unknown"], true);
+        assert!(
+            reopened.lock().is_empty(),
+            "lookup must not dispatch or create a task"
+        );
+    }
+    #[test]
+    fn request_id_binds_expected_route() {
+        let registry = Registry::new();
+        let auth = AuthContext {
+            scope: None,
+            principal: [3; 32],
+        };
+        let request: ExecRequest =
+            serde_json::from_value(serde_json::json!({"host":"fixture","command":"true"})).unwrap();
+        let route: agent2ssh::route_binding::ExpectedRoute = serde_json::from_value(serde_json::json!({
+            "profiles":[{"name":"fixture","host":"one","user":null,"port":22,"key_path":null,"jump_host":null,"proxy_id":null}], "proxies":[]
+        })).unwrap();
+        let (_, created) = registry
+            .insert(&auth, &request, Some("bound".into()), Some(&route), None)
+            .unwrap();
+        assert!(created);
+        let (_, created) = registry
+            .insert(&auth, &request, Some("bound".into()), Some(&route), None)
+            .unwrap();
+        assert!(!created);
+        let mut changed = route;
+        changed.profiles[0].host = "two".into();
+        let error = registry
+            .insert(&auth, &request, Some("bound".into()), Some(&changed), None)
+            .err()
+            .unwrap();
+        assert_eq!(error.1.code.as_deref(), Some("task_request_conflict"));
+    }
+    #[test]
     fn terminal_tasks_expire_without_becoming_restartable() {
         let registry = Registry::new();
         let auth = AuthContext {
@@ -726,7 +921,7 @@ mod tests {
         )
         .unwrap();
         let (task, _) = registry
-            .insert(&auth, &request, Some("receipt".into()))
+            .insert(&auth, &request, Some("receipt".into()), None, None)
             .unwrap();
         task.finish(TaskState::Succeeded, None, None);
         task.lock().finished_at = Some(Instant::now() - RETENTION);
@@ -736,7 +931,8 @@ mod tests {
         };
         assert_eq!(error.0, StatusCode::NOT_FOUND);
         assert_eq!(error.1.code.as_deref(), Some("task_expired_or_unknown"));
-        let Err(error) = registry.insert(&auth, &request, Some("receipt".into())) else {
+        let Err(error) = registry.insert(&auth, &request, Some("receipt".into()), None, None)
+        else {
             panic!("expired request was executed again");
         };
         assert_eq!(error.0, StatusCode::CONFLICT);
@@ -756,29 +952,31 @@ mod tests {
         .unwrap();
         let registry = Registry::persistent(temp.path());
         let (task, _) = registry
-            .insert(&auth, &request, Some("receipt".into()))
+            .insert(&auth, &request, Some("receipt".into()), None, None)
             .unwrap();
         registry.receipts.lock().unwrap().as_mut().unwrap()[0].created_at -=
             chrono::Duration::hours(RECEIPT_HOURS + 1);
         let (duplicate, created) = registry
-            .insert(&auth, &request, Some("receipt".into()))
+            .insert(&auth, &request, Some("receipt".into()), None, None)
             .unwrap();
         assert!(!created);
         assert_eq!(duplicate.id, task.id);
         let restarted = Registry::persistent(temp.path());
-        let Err(error) = restarted.insert(&auth, &request, Some("receipt".into())) else {
+        let Err(error) = restarted.insert(&auth, &request, Some("receipt".into()), None, None)
+        else {
             panic!("restarted daemon replayed request");
         };
         assert_eq!(error.1.code.as_deref(), Some("task_daemon_restarted"));
         let mut changed = request.clone();
         changed.command = "echo changed".into();
-        let Err(error) = restarted.insert(&auth, &changed, Some("receipt".into())) else {
+        let Err(error) = restarted.insert(&auth, &changed, Some("receipt".into()), None, None)
+        else {
             panic!("request_id accepted a different command");
         };
         assert_eq!(error.1.code.as_deref(), Some("task_request_conflict"));
         std::fs::write(temp.path().join("task_receipts.json"), "broken").unwrap();
         let corrupt = Registry::persistent(temp.path());
-        let Err(error) = corrupt.insert(&auth, &request, Some("receipt".into())) else {
+        let Err(error) = corrupt.insert(&auth, &request, Some("receipt".into()), None, None) else {
             panic!("corrupt receipt store allowed an ambiguous keyed request");
         };
         assert_eq!(error.1.code.as_deref(), Some("task_receipt_unavailable"));

@@ -56,6 +56,7 @@ pub mod resident_session;
 pub mod retag;
 pub mod risk_config;
 mod risk_extra;
+pub mod route_binding;
 pub mod sanitize;
 pub mod secrets;
 pub mod session;

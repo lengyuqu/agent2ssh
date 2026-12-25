@@ -113,8 +113,22 @@ function Test-P1Snippets {
     Invoke-Button TerminalTab
     Wait-Review { (Get-Label Bytes) -eq '已收到远端输出' } 'Terminal after snippet page'
     Invoke-Button SnippetButton
-    Wait-Ui 400
-    $insert = Get-Control 'SnippetInsert-中文引号'
+    # The menu is populated asynchronously and WinUI can expose its flyout in a popup
+    # outside the main window's automation subtree. Search only this app's process and wait
+    # for the actual item rather than assuming it appears within a fixed 400 ms.
+    $insert = $null
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'SnippetInsert-中文引号')
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $insert = Get-Control 'SnippetInsert-中文引号'
+        if (!$insert) {
+            $insert = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+                [System.Windows.Automation.TreeScope]::Descendants, $condition) |
+                Where-Object { $_.Current.ProcessId -eq $window.Current.ProcessId } | Select-Object -First 1
+        }
+        if (!$insert) { Wait-Ui 100 }
+    } while (!$insert -and $watch.Elapsed.TotalSeconds -lt 15)
     Assert-View ($null -ne $insert) 'Snippet entry missing from the toolbar menu'
     $insert.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Wait-Ui 400
@@ -588,6 +602,12 @@ function Test-P1FileCards {
             Wait-Review { (Get-Control FileUpload).Current.IsEnabled } "Upload did not become enabled: $(Get-Label FileStatus)"
             Invoke-Button FileUpload
             Wait-Review { (Get-Label FileStatus) -like '*上传完成*' } "Seed upload did not finish: $(Get-Label FileStatus)" 90
+            # The large file forces a full write and remote read-back through the deliberately
+            # throttled SFTP fixture. Verify content, not merely the UI's completion text.
+            $expectedHash = (Get-FileHash -LiteralPath (Join-Path $seed 'p1-preview-large.txt') -Algorithm SHA256).Hash.ToLowerInvariant()
+            $remoteHash = (P1-Request 'exec' @{host='w3-one';command='sha256sum /tmp/p1-preview-large.txt'}).stdout.Trim().Split(' ')[0]
+            Assert-View ($remoteHash -eq $expectedHash) "Large upload SHA-256 mismatch: $remoteHash != $expectedHash"
+            Write-Host "PASS P1 throttled three-file upload and remote SHA-256: $remoteHash"
 
             if ($caps -contains 'sftp.terminal.read') {
                 # Drive the preview through the window, because the daemon binds a terminal-scoped

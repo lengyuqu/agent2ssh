@@ -32,8 +32,8 @@ This file holds what always applies. The detail for each area is in
    Read or grep that file instead of re-running the command.
 6. **A timeout does not stop the remote process.** `timeout_secs` is how long the
    call waits. Prefix the command with `timeout <secs>` when it must stop.
-7. **Several commands on one host: `ssh_connect` first.** Later `ssh_exec` calls
-   reuse the connection and are several times faster; `ssh_disconnect` when done.
+7. **The daemon reuses SSH connections automatically.** Call `ssh_exec` directly.
+   Use `ssh_connect` to keep a host connected explicitly and `ssh_disconnect` to release it.
 8. **With the daemon running, an approval policy asks a person.** `ssh_exec` then
    waits for them to approve in the desktop app instead of failing.
 9. **In scripts, pass `--json`.** Without it the CLI's exit status is the remote

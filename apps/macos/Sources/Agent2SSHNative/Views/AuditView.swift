@@ -46,7 +46,7 @@ struct AuditView: View {
         let review = workspace.review
         let rows = review.audit.filter { result.isEmpty || $0.result == result }
         VStack(alignment: .leading, spacing: 0) {
-            if layout.shown(.audit) { filters } else { filterSummary }
+            filters
             Divider()
             HStack {
                 if review.auditLoading {
@@ -145,7 +145,6 @@ struct AuditView: View {
                 Button(L("查询"), action: query).buttonStyle(.borderedProminent)
                     .disabled(!workspace.available || !validDates)
                     .accessibilityIdentifier("audit-query")
-                RegionFoldButton(region: .audit, shown: true) { layout.set(.audit, shown: false) }
             }
             if !validDates { Text(L("起始时间须早于结束时间。")).font(.caption).foregroundStyle(.orange) }
         }.padding(10)
@@ -160,30 +159,6 @@ struct AuditView: View {
         draft.agent = prefill.source ?? ""
         consumePrefill()
         query()
-    }
-
-    /// Folding the filter bar keeps the effective conditions visible and the
-    /// result set exactly as it was — it must never widen the query silently.
-    private var filterSummary: some View {
-        let applied = workspace.review.auditQuery
-        var parts: [String] = []
-        if !applied.host.isEmpty { parts.append(L("主机 \(applied.host)")) }
-        if !applied.agent.isEmpty { parts.append(L("来源 \(applied.agent)")) }
-        if !applied.search.isEmpty { parts.append(L("文字 \(applied.search)")) }
-        if !applied.decision.isEmpty { parts.append(ReviewLabels.decision(applied.decision)) }
-        if !result.isEmpty { parts.append(ReviewLabels.outcome(result)) }
-        if applied.since != nil || applied.until != nil { parts.append(L("已限时间")) }
-        return HStack(spacing: 6) {
-            Image(systemName: "line.3.horizontal.decrease.circle").font(.caption)
-            Text(parts.isEmpty ? L("全部记录") : parts.joined(separator: " · "))
-                .font(.caption).lineLimit(1).truncationMode(.tail)
-                .foregroundStyle(parts.isEmpty ? .secondary : .primary)
-            Spacer(minLength: 0)
-            RegionFoldButton(region: .audit, shown: false) { layout.set(.audit, shown: true) }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .help(parts.isEmpty ? L("当前筛选：全部记录") : L("生效条件：") + parts.joined(separator: L("、")))
-        .accessibilityIdentifier("audit-filter-summary")
     }
 
     private func query() {

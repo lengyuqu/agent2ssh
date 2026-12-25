@@ -50,6 +50,7 @@ localization_resource_root "$resource_bundle" >/dev/null
 rm -rf "$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
 cp -R "$resource_bundle" "$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
 install -m 644 "$project/Info.plist" "$app/Contents/Info.plist"
+install -m 644 "$repo/src-tauri/icons/icon.icns" "$app/Contents/Resources/icon.icns"
 install -m 644 "$project/LICENSE-Ghostty.txt" "$app/Contents/Resources/LICENSE-Ghostty.txt"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"

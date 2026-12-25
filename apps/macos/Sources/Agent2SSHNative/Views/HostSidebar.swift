@@ -9,9 +9,6 @@ struct HostSidebar: View {
     var compact = false
     @State private var search = ""
     @FocusState private var searchFocused: Bool
-    /// A shortcut-triggered reveal of the host toolbar. It lasts until the user
-    /// leaves search, and never writes the `hosts` preference.
-    @State private var searchRevealed = false
 
     /// Batch selection mode. While it is on, a click toggles a host instead of
     /// browsing it and a double click does not connect — the two ways a
@@ -26,8 +23,6 @@ struct HostSidebar: View {
     /// planning and confirming can be detected instead of deleting blind.
     @State private var batchPlan: HostBatchPlan?
 
-    private var hostsShown: Bool { layout.shown(.hosts) || searchRevealed }
-
     private var directory: HostDirectory {
         HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: search)
     }
@@ -39,44 +34,41 @@ struct HostSidebar: View {
                 Text(L("主机")).font(.headline)
                 Text(results.matches.count.formatted()).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if hostsShown {
-                    if workspace.canImportHosts || workspace.canImportNetcatty {
-                        // One import menu rather than two buttons: the two
-                        // importers are independent capabilities and each entry
-                        // appears only when its own is present.
-                        Menu {
-                            if workspace.canImportHosts {
-                                Button(L("SSH 配置…")) { action = .importConfig }
-                            }
-                            if workspace.canImportNetcatty {
-                                Button(L("Netcatty 备份…")) { action = .importNetcatty }
-                                    .accessibilityIdentifier("host-import-netcatty")
-                            }
-                        } label: {
-                            Image(systemName: "square.and.arrow.down")
+                if workspace.canImportHosts || workspace.canImportNetcatty {
+                    // One import menu rather than two buttons: the two
+                    // importers are independent capabilities and each entry
+                    // appears only when its own is present.
+                    Menu {
+                        if workspace.canImportHosts {
+                            Button(L("SSH 配置…")) { action = .importConfig }
                         }
-                        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-                        .help(L("导入主机")).accessibilityIdentifier("host-import")
-                    }
-                    moreMenu
-                    if workspace.canWriteHosts {
-                        Button(L("新增主机"), systemImage: "plus") { action = .create }
-                            .help(L("新增主机")).accessibilityIdentifier("host-create")
-                        // Batch selection is an explicit mode, never a modifier
-                        // the user has to discover.
-                        Button(selecting ? L("完成选择") : L("选择主机"),
-                               systemImage: selecting ? "checkmark.circle.fill" : "checklist") {
-                            toggleSelecting()
+                        if workspace.canImportNetcatty {
+                            Button(L("Netcatty 备份…")) { action = .importNetcatty }
+                                .accessibilityIdentifier("host-import-netcatty")
                         }
-                        .help(selecting ? L("退出多选") : L("选择多台主机以批量操作"))
-                        .accessibilityIdentifier("host-select-toggle")
+                    } label: {
+                        Image(systemName: "square.and.arrow.down")
                     }
+                    .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+                    .help(L("导入主机")).accessibilityIdentifier("host-import")
                 }
-                RegionFoldButton(region: .hosts, shown: hostsShown) { layout.toggle(.hosts) }
+                moreMenu
+                if workspace.canWriteHosts {
+                    Button(L("新增主机"), systemImage: "plus") { action = .create }
+                        .help(L("新增主机")).accessibilityIdentifier("host-create")
+                    // Batch selection is an explicit mode, never a modifier
+                    // the user has to discover.
+                    Button(selecting ? L("完成选择") : L("选择主机"),
+                           systemImage: selecting ? "checkmark.circle.fill" : "checklist") {
+                        toggleSelecting()
+                    }
+                    .help(selecting ? L("退出多选") : L("选择多台主机以批量操作"))
+                    .accessibilityIdentifier("host-select-toggle")
+                }
             }
             .labelStyle(.iconOnly).buttonStyle(.borderless)
             .padding(.horizontal, 12).padding(.vertical, compact ? 6 : 10)
-            if hostsShown { searchField(results) }
+            searchField(results)
             if results.sections.isEmpty {
                 if !search.isEmpty {
                     VStack(spacing: 8) {
@@ -155,12 +147,7 @@ struct HostSidebar: View {
         }
         .background(.bar)
         .onChange(of: workspace.searchFocus) {
-            searchRevealed = true
             searchFocused = true
-        }
-        .onChange(of: searchFocused) { _, focused in
-            // Leaving search restores the toolbar the user had folded.
-            if !focused { searchRevealed = false }
         }
         .onChange(of: workspace.hostRevision) { search = "" }
         .sheet(item: $batchPlan) { plan in

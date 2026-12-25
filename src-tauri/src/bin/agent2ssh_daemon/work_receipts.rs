@@ -32,9 +32,14 @@ pub(super) struct Receipt {
     fingerprint: [u8; 32],
     pub state: ReceiptState,
     updated: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_targets: Option<Vec<String>>,
 }
 
 impl Receipt {
+    pub fn owned_by(&self, auth: &AuthContext) -> bool {
+        self.owner == auth.principal
+    }
     pub fn matches(&self, auth: &AuthContext, host: &str, fingerprint: [u8; 32]) -> bool {
         self.owner == auth.principal && self.host == host && self.fingerprint == fingerprint
     }
@@ -113,6 +118,31 @@ impl Receipts {
         fingerprint: [u8; 32],
         reopen: bool,
     ) -> Result<Option<ReceiptState>, Failure> {
+        self.reserve_inner(id, auth, host, fingerprint, reopen, None)
+    }
+
+    pub fn reserve_batch(
+        &self,
+        id: Uuid,
+        auth: &AuthContext,
+        fingerprint: [u8; 32],
+        targets: &[String],
+    ) -> Result<Option<ReceiptState>, Failure> {
+        // A batch is reserved exactly once for its retention period. Retrying by POST
+        // could recreate a child whose shorter-lived receipt has already expired.
+        // Callers inspect an existing batch through the read-only lookup instead.
+        self.reserve_inner(id, auth, "batch", fingerprint, false, Some(targets))
+    }
+
+    fn reserve_inner(
+        &self,
+        id: Uuid,
+        auth: &AuthContext,
+        host: &str,
+        fingerprint: [u8; 32],
+        reopen: bool,
+        batch_targets: Option<&[String]>,
+    ) -> Result<Option<ReceiptState>, Failure> {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = entries.as_ref().map_err(|_| unavailable())?.clone();
         let now = Utc::now();
@@ -131,6 +161,9 @@ impl Receipts {
                 return Err((StatusCode::CONFLICT, Json(ErrorBody::coded("work_result_unavailable","operation ID is already reserved; check its result or audit, do not replay"))));
             }
             let previous = entry.state;
+            if entry.batch_targets.is_none() {
+                entry.batch_targets = batch_targets.map(|v| v.to_vec());
+            }
             entry.state = ReceiptState::Active;
             entry.updated = now;
             Some(previous)
@@ -148,6 +181,7 @@ impl Receipts {
                 fingerprint,
                 state: ReceiptState::Active,
                 updated: now,
+                batch_targets: batch_targets.map(|v| v.to_vec()),
             });
             None
         };
@@ -183,5 +217,40 @@ impl Receipts {
         }
         *current = Ok(next);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    #[test]
+    fn batch_targets_survive_restart_and_cannot_change_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthContext {
+            scope: None,
+            principal: [5; 32],
+        };
+        let id = Uuid::new_v4();
+        let targets = vec!["one".to_string(), "two".to_string()];
+        let store = Receipts::persistent(dir.path(), "batch.json");
+        store.reserve_batch(id, &auth, [1; 32], &targets).unwrap();
+        let reopened = Receipts::persistent(dir.path(), "batch.json");
+        let receipt = reopened.lookup(id).unwrap().unwrap();
+        assert!(receipt.owned_by(&auth));
+        let before = receipt.updated;
+        assert_eq!(receipt.batch_targets.unwrap(), targets);
+        let duplicate = reopened
+            .reserve_batch(id, &auth, [1; 32], &targets)
+            .err()
+            .unwrap();
+        assert_eq!(duplicate.1.code.as_deref(), Some("work_result_unavailable"));
+        assert_eq!(
+            reopened.lookup(id).unwrap().unwrap().updated,
+            before,
+            "duplicate must not extend the batch lifetime"
+        );
+        assert!(reopened
+            .reserve_batch(id, &auth, [2; 32], &["other".into()])
+            .is_err());
     }
 }

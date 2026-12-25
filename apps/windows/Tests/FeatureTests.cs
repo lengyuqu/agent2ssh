@@ -77,6 +77,29 @@ internal static class FeatureTests
         Equal("counter resets", 0, ExecutionModel.Executions);
     }
 
+    private static void ExecutionDiffAndFilter()
+    {
+        var diff = ExecutionModel.LineDiff("one\ntwo\nfour", "one\nthree\nfour");
+        Check(diff.Contains("  one") && diff.Contains("- two") && diff.Contains("+ three") &&
+            diff.Contains("  four"), "line diff includes common, removed and added lines");
+        Equal("identical output", "（相同）", ExecutionModel.LineDiff("same", "same"));
+        var hosts = new[] {
+            new HostEntry("a", "a", Group: "g1", Tags: ["prod"]),
+            new HostEntry("b", "b", Group: "g1", Tags: ["dev"]),
+            new HostEntry("c", "c", Group: "g2", Tags: ["prod"])
+        };
+        Check(ExecutionModel.MatchingHosts(hosts, "g1", "prod").SequenceEqual(["a"]),
+            "group and tag filters intersect");
+        Check(ExecutionModel.MatchingHosts(hosts, null, "prod").SequenceEqual(["a", "c"]),
+            "tag filters across groups");
+        var batch = new ExecMultiBatch([Done("a", "ok")], 2, 1, 0, 1, true, 1, 1);
+        var rows = ExecutionModel.RestoreRows(["a", "b"], batch);
+        Check(rows.Length == 2 && rows[1].Host == "b" && rows[1].Error!.Contains("跳过"),
+            "early stop identifies skipped host");
+        var unknown = ExecutionModel.RestoreRows(["a", "b"], batch with { StoppedEarly = false });
+        Check(unknown[1].Error!.Contains("未返回"), "missing is not guessed to be skipped");
+    }
+
     /// <summary>Failures-only filtering keeps a target that returned no result at all.</summary>
     private static void FailureFilter()
     {
@@ -938,6 +961,55 @@ internal static class FeatureTests
         Equal("advanced command", "echo {{x}}", document.Commands);
         Check(document.RawJson.Contains("extension_field"), "raw definition preserves unknown fields");
         Check(document.RawJson.Contains("\"default\":\"42\""), "raw definition preserves parameter defaults");
+        var preserved = document.BuildFormSave("p", "changed", "t", document.Commands);
+        Check(preserved["extension_field"]!["k"]!.GetValue<int>() == 1, "raw extension survives form edit");
+        var yamlInput = "name: 中文\nsteps: []\nadvanced_steps:\n  - command: |\n      echo 你好\n      echo 'true'\n    params:\n      - name: x\n        default: \"123\"\n        required: true\ncustom: null\n";
+        var yamlTree = PlaybookYaml.Parse(yamlInput);
+        Check(yamlTree["advanced_steps"]![0]!["params"]![0]!["default"]!.GetValue<string>() == "123", "quoted numeric default is string");
+        Check(yamlTree["advanced_steps"]![0]!["command"]!.GetValue<string>().Contains("你好\n"), "multiline Unicode preserved");
+        Check(System.Text.Json.Nodes.JsonNode.DeepEquals(yamlTree, PlaybookYaml.Parse(PlaybookYaml.Render(yamlTree))), "YAML round trip");
+        var scalars = PlaybookYaml.Parse("quoted_true: 'true'\nquoted_number: '123'\nquoted_tilde: '~'\nnumber: 123\nflag: true\nnothing: ~\n");
+        Equal("quoted true stays text", "true", scalars["quoted_true"]!.GetValue<string>());
+        Equal("quoted number stays text", "123", scalars["quoted_number"]!.GetValue<string>());
+        Equal("quoted tilde stays text", "~", scalars["quoted_tilde"]!.GetValue<string>());
+        Equal("number stays number", 123, scalars["number"]!.GetValue<int>());
+        Check(scalars["flag"]!.GetValue<bool>() && scalars.ContainsKey("nothing") && scalars["nothing"] == null,
+            "boolean and explicit null retain types");
+        const string preciseNumber = "9007199254740993.01234567890123456789";
+        var preciseYaml = PlaybookYaml.Parse("number: " + preciseNumber + "\n");
+        Check(PlaybookYaml.Render(preciseYaml).Contains(preciseNumber), "YAML retains numbers beyond double precision");
+        bool invalidYaml = false;
+        try { PlaybookYaml.Parse("name: [unfinished"); }
+        catch (InvalidOperationException error) { invalidYaml = error.Message.Contains("行"); }
+        Check(invalidYaml, "invalid YAML has position");
+        bool aliasYaml = false;
+        try { PlaybookYaml.Parse("name: &a p\nother: *a"); }
+        catch (InvalidOperationException) { aliasYaml = true; }
+        Check(aliasYaml, "YAML anchors are refused");
+        bool duplicateYaml = false;
+        try { PlaybookYaml.Parse("name: one\nname: two\n"); }
+        catch (InvalidOperationException error) { duplicateYaml = error.Message.Contains("行"); }
+        Check(duplicateYaml, "duplicate YAML keys report location");
+        bool mergeYaml = false;
+        try { PlaybookYaml.Parse("<<: {name: merged}\n"); }
+        catch (InvalidOperationException) { mergeYaml = true; }
+        Check(mergeYaml, "YAML merge keys are refused");
+
+        using var supported = System.Text.Json.JsonDocument.Parse(
+            "{\"name\":\"p\",\"description\":\"d\",\"steps\":[],\"tags\":[\"t\"],\"risk_override\":\"high\"," +
+            "\"advanced_steps\":[{\"command\":\"echo {{x}}\",\"description\":null,\"capture_stdout_as\":\"result\"," +
+            "\"params\":[{\"name\":\"x\",\"description\":null,\"default\":\"42\",\"required\":true}]}]}");
+        var advancedDoc = PlaybookDocument.From(supported.RootElement.Clone());
+        Equal("editor line ending normalization", "a\nb\n", PlaybookDocument.NormalizeEditorNewlines("a\r\nb\r"));
+        var formSave = advancedDoc.BuildFormSave("p", "新描述", "t", advancedDoc.Commands);
+        Check(formSave["advanced_steps"]!.ToJsonString() == System.Text.Json.Nodes.JsonNode.Parse(supported.RootElement.GetProperty("advanced_steps").GetRawText())!.ToJsonString(),
+            "description edit preserves advanced definition");
+        Equal("risk preserved", "high", formSave["risk_override"]!.GetValue<string>());
+        bool rejectedAdvancedEdit = false;
+        try { advancedDoc.BuildFormSave("p", "d", "t", "echo changed"); }
+        catch (InvalidOperationException) { rejectedAdvancedEdit = true; }
+        Check(rejectedAdvancedEdit, "simple command editor cannot rewrite advanced steps");
+
     }
 
     /// <summary>2026-12-22 rectification: O1 conflict wording never claims a reload that did
@@ -977,6 +1049,11 @@ internal static class FeatureTests
         Check(nfFailed.Contains("未找到") && nfFailed.Contains("失败 · net down"), "not-found reload failure wording");
 
         string unknownRun = PlaybookRunModel.UnknownOutcome("p3b-run", "connection reset");
+        var finishedRun = new PlaybookRunFinishedException("approval rejected", 403, Guid.Parse("12345678-1234-1234-1234-123456789abc"));
+        string knownRun = PlaybookRunModel.KnownFailure("p3b-run", finishedRun.Message);
+        Check(knownRun.Contains("运行已返回失败") && knownRun.Contains("部分步骤可能已执行") &&
+            knownRun.Contains("run_id=12345678-1234-1234-1234-123456789abc") && !knownRun.Contains("结果未知"),
+            "confirmed daemon failure retains run id and is not reported as an unknown outcome");
         Check(unknownRun.Contains("运行未确认") && unknownRun.Contains("可能已发送并生效") && unknownRun.Contains("结果未知") &&
               unknownRun.Contains("不会自动重发") && !unknownRun.Contains("失败"), "unknown run outcome is honest");
         string previewFailed = PlaybookRunModel.PreviewFailed("boom");
@@ -1168,6 +1245,10 @@ internal static class FeatureTests
         catch (InvalidDataException) { rejected = true; }
         Check(rejected, "invalid page offset length rejected");
 
+        var lookup = System.Text.Json.JsonSerializer.Deserialize<ExecBatchLookup>(
+            "{\"request_id\":\"batch-a\",\"results\":[{\"host\":\"one\",\"state\":\"available\",\"task\":{\"task_id\":\"t1\",\"batch_request_id\":\"batch-a\",\"status\":\"succeeded\"}},{\"host\":\"two\",\"state\":\"result_unavailable\",\"task_id\":\"t2\"}]}", DaemonClient.ReviewJson)!;
+        Check(lookup.RequestId == "batch-a" && lookup.Results[0].Task?.BatchRequestId == "batch-a" && lookup.Results[1].State == "result_unavailable", "batch association and unknown outcomes decode");
+
         // Host route freezes jump/proxy chain and detects connection-affecting edits.
         var proxy = new HostProxy("p1", "corp", "socks5", "10.0.0.9", 1080, "u");
         var bastion = new HostEntry("bastion", "10.0.0.1");
@@ -1175,11 +1256,25 @@ internal static class FeatureTests
         var route = SharedHostRoute.Create("web", [bastion, web], [proxy]);
         Check(route != null && route.ChainSummary() == "web → bastion", "route chain");
         Check(route!.Matches([bastion, web], [proxy]), "unchanged route matches");
+        var bound = new ExecRequest("web", "echo ok") { ExpectedRoute = route.Expectation };
+        var json = System.Text.Json.JsonSerializer.Serialize(bound, DaemonClient.ReviewJson);
+        Check(json.Contains("\"expected_route\"") && json.Contains("\"profiles\"") &&
+            json.Contains("\"proxy_id\":\"p1\"") && json.Contains("\"proxies\""),
+            "single execution sends the complete bound route");
+        var boundBatch = new ExecMultiRequest(["web"], "echo ok") { ExpectedRoutes = [route.Expectation] };
+        var batchJson = System.Text.Json.JsonSerializer.Serialize(boundBatch, DaemonClient.ReviewJson);
+        Check(batchJson.Contains("\"expected_routes\"") && batchJson.Contains("\"bastion\""),
+            "batch execution sends the complete bound route");
+        var changedHost = new HostEntry("web", "10.0.0.77", JumpHost: "bastion", ProxyId: "p1");
+        Check(!route.Matches([bastion, changedHost], [proxy]), "changed direct endpoint invalidates");
         var changedJump = new HostEntry("bastion", "10.0.0.99");
         Check(!route.Matches([changedJump, web], [proxy]), "changed jump endpoint invalidates");
         var changedProxy = new HostProxy("p1", "corp", "socks5", "10.0.0.9", 1081, "u");
         Check(!route.Matches([bastion, web], [changedProxy]), "changed proxy invalidates");
         Check(SharedHostRoute.Create("missing", [bastion, web], [proxy]) == null, "missing host refused");
+        Check(SharedHostRoute.Create("web", [web, bastion], []) == null, "missing proxy refused");
+        Check(SharedHostRoute.Create("web", [new HostEntry("web", "1", JumpHost: " ")], [])?.Profiles.Length == 1, "blank jump is direct");
+        Check(SharedHostRoute.Create("web", [new HostEntry("web", "1", JumpHost: " bastion "), bastion], [])?.Profiles.Length == 2, "jump alias is trimmed");
         Check(SharedHostRoute.Create("web", [new HostEntry("web", "1.1.1.1", JumpHost: "web")], []) == null, "cycle refused");
 
         // Occupancy counts each session once per normalized tag and applies exact rules.
@@ -1242,6 +1337,7 @@ internal static class FeatureTests
     {
         ComparisonNeverReexecutes();
         FailureFilter();
+        ExecutionDiffAndFilter();
         RiskRules();
         PreviewShape();
         TunnelRules();

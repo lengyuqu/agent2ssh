@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// The bottom strip. With `foot` open it is the full status row; with `foot`
-/// folded it collapses to the resident line that still names the real input
-/// target, the service state and any pause/offline warning.
+/// The always-visible bottom status strip naming the active input target,
+/// transfers, service health and execution gate state.
 struct FootChrome: View {
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
@@ -12,8 +11,6 @@ struct FootChrome: View {
     /// a same-named new session can never be mistaken for the original.
     let locate: (TerminalSession) -> Void
 
-    private var density: LayoutDensity { layout.mode.density }
-    private var full: Bool { layout.shown(.foot) }
     private var transfers: [(TerminalSession, TransferTask)] {
         workspace.tabs.sessions.compactMap { session in
             session.files.task.map { (session, $0) }
@@ -22,7 +19,7 @@ struct FootChrome: View {
     private var transferring: Int { transfers.filter { $0.1.isRunning }.count }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: full ? 3 : 0) {
+        VStack(alignment: .leading, spacing: 3) {
             if let failure = workspace.actionError ?? workspace.refreshError {
                 Label(failure, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
@@ -30,7 +27,7 @@ struct FootChrome: View {
                     .help(failure)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("action-error")
-            } else if let notice = workspace.actionNotice, full {
+            } else if let notice = workspace.actionNotice {
                 Text(notice).lineLimit(1).accessibilityIdentifier("action-notice")
             }
             HStack(spacing: 10) {
@@ -38,19 +35,18 @@ struct FootChrome: View {
                 Spacer(minLength: 5)
                 if let (session, task) = transfers.first { transferCount(session, task) }
                 service
-                if full, let gate = workspace.gate {
+                if let gate = workspace.gate {
                     Label(gate.paused ? L("执行已暂停") : L("允许执行"),
                           systemImage: gate.paused ? "pause.fill" : "play.fill")
                         .foregroundStyle(gate.paused ? .orange : .secondary)
                         .help([gate.updatedBy, gate.reason].compactMap { $0 }.joined(separator: " · "))
                         .accessibilityIdentifier("gate-status")
                 }
-                RegionFoldButton(region: .foot, shown: full) { layout.set(.foot, shown: !full) }
             }
         }
-        .font(.system(size: full ? 11 : 10.5))
+        .font(.system(size: 11))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, full ? 6 : 3)
+        .padding(.vertical, 6)
         .padding(.horizontal, 10)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
@@ -75,12 +71,10 @@ struct FootChrome: View {
                 // screen-reader assertions look for exactly this id.
                 Text(session.title).fontWeight(.semibold)
                     .accessibilityIdentifier("terminal-host")
-                if full {
-                    Text(session.address).monospaced().truncationMode(.middle)
-                        .accessibilityIdentifier("terminal-address")
-                    Text(session.status).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("terminal-status")
-                }
+                Text(session.address).monospaced().truncationMode(.middle)
+                    .accessibilityIdentifier("terminal-address")
+                Text(session.status).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("terminal-status")
                 // The return affordance is its own element instead of an id on
                 // the row: an id on a container is inherited by every child,
                 // which is what replaced `terminal-host` with copies of
@@ -101,7 +95,7 @@ struct FootChrome: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: openTerminal)
             .help(([session.address, session.terminalId, session.fingerprintSha256].compactMap { $0 }).joined(separator: " · "))
-            if session.recordingId != nil && !session.isClosed && full {
+            if session.recordingId != nil && !session.isClosed {
                 Label(L("录制中"), systemImage: "record.circle").foregroundStyle(.red)
             }
         } else {

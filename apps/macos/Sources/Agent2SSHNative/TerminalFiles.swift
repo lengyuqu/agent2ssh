@@ -43,6 +43,12 @@ final class FileBrowser {
 
     /// The single selected regular file, when exactly one row is selected. Used
     /// by the preview entry points so "preview" always means one known file.
+    /// A background transfer may refresh its original directory, but must
+    /// not cancel an in-flight navigation or erase an unsubmitted path draft.
+    func isSettled(at directory: String) -> Bool {
+        settled && path.utf8.elementsEqual(directory.utf8)
+    }
+
     var selectedFile: FileEntry? {
         let chosen = selected
         return chosen.count == 1 && chosen[0].kind == .regular ? chosen[0] : nil
@@ -915,6 +921,9 @@ final class TerminalFiles {
     }
 
     /// Test seams: the state machine is exercised without a daemon or a socket.
+    /// Await the current operation, including error classification and cleanup.
+    func waitForWorkForTest() async { await work?.value }
+
     func seedForTest(task: TransferTask) { self.task = task }
 
     /// Marks one record resumable, for a fixture that constructs the partial

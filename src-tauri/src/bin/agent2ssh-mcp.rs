@@ -288,6 +288,22 @@ fn mcp_source() -> String {
         .unwrap_or_else(|| "mcp".to_string())
 }
 
+fn annotate_batch_start_error(mut error: McpError, request_id: &Value) -> McpError {
+    if error.kind == Some("work_result_unavailable")
+        || error
+            .details
+            .as_ref()
+            .is_some_and(|details| details.get("outcome_unknown") == Some(&json!(true)))
+    {
+        error
+            .details
+            .get_or_insert_with(Default::default)
+            .insert("request_id".into(), request_id.clone());
+        error.hint = Some("Do not replay this batch, even with the same request ID. Use ssh_task_list with batch_request_id for read-only recovery when supported; otherwise inspect tasks and audit. Expiry does not prove non-execution.".into());
+    }
+    error
+}
+
 fn mcp_host_tags(host: &str) -> Vec<String> {
     list_hosts_core()
         .unwrap_or_default()
@@ -427,7 +443,8 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
             Some("sftp_batch_unavailable") => return error.with_kind("sftp_batch_unavailable").with_hint("Inspect the existing batch or audit; do not replay an unknown operation."),
             Some("invalid_arguments") => return error.with_kind("invalid_arguments"),
             Some("work_request_conflict") => return error.with_kind("work_request_conflict"),
-            Some("work_result_unavailable") => return error.with_kind("work_result_unavailable").with_hint("Inspect the existing transfer result or staging state before starting another operation."),
+            Some("work_result_unavailable") => return error.with_kind("work_result_unavailable").with_hint("The existing operation may have run; inspect its result or audit and do not replay automatically."),
+            Some("batch_receipt_unavailable") | Some("batch_targets_unavailable") | Some("batch_receipt_unreadable") => return error.with_kind("batch_result_unavailable").with_hint("The batch outcome may be unknown; inspect tasks and audit. Do not replay with the same or a new request ID."),
             Some("work_receipt_unavailable") => return error.with_kind("work_receipt_unavailable"),
             Some("transfer_result_unavailable") => return error.with_kind("transfer_result_unavailable").with_details(body["details"].as_object().cloned().unwrap_or_default()),
             Some("session_limit") => return error.with_kind("session_limit").with_details(body["details"].as_object().cloned().unwrap_or_default()),
@@ -557,6 +574,16 @@ async fn daemon_request<T: DeserializeOwned>(
     body: Option<&Value>,
     context: &str,
 ) -> std::result::Result<DaemonAttempt<T>, McpError> {
+    daemon_request_with_query(method, segments, body, context, &[]).await
+}
+
+async fn daemon_request_with_query<T: DeserializeOwned>(
+    method: reqwest::Method,
+    segments: &[&str],
+    body: Option<&Value>,
+    context: &str,
+    query: &[(&str, &str)],
+) -> std::result::Result<DaemonAttempt<T>, McpError> {
     let Some((client, base_url, token)) = local_daemon_client_with_timeout(None)? else {
         return Ok(DaemonAttempt::Fallback);
     };
@@ -566,6 +593,9 @@ async fn daemon_request<T: DeserializeOwned>(
     url.path_segments_mut()
         .map_err(|_| McpError::internal("local daemon url cannot carry a path"))?
         .extend(segments);
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query.iter().copied());
+    }
     let mut request = client.request(method, url).bearer_auth(token);
     if let Some(body) = body {
         request = request.json(body);
@@ -1460,23 +1490,8 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 "/tasks/multi",
             )
             .await
-            .map_err(|mut error| {
-                if error
-                    .details
-                    .as_ref()
-                    .is_some_and(|details| details.get("outcome_unknown") == Some(&json!(true)))
-                {
-                    error
-                        .details
-                        .get_or_insert_with(Default::default)
-                        .insert("request_id".into(), body["request_id"].clone());
-                    error.hint = Some(
-                        "Use ssh_task_list or retry only the identical batch with this request_id."
-                            .into(),
-                    );
-                }
-                error
-            })? {
+            .map_err(|error| annotate_batch_start_error(error, &body["request_id"]))?
+            {
                 DaemonAttempt::Handled(result) => result,
                 DaemonAttempt::Fallback => {
                     return Err(McpError::invalid_args(
@@ -1540,6 +1555,35 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                     ))
                 }
             }
+        }
+        McpTool::SshTaskList if args.get("batch_request_id").is_some() => {
+            let id = args["batch_request_id"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                .ok_or_else(|| McpError::invalid_args("batch_request_id must be 1–128 bytes"))?;
+            let source = match args.get("batch_source") {
+                Some(value) => value
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        McpError::invalid_args("batch_source must be a non-empty string")
+                    })?
+                    .to_string(),
+                None => mcp_source(),
+            };
+            require_daemon_feature("exec.tasks.batch_lookup").await.map_err(|error|
+                error.with_hint("Read-only batch lookup is unavailable. Inspect retained tasks and audit; the outcome may be unknown. Do not replay."))?;
+            match daemon_request_with_query::<Value>(reqwest::Method::GET, &["tasks", "batches", id], None,
+                "/tasks/batches", &[("source", source.as_str())]).await.map_err(|error|
+                    error.with_hint("Read-only lookup failed; the previous batch outcome may be unknown. Inspect tasks and audit; do not replay."))? {
+                DaemonAttempt::Handled(value) => value,
+                DaemonAttempt::Fallback => return Err(McpError::internal("Read-only batch lookup requires a running daemon; outcome may be unknown. Do not replay.").with_kind("daemon_unavailable")),
+            }
+        }
+        McpTool::SshTaskList if args.get("batch_source").is_some() => {
+            return Err(McpError::invalid_args(
+                "batch_source requires batch_request_id",
+            ));
         }
         McpTool::SshTaskStart
         | McpTool::SshTaskPoll
@@ -3671,6 +3715,26 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
 #[cfg(test)]
 mod protocol_tests {
     use super::*;
+
+    #[test]
+    fn unknown_and_duplicate_batch_errors_never_advise_replay() {
+        let unknown = McpError::internal("lost response").with_details(serde_json::Map::from_iter(
+            [("outcome_unknown".into(), json!(true))],
+        ));
+        for error in [
+            unknown,
+            McpError::internal("already reserved").with_kind("work_result_unavailable"),
+        ] {
+            let result = annotate_batch_start_error(error, &json!("batch-id"));
+            assert_eq!(result.details.as_ref().unwrap()["request_id"], "batch-id");
+            let hint = result.hint.unwrap();
+            assert!(
+                hint.contains("Do not replay")
+                    && hint.contains("batch_request_id")
+                    && hint.contains("Expiry")
+            );
+        }
+    }
 
     #[test]
     fn a_revision_the_server_speaks_is_echoed() {

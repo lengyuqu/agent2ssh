@@ -3,6 +3,25 @@ import Testing
 @testable import Agent2SSHNative
 
 struct SharedCoreReviewTests {
+    @Test func batchLookupDecodesLiveAndUnavailableRows() throws {
+        let payload = """
+        {"request_id":"batch-1","results":[
+          {"host":"one","state":"available","task":{"task_id":"t1","request_id":"child","batch_request_id":"batch-1","host":"one","source":"native","command":"echo ok","status":"succeeded","finished":true,"dispatched":true,"outcome_unknown":false,"stdout_bytes":0,"stderr_bytes":0}},
+          {"host":"two","state":"result_unavailable","task_id":"t2","outcome_unknown":true}
+        ]}
+        """
+        let report = try Daemon.decode(SharedBatchLookup.self, from: Data(payload.utf8))
+        #expect(report.requestId == "batch-1")
+        #expect(report.results.count == 2)
+        #expect(report.results[0].task?.batchRequestId == "batch-1")
+        #expect(report.results[1].task == nil && report.results[1].outcomeUnknown == true)
+        let legacy = """
+        {"task_id":"old","host":"one","source":"native","command":"echo ok","status":"succeeded","finished":true,"dispatched":true,"outcome_unknown":false,"stdout_bytes":0,"stderr_bytes":0}
+        """
+        let oldTask = try Daemon.decode(SharedTask.self, from: Data(legacy.utf8))
+        #expect(oldTask.batchRequestId == nil)
+    }
+
     @Test func routeSnapshotDetectsJumpAndProxyChanges() throws {
         let target = Host(name: "target", host: "127.0.0.1", jumpHost: "jump")
         let jump = Host(name: "jump", host: "127.0.0.2", proxyId: "proxy")

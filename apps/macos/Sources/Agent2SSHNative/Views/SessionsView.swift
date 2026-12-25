@@ -31,21 +31,19 @@ struct SessionsView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            if layout.shown(.activity) {
-                Picker("", selection: $kind) {
-                    Text(L("持久终端")).tag(SessionKind.persistent)
-                    Text(L("常驻 Shell")).tag(SessionKind.resident)
-                    if workspace.hasSharedCapability("sessions.usage") {
-                        Text(L("占用")).tag(SessionKind.occupancy)
-                    }
-                    if workspace.hasSharedCapability("connections.reconnect") {
-                        Text(L("连接")).tag(SessionKind.connections)
-                    }
+            Picker("", selection: $kind) {
+                Text(L("持久终端")).tag(SessionKind.persistent)
+                Text(L("常驻 Shell")).tag(SessionKind.resident)
+                if workspace.hasSharedCapability("sessions.usage") {
+                    Text(L("占用")).tag(SessionKind.occupancy)
                 }
-                .pickerStyle(.segmented).labelsHidden()
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .accessibilityIdentifier("session-kind")
+                if workspace.hasSharedCapability("connections.reconnect") {
+                    Text(L("连接")).tag(SessionKind.connections)
+                }
             }
+            .pickerStyle(.segmented).labelsHidden()
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .accessibilityIdentifier("session-kind")
             switch kind {
             case .persistent: persistentSection
             case .resident: residentSection
@@ -147,9 +145,6 @@ struct SessionsView: View {
                 .labelStyle(.iconOnly).buttonStyle(.borderless)
                 .help(L("重新读取会话列表。不会读取任何输出。"))
                 .accessibilityIdentifier("session-refresh")
-            RegionFoldButton(region: .activity, shown: layout.shown(.activity)) {
-                layout.set(.activity, shown: !layout.shown(.activity))
-            }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
     }

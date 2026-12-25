@@ -693,12 +693,12 @@ struct MainWindow: View {
                 case .activity: pagePanel(ActivityView(review: workspace.review,
                                                        online: workspace.eventStreamOnline,
                                                        layout: layout, workspace: workspace,
-                                                       navigateOverview: overviewNavigate), .activity)
+                                                       navigateOverview: overviewNavigate))
                 case .audit: pagePanel(AuditView(workspace: workspace, layout: layout,
                                                  prefill: auditPrefill,
                                                  consumePrefill: { auditPrefill = nil },
-                                                 goToTerminal: returnToTerminal), .audit)
-                case .credentials: pagePanel(CredentialsView(workspace: workspace, layout: layout), .creds)
+                                                 goToTerminal: returnToTerminal))
+                case .credentials: pagePanel(CredentialsView(workspace: workspace, layout: layout))
                 }
             }
             .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
@@ -821,9 +821,8 @@ struct MainWindow: View {
         }
     }
 
-    /// A management page keeps the terminal alive underneath; the page toolbar
-    /// is the region that folds, so the page title and content stay reachable.
-    private func pagePanel<Content: View>(_ content: Content, _ region: LayoutRegion) -> some View {
+    /// A management page keeps the terminal alive underneath with an always-visible header.
+    private func pagePanel<Content: View>(_ content: Content) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Button { page = .terminal } label: {
@@ -834,9 +833,6 @@ struct MainWindow: View {
                 .accessibilityIdentifier("page-back")
                 Text(page.title).font(.headline)
                 Spacer()
-                RegionFoldButton(region: region, shown: layout.shown(region)) {
-                    layout.set(region, shown: !layout.shown(region))
-                }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(.bar)

@@ -94,6 +94,10 @@ function AddHostForm({
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
+    if (form.proxy_id && !proxies.some((proxy) => proxy.id === form.proxy_id)) {
+      showToast("error", t("The selected proxy no longer exists. Choose another proxy or a direct connection."));
+      return;
+    }
     const keyPath = form.key_path.trim();
     if (form.auth_mode !== "password" && !keyPath) {
       showToast("error", t("Select or enter an SSH key before saving this host."));
@@ -393,6 +397,9 @@ function AddHostForm({
             onChange={(e) => setForm({ ...form, proxy_id: e.target.value })}
           >
             <option value="">{t("Direct connection")}</option>
+            {form.proxy_id && !proxies.some((proxy) => proxy.id === form.proxy_id) && (
+              <option value={form.proxy_id} disabled>{t("Missing proxy: {id}", { id: form.proxy_id })}</option>
+            )}
             {proxies.map((proxy) => (
               <option key={proxy.id} value={proxy.id}>
                 {proxy.name} ({proxy.protocol} {proxy.host}:{proxy.port})

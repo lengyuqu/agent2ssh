@@ -272,6 +272,38 @@ components:
         expectedHostKeyAlgorithm: { type: string, nullable: true }
         expectedFingerprintSha256: { type: string, nullable: true }
 
+    ExpectedExecRoute:
+      type: object
+      required: [profiles, proxies]
+      description: Ordered public SSH host/jump profiles and proxies; never includes credentials.
+      properties:
+        profiles:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [name, host]
+            properties:
+              name: { type: string }
+              host: { type: string }
+              user: { type: string, nullable: true }
+              port: { type: integer, nullable: true }
+              key_path: { type: string, nullable: true }
+              jump_host: { type: string, nullable: true }
+              proxy_id: { type: string, nullable: true }
+        proxies:
+          type: array
+          items:
+            type: object
+            required: [id, name, protocol, host, port]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              protocol: { type: string, enum: [http, socks5] }
+              host: { type: string }
+              port: { type: integer }
+              username: { type: string, nullable: true }
+
     ExecRequest:
       type: object
       required: [host, command]
@@ -286,6 +318,10 @@ components:
         change_id:        { type: string, nullable: true }
         side_effect:      { type: string, nullable: true, description: "Caller-declared impact, e.g. `triggers a Full GC, 100-300ms pause`. Surfaced on the approval card and recorded in the audit trail." }
         source:           { type: string, nullable: true }
+        expected_route:
+          allOf: [{ $ref: "#/components/schemas/ExpectedExecRoute" }]
+          nullable: true
+          description: Optional on /exec when health declares exec.bound_routes; mismatch returns 409 before dispatch, and execution uses the validated configuration snapshot.
 
     ExecResult:
       type: object
@@ -352,6 +388,11 @@ components:
           nullable: true
           items: { type: string }
         strict_preflight: { type: boolean, default: false, description: "Reject invalid hosts before any dispatch" }
+        expected_routes:
+          type: array
+          nullable: true
+          description: Optional when health declares exec.bound_routes; exactly one complete expectation per resolved host. A mismatch returns 409 before dispatch.
+          items: { $ref: "#/components/schemas/ExpectedExecRoute" }
         grouped: { type: boolean, default: false }
         only_anomalies: { type: boolean, default: false }
         strategy:
@@ -634,6 +675,7 @@ components:
         source: { type: string }
         command: { type: string }
         request_id: { type: string, nullable: true }
+        batch_request_id: { type: string, nullable: true, description: Original batch request ID for a task created through /tasks/multi }
         created_at: { type: string, format: date-time }
         created: { type: boolean, description: Present on start; false for a retained duplicate request }
         status: { type: string, enum: [queued, waiting_approval, running, cancelling, succeeded, failed, rejected, timed_out, cancelled, unknown] }
@@ -787,7 +829,15 @@ components:
       type: object
       properties:
         host:        { type: string }
-        connected:   { type: boolean }
+        connected:   { type: boolean, description: "A user-held connection exists." }
+        auto_reuse:
+          type: object
+          description: "Present for an automatic daemon connection. The first channel is excluded from reused_channels."
+          properties:
+            state: { type: string, enum: [connecting, active, idle] }
+            active_channels: { type: integer }
+            reused_channels: { type: integer }
+            idle_remaining_secs: { type: integer, nullable: true }
         socket_path: { type: string, nullable: true }
         # K5 connection self-healing: liveness/reconnect state from the supervisor.
         healthy:      { type: boolean, description: "Last keepalive probe succeeded (distinct from connected)." }
@@ -2266,7 +2316,11 @@ paths:
                     type: array
                     items: { type: string }
                     description: >
-                      Optional capability negotiation. `secrets.unlock` enables the credential
+                      Optional capability negotiation. `exec.bound_routes` enables route checks
+                      for foreground execution. `exec.tasks.bound_routes` enables the same checks
+                      for background jobs. `exec.tasks.batch_lookup` enables read-only batch
+                      recovery. `playbooks.documents_checked` enables exact document reads and
+                      compare-and-save. `secrets.unlock` enables the credential
                       status, explicit unlock and interactive SSH prompt flow. `hosts.write`
                       enables explicit host writes and read-only group and proxy choices.
                       `hosts.import_path` advertises the optional import request body.
@@ -2302,7 +2356,7 @@ paths:
                       revision (both null after a daemon restart). The two
                       capabilities are independent.
                       `sftp.retained` advertises daemon-owned ordinary SFTP on matching retained
-                      connections with caller source and transport timeouts. `sftp.content`
+                      connections with caller source and transport timeouts. `sftp.mkdir_exclusive` enables exclusive directory creation. `sftp.content`
                       adds direct bounded byte reads and exclusive creation or conditional replacement.
                       `forwards.control.save_current` guards persistence of a displayed existing stopped rule; `exec.tasks` advertises asynchronous daemon-owned SSH tasks. `sftp.metadata` advertises structured and paged remote-file metadata.
                       An absent array advertises no capabilities.
@@ -3194,7 +3248,7 @@ paths:
     delete:
       summary: Delete a proxy profile
       description: >
-        Matching hosts lose the proxy binding in the same configuration write.
+        Matching hosts retain the unresolved proxy id and cannot reconnect until reconfigured.
         Existing SSH sessions keep their connections. An absent id returns removed false.
       parameters:
         - in: path
@@ -3875,6 +3929,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Expected SSH route changed (route_changed) or its configuration could not be read (route_unavailable); no command was dispatched.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "408":
           description: Approval timed out
           content:
@@ -3984,7 +4043,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: Target definition changed during preflight; no dispatch
+          description: Target definition or expected SSH route changed during preflight, or its configuration could not be read; no dispatch (route_changed or route_unavailable for bound routes).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -4248,7 +4307,7 @@ paths:
   /tasks:
     post:
       summary: Start a daemon-owned SSH task
-      description: Authorizes once through the shared gate, limits, scope, risk and approval chain. Returns a task ID immediately; request_id deduplicates identical requests from the same source and bearer while a task is retained and for 24 hours from reservation, including across daemon restarts. If its task is unavailable, the request conflicts rather than dispatching again.
+      description: Authorizes once through the shared gate, limits, scope, risk and approval chain. When exec.tasks.bound_routes is advertised, an optional expected_route binds the task after approval and is included in request_id deduplication. Returns a task ID immediately; request_id deduplicates identical requests from the same source and bearer while a task is retained and for 24 hours from reservation, including across daemon restarts. If its task is unavailable, the request conflicts rather than dispatching again.
       requestBody:
         required: true
         content:
@@ -5327,7 +5386,7 @@ paths:
       description: |
         Applies bearer-token scope, execution gate, execution limits, effective
         risk, and approval policy using an `sftp upload ...` operation string.
-        The operation borrows a retained matching SSH connection when available.
+        The daemon automatically reuses a matching SSH transport for SFTP and exec.
         `timeout_secs` bounds connection/subsystem opening and individual request waits.
         `transfer_id` is registered within the daemon. Ordinary transfers have no
         HTTP cancellation endpoint; `resume` can continue a partial transfer.
@@ -5841,6 +5900,7 @@ paths:
               required: [host, path]
               properties:
                 host: { type: string }
+                exclusive: { type: boolean, default: false, description: "With sftp.mkdir_exclusive, create one new directory and refuse an existing destination." }
                 source: { type: string, nullable: true }
                 path: { type: string }
                 timeout_secs: { type: integer, default: 60 }
@@ -7363,7 +7423,7 @@ paths:
               schema: { type: string }
   /connections:
     get:
-      summary: List retained embedded SSH connection states
+      summary: List explicit SSH connections and automatic reuse status
       responses:
         "200":
           content:
@@ -7380,7 +7440,7 @@ paths:
 
   /connections/{host}/connect:
     post:
-      summary: Establish a retained embedded SSH connection to a host
+      summary: Retain a healthy automatic connection or establish a new SSH connection
       description: |
         Runs the same four checks as the forward routes, in the same order:
         execution gate, execution limits, caller scope, then authorization using
@@ -7434,7 +7494,7 @@ paths:
 
   /connections/{host}/disconnect:
     post:
-      summary: Close a retained embedded SSH connection to a host
+      summary: Release a host connection and invalidate any pending handshake
       description: Applies execution gate, execution limits, bearer-token scope, effective risk, and approval policy using `disconnect` — the same sequence as `connect`, and in the same order.
       parameters:
         - name: host
@@ -7483,9 +7543,82 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /playbooks/documents:
+    get:
+      summary: List exact playbook JSON documents
+      description: Requires capability playbooks.documents_checked. Unknown fields and explicit null are retained.
+      responses:
+        "200":
+          description: Exact stored definitions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: object, additionalProperties: true }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The playbook store could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    post:
+      summary: Atomically compare and save one exact playbook document
+      description: Requires an admin token. Supply the exact current destination as expected, or null if it must not exist. A mismatch leaves the store untouched.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [document, expected]
+              properties:
+                document: { type: object, additionalProperties: true }
+                expected: { type: object, nullable: true, additionalProperties: true }
+      responses:
+        "200":
+          description: Saved document.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: An unrestricted administrator token is required.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "400":
+          description: Invalid or unrepresentable definition.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The destination changed since it was read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The request lacks an application/json content type.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON body does not match the checked document request.
+          content:
+            text/plain:
+              schema: { type: string }
+
   /playbooks:
     get:
       summary: List configured playbooks
+      description: Returns the complete stored JSON definitions, including extension fields and explicit nulls. Legacy TOML values that cannot be represented in JSON are refused instead of silently changed.
       responses:
         "200":
           content:
@@ -7974,6 +8107,17 @@ paths:
                   exec_total:             { type: integer }
                   exec_blocked_total:     { type: integer }
                   exec_total_duration_ms: { type: integer }
+                  ssh_auto_reuse:
+                    type: object
+                    description: "Aggregate daemon counters. No host names, commands or credentials are included."
+                    properties:
+                      established: { type: integer }
+                      reused_channels: { type: integer }
+                      joined: { type: integer, description: "Requests that joined an in-flight automatic handshake." }
+                      fallbacks: { type: integer, description: "Automatic channel openings that needed a fallback." }
+                      idle_reaped: { type: integer }
+                      connect_ms: { type: integer, description: "Total duration of successful automatic handshakes." }
+                      wait_ms: { type: integer, description: "Total time callers waited for automatic handshakes." }
                   approvals_total:
                     type: integer
                     description: >
@@ -10408,10 +10552,68 @@ paths:
             text/plain:
               schema: { type: string }
 
+  /tasks/batches/{id}:
+    get:
+      summary: Inspect a background batch without dispatching work
+      description: Available with exec.tasks.batch_lookup. Uses the original batch request ID and source; results unavailable after restart or expiry must not be interpreted as not executed or automatically replayed.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: source, in: query, required: false, schema: { type: string }, description: The source used when starting the batch }
+      responses:
+        "200":
+          description: Per-host live task metadata or an explicitly unknown outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string }
+                  source: { type: string }
+                  notice: { type: string }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        host: { type: string }
+                        state: { type: string, enum: [available, result_unavailable, reservation_unavailable] }
+                        task_id: { type: string }
+                        task: { $ref: "#/components/schemas/ExecTaskStatus" }
+                        outcome_unknown: { type: boolean }
+        "400":
+          description: Invalid batch request ID or source.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: The token cannot observe all targets in the batch.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Receipt unavailable or expired. The outcome may be unknown.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Older receipt lacks a target list. The outcome may be unknown.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The receipt could not be read. Check the audit log before taking further action.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /tasks/multi:
     post:
       summary: Start individual SSH tasks for all resolved hosts
-      description: All host aliases and scope are checked before starting any task. Returns per-host task IDs. request_id binds the entire ordered resolved target set and request for 24 hours.
+      description: All host aliases and scope are checked before starting any task. When exec.tasks.bound_routes is advertised, expected_routes binds each task and is part of request_id deduplication. Returns per-host task IDs. An already reserved request_id is not reopened during the 24-hour retention period; use the read-only batch lookup instead of submitting it again.
       requestBody:
         required: true
         content:
@@ -10428,6 +10630,9 @@ paths:
                 force: { type: boolean }
                 timeout_secs: { type: integer }
                 reason: { type: string }
+                expected_routes:
+                  type: array
+                  items: { $ref: "#/components/schemas/ExpectedExecRoute" }
       responses:
         "200":
           description: Successful response
@@ -10521,19 +10726,21 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
     post:
       summary: Start a verified resumable managed transfer
-      description: Returns immediately after authorization and reservation. Durable receipts retain 24 hours of dispatch evidence. A matching sidecar allows explicit retry of an interrupted ID; completed IDs cannot republish.
+      description: Returns immediately after authorization and reservation. Durable receipts retain 24 hours of dispatch evidence. A matching sidecar allows explicit retry of an interrupted ID; completed IDs cannot republish. With sftp.managed_exchange, exchange stages a verified source file privately and publishes it to a different authorized host. Progress reports phase downloading or uploading. Explicit resume is available while the daemon retains the exchange staging; an unavailable or ambiguous previous exchange is never replayed.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [host, operation, path, local_path, transfer_id]
+              required: [host, operation, path, transfer_id]
               properties:
-                host: { type: string }
-                operation: { type: string, enum: [upload, download] }
-                path: { type: string }
-                local_path: { type: string }
+                host: { type: string, description: "SSH host; the source host for exchange." }
+                operation: { type: string, enum: [upload, download, exchange] }
+                path: { type: string, description: "Remote file path; the source path for exchange." }
+                local_path: { type: string, description: "Required for upload or download." }
+                destination_host: { type: string, description: "Required for exchange; a different configured SSH host." }
+                destination_path: { type: string, description: "Required for exchange; absolute destination file path." }
                 transfer_id: { type: string, format: uuid }
                 replace: { type: boolean }
                 source: { type: string }

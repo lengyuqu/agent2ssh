@@ -91,6 +91,11 @@ internal sealed record BackgroundPlaybookRun
     public BackgroundPlaybookOutcome? Outcome { get; init; }
 }
 
+/// A daemon-owned run reached a terminal error. The status read succeeded;
+/// this is not a lost response and may follow partially completed steps.
+internal sealed class PlaybookRunFinishedException(string message, int? status, Guid runId)
+    : Exception($"{message} · 状态 {status?.ToString() ?? "未知"} · run_id={runId:D}");
+
 /// <summary>
 /// PW14 / F37, F38. Reading and running exist in the daemon; saving and deleting are gated by
 /// `playbooks.write`. Preview and run accept the same complete `expected_playbook` definition
@@ -104,12 +109,21 @@ internal sealed partial class DaemonClient
     /// <summary>The daemon's stored definitions as raw JSON — used as `expected_playbook`.</summary>
     internal async Task<PlaybookDocument[]> PlaybookDocuments(CancellationToken ct)
     {
-        var raw = await ReadReview<JsonElement>("playbooks", ct).ConfigureAwait(false);
+        var raw = await ReadReview<JsonElement>(Supports("playbooks.documents_checked") ? "playbooks/documents" : "playbooks", ct).ConfigureAwait(false);
         return PlaybookDocument.ParseArray(raw);
     }
 
     internal Task<Playbook> SavePlaybook(Playbook playbook, CancellationToken ct) =>
         Manage<Playbook>(HttpMethod.Post, "playbooks", playbook, ct);
+
+    internal async Task<PlaybookDocument> SavePlaybookDocument(JsonObject document, PlaybookDocument? expected, CancellationToken ct)
+    {
+        if (!Supports("playbooks.documents_checked")) throw new InvalidOperationException("daemon 缺少无损及原子保存能力");
+        var body = new JsonObject { ["document"] = document.DeepClone(),
+            ["expected"] = expected == null ? null : JsonNode.Parse(expected.RawJson) };
+        var saved = await Manage<JsonElement>(HttpMethod.Post, "playbooks/documents", body, ct).ConfigureAwait(false);
+        return PlaybookDocument.From(saved.Clone());
+    }
 
     internal async Task<bool> DeletePlaybook(string name, CancellationToken ct)
     {
@@ -162,11 +176,21 @@ internal sealed partial class DaemonClient
         {
             // The reservation may have succeeded: only the same run ID may be queried.
         }
+        catch (OperationCanceledException error) when (ct.IsCancellationRequested)
+        {
+            throw new IOException($"结果待确认；启动请求已取消 · run_id={runId:D}", error);
+        }
         catch (DaemonApiException error) when (error.StatusCode == System.Net.HttpStatusCode.Conflict)
         {
             // A definition conflict (409) happened before reservation; surface it unchanged so the
             // caller reloads the changed playbook instead of treating it as an uncertain run.
             throw;
+        }
+        catch (Exception error) when (error is not DaemonApiException)
+        {
+            // Verify/transport failure can happen around dispatch; retain the
+            // generated id even when the failure did not come from SendAsync.
+            throw new IOException($"结果待确认；无法确认启动状态 · run_id={runId:D}", error);
         }
         var deadline = DateTimeOffset.UtcNow.AddMinutes(30);
         int consecutiveReadFailures = 0;
@@ -178,14 +202,18 @@ internal sealed partial class DaemonClient
                 status = await Manage<BackgroundPlaybookRun>(HttpMethod.Get, route, null, ct, readOnly: true).ConfigureAwait(false);
                 consecutiveReadFailures = 0;
             }
-            catch (Exception error) when (error is not OperationCanceledException)
+            catch (Exception error)
             {
+                if (ct.IsCancellationRequested)
+                    throw new IOException($"结果待确认；运行状态查询已取消 · run_id={runId:D}", error);
                 consecutiveReadFailures++;
                 bool notFound = error is DaemonApiException { StatusCode: System.Net.HttpStatusCode.NotFound };
                 bool instanceLost = error is DaemonInstanceChangedException or DaemonApiException { StatusCode: System.Net.HttpStatusCode.Unauthorized };
                 if (!notFound && !instanceLost && consecutiveReadFailures < 4)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+                    try { await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException canceled)
+                    { throw new IOException($"结果待确认；运行状态查询已取消 · run_id={runId:D}", canceled); }
                     continue;
                 }
                 throw new IOException($"结果待确认；运行状态读取失败 · {error.Message} · run_id={runId:D}");
@@ -195,10 +223,7 @@ internal sealed partial class DaemonClient
                 if (status.Outcome?.Result is { } result) return result;
                 if (status.Outcome?.Error is { } failure)
                 {
-                    System.Net.HttpStatusCode? code = status.Outcome.Status is { } statusCode &&
-                        Enum.IsDefined(typeof(System.Net.HttpStatusCode), statusCode)
-                            ? (System.Net.HttpStatusCode)statusCode : null;
-                    throw new DaemonApiException(failure.Text, code, failure.Code, failure.Details);
+                    throw new PlaybookRunFinishedException(failure.Text, status.Outcome.Status, runId);
                 }
                 throw new IOException($"结果待确认；运行已结束但未返回结果 · run_id={runId:D}");
             }

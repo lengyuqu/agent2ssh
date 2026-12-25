@@ -176,6 +176,7 @@ final class Workspace {
     let tabs = TerminalTabs()
     @ObservationIgnored let execution = ExecutionCoordinator()
     @ObservationIgnored let sharedFiles = SharedFileWindows()
+    @ObservationIgnored let managedFileBatches = ManagedFileBatches()
     /// The single Playbooks window (PM14). One coordinator, so the menu, a host's
     /// context menu and any future entry point all focus the same window instead
     /// of opening a second editor over the same playbook.
@@ -420,6 +421,7 @@ final class Workspace {
         snippets.reset()
         tunnels.reset()
         execution.shutdown()
+        managedFileBatches.stopScheduling()
         sharedFiles.shutdown()
         recordingPlayer.shutdown()
         recordings.reset()
@@ -2087,6 +2089,22 @@ final class Workspace {
     /// Deliberately its own capability check: `netcatty.import` and
     /// `hosts.import_path` are independent, so an old daemon that still imports
     /// `~/.ssh/config` must not gain or lose that entry because of this one.
+    func refreshBatchDestination(_ plan: ManagedFileBatchPlan) {
+        guard hostRevision == plan.revision else { return }
+        for session in tabs.sessions {
+            switch plan.destination {
+            case .local:
+                if session.files.local.isSettled(at: plan.destinationDirectory) {
+                    session.files.navigate(.local, session.files.local.path)
+                }
+            case let .remote(route):
+                if session.matches(route.host), session.files.remote.isSettled(at: plan.destinationDirectory) {
+                    session.files.navigate(.remote, session.files.remote.path)
+                }
+            }
+        }
+    }
+
     func sharedHostRoute(_ alias: String) -> SharedHostRoute? {
         SharedHostRoute(alias: alias, hosts: hosts, proxies: proxies)
     }
@@ -2109,9 +2127,9 @@ final class Workspace {
     func supportsShared(_ capability: String) -> Bool { available && hasSharedCapability(capability) }
 
     func sharedGet<T: Decodable & Sendable>(_ type: T.Type, _ path: String,
-                                             capability: String, revision: UUID?) async throws -> T {
+                                             capability: String, revision: UUID?, query: [URLQueryItem] = []) async throws -> T {
         let (daemon, revision) = try managementService(supportsShared(capability), revision: revision)
-        return try await daemon.get(type, path, revision: revision)
+        return try await daemon.get(type, path, query: query, revision: revision)
     }
 
     func sharedPost<T: Decodable & Sendable>(_ type: T.Type, _ path: String,

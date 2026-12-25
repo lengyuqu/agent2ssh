@@ -156,6 +156,18 @@ struct SharedOperationsLiveTests {
         let tasks = try await workspace.sharedPost(SharedMultiTaskResult.self, "/tasks/multi",
             capability: "exec.multi_tasks", revision: revision, body: multi)
         #expect(tasks.results.compactMap(\.task).count == 2)
+        if workspace.supportsShared("exec.tasks.batch_lookup") {
+            let id = try #require(multi.requestId)
+            let path = "/tasks/batches/" + DaemonSettings.pathSegment(id)
+            let report = try await workspace.sharedGet(SharedBatchLookup.self, path,
+                capability: "exec.tasks.batch_lookup", revision: revision,
+                query: [URLQueryItem(name: "source", value: "native")])
+            #expect(report.requestId == id && report.results.count == 2)
+            #expect(report.results.allSatisfy { $0.task?.batchRequestId == id })
+            let routes = try ["poc", "poc-b"].map { try #require(workspace.sharedHostRoute($0)) }
+            let submission = TaskSubmission.batch(multi, try #require(UUID(uuidString: id)), try #require(revision), routes)
+            try await capture(SharedTasksView(workspace: workspace, submission: submission), name: "background-batch-lookup")
+        }
         let stop = try await workspace.sharedPost(SharedTask.self, "/tasks",
             capability: "exec.tasks", revision: revision,
             body: ExecutionRequest(host: "poc", command: "sleep 30"))

@@ -169,6 +169,8 @@ internal static class PlaybookConflictModel
 /// and must not offer an automatic resend.</summary>
 internal static class PlaybookRunModel
 {
+    internal static string KnownFailure(string name, string error) =>
+        $"「{name}」运行已返回失败 · {error}。请核对运行记录；部分步骤可能已执行。";
     internal static string UnknownOutcome(string name, string error) =>
         $"「{name}」运行未确认 · {error.TrimEnd('。')}。请求可能已发送并生效，结果未知；不会自动重发，" +
         "请先核对主机与 Playbook 状态，再决定是否重新预演并运行。";
@@ -203,7 +205,7 @@ internal sealed class PlaybookDocument
         Steps = Strings(raw, "steps");
         if (raw.TryGetProperty("advanced_steps", out var advanced) && advanced.ValueKind == System.Text.Json.JsonValueKind.Array)
         {
-            HasAdvanced = true;
+            HasAdvanced = advanced.GetArrayLength() > 0;
             AdvancedCommands = advanced.EnumerateArray()
                 .Select(step => step.ValueKind == System.Text.Json.JsonValueKind.Object ? Text(step, "command") : "")
                 .ToArray();
@@ -221,8 +223,29 @@ internal sealed class PlaybookDocument
 
     internal string RawJson => Raw.GetRawText();
     internal string Commands => string.Join(Environment.NewLine, HasAdvanced ? AdvancedCommands : Steps);
+    internal static string NormalizeEditorNewlines(string value) => value.Replace("\r\n", "\n").Replace('\r', '\n');
     internal string Title => $"{Name} · {StepCount} 步";
     public override string ToString() => Title;
+
+    /// <summary>Build from the loaded definition, touching only fields changed in the form.
+    /// Only raw-aware atomic daemon writes may be used for this result.</summary>
+    internal System.Text.Json.Nodes.JsonObject BuildFormSave(string name, string description, string tags, string commands)
+    {
+        if (HasAdvanced && NormalizeEditorNewlines(commands) != NormalizeEditorNewlines(Commands))
+            throw new InvalidOperationException("高级步骤不能在简易步骤框中修改；保存已取消，原定义未变。");
+        var result = System.Text.Json.Nodes.JsonNode.Parse(RawJson)!.AsObject();
+        if (name != Name) result["name"] = name;
+        if (description != Description) result["description"] = description;
+        if (tags != string.Join(", ", Tags))
+            result["tags"] = new System.Text.Json.Nodes.JsonArray(tags.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(tag => tag.Trim()).Where(tag => tag.Length > 0)
+                .Select(tag => (System.Text.Json.Nodes.JsonNode?)System.Text.Json.Nodes.JsonValue.Create(tag)).ToArray());
+        if (!HasAdvanced && NormalizeEditorNewlines(commands) != NormalizeEditorNewlines(Commands))
+            result["steps"] = new System.Text.Json.Nodes.JsonArray(commands.Replace("\r\n", "\n").Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Where(line => line.Trim().Length > 0)
+                .Select(line => (System.Text.Json.Nodes.JsonNode?)System.Text.Json.Nodes.JsonValue.Create(line)).ToArray());
+        return result;
+    }
 
     private static string Text(JsonElement element, string property) =>
         element.ValueKind == System.Text.Json.JsonValueKind.Object && element.TryGetProperty(property, out var value) &&

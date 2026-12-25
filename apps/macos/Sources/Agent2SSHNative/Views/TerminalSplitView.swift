@@ -99,6 +99,19 @@ private struct TerminalSplitPane: View {
                 .accessibilityIdentifier("pane-hover-capsule-\(session.host)-\(session.number)")
             }
         }
+        .overlay {
+            if active, let mode = session.commandPanel {
+                GeometryReader { geometry in
+                    TerminalCommandPanel(session: session, workspace: workspace, mode: mode,
+                                         panelID: session.commandPanelID)
+                        .id(session.commandPanelID)
+                        .frame(width: min(450, max(180, geometry.size.width - 16)),
+                               height: min(420, max(120, geometry.size.height - 16)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .padding(8)
+                }
+            }
+        }
         .onHover { hovering = $0 }
     }
 

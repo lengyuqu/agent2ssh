@@ -371,8 +371,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "inputSchema": {"type":"object","required":["task_id"],"properties":{"task_id":{"type":"string"}}}
                 },
                 {
-                    "name": "ssh_task_list", "description": "List retained daemon-owned SSH tasks visible to this bearer token, including tasks started by a prior MCP connection.",
-                    "inputSchema": {"type":"object","properties":{}}
+                    "name": "ssh_task_list", "description": "List retained tasks, or use batch_request_id for read-only batch recovery. Unavailable or expired results do not mean the command did not run; do not replay.",
+                    "inputSchema": {"type":"object","properties":{"batch_request_id":{"type":"string","description":"Original batch request ID for read-only lookup"},"batch_source":{"type":"string","description":"Original source, default current MCP source"}}}
                 },
                 {
                     "name": "ssh_task_result", "description": "Read bounded final command result or error for a completed task; inspect status before retrieving results.",
@@ -899,12 +899,12 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_connection_status",
-                    "description": "List all configured hosts and their current embedded SSH connection status.",
+                    "description": "List configured hosts, explicitly retained connections and any automatic daemon reuse under auto_reuse.",
                     "inputSchema": { "type": "object", "properties": {} }
                 },
                 {
                     "name": "ssh_connect",
-                    "description": "Establish and retain an embedded SSH connection to a host. While it is retained, ssh_exec calls to that host reuse it — a channel instead of a new connection, so repeated commands are several times faster — and fall back to their own connection if it is unhealthy. Call this once before a series of commands on one host.",
+                    "description": "Keep an SSH connection open explicitly. The daemon promotes a healthy automatic connection in place. Ordinary daemon commands and SFTP already reuse connections automatically.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["host"],
@@ -916,7 +916,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_disconnect",
-                    "description": "Close a retained embedded SSH connection. Later ssh_exec calls to that host connect for themselves again.",
+                    "description": "Release the current SSH connection or cancel its pending handshake. Later daemon operations can open a new connection automatically.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["host"],

@@ -32,7 +32,7 @@ struct CredentialsView: View {
                     Text(L("可通过现有桌面版或 CLI 管理凭据。"))
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
-                    if layout.shown(.creds) { quickBar }
+                    quickBar
                     credentials
                     Divider()
                     prompts
@@ -88,9 +88,7 @@ struct CredentialsView: View {
         }, set: { editor = $0 })
     }
 
-    /// The quick-jump row. Folding it hides only the shortcuts: the credential
-    /// state, the pending-challenge count and the answer entry stay, and no
-    /// fold ever unlocks, submits or moves focus into another request.
+    /// The credential header row showing status and pending prompt count.
     private var quickBar: some View {
         HStack(spacing: 8) {
             Label(L("凭据"), systemImage: "lock.shield").font(.headline)
@@ -100,7 +98,6 @@ struct CredentialsView: View {
                     .accessibilityIdentifier("creds-pending-count")
             }
             Spacer()
-            RegionFoldButton(region: .creds, shown: true) { layout.set(.creds, shown: false) }
         }
         .accessibilityIdentifier("creds-toolbar")
     }

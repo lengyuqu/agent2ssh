@@ -12,8 +12,8 @@ pub use team_config::*;
 
 use crate::{
     embedded_ssh::{
-        connect_embedded_ssh, run_command_capture_observed, ExecObserver, ExecShutdown,
-        ExecTimeout, ExecTransportFailure,
+        connect_embedded_ssh, open_exec_channel, run_command_capture_observed, ExecObserver,
+        ExecShutdown, ExecTimeout, ExecTransportFailure,
     },
     local_exec::{
         check_exec_depth, resolve_plan_for_host, run_local_command_capture, LocalExecShutdown,
@@ -659,13 +659,11 @@ fn delete_proxy(id: &str, require_unlocked: bool) -> Result<bool> {
     }
     let _guard = store_write_lock()?;
     let mut config = load_config()?;
-    if require_unlocked
-        && config
-            .proxies
-            .iter()
-            .any(|proxy| proxy.id == id && proxy.password.is_some())
-        && !crate::secrets::is_unlocked()
-    {
+    let had_password = config
+        .proxies
+        .iter()
+        .any(|proxy| proxy.id == id && proxy.password.is_some());
+    if require_unlocked && had_password && !crate::secrets::is_unlocked() {
         return Err(HostWriteError::Conflict(
             "unlock the credential store before deleting a proxy with a saved password".into(),
         )
@@ -675,17 +673,14 @@ fn delete_proxy(id: &str, require_unlocked: bool) -> Result<bool> {
     config.proxies.retain(|proxy| proxy.id != id);
     let removed = config.proxies.len() != before;
     if removed {
-        for host in &mut config.hosts {
-            if host.proxy_id.as_deref() == Some(id) {
-                host.proxy_id = None;
-            }
-        }
         save_config_unlocked(&config)?;
         // K1: drop the proxy's encrypted secret so removed proxies don't leave
         // orphaned entries behind.
-        crate::secrets::delete_secret(&crate::secrets::proxy_account(id)).with_context(|| {
-            format!("proxy '{id}' removed, but its stored secret could not be deleted")
-        })?;
+        if had_password {
+            crate::secrets::delete_secret(&crate::secrets::proxy_account(id)).with_context(
+                || format!("proxy '{id}' removed, but its stored secret could not be deleted"),
+            )?;
+        }
     }
     Ok(removed)
 }
@@ -1412,7 +1407,7 @@ pub async fn exec_ssh_core_with_shutdown(
     request: ExecRequest,
     shutdown: crate::ws_drain::ShutdownToken,
 ) -> Result<ExecResult> {
-    exec_ssh_core_impl(request, None, Some(shutdown), None).await
+    exec_ssh_core_impl(request, None, Some(shutdown), None, None).await
 }
 
 pub fn apply_risk_override(classified: RiskLevel, override_level: Option<RiskLevel>) -> RiskLevel {
@@ -1428,14 +1423,14 @@ pub(crate) async fn exec_ssh_core_with_risk_and_shutdown(
     risk: Option<RiskLevel>,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
 ) -> Result<ExecResult> {
-    exec_ssh_core_impl(request, risk, shutdown, None).await
+    exec_ssh_core_impl(request, risk, shutdown, None, None).await
 }
 
 pub(crate) async fn exec_ssh_core_with_risk_override(
     request: ExecRequest,
     request_risk_override: Option<RiskLevel>,
 ) -> Result<ExecResult> {
-    exec_ssh_core_impl(request, request_risk_override, None, None).await
+    exec_ssh_core_impl(request, request_risk_override, None, None, None).await
 }
 
 /// Daemon job execution uses the same authorization-independent capture and audit
@@ -1445,7 +1440,32 @@ pub async fn exec_ssh_core_observed(
     shutdown: crate::ws_drain::ShutdownToken,
     observer: Arc<dyn ExecObserver>,
 ) -> Result<ExecResult> {
-    exec_ssh_core_impl(request, None, Some(shutdown), Some(observer)).await
+    exec_ssh_core_impl(request, None, Some(shutdown), Some(observer), None).await
+}
+
+pub async fn exec_ssh_core_observed_with_snapshot(
+    request: ExecRequest,
+    shutdown: crate::ws_drain::ShutdownToken,
+    observer: Arc<dyn ExecObserver>,
+    snapshot: Arc<crate::types::AppConfig>,
+) -> Result<ExecResult> {
+    exec_ssh_core_impl(
+        request,
+        None,
+        Some(shutdown),
+        Some(observer),
+        Some(snapshot),
+    )
+    .await
+}
+
+/// Execute against the immutable configuration already validated at the daemon boundary.
+pub async fn exec_ssh_core_with_snapshot(
+    request: ExecRequest,
+    shutdown: crate::ws_drain::ShutdownToken,
+    snapshot: Arc<crate::types::AppConfig>,
+) -> Result<ExecResult> {
+    exec_ssh_core_impl(request, None, Some(shutdown), None, Some(snapshot)).await
 }
 
 async fn exec_ssh_core_impl(
@@ -1453,13 +1473,23 @@ async fn exec_ssh_core_impl(
     request_risk_override: Option<RiskLevel>,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
     observer: Option<Arc<dyn ExecObserver>>,
+    snapshot: Option<Arc<crate::types::AppConfig>>,
 ) -> Result<ExecResult> {
     validate_command_length(&request.command)?;
     let source = request
         .source
         .clone()
         .unwrap_or_else(|| source_from_env("core"));
-    let host = resolve_host(&request.host).map_err(|error| {
+    let resolved = match snapshot.as_ref() {
+        Some(config) => config
+            .hosts
+            .iter()
+            .find(|host| host.name == request.host)
+            .cloned()
+            .ok_or_else(|| anyhow!("unknown host profile: {}", request.host)),
+        None => resolve_host(&request.host),
+    };
+    let host = resolved.map_err(|error| {
         let failure = crate::types::ExecFailure {
             host: request.host.clone(),
             command: request.command.clone(),
@@ -1514,10 +1544,14 @@ async fn exec_ssh_core_impl(
     let embedded_host = host.clone();
     let embedded_command = request.command.clone();
     let embedded_stdin = request.stdin.clone();
-    // A host somebody asked to keep connected lends that connection to the exec,
-    // which then opens a channel instead of a whole new connection. `None` for
-    // every other host, and whenever the retained one is in doubt.
-    let retained = crate::connection::lease_session(&embedded_host, timeout_secs).await;
+    let opened = open_exec_channel(
+        &embedded_host,
+        timeout_secs,
+        shutdown.as_ref(),
+        observer.as_deref(),
+        snapshot,
+    )
+    .await;
     let embedded_output = tokio::task::spawn_blocking(move || {
         run_command_capture_observed(
             &embedded_host,
@@ -1526,7 +1560,7 @@ async fn exec_ssh_core_impl(
             timeout_secs,
             max_bytes,
             shutdown,
-            retained,
+            opened,
             observer.as_deref(),
         )
     })
@@ -2037,6 +2071,20 @@ pub async fn exec_multi_core(request: ExecMultiRequest) -> Result<Vec<ExecMultiR
 pub async fn exec_multi_with_strategy(
     request: ExecMultiBatchRequest,
 ) -> Result<ExecMultiBatchResult> {
+    exec_multi_with_snapshot_inner(request, None).await
+}
+
+pub async fn exec_multi_with_snapshot(
+    request: ExecMultiBatchRequest,
+    snapshot: Arc<crate::types::AppConfig>,
+) -> Result<ExecMultiBatchResult> {
+    exec_multi_with_snapshot_inner(request, Some(snapshot)).await
+}
+
+async fn exec_multi_with_snapshot_inner(
+    request: ExecMultiBatchRequest,
+    snapshot: Option<Arc<crate::types::AppConfig>>,
+) -> Result<ExecMultiBatchResult> {
     let ExecMultiBatchRequest { request, strategy } = request;
     let ExecMultiRequest {
         hosts,
@@ -2074,6 +2122,7 @@ pub async fn exec_multi_with_strategy(
             let req_reason = reason.clone();
             let req_change_id = change_id.clone();
             let req_source = source.clone().or_else(|| Some(source_from_env("core")));
+            let operation_snapshot = snapshot.clone();
             set.spawn(crate::store::inherit_exec_audit(async move {
                 let req = ExecRequest {
                     host: h.clone(),
@@ -2087,7 +2136,7 @@ pub async fn exec_multi_with_strategy(
                     side_effect: None,
                     source: req_source,
                 };
-                match exec_ssh_core(req).await {
+                match exec_ssh_core_impl(req, None, None, None, operation_snapshot).await {
                     Ok(r) => ExecMultiResult {
                         host: h,
                         result: Some(r),
@@ -2174,6 +2223,7 @@ pub async fn exec_multi_with_strategy(
             let req_reason = reason.clone();
             let req_change_id = change_id.clone();
             let req_source = source.clone().or_else(|| Some(source_from_env("core")));
+            let operation_snapshot = snapshot.clone();
             set.spawn(crate::store::inherit_exec_audit(async move {
                 // Acquire semaphore permit if concurrency is limited
                 let _permit = if let Some(ref s) = sem_clone {
@@ -2193,7 +2243,7 @@ pub async fn exec_multi_with_strategy(
                     side_effect: None,
                     source: req_source,
                 };
-                match exec_ssh_core(req).await {
+                match exec_ssh_core_impl(req, None, None, None, operation_snapshot).await {
                     Ok(r) => ExecMultiResult {
                         host: h,
                         result: Some(r),
@@ -2591,40 +2641,19 @@ pub async fn open_managed_sftp(
     crate::transport::Sftp,
 )> {
     let profile = resolve_host(host)?;
-    let retained = crate::connection::lease_session(&profile, timeout).await;
-    tokio::task::spawn_blocking(move || {
-        let (session, sftp) = open_operation_sftp(&profile, timeout, retained)?;
-        Ok((profile, session, sftp))
-    })
-    .await
-    .context("managed SFTP connection worker failed")?
+    let (session, sftp) = open_operation_sftp(&profile, timeout).await?;
+    crate::connection::check_route(&session, &profile)?;
+    Ok((profile, session, sftp))
 }
 
-/// Open a new subsystem on the retained SSH connection. Until the subsystem
-/// opens no file request has been dispatched, so a fresh connection is a safe
-/// fallback for dead connections and server channel limits.
-fn open_operation_sftp(
+async fn open_operation_sftp(
     host: &HostProfile,
     timeout: u64,
-    retained: Option<crate::transport::Session>,
 ) -> Result<(crate::transport::Session, crate::transport::Sftp)> {
-    if let Some(lease) = retained {
-        lease.set_timeout(crate::embedded_ssh::session_timeout_ms(timeout.min(5)));
-        match lease.sftp_with_timeout(timeout) {
-            Ok(sftp) => return Ok((lease, sftp)),
-            Err(error) => {
-                let _ = crate::diagnostics::append_diagnostic_log(
-                    "debug",
-                    "sftp",
-                    "retained subsystem open failed; opening independent connection",
-                    Some(serde_json::json!({"host": host.name, "error": error.to_string()})),
-                );
-            }
-        }
-    }
-    let session = connect_embedded_ssh(host, timeout)?;
-    let sftp = session.sftp_with_timeout(timeout)?;
-    Ok((session, sftp))
+    crate::connection::open_operation(host, timeout, None, move |session| {
+        session.sftp_with_timeout(timeout)
+    })
+    .await
 }
 
 pub async fn sftp_upload_core(request: SftpUploadRequest) -> Result<SftpResult> {
@@ -2680,83 +2709,96 @@ pub async fn sftp_upload_core_with_options(
     let resume = request.resume;
     let transfer_id = request.transfer_id.clone();
     let timeout = timeout_secs.unwrap_or(60);
-    let retained = crate::connection::lease_session(&embedded_host, timeout).await;
     tokio::spawn(async move {
-        let transfer_result = tokio::task::spawn_blocking(move || -> Result<u64> {
+        let transfer_result = async {
             use std::io::{Seek, SeekFrom};
             let registration = transfer_id
                 .as_deref()
                 .map(crate::sftp_transfer::register)
                 .transpose()?;
-            let uncancelled = std::sync::atomic::AtomicBool::new(false);
-            let cancel = registration.as_deref().unwrap_or(&uncancelled);
-            let (session, sftp) = open_operation_sftp(&embedded_host, timeout, retained)?;
-            with_sftp_destination_lock(
-                &embedded_host,
-                &sftp,
-                Path::new(&remote_path),
-                true,
-                timeout,
-                cancel,
-                || {
-                    let mut local_file = std::fs::File::open(&local_for_task)
-                        .with_context(|| format!("failed to open local file {local_for_task}"))?;
-                    let local_len = local_file.metadata().ok().map(|m| m.len());
-                    // K6: resume appends from the remote file's current length.
-                    let existing = sftp
-                        .stat(Path::new(&remote_path))
-                        .ok()
-                        .and_then(|s| s.size)
-                        .unwrap_or(0);
-                    let offset = crate::sftp_transfer::resume_offset(resume, existing, local_len);
-                    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::Interrupted,
-                            "transfer cancelled",
-                        )
-                        .into());
-                    }
-                    let mut remote_file = if offset > 0 {
-                        local_file.seek(SeekFrom::Start(offset))?;
-                        sftp.open_mode(
-                            Path::new(&remote_path),
-                            crate::transport::OpenFlags::WRITE
-                                | crate::transport::OpenFlags::APPEND,
-                            0o644,
-                            crate::transport::OpenType::File,
-                        )
-                        .with_context(|| {
-                            format!("failed to open remote file for resume {remote_path}")
-                        })?
-                    } else {
-                        sftp.create(Path::new(&remote_path)).with_context(|| {
-                            format!("failed to create remote file {remote_path}")
-                        })?
-                    };
-                    let chunk =
-                        crate::sftp_transfer::upload_chunk_for_server(session.banner().as_deref());
-                    // Guarded so a server that stops reading reports how far it got. The
-                    // guards inside the copy loop react to a reply, and the failure this
-                    // exists for is the absence of one.
-                    let copied = {
-                        let mut guarded =
-                            crate::sftp_transfer::stall_guard(&mut remote_file, chunk);
-                        crate::sftp_transfer::copy_cancellable_with_chunk(
-                            &mut local_file,
-                            &mut guarded,
-                            cancel,
-                            chunk,
-                        )?
-                    };
-                    // Flush only confirms write acknowledgements; CLOSE can still fail.
-                    remote_file.close()?;
-                    Ok(offset + copied)
-                },
-            )
-        })
-        .await
-        .context("embedded SFTP upload task failed")
-        .and_then(|result| result);
+            let (session, sftp) = open_operation_sftp(&embedded_host, timeout).await?;
+            tokio::task::spawn_blocking(move || -> Result<u64> {
+                let uncancelled = std::sync::atomic::AtomicBool::new(false);
+                let cancel = registration.as_deref().unwrap_or(&uncancelled);
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "transfer cancelled",
+                    )
+                    .into());
+                }
+                crate::connection::check_route(&session, &embedded_host)?;
+                with_sftp_destination_lock(
+                    &embedded_host,
+                    &sftp,
+                    Path::new(&remote_path),
+                    true,
+                    timeout,
+                    cancel,
+                    || {
+                        let mut local_file =
+                            std::fs::File::open(&local_for_task).with_context(|| {
+                                format!("failed to open local file {local_for_task}")
+                            })?;
+                        let local_len = local_file.metadata().ok().map(|m| m.len());
+                        // K6: resume appends from the remote file's current length.
+                        let existing = sftp
+                            .stat(Path::new(&remote_path))
+                            .ok()
+                            .and_then(|s| s.size)
+                            .unwrap_or(0);
+                        let offset =
+                            crate::sftp_transfer::resume_offset(resume, existing, local_len);
+                        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::Interrupted,
+                                "transfer cancelled",
+                            )
+                            .into());
+                        }
+                        let mut remote_file = if offset > 0 {
+                            local_file.seek(SeekFrom::Start(offset))?;
+                            sftp.open_mode(
+                                Path::new(&remote_path),
+                                crate::transport::OpenFlags::WRITE
+                                    | crate::transport::OpenFlags::APPEND,
+                                0o644,
+                                crate::transport::OpenType::File,
+                            )
+                            .with_context(|| {
+                                format!("failed to open remote file for resume {remote_path}")
+                            })?
+                        } else {
+                            sftp.create(Path::new(&remote_path)).with_context(|| {
+                                format!("failed to create remote file {remote_path}")
+                            })?
+                        };
+                        let chunk = crate::sftp_transfer::upload_chunk_for_server(
+                            session.banner().as_deref(),
+                        );
+                        // Guarded so a server that stops reading reports how far it got. The
+                        // guards inside the copy loop react to a reply, and the failure this
+                        // exists for is the absence of one.
+                        let copied = {
+                            let mut guarded =
+                                crate::sftp_transfer::stall_guard(&mut remote_file, chunk);
+                            crate::sftp_transfer::copy_cancellable_with_chunk(
+                                &mut local_file,
+                                &mut guarded,
+                                cancel,
+                                chunk,
+                            )?
+                        };
+                        // Flush only confirms write acknowledgements; CLOSE can still fail.
+                        remote_file.close()?;
+                        Ok(offset + copied)
+                    },
+                )
+            })
+            .await
+            .context("embedded SFTP upload task failed")?
+        }
+        .await;
 
         let duration_ms = started.elapsed().as_millis();
         let bytes = match transfer_result {
@@ -2871,30 +2913,39 @@ pub async fn sftp_download_core_with_options(
     // belong on scp/rsync/sz, not a single SSH SFTP channel.
     let max_mb = request.max_mb.unwrap_or(100);
     let timeout = timeout_secs.unwrap_or(60);
-    let retained = crate::connection::lease_session(&embedded_host, timeout).await;
     tokio::spawn(async move {
-        let transfer_result = tokio::task::spawn_blocking(move || -> Result<u64> {
+        let transfer_result = async {
             let registration = transfer_id
                 .as_deref()
                 .map(crate::sftp_transfer::register)
                 .transpose()?;
-            let uncancelled = std::sync::atomic::AtomicBool::new(false);
-            let cancel = registration.as_deref().unwrap_or(&uncancelled);
-            let destination = std::path::absolute(&local_for_task)?;
-            let lock_key = destination
-                .parent()
-                .and_then(|parent| parent.canonicalize().ok())
-                .zip(destination.file_name())
-                .map(|(parent, name)| parent.join(name))
-                .unwrap_or(destination);
-            let lock = sftp_path_lock(SftpPathKey::Local(lock_key));
-            let _guard = acquire_sftp_path_lock(&lock, timeout, Some(cancel))?;
-            let (_session, sftp) = open_operation_sftp(&embedded_host, timeout, retained)?;
-            download_sftp_file(&sftp, &remote_path, &local_for_task, resume, max_mb, cancel)
-        })
-        .await
-        .context("embedded SFTP download task failed")
-        .and_then(|result| result);
+            let (session, sftp) = open_operation_sftp(&embedded_host, timeout).await?;
+            tokio::task::spawn_blocking(move || -> Result<u64> {
+                let uncancelled = std::sync::atomic::AtomicBool::new(false);
+                let cancel = registration.as_deref().unwrap_or(&uncancelled);
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "transfer cancelled",
+                    )
+                    .into());
+                }
+                crate::connection::check_route(&session, &embedded_host)?;
+                let destination = std::path::absolute(&local_for_task)?;
+                let lock_key = destination
+                    .parent()
+                    .and_then(|parent| parent.canonicalize().ok())
+                    .zip(destination.file_name())
+                    .map(|(parent, name)| parent.join(name))
+                    .unwrap_or(destination);
+                let lock = sftp_path_lock(SftpPathKey::Local(lock_key));
+                let _guard = acquire_sftp_path_lock(&lock, timeout, Some(cancel))?;
+                download_sftp_file(&sftp, &remote_path, &local_for_task, resume, max_mb, cancel)
+            })
+            .await
+            .context("embedded SFTP download task failed")?
+        }
+        .await;
 
         let duration_ms = started.elapsed().as_millis();
         let bytes = match transfer_result {
@@ -3317,18 +3368,20 @@ where
     let started = Instant::now();
     let remote_path = path.to_string();
     let timeout = timeout_secs.unwrap_or(60);
-    let retained = crate::connection::lease_session(&host, timeout).await;
     let host_name = host_name.to_owned();
     let operation = operation.to_owned();
     let audit_path = path.to_owned();
     tokio::spawn(crate::store::inherit_exec_audit(async move {
-        let task_result = tokio::task::spawn_blocking(move || {
-            let (_session, sftp) = open_operation_sftp(&host, timeout, retained)?;
-            task(&sftp, remote_path, timeout)
-        })
-        .await
-        .context("embedded SFTP directory task failed")
-        .and_then(|result| result);
+        let task_result = async {
+            let (session, sftp) = open_operation_sftp(&host, timeout).await?;
+            tokio::task::spawn_blocking(move || {
+                crate::connection::check_route(&session, &host)?;
+                task(&sftp, remote_path, timeout)
+            })
+            .await
+            .context("embedded SFTP directory task failed")?
+        }
+        .await;
         let duration_ms = started.elapsed().as_millis();
 
         match task_result {
@@ -3623,6 +3676,28 @@ pub async fn sftp_mkdir_core_with_source(
         source,
         |sftp, path, _timeout| {
             create_sftp_dir_all(sftp, &path)?;
+            Ok(format!("created directory {path}\n"))
+        },
+    )
+    .await
+}
+
+/// Create exactly one new directory, preserving the same collision contract
+/// as the terminal-bound file panel for a planned directory transfer.
+pub async fn sftp_mkdir_exclusive_core_with_source(
+    host_name: &str,
+    path: &str,
+    timeout_secs: Option<u64>,
+    source: Option<String>,
+) -> Result<ExecResult> {
+    sftp_dir_operation_core(
+        host_name,
+        path,
+        timeout_secs,
+        "mkdir",
+        source,
+        |sftp, path, _timeout| {
+            sftp.mkdir(Path::new(&path), 0o755)?;
             Ok(format!("created directory {path}\n"))
         },
     )
@@ -4615,9 +4690,9 @@ pub async fn sftp_walk_core_with_source(
     let host = resolve_host(host_name)?;
     let root = root.to_string();
     let timeout = timeout_secs.unwrap_or(60);
-    let retained = crate::connection::lease_session(&host, timeout).await;
+    let (session, sftp) = open_operation_sftp(&host, timeout).await?;
     let entries = tokio::task::spawn_blocking(move || -> Result<Vec<WalkEntry>> {
-        let (_session, sftp) = open_operation_sftp(&host, timeout, retained)?;
+        crate::connection::check_route(&session, &host)?;
         let mut out = Vec::new();
         walk_remote_dir(&sftp, &root, "", 0, &mut out)?;
         Ok(out)
@@ -6147,7 +6222,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn test_delete_proxy_clears_host_references() {
+    fn test_delete_proxy_preserves_unresolved_host_references() {
         let config_dir =
             std::env::temp_dir().join(format!("agent2ssh-proxy-delete-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&config_dir).unwrap();
@@ -6184,13 +6259,13 @@ mod tests {
         })
         .unwrap();
 
-        assert!(delete_proxy_core("corp").unwrap());
+        assert!(delete_proxy_with_credentials_core("corp").unwrap());
         let host = list_hosts_core()
             .unwrap()
             .into_iter()
             .find(|host| host.name == "proxied")
             .unwrap();
-        assert_eq!(host.proxy_id, None);
+        assert_eq!(host.proxy_id.as_deref(), Some("corp"));
     }
 
     #[test]
