@@ -333,9 +333,8 @@ struct ExecutionTests {
         model.setSingleTarget(.host("a"))
         model.setSingleCommand("echo one")
         model.setSingleCommand("echo two")
-        try await waitUntil("preview for latest command") {
-            model.singleRisk.riskLevel != nil && !model.singleRisk.checking
-        }
+        await model.previewTask?.value
+        #expect(!model.singleRisk.checking)
         #expect(service.previewRequests.count == 1, "debounce must coalesce rapid edits")
         #expect(service.previewRequests.last?.host == "a")
         #expect(service.previewRequests.last?.command == "echo two")
@@ -343,9 +342,12 @@ struct ExecutionTests {
         #expect(model.singleRisk.riskLevel == "low")
 
         // A stale preview that ignores cancellation must not overwrite a newer target.
+        var releaseSlow: CheckedContinuation<Void, Never>?
         service.previewHandler = { request in
-            if request.host == "a" {
-                try? await Task.sleep(for: .milliseconds(90))
+            if request.host == "a", request.command == "echo slow" {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    releaseSlow = continuation
+                }
                 return ExecPreview(targets: [ExecPreviewTarget(host: "a", riskLevel: "high",
                                                                needsForce: true)],
                                    overallRisk: "high", requiresApproval: true)
@@ -355,15 +357,17 @@ struct ExecutionTests {
         }
         model.setSingleTarget(.host("a"))
         model.setSingleCommand("echo slow")
-        try await waitUntil("slow preview in flight") {
-            service.previewRequests.contains { $0.host == "a" && $0.command == "echo slow" }
-        }
+        let slowTask = try #require(model.previewTask)
+        try await waitUntil("slow preview in flight", timeout: .seconds(20)) { releaseSlow != nil }
+        let response = try #require(releaseSlow)
+        #expect(service.previewRequests.contains { $0.host == "a" && $0.command == "echo slow" })
         model.setSingleTarget(.host("b"))
         model.setSingleCommand("echo fast")
-        try await waitUntil("fast preview applied") {
-            model.singleRisk.riskLevel == "low" && model.singleRisk.targets.first?.host == "b"
-        }
-        try await Task.sleep(for: .milliseconds(140))
+        await model.previewTask?.value
+        #expect(model.singleRisk.riskLevel == "low")
+        #expect(model.singleRisk.targets.first?.host == "b")
+        response.resume()
+        await slowTask.value
         #expect(model.singleRisk.riskLevel == "low", "stale host a preview must be ignored")
         #expect(model.singleRisk.targets.first?.host == "b")
 
@@ -371,9 +375,8 @@ struct ExecutionTests {
         let policyCount = service.policyRequests.count
         model.setSingleTarget(.local)
         model.setSingleCommand("echo 本机")
-        try await waitUntil("local risk check") {
-            model.singleRisk.riskLevel != nil && model.singleRisk.localTarget
-        }
+        await model.previewTask?.value
+        #expect(model.singleRisk.riskLevel != nil && model.singleRisk.localTarget)
         #expect(service.previewRequests.count == previewCount, "local must not call /exec/preview")
         #expect(service.policyRequests.count == policyCount)
         #expect(service.riskRequests.last?.command == "echo 本机")
@@ -382,9 +385,8 @@ struct ExecutionTests {
         model.setMode(.batch)
         model.setBatchSelection(["a", "b"])
         model.setBatchCommand("echo batch")
-        try await waitUntil("batch preview") {
-            model.batchRisk.riskLevel != nil && !model.batchRisk.checking
-        }
+        await model.previewTask?.value
+        #expect(model.batchRisk.riskLevel != nil && !model.batchRisk.checking)
         #expect(service.previewRequests.last?.hosts == ["a", "b"])
         #expect(service.previewRequests.last?.host == nil)
         #expect(service.previewRequests.last?.command == "echo batch")
@@ -471,7 +473,8 @@ struct ExecutionTests {
                                    groups: [], previewDebounce: .milliseconds(5))
         model.setSingleTarget(.host("a"))
         model.setSingleCommand("echo gated")
-        try await waitUntil("preview") { model.singleRisk.riskLevel != nil && !model.singleRisk.checking }
+        await model.previewTask?.value
+        #expect(model.singleRisk.riskLevel != nil && !model.singleRisk.checking)
         // Make the preview predict an approval, which is what a gated policy does.
         service.previewHandler = { request in
             ExecPreview(targets: (request.hosts ?? request.host.map { [$0] } ?? []).map {
@@ -480,7 +483,8 @@ struct ExecutionTests {
             }, overallRisk: "high", requiresApproval: true)
         }
         model.setSingleCommand("echo gated-2")
-        try await waitUntil("preview predicting approval") { model.singleRisk.requiresApproval }
+        await model.previewTask?.value
+        #expect(model.singleRisk.requiresApproval)
 
         var continuation: CheckedContinuation<ExecResult, Error>?
         service.singleHandler = { _ in
