@@ -2316,7 +2316,11 @@ paths:
                     type: array
                     items: { type: string }
                     description: >
-                      Optional capability negotiation. `secrets.unlock` enables the credential
+                      Optional capability negotiation. `exec.bound_routes` enables route checks
+                      for foreground execution. `exec.tasks.bound_routes` enables the same checks
+                      for background jobs. `exec.tasks.batch_lookup` enables read-only batch
+                      recovery. `playbooks.documents_checked` enables exact document reads and
+                      compare-and-save. `secrets.unlock` enables the credential
                       status, explicit unlock and interactive SSH prompt flow. `hosts.write`
                       enables explicit host writes and read-only group and proxy choices.
                       `hosts.import_path` advertises the optional import request body.
@@ -7551,8 +7555,16 @@ paths:
               schema:
                 type: array
                 items: { type: object, additionalProperties: true }
-        "401": { description: Missing or invalid bearer token. }
-        "500": { description: The playbook store could not be read. }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The playbook store could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
     post:
       summary: Atomically compare and save one exact playbook document
       description: Requires an admin token. Supply the exact current destination as expected, or null if it must not exist. A mismatch leaves the store untouched.
@@ -7567,11 +7579,41 @@ paths:
                 document: { type: object, additionalProperties: true }
                 expected: { type: object, nullable: true, additionalProperties: true }
       responses:
-        "200": { description: Saved document. }
-        "401": { description: Missing or invalid bearer token. }
-        "403": { description: An unrestricted administrator token is required. }
-        "400": { description: Invalid or unrepresentable definition. }
-        "409": { description: The destination changed since it was read. }
+        "200":
+          description: Saved document.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: An unrestricted administrator token is required.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "400":
+          description: Invalid or unrepresentable definition.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The destination changed since it was read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The request lacks an application/json content type.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON body does not match the checked document request.
+          content:
+            text/plain:
+              schema: { type: string }
 
   /playbooks:
     get:
@@ -10538,8 +10580,36 @@ paths:
                         task_id: { type: string }
                         task: { $ref: "#/components/schemas/ExecTaskStatus" }
                         outcome_unknown: { type: boolean }
-        "404": { description: Receipt unavailable or expired; outcome may be unknown }
-        "409": { description: Older receipt lacks a target list; outcome may be unknown }
+        "400":
+          description: Invalid batch request ID or source.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: The token cannot observe all targets in the batch.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Receipt unavailable or expired. The outcome may be unknown.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Older receipt lacks a target list. The outcome may be unknown.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The receipt could not be read. Check the audit log before taking further action.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /tasks/multi:
     post:
       summary: Start individual SSH tasks for all resolved hosts
