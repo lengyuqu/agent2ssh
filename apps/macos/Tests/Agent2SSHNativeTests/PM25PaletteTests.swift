@@ -350,8 +350,8 @@ struct PM25PaletteTests {
         }
         // Explicit unavailable reasons where no native capability exists.
         for (tool, fragment) in [("ssh_sftp_write", "不支持直接写入"),
-                                 ("ssh_sftp_file", "chmod"),
-                                 ("ssh_snippet_run", "不自动执行")] {
+                                 ("ssh_sftp_file", "sftp.batch"),
+                                 ("ssh_snippet_run", "snippets.params")] {
             let row = try #require(byTool[tool])
             #expect(!row.isEnabled)
             #expect(row.availability.reason?.contains(fragment) == true)
@@ -382,7 +382,7 @@ struct PM25PaletteTests {
             hosts: [paletteHost("api-prod", address: "10.0.0.8")],
             online: true, hostsLoaded: true, version: "0.6.0",
             capabilities: ["exec.tasks", "exec.multi_tasks", "sftp.terminal", "sftp.terminal.read",
-                           "sftp.batch", "sftp.managed_transfers", "forwards.control",
+                           "sftp.batch", "snippets.params", "sftp.managed_transfers", "forwards.control",
                            "sessions.usage", "playbooks.write", "playbooks.runs"])
         let rows = Dictionary(uniqueKeysWithValues:
             PaletteModel.mcpCommands(query: ">", workspace: online).map { ($0.title, $0) })
@@ -396,7 +396,11 @@ struct PM25PaletteTests {
         #expect(rows["ssh_transfer"]?.isEnabled == true)
         #expect(rows["ssh_sftp_batch"]?.availability.reason?.contains("终端窗格") == true)
         #expect(rows["ssh_sftp_read"]?.availability.reason?.contains("终端窗格") == true)
-        #expect(rows["ssh_snippet_run"]?.isEnabled == false)
+        #expect(rows["ssh_snippet_run"]?.isEnabled == true)
+        #expect(rows["ssh_snippet_run"]?.destination == .settings(.snippets))
+        #expect(rows["ssh_snippet_run"]?.detail.contains("一台主机") == true)
+        #expect(rows["ssh_sftp_file"]?.availability.reason?.contains("终端窗格") == true)
+        #expect(McpPaletteDirectory.entry(named: "ssh_sftp_file")?.note.contains("SHA-256") == true)
 
         let richer = Workspace()
         richer.seedForTest(

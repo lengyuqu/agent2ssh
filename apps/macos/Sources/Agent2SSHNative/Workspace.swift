@@ -338,12 +338,6 @@ final class Workspace {
         }
     }
 
-    /// Open the Settings window, optionally on a specific page.
-    func openSettings(_ section: SettingsSection? = nil) {
-        if let section { settingsSection = section }
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-    }
-
     /// Diagnostics → 重新发现: look for a running daemon without starting one.
     func rediscoverDaemon() async {
         guard !lifecycleBusy else { return }

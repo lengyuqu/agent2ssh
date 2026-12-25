@@ -44,7 +44,7 @@ struct M03PaletteCatalogLiveTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         let expectedDisabled = Set([
-            "ssh_sftp_write", "ssh_sftp_file", "ssh_snippet_run",
+            "ssh_sftp_write", "ssh_sftp_file",
             "ssh_sftp_batch", "ssh_sftp_read"
         ])
         let rows = Dictionary(uniqueKeysWithValues:
@@ -85,7 +85,7 @@ struct M03PaletteCatalogLiveTests {
         #expect(rows["ssh_task_start_multi"]?.isEnabled == true)
         #expect(rows["ssh_sftp_read"]?.availability.reason?.contains("终端窗格") == true)
         #expect(rows["ssh_sftp_write"]?.availability.reason?.contains("不支持直接写入") == true)
-        #expect(rows["ssh_snippet_run"]?.availability.reason?.contains("不自动执行") == true)
+        #expect(rows["ssh_snippet_run"]?.detail.contains("一台主机") == true)
         #expect(rows["ssh_load_tools"]?.detail.contains("MCP 会话") == true)
         #expect(rows["ssh_audit_export"]?.destination == .page(.audit))
     }
