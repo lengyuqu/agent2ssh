@@ -873,9 +873,13 @@ public sealed partial class MainWindow
     /// <summary>Opens the execution workbench prefilled with the audited host and command.</summary>
     private void OpenAuditInExecution(AuditEntry entry)
     {
-        var host = inventory?.Hosts.FirstOrDefault(item => item.Name == entry.Host);
-        ShowExecutionForHost(host);
-        if (ExecutionWindow.Open is { } window) window.Prefill(entry.Command);
+        if (client == null || inventory == null)
+        {
+            AuditStatus.Text = "执行需要先连接本地 daemon";
+            return;
+        }
+        ShowExecutionForHost(null);
+        if (ExecutionWindow.Open is { } window) window.PrefillAudit(entry.Host, entry.Command);
         AuditStatus.Text = $"已在执行窗口填入 {entry.Host} 的命令";
     }
 

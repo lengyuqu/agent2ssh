@@ -283,7 +283,7 @@ function ProxyPanel({ proxies, hosts, onChanged, onSelectHost }: Props) {
           note={
             <div className="grid gap-2">
               <InlineAlert>
-                {t("Hosts using this proxy will switch back to direct connections.")}
+                {t("Hosts keep the missing proxy reference and must be reconfigured before reconnecting.")}
               </InlineAlert>
               {affectedHosts.length > 0 && (
                 <InlineAlert tone="destructive" bordered>

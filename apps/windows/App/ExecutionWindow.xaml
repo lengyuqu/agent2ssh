@@ -104,8 +104,13 @@
                                      AutomationProperties.Name="批量目标主机"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Bottom">
-                            <TextBox x:Name="BatchTags" Header="可用标签（参考）" Width="220" IsReadOnly="True"
-                                     AutomationProperties.Name="批量可用标签"/>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <ComboBox x:Name="BatchGroup" Header="分组" MinWidth="110" SelectionChanged="BatchFilterChanged"/>
+                                <ComboBox x:Name="BatchTag" Header="标签" MinWidth="110" SelectionChanged="BatchFilterChanged"/>
+                                <Button Content="全选筛选结果" Click="SelectFiltered" VerticalAlignment="Bottom"/>
+                                <Button Content="清空" Click="ClearBatchSelection" VerticalAlignment="Bottom"/>
+                            </StackPanel>
+                            <TextBlock x:Name="BatchSelectionNote" FontSize="12" Foreground="#A4B4CD"/>
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <Button x:Name="RunBatchButton" Content="运行批量" Click="RunBatch"
                                         Style="{StaticResource AccentButtonStyle}"

@@ -144,6 +144,11 @@ struct SharedTasksView: View {
     @State private var submissionMessage: String?
     @State private var awaitingReceipt = false
     @State private var readError: String?
+    @State private var batchLookupId = ""
+    @State private var batchLookup: SharedBatchLookup?
+    @State private var batchLookupMessage: String?
+    @State private var batchLookupBusy = false
+    @State private var batchLookupGeneration: UInt64 = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -167,6 +172,23 @@ struct SharedTasksView: View {
             }
             if let submissionMessage { Text(submissionMessage).foregroundStyle(.orange).font(.caption) }
             if let readError { Text(readError).foregroundStyle(.orange).font(.caption) }
+            HStack {
+                TextField(L("批次请求 ID"), text: Binding(get: { batchLookupId }, set: { setBatchLookupId($0) }))
+                    .accessibilityIdentifier("shared-batch-id")
+                Button(L("只读查询")) { lookupBatch() }
+                    .disabled(batchLookupBusy || batchLookupId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("shared-batch-lookup")
+            }
+            if let batchLookupMessage { Text(batchLookupMessage).foregroundStyle(.orange).font(.caption).textSelection(.enabled) }
+            if let batchLookup {
+                ForEach(Array(batchLookup.results.enumerated()), id: \.offset) { _, row in
+                    Text(row.host + " · " + (row.task?.statusTitle ?? L("结果不可用，可能已执行")) +
+                         ((row.task?.id ?? row.taskId).map { " · " + $0 } ?? ""))
+                        .font(.caption).textSelection(.enabled)
+                }
+                Text(L("只读查询；不可用不代表未执行，请勿重发。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if rows.isEmpty {
                 Text(L("暂无后台执行任务")).foregroundStyle(.secondary).font(.caption)
             } else {
@@ -195,12 +217,65 @@ struct SharedTasksView: View {
         }
         .padding(12)
         .task(id: workspace.hostRevision) {
+            batchLookupGeneration &+= 1
+            batchLookupBusy = false
+            batchLookup = nil
+            if case let .some(.batch(_, id, _, _)) = submission, batchLookupId.isEmpty { setBatchLookupId(id.uuidString) }
             rows = []
             selected = nil
             let revision = workspace.hostRevision
             while !Task.isCancelled && workspace.hasSharedCapability("exec.tasks") {
                 await refresh(revision: revision)
                 try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        .onChange(of: submission?.id) { _, _ in
+            if case let .some(.batch(_, id, _, _)) = submission { setBatchLookupId(id.uuidString) }
+        }
+    }
+
+    private func setBatchLookupId(_ value: String) {
+        guard value != batchLookupId else { return }
+        batchLookupGeneration &+= 1
+        batchLookupBusy = false
+        batchLookup = nil
+        batchLookupMessage = nil
+        batchLookupId = value
+    }
+
+    private func lookupBatch() {
+        let id = batchLookupId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, id.utf8.count <= 128 else {
+            batchLookupMessage = L("批次请求 ID 必须为 1–128 字节。")
+            return
+        }
+        guard workspace.available else {
+            batchLookupMessage = L("daemon 不可用；结果可能未知，请勿重发。")
+            return
+        }
+        guard workspace.hasSharedCapability("exec.tasks.batch_lookup") else {
+            batchLookupMessage = L("当前 daemon 不支持只读批次查询；结果可能未知，请勿重发。")
+            return
+        }
+        batchLookupGeneration &+= 1
+        let generation = batchLookupGeneration
+        let revision = workspace.hostRevision
+        batchLookupBusy = true
+        batchLookup = nil
+        batchLookupMessage = L("正在只读查询，结果尚未确认。")
+        Task {
+            defer { if batchLookupGeneration == generation { batchLookupBusy = false } }
+            do {
+                let report = try await workspace.sharedGet(SharedBatchLookup.self,
+                    "/tasks/batches/" + DaemonSettings.pathSegment(id), capability: "exec.tasks.batch_lookup",
+                    revision: revision, query: [URLQueryItem(name: "source", value: "native")])
+                guard generation == batchLookupGeneration, revision == workspace.hostRevision,
+                      batchLookupId.trimmingCharacters(in: .whitespacesAndNewlines) == id else { return }
+                batchLookup = report
+                batchLookupMessage = nil
+            } catch {
+                guard generation == batchLookupGeneration, revision == workspace.hostRevision else { return }
+                batchLookupMessage = L("查询失败，结果可能未知，请勿重发。") + " · " + error.localizedDescription
             }
         }
     }
@@ -260,6 +335,10 @@ struct SharedTasksView: View {
                 if case .single = submission, (error as? DaemonError)?.kind == .resultUnknown {
                     awaitingReceipt = true
                 }
+                if case .batch = submission {
+                    setBatchLookupId(submission.id.uuidString)
+                    submissionMessage = (submissionMessage ?? "") + " · " + L("请使用只读批次查询；结果可能未知，请勿重发。")
+                }
             }
             await refresh(revision: revision)
         }
@@ -291,6 +370,9 @@ private struct SharedTaskDetail: View {
             Text(row.id).font(.caption2.monospaced()).textSelection(.enabled)
             if let request = row.requestId {
                 Text(L("请求 ID \(request)")).font(.caption2.monospaced()).textSelection(.enabled)
+            }
+            if let batch = row.batchRequestId {
+                Text(L("批次请求 ID \(batch)")).font(.caption2.monospaced()).textSelection(.enabled)
             }
             if let error { Text(error).font(.caption).foregroundStyle(.orange) }
             if let failure = result?.error { Text(failure.text).font(.caption).foregroundStyle(.orange) }

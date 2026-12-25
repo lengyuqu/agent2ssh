@@ -77,6 +77,29 @@ internal static class FeatureTests
         Equal("counter resets", 0, ExecutionModel.Executions);
     }
 
+    private static void ExecutionDiffAndFilter()
+    {
+        var diff = ExecutionModel.LineDiff("one\ntwo\nfour", "one\nthree\nfour");
+        Check(diff.Contains("  one") && diff.Contains("- two") && diff.Contains("+ three") &&
+            diff.Contains("  four"), "line diff includes common, removed and added lines");
+        Equal("identical output", "（相同）", ExecutionModel.LineDiff("same", "same"));
+        var hosts = new[] {
+            new HostEntry("a", "a", Group: "g1", Tags: ["prod"]),
+            new HostEntry("b", "b", Group: "g1", Tags: ["dev"]),
+            new HostEntry("c", "c", Group: "g2", Tags: ["prod"])
+        };
+        Check(ExecutionModel.MatchingHosts(hosts, "g1", "prod").SequenceEqual(["a"]),
+            "group and tag filters intersect");
+        Check(ExecutionModel.MatchingHosts(hosts, null, "prod").SequenceEqual(["a", "c"]),
+            "tag filters across groups");
+        var batch = new ExecMultiBatch([Done("a", "ok")], 2, 1, 0, 1, true, 1, 1);
+        var rows = ExecutionModel.RestoreRows(["a", "b"], batch);
+        Check(rows.Length == 2 && rows[1].Host == "b" && rows[1].Error!.Contains("跳过"),
+            "early stop identifies skipped host");
+        var unknown = ExecutionModel.RestoreRows(["a", "b"], batch with { StoppedEarly = false });
+        Check(unknown[1].Error!.Contains("未返回"), "missing is not guessed to be skipped");
+    }
+
     /// <summary>Failures-only filtering keeps a target that returned no result at all.</summary>
     private static void FailureFilter()
     {
@@ -1168,6 +1191,10 @@ internal static class FeatureTests
         catch (InvalidDataException) { rejected = true; }
         Check(rejected, "invalid page offset length rejected");
 
+        var lookup = System.Text.Json.JsonSerializer.Deserialize<ExecBatchLookup>(
+            "{\"request_id\":\"batch-a\",\"results\":[{\"host\":\"one\",\"state\":\"available\",\"task\":{\"task_id\":\"t1\",\"batch_request_id\":\"batch-a\",\"status\":\"succeeded\"}},{\"host\":\"two\",\"state\":\"result_unavailable\",\"task_id\":\"t2\"}]}", DaemonClient.ReviewJson)!;
+        Check(lookup.RequestId == "batch-a" && lookup.Results[0].Task?.BatchRequestId == "batch-a" && lookup.Results[1].State == "result_unavailable", "batch association and unknown outcomes decode");
+
         // Host route freezes jump/proxy chain and detects connection-affecting edits.
         var proxy = new HostProxy("p1", "corp", "socks5", "10.0.0.9", 1080, "u");
         var bastion = new HostEntry("bastion", "10.0.0.1");
@@ -1175,11 +1202,25 @@ internal static class FeatureTests
         var route = SharedHostRoute.Create("web", [bastion, web], [proxy]);
         Check(route != null && route.ChainSummary() == "web → bastion", "route chain");
         Check(route!.Matches([bastion, web], [proxy]), "unchanged route matches");
+        var bound = new ExecRequest("web", "echo ok") { ExpectedRoute = route.Expectation };
+        var json = System.Text.Json.JsonSerializer.Serialize(bound, DaemonClient.ReviewJson);
+        Check(json.Contains("\"expected_route\"") && json.Contains("\"profiles\"") &&
+            json.Contains("\"proxy_id\":\"p1\"") && json.Contains("\"proxies\""),
+            "single execution sends the complete bound route");
+        var boundBatch = new ExecMultiRequest(["web"], "echo ok") { ExpectedRoutes = [route.Expectation] };
+        var batchJson = System.Text.Json.JsonSerializer.Serialize(boundBatch, DaemonClient.ReviewJson);
+        Check(batchJson.Contains("\"expected_routes\"") && batchJson.Contains("\"bastion\""),
+            "batch execution sends the complete bound route");
+        var changedHost = new HostEntry("web", "10.0.0.77", JumpHost: "bastion", ProxyId: "p1");
+        Check(!route.Matches([bastion, changedHost], [proxy]), "changed direct endpoint invalidates");
         var changedJump = new HostEntry("bastion", "10.0.0.99");
         Check(!route.Matches([changedJump, web], [proxy]), "changed jump endpoint invalidates");
         var changedProxy = new HostProxy("p1", "corp", "socks5", "10.0.0.9", 1081, "u");
         Check(!route.Matches([bastion, web], [changedProxy]), "changed proxy invalidates");
         Check(SharedHostRoute.Create("missing", [bastion, web], [proxy]) == null, "missing host refused");
+        Check(SharedHostRoute.Create("web", [web, bastion], []) == null, "missing proxy refused");
+        Check(SharedHostRoute.Create("web", [new HostEntry("web", "1", JumpHost: " ")], [])?.Profiles.Length == 1, "blank jump is direct");
+        Check(SharedHostRoute.Create("web", [new HostEntry("web", "1", JumpHost: " bastion "), bastion], [])?.Profiles.Length == 2, "jump alias is trimmed");
         Check(SharedHostRoute.Create("web", [new HostEntry("web", "1.1.1.1", JumpHost: "web")], []) == null, "cycle refused");
 
         // Occupancy counts each session once per normalized tag and applies exact rules.
@@ -1242,6 +1283,7 @@ internal static class FeatureTests
     {
         ComparisonNeverReexecutes();
         FailureFilter();
+        ExecutionDiffAndFilter();
         RiskRules();
         PreviewShape();
         TunnelRules();

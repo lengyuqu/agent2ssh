@@ -1045,7 +1045,12 @@ impl Session {
     /// Open a subsystem channel while leaving the terminal's operation
     /// settings alone. A failed SFTP open does not abort the SSH connection.
     pub fn open_sftp_attachment(&self) -> Result<Sftp, Error> {
-        self.lease(15_000).sftp()
+        // A terminal upload in resume mode reads the staged file back before publication.
+        // With the default 16 concurrent reads, a bandwidth-limited server can have several
+        // megabytes of earlier replies queued ahead of a request whose timer is already
+        // running. Limit the attachment's read window and allow a slow reply longer than
+        // the generic metadata timeout; the terminal channel's 15s open bound is unchanged.
+        self.lease(15_000).sftp_with_options(30, Some(2))
     }
 
     pub fn sftp(&self) -> Result<Sftp, Error> {
@@ -1053,6 +1058,14 @@ impl Session {
     }
 
     pub(crate) fn sftp_with_timeout(&self, timeout_secs: u64) -> Result<Sftp, Error> {
+        self.sftp_with_options(timeout_secs, None)
+    }
+
+    fn sftp_with_options(
+        &self,
+        timeout_secs: u64,
+        max_concurrent_reads: Option<usize>,
+    ) -> Result<Sftp, Error> {
         self.ensure_connected()?;
         let mut channel = self.open_raw_session_channel()?;
         let requested = self.run("SFTP subsystem request", async {
@@ -1081,6 +1094,9 @@ impl Session {
                     channel.into_stream(),
                     russh_sftp::client::Config {
                         request_timeout_secs: timeout_secs.max(1),
+                        max_concurrent_reads: max_concurrent_reads.unwrap_or_else(|| {
+                            russh_sftp::client::Config::default().max_concurrent_reads
+                        }),
                         ..Default::default()
                     },
                 )

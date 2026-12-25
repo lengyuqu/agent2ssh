@@ -51,7 +51,7 @@ the `mcp_tools_match_skills_md_documentation` integration test.
 | 10 | `ssh_task_poll` | Read task stdout/stderr by byte offset without consumption. |
 | 11 | `ssh_task_status` | Get task status. |
 | 12 | `ssh_task_stop` | Request channel-scoped termination; confirmed exit or unknown. |
-| 13 | `ssh_task_list` | List retained tasks visible to this bearer. |
+| 13 | `ssh_task_list` | List retained tasks, or use `batch_request_id` (and optional `batch_source`) for read-only batch recovery; unavailable results do not establish non-execution. |
 | 14 | `ssh_task_result` | Get terminal result or failure. |
 | 15 | `ssh_exec` | Run a non-interactive command over SSH. Returns stdout, stderr, exit code, timing, and risk level. High-risk commands require `force: true`; blocked commands always fail. Optionally forward to a remote daemon via `daemon_alias`. |
 | 16 | `ssh_ping` | Check SSH reachability of one or more hosts. Returns reachable status and latency for each. |

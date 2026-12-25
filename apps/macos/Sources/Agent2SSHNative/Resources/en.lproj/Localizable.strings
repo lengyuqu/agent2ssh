@@ -428,6 +428,7 @@
 "代理密码" = "Proxy Password";
 "代理（缺失）" = "Proxy (Missing)";
 "以下主机将解除代理绑定。已有连接仍使用原路径。" = "The following hosts will be unlinked from the proxy. Existing connections will keep using their original routes.";
+"以下主机将保留失效代理引用，重新连接前须选择其他代理或直连。已有连接仍使用原路径。" = "The following hosts will keep a missing proxy reference. Choose another proxy or a direct connection before reconnecting. Existing connections keep their original routes.";
 "会先建立并确认新规则，再移除旧规则。若新规则需要旧规则正在使用的端口，旧规则会先停止；新规则失败时旧规则会被重新启动。" = "The new rule will be created and verified before the old one is removed. If the new rule needs a port the old rule is using, the old rule will stop first. If the new rule fails, the old rule will restart.";
 "会写入 daemon 内置的完整 Skill 文件集合。同版本重复安装不会改变内容。" = "This installs all Skill files bundled with the daemon. Reinstalling the same version leaves the contents unchanged.";
 "会在这个文件里写入 agent2ssh 的 MCP 服务条目，其他服务条目与已有内容保留。重复配置在健康状态下不会改变文件内容。" = "This adds the agent2ssh MCP server entry to this file and preserves other server entries and existing content. Repeating setup leaves the file unchanged if the configuration is already working.";
@@ -3199,6 +3200,17 @@
 "以下为已捕获的部分输出。" = "Partial output captured so far.";
 "已通过请求 ID 找到后台任务。" = "Found the background task by request ID.";
 "请求 ID %@" = "Request ID %@";
+"批次请求 ID" = "Batch request ID";
+"批次请求 ID %@" = "Batch request ID %@";
+"只读查询" = "Read-only lookup";
+"结果不可用，可能已执行" = "Result unavailable; may have run";
+"只读查询；不可用不代表未执行，请勿重发。" = "Read-only lookup; unavailable does not mean it did not run. Do not replay.";
+"批次请求 ID 必须为 1–128 字节。" = "Batch request ID must be 1–128 bytes.";
+"当前 daemon 不支持只读批次查询；结果可能未知，请勿重发。" = "This daemon does not support read-only batch lookup. The outcome may be unknown; do not replay.";
+"daemon 不可用；结果可能未知，请勿重发。" = "The daemon is unavailable. The outcome may be unknown; do not replay.";
+"正在只读查询，结果尚未确认。" = "Looking up the batch; the result is not yet confirmed.";
+"查询失败，结果可能未知，请勿重发。" = "Lookup failed. The outcome may be unknown; do not replay.";
+"请使用只读批次查询；结果可能未知，请勿重发。" = "Use the read-only batch lookup. The outcome may be unknown; do not replay.";
 "主机连接配置已变化，请重新选择目标。" = "Host routing has changed. Select the target again.";
 "按当前主机配置执行，可在主窗口处理审批。" = "Uses the current host configuration. Handle approvals in the main window.";
 "等待结果" = "Waiting for result";

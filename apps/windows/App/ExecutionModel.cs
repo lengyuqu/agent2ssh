@@ -120,6 +120,45 @@ internal static class ExecutionModel
         return prefix.Length > 400 ? prefix[..400] + "…" : prefix;
     }
 
+    internal static ExecMultiResult[] RestoreRows(string[] targets, ExecMultiBatch batch)
+    {
+        var known = batch.Results.Select(item => item.Host).ToHashSet(StringComparer.Ordinal);
+        var missing = targets.Where(host => !known.Contains(host)).ToArray();
+        bool knownSkipped = batch.StoppedEarly && batch.Skipped == missing.Length &&
+            batch.Results.All(item => item.Host != "unknown");
+        return batch.Results.Concat(missing.Select(host => new ExecMultiResult(host, null,
+            knownSkipped ? "已跳过（提前停止）" : "daemon 未返回该主机的结果"))).ToArray();
+    }
+
+    /// <summary>Line-oriented diff over captured output; bounds memory for very large outputs.</summary>
+    internal static string LineDiff(string before, string after)
+    {
+        if (before == after) return "（相同）";
+        var a = before.ReplaceLineEndings("\n").Split('\n');
+        var b = after.ReplaceLineEndings("\n").Split('\n');
+        if ((long)a.Length * b.Length > 1_000_000)
+            return "输出较大：显示完整旧输出和新输出（未计算逐行匹配）\n- " +
+                string.Join("\n- ", a) + "\n+ " + string.Join("\n+ ", b);
+        var lcs = new int[a.Length + 1, b.Length + 1];
+        for (int i = a.Length - 1; i >= 0; i--)
+            for (int j = b.Length - 1; j >= 0; j--)
+                lcs[i, j] = a[i] == b[j] ? lcs[i + 1, j + 1] + 1 : Math.Max(lcs[i + 1, j], lcs[i, j + 1]);
+        var lines = new List<string>();
+        int x = 0, y = 0;
+        while (x < a.Length || y < b.Length)
+        {
+            if (x < a.Length && y < b.Length && a[x] == b[y]) { lines.Add("  " + a[x++]); y++; }
+            else if (y < b.Length && (x == a.Length || lcs[x, y + 1] > lcs[x + 1, y])) lines.Add("+ " + b[y++]);
+            else lines.Add("- " + a[x++]);
+        }
+        return string.Join("\n", lines);
+    }
+
+    internal static string[] MatchingHosts(HostEntry[] hosts, string? group, string? tag) => hosts
+        .Where(item => (group == null || item.Group == group) &&
+            (tag == null || (item.Tags ?? []).Contains(tag, StringComparer.Ordinal)))
+        .Select(item => item.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+
     /// <summary>The risk badge for a preview or a check. A blocked command cannot run at all.</summary>
     internal static string RiskLabel(string? risk) => risk switch
     {

@@ -659,13 +659,11 @@ fn delete_proxy(id: &str, require_unlocked: bool) -> Result<bool> {
     }
     let _guard = store_write_lock()?;
     let mut config = load_config()?;
-    if require_unlocked
-        && config
-            .proxies
-            .iter()
-            .any(|proxy| proxy.id == id && proxy.password.is_some())
-        && !crate::secrets::is_unlocked()
-    {
+    let had_password = config
+        .proxies
+        .iter()
+        .any(|proxy| proxy.id == id && proxy.password.is_some());
+    if require_unlocked && had_password && !crate::secrets::is_unlocked() {
         return Err(HostWriteError::Conflict(
             "unlock the credential store before deleting a proxy with a saved password".into(),
         )
@@ -675,17 +673,14 @@ fn delete_proxy(id: &str, require_unlocked: bool) -> Result<bool> {
     config.proxies.retain(|proxy| proxy.id != id);
     let removed = config.proxies.len() != before;
     if removed {
-        for host in &mut config.hosts {
-            if host.proxy_id.as_deref() == Some(id) {
-                host.proxy_id = None;
-            }
-        }
         save_config_unlocked(&config)?;
         // K1: drop the proxy's encrypted secret so removed proxies don't leave
         // orphaned entries behind.
-        crate::secrets::delete_secret(&crate::secrets::proxy_account(id)).with_context(|| {
-            format!("proxy '{id}' removed, but its stored secret could not be deleted")
-        })?;
+        if had_password {
+            crate::secrets::delete_secret(&crate::secrets::proxy_account(id)).with_context(
+                || format!("proxy '{id}' removed, but its stored secret could not be deleted"),
+            )?;
+        }
     }
     Ok(removed)
 }
@@ -1412,7 +1407,7 @@ pub async fn exec_ssh_core_with_shutdown(
     request: ExecRequest,
     shutdown: crate::ws_drain::ShutdownToken,
 ) -> Result<ExecResult> {
-    exec_ssh_core_impl(request, None, Some(shutdown), None).await
+    exec_ssh_core_impl(request, None, Some(shutdown), None, None).await
 }
 
 pub fn apply_risk_override(classified: RiskLevel, override_level: Option<RiskLevel>) -> RiskLevel {
@@ -1428,14 +1423,14 @@ pub(crate) async fn exec_ssh_core_with_risk_and_shutdown(
     risk: Option<RiskLevel>,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
 ) -> Result<ExecResult> {
-    exec_ssh_core_impl(request, risk, shutdown, None).await
+    exec_ssh_core_impl(request, risk, shutdown, None, None).await
 }
 
 pub(crate) async fn exec_ssh_core_with_risk_override(
     request: ExecRequest,
     request_risk_override: Option<RiskLevel>,
 ) -> Result<ExecResult> {
-    exec_ssh_core_impl(request, request_risk_override, None, None).await
+    exec_ssh_core_impl(request, request_risk_override, None, None, None).await
 }
 
 /// Daemon job execution uses the same authorization-independent capture and audit
@@ -1445,7 +1440,32 @@ pub async fn exec_ssh_core_observed(
     shutdown: crate::ws_drain::ShutdownToken,
     observer: Arc<dyn ExecObserver>,
 ) -> Result<ExecResult> {
-    exec_ssh_core_impl(request, None, Some(shutdown), Some(observer)).await
+    exec_ssh_core_impl(request, None, Some(shutdown), Some(observer), None).await
+}
+
+pub async fn exec_ssh_core_observed_with_snapshot(
+    request: ExecRequest,
+    shutdown: crate::ws_drain::ShutdownToken,
+    observer: Arc<dyn ExecObserver>,
+    snapshot: Arc<crate::types::AppConfig>,
+) -> Result<ExecResult> {
+    exec_ssh_core_impl(
+        request,
+        None,
+        Some(shutdown),
+        Some(observer),
+        Some(snapshot),
+    )
+    .await
+}
+
+/// Execute against the immutable configuration already validated at the daemon boundary.
+pub async fn exec_ssh_core_with_snapshot(
+    request: ExecRequest,
+    shutdown: crate::ws_drain::ShutdownToken,
+    snapshot: Arc<crate::types::AppConfig>,
+) -> Result<ExecResult> {
+    exec_ssh_core_impl(request, None, Some(shutdown), None, Some(snapshot)).await
 }
 
 async fn exec_ssh_core_impl(
@@ -1453,13 +1473,23 @@ async fn exec_ssh_core_impl(
     request_risk_override: Option<RiskLevel>,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
     observer: Option<Arc<dyn ExecObserver>>,
+    snapshot: Option<Arc<crate::types::AppConfig>>,
 ) -> Result<ExecResult> {
     validate_command_length(&request.command)?;
     let source = request
         .source
         .clone()
         .unwrap_or_else(|| source_from_env("core"));
-    let host = resolve_host(&request.host).map_err(|error| {
+    let resolved = match snapshot.as_ref() {
+        Some(config) => config
+            .hosts
+            .iter()
+            .find(|host| host.name == request.host)
+            .cloned()
+            .ok_or_else(|| anyhow!("unknown host profile: {}", request.host)),
+        None => resolve_host(&request.host),
+    };
+    let host = resolved.map_err(|error| {
         let failure = crate::types::ExecFailure {
             host: request.host.clone(),
             command: request.command.clone(),
@@ -1517,7 +1547,12 @@ async fn exec_ssh_core_impl(
     // A host somebody asked to keep connected lends that connection to the exec,
     // which then opens a channel instead of a whole new connection. `None` for
     // every other host, and whenever the retained one is in doubt.
-    let retained = crate::connection::lease_session(&embedded_host, timeout_secs).await;
+    let retained = match snapshot.as_ref() {
+        Some(config) => {
+            crate::connection::lease_session_for_config(&embedded_host, timeout_secs, config).await
+        }
+        None => crate::connection::lease_session(&embedded_host, timeout_secs).await,
+    };
     let embedded_output = tokio::task::spawn_blocking(move || {
         run_command_capture_observed(
             &embedded_host,
@@ -1528,6 +1563,7 @@ async fn exec_ssh_core_impl(
             shutdown,
             retained,
             observer.as_deref(),
+            snapshot.as_deref(),
         )
     })
     .await
@@ -2037,6 +2073,20 @@ pub async fn exec_multi_core(request: ExecMultiRequest) -> Result<Vec<ExecMultiR
 pub async fn exec_multi_with_strategy(
     request: ExecMultiBatchRequest,
 ) -> Result<ExecMultiBatchResult> {
+    exec_multi_with_snapshot_inner(request, None).await
+}
+
+pub async fn exec_multi_with_snapshot(
+    request: ExecMultiBatchRequest,
+    snapshot: Arc<crate::types::AppConfig>,
+) -> Result<ExecMultiBatchResult> {
+    exec_multi_with_snapshot_inner(request, Some(snapshot)).await
+}
+
+async fn exec_multi_with_snapshot_inner(
+    request: ExecMultiBatchRequest,
+    snapshot: Option<Arc<crate::types::AppConfig>>,
+) -> Result<ExecMultiBatchResult> {
     let ExecMultiBatchRequest { request, strategy } = request;
     let ExecMultiRequest {
         hosts,
@@ -2074,6 +2124,7 @@ pub async fn exec_multi_with_strategy(
             let req_reason = reason.clone();
             let req_change_id = change_id.clone();
             let req_source = source.clone().or_else(|| Some(source_from_env("core")));
+            let operation_snapshot = snapshot.clone();
             set.spawn(crate::store::inherit_exec_audit(async move {
                 let req = ExecRequest {
                     host: h.clone(),
@@ -2087,7 +2138,7 @@ pub async fn exec_multi_with_strategy(
                     side_effect: None,
                     source: req_source,
                 };
-                match exec_ssh_core(req).await {
+                match exec_ssh_core_impl(req, None, None, None, operation_snapshot).await {
                     Ok(r) => ExecMultiResult {
                         host: h,
                         result: Some(r),
@@ -2174,6 +2225,7 @@ pub async fn exec_multi_with_strategy(
             let req_reason = reason.clone();
             let req_change_id = change_id.clone();
             let req_source = source.clone().or_else(|| Some(source_from_env("core")));
+            let operation_snapshot = snapshot.clone();
             set.spawn(crate::store::inherit_exec_audit(async move {
                 // Acquire semaphore permit if concurrency is limited
                 let _permit = if let Some(ref s) = sem_clone {
@@ -2193,7 +2245,7 @@ pub async fn exec_multi_with_strategy(
                     side_effect: None,
                     source: req_source,
                 };
-                match exec_ssh_core(req).await {
+                match exec_ssh_core_impl(req, None, None, None, operation_snapshot).await {
                     Ok(r) => ExecMultiResult {
                         host: h,
                         result: Some(r),
@@ -6169,7 +6221,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn test_delete_proxy_clears_host_references() {
+    fn test_delete_proxy_preserves_unresolved_host_references() {
         let config_dir =
             std::env::temp_dir().join(format!("agent2ssh-proxy-delete-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&config_dir).unwrap();
@@ -6206,13 +6258,13 @@ mod tests {
         })
         .unwrap();
 
-        assert!(delete_proxy_core("corp").unwrap());
+        assert!(delete_proxy_with_credentials_core("corp").unwrap());
         let host = list_hosts_core()
             .unwrap()
             .into_iter()
             .find(|host| host.name == "proxied")
             .unwrap();
-        assert_eq!(host.proxy_id, None);
+        assert_eq!(host.proxy_id.as_deref(), Some("corp"));
     }
 
     #[test]

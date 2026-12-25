@@ -272,6 +272,38 @@ components:
         expectedHostKeyAlgorithm: { type: string, nullable: true }
         expectedFingerprintSha256: { type: string, nullable: true }
 
+    ExpectedExecRoute:
+      type: object
+      required: [profiles, proxies]
+      description: Ordered public SSH host/jump profiles and proxies; never includes credentials.
+      properties:
+        profiles:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [name, host]
+            properties:
+              name: { type: string }
+              host: { type: string }
+              user: { type: string, nullable: true }
+              port: { type: integer, nullable: true }
+              key_path: { type: string, nullable: true }
+              jump_host: { type: string, nullable: true }
+              proxy_id: { type: string, nullable: true }
+        proxies:
+          type: array
+          items:
+            type: object
+            required: [id, name, protocol, host, port]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              protocol: { type: string, enum: [http, socks5] }
+              host: { type: string }
+              port: { type: integer }
+              username: { type: string, nullable: true }
+
     ExecRequest:
       type: object
       required: [host, command]
@@ -286,6 +318,10 @@ components:
         change_id:        { type: string, nullable: true }
         side_effect:      { type: string, nullable: true, description: "Caller-declared impact, e.g. `triggers a Full GC, 100-300ms pause`. Surfaced on the approval card and recorded in the audit trail." }
         source:           { type: string, nullable: true }
+        expected_route:
+          allOf: [{ $ref: "#/components/schemas/ExpectedExecRoute" }]
+          nullable: true
+          description: Optional on /exec when health declares exec.bound_routes; mismatch returns 409 before dispatch, and execution uses the validated configuration snapshot.
 
     ExecResult:
       type: object
@@ -352,6 +388,11 @@ components:
           nullable: true
           items: { type: string }
         strict_preflight: { type: boolean, default: false, description: "Reject invalid hosts before any dispatch" }
+        expected_routes:
+          type: array
+          nullable: true
+          description: Optional when health declares exec.bound_routes; exactly one complete expectation per resolved host. A mismatch returns 409 before dispatch.
+          items: { $ref: "#/components/schemas/ExpectedExecRoute" }
         grouped: { type: boolean, default: false }
         only_anomalies: { type: boolean, default: false }
         strategy:
@@ -634,6 +675,7 @@ components:
         source: { type: string }
         command: { type: string }
         request_id: { type: string, nullable: true }
+        batch_request_id: { type: string, nullable: true, description: Original batch request ID for a task created through /tasks/multi }
         created_at: { type: string, format: date-time }
         created: { type: boolean, description: Present on start; false for a retained duplicate request }
         status: { type: string, enum: [queued, waiting_approval, running, cancelling, succeeded, failed, rejected, timed_out, cancelled, unknown] }
@@ -3194,7 +3236,7 @@ paths:
     delete:
       summary: Delete a proxy profile
       description: >
-        Matching hosts lose the proxy binding in the same configuration write.
+        Matching hosts retain the unresolved proxy id and cannot reconnect until reconfigured.
         Existing SSH sessions keep their connections. An absent id returns removed false.
       parameters:
         - in: path
@@ -3875,6 +3917,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Expected SSH route changed (route_changed) or its configuration could not be read (route_unavailable); no command was dispatched.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "408":
           description: Approval timed out
           content:
@@ -3984,7 +4031,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: Target definition changed during preflight; no dispatch
+          description: Target definition or expected SSH route changed during preflight, or its configuration could not be read; no dispatch (route_changed or route_unavailable for bound routes).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -4248,7 +4295,7 @@ paths:
   /tasks:
     post:
       summary: Start a daemon-owned SSH task
-      description: Authorizes once through the shared gate, limits, scope, risk and approval chain. Returns a task ID immediately; request_id deduplicates identical requests from the same source and bearer while a task is retained and for 24 hours from reservation, including across daemon restarts. If its task is unavailable, the request conflicts rather than dispatching again.
+      description: Authorizes once through the shared gate, limits, scope, risk and approval chain. When exec.tasks.bound_routes is advertised, an optional expected_route binds the task after approval and is included in request_id deduplication. Returns a task ID immediately; request_id deduplicates identical requests from the same source and bearer while a task is retained and for 24 hours from reservation, including across daemon restarts. If its task is unavailable, the request conflicts rather than dispatching again.
       requestBody:
         required: true
         content:
@@ -10409,10 +10456,40 @@ paths:
             text/plain:
               schema: { type: string }
 
+  /tasks/batches/{id}:
+    get:
+      summary: Inspect a background batch without dispatching work
+      description: Available with exec.tasks.batch_lookup. Uses the original batch request ID and source; results unavailable after restart or expiry must not be interpreted as not executed or automatically replayed.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: source, in: query, required: false, schema: { type: string }, description: The source used when starting the batch }
+      responses:
+        "200":
+          description: Per-host live task metadata or an explicitly unknown outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string }
+                  source: { type: string }
+                  notice: { type: string }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        host: { type: string }
+                        state: { type: string, enum: [available, result_unavailable, reservation_unavailable] }
+                        task_id: { type: string }
+                        task: { $ref: "#/components/schemas/ExecTaskStatus" }
+                        outcome_unknown: { type: boolean }
+        "404": { description: Receipt unavailable or expired; outcome may be unknown }
+        "409": { description: Older receipt lacks a target list; outcome may be unknown }
   /tasks/multi:
     post:
       summary: Start individual SSH tasks for all resolved hosts
-      description: All host aliases and scope are checked before starting any task. Returns per-host task IDs. request_id binds the entire ordered resolved target set and request for 24 hours.
+      description: All host aliases and scope are checked before starting any task. When exec.tasks.bound_routes is advertised, expected_routes binds each task and is part of request_id deduplication. Returns per-host task IDs. An already reserved request_id is not reopened during the 24-hour retention period; use the read-only batch lookup instead of submitting it again.
       requestBody:
         required: true
         content:
@@ -10429,6 +10506,9 @@ paths:
                 force: { type: boolean }
                 timeout_secs: { type: integer }
                 reason: { type: string }
+                expected_routes:
+                  type: array
+                  items: { $ref: "#/components/schemas/ExpectedExecRoute" }
       responses:
         "200":
           description: Successful response

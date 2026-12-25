@@ -1167,6 +1167,139 @@ fn wait_task(rig: &mut Rig, id: &str, deadline: Duration) -> Value {
 }
 
 #[test]
+fn batch_lookup_is_read_only_and_duplicate_never_reexecutes() {
+    let Some(mut rig) = Rig::new("batch-read-only") else {
+        return;
+    };
+    let before = rig.proxy.accepted();
+    let args = json!({"hosts":["fixture"],"command":"printf wa03-batch-once","request_id":"wa03 batch + recovery"});
+    let started = rig.call(1, "ssh_task_start_multi", args.clone());
+    assert_ne!(started["result"]["isError"], true, "{started}");
+    let task_id = started["result"]["structuredContent"]["results"][0]["task"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        wait_task(&mut rig, &task_id, Duration::from_secs(15))["status"],
+        "succeeded"
+    );
+    assert_eq!(rig.proxy.accepted(), before + 1);
+    for id in 2..=3 {
+        let lookup_args = if id == 2 {
+            json!({"batch_request_id":"wa03 batch + recovery"})
+        } else {
+            json!({"batch_request_id":"wa03 batch + recovery","batch_source":"e2e_harness"})
+        };
+        let lookup = rig.call(id, "ssh_task_list", lookup_args);
+        assert_ne!(lookup["result"]["isError"], true, "{lookup}");
+        let report = &lookup["result"]["structuredContent"];
+        assert_eq!(report["request_id"], "wa03 batch + recovery");
+        assert_eq!(report["results"][0]["task"]["task_id"], task_id);
+        assert_eq!(report["results"][0]["task"]["status"], "succeeded");
+    }
+    let duplicate = rig.call(4, "ssh_task_start_multi", args);
+    assert_eq!(
+        error_code(&duplicate),
+        "work_result_unavailable",
+        "{duplicate}"
+    );
+    let text = result_text(&duplicate);
+    assert!(
+        text.contains("Do not replay") && text.contains("batch_request_id"),
+        "{text}"
+    );
+    assert_eq!(
+        rig.proxy.accepted(),
+        before + 1,
+        "lookup or retry opened a new SSH connection"
+    );
+    let absent = rig.call(
+        5,
+        "ssh_task_list",
+        json!({"batch_request_id":"not-created"}),
+    );
+    assert_eq!(error_code(&absent), "batch_result_unavailable", "{absent}");
+    assert!(
+        result_text(&absent)
+            .to_ascii_lowercase()
+            .contains("do not replay"),
+        "{absent}"
+    );
+    assert_eq!(rig.proxy.accepted(), before + 1);
+}
+
+#[test]
+fn batch_lookup_on_older_daemon_stops_at_capability_check() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("daemon.token"), "synthetic-token").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let fake = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut data = [0u8; 8192];
+        let count = stream.read(&mut data).unwrap();
+        let request = String::from_utf8_lossy(&data[..count]);
+        assert!(request.starts_with("GET /health "), "{request}");
+        let body = r#"{"ok":true,"capabilities":["exec.tasks"]}"#;
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            listener.accept().is_err(),
+            "old daemon received a batch lookup or replay"
+        );
+    });
+    let mut mcp = McpSession::start_in(dir.path(), &addr);
+    mcp.call(1, "ssh_task_list", json!({"batch_request_id":"old-batch"}));
+    let response = mcp.next_response();
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    assert!(
+        result_text(&response)
+            .to_ascii_lowercase()
+            .contains("do not replay"),
+        "{response}"
+    );
+    fake.join().unwrap();
+}
+
+#[test]
+fn missing_batch_lookup_reports_unknown_without_replay() {
+    let daemon = TestDaemon::start("batch-not-found");
+    let mut mcp = McpSession::start(&daemon);
+    mcp.call(
+        1,
+        "ssh_task_list",
+        json!({"batch_request_id":"never-created"}),
+    );
+    let response = mcp.next_response();
+    assert_eq!(
+        error_code(&response),
+        "batch_result_unavailable",
+        "{response}"
+    );
+    assert!(
+        result_text(&response)
+            .to_ascii_lowercase()
+            .contains("do not replay"),
+        "{response}"
+    );
+    let list: Value = daemon
+        .client()
+        .get(daemon.url("/tasks"))
+        .bearer_auth(&daemon.token)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 0);
+}
+
+#[test]
 fn daemon_task_streams_across_mcp_reconnect_and_cancels_confirmed_remote_exit() {
     let Some(mut rig) = Rig::new("task-reconnect") else {
         return;

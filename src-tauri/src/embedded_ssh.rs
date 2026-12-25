@@ -1904,6 +1904,7 @@ fn open_exec_channel(
     timeout_secs: u64,
     shutdown: Option<&crate::ws_drain::ShutdownToken>,
     reuse: Option<Session>,
+    snapshot: Option<&crate::types::AppConfig>,
 ) -> Result<ExecChannel> {
     if let Some(lease) = reuse {
         lease.set_timeout(LEASE_OPEN_TIMEOUT_MS);
@@ -1918,8 +1919,11 @@ fn open_exec_channel(
         }
         // A shutdown during the attempt is reported as one by the checks below.
     }
-    let session = connect_embedded_ssh(host, timeout_secs)
-        .map_err(|error| map_shutdown_error(error, shutdown, None, false))?;
+    let session = match snapshot {
+        Some(config) => connect_embedded_ssh_with_config(host, timeout_secs, config),
+        None => connect_embedded_ssh(host, timeout_secs),
+    }
+    .map_err(|error| map_shutdown_error(error, shutdown, None, false))?;
     if shutdown.is_some_and(|token| token.is_cancelled_now()) {
         session.abort();
         return Err(ExecShutdown::BEFORE_DISPATCH.into());
@@ -1985,6 +1989,7 @@ pub(crate) fn run_command_capture_on(
         shutdown,
         reuse,
         None,
+        None,
     )
 }
 
@@ -1998,6 +2003,7 @@ pub(crate) fn run_command_capture_observed(
     shutdown: Option<crate::ws_drain::ShutdownToken>,
     reuse: Option<Session>,
     observer: Option<&dyn ExecObserver>,
+    snapshot: Option<&crate::types::AppConfig>,
 ) -> Result<CapturedExec> {
     let mut stdout = BoundedCapture::new(max_bytes);
     let mut stderr = BoundedCapture::new(max_bytes);
@@ -2036,7 +2042,7 @@ pub(crate) fn run_command_capture_observed(
             stderr,
         ));
     }
-    let mut exec = match open_exec_channel(host, timeout_secs, shutdown.as_ref(), reuse) {
+    let mut exec = match open_exec_channel(host, timeout_secs, shutdown.as_ref(), reuse, snapshot) {
         Ok(exec) => exec,
         Err(error) if error.is::<ExecShutdown>() => return Err(error),
         Err(error) => {

@@ -109,7 +109,7 @@ describe("ProxyPanel", () => {
     fireEvent.click(screen.getByTitle("Delete solo"));
     expect(screen.getByText("Delete proxy solo?")).toBeTruthy();
     expect(
-      screen.getByText("Hosts using this proxy will switch back to direct connections.")
+      screen.getByText("Hosts keep the missing proxy reference and must be reconfigured before reconnecting.")
     ).toBeTruthy();
     expect(screen.queryByText(/Affected hosts/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));

@@ -1064,11 +1064,6 @@ fn normalize_config(mut config: AppConfig) -> AppConfig {
     config
         .proxies
         .sort_by_key(|proxy| proxy.name.to_lowercase());
-    let valid_proxies: std::collections::HashSet<String> = config
-        .proxies
-        .iter()
-        .map(|proxy| proxy.id.clone())
-        .collect();
     for host in &mut config.hosts {
         host.group = host.group.trim().to_string();
         if host.group.is_empty() || !valid_groups.contains(&host.group) {
@@ -1078,7 +1073,7 @@ fn normalize_config(mut config: AppConfig) -> AppConfig {
             .proxy_id
             .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty() && valid_proxies.contains(*value))
+            .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned);
     }
 

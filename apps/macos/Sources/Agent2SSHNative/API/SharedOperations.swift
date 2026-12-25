@@ -3,6 +3,7 @@ import Foundation
 struct SharedTask: Decodable, Sendable, Identifiable, Equatable {
     let taskId: String
     var requestId: String? = nil
+    var batchRequestId: String? = nil
     let host: String
     let source: String
     let command: String
@@ -32,6 +33,18 @@ struct SharedTask: Decodable, Sendable, Identifiable, Equatable {
 }
 
 struct SharedTaskList: Decodable, Sendable { let tasks: [SharedTask] }
+
+struct SharedBatchLookup: Decodable, Sendable {
+    struct Row: Decodable, Sendable {
+        let host: String
+        let state: String
+        let task: SharedTask?
+        let taskId: String?
+        let outcomeUnknown: Bool?
+    }
+    let requestId: String
+    let results: [Row]
+}
 
 struct SharedTaskOutputQuery: Encodable, Sendable {
     let stdoutOffset: UInt64

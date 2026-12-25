@@ -1059,7 +1059,14 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="1.2*"/>
                                 </Grid.ColumnDefinitions>
-                                <ListView x:Name="SharedTaskList" SelectionMode="Single"
+                                <Grid RowSpacing="6">
+                                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                                  <Grid ColumnSpacing="6"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <TextBox x:Name="TaskBatchId" PlaceholderText="批次请求 ID" TextChanged="TaskBatchIdChanged" AutomationProperties.AutomationId="TaskBatchId"/>
+                                    <Button Grid.Column="1" Content="只读查询" Click="LookupTaskBatchClick" AutomationProperties.AutomationId="TaskBatchLookup"/>
+                                  </Grid>
+                                  <TextBox Grid.Row="1" x:Name="TaskBatchResult" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MaxHeight="130" AutomationProperties.AutomationId="TaskBatchResult"/>
+                                <ListView Grid.Row="2" x:Name="SharedTaskList" SelectionMode="Single"
                                           SelectionChanged="SharedTaskSelectionChanged"
                                           AutomationProperties.AutomationId="SharedTaskList"
                                           AutomationProperties.Name="后台执行任务列表">
@@ -1074,6 +1081,7 @@
                                         </DataTemplate>
                                     </ListView.ItemTemplate>
                                 </ListView>
+                                </Grid>
                                 <Grid Grid.Column="1" RowSpacing="6">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto"/>

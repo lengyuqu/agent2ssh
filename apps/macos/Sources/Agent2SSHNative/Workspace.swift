@@ -2127,9 +2127,9 @@ final class Workspace {
     func supportsShared(_ capability: String) -> Bool { available && hasSharedCapability(capability) }
 
     func sharedGet<T: Decodable & Sendable>(_ type: T.Type, _ path: String,
-                                             capability: String, revision: UUID?) async throws -> T {
+                                             capability: String, revision: UUID?, query: [URLQueryItem] = []) async throws -> T {
         let (daemon, revision) = try managementService(supportsShared(capability), revision: revision)
-        return try await daemon.get(type, path, revision: revision)
+        return try await daemon.get(type, path, query: query, revision: revision)
     }
 
     func sharedPost<T: Decodable & Sendable>(_ type: T.Type, _ path: String,

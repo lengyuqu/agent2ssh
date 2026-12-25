@@ -371,8 +371,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "inputSchema": {"type":"object","required":["task_id"],"properties":{"task_id":{"type":"string"}}}
                 },
                 {
-                    "name": "ssh_task_list", "description": "List retained daemon-owned SSH tasks visible to this bearer token, including tasks started by a prior MCP connection.",
-                    "inputSchema": {"type":"object","properties":{}}
+                    "name": "ssh_task_list", "description": "List retained tasks, or use batch_request_id for read-only batch recovery. Unavailable or expired results do not mean the command did not run; do not replay.",
+                    "inputSchema": {"type":"object","properties":{"batch_request_id":{"type":"string","description":"Original batch request ID for read-only lookup"},"batch_source":{"type":"string","description":"Original source, default current MCP source"}}}
                 },
                 {
                     "name": "ssh_task_result", "description": "Read bounded final command result or error for a completed task; inspect status before retrieving results.",

@@ -111,7 +111,7 @@ pub fn connection_identity(host: &HostProfile) -> Result<[u8; 32]> {
     connection_key_for_config(host, &load_config()?)
 }
 
-fn connection_key_for_config(
+pub(crate) fn connection_key_for_config(
     host: &HostProfile,
     config: &crate::types::AppConfig,
 ) -> Result<[u8; 32]> {
@@ -282,6 +282,26 @@ pub(crate) async fn lease_session(host: &HostProfile, timeout_secs: u64) -> Opti
         return None;
     }
     let key = connection_identity(host).ok()?;
+    lease_session_with_key(host, timeout_secs, key).await
+}
+
+pub(crate) async fn lease_session_for_config(
+    host: &HostProfile,
+    timeout_secs: u64,
+    config: &crate::types::AppConfig,
+) -> Option<Session> {
+    if !connections().lock().await.contains_key(&host.name) {
+        return None;
+    }
+    let key = connection_key_for_config(host, config).ok()?;
+    lease_session_with_key(host, timeout_secs, key).await
+}
+
+async fn lease_session_with_key(
+    host: &HostProfile,
+    timeout_secs: u64,
+    key: [u8; 32],
+) -> Option<Session> {
     let mut store = connections().lock().await;
     let entry = store.get_mut(&host.name)?;
     if entry.profile_key != key {

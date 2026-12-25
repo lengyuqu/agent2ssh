@@ -201,6 +201,7 @@ internal sealed class SharedHostRoute
     internal HostProxy[] Proxies { get; }
     internal HostEntry Host => Profiles[0];
     internal string Address => Host.Address;
+    internal ExpectedExecRoute Expectation => new(Profiles, Proxies);
 
     private SharedHostRoute(HostEntry[] profiles, HostProxy[] proxies)
     {
@@ -227,7 +228,7 @@ internal sealed class SharedHostRoute
                 if (proxy == null) return null;
                 proxyChain.Add(proxy);
             }
-            next = profile.JumpHost;
+            next = string.IsNullOrWhiteSpace(profile.JumpHost) ? null : profile.JumpHost.Trim();
         }
         return route.Count == 0 ? null : new(route.ToArray(), proxyChain.ToArray());
     }

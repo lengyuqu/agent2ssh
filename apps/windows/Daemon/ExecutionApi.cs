@@ -8,6 +8,8 @@ using System.Threading.Tasks;
 
 namespace Agent2SSHNative;
 
+internal sealed record ExpectedExecRoute(HostEntry[] Profiles, HostProxy[] Proxies);
+
 internal sealed record ExecRequest(string Host, string Command,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Force = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? TimeoutSecs = null,
@@ -19,6 +21,8 @@ internal sealed record ExecRequest(string Host, string Command,
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RequestId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ExpectedExecRoute? ExpectedRoute { get; init; }
 }
 
 internal sealed record ExecResult(string Host, string Command, int? ExitCode, string Stdout, string Stderr,
@@ -56,6 +60,8 @@ internal sealed record ExecMultiRequest(string[] Hosts, string Command,
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RequestId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ExpectedExecRoute[]? ExpectedRoutes { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? StrictPreflight { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

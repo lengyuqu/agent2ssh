@@ -78,7 +78,7 @@ struct ConnectionSettingsView: View {
         .sheet(item: $deletion) { confirmation in
             VStack(alignment: .leading, spacing: 12) {
                 Text(L("删除\(kind)「\(confirmation.name)」？")).font(.headline)
-                Text(isProxy ? L("以下主机将解除代理绑定。已有连接仍使用原路径。")
+                Text(isProxy ? L("以下主机将保留失效代理引用，重新连接前须选择其他代理或直连。已有连接仍使用原路径。")
                      : L("分组内的主机将移入默认分组。"))
                 Text(confirmation.hosts.isEmpty ? L("没有引用主机。") :
                         L("\(confirmation.hosts.count) 台主机 · \(confirmation.hosts.joined(separator: L("、")))"))
