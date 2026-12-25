@@ -508,8 +508,8 @@ function Test-Review {
             Invoke-Button GateAction
             Invoke-Button PrimaryButton
             Wait-Review { (Get-Label GateNotice) -like '*拒绝*' -and (Get-Label GateNotice) -like '*已重新读取*' } 'Gate 403 refusal notice'
-            if ((Get-Label GateLabel) -notlike '允许执行*' -or (Control-Relay 'counts').'/gate/pause' -ne 0) {
-                throw 'Rejected Gate pause showed success or reached daemon'
+            if ((Get-Label GateLabel) -notlike '允许执行*' -or [int]((Control-Relay 'counts').'/gate/pause') -ne 0) {
+                throw "Rejected Gate pause showed success or reached daemon: label=[$(Get-Label GateLabel)] fwdCount=$(((Control-Relay 'counts').'/gate/pause')) cliCount=$(((Control-Relay 'client-counts').'/gate/pause')) notice=[$(Get-Label GateNotice)]"
             }
             # WA04 C4: lost pause reply is read back once, never replayed, and never claims fake ack.
             [void](Control-Relay 'drop?/gate/pause')
@@ -518,7 +518,7 @@ function Test-Review {
             Wait-Review { (Get-Label GateLabel) -like '执行已暂停*' } 'Pause read back after EOF'
             if ((Control-Relay 'counts').'/gate/pause' -ne 1 -or
                 (Get-Label GateNotice) -notlike '*已重新读取*' -or (Get-Label GateNotice) -like '*已暂停执行（已重新读取*') {
-                throw 'Pause replay, fake success or missing read-back status'
+                throw "Pause replay, fake success or missing read-back status: fwdCount=$((Control-Relay 'counts').'/gate/pause') label=[$(Get-Label GateLabel)] notice=[$(Get-Label GateNotice)]"
             }
             # Resume with a double-click on confirm: the second click is ignored and only one POST is sent.
             Invoke-Button GateAction
