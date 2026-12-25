@@ -1,7 +1,7 @@
 #requires -Version 7.3
 # Interactive Win11 desktop. Keep the test window in front while keys are sent.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture,
+param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture, [switch]$ReviewFaultsOnly,
       [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
       [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture, [switch]$SwitchFixture,
       [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$ResumeFaultFixture, [switch]$LargeFixture, [switch]$BroadcastFixture, [switch]$BroadcastUiFixture, [switch]$SessionFixture, [switch]$RecordingFixture, [switch]$DiagnosticsFixture, [switch]$PostureFixture, [switch]$PlaybookFixture, [switch]$LocalEnvFixture, [switch]$AgentFixture, [switch]$SpeedFixture, [switch]$ApprovalPathFixture, [switch]$P3Fixture, [string]$SwitchOutput)
@@ -654,6 +654,17 @@ function Test-Review {
         Wait-Review { (Get-Label GateLabel) -like '允许执行*' -and (Get-Control GateAction).Current.IsEnabled } 'Gate resume'
         Write-Host 'PASS pause blocks a new request, resume reads back active'
 
+        if ($ReviewFaultsOnly) {
+            # Runs the Gate/relay fault matrix without SendKeys PTY input, which requires an
+            # unlocked input desktop. Also re-verifies idle main window closes directly.
+            [void]$app.CloseMainWindow()
+            if (!$app.WaitForExit(8000)) { throw 'Idle console did not close directly' }
+            if (!(Review-Get 'health').ok) { throw 'Closing the idle console closed the shared daemon' }
+            Test-ReviewFaults
+            Write-Host 'PASS ReviewFaultsOnly matrix (PTY keyboard block not executed)'
+            return
+        }
+
         Open-FixtureHost 0
         Wait-Review { (Get-Label Bytes) -eq '已收到远端输出' } 'PTY ready'
         [void][WindowProbe]::PostMessage($hw,0x50,0,0x4090409)
@@ -969,7 +980,7 @@ try {
                 if ($confirm) {
                     $confirm.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
                 }
-            } catch [System.Windows.Automation.ElementNotAvailableException] {}
+            } catch {} # tearing-down UIA trees can raise ElementNotAvailable or raw COM exceptions
         }
         if(!$app.WaitForExit(4000)){ $app.Kill(); $closeFailure = 'Window was terminated after close timed out' }
     }
