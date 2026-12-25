@@ -81,7 +81,8 @@ def build_seed():
             outcome, exit_code = "success", 0
         risk = ["low", "medium", "high", "low", "high", "medium", "low"][cycle]
 
-        if i == 41:
+        # Included both in the alpha query and in the visible error rows.
+        if i == 64:
             command = 'echo "第一行, 中文\n第二行 "引号""'
         elif i == 43:
             command = "curl -H 'Authorization: Bearer <REDACTED:bearer>' https://example.invalid/审计,引号\"q\""
@@ -591,7 +592,7 @@ class Fixture:
                 return
             time.sleep(0.05)
 
-    def launch_app(self):
+    def launch_app(self, outdir):
         app_env = dict(self.base_env,
                        PATH=f"{self.bin}:{self.base_env.get('PATH', os.defpath)}",
                        AGENT2SSH_CONFIG_DIR=str(self.profile),
@@ -600,7 +601,8 @@ class Fixture:
         self.app_log = (self.root / "app.log").open("wb")
         self.app_process = subprocess.Popen(
             [str(self.fixture_app / "Contents/MacOS/Agent2SSHNative"),
-             "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"], env=app_env,
+             "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+             "-NSNavLastRootDirectory", str(outdir)], env=app_env,
             stdout=self.app_log, stderr=self.app_log)
 
     def close(self):
@@ -811,10 +813,7 @@ def run(args):
     app = args.app.resolve()
     evidence = args.evidence.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
-    outdir = evidence / "out"
-    if outdir.exists():
-        shutil.rmtree(outdir)
-    outdir.mkdir(parents=True)
+    outdir = Path(tempfile.mkdtemp(prefix="audit-exports-", dir=evidence))
     rows = build_seed()
     display = list(reversed(rows))  # daemon returns newest first (reverse file order)
     default_page = display[:50]
@@ -825,6 +824,7 @@ def run(args):
         "multiline": next(row["id"] for row in rows if "\n第二行" in row["command"]),
         "same_ts": next(row["id"] for row in rows if row["id"] == str(uuid5(NAMESPACE_URL, "agent2ssh-m13-audit-32"))),
     }
+    assert targets["multiline"] in {r["id"] for r in alpha_rows} & {r["id"] for r in error_visible}
     plan = {
         "targets": targets,
         "defaultLoaded": len(default_page),
@@ -953,7 +953,7 @@ def run(args):
                          status == 200 and len(direct_rows) == 50 and [r["id"] for r in direct_rows] == [r["id"] for r in default_page],
                          f"status={status} rows={len(direct_rows)}")
 
-        fixture.launch_app()
+        fixture.launch_app(outdir)
         time.sleep(1.5)
         if fixture.app_process.poll() is not None:
             raise RuntimeError(f"app exited early: {fixture.app_process.returncode}")
@@ -1073,7 +1073,7 @@ def run(args):
                              redacted is not None and "<REDACTED:bearer>" in redacted.get("command", "")
                              and "审计,引号" in redacted.get("command", ""),
                              str(redacted and redacted.get("command")))
-            side_effect = next((o for o in objects if o.get("id") == str(uuid5(NAMESPACE_URL, "agent2ssh-m13-audit-36"))), None)
+            side_effect = next((o for o in objects if o.get("id") == str(uuid5(NAMESPACE_URL, "agent2ssh-m13-audit-45"))), None)
             assertions.check("server-jsonl-unmodeled-field-preserved",
                              side_effect is not None and side_effect.get("side_effect") == "只读检查",
                              str(side_effect and side_effect.get("side_effect")))
