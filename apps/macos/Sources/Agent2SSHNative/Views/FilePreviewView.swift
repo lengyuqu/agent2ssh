@@ -45,6 +45,13 @@ struct FilePreviewView: View {
                     Text(L("只读"))
                         .font(.caption2).foregroundStyle(.secondary)
                         .accessibilityIdentifier("file-preview-readonly")
+                    Text(languageName)
+                        .font(.caption2)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                        .foregroundStyle(.secondary)
+                        .help(L("语法着色仅影响显示，不改变原文或复制内容。"))
+                        .accessibilityIdentifier("file-preview-language")
                 }
                 Text(request.path)
                     .font(.system(.caption2, design: .monospaced))
@@ -57,6 +64,10 @@ struct FilePreviewView: View {
             metadata
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
+    }
+
+    private var languageName: String {
+        PreviewLanguage.detect(fileName: request.name).displayName
     }
 
     private var closeButton: some View {
@@ -129,18 +140,14 @@ struct FilePreviewView: View {
         }
     }
 
+    /// Syntax coloring is display-only attributes over the exact source text:
+    /// selection and Copy return the original characters byte-for-byte
+    /// (including tabs, CRLF and a trailing newline), and long lines scroll
+    /// horizontally. Tokenization runs off the main actor, keyed by request
+    /// identity, so a closed or replaced preview can never paint stale colors.
     private func textBody(_ text: String) -> some View {
-        ScrollView {
-            Text(text)
-                // Monospaced so columns, indentation and CJK stay aligned; the
-                // system font stack still renders Chinese correctly.
-                .font(.system(size: 11.5, design: .monospaced))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .accessibilityIdentifier("file-preview-text")
-        }
-        .accessibilityIdentifier("file-preview-scroll")
+        PreviewTextPane(text: text, fileName: request.name, requestID: request.id, onEscape: close)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func notice(icon: String, title: String, detail: String, identifier: String) -> some View {
