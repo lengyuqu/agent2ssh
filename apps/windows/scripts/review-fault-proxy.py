@@ -14,7 +14,8 @@ import urllib.parse
 class Relay(http.server.BaseHTTPRequestHandler):
     lock = threading.Lock()
     streams = set()
-    posts = collections.Counter()
+    posts = collections.Counter()        # POSTs actually forwarded to the daemon
+    client_posts = collections.Counter() # all POSTs arriving from the client at the relay
     interrupted = False
     drop_next = None
     fail_next = None
@@ -35,6 +36,9 @@ class Relay(http.server.BaseHTTPRequestHandler):
         if self.path == "/__fixture/counts":
             with self.lock:
                 self.reply(200, json.dumps(self.posts).encode())
+        elif self.path == "/__fixture/client-counts":
+            with self.lock:
+                self.reply(200, json.dumps(self.client_posts).encode())
         elif self.path in ("/__fixture/cut", "/__fixture/restore"):
             with self.lock:
                 cls.interrupted = self.path.endswith("/cut")
@@ -69,7 +73,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         with self.lock:
-            self.posts[self.path] += 1
+            self.client_posts[self.path] += 1
         self.forward()
 
     def request_body(self):
@@ -97,6 +101,9 @@ class Relay(http.server.BaseHTTPRequestHandler):
                     cls.fail_next = None
                     self.reply(status, json.dumps({"error": f"fixture forced HTTP {status}", "code": "fixture_forced"}).encode())
                     return
+        if self.command == "POST":
+            with self.lock:
+                cls.posts[self.path] += 1
         upstream = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=45)
         is_stream = self.path == "/events/stream"
         try:
