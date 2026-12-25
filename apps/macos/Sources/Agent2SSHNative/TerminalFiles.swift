@@ -423,14 +423,13 @@ final class TerminalFiles {
         guard connected, let sessionID, let revision, !entries.isEmpty else { return nil }
         return FileDragPayload(paneID: paneID, sessionID: sessionID, revision: revision,
                                side: side, directory: browser(side).path,
-                               names: entries.map(\.name), host: host)
+                               destination: browser(side.other).path, names: entries.map(\.name), host: host)
     }
 
     /// Validates a dropped payload against the *current* pane state and then
     /// uses the existing `plan` route, so overwrite confirmation, conflict
     /// handling, resumable transfers and the serial queue are shared verbatim.
-    func planDrop(_ payload: FileDragPayload, targetSide: FileSide,
-                  dropTargetDirectory: String) throws -> FileTransferPlan {
+    func planDrop(_ payload: FileDragPayload, targetSide: FileSide) throws -> FileTransferPlan {
         let source = payload.side
         let gate = FileDropEvaluator.Context(
             payload: payload,
@@ -438,7 +437,6 @@ final class TerminalFiles {
             targetSessionID: sessionID ?? UUID(),
             targetRevision: revision ?? UUID(),
             targetSide: targetSide,
-            dropTargetDirectory: dropTargetDirectory,
             currentTargetDirectory: browser(targetSide).path,
             sourceDirectory: browser(source).path,
             sourceEntries: browser(source).entries,

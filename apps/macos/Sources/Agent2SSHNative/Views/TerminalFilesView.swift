@@ -135,28 +135,26 @@ struct TerminalFilesView: View {
         }
     }
 
-    private func prepareManaged(_ side: FileSide, entries: [FileEntry]? = nil) {
+    private func prepareManaged(_ plan: FileTransferPlan) {
         guard canUseSharedFiles, workspace.supportsShared("sftp.managed_transfers"),
               let revision = workspace.hostRevision, let route = workspace.sharedHostRoute(session.host) else { return }
-        do {
-            let plan = try files.plan(side, entries: entries)
-            let sourceEndpoint: ManagedFileEndpoint = side == .local ? .local : .remote(route)
-            let destinationEndpoint: ManagedFileEndpoint = side == .local ? .remote(route) : .local
-            let source = ManagedFileBatchSource(endpoint: sourceEndpoint, directory: plan.source,
-                entries: plan.entries, revision: revision)
-            preparingManagedBatch = true
-            files.note(L("正在准备传输…"))
-            Task {
-                defer { preparingManagedBatch = false }
-                do {
-                    let batch = try await ManagedFilePlanner.build(workspace: workspace, source: source,
-                        destination: destinationEndpoint, destinationPath: plan.destination)
-                    guard revision == workspace.hostRevision else { return }
-                    workspace.sharedFiles.openTransferBatch(workspace: workspace, plan: batch)
-                    files.note(L("传输计划已准备"))
-                } catch { files.report(error) }
-            }
-        } catch { files.report(error) }
+        let side = plan.direction
+        let sourceEndpoint: ManagedFileEndpoint = side == .local ? .local : .remote(route)
+        let destinationEndpoint: ManagedFileEndpoint = side == .local ? .remote(route) : .local
+        let source = ManagedFileBatchSource(endpoint: sourceEndpoint, directory: plan.source,
+            entries: plan.entries, revision: revision)
+        preparingManagedBatch = true
+        files.note(L("正在准备传输…"))
+        Task {
+            defer { preparingManagedBatch = false }
+            do {
+                let batch = try await ManagedFilePlanner.build(workspace: workspace, source: source,
+                    destination: destinationEndpoint, destinationPath: plan.destination)
+                guard revision == workspace.hostRevision else { return }
+                workspace.sharedFiles.openTransferBatch(workspace: workspace, plan: batch)
+                files.note(L("传输计划已准备"))
+            } catch { files.report(error) }
+        }
     }
 
     private func prepareExchange(entries: [FileEntry]? = nil) {
@@ -194,9 +192,9 @@ struct TerminalFilesView: View {
                     if workspace.supportsShared("sftp.managed_transfers") {
                         Toggle(L("并行传输"), isOn: $parallelTransfers)
                             .accessibilityIdentifier("file-parallel-toggle")
-                        Button(L("后台上传所选文件…")) { prepareManaged(.local) }
+                        Button(L("后台上传所选文件…")) { prepareTransfer(.local, managed: true) }
                             .disabled(!canUseSharedFiles || files.local.selected.isEmpty || !files.local.settled || !files.remote.settled)
-                        Button(L("后台下载所选文件…")) { prepareManaged(.remote) }
+                        Button(L("后台下载所选文件…")) { prepareTransfer(.remote, managed: true) }
                             .disabled(!canUseSharedFiles || files.remote.selected.isEmpty || !files.remote.settled || !files.local.settled)
                     }
                     if workspace.supportsShared("sftp.managed_exchange") {
@@ -585,6 +583,7 @@ struct TerminalFilesView: View {
         .padding(.horizontal, 10).padding(.vertical, 3)
         .frame(maxWidth: .infinity)
         .background(.quaternary.opacity(0.25))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-\(side.rawValue)-columns")
     }
 
@@ -909,18 +908,22 @@ struct TerminalFilesView: View {
         deleting = DeleteAction(side: side, directory: browser.path, entries: entries)
     }
 
-    private func prepareTransfer(_ side: FileSide, entries: [FileEntry]? = nil,
-                                 plan prepared: FileTransferPlan? = nil) {
-        if preparingManagedBatch { return }
-        if parallelTransfers && workspace.supportsShared("sftp.managed_transfers") {
-            prepareManaged(side, entries: prepared?.entries ?? entries)
-            return
+    private func prepareTransfer(_ side: FileSide, entries: [FileEntry]? = nil, managed: Bool = false) {
+        do { dispatchTransfer(try files.plan(side, entries: entries), managed: managed) }
+        catch { files.report(error) }
+    }
+
+    /// A drop already has a validated source and destination. The receiving
+    /// column must never be used as the source of a second plan.
+    private func dispatchTransfer(_ plan: FileTransferPlan, managed: Bool = false) {
+        guard !preparingManagedBatch else { return }
+        if managed || (parallelTransfers && workspace.supportsShared("sftp.managed_transfers")) {
+            prepareManaged(plan)
+        } else if plan.replacing.isEmpty {
+            files.transfer(plan, host: session.host)
+        } else {
+            replacing = plan
         }
-        do {
-            let plan = try prepared ?? files.plan(side, entries: entries)
-            if plan.replacing.isEmpty { files.transfer(plan, host: session.host) }
-            else { replacing = plan }
-        } catch { files.report(error) }
     }
 
     /// A drop goes through the same plan, overwrite confirmation and cancel
@@ -931,10 +934,9 @@ struct TerminalFilesView: View {
             files.note(L("拖放已失效：无法识别的拖放内容，未发送传输。"))
             return
         }
-        let directory = files.browser(targetSide).path
         do {
-            let plan = try files.planDrop(payload, targetSide: targetSide, dropTargetDirectory: directory)
-            prepareTransfer(targetSide, plan: plan)
+            let plan = try files.planDrop(payload, targetSide: targetSide)
+            dispatchTransfer(plan)
         } catch {
             files.note(error.localizedDescription)
         }

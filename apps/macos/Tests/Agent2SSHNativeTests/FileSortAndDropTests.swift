@@ -143,20 +143,21 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
         #expect(payload.names == ["a.txt"])
         let encoded = try #require(payload.encode())
         let decoded = try #require(FileDragPayload.decode(encoded))
+        #expect(decoded.destination == files.remote.path)
         #expect(decoded.names == ["a.txt"])
         #expect(decoded.paneID == payload.paneID)
         #expect(FileDragPayload.decode(Data("not-a-payload".utf8)) == nil)
     }
 
     private func context(_ payload: FileDragPayload, files: TerminalFiles,
-                         targetSide: FileSide, dropDirectory: String = "/dest",
+                         targetSide: FileSide,
                          currentDirectory: String = "/dest",
                          sourceDirectory: String = "/src",
                          sourceEntries: [FileEntry] = [entry("a.txt", size: 5)]) -> FileDropEvaluator.Context {
         FileDropEvaluator.Context(
             payload: payload, targetPaneID: files.paneID,
             targetSessionID: files.sessionID ?? UUID(), targetRevision: files.revision ?? UUID(),
-            targetSide: targetSide, dropTargetDirectory: dropDirectory,
+            targetSide: targetSide,
             currentTargetDirectory: currentDirectory, sourceDirectory: sourceDirectory,
             sourceEntries: sourceEntries, sourceSettled: true, targetSettled: true,
             connected: true, running: false)
@@ -176,24 +177,24 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
         #expect(reason(context(payload, files: files, targetSide: .remote,
                                sourceDirectory: "/changed")) != nil)
         #expect(reason(context(payload, files: files, targetSide: .remote,
-                               dropDirectory: "/before", currentDirectory: "/after")) != nil)
+                               currentDirectory: "/after")) != nil)
 
         let otherPane = FileDragPayload(paneID: UUID(), sessionID: transport.terminal,
-            revision: transport.revision, side: .local, directory: "/src", names: ["a.txt"], host: "poc")
+            revision: transport.revision, side: .local, directory: "/src", destination: "/dest", names: ["a.txt"], host: "poc")
         #expect(reason(context(otherPane, files: files, targetSide: .remote)) != nil)
 
         let newConnection = FileDragPayload(paneID: files.paneID, sessionID: UUID(),
-            revision: UUID(), side: .local, directory: "/src", names: ["a.txt"], host: "poc")
+            revision: UUID(), side: .local, directory: "/src", destination: "/dest", names: ["a.txt"], host: "poc")
         #expect(reason(context(newConnection, files: files, targetSide: .remote)) != nil)
 
         let symlink = FileDragPayload(paneID: files.paneID, sessionID: transport.terminal,
-            revision: transport.revision, side: .local, directory: "/src",
+            revision: transport.revision, side: .local, directory: "/src", destination: "/dest",
             names: ["link"], host: "poc")
         #expect(reason(context(symlink, files: files, targetSide: .remote,
                                sourceEntries: [entry("link", kind: .symlink)])) != nil)
 
         let missing = FileDragPayload(paneID: files.paneID, sessionID: transport.terminal,
-            revision: transport.revision, side: .local, directory: "/src",
+            revision: transport.revision, side: .local, directory: "/src", destination: "/dest",
             names: ["gone.txt"], host: "poc")
         #expect(reason(context(missing, files: files, targetSide: .remote)) != nil)
 
@@ -205,6 +206,30 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
         stale.targetSessionID = transport.terminal
         stale.targetRevision = transport.revision
         #expect(reason(stale) != nil)
+    }
+
+    @Test func dragFreezesBothPathsBeforeAsyncProviderDelivery() async throws {
+        let files = TerminalFiles()
+        let transport = M02Transport()
+        files.bind(transport)
+        for side in [FileSide.local, .remote] {
+            let source = files.browser(side), target = files.browser(side.other)
+            source.load("/src") { FileListing(path: $0, entries: [entry("same.txt", size: 10)]) }
+            target.load("/dst") { FileListing(path: $0, entries: [entry("same.txt", size: 20)]) }
+            await settle(source)
+            await settle(target)
+            let payload = try #require(files.dragPayload(side, entries: source.entries, host: "poc"))
+            let plan = try files.planDrop(payload, targetSide: side.other)
+            #expect(plan.direction == side)
+            #expect(plan.source == "/src" && plan.destination == "/dst")
+            #expect(plan.entries.first?.size == 10 && plan.replacing.count == 1)
+            target.load("/other") { FileListing(path: $0, entries: []) }
+            await settle(target)
+            #expect(throws: DaemonError.self) {
+                try files.planDrop(payload, targetSide: side.other)
+            }
+        }
+        #expect(transport.requests.isEmpty)
     }
 
     @Test func droppedSelectionUsesExistingPlanAndCancelWritesNothing() async throws {
@@ -246,10 +271,10 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
         await settle(files.remote)
         // A stale payload from a previous directory is refused without dispatch.
         let stale = FileDragPayload(paneID: files.paneID, sessionID: transport.terminal,
-            revision: transport.revision, side: .local, directory: "/old-directory",
+            revision: transport.revision, side: .local, directory: "/old-directory", destination: dst.path,
             names: ["same.txt"], host: "poc")
         #expect(throws: DaemonError.self) {
-            try files.planDrop(stale, targetSide: .remote, dropTargetDirectory: dst.path)
+            try files.planDrop(stale, targetSide: .remote)
         }
         #expect(transport.requests.isEmpty)
 
@@ -258,14 +283,14 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
         files.local.selection = Set(files.local.entries.map(\.id))
         let live = try #require(files.dragPayload(.local, entries: files.local.selected, host: "poc"))
         #expect(throws: DaemonError.self) {
-            try files.planDrop(live, targetSide: .remote, dropTargetDirectory: dst.path)
+            try files.planDrop(live, targetSide: .remote)
         }
         // Directory name collision is refused by the existing plan gate.
         #expect(transport.requests.isEmpty)
 
         files.local.selection = Set([entry("same.txt").id, entry("zero.txt").id])
         let regular = try #require(files.dragPayload(.local, entries: files.local.selected, host: "poc"))
-        let plan = try files.planDrop(regular, targetSide: .remote, dropTargetDirectory: dst.path)
+        let plan = try files.planDrop(regular, targetSide: .remote)
         #expect(plan.entries.map(\.name).sorted() == ["same.txt", "zero.txt"])
         #expect(plan.replacing == Set([entry("same.txt").id]))
         #expect(transport.requests.isEmpty, "覆盖确认前与取消后都必须零写入")

@@ -111,7 +111,7 @@ enum FileEntrySort {
 /// directory were settled when it started, and which file identities were
 /// dragged. No path is ever re-derived from the current UI state.
 struct FileDragPayload: Codable, Sendable {
-    static let version = 1
+    static let version = 2
     static let typeIdentifier = "public.data"
 
     let version: Int
@@ -120,17 +120,19 @@ struct FileDragPayload: Codable, Sendable {
     let revision: UUID
     let side: FileSide
     let directory: String
+    let destination: String
     let names: [String]
     let host: String
 
     init(paneID: UUID, sessionID: UUID, revision: UUID, side: FileSide,
-         directory: String, names: [String], host: String) {
+         directory: String, destination: String, names: [String], host: String) {
         self.version = Self.version
         self.paneID = paneID
         self.sessionID = sessionID
         self.revision = revision
         self.side = side
         self.directory = directory
+        self.destination = destination
         self.names = names
         self.host = host
     }
@@ -155,8 +157,6 @@ enum FileDropEvaluator {
         var targetSessionID: UUID
         var targetRevision: UUID
         let targetSide: FileSide
-        /// The destination directory frozen when the drop was received.
-        let dropTargetDirectory: String
         /// The destination directory still shown when the gate is evaluated.
         let currentTargetDirectory: String
         let sourceDirectory: String
@@ -191,7 +191,7 @@ enum FileDropEvaluator {
         guard payload.directory.utf8.elementsEqual(context.sourceDirectory.utf8) else {
             return .rejected(L("拖放已失效：源目录已改变，未发送传输。"))
         }
-        guard context.dropTargetDirectory.utf8.elementsEqual(context.currentTargetDirectory.utf8) else {
+        guard payload.destination.utf8.elementsEqual(context.currentTargetDirectory.utf8) else {
             return .rejected(L("拖放已失效：目标目录已改变，未发送传输。"))
         }
         var resolved: [FileEntry] = []
