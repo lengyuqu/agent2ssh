@@ -12,7 +12,8 @@ struct M803LiveTests {
     @Test func receivesRealTrafficAndStopsSendingWhileApprovalIsPending() async throws {
         let settings = try DaemonSettings(environment: environment)
         let root = try fixtureRoot()
-        try #require(settings.directory.path.hasPrefix(root.path + "/local/"))
+        let expectedProfile = root.appending(path: "local/profile", directoryHint: .isDirectory)
+        try #require(settings.directory.resolvingSymlinksInPath().path == expectedProfile.resolvingSymlinksInPath().path)
         let local = Daemon(settings: settings)
         let localHealth = try await local.prepare()
         let localRevision = try #require(localHealth.revision)
