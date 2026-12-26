@@ -4,7 +4,7 @@ import Testing
 
 @Suite @MainActor
 struct RemoteServiceManagementTests {
-    private static let fixture = ProcessInfo.processInfo.environment["AGENT2SSH_M8_01_FIXTURE"]
+    private nonisolated static let fixture = ProcessInfo.processInfo.environment["AGENT2SSH_M8_01_FIXTURE"]
 
     @Test func restoredPolicyDraftRequiresTheOriginalRemoteOriginEvenWithIdenticalPolicyFiles() async throws {
         let source = ApprovalPolicyTarget(generation: UUID(), directory: "/fixture", editorSupported: true,
