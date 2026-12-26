@@ -71,6 +71,20 @@ enum ServiceMonitorAPI {
         }
     }
 
+    // Diagnostics use the existing local probe. Check the selected service
+    // through its bound path on both sides of the probe before attributing it.
+    static func diagnose(_ alias: String, local: ServiceMonitorBinding, peer: ServiceMonitorBinding) async throws
+        -> RemoteDaemonDiagnostic {
+        guard local.revision == peer.localRevision else { throw ServiceMonitorIssue.changed }
+        let before = try await peer.daemon.get(ServiceMonitorProcess.self, "/health", revision: peer.revision, timeout: 8)
+        guard before.matches(peer.health) else { throw ServiceMonitorIssue.changed }
+        let path = "/diagnostics/\(DaemonSettings.pathSegment(alias))"
+        let report = try await local.daemon.get(RemoteDaemonDiagnostic.self, path, revision: local.revision, timeout: 17)
+        let after = try await peer.daemon.get(ServiceMonitorProcess.self, "/health", revision: peer.revision, timeout: 8)
+        guard after.matches(before), report.alias == alias else { throw ServiceMonitorIssue.changed }
+        return report
+    }
+
     private static func read<Value: Sendable>(_ operation: @Sendable () async throws -> Value) async
         -> ServiceMonitorRead<Value> {
         do { return .value(try await operation()) }
