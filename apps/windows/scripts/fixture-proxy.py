@@ -32,6 +32,7 @@ class State:
         self.requests = []
         self.rules = {}
         self.upstream = None
+        self.semantic_trace = False
 
     @staticmethod
     def _normalize(spec):
@@ -70,9 +71,9 @@ class State:
             chosen["used"] += 1
             return dict(chosen)
 
-    def record(self, method, path, body_len, body_sha, action):
+    def record(self, method, path, body_len, body_sha, action, semantic=None):
         with self.lock:
-            self.requests.append({
+            row = {
                 "method": method,
                 "path": path,
                 "bytes": body_len,
@@ -81,7 +82,10 @@ class State:
                 "seconds": action.get("seconds", 0),
                 "upstream": self.upstream,
                 "at": time.time(),
-            })
+            }
+            if semantic is not None:
+                row["semantic"] = semantic
+            self.requests.append(row)
 
     def set_upstream(self, host, port):
         with self.lock:
@@ -255,6 +259,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method):
         if (self.headers.get("Upgrade") or "").lower() == "websocket":
+            if STATE.semantic_trace:
+                STATE.record(method, self.path.split("?")[0], 0, "", {"mode": "pass"}, "websocket")
             try:
                 self._tunnel_websocket()
             except OSError:
@@ -264,8 +270,15 @@ class Handler(BaseHTTPRequestHandler):
         action = STATE.action_for(self.path, method)
         mode = action.get("mode", "pass")
         digest = hashlib.sha256(body).hexdigest()
+        semantic = None
+        if STATE.semantic_trace and method == "POST" and self.path.startswith("/sftp/terminal/"):
+            try:
+                value = json.loads(body).get("operation")
+                semantic = value if value in ("list", "read") else "mutation"
+            except (ValueError, AttributeError):
+                semantic = "mutation"
         if mode == "pass" and self.path.split("?")[0] == "/events/stream":
-            STATE.record(method, self.path, len(body), digest, action)
+            STATE.record(method, self.path, len(body), digest, action, semantic)
             try:
                 self._tunnel_stream()
             except OSError:
@@ -273,7 +286,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             if mode == "respond":
-                STATE.record(method, self.path, len(body), digest, action)
+                STATE.record(method, self.path, len(body), digest, action, semantic)
                 payload = str(action.get("body", "")).encode("utf-8")
                 self.send_response(int(action.get("status", 200)))
                 self.send_header("Content-Type", str(action.get("content_type", "application/json")))
@@ -283,11 +296,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if mode in ("drop", "exact"):
                 self._upstream_call(method, body)
-                STATE.record(method, self.path, len(body), digest, action)
+                STATE.record(method, self.path, len(body), digest, action, semantic)
                 force_reset(self)
                 return
             status, reason, headers, payload = self._upstream_call(method, body)
-            STATE.record(method, self.path, len(body), digest, action)
+            STATE.record(method, self.path, len(body), digest, action, semantic)
             if mode == "delay":
                 seconds = float(action.get("seconds", 1))
                 end = time.time() + seconds
@@ -341,7 +354,10 @@ def main():
     parser.add_argument("--listen", type=int, required=True)
     parser.add_argument("--upstream", required=True, help="host:port of the real daemon")
     parser.add_argument("--control", type=int, required=True)
+    parser.add_argument("--semantic-trace", action="store_true",
+                        help="identify file reads and WebSocket opens without retaining request bodies")
     args = parser.parse_args()
+    STATE.semantic_trace = args.semantic_trace
     host, port = args.upstream.rsplit(":", 1)
     STATE.set_upstream(host, int(port))
 
