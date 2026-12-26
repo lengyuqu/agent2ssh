@@ -366,6 +366,7 @@ pub(super) async fn require_binding(
 #[derive(Debug, PartialEq, Eq)]
 enum Route<'a> {
     Health,
+    Metrics,
     Inventory,
     Hosts,
     HostPolicy(&'a str),
@@ -393,6 +394,7 @@ impl Route<'_> {
         let parts = path.split('/').collect::<Vec<_>>();
         match (method, parts.as_slice()) {
             (&Method::GET, ["health"]) => Some(Route::Health),
+            (&Method::GET, ["metrics"] | ["metrics", "trend"]) => Some(Route::Metrics),
             (&Method::GET, ["hosts"]) => Some(Route::Hosts),
             (&Method::GET, ["access"]) => Some(Route::Inventory),
             (&Method::GET, ["hosts", host, "policy"]) if path_segment(host) => {
@@ -523,6 +525,19 @@ async fn http_response(response: reqwest::Response) -> Result<Response, Failure>
     Ok((status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
 
+// Only reconstruct known query values. The trend response includes the most
+// active host aliases, so it cannot be exposed as a host-filtered aggregate.
+fn metric_path(operation: &str, query: Option<&str>) -> Result<&'static str, Failure> {
+    match (operation, query) {
+        ("metrics", None) => Ok("/metrics"),
+        ("metrics/trend", None | Some("period=24h")) => Ok("/metrics/trend?period=24h"),
+        ("metrics/trend", Some("period=7d")) => Ok("/metrics/trend?period=7d"),
+        ("metrics/trend", Some("period=30d")) => Ok("/metrics/trend?period=30d"),
+        ("metrics/trend", Some("period=all")) => Ok("/metrics/trend?period=all"),
+        _ => Err(err(StatusCode::BAD_REQUEST, "Invalid metrics selection")),
+    }
+}
+
 pub(super) async fn dispatch(
     Extension(auth): Extension<AuthContext>,
     Path((alias, registry, instance, operation)): Path<(String, String, Uuid, String)>,
@@ -543,6 +558,18 @@ pub(super) async fn dispatch(
     })?;
     let registration = Registration { alias, registry };
     let target = registration.target()?;
+    if route == Route::Metrics {
+        if target.scope.is_some() {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "Metrics require an unscoped registration",
+            ));
+        }
+        let path = metric_path(&operation, uri.query())?;
+        let snapshot = target.read(path, instance).await?;
+        registration.still_selects(&target)?;
+        return Ok(Json(snapshot).into_response());
+    }
     if route == Route::Health {
         // Keep this distinct from local daemon discovery and never start it.
         return Ok(Json(target.read("/health", instance).await?).into_response());
@@ -636,7 +663,7 @@ pub(super) async fn dispatch(
             None
         }
         Route::Tasks | Route::BatchLookup | Route::Clipboard => None,
-        Route::Health | Route::Hosts | Route::Inventory => unreachable!(),
+        Route::Health | Route::Metrics | Route::Hosts | Route::Inventory => unreachable!(),
     };
 
     // Preserve the original escaped path for aliases with characters such as
@@ -842,6 +869,25 @@ pub(super) async fn terminal_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_metrics_are_read_only_and_honor_the_period() {
+        for op in ["metrics", "metrics/trend"] {
+            assert_eq!(Route::parse(&Method::GET, op), Some(Route::Metrics));
+            assert_eq!(Route::parse(&Method::POST, op), None);
+        }
+        for period in ["24h", "7d", "30d", "all"] {
+            let query = format!("period={period}");
+            assert_eq!(
+                metric_path("metrics/trend", Some(&query)).unwrap(),
+                format!("/metrics/trend?{query}")
+            );
+        }
+        for query in ["period=weekly", "period=24h&period=7d", "other=1"] {
+            assert!(metric_path("metrics/trend", Some(query)).is_err());
+        }
+        assert!(metric_path("metrics", Some("period=7d")).is_err());
+    }
 
     #[test]
     fn remote_workflow_allows_only_workflow_routes() {

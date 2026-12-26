@@ -1772,7 +1772,7 @@ async fn health() -> Json<serde_json::Value> {
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
-                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow"],
+                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics"],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
