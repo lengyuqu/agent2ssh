@@ -140,8 +140,14 @@ function Label([string]$id) {
     if ($node = Ui $monitor $id) { $node.Current.Name } else { '' }
 }
 function Invoke-Ui($root, [string]$id) {
-    Wait-Until { ($node = Ui $root $id) -and $node.Current.IsEnabled } "Unavailable control $id"
-    (Ui $root $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $ready = @{ peer = $null }
+    Wait-Until {
+        $node = Ui $root $id
+        if (!$node -or !$node.Current.IsEnabled) { return $false }
+        $ready.peer = $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+        $null -ne $ready.peer
+    } "Unavailable control $id"
+    $ready.peer.Invoke()
 }
 function Toggle([string]$id) {
     Wait-Until { ($node = Ui $monitor $id) -and $node.Current.IsEnabled } "Unavailable toggle $id"
@@ -176,7 +182,15 @@ function Top-Windows {
         [Windows.Automation.Condition]::TrueCondition)
 }
 function Set-Value([string]$id, [string]$value) {
-    (Ui $monitor $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
+    Wait-Until {
+        $node = Ui $monitor $id
+        $edit = $null
+        if (!$node -or !$node.Current.IsEnabled -or
+            !$node.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$edit) -or
+            $edit.Current.IsReadOnly) { return $false }
+        if ($edit.Current.Value -cne $value) { $edit.SetValue($value) }
+        $edit.Current.Value -ceq $value
+    } "Unable to enter $id after service switch"
 }
 function Collection-Posts($fixture) {
     @((Relay $fixture stats).requests | Where-Object { $_.method -eq 'POST' -and $_.path -match '/health-snapshot$' })
@@ -271,7 +285,13 @@ with socketserver.ThreadingTCPServer(('127.0.0.1', int(sys.argv[1])), Silent) as
     Check (!(Ui $monitor HealthCollectionPreview).Current.IsEnabled) 'Empty selection allowed preview'
     Select-Targets 'shared-host'
     Set-Value HealthCollectionTimeout '121'
-    Check (!(Ui $monitor HealthCollectionPreview).Current.IsEnabled) 'Out of range timeout allowed preview'
+    # TextChanged runs after the UI Automation value provider returns.
+    Wait-Until {
+        $field = Ui $monitor HealthCollectionTimeout
+        $previewButton = Ui $monitor HealthCollectionPreview
+        $field -and $previewButton -and !$previewButton.Current.IsEnabled -and
+            $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq '121'
+    } 'Out of range timeout allowed preview'
     Set-Value HealthCollectionTimeout '10'
     Preview-Collection
     Invoke-Ui $monitor HealthCollectionCancel
