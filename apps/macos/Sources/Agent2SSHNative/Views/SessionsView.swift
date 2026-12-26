@@ -169,6 +169,8 @@ struct SessionsView: View {
         case .createPersistent(let host):
             changeKind(.persistent)
             beginCreation(host ?? "")
+        case .occupancy:
+            if workspace.hasSharedCapability("sessions.usage") { changeKind(.occupancy) }
         case .createResident(let environment):
             changeKind(.resident)
             beginCreation(environment ?? "local")

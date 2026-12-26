@@ -12,6 +12,8 @@
 - 标签栏分屏菜单提供单格、左右两格、上下两格、四格和自由分屏。固定布局中的空格可分配已有终端，选择已显示的终端会交换位置。「从其他标签移入」会移动原会话，来源标签为空时会关闭。超出容量的终端继续运行，可通过「隐藏的终端」找回。切回自由分屏可恢复原有分屏树。切换布局与移动会话保留 PTY 和文件任务。
 - 点击终端正文或格标题可聚焦。⌥⌘[ 和 ⌥⌘] 循环聚焦当前标签的各格。高亮边框标记当前格，键盘输入只送往该格。其余会话继续运行，切换标签或页面会保留布局、会话和各格目录。
 - ⌥⌘S 收起或显示主机侧栏。审批栏默认收起，有新请求会展开，自动展开的面板在待处理请求清空后收起。点击工具栏「审批」或按 ⌥⌘A 可随时查看请求与最近处理记录。切到活动、审计或凭据时终端继续运行。
+- 主窗口顶部可在本机与已登记的远程服务间切换。请先在「设置 → 诊断 → 远程服务」登记目标。两端 daemon 均需支持 `remote.workflow`。选择服务后，终端、文件、单机和批量执行、后台任务都使用该服务的主机目录。审批到对应服务处理。切换前核对仍在进行的操作，返回本机可继续使用原有本机标签。
+- 远程服务以终端的 SFTP 通道在 Mac 与 SSH 主机之间传送文件，每个文件最多 16 MiB。本机路径保留在 Mac 上。中断后先核对实际文件，再重新发起传输。服务实例、主机路由或登记发生变化时，重新选择并检查目标。
 - 「活动 → 会话 → 连接」显示 daemon 自动复用的连接状态、活动及已复用的通道数，空闲时显示预计回收时间。首个通道不计入自动复用次数。点「保持连接」可以沿用这条连接，侧栏、概览和拓扑只把主动保持的连接计入保持状态。关闭终端标签不影响保持连接。
 - 「活动 → 会话 → 持久终端」可选 SSH 主机、预览并创建 daemon 管理的 PTY。创建后可按 ID 定位。选中会话后，「读取一次」需确认取走共享缓冲。开启写入后，每次预览并确认一行输入，由 daemon 做策略检查和审批。写入确认表示输入已送到 PTY，命令输出可另行读取。关闭窗口后可重新打开列表查看仍由 daemon 持有的会话。
 - 「活动 → 会话 → 常驻 Shell」可选择默认本机或 daemon 列出的已启用本机环境。新建时显示环境标签，预览或执行可填写原因及变更编号。同一会话保留目录和环境变量，详情显示只读缓冲快照，执行结果展示退出码和输出。超过命令超时会结束整个 Shell，可关闭已退出的会话。使用「一次性运行」可以打开独立执行窗口。请求回复丢失时，请核对会话列表、输出或审计后再确认下一次操作。
@@ -121,6 +123,8 @@ codesign --verify --deep --strict "$app"
 apps/macos/scripts/smoke.py --app "$app"
 apps/macos/scripts/smoke.py --app "$app" --faults
 python3 -B apps/macos/scripts/sftp-smoke.py --app "$app"  # Python 需已安装 websocket-client
+python3 -B apps/macos/scripts/m5-remote-workflow.py --app "$app" --swift-live  # Python 需已安装 websocket-client
+python3 -B apps/macos/scripts/m5-terminal-layout.py --app "$app"
 /usr/bin/python3 -B apps/macos/scripts/host-smoke.py --app "$app"
 /usr/bin/python3 -B apps/macos/scripts/key-smoke.py --app "$app"
 apps/macos/scripts/smoke.py --app "$app" --ui

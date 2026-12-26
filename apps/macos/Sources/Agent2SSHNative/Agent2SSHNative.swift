@@ -659,7 +659,8 @@ struct MainWindow: View {
             workspace.mcpTaskLocation = taskID.map { McpTaskLocation(id: $0, revision: workspace.hostRevision) }
             workspace.activitySection = .jobs
             page = .activity
-        case .session:
+        case .session(let destination):
+            workspace.sessions.navigate(to: destination)
             workspace.activitySection = .sessions
             page = .activity
         case .openFiles:

@@ -114,6 +114,7 @@ enum SessionNavigation: Equatable, Sendable {
     case resident(id: String?)
     case createPersistent(host: String?)
     case createResident(environment: String?)
+    case occupancy
 }
 
 struct SessionNavigationRequest: Equatable {

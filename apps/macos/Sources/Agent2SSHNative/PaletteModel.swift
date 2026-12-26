@@ -52,7 +52,7 @@ enum PaletteDestination: Equatable {
     case binaryFile(BinaryFileEntry, host: String?, path: String? = nil)
     case executionForm(ExecutionMode, host: String?)
     case jobs(SharedJobsSection, taskID: String? = nil)
-    case session(McpSessionDestination)
+    case session(SessionNavigation)
     case openBroadcast
     case insertSnippet(Snippet)
     case searchHosts
@@ -274,14 +274,6 @@ struct McpPaletteEntry: Identifiable, Equatable, Sendable {
     var id: String { tool }
 }
 
-enum McpSessionDestination: Equatable, Sendable {
-    case persistent(id: String?)
-    case resident(id: String?)
-    case createPersistent(host: String?)
-    case createResident(environment: String?)
-    case occupancy
-}
-
 enum McpPaletteDestination: Equatable, Sendable {
     case page(ConsolePage)
     case activity(TunnelSection)
@@ -297,7 +289,7 @@ enum McpPaletteDestination: Equatable, Sendable {
     case binaryFile(BinaryFileEntry)
     case openTunnels
     case jobs(SharedJobsSection)
-    case session(McpSessionDestination)
+    case session(SessionNavigation)
     case settingsSnippets
     case settingsDiagnostics
     case settingsConfigSync
