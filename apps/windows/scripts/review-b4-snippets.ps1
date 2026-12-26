@@ -112,7 +112,8 @@ function Api([string]$path, [string]$method = 'GET', $payload) {
         $call.ContentType = 'application/json; charset=utf-8'
         $call.Body = ConvertTo-Json -InputObject $payload -Depth 18 -Compress
     }
-    Invoke-RestMethod @call
+    $response = Invoke-RestMethod @call
+    foreach ($row in $response) { $row }
 }
 function Relay([string]$operation, [hashtable]$extra = @{}) {
     $data = @{ op = $operation } + $extra
@@ -169,26 +170,33 @@ function Enabled([string]$id, $scope = $main) {
     $node = Ui $id $scope
     $node -and $node.Current.IsEnabled
 }
+function Ready-Element($scope, $condition, [string]$label) {
+    $found = @{}
+    Await {
+        $found.Node = Descendant $scope $condition
+        $found.Node -and $found.Node.Current.IsEnabled
+    } "Unavailable control $label"
+    $found.Node
+}
 function Click([string]$id, $scope = $main) {
-    Await { Enabled $id $scope } "Unavailable control $id"
-    (Ui $id $scope).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $node = Ready-Element $scope (Property id $id) $id
+    $node.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 function Dialog-Click([string]$label, $scope = $main) {
     $query = [System.Windows.Automation.AndCondition]::new(
         (Property type ([System.Windows.Automation.ControlType]::Button)), (Property name $label))
-    Await { ($node = Descendant $scope $query) -and $node.Current.IsEnabled } "Unavailable dialog action $label"
-    (Descendant $scope $query).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $node = Ready-Element $scope $query $label
+    $node.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 function Set-Field([string]$id, [string]$value, $scope = $main) {
-    Await { Enabled $id $scope } "Unavailable text field $id"
-    (Ui $id $scope).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($value)
+    $node = Ready-Element $scope (Property id $id) $id
+    $node.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($value)
 }
 function Toggle-State([string]$id) {
     (Ui $id).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState
 }
 function Set-Toggle([string]$id, [bool]$checked) {
-    Await { Enabled $id } "Unavailable toggle $id"
-    $pattern = (Ui $id).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    $pattern = (Ready-Element $main (Property id $id) $id).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
     if (($pattern.Current.ToggleState -eq 'On') -ne $checked) { $pattern.Toggle() }
 }
 function App-Windows {
@@ -199,8 +207,7 @@ function Run-Window {
     App-Windows | Where-Object { Ui 'SnippetRunHost' $_ } | Select-Object -First 1
 }
 function Select-Combo([string]$id, [string]$name, $scope = $main) {
-    Await { Enabled $id $scope } "Unavailable selector $id"
-    $combo = Ui $id $scope
+    $combo = Ready-Element $scope (Property id $id) $id
     $expander = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
     $expander.Expand()
     $query = [System.Windows.Automation.AndCondition]::new(
@@ -246,8 +253,9 @@ function Open-Run {
     Open-Snippets
     Select-ListRow SnippetList $snippetName
     Click SnippetRunSelected
-    Await { Run-Window } 'Parameter run window did not open'
-    $run = Run-Window
+    $found = @{}
+    Await { $found.Window = Run-Window; $found.Window } 'Parameter run window did not open'
+    $run = $found.Window
     Select-Combo SnippetRunHost $hostA $run
     $run
 }
