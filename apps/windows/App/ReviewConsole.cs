@@ -118,7 +118,7 @@ public sealed partial class MainWindow
         PlaybooksWindow.InvalidateForDaemonChange();
         ExecutionWindow.CloseIfOpen();
         SharedFileBatchWindow.CloseIfOpen();
-        SnippetRunWindow.CloseIfOpen();
+        SnippetRunWindow.InvalidateForDaemonChange();
         ResetManagement();
         ResetSharedJobs();
         ResetSharedSessions();

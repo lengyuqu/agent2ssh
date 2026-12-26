@@ -16,6 +16,7 @@ try
     ManagedFileBatchTests.Verify();
     CommandTests.Verify();
     B3ReviewTests.Verify();
+    SnippetEditorTests.Verify();
     return 0;
 }
 catch (Exception error)
