@@ -271,6 +271,9 @@ async fn run(s: AppState, auth: AuthContext, body: BatchBody, batch: Arc<BatchRe
     for (index, item) in body.items.into_iter().enumerate() {
         let operation = item["operation"].as_str().unwrap_or_default().to_owned();
         let item_id = item["id"].as_str().map(str::to_owned);
+        let check_write_receipt = operation == "write"
+            && item["verify"] == true
+            && (!item["expected_route"].is_null() || body.stop_on_error.is_some());
         // Only an absent host inherits the batch default. A malformed
         // explicit target must never dispatch a mutation to that default.
         let host = match item.get("host") {
@@ -365,6 +368,18 @@ async fn run(s: AppState, auth: AuthContext, body: BatchBody, batch: Arc<BatchRe
         .await;
         let mut progress = batch.progress.lock().await;
         match outcome {
+            Ok(result) if check_write_receipt && result["verified"] != true => {
+                let reason = result["verification_error"]
+                    .as_str()
+                    .unwrap_or("the write may have landed; verify the final file before retrying");
+                progress.results.push(json!({
+                    "index":index,"id":item_id,"host":host,"operation":operation,"ok":false,
+                    "status":200,"error":{"code":"sftp_write_unverified","error":reason},"result":result
+                }));
+                if body.stop_on_error == Some(true) {
+                    break;
+                }
+            }
             Ok(result) => {
                 if operation == "read" {
                     let length = result["next_offset"]

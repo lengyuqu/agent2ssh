@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the native M6-05 models with the packaged helpers and loopback OpenSSH."""
 import argparse
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -13,11 +12,6 @@ PROJECT = HERE.parent.parent.parent
 SPEC = importlib.util.spec_from_file_location("palette_fixture", HERE / "m03-palette-fixture.py")
 fixture = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(fixture)
-
-
-def file_hash(path):
-    with path.open("rb") as data:
-        return hashlib.file_digest(data, "sha256").hexdigest()
 
 
 def run(app, evidence):
@@ -50,7 +44,7 @@ def run(app, evidence):
             assert len(batches) == 1 and relay.dropped_batch_replies == 1 and len(queries) >= 2, (batches, queries)
             summary = {
                 "app": str(app),
-                "sha256": {name: file_hash(app / "Contents/Helpers" / name)
+                "sha256": {name: fixture.sha256(app / "Contents/Helpers" / name)
                            for name in ("agent2ssh", "agent2ssh-daemon", "agent2ssh-mcp")},
                 "swift_tests": 3,
                 "file_write_posts": len(writes),

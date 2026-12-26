@@ -146,6 +146,18 @@ struct OrderedSFTPItem: Encodable, Sendable {
     var contentSha256: String? = nil
     let timeoutSecs = 30
 
+    func accepts(_ row: OrderedSFTPReport.Row) -> Bool {
+        guard row.id.flatMap(UUID.init(uuidString:)) == id, row.host == host, row.operation == operation else {
+            return false
+        }
+        guard row.ok, let contentSha256 else { return true }
+        guard let result = row.result, result["verified"] == .bool(true),
+              result["replaced"] == .bool(expectedSha256 != nil),
+              let resultDigest = result["sha256"]?.stringValue else { return false }
+        if append == true { return resultDigest.utf8.count == 64 }
+        return resultDigest.lowercased() == contentSha256 && result["size"] == .int(contentSize)
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, host, operation, path, expectedRoute, action, oldPath, newPath, targetPath
         case mode, pattern, limit, maxBytes, contentBase64, expectedSha256, append, verify, timeoutSecs
@@ -197,7 +209,7 @@ struct OrderedSFTPReport: Decodable, Sendable {
         }
         guard let items else { return true }
         return total == items.count && zip(results, items).allSatisfy {
-            $0.id.flatMap(UUID.init(uuidString:)) == $1.id && $0.host == $1.host && $0.operation == $1.operation
+            $1.accepts($0)
         }
     }
 }
