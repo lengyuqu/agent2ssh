@@ -326,7 +326,7 @@ private struct ExecutionHostPicker: View {
 
             Divider()
             if model.mode == .single && !model.sshOnly {
-                LocalTargetSection(model: model)
+                LocalTargetSection(model: model, workspace: workspace)
                 Divider().padding(.vertical, 2)
             }
 
@@ -370,6 +370,7 @@ private struct ExecutionHostPicker: View {
 /// shell is missing" and must never become a runnable target.
 private struct LocalTargetSection: View {
     @Bindable var model: ExecutionModel
+    let workspace: Workspace
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -390,6 +391,9 @@ private struct LocalTargetSection: View {
                 .accessibilityIdentifier("exec-local-env-refresh")
             }
             .padding(.horizontal, 12).padding(.top, 4)
+
+            LocalEnvironmentEditorButton(workspace: workspace)
+                .padding(.horizontal, 12)
 
             if let error = model.localEnvironmentsError {
                 Text(error)
@@ -431,6 +435,8 @@ private struct LocalTargetSection: View {
                     .padding(.horizontal, 12).padding(.bottom, 2)
                     .accessibilityIdentifier("exec-local-env-none")
             }
+            ContainerCapturePicker(store: workspace.containers, model: model)
+                .padding(.horizontal, 12)
         }
     }
 

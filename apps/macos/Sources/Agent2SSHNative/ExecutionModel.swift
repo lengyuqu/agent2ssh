@@ -42,8 +42,7 @@ enum BatchResultTab: String, CaseIterable, Identifiable {
 
 /// Where a single command runs.
 ///
-/// Three cases, and the difference between the last two is the whole of PM16: a
-/// named local environment is **not** `local`. It is a different shell, a
+/// A named local environment is a different shell, a
 /// different working directory, different variables and possibly a prelude, so
 /// collapsing it into `local` would run the command somewhere the user did not
 /// choose. The associated value is the daemon's own id — `local:probe` — kept
@@ -54,6 +53,7 @@ enum SingleTarget: Hashable, Sendable {
     case host(String)
     case local
     case namedEnvironment(String)
+    case container(ContainerCaptureTarget)
 
     /// The `host` field to submit, or nil when the target is not executable.
     ///
@@ -65,6 +65,7 @@ enum SingleTarget: Hashable, Sendable {
         case .unselected: nil
         case .local: "local"
         case .namedEnvironment(let id): id
+        case .container(let target): target.host
         }
     }
 
@@ -81,14 +82,20 @@ enum SingleTarget: Hashable, Sendable {
         case .unselected: L("请重新选择目标")
         case .local: L("本机（local）")
         case .namedEnvironment(let id): L("本机环境（\(id)）")
+        case .container(let target): L("容器（\(target.name) · \(target.platform)）")
         }
+    }
+
+    var containerTarget: ContainerCaptureTarget? {
+        if case .container(let target) = self { return target }
+        return nil
     }
 
     /// Whether this target runs on the daemon's own machine.
     var isLocal: Bool {
         switch self {
         case .host, .unselected: false
-        case .local, .namedEnvironment: true
+        case .local, .namedEnvironment, .container: true
         }
     }
 }
@@ -521,6 +528,8 @@ final class ExecutionModel {
             if localEnvironments.environment(id: "local")?.available == false {
                 return L("当前无法启动此执行环境。")
             }
+        case .container:
+            if !stdinText.isEmpty { return L("容器捕获执行不接收标准输入，请清空 stdin。") }
         case .namedEnvironment(let id):
             // The environment is the daemon's, so the client cannot vouch for it
             // from memory: a deleted, renamed or invalid definition has to stop
@@ -1017,7 +1026,7 @@ final class ExecutionModel {
         do {
             switch target {
             case .unselected: return
-            case .local, .namedEnvironment:
+            case .local, .namedEnvironment, .container:
                 // A local target is classified by /risk/check, never by the
                 // SSH-only /exec/preview. A named environment passes its id so
                 // the daemon applies that host's scope and risk override — the
@@ -1156,7 +1165,8 @@ final class ExecutionModel {
             changeId: Self.parsedOptional(changeIdText),
             sideEffect: Self.parsedOptional(sideEffectText),
             source: "native",
-            expectedRoute: route
+            expectedRoute: route,
+            containerTarget: singleTarget.containerTarget
         )
     }
 
@@ -1240,7 +1250,8 @@ final class ExecutionModel {
             let phase = Self.classifyFailure(error)
             singleRun?.phase = phase
             singleRun?.failureEvidence = (error as? DaemonError)?.executionFailure
-            singleRun?.error = error.localizedDescription
+            singleRun?.error = request.containerTarget == nil
+                ? error.localizedDescription : ContainerCaptureTarget.failureMessage(error)
             singleRun?.finishedAt = Date()
         }
     }

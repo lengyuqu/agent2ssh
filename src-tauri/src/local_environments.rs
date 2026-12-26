@@ -70,6 +70,8 @@ use crate::{
 };
 
 /// File name under the config directory.
+pub mod editor;
+
 pub const ENVIRONMENTS_FILE: &str = "environments.toml";
 
 const MAX_ID_LEN: usize = 32;
@@ -79,9 +81,9 @@ const MAX_PRELUDE_LEN: usize = 4 * 1024;
 
 /// One `[[environment]]` table as written. Unknown keys are an error so a typo
 /// such as `envs` cannot leave a definition silently missing its variables.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct RawEnvironment {
+pub struct RawEnvironment {
     id: String,
     #[serde(default)]
     description: Option<String>,
