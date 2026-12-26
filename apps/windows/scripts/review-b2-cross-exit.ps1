@@ -440,6 +440,7 @@ try {
         return (Get-UiText (Get-MainWindow $app) 'ExitSummaryText')
     }
     # ---- CANCEL EXIT ----
+    Force-MainForeground $app
     [void](Get-MainWindow $app).GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     Wait-Cond { (Get-ExitSummaryText).Length -gt 20 } 'unified exit summary populated on cancel attempt' 15
     $summary1 = Get-ExitSummaryText
@@ -478,6 +479,7 @@ try {
     Log-Line 'PASS closing history overlay via CommandPanelClose restores terminal focus (FocusLabel=终端已聚焦)'
 
     # Also verify cancel with overlay CLOSED restores original terminal focus.
+    Force-MainForeground $app
     [void](Get-MainWindow $app).GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     Wait-Cond { $null -ne (Find-Ctl (Get-MainWindow $app) 'ExitSummaryText') } 'second exit summary' 15
     Invoke-Ui (Get-MainWindow $app) 'CloseButton'
@@ -485,6 +487,7 @@ try {
     Log-Line 'PASS cancel exit with no overlay restores original terminal focus'
 
     # ---- CONFIRM EXIT (with one Playbook 继续编辑 abort in between) ----
+    Force-MainForeground $app
     [void](Get-MainWindow $app).GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     Wait-Cond { $null -ne (Find-Ctl (Get-MainWindow $app) 'ExitSummaryText') } 'third exit summary' 15
     Invoke-Ui (Get-MainWindow $app) 'PrimaryButton'
@@ -505,6 +508,7 @@ try {
     Assert-True ((Get-UiText (Find-InApp $app.Id 'PlaybookDescription').Window 'PlaybookDescription') -eq 'b2x-draft-must-survive-cancel') 'draft lost after Playbook 继续编辑'
     Log-Line 'PASS confirm -> Playbook 继续编辑 aborts exit cleanly, PTY and draft retained'
 
+    Force-MainForeground $app
     [void](Get-MainWindow $app).GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     Wait-Cond { $null -ne (Find-Ctl (Get-MainWindow $app) 'ExitSummaryText') } 'fourth exit summary' 15
     Invoke-Ui (Get-MainWindow $app) 'PrimaryButton'
