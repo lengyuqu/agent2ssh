@@ -95,6 +95,7 @@ struct FileDraftRecoveryTests {
         #expect(reopened.text == "中文草稿\r\n")
         #expect(reopened.encoding.hasBOM && reopened.lineEndingLabel == "CRLF")
         #expect(reopened.isReadOnly && !reopened.canSave)
+        #expect(reopened.statusLabel == L("已恢复"))
         reopened.performPrimaryAction()
         #expect(try Data(contentsOf: fixture.file) == fixture.encoded("original\r\n"))
 

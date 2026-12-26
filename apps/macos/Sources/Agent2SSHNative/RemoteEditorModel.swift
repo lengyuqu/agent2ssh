@@ -266,7 +266,7 @@ final class RemoteDraftModel: Identifiable {
 
     var statusLabel: String {
         if let record = restoredRecord {
-            return record.attemptedSHA256 == nil ? L("只读") : L("结果待确认")
+            return record.attemptedSHA256 == nil ? L("已恢复") : L("结果待确认")
         }
         if loading { return L("正在读取…") }
         if !loaded { return L("不可编辑") }
@@ -277,7 +277,6 @@ final class RemoteDraftModel: Identifiable {
         case .failed: return L("保存失败")
         case .idle:
             if isDirty { return L("有未保存修改") }
-            if isReadOnly { return L("只读") }
             return lastSavedAt == nil ? L("未修改") : L("已保存")
         }
     }
