@@ -835,7 +835,7 @@ internal static class ManagedFileBatchTests
         await run.Execution.WaitAsync(TimeSpan.FromSeconds(10));
         Equal("finished items are excluded", 0, run.ExitItems().Count());
 
-        // Accepted maps daemon-confirmed running/paused rows; no duplicates across a resume.
+        // Accepted maps only daemon-confirmed running rows; no duplicates across a resume.
         var plan2 = Plan(1);
         var status = new Dictionary<Guid, string>();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -868,11 +868,94 @@ internal static class ManagedFileBatchTests
         run2.Pause();
         await run2.Execution.WaitAsync(TimeSpan.FromSeconds(10));
         var paused = run2.ExitItems().ToArray();
-        Equal("paused daemon record stays Accepted", ManagedBatchExitState.Accepted, paused.Single().State);
+        Equal("paused daemon record is not running", ManagedBatchExitState.Paused, paused.Single().State);
         Equal("paused transfer keeps its id", plan2.Files[0].Id.ToString("D"), paused.Single().TaskId);
 
         var batches = new ManagedFileBatches();
         Check(batches.ExitItems().Length == 0, "empty workspace has no outstanding items");
+    }
+
+    private static async Task LostReceiptsBlockWrites()
+    {
+        static Exception Lost() => new ManagementResultUnknownException(new HttpRequestException("lost reply"));
+        var plan = Plan(3);
+        var sends = new[] { new TaskCompletionSource<ManagedTransfer>(), new TaskCompletionSource<ManagedTransfer>() };
+        var reads = new[] { new TaskCompletionSource<ManagedTransfer>(), new TaskCompletionSource<ManagedTransfer>() };
+        int starts = 0, queries = 0;
+        var host = new FakeBatchHost
+        {
+            OnStart = req => ++starts <= 2 ? sends[starts - 1].Task : Task.FromResult(Snapshot(req.TransferId, "succeeded")),
+            OnGet = id => reads[queries++].Task
+        };
+        var run = new ManagedFileBatchRun(plan, 2);
+        run.Start(host);
+        Equal("both workers dispatched before losing their replies", 2, starts);
+        sends[0].SetException(Lost());
+        sends[1].SetException(Lost());
+        await WaitUntil(() => queries == 2);
+        reads[0].SetResult(Snapshot(plan.Files[0].Id, "succeeded"));
+        await WaitUntil(() => run.Rows[0].State == ManagedFileState.Succeeded);
+        reads[1].SetResult(Snapshot(plan.Files[1].Id, "unknown"));
+        await run.Execution.WaitAsync(TimeSpan.FromSeconds(5));
+        Equal("pending second receipt blocked third POST", 2, starts);
+        Equal("third item stayed queued", ManagedFileState.Waiting, run.Rows[2].State);
+
+        // An already claimed row can also be inside its asynchronous route check.
+        var pending = new TaskCompletionSource<ManagedTransfer>();
+        var routeCheck = new TaskCompletionSource();
+        int checks = 0;
+        host = new FakeBatchHost
+        {
+            OnVerify = () => ++checks == 3 ? routeCheck.Task : Task.CompletedTask,
+            OnStart = req => pending.Task,
+            OnGet = id => Task.FromResult(Snapshot(id, "unknown"))
+        };
+        run = new ManagedFileBatchRun(Plan(2), 2);
+        run.Start(host);
+        pending.SetException(Lost());
+        await WaitUntil(() => run.HasUnknown);
+        routeCheck.SetResult();
+        await run.Execution.WaitAsync(TimeSpan.FromSeconds(5));
+        Equal("post-verification check blocked a previously claimed row", 1, host.Started.Count);
+
+        foreach (bool batch in new[] { false, true })
+        {
+            var start = new TaskCompletionSource<ManagedTransfer>();
+            var pausePlan = Plan(1);
+            var id = pausePlan.Files[0].Id;
+            int lookups = 0;
+            host = new FakeBatchHost
+            {
+                OnStart = _ => start.Task,
+                OnPause = _ => Task.FromException<ManagedTransfer>(Lost()),
+                OnGet = key => { lookups++; return Task.FromResult(Snapshot(key, "paused")); }
+            };
+            run = new ManagedFileBatchRun(pausePlan, 1);
+            run.Start(host);
+            if (batch) run.Pause(); else run.PauseFile(id);
+            start.SetResult(Snapshot(id, "running"));
+            await run.Execution.WaitAsync(TimeSpan.FromSeconds(5));
+            Equal("lost pause sent once", 1, host.Paused.Count);
+            Equal("pause reconciled by GET", 1, lookups);
+            Equal("original id paused", id, host.Paused.Single());
+            Equal("recovered pause", ManagedFileState.Paused, run.Rows[0].State);
+        }
+
+        var mkdir = new TaskCompletionSource();
+        host = new FakeBatchHost { OnMkdir = _ => mkdir.Task };
+        run = new ManagedFileBatchRun(Plan(0, 1), 1);
+        run.Start(host);
+        Equal("mkdir in flight", ManagedBatchExitState.Dispatching, run.ExitItems().Single().State);
+        mkdir.SetException(Lost());
+        await run.Execution.WaitAsync(TimeSpan.FromSeconds(5));
+        var planner = new FakePlannerApi();
+        planner.Seed("host-a", "/dst/d0");
+        await run.ReconcileAsync(host, planner);
+        run.Start(host);
+        Check(run.HasUnknown && !run.CanContinue && run.DirectoryCheck != null, "existence does not prove ownership");
+        Equal("no duplicate mkdir", 1, host.Directories.Count);
+        Equal("unknown directory included in exit", ManagedBatchExitState.Unknown, run.ExitItems().Single().State);
+        Equal("unknown directory path", "/dst/d0", run.ExitItems().Single().DirectoryPath);
     }
 
     internal static void Verify()
@@ -887,6 +970,8 @@ internal static class ManagedFileBatchTests
         DirectoriesThenFilesAndFailure().GetAwaiter().GetResult();
         RateLimitAndUnknown().GetAwaiter().GetResult();
         ExitSnapshotRules().GetAwaiter().GetResult();
+        LostReceiptsBlockWrites().GetAwaiter().GetResult();
+        Console.WriteLine("PASS concurrent receipt loss, route check race, pause POST once, mkdir exit accounting");
         Console.WriteLine("PASS F25/F29 managed batches: planner trees/conflicts/exchange, concurrency 1-3 cap, " +
             "pause/resume same id, cancel unstarted, 429 backoff, lost-reply reconcile and exit snapshot");
     }

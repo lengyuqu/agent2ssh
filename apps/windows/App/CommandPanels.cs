@@ -133,6 +133,7 @@ public sealed partial class MainWindow
         commandTextCache.Clear();
 
         EnsureCommandPanelShell(mode);
+        if (commandSearchBox != null) commandSearchBox.Text = "";
         CommandPanelOverlay.Background = new SolidColorBrush(Color.FromArgb(168, 8, 12, 18));
         CommandPanelOverlay.Visibility = Visibility.Visible;
         RenderCommandPanel();
@@ -326,13 +327,14 @@ public sealed partial class MainWindow
         var body = new Grid();
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.Children.Add(header);
         Grid.SetRow(toolbar, 1); body.Children.Add(toolbar);
-        Grid.SetRow(historyHint, 1); body.Children.Add(historyHint);
-        Grid.SetRow(listScroll, 2); body.Children.Add(listScroll);
-        Grid.SetRow(footer, 3); body.Children.Add(footer);
+        Grid.SetRow(historyHint, 2); body.Children.Add(historyHint);
+        Grid.SetRow(listScroll, 3); body.Children.Add(listScroll);
+        Grid.SetRow(footer, 4); body.Children.Add(footer);
 
         toolbar.Tag = "blocksToolbar";
         historyHint.Tag = "historyHint";
@@ -372,7 +374,12 @@ public sealed partial class MainWindow
         bool blocks = commandPanelMode == TerminalCommandPanelMode.Blocks;
         foreach (var child in body.Children)
         {
-            if (child is Grid g && Equals(g.Tag, "blocksToolbar")) g.Visibility = blocks ? Visibility.Visible : Visibility.Collapsed;
+            if (child is Grid g && Equals(g.Tag, "blocksToolbar"))
+            {
+                foreach (var control in g.Children)
+                    control.Visibility = blocks || control == commandSearchBox ? Visibility.Visible : Visibility.Collapsed;
+                if (commandSearchBox != null) Grid.SetColumnSpan(commandSearchBox, blocks ? 1 : g.ColumnDefinitions.Count);
+            }
             if (child is Border b && Equals(b.Tag, "historyHint")) b.Visibility = !blocks ? Visibility.Visible : Visibility.Collapsed;
         }
         if (commandSearchBox != null)

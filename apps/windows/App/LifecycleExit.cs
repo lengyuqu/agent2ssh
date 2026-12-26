@@ -242,7 +242,7 @@ public sealed partial class MainWindow
                     return;
                 }
                 closeDialog = true;
-                if (!await PlaybooksWindow.CloseForParentAsync() || exiting || closed) return;
+                if (!await PlaybooksWindow.ConfirmParentExitAsync() || exiting || closed) return;
                 await ReleaseMainWindowForExitAsync();
                 return;
             }
@@ -255,7 +255,6 @@ public sealed partial class MainWindow
 
             closeDialog = true;
             var confirmedSnapshot = initial;
-            bool confirmed = false;
             exitConfirmations = 0;
             while (exitConfirmations < ExitConfirmationPolicy.MaxConfirmations)
             {
@@ -265,11 +264,10 @@ public sealed partial class MainWindow
                     RestoreExitCancelFocus();
                     return;
                 }
-                confirmed = true;
 
                 // Preserve Playbook's own draft / unknown-run confirmation. If the operator chooses
                 // 继续编辑/继续查看, nothing has been released and no state is lost.
-                if (!await PlaybooksWindow.CloseForParentAsync())
+                if (!await PlaybooksWindow.ConfirmParentExitAsync())
                 {
                     SetExitStatusText("已保留 Playbook 草稿或确认状态，本次未退出。");
                     Root.Focus(FocusState.Programmatic);
@@ -277,12 +275,20 @@ public sealed partial class MainWindow
                 }
 
                 var current = CollectExitSnapshot();
-                if (!ExitConfirmationPolicy.NeedsReconfirm(confirmedSnapshot, current)) break;
-                confirmedSnapshot = current;
+                switch (ExitConfirmationPolicy.AfterConfirmation(confirmedSnapshot, current, exitConfirmations))
+                {
+                    case ExitConfirmationPolicy.Action.Release:
+                        await ReleaseMainWindowForExitAsync();
+                        return;
+                    case ExitConfirmationPolicy.Action.CancelExit:
+                        SetExitStatusText("退出期间任务状态再次变化，已保留工作区。请核对后重新退出。");
+                        RestoreExitCancelFocus();
+                        return;
+                    case ExitConfirmationPolicy.Action.AskAgain:
+                        confirmedSnapshot = current;
+                        break;
+                }
             }
-
-            if (!confirmed || exiting || closed) return;
-            await ReleaseMainWindowForExitAsync();
         }
         catch (Exception ex)
         {
@@ -339,11 +345,13 @@ public sealed partial class MainWindow
                 ManagedBatchExitState.Queued => ManagedQueueStage.Queued,
                 ManagedBatchExitState.Dispatching => ManagedQueueStage.Dispatching,
                 ManagedBatchExitState.Accepted => ManagedQueueStage.Accepted,
+                ManagedBatchExitState.Paused => ManagedQueueStage.Paused,
+                ManagedBatchExitState.Failed => ManagedQueueStage.Failed,
                 _ => ManagedQueueStage.Unknown
             };
             bool isDir = item.TaskId.Contains(":dir:", StringComparison.Ordinal);
             string shortId = item.TaskId.Length > 8 ? item.TaskId.Substring(0, 8) : item.TaskId;
-            string label = isDir ? $"目录准备 {shortId}" : $"托管传输 {shortId}";
+            string label = isDir ? $"目录准备 {item.DirectoryPath ?? shortId}" : $"托管传输 {shortId}";
             list.Add(new ManagedQueueExitEntry(item.TaskId, label, stage, 1, item.DaemonInstance));
         }
         return list;
@@ -354,9 +362,8 @@ public sealed partial class MainWindow
         if (closed || exiting) return;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            // Agent B's overlay routes keys through Root.PreviewKeyDown -> CommandPanelPreviewKey
-            // while terminal input holds focus; CommandPanelSearch is collapsed in History mode.
             if (closed || exiting || remotePage) return;
+            if (commandPanelMode != null && commandSearchBox?.Focus(FocusState.Programmatic) == true) return;
             FocusTerminal();
         });
     }

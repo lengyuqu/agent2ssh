@@ -92,15 +92,13 @@ public sealed partial class PlaybooksWindow : Window
 
     internal static bool BlocksParentClose => open is { } window && (window.HasUnsavedDraft || window.HasActiveOperation || window.noticeUnknown);
 
-    internal static async Task<bool> CloseForParentAsync()
+    internal static async Task<bool> ConfirmParentExitAsync()
     {
         if (open is not { } window) return true;
         if (window.HasActiveOperation) { window.SetResult("剧本操作或确认进行中，请先完成后再退出。"); window.Activate(); return false; }
-        if (!await window.ConfirmClose()) return false;
-        window.allowClose = true;
-        window.Close();
-        if (ReferenceEquals(open, window)) open = null;
-        return true;
+        // The main window may still need another confirmation. Leave the draft intact
+        // until ReleaseMainWindowForExitAsync commits the final exit.
+        return await window.ConfirmClose() && ReferenceEquals(window, open) && !window.HasActiveOperation;
     }
 
     internal static void InvalidateForDaemonChange()

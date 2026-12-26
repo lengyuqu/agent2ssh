@@ -133,6 +133,18 @@ internal static class LifecycleTests
         Check(ExitConfirmationPolicy.NeedsReconfirm(LifecycleCollector.Build([pty1]),
             LifecycleCollector.Build([pty1 with { Impact = ExitImpact.ResultUnknown, Detail = "已发送未回复" }])), "impact upgrade re-prompts");
         Equal("bounded re-confirm rounds", 2, ExitConfirmationPolicy.MaxConfirmations);
+        ExitStateSnapshot Count(int n) => LifecycleCollector.Build([pty1 with { Count = n }]);
+        Equal("first change prompts again", ExitConfirmationPolicy.Action.AskAgain,
+            ExitConfirmationPolicy.AfterConfirmation(Count(1), Count(2), 1));
+        Equal("more work at the cap preserves the window", ExitConfirmationPolicy.Action.CancelExit,
+            ExitConfirmationPolicy.AfterConfirmation(Count(2), Count(3), 2));
+        Equal("stable final round can exit", ExitConfirmationPolicy.Action.Release,
+            ExitConfirmationPolicy.AfterConfirmation(Count(2), Count(2), 2));
+        foreach (var stage in new[] { ManagedQueueStage.Paused, ManagedQueueStage.Failed })
+        {
+            var entry = new ManagedQueueExitEntry("item", "transfer", stage).ToExitItem("test");
+            Equal("inactive transfer is not running", ExitImpact.ObservationOnly, entry.Impact);
+        }
     }
 
     private static void ManagedQueueBridge()

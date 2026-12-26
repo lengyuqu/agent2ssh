@@ -613,7 +613,7 @@ public sealed partial class MainWindow
                     int concurrency = Math.Clamp(concurrencyBox.SelectedIndex + 1, 1, 3);
                     started = managedBatches.CreateAndStart(plan, concurrency, host);
                 }, CancellationToken.None);
-            if (!accepted || started == null) 
+            if (!accepted || started == null)
             {
                 if (!accepted) ReportFileStatus(tab, "已取消，未派发任何文件");
                 return;
@@ -715,7 +715,8 @@ public sealed partial class MainWindow
     {
         if (sender is not Button { Tag: Guid id } || BatchById(id) is not { } run ||
             run.Host is not { } host || run.Reconciling) return;
-        await run.ReconcileAsync(host);
+        var planner = client == null ? null : new WindowManagedFilePlannerApi(this, client, run.Plan.Revision);
+        await run.ReconcileAsync(host, planner);
         PublishManagedBatchUi();
     }
 
@@ -764,7 +765,8 @@ public sealed partial class MainWindow
         FileBatchStrip.Visibility = Visibility.Visible;
         var host = run.Host as WindowManagedBatchHost;
         bool hostUsable = host == null || (host.Available && host.IsRevisionCurrent(run.Plan.Revision));
-        string state = run.HasUnknown ? "结果未知，仅可按原记录查询"
+        string state = run.UnconfirmedDirectory != null ? run.Error + " " + run.DirectoryCheck
+            : run.HasUnknown ? "结果未知，仅可按原记录查询"
             : run.Running ? (run.PauseRequested ? "正在请求暂停" : "运行中")
             : !hostUsable ? "原 daemon 实例已变化，未派发项不会继续；已派发项按原 transfer_id 查询"
             : run.Error != null ? $"已停止 · {run.Error}"
@@ -905,6 +907,7 @@ public sealed partial class MainWindow
         bool hostCurrent = host == null || (host.Available && host.IsRevisionCurrent(plan.Revision));
         string runState = run.Running ? (run.PauseRequested ? "正在请求暂停" : "运行中")
             : run.Reconciling ? "正在查询状态"
+            : run.UnconfirmedDirectory != null ? run.Error + " " + run.DirectoryCheck
             : run.HasUnknown ? "结果未知，只查询原传输 ID，不自动重发"
             : !hostCurrent ? "原 daemon 实例已变化，未派发项已停止"
             : run.Error != null ? $"已停止 · {run.Error}"
@@ -929,6 +932,7 @@ public sealed partial class MainWindow
         view.CancelRemaining.IsEnabled = run.Running && !run.CancelRequested;
         view.ContinueAll.Visibility = run.CanContinue ? Visibility.Visible : Visibility.Collapsed;
         view.ContinueAll.IsEnabled = run.CanContinue && hostCurrent;
+        view.Reconcile.Content = run.UnconfirmedDirectory != null ? "只读核对目录" : "核对结果";
         view.Reconcile.Visibility = run.HasUnknown ? Visibility.Visible : Visibility.Collapsed;
         view.Reconcile.IsEnabled = run.HasUnknown && !run.Running && !run.Reconciling && hostCurrent;
         view.Remove.Visibility = !run.Running ? Visibility.Visible : Visibility.Collapsed;

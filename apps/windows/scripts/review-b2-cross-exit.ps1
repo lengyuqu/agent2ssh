@@ -410,8 +410,7 @@ try {
     Log-Line 'cross-host copy batch started from b2-one -> b2-two'
 
     # 6) Open command history search overlay on main window (Agent B F21).
-    # In History mode CommandPanelSearch toolbar is intentionally Collapsed; panel visibility is
-    # asserted via CommandPanelClose and CommandPanelTitle (same convention as B's test-commands.ps1).
+    # Keep history search usable through cancellation of the parent dialog.
     function Test-HistoryOverlayOpen {
         $m = Get-MainWindow $app
         $close = Find-Ctl $m 'CommandPanelClose'
@@ -466,11 +465,14 @@ try {
     $main = Get-MainWindow $app
     Assert-True ((Get-UiText $main 'Bytes') -eq '已收到远端输出') 'PTY lost after cancelling exit'
     Assert-True (Test-HistoryOverlayOpen) 'history search overlay closed on cancel exit'
-    Wait-Cond { (Get-UiText (Get-MainWindow $app) 'FocusLabel') -eq '终端已聚焦' } "terminal focus not restored after cancel with overlay open (actual=$(Get-UiText (Get-MainWindow $app) 'FocusLabel'))" 12
+    Wait-Cond {
+        $search = Find-Ctl (Get-MainWindow $app) 'CommandPanelSearch'
+        $search -and !$search.Current.IsOffscreen -and $search.Current.HasKeyboardFocus
+    } 'history search field did not regain focus after exit cancellation' 12
     $pbNow = Find-InApp $app.Id 'PlaybookDescription'
     Assert-True ($null -ne $pbNow -and (Get-UiText $pbNow.Window 'PlaybookDescription') -eq 'b2x-draft-must-survive-cancel') 'Playbook draft lost after cancel exit'
     Assert-True ([int](Test-DaemonHealth).pid -eq $daemonPid) 'daemon changed after cancel exit'
-    Log-Line 'PASS cross cancel exit: summary covers PTY splits/queue/draft/daemon note, zero state loss, search overlay kept and terminal focus restored'
+    Log-Line 'PASS cross cancel exit: summary covers PTY splits/queue/draft/daemon note, zero state loss, search overlay kept and search focus restored'
 
     # Agent B: closing history overlay via its own close control restores terminal focus.
     Invoke-Ui (Get-MainWindow $app) 'CommandPanelClose'

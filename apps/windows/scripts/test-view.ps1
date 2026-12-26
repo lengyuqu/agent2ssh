@@ -804,7 +804,7 @@ if ($ResumeFaultFixture) {
     $realAddr = $env:AGENT2SSH_DAEMON_ADDR
     if (!$realAddr -or !$env:AGENT2SSH_CONFIG_DIR) { throw 'ResumeFaultFixture needs the isolated fixture environment' }
     $cli = Join-Path (Split-Path $path -Parent) 'tools/agent2ssh.exe'
-    & $cli daemon start | Out-Null
+    & $cli daemon start
     if ($LASTEXITCODE -ne 0) { throw 'Could not start the fault fixture daemon' }
     $health = $null
     for ($i = 0; $i -lt 80 -and !$health; $i++) {
@@ -813,7 +813,7 @@ if ($ResumeFaultFixture) {
     }
     if (!$health -or !$health.ok) { throw 'Fault fixture daemon did not become healthy' }
     $proxyPort = 0; $ctrlPort = 0
-    while ($proxyPort -eq 0 -or $proxyPort -eq $ctrlPort) {
+    while ($proxyPort -eq 0 -or $ctrlPort -eq 0 -or $proxyPort -eq $ctrlPort) {
         $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         $listener.Start()
         try { $free = $listener.LocalEndpoint.Port } finally { $listener.Stop() }

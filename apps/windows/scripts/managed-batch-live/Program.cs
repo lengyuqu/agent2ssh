@@ -440,10 +440,17 @@ internal static class Program
         Check(pauseRow != null, "download found a running file with real progress to pause");
         if (pauseRow == null) return;
         var pausedId = pauseRow.Id;
+        string pausePath = $"/transfers/{pausedId:D}/pause";
+        await ProxyCall(env, "set", new { rules = new Dictionary<string, object>
+        {
+            [pausePath] = new { mode = "drop", method = "POST", times = 8 }
+        } });
         run.PauseFile(pausedId);
         await WaitUntil(() => pauseRow.State == ManagedFileState.Paused, 20000, "download paused");
         Check(pauseRow.Transfer?.Status == "paused", $"download row paused in the daemon (status={pauseRow.Transfer?.Status})");
         await run.Execution.WaitAsync(TimeSpan.FromSeconds(40));
+        Check(ProxyCount(env, "POST", pausePath) == 1, "lost pause response produced exactly one pause POST");
+        await ProxyCall(env, "reset", new { rules = true });
         Check(run.CanContinue && !run.Running, "download batch waits for the paused file while others finished");
         int doneBefore = run.Rows.Count(row => row.State == ManagedFileState.Succeeded);
         Check(doneBefore >= 1 && doneBefore < run.Rows.Count,
@@ -800,6 +807,61 @@ internal static class Program
 
     // ── Scenario 5: lost receipt, duplicate start, unknown, marked 429 ──────────
 
+    private static async Task ConcurrentLostReplies(LiveEnv env, DaemonClient client, SharedHostRoute route,
+        Guid revision, string instance)
+    {
+        string tag = NewToken();
+        string root = Path.Combine(env.Work, tag);
+        var entries = Enumerable.Range(0, 3).Select(i =>
+        {
+            string name = $"proof-{tag}-{i}.bin";
+            WritePayload(Path.Combine(root, name), 4096, i + 21);
+            return new TerminalFileEntry(name, "regular", 4096, 1700000000);
+        }).ToArray();
+        var planner = new LivePlannerApi(client, revision);
+        var source = new ManagedFileBatchSource(ManagedFileEndpoint.Local, root, entries, revision, instance);
+        var target = ManagedFileEndpoint.Remote(route);
+        var plan = await ManagedFilePlanner.BuildAsync(planner, source, target, env.RemoteRoot, CancellationToken.None);
+        string first = $"/transfers/{plan.Files[0].Id:D}", second = $"/transfers/{plan.Files[1].Id:D}";
+        var host = new LiveBatchHost(client, () => client, revision);
+        await ProxyCall(env, "reset", new { rules = true });
+        await ProxyCall(env, "set", new { rules = new Dictionary<string, object>
+        {
+            ["/transfers"] = new { mode = "drop", method = "POST", times = 2 },
+            [first] = new { mode = "delay", method = "GET", seconds = 1, times = 1 },
+            [second] = new { mode = "respond", method = "GET", status = 503, body = "unavailable", times = 12 }
+        } });
+        var run = new ManagedFileBatchRun(plan, 2);
+        run.Start(host);
+        await run.Execution.WaitAsync(TimeSpan.FromSeconds(35));
+        var listing = await client.ListRemoteTerminalFiles(env.HostA, env.RemoteRoot, CancellationToken.None);
+        Check(ProxyCount(env, "POST", "/transfers") == 2 && ProxyCount(env, "GET", second) > 0 &&
+            run.Rows[0].State == ManagedFileState.Succeeded && run.Rows[1].State == ManagedFileState.Unknown &&
+            run.Rows[2].State == ManagedFileState.Waiting && !listing.Entries.Any(e => e.Name == entries[2].Name),
+            "concurrent lost replies blocked third POST and remote file until both receipts are known");
+
+        string dir = $"empty-{tag}";
+        Directory.CreateDirectory(Path.Combine(root, dir));
+        var empty = new ManagedFileBatchSource(ManagedFileEndpoint.Local, root,
+            [new TerminalFileEntry(dir, "directory", null, 1700000000)], revision, instance);
+        var mkdir = await ManagedFilePlanner.BuildAsync(planner, empty, target, env.RemoteRoot, CancellationToken.None);
+        await ProxyCall(env, "reset", new { rules = true });
+        await ProxyCall(env, "set", new { rules = new Dictionary<string, object>
+        {
+            ["/sftp/mkdir"] = new { mode = "drop", method = "POST", times = 1 }
+        } });
+        var directoryRun = new ManagedFileBatchRun(mkdir, 1);
+        directoryRun.Start(host);
+        await directoryRun.Execution.WaitAsync(TimeSpan.FromSeconds(30));
+        await directoryRun.ReconcileAsync(host, planner);
+        listing = await client.ListRemoteTerminalFiles(env.HostA, env.RemoteRoot, CancellationToken.None);
+        Check(ProxyCount(env, "POST", "/sftp/mkdir") == 1 && listing.Entries.Any(e => e.Name == dir) &&
+            directoryRun.HasUnknown && !directoryRun.CanContinue &&
+            directoryRun.ExitItems().Single().State == ManagedBatchExitState.Unknown,
+            "lost mkdir reply retained unknown exit entry after read-only directory inspection");
+        await ProxyCall(env, "reset", new { rules = true });
+    }
+
     private static async Task LostReplyAndUnknown(LiveEnv env, DaemonClient client, SharedHostRoute routeA,
         Guid revision, string daemonInstance)
     {
@@ -1102,6 +1164,7 @@ internal static class Program
             await ParallelDownload(env, client, routeA, revision, daemonInstance, uploaded);
             await CrossHostCopy(env, client, routeA, routeB, revision, daemonInstance);
             await FaultCutAndResume(env, client, routeA, routeB, revision, daemonInstance);
+            await ConcurrentLostReplies(env, client, routeA, revision, daemonInstance);
             await LostReplyAndUnknown(env, client, routeA, revision, daemonInstance);
             await OldCapability(env, client, routeA, revision, daemonInstance);
             await DaemonRestart(env, client, routeA, revision, daemonInstance);

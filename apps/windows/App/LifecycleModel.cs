@@ -85,7 +85,7 @@ internal static class ExitImpactInfo
     };
 }
 
-internal enum ManagedQueueStage { Queued, Dispatching, Accepted, Unknown }
+internal enum ManagedQueueStage { Queued, Dispatching, Accepted, Unknown, Paused, Failed }
 
 /// <summary>
 /// Pure bridge shape for Agent A's parallel managed transfer queue. WA04's own branch compiles
@@ -108,6 +108,13 @@ internal sealed record ManagedQueueExitEntry(string Id, string Label, ManagedQue
                 ExitImpact.InterruptsLocal, "正在派发中；退出会中断本地派发循环，已发出的部分不会自动重发。", itemInstance),
             ManagedQueueStage.Accepted => new ExitStateItem(ExitSubject.ManagedParallelTransfer, Id, label, count,
                 ExitImpact.DaemonManagedContinues, "已被 daemon 接收的托管传输继续运行，重开客户端后可按任务 ID 查询。", itemInstance),
+            ManagedQueueStage.Paused => new ExitStateItem(ExitSubject.ManagedParallelTransfer, Id, label, count,
+                ExitImpact.ObservationOnly, "已暂停，退出后不会自动继续。", itemInstance),
+            ManagedQueueStage.Failed => new ExitStateItem(ExitSubject.ManagedParallelTransfer, Id, label, count,
+                ExitImpact.ObservationOnly, "传输失败，退出后不会自动重试。", itemInstance),
+            _ when Id.Contains(":dir:", StringComparison.Ordinal) =>
+                new ExitStateItem(ExitSubject.ManagedParallelTransfer, Id, label, count,
+                    ExitImpact.ResultUnknown, "目录可能已经创建，请在退出前核对目标路径。不会自动重建。", itemInstance),
             _ => new ExitStateItem(ExitSubject.ManagedParallelTransfer, Id, label, count,
                 ExitImpact.ResultUnknown, "提交结果未知；不会自动重发，请在重开后按任务/批次 ID 只读核对。", itemInstance)
         };
@@ -230,6 +237,14 @@ internal static class LifecycleCollector
 /// </summary>
 internal static class ExitConfirmationPolicy
 {
+    internal enum Action { Release, AskAgain, CancelExit }
+
+    internal static Action AfterConfirmation(ExitStateSnapshot confirmed, ExitStateSnapshot current, int round)
+    {
+        if (!NeedsReconfirm(confirmed, current)) return Action.Release;
+        return round < MaxConfirmations ? Action.AskAgain : Action.CancelExit;
+    }
+
     internal const int MaxConfirmations = 2;
 
     internal static bool NeedsReconfirm(ExitStateSnapshot confirmed, ExitStateSnapshot current)

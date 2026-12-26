@@ -102,20 +102,19 @@ internal sealed class ManagedFileRow(ManagedFileUnit unit)
 }
 
 /// <summary>The read-only exit-protection view of the queue. Agent C consumes this through
-/// MainWindow.GetManagedBatchExitState(). The four states are mutually exclusive:
-/// Queued (local only, never sent to the daemon), Dispatching (a start request is in flight),
-/// Accepted (the daemon confirmed a record; it keeps running and can be paused/resumed there),
-/// Unknown (a reply was lost or an outcome cannot be read; only the original id may be queried).</summary>
+/// MainWindow.GetManagedBatchExitState(). Only confirmed running work is labelled Accepted.</summary>
 internal enum ManagedBatchExitState
 {
     Queued,
     Dispatching,
     Accepted,
-    Unknown
+    Unknown,
+    Paused,
+    Failed
 }
 
 internal sealed record ManagedBatchExitItem(string TaskId, string BatchId, string DaemonInstance,
-    ManagedBatchExitState State);
+    ManagedBatchExitState State, string? DirectoryPath = null);
 
 internal sealed record ManagedBatchExitSnapshot(long Version, ManagedBatchExitItem[] Items);
 
@@ -278,9 +277,9 @@ internal sealed class ManagedFileBatchRun
     private readonly HashSet<Guid> pausingFiles = [];
     private readonly object claimLock = new();
     private Task? execution;
-    /// <summary>True while a lost reply is being reconciled with the original id. New rows are
-    /// not claimed until that outcome is known, so an uncertain dispatch cannot race ahead.</summary>
-    private bool uncertain;
+    private bool creatingDirectory;
+    internal string? UnconfirmedDirectory { get; private set; }
+    internal string? DirectoryCheck { get; private set; }
 
     /// <summary>Atomically takes the next queued row and marks it dispatching, so two workers can
     /// never pick the same unit even when continuations run concurrently.</summary>
@@ -322,7 +321,7 @@ internal sealed class ManagedFileBatchRun
 
     internal int Completed => rows.Count(row => row.State == ManagedFileState.Succeeded) + CreatedDirectories;
     internal int ActiveCount => rows.Count(row => row.State is ManagedFileState.Submitting or ManagedFileState.Running);
-    internal bool HasUnknown => rows.Any(row => row.State == ManagedFileState.Unknown);
+    internal bool HasUnknown => UnconfirmedDirectory != null || rows.Any(row => row.State == ManagedFileState.Unknown);
     internal bool HasPending => (!CancelRequested && CreatedDirectories < Plan.Directories.Length) ||
         rows.Any(row => row.State is ManagedFileState.Waiting or ManagedFileState.Failed or ManagedFileState.Paused);
     internal bool CanContinue => !Running && !Reconciling && HasPending && !HasUnknown && !Abandoned;
@@ -350,7 +349,6 @@ internal sealed class ManagedFileBatchRun
         Host = host;
         PauseRequested = false;
         CancelRequested = false;
-        uncertain = false;
         Error = null;
         Running = true;
         execution = Execute(host);
@@ -407,7 +405,7 @@ internal sealed class ManagedFileBatchRun
     internal void StopScheduling() => Abandoned = true;
 
     private bool CanKeepScheduling(IManagedFileBatchHost host) =>
-        !PauseRequested && !CancelRequested && !Abandoned && !uncertain && host.Available &&
+        !PauseRequested && !CancelRequested && !Abandoned && host.Available &&
         host.IsRevisionCurrent(Plan.Revision) && !HasUnknown;
 
     private async Task Execute(IManagedFileBatchHost host)
@@ -460,9 +458,27 @@ internal sealed class ManagedFileBatchRun
             {
                 await host.VerifyRoutesAsync(Plan.Routes, Plan.Revision, CancellationToken.None);
                 if (!CanKeepScheduling(host)) return false;
-                await host.CreateDirectoryAsync(Plan.Destination, Plan.Directories[CreatedDirectories],
-                    Plan.Revision, CancellationToken.None);
-                return true;
+                string path = Plan.Directories[CreatedDirectories];
+                creatingDirectory = true;
+                host.OnBatchChanged();
+                try
+                {
+                    await host.CreateDirectoryAsync(Plan.Destination, path, Plan.Revision, CancellationToken.None);
+                    return true;
+                }
+                catch (Exception ex) when (ex is ManagementResultUnknownException or DaemonInstanceChangedException
+                    or OperationCanceledException)
+                {
+                    // No receipt ID for mkdir. A listing can show presence, never who created it.
+                    UnconfirmedDirectory = path;
+                    Abandoned = true;
+                    Error = $"目录创建结果未知：{path}。请核对目标，原批次不会再次创建目录。";
+                    return false;
+                }
+                finally
+                {
+                    creatingDirectory = false;
+                }
             }
             catch (TerminalFileRateLimitException failure)
             {
@@ -500,8 +516,7 @@ internal sealed class ManagedFileBatchRun
             try
             {
                 await host.VerifyRoutesAsync(Plan.Routes, Plan.Revision, CancellationToken.None);
-                if (PauseRequested || CancelRequested || Abandoned || !host.Available ||
-                    !host.IsRevisionCurrent(Plan.Revision))
+                if (!CanKeepScheduling(host))
                 {
                     row.State = CancelRequested ? ManagedFileState.Cancelled : ManagedFileState.Waiting;
                     return;
@@ -516,44 +531,25 @@ internal sealed class ManagedFileBatchRun
                 host.OnBatchChanged();
                 await Observe(host, row);
             }
-            catch (OperationCanceledException) when (PauseRequested || CancelRequested || Abandoned ||
-                pausingFiles.Contains(unit.Id) || !host.Available || !host.IsRevisionCurrent(Plan.Revision))
+            catch (OperationCanceledException) when (!CanKeepScheduling(host) || pausingFiles.Contains(unit.Id))
             {
                 bool individualPause = pausingFiles.Remove(unit.Id);
                 row.State = CancelRequested ? ManagedFileState.Cancelled
                     : individualPause || previous != null ? ManagedFileState.Paused : ManagedFileState.Waiting;
             }
-            catch (ManagementResultUnknownException error)
+            catch (Exception error) when (error is ManagementResultUnknownException ||
+                (previous != null && error is DaemonApiException { StatusCode: HttpStatusCode.Conflict }))
             {
-                // The reservation may have succeeded. Query this receipt, never manufacture a
-                // second file transfer with the same id. While the outcome is being read, no
-                // other worker may dispatch a new row.
-                uncertain = true;
-                ManagedTransfer? recovered;
-                try { recovered = await Recover(host, unit.Id); }
-                finally { uncertain = false; }
-                if (recovered != null)
-                {
-                    Apply(recovered, row);
-                    host.OnBatchChanged();
-                    await Observe(host, row);
-                }
-                else MarkUnknown(row, error.Message);
-            }
-            catch (DaemonApiException error) when (previous != null && error.StatusCode == HttpStatusCode.Conflict)
-            {
-                // A retry of an existing id answered 409: read what the daemon already knows.
+                // Each unresolved receipt independently blocks new writes. Resolving one
+                // row must never clear another worker's outstanding reservation.
+                MarkUnknown(row, error.Message);
+                host.OnBatchChanged();
                 var recovered = await Recover(host, unit.Id);
                 if (recovered != null)
                 {
                     Apply(recovered, row);
                     host.OnBatchChanged();
                     await Observe(host, row);
-                }
-                else
-                {
-                    row.State = ManagedFileState.Failed;
-                    row.Error = error.Message;
                 }
             }
             catch (Exception error)
@@ -571,8 +567,8 @@ internal sealed class ManagedFileBatchRun
         int waits = 0;
         while (true)
         {
-            if (PauseRequested || CancelRequested || Abandoned || pausingFiles.Contains(unit.Id) ||
-                !host.Available || !host.IsRevisionCurrent(Plan.Revision))
+            // Recheck after every await, including route verification after a 429.
+            if (!CanKeepScheduling(host) || pausingFiles.Contains(unit.Id))
                 throw new OperationCanceledException();
             try
             {
@@ -611,10 +607,9 @@ internal sealed class ManagedFileBatchRun
     internal static int RecoverDelayMs = 500;
     internal static int ObservePollMs = 350;
 
-    private async Task Observe(IManagedFileBatchHost host, ManagedFileRow row)
+    private async Task Observe(IManagedFileBatchHost host, ManagedFileRow row, bool readOnly = false)
     {
-        bool pauseSent = false;
-        int failures = 0;
+        bool pauseSent = readOnly;
         while (row.State == ManagedFileState.Running && !Abandoned)
         {
             if (!host.IsRevisionCurrent(Plan.Revision) || !host.Available)
@@ -626,25 +621,26 @@ internal sealed class ManagedFileBatchRun
             {
                 if ((PauseRequested || pausingFiles.Contains(row.Id)) && !pauseSent)
                 {
-                    var response = await host.PauseTransferAsync(row.Id, Plan.Revision, CancellationToken.None);
+                    // Consume the intent before the write. A missing response permits
+                    // only GETs, even when the user later reconciles this row.
                     pauseSent = true;
-                    Apply(response, row);
+                    pausingFiles.Remove(row.Id);
+                    Apply(await host.PauseTransferAsync(row.Id, Plan.Revision, CancellationToken.None), row);
                 }
                 else
                 {
-                    var response = await host.GetTransferAsync(row.Id, Plan.Revision, CancellationToken.None);
-                    Apply(response, row);
+                    Apply(await host.GetTransferAsync(row.Id, Plan.Revision, CancellationToken.None), row);
                 }
-                failures = 0;
             }
             catch (Exception error)
             {
-                failures++;
-                if (failures >= 8)
-                {
-                    MarkUnknown(row, error.Message);
-                    return;
-                }
+                // Do not release the slot or let another worker dispatch until a GET
+                // resolves this row. In particular a lost pause response is not retried.
+                MarkUnknown(row, error.Message);
+                host.OnBatchChanged();
+                var recovered = await Recover(host, row.Id);
+                if (recovered == null) return;
+                Apply(recovered, row);
             }
             host.OnBatchChanged();
             if (row.State == ManagedFileState.Running) await Task.Delay(ObservePollMs);
@@ -680,7 +676,7 @@ internal sealed class ManagedFileBatchRun
 
     /// <summary>Re-reads the daemon's transfer records for unknown rows. Never sends a start or
     /// resume request; only GET /transfers/{id}.</summary>
-    internal async Task ReconcileAsync(IManagedFileBatchHost host)
+    internal async Task ReconcileAsync(IManagedFileBatchHost host, IManagedFilePlannerApi? planner = null)
     {
         if (!HasUnknown || Running || Reconciling || !host.IsRevisionCurrent(Plan.Revision) || !host.Available)
             return;
@@ -688,6 +684,17 @@ internal sealed class ManagedFileBatchRun
         host.OnBatchChanged();
         try
         {
+            if (UnconfirmedDirectory is { } path && planner != null)
+            {
+                try
+                {
+                    await host.VerifyRoutesAsync(Plan.Routes, Plan.Revision, CancellationToken.None);
+                    await ManagedFilePlanner.ListAsync(planner, Plan.Destination, path, Plan.Revision, CancellationToken.None);
+                    DirectoryCheck = "目录当前可读，无法确认由本次创建。请核对内容后重新规划。";
+                }
+                catch (Exception ex) { DirectoryCheck = $"无法核实目录：{ex.Message}"; }
+                return;
+            }
             foreach (var row in rows.Where(row => row.State == ManagedFileState.Unknown).ToArray())
             {
                 var recovered = await Recover(host, row.Id);
@@ -698,8 +705,8 @@ internal sealed class ManagedFileBatchRun
                 {
                     Running = true;
                     host.OnBatchChanged();
-                    await Observe(host, row);
-                    Running = false;
+                    try { await Observe(host, row, readOnly: true); }
+                    finally { Running = false; }
                 }
             }
         }
@@ -716,20 +723,25 @@ internal sealed class ManagedFileBatchRun
     internal IEnumerable<ManagedBatchExitItem> ExitItems()
     {
         string batch = Plan.Id.ToString("D");
-        if (!Abandoned && !CancelRequested)
+        for (int index = CreatedDirectories; index < Plan.Directories.Length; index++)
         {
-            for (int index = CreatedDirectories; index < Plan.Directories.Length; index++)
+            bool current = index == CreatedDirectories;
+            if (current && (creatingDirectory || UnconfirmedDirectory != null))
+                yield return new($"{batch}:dir:{index}", batch, Plan.DaemonInstance,
+                    creatingDirectory ? ManagedBatchExitState.Dispatching : ManagedBatchExitState.Unknown,
+                    Plan.Directories[index]);
+            else if (!Abandoned && !CancelRequested)
                 yield return new($"{batch}:dir:{index}", batch, Plan.DaemonInstance, ManagedBatchExitState.Queued);
         }
         foreach (var row in rows)
         {
             ManagedBatchExitState? state = row.State switch
             {
-                ManagedFileState.Waiting => ManagedBatchExitState.Queued,
+                ManagedFileState.Waiting => Abandoned ? null : ManagedBatchExitState.Queued,
                 ManagedFileState.Submitting => ManagedBatchExitState.Dispatching,
                 ManagedFileState.Running => ManagedBatchExitState.Accepted,
-                ManagedFileState.Paused => row.Transfer != null ? ManagedBatchExitState.Accepted : ManagedBatchExitState.Queued,
-                ManagedFileState.Failed => row.Transfer != null ? ManagedBatchExitState.Accepted : null,
+                ManagedFileState.Paused => row.Transfer != null ? ManagedBatchExitState.Paused : ManagedBatchExitState.Queued,
+                ManagedFileState.Failed => row.Transfer != null ? ManagedBatchExitState.Failed : null,
                 ManagedFileState.Unknown => ManagedBatchExitState.Unknown,
                 _ => null
             };

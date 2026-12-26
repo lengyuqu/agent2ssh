@@ -317,8 +317,6 @@ function Get-Ctrl([string]$id) {
 function Get-Label([string]$id) { $c = Get-Ctrl $id; if ($c) { try { return $c.Current.Name } catch { } }; return $null }
 function Get-Help([string]$id) { $c = Get-Ctrl $id; if ($c) { try { return $c.Current.HelpText } catch { } }; return $null }
 function Test-PanelVisible {
-    # History mode intentionally collapses blocksToolbar (including CommandPanelSearch) and shows
-    # CommandHistoryHint instead, so panel visibility must be checked via header Close button.
     try { $c = Get-Ctrl 'CommandPanelClose'; if ($null -eq $c) { return $false }; return (-not $c.Current.IsOffscreen) } catch { return $false }
 }
 function Wait-For([scriptblock]$fn, [int]$sec = 15, [string]$what = 'condition') {
@@ -476,7 +474,7 @@ function Open-HistoryPanel {
 }
 function Close-Panel {
     if (Test-PanelVisible) {
-        # Clear shared search text before closing so History mode (which hides search box) never inherits it.
+        # Clear the active query before closing.
         try { if ($null -ne (Get-Ctrl 'CommandPanelSearch') -and (Get-Value 'CommandPanelSearch' 1) -ne '') { Set-Text 'CommandPanelSearch' '' } } catch { }
         [void](Invoke-Ctrl 'CommandPanelClose')
         [void](Wait-For { -not (Test-PanelVisible) } 5 'Panel closed')
@@ -1088,8 +1086,11 @@ default_tag_per_minute = 1200
             Start-Sleep -Milliseconds 800
             $sz1 = Get-CanvasSize
             Assert-Check ($sz0.Cols -gt 0 -and $sz0.Cols -eq $sz1.Cols -and $sz0.Rows -eq $sz1.Rows) 'overlay-does-not-change-pty-size-plain' $modeUi "before=$($sz0.Text) after-open=$($sz1.Text)"
-            # In History mode the product intentionally collapses the search toolbar and shows
-            # CommandHistoryHint (↑/↓ select, Enter/click insert); verify structure & dedup summary.
+            $ready = Wait-For {
+                $field = Get-Ctrl 'CommandPanelSearch'
+                $field -and !$field.Current.IsOffscreen -and $field.Current.HasKeyboardFocus
+            } 5 'History input is visible and focused'
+            Assert-Check $ready 'history-input-focus' $modeUi 'History search owns keyboard focus'
             Assert-Check ((Get-Label 'CommandPanelSummary') -like '*条去重历史，显示*') 'plain-history-panel-structure' $modeUi "Summary=$(Get-Label 'CommandPanelSummary') items=$(@(Get-ButtonsByPrefix 'HistoryItem-').Count)"
         }
         Close-Panel
@@ -1358,12 +1359,23 @@ default_tag_per_minute = 1200
         $c0 = Get-MarkerCount
         Assert-Check ($c0 -eq 1) 'history-counter-baseline-is-1' $modeUi "After initial command, remote marker count=$c0"
 
-        # Dedup proof (History panel UI uses HistoryItem-{i} list + CommandHistoryHint, not the collapsed search box)
+        # Deduplication and filtering must work on distinct entries.
         Broadcast $ids['osc'] 'b2-osc' "echo DEDUP_$tag" 1100 | Out-Null
         Broadcast $ids['osc'] 'b2-osc' "echo DEDUP_$tag" 1300 | Out-Null
         $hOpen = Open-HistoryPanel
         Assert-Check $hOpen 'osc-history-opens-at-prompt' $modeUi "Opened=$hOpen Summary=$(Get-Label 'CommandPanelSummary')"
         if ($hOpen) {
+            $originalSummary = Get-Label 'CommandPanelSummary'
+            Set-Text 'CommandPanelSearch' "dedup_$tag"
+            $filtered = Wait-For {
+                $shown = @(Get-ButtonsByPrefix 'HistoryItem-')
+                $shown.Count -eq 1 -and $shown[0].Name -like "*DEDUP_$tag*" -and (Get-Label 'CommandPanelSummary') -like '*显示 1 条*'
+            } 5 'single history match'
+            Assert-Check $filtered 'history-one-match' $modeUi (Get-Label 'CommandPanelSummary')
+            Set-Text 'CommandPanelSearch' "absent_$tag"
+            Assert-Check (Wait-For { (Get-Label 'CommandPanelSummary') -like '*显示 0 条*' } 5 'no match') 'history-no-match' $modeUi (Get-Label 'CommandPanelSummary')
+            Set-Text 'CommandPanelSearch' ''
+            Assert-Check (Wait-For { (Get-Label 'CommandPanelSummary') -eq $originalSummary } 5 'history reset') 'history-clear-filter' $modeUi (Get-Label 'CommandPanelSummary')
             $allHistBtns = @(Get-ButtonsByPrefix 'HistoryItem-')
             $dedupItems = @($allHistBtns | Where-Object { $_.Name -like "*DEDUP_$tag*" })
             Assert-Check ($dedupItems.Count -eq 1 -and (Get-Label 'CommandPanelSummary') -like '*条去重历史*') 'history-dedup-removes-duplicate' $modeUi "Summary=$(Get-Label 'CommandPanelSummary') matchingItems=$($dedupItems.Count) meta=$($dedupItems[0].Help)"
@@ -1400,8 +1412,16 @@ default_tag_per_minute = 1200
     Invoke-Group 'isolation-switch-disconnect' {
         # Open blocks panel on b2-osc then switch to b2-plain
         Open-FixtureHost 'b2-osc'
-        $null = Get-ActivePtyId 'b2-osc'
-        $null = Open-BlocksPanel
+        $beforeSwitch = Get-ActivePtyId 'b2-osc'
+        # The group must also be valid in a fresh fixture when run by itself.
+        $seeded = $null
+        for ($n = 1; $n -le 5 -and !$seeded; $n++) {
+            Close-Panel
+            $needle = "B2SIMPLE_OK_${tag}_$n"
+            Broadcast $beforeSwitch.Id 'b2-osc' "echo $needle" 1100 | Out-Null
+            $seeded = Focus-SingleBlock $needle "echo $needle"
+        }
+        if (!$seeded.Hex) { throw 'Could not seed an identifiable block in the first session' }
         Assert-Check (Test-PanelVisible) 'isolation-precondition-osc-panel-open' $modeUi 'Blocks overlay open on b2-osc'
         Open-FixtureHost 'b2-plain'
         $pi = Get-ActivePtyId 'b2-plain'
@@ -1423,10 +1443,9 @@ default_tag_per_minute = 1200
         # Switch back to b2-osc: its own blocks intact
         Open-FixtureHost 'b2-osc'
         $oi2 = Get-ActivePtyId 'b2-osc'
-        $null = Open-BlocksPanel
-        Set-Text 'CommandPanelSearch' ''
-        Start-Sleep -Milliseconds 700
-        Assert-Check ((Get-Label 'CommandPanelSummary') -like '会话 b2-osc*' -and (Get-Label 'CommandPanelSummary') -notlike '*共 0 块*') 'return-to-session-keeps-own-blocks' $modeUi "Summary=$(Get-Label 'CommandPanelSummary')"
+        $returned = Focus-SingleBlock $needle "echo $needle"
+        Assert-Check ($oi2.Id -eq $beforeSwitch.Id -and $returned.Hex -eq $seeded.Hex -and $returned.Name -eq $seeded.Name) `
+            'return-to-session-keeps-own-blocks' $modeUi "PTY=$($oi2.Id) before=$($seeded.Hex) after=$($returned.Hex)"
         Close-Panel
 
         # Third host session: disconnect via exit and verify read-only/disconnected handling
@@ -1784,6 +1803,13 @@ default_tag_per_minute = 1200
                         $reOpened = Wait-For { (Test-PanelVisible) -and (Get-Label 'CommandPanelTitle') -eq '当前会话历史搜索' } 3 'Ctrl+R reopen'
                     }
                     if ($reOpened -and $baseOk) {
+                        $typed = Send-GuardedKeys { Type-AsciiKeys 'kbdline' | Out-Null } $false 1 -NoRefocus
+                        $matched = Wait-For {
+                            $field = Get-Ctrl 'CommandPanelSearch'
+                            $field.Current.HasKeyboardFocus -and (Get-Value 'CommandPanelSearch') -eq 'kbdline' -and
+                                (Get-Label 'CommandPanelSummary') -like '*显示 1 条*'
+                        } 5 'physical history filter'
+                        Assert-Check ($typed -and $matched) 'physical-history-keyword' $pMode (Get-Label 'CommandPanelSummary')
                         $hBtns = @(Get-ButtonsByPrefix 'HistoryItem-' | Sort-Object { [int]($_.Hex) })
                         $targetIdx = -1
                         for ($i = 0; $i -lt $hBtns.Count; $i++) { if ($hBtns[$i].Name -like '*echo kbdline*') { $targetIdx = $i; break } }
@@ -2002,8 +2028,7 @@ default_tag_per_minute = 1200
             [void](wsl.exe -d $WslDistro -u root -- bash -c "pkill -f 'sshd.*-p $sshPort ' 2>/dev/null; pkill -f 'sshd.*-p $oscPort ' 2>/dev/null; true" 2>&1)
         }
         [void](wsl.exe -d $WslDistro -u root -- rm -rf $wslTmp $wslKeyPlain $wslKeyOsc 2>&1)
-        # Best-effort cleanup of the two mktemp fixture dirs for this run if trap didn't remove them
-        [void](wsl.exe -d $WslDistro -u $SshUser -- bash -c 'rm -rf $HOME/agent2ssh-b2osc.* $HOME/agent2ssh-w3.* 2>/dev/null || true' 2>&1)
+        # Each sshd wrapper owns its mktemp directory and removes it on exit.
     } catch { }
     foreach ($k in $prevEnv.Keys) {
         if ($k -eq 'CONFIG') { $env:AGENT2SSH_CONFIG_DIR = $prevEnv.CONFIG }
@@ -2014,7 +2039,7 @@ default_tag_per_minute = 1200
     try { if ($script:clipRs) { $script:clipRs.Dispose() } } catch { }
     # Preserve daemon diagnostics in evidence dir, then remove throwaway config/keys.
     try {
-        foreach ($f in (Get-ChildItem -Path $test -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'daemon*' -or $_.Extension -eq '.log' })) {
+        foreach ($f in (Get-ChildItem -Path $test -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.log', '.out', '.err' })) {
             Copy-Item $f.FullName (Join-Path $outDir $f.Name) -Force -ErrorAction SilentlyContinue
         }
         if (Test-Path (Join-Path $test 'logs')) {
