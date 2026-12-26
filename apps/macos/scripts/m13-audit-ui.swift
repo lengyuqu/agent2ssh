@@ -573,7 +573,7 @@ if mode == "probe" {
     press(byID("audit-export-menu"))
     Thread.sleep(forTimeInterval: 0.6)
     try? dumpAXText().write(to: evidence.appendingPathComponent("ax-probe-menu.txt"), atomically: true, encoding: .utf8)
-    let item = byTitlePrefix("导出已应用筛选 · JSONL", roles: ["AXMenuItem", "AXButton"])
+    let item = byTitlePrefix("导出 服务端条件 · JSONL", roles: ["AXMenuItem", "AXButton"])
     press(item)
     Thread.sleep(forTimeInterval: 1.2)
     let panelDump = dumpAXText()
@@ -593,17 +593,36 @@ guard let redactedID = planTargets["redacted"],
     exit(1)
 }
 
-// 1. Open the audit page and wait for the first (capped) query.
+// 1. Open the audit page, check the first 50 displayed records and load the rest.
 _ = byID("top-chrome", timeout: 25)
 press(byID("page-audit"))
 _ = byID("audit-applied-scope", timeout: 20)
-let initialStatus = waitText("audit-status", contains: "已载入 50 条", timeout: 25)
+let defaultLoaded = plan["defaultLoaded"] as? Int ?? 0
+let defaultShown = plan["defaultShown"] as? Int ?? 0
+let initialStatus = waitText("audit-status", contains: "显示 \(defaultShown)", timeout: 25)
 report["initialStatus"] = initialStatus
 report["initialCapNote"] = textByID("audit-cap-note")
 report["initialAppliedScope"] = textByID("audit-applied-scope")
 report["initialSelectionSummary"] = textByID("audit-selection-summary")
 report["initialColumns"] = textByID("audit-column-header")
-screenshot("01-audit-default-capped")
+screenshot("01-audit-default-page")
+press(byID("audit-load-more"))
+report["progressiveStatus"] = waitText("audit-status", contains: "显示 \(defaultLoaded)", timeout: 10)
+
+// Chart facets filter the same sample, including the rows below the first page.
+press(byID("audit-charts-open"))
+press(byID("audit-chart-risk-low"))
+let riskCount = plan["lowRiskCount"] as? Int ?? -1
+report["riskChartStatus"] = waitText("audit-status", contains: "匹配 \(riskCount) ·", timeout: 10)
+press(byID("audit-chart-source-mcp"))
+let sourceCount = plan["lowRiskMCPCount"] as? Int ?? -1
+report["sourceChartStatus"] = waitText("audit-status", contains: "匹配 \(sourceCount) ·", timeout: 10)
+press(byID("audit-chart-host-alpha"))
+let hostCount = plan["lowRiskMCPAlphaCount"] as? Int ?? -1
+report["hostChartStatus"] = waitText("audit-status", contains: "匹配 \(hostCount) ·", timeout: 10)
+press(byID("audit-clear-local-filters"))
+_ = waitText("audit-status", contains: "匹配 \(defaultLoaded) ·", timeout: 10)
+press(byID("audit-charts-close"))
 
 // 2. Column toggle + restore defaults.
 press(byID("audit-columns-menu"))
@@ -668,7 +687,7 @@ if textByID("audit-applied-scope").contains("alpha") {
 }
 press(byID("audit-query"))
 let alphaLoaded = plan["alphaCount"] as? Int ?? 0
-let alphaStatus = waitText("audit-status", contains: "已载入 \(alphaLoaded) 条", timeout: 20)
+let alphaStatus = waitText("audit-status", contains: "已载入 \(alphaLoaded) / 5000", timeout: 20)
 waitTextGone("audit-draft-note", contains: "筛选草稿尚未提交")
 report["alphaStatus"] = alphaStatus
 report["alphaAppliedScope"] = textByID("audit-applied-scope")
@@ -677,13 +696,13 @@ screenshot("04-audit-alpha-filtered")
 
 // 5. Server export JSONL + CSV with the applied alpha filter.
 let serverJSONL = plan["server_jsonl"] as? String ?? "server-filtered.jsonl"
-pressMenu(menuID: "audit-export-menu", itemPrefix: "导出已应用筛选 · JSONL")
+pressMenu(menuID: "audit-export-menu", itemPrefix: "导出 服务端条件 · JSONL")
 finishSavePanel(filename: serverJSONL, directory: outdir,
                 expectedFile: outdir.appendingPathComponent(serverJSONL))
 let noticeJSONL = waitText("audit-export-notice", contains: "已导出", timeout: 20)
 report["serverJSONLNotice"] = noticeJSONL
 let serverCSV = plan["server_csv"] as? String ?? "server-filtered.csv"
-pressMenu(menuID: "audit-export-menu", itemPrefix: "导出已应用筛选 · CSV")
+pressMenu(menuID: "audit-export-menu", itemPrefix: "导出 服务端条件 · CSV")
 finishSavePanel(filename: serverCSV, directory: outdir,
                 expectedFile: outdir.appendingPathComponent(serverCSV))
 let noticeCSV = waitText("audit-export-notice", contains: serverCSV, timeout: 20)
@@ -696,22 +715,22 @@ setField("audit-host", "beta", label: "主机别名(草稿)")
 _ = waitText("audit-draft-note", contains: "筛选草稿尚未提交", timeout: 8)
 report["draftScopePrompt"] = textByID("audit-export-scope")
 let draftJSONL = plan["draft_jsonl"] as? String ?? "draft-ignored.jsonl"
-pressMenu(menuID: "audit-export-menu", itemPrefix: "导出已应用筛选 · JSONL")
+pressMenu(menuID: "audit-export-menu", itemPrefix: "导出 服务端条件 · JSONL")
 finishSavePanel(filename: draftJSONL, directory: outdir,
                 expectedFile: outdir.appendingPathComponent(draftJSONL))
 let noticeDraft = waitText("audit-export-notice", contains: draftJSONL, timeout: 20)
 report["draftIgnoredNotice"] = noticeDraft
 screenshot("06-audit-draft-ignored")
 
-// 7. Reload the default capped query, then apply the local-only result filter.
+// 7. Restore the default sample, then apply the local-only result filter.
 setField("audit-host", "", label: "主机别名(清空)")
 press(byID("audit-query"))
-_ = waitText("audit-status", contains: "已载入 50 条", timeout: 20)
+_ = waitText("audit-status", contains: "显示 \(defaultShown)", timeout: 20)
 choosePicker(id: "audit-result-filter", option: "出错")
-let resultNote = waitText("audit-result-filter-note", contains: "本地结果筛选", timeout: 10)
+let resultNote = waitText("audit-result-filter-note", contains: "本地样本筛选", timeout: 10)
 report["resultFilterNote"] = resultNote
 let errorVisible = plan["errorVisible"] as? Int ?? 0
-let resultStatus = waitText("audit-status", contains: "显示 \(errorVisible) 条", timeout: 10)
+let resultStatus = waitText("audit-status", contains: "显示 \(errorVisible)", timeout: 10)
 report["errorFilteredStatus"] = resultStatus
 let errorScope = waitText("audit-export-scope", contains: "已禁用", timeout: 8)
 report["errorFilteredExportScope"] = errorScope
@@ -723,7 +742,7 @@ Thread.sleep(forTimeInterval: 0.5)
 let disabledServerItem = firstInApp(where: { element in
     ["AXMenuItem", "AXButton"].contains(string(element, kAXRoleAttribute)) &&
         [string(element, kAXTitleAttribute), string(element, kAXDescriptionAttribute),
-         string(element, kAXValueAttribute)].contains { $0.hasPrefix("导出已应用筛选 · JSONL") }
+         string(element, kAXValueAttribute)].contains { $0.hasPrefix("导出 服务端条件 · JSONL") }
 })
 if let disabledServerItem {
     let enabled = attribute(disabledServerItem, kAXEnabledAttribute) as? Bool ?? false
@@ -737,7 +756,7 @@ Thread.sleep(forTimeInterval: 0.3)
 
 // 8. Local visible CSV export under the local result filter.
 let localCSV = plan["local_csv"] as? String ?? "local-visible-error.csv"
-pressMenu(menuID: "audit-export-menu", itemPrefix: "导出当前可见项 · CSV")
+pressMenu(menuID: "audit-export-menu", itemPrefix: "导出 表格已显示项（\(errorVisible) 条） · CSV")
 finishSavePanel(filename: localCSV, directory: outdir,
                 expectedFile: outdir.appendingPathComponent(localCSV))
 let localNotice = waitText("audit-export-notice", contains: localCSV, timeout: 20)
@@ -746,7 +765,7 @@ report["localCSVNotice"] = localNotice
 // 9. Select all currently visible rows (the result-filtered set) and copy JSON.
 report["resultSelectionBefore"] = textByID("audit-selection-summary")
 press(byID("audit-select-all"))
-let selectionAll = waitText("audit-selection-summary", contains: "已选 \(errorVisible) / 可见 \(errorVisible) 条", timeout: 8)
+let selectionAll = waitText("audit-selection-summary", contains: "已选 \(errorVisible) 条", timeout: 8)
 report["selectionAllVisible"] = selectionAll
 copySelected("clipboard-all-visible.json")
 let copyAllNotice = waitText("audit-bulk-notice", contains: "已复制所选", timeout: 8)
@@ -756,19 +775,19 @@ screenshot("08-audit-select-all-visible")
 // 10. Clear the local result filter; select-all again toggles to none, then a
 //     three-row multi-selection by record ID and copy its JSON.
 choosePicker(id: "audit-result-filter", option: "全部")
-waitTextGone("audit-result-filter-note", contains: "本地结果筛选")
-_ = waitText("audit-status", contains: "已载入 50 条", timeout: 10)
+waitTextGone("audit-result-filter-note", contains: "本地样本筛选")
+_ = waitText("audit-status", contains: "显示 \(defaultShown)", timeout: 10)
 // Current selection still contains the visible error rows; click "全选当前可见"
 // until the summary says none selected, then select exactly three rows.
 report["selectionAfterClearFilter"] = textByID("audit-selection-summary")
 for _ in 0..<3 {
-    if textByID("audit-selection-summary").contains("已选 0 /") { break }
+    if textByID("audit-selection-summary").contains("已选 0 条") { break }
     press(byID("audit-select-all"))
     Thread.sleep(forTimeInterval: 0.3)
 }
 report["selectionCleared"] = textByID("audit-selection-summary")
 selectRows([redactedID, sameTSID, multilineID])
-let selectionThree = waitText("audit-selection-summary", contains: "已选 3 / 可见 50 条", timeout: 8)
+let selectionThree = waitText("audit-selection-summary", contains: "已选 3 条", timeout: 8)
 report["selectionThree"] = selectionThree
 copySelected("clipboard-selected.json")
 let copySelectedNotice = waitText("audit-bulk-notice", contains: "已复制所选 3 条", timeout: 8)
@@ -783,7 +802,7 @@ report["detailVisible"] = exists("audit-detail")
 let deniedFile = outdir.appendingPathComponent("denied.jsonl")
 writeProxyMode("deny403")
 Thread.sleep(forTimeInterval: 0.2)
-pressMenu(menuID: "audit-export-menu", itemPrefix: "导出已应用筛选 · JSONL")
+pressMenu(menuID: "audit-export-menu", itemPrefix: "导出 服务端条件 · JSONL")
 finishSavePanel(filename: "denied.jsonl", directory: outdir, expectedFile: deniedFile, waitForFile: false)
 Thread.sleep(forTimeInterval: 0.2)
 let deniedNotice = waitText("audit-export-notice", contains: "403", timeout: 15)
@@ -793,7 +812,7 @@ if FileManager.default.fileExists(atPath: deniedFile.path) { fail("403 导出不
 let oldFile = outdir.appendingPathComponent("old.jsonl")
 writeProxyMode("old404")
 Thread.sleep(forTimeInterval: 0.2)
-pressMenu(menuID: "audit-export-menu", itemPrefix: "导出已应用筛选 · JSONL")
+pressMenu(menuID: "audit-export-menu", itemPrefix: "导出 服务端条件 · JSONL")
 finishSavePanel(filename: "old.jsonl", directory: outdir, expectedFile: oldFile, waitForFile: false)
 Thread.sleep(forTimeInterval: 0.2)
 let oldNotice = waitText("audit-export-notice", contains: "404", timeout: 15)
@@ -802,7 +821,7 @@ if FileManager.default.fileExists(atPath: oldFile.path) { fail("404 导出不应
 
 writeProxyMode("fail500")
 Thread.sleep(forTimeInterval: 0.2)
-pressMenu(menuID: "audit-export-menu", itemPrefix: "导出已应用筛选 · JSONL")
+pressMenu(menuID: "audit-export-menu", itemPrefix: "导出 服务端条件 · JSONL")
 let failFile = outdir.appendingPathComponent("fail.jsonl")
 finishSavePanel(filename: "fail.jsonl", directory: outdir, expectedFile: failFile, waitForFile: false)
 Thread.sleep(forTimeInterval: 0.2)
@@ -814,7 +833,7 @@ screenshot("10-audit-export-failure")
 // Cancel the save panel: no request, no file, explicit notice.
 writeProxyMode("normal")
 Thread.sleep(forTimeInterval: 0.2)
-pressMenu(menuID: "audit-export-menu", itemPrefix: "导出已应用筛选 · JSONL")
+pressMenu(menuID: "audit-export-menu", itemPrefix: "导出 服务端条件 · JSONL")
 cancelSavePanel()
 let cancelNotice = waitText("audit-export-notice", contains: "已取消导出", timeout: 10)
 report["cancelNotice"] = cancelNotice
@@ -829,7 +848,7 @@ if FileManager.default.fileExists(atPath: outdir.appendingPathComponent("agent2s
 writeProxyMode("delay")
 Thread.sleep(forTimeInterval: 0.2)
 let switchFile = outdir.appendingPathComponent("switch-late.jsonl")
-pressMenu(menuID: "audit-export-menu", itemPrefix: "导出已应用筛选 · JSONL")
+pressMenu(menuID: "audit-export-menu", itemPrefix: "导出 服务端条件 · JSONL")
 finishSavePanel(filename: "switch-late.jsonl", directory: outdir, expectedFile: switchFile, waitForFile: false)
 let switchNotice = waitText("audit-export-notice", contains: "daemon 已切换", timeout: 25)
 report["switchNotice"] = switchNotice

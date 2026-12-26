@@ -68,7 +68,7 @@ import Testing
 @Test func auditQueryUsesTheDaemonContract() {
     let query = AuditQuery(host: " lab ", agent: "test + edge", search: "中文 + 1", decision: "approved")
     #expect(Dictionary(uniqueKeysWithValues: query.parameters.map { ($0.name, $0.value ?? "") }) == [
-        "limit": "50", "host": "lab", "agent": "test + edge", "search": "中文 + 1", "decision": "approved"
+        "limit": "5000", "host": "lab", "agent": "test + edge", "search": "中文 + 1", "decision": "approved"
     ])
 }
 
