@@ -292,7 +292,7 @@ struct FileDraftRecoveryCrashTests {
     private func crashRoot() throws -> URL {
         let path = try #require(ProcessInfo.processInfo.environment["AGENT2SSH_NATIVE_DRAFT_CRASH_DIR"])
         let url = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
-        try #require(url.deletingLastPathComponent().path == "/private/tmp")
+        try #require(["/private/tmp", "/tmp"].contains(url.deletingLastPathComponent().path))
         try #require(url.lastPathComponent.hasPrefix("a2s-m403-crash."))
         return url
     }
