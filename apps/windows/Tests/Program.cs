@@ -14,6 +14,7 @@ try
     LifecycleTests.Verify();
     ManagedFileBatchTests.Verify();
     CommandTests.Verify();
+    B3ReviewTests.Verify();
     return 0;
 }
 catch (Exception error)

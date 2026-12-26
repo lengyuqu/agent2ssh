@@ -359,30 +359,8 @@ public sealed partial class MainWindow
     /// (never just a host filter that matches several requests) and never decides it.</summary>
     private void LocateApproval(Guid id)
     {
-        var approval = review?.Snapshot?.Approvals.FirstOrDefault(item => item.Id == id);
         ClosePalette();
-        if (approval == null)
-        {
-            SetStatusMessage("该待审批已不在当前快照中（可能已处理或过期）；请刷新状态核对。");
-            return;
-        }
-        bool pending = approval.Status == "pending" && approval.ExpiresAt > DateTimeOffset.UtcNow;
-        ModePreferences[LayoutRegion.Review] = RegionState.On;
-        ApplyLayout();
-        SaveLayout();
-        SyncLayoutSwitches();
-        locatedApprovalId = pending ? id : null;
-        ApprovalFilter.Text = "";
-        OpenReview();
-        if (review is { } connection)
-        {
-            _ = ReadReview(connection);
-            if (connection.Snapshot is { } snapshot) RenderCards(snapshot.Approvals);
-            else RenderReview();
-        }
-        SetStatusMessage(pending
-            ? $"已定位待审批：{approval.Host} · {Shorten(approval.Command)}（请在审批侧栏核对后明确决定）"
-            : $"该请求状态为 {approval.Status} 或已过期，不再作为待审批定位，也未作任何决定。");
+        RequestApprovalLocation(id);
     }
 
     private void ShowPaletteMessage(string message)

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text;
@@ -30,8 +31,11 @@ internal sealed record AuditEntry(DateTimeOffset Ts, string Host, string Command
     string? Action, string? Outcome, string? Decision, string? DecidedBy, int? ExitCode, double DurationMs,
     string? Reason, string? ChangeId, string? OriginalCommand, bool RiskUnclassified)
 {
+    public Guid Id { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal JsonElement Raw { get; init; }
     internal bool TerminalInput => Action == "terminal_send" ||
-        (DurationMs == 0 && Command.StartsWith("terminal command ", StringComparison.Ordinal));
+        (Action == null && DurationMs == 0 && Command.StartsWith("terminal command ", StringComparison.Ordinal));
     internal bool Prevented => Decision is "rejected" or "timed_out" or "blocked";
 }
 
@@ -40,9 +44,52 @@ internal sealed record DaemonEvent(Guid Id, string EventType, DateTimeOffset Tim
     internal bool Visible => EventType is not ("session_input" or "session_output" or "exec_output");
     internal string? Detail(string key) => Data.ValueKind == JsonValueKind.Object && Data.TryGetProperty(key, out var value)
         && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    internal Guid? ApprovalId => EventType is "approval_requested" or "approval_responded"
+        ? DetailId("id") : DetailId("approval_id");
+    internal Guid? AuditId => DetailId("audit_id");
+    private Guid? DetailId(string key) => Guid.TryParse(Detail(key), out var id) && id != Guid.Empty ? id : null;
 }
 
 internal sealed record ReviewSnapshot(Approval[] Approvals, GateStatus Gate);
+
+/// <summary>Keep request identity for the lifetime of a review connection, including SSE reconnects.</summary>
+internal sealed class ApprovalArrivals
+{
+    private readonly HashSet<Guid> seen = new();
+
+    internal Approval[] Observe(IEnumerable<Approval> approvals, DateTimeOffset now) => approvals
+        .Where(item => item.Status == "pending" && item.ExpiresAt > now && seen.Add(item.Id))
+        .OrderBy(item => item.RequestedAt).ToArray();
+}
+
+internal static class ApprovalHistory
+{
+    internal static Approval[] Select(IEnumerable<Approval> approvals, bool today, DateTimeOffset now, TimeZoneInfo zone) =>
+        approvals.Where(item => item.Status != "pending" && (!today ||
+            TimeZoneInfo.ConvertTime(item.RequestedAt, zone).Date == TimeZoneInfo.ConvertTime(now, zone).Date))
+            .DistinctBy(item => item.Id).OrderByDescending(item => item.RequestedAt).ThenBy(item => item.Id).ToArray();
+}
+
+internal enum AuditFormat { Jsonl, Csv }
+
+internal sealed record AuditQuery(string Host, string Agent, string Decision, string Search,
+    DateTimeOffset? Since, DateTimeOffset? Until, int Limit)
+{
+    internal string Path(AuditFormat? format = null)
+    {
+        (string Key, string? Value)[] fields =
+        [
+            ("host", Host), ("agent", Agent), ("decision", Decision), ("search", Search),
+            ("since", Since?.UtcDateTime.ToString("O")), ("until", Until?.UtcDateTime.ToString("O")),
+            ("limit", Limit.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            ("format", format?.ToString().ToLowerInvariant())
+        ];
+        return (format == null ? "audit?" : "audit/export?") + string.Join('&', fields
+            .Where(field => !string.IsNullOrEmpty(field.Value))
+            .Select(field => field.Key + "=" + Uri.EscapeDataString(field.Value!)));
+    }
+}
 
 internal sealed partial class DaemonClient
 {
@@ -60,11 +107,23 @@ internal sealed partial class DaemonClient
         return new(await approvals.ConfigureAwait(false), await gate.ConfigureAwait(false));
     }
 
-    internal async Task<AuditEntry[]> Audit(string host, CancellationToken ct)
+    internal async Task<AuditEntry[]> Audit(AuditQuery query, CancellationToken ct)
     {
         await Verify(ct).ConfigureAwait(false);
-        return await ReadReview<AuditEntry[]>("audit?limit=50" +
-            (host.Length == 0 ? "" : "&host=" + Uri.EscapeDataString(host)), ct).ConfigureAwait(false);
+        var raw = await ReadReview<JsonElement[]>(query.Path(), ct).ConfigureAwait(false);
+        await Verify(ct).ConfigureAwait(false);
+        return raw.Select(item => (item.Deserialize<AuditEntry>(ReviewJson) ??
+            throw new InvalidDataException("无效的审计记录")) with { Raw = item }).ToArray();
+    }
+
+    internal async Task<byte[]> ExportAudit(AuditQuery query, AuditFormat format, CancellationToken ct)
+    {
+        await Verify(ct).ConfigureAwait(false);
+        using var response = await http.GetAsync(query.Path(format), ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        var data = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        await Verify(ct).ConfigureAwait(false);
+        return data;
     }
 
     internal Task Decide(Guid id, bool approve, CancellationToken ct) =>

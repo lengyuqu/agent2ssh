@@ -10,7 +10,9 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        window = new MainWindow();
+        var main = new MainWindow();
+        window = main;
+        main.LoadApprovalNotifications();
         window.Activate();
     }
 }

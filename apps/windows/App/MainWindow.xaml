@@ -669,56 +669,88 @@
                                 <TextBlock Text="daemon 事件" FontSize="19" FontWeight="SemiBold"/>
                                 <TextBlock x:Name="ActivityFilterSummary" FontSize="12" Foreground="#8A99B0"
                                            TextWrapping="Wrap" AutomationProperties.AutomationId="ActivityFilterSummary"/>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBox x:Name="ActivityLocateId" PlaceholderText="事件 ID" MinWidth="250"
+                                             AutomationProperties.AutomationId="ActivityLocateId"/>
+                                    <Button Content="定位事件" Click="LocateTypedEvent" AutomationProperties.AutomationId="ActivityLocate"/>
+                                </StackPanel>
+                                <TextBlock x:Name="ActivityLocateStatus" TextWrapping="Wrap" AutomationProperties.AutomationId="ActivityLocateStatus"/>
+                                <StackPanel x:Name="ActivitySelected" Spacing="8"/>
                                 <TextBlock x:Name="DaemonActivity" Text="暂无事件" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
                                 </StackPanel>
                             </ScrollViewer>
                         </Grid>
                     </PivotItem>
                     <PivotItem x:Name="AuditPane" Header="审计">
-                        <Grid Margin="12,4,12,12" RowSpacing="8" ColumnSpacing="10">
+                        <Grid Margin="12,4,12,12" RowSpacing="8">
                             <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <!-- PW10: filters and charts share the records the window fetched; the
-                                 host box keeps its established automation name. -->
-                            <Grid x:Name="AuditFilterRow" ColumnSpacing="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBox x:Name="AuditHost" PlaceholderText="全部主机" AutomationProperties.Name="按主机别名筛选审计"/>
-                                <ComboBox Grid.Column="1" x:Name="AuditSource" SelectionChanged="AuditFilterChanged" MinWidth="120" PlaceholderText="全部来源"
-                                          AutomationProperties.AutomationId="AuditSource" AutomationProperties.Name="按来源筛选审计"/>
-                                <ComboBox Grid.Column="2" x:Name="AuditDecision" SelectionChanged="AuditFilterChanged" MinWidth="130" PlaceholderText="全部决定"
-                                          AutomationProperties.AutomationId="AuditDecision" AutomationProperties.Name="按决定筛选审计"/>
-                                <ComboBox Grid.Column="3" x:Name="AuditWindow" SelectionChanged="AuditFilterChanged" MinWidth="110" PlaceholderText="全部时间"
-                                          AutomationProperties.AutomationId="AuditWindow" AutomationProperties.Name="按时间筛选审计"/>
-                                <TextBox Grid.Column="4" x:Name="AuditSearch" TextChanged="AuditFilterChanged" MinWidth="150" PlaceholderText="搜索命令或原因"
-                                         AutomationProperties.AutomationId="AuditSearch" AutomationProperties.Name="搜索审计内容"/>
-                                <Button Grid.Column="5" x:Name="AuditRefresh" Content="查询最近 50 条" Click="RefreshAudit"/>
-                            </Grid>
-                            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="AuditStatus" Foreground="#B9C7D9" TextWrapping="Wrap"/>
-                            <Expander Grid.Row="2" Grid.ColumnSpan="2" x:Name="AuditChartsExpander" Header="统计图表"
+                            <StackPanel x:Name="AuditFilterRow" Spacing="6">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="AuditHost" PlaceholderText="主机别名" TextChanged="AuditFilterChanged"
+                                             AutomationProperties.AutomationId="AuditHost" AutomationProperties.Name="按主机别名筛选审计"/>
+                                    <TextBox Grid.Column="1" x:Name="AuditSearch" PlaceholderText="搜索命令、主机或原因" TextChanged="AuditFilterChanged"
+                                             AutomationProperties.AutomationId="AuditSearch" AutomationProperties.Name="搜索审计内容"/>
+                                    <ComboBox Grid.Column="2" x:Name="AuditSource" SelectionChanged="AuditFilterChanged"
+                                              AutomationProperties.AutomationId="AuditSource" AutomationProperties.Name="按来源筛选审计"/>
+                                    <ComboBox Grid.Column="3" x:Name="AuditDecision" SelectionChanged="AuditFilterChanged"
+                                              AutomationProperties.AutomationId="AuditDecision" AutomationProperties.Name="按决定筛选审计"/>
+                                    <Button Grid.Column="4" x:Name="AuditRefresh" Content="查询" Click="RefreshAudit"
+                                            AutomationProperties.AutomationId="AuditRefresh"/>
+                                </Grid>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="AuditWindow" SelectionChanged="AuditFilterChanged"
+                                              AutomationProperties.AutomationId="AuditWindow" AutomationProperties.Name="审计时间预设"/>
+                                    <TextBox Grid.Column="1" x:Name="AuditSince" PlaceholderText="开始 YYYY-MM-DD" TextChanged="AuditFilterChanged"
+                                             AutomationProperties.AutomationId="AuditSince" AutomationProperties.Name="审计开始时间"/>
+                                    <TextBox Grid.Column="2" x:Name="AuditUntil" PlaceholderText="结束 YYYY-MM-DD" TextChanged="AuditFilterChanged"
+                                             AutomationProperties.AutomationId="AuditUntil" AutomationProperties.Name="审计结束时间"/>
+                                    <ComboBox Grid.Column="3" x:Name="AuditResult" SelectionChanged="AuditResultChanged"
+                                              AutomationProperties.AutomationId="AuditResult" AutomationProperties.Name="本地结果筛选"/>
+                                </Grid>
+                                <TextBlock x:Name="AuditStatus" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="AuditStatus" AutomationProperties.LiveSetting="Polite"/>
+                            </StackPanel>
+                            <StackPanel Grid.Row="1" Spacing="5">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button x:Name="AuditColumnsButton" Content="显示列" AutomationProperties.AutomationId="AuditColumns">
+                                        <Button.Flyout><MenuFlyout/></Button.Flyout>
+                                    </Button>
+                                    <Button x:Name="AuditCopySelection" Content="复制所选 JSON" Click="CopyAuditSelection" IsEnabled="False"
+                                            AutomationProperties.AutomationId="AuditCopySelection"/>
+                                    <ComboBox x:Name="AuditFormatPicker" AutomationProperties.AutomationId="AuditFormat" AutomationProperties.Name="导出格式"/>
+                                    <Button x:Name="AuditExportVisible" Content="导出可见" Click="ExportVisibleAudit" IsEnabled="False"
+                                            AutomationProperties.AutomationId="AuditExportVisible"/>
+                                    <Button x:Name="AuditExportServer" Content="服务端导出" Click="ExportServerAudit" IsEnabled="False"
+                                            AutomationProperties.AutomationId="AuditExportServer"/>
+                                    <Button x:Name="AuditCancel" Content="取消" Click="CancelAudit" IsEnabled="False"
+                                            AutomationProperties.AutomationId="AuditCancel"/>
+                                </StackPanel>
+                                <TextBlock x:Name="AuditExportStatus" TextWrapping="Wrap" AutomationProperties.AutomationId="AuditExportStatus"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                            </StackPanel>
+                            <ScrollViewer Grid.Row="2">
+                                <StackPanel Spacing="8">
+                            <Expander x:Name="AuditChartsExpander" Header="统计图表"
                                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                       AutomationProperties.AutomationId="AuditChartsExpander">
                                 <StackPanel Spacing="6" Margin="0,4,0,0">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <TextBlock Text="趋势" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
-                                        <ComboBox x:Name="AuditChartRange" MinWidth="100" SelectionChanged="AuditChartRangeChanged"
-                                                  AutomationProperties.AutomationId="AuditChartRange"
-                                                  AutomationProperties.Name="图表时间范围"/>
-                                    </StackPanel>
                                     <TextBlock x:Name="AuditChartScope" FontSize="11" Foreground="#8A99B0"
                                                TextWrapping="Wrap" AutomationProperties.AutomationId="AuditChartScope"/>
                                     <TextBlock x:Name="AuditChartTrend" FontFamily="Cascadia Mono" FontSize="11"
@@ -750,8 +782,8 @@
                                                TextWrapping="Wrap" AutomationProperties.AutomationId="AuditChartHostHour"/>
                                 </StackPanel>
                             </Expander>
-                            <ScrollViewer Grid.Row="3" Grid.ColumnSpan="2">
-                                <StackPanel x:Name="AuditRows" Spacing="8"/>
+                                    <StackPanel x:Name="AuditRows" Spacing="8"/>
+                                </StackPanel>
                             </ScrollViewer>
                         </Grid>
                     </PivotItem>
@@ -1647,6 +1679,7 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="审批" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     <Button Grid.Column="1" Click="CloseReview" Padding="8,4" AutomationProperties.Name="收起审批侧栏"
+                            AutomationProperties.AutomationId="CloseReviewSidebar"
                             ToolTipService.ToolTip="收起审批侧栏">
                         <FontIcon Glyph="&#xE711;" FontSize="12"/>
                     </Button>
@@ -1722,10 +1755,45 @@
                             <TextBlock Grid.Row="2" Grid.ColumnSpan="2" x:Name="GateNotice" TextWrapping="Wrap" FontSize="12"
                                        Foreground="#B9C7D9" AutomationProperties.LiveSetting="Polite"/>
                         </Grid>
+                        <Expander Header="审批通知" HorizontalAlignment="Stretch"
+                                  AutomationProperties.AutomationId="ApprovalNotifications">
+                            <StackPanel Spacing="4">
+                                <ToggleSwitch x:Name="SystemApprovalNotifications" Header="Windows 系统通知" Toggled="ToggleApprovalNotifications"
+                                              AutomationProperties.AutomationId="SystemApprovalNotifications"/>
+                                <TextBlock x:Name="SystemApprovalNotificationStatus" TextWrapping="Wrap" FontSize="11"
+                                           AutomationProperties.AutomationId="SystemApprovalNotificationStatus"/>
+                            </StackPanel>
+                        </Expander>
+                        <Grid ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="ApprovalLocateId" PlaceholderText="审批请求 ID"
+                                     AutomationProperties.AutomationId="ApprovalLocateId"/>
+                            <Button Grid.Column="1" Content="定位" Click="LocateTypedApproval" AutomationProperties.AutomationId="ApprovalLocate"/>
+                        </Grid>
+                        <TextBlock x:Name="ApprovalLocateStatus" TextWrapping="Wrap" AutomationProperties.AutomationId="ApprovalLocateStatus"
+                                   AutomationProperties.LiveSetting="Polite"/>
                         <TextBlock x:Name="ApprovalHeading" Text="待审批" FontSize="16" FontWeight="SemiBold"
                                    AutomationProperties.LiveSetting="Polite"/>
                         <StackPanel x:Name="PendingCards" Spacing="8"/>
-                        <TextBlock x:Name="ApprovalHistoryHeading" Text="最近决定" FontSize="14" FontWeight="SemiBold"/>
+                        <Button x:Name="ApprovalRelated" Content="查看关联事件" Click="OpenApprovalEvents" IsEnabled="False"
+                                AutomationProperties.AutomationId="ApprovalRelated"/>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <RadioButton GroupName="ApprovalHistory" Content="最近" IsChecked="True" MinWidth="0"
+                                             Click="ChangeApprovalHistory" AutomationProperties.AutomationId="ApprovalHistoryRecent"/>
+                                <RadioButton GroupName="ApprovalHistory" x:Name="ApprovalHistoryToday" Content="今日" MinWidth="0"
+                                             Click="ChangeApprovalHistory" AutomationProperties.AutomationId="ApprovalHistoryToday"/>
+                            </StackPanel>
+                            <TextBlock Grid.Column="1" x:Name="ApprovalHistoryScope" FontSize="11" TextWrapping="Wrap"
+                                       Foreground="#A4B4CD" AutomationProperties.AutomationId="ApprovalHistoryScope"/>
+                        </Grid>
                         <StackPanel x:Name="DecidedCards" Spacing="8"/>
                     </StackPanel>
                 </ScrollViewer>

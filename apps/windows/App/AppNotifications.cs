@@ -1,49 +1,188 @@
 using System;
-using System.Linq;
+using System.Diagnostics;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml.Controls;
+using Microsoft.Windows.AppNotifications;
+using Microsoft.Windows.AppNotifications.Builder;
 
 namespace Agent2SSHNative;
 
-/// <summary>
-/// PW09 / F62: a system notification that only takes you to the thing that needs attention. It
-/// never decides anything: clicking it opens the approval sidebar or the activity page and stops
-/// there, because an approval must stay an explicit act in the window.
-///
-/// Windows only raises a toast for an unpackaged app when the user has allowed notifications for
-/// it, and there is no supported way to request that from here. So this falls back to the
-/// in-window rail badge, which always works — the notification is an extra, never a dependency.
-/// </summary>
 public sealed partial class MainWindow
 {
-    private int notifiedPending;
+    private AppNotificationManager? systemNotifications;
+    private bool notificationSettingsLoaded;
+    private bool notificationPreferenceSaved = true;
+    private (string Instance, Guid Id)? notificationLocation;
+    private (ReviewConnection Connection, Guid Id)? attentionLocation;
 
-    /// <summary>
-    /// Raises at most one notification per new pending request, and never for a state the window
-    /// is already showing in the foreground. The badge is updated either way.
-    /// </summary>
-    private void NotifyApprovalArrived(ReviewConnection connection, int pending)
+    // Use the same per-app settings directory as layout, including isolated test profiles.
+    private string NotificationPreferencePath => Path.Combine(layoutStore.Directory, "approval-notifications.txt");
+
+    internal void LoadApprovalNotifications()
     {
-        if (pending <= notifiedPending)
+        if (notificationSettingsLoaded) return;
+        try
         {
-            // A decision or an expiry lowers the count; the next arrival may notify again.
-            if (pending < notifiedPending) notifiedPending = pending;
-            return;
+            SystemApprovalNotifications.IsOn = File.Exists(NotificationPreferencePath) &&
+                File.ReadAllText(NotificationPreferencePath).Trim() == "enabled";
         }
-        notifiedPending = pending;
-        // Do not interrupt a window the user is already looking at; the sidebar is right there.
-        if (active && ApprovalVisible()) return;
-        RaiseAttention($"{pending} 项待审批", "打开审批侧栏查看请求；不会自动决定任何请求");
+        catch (IOException) { notificationPreferenceSaved = false; }
+        catch (UnauthorizedAccessException) { notificationPreferenceSaved = false; }
+        notificationSettingsLoaded = true;
+        Closed += (_, _) => UnregisterApprovalNotifications();
+        Activated += (_, _) => RefreshApprovalNotificationStatus();
+        RefreshApprovalNotificationStatus();
     }
 
-    private bool ApprovalVisible() =>
-        ReviewSidebar.Visibility == Visibility.Visible && active;
+    private void ToggleApprovalNotifications(object sender, RoutedEventArgs e)
+    {
+        if (!notificationSettingsLoaded) return;
+        notificationPreferenceSaved = false;
+        try
+        {
+            Directory.CreateDirectory(layoutStore.Directory);
+            string temporary = NotificationPreferencePath + "." + Guid.NewGuid().ToString("N");
+            try
+            {
+                File.WriteAllText(temporary, SystemApprovalNotifications.IsOn ? "enabled" : "disabled");
+                File.Move(temporary, NotificationPreferencePath, overwrite: true);
+                notificationPreferenceSaved = true;
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        if (!SystemApprovalNotifications.IsOn) UnregisterApprovalNotifications();
+        RefreshApprovalNotificationStatus();
+    }
 
-    /// <summary>
-    /// Shows the attention strip. It is deliberately not a ContentDialog and takes no focus: a
-    /// notification must never pull the caret out of the terminal.
-    /// </summary>
+    private bool RefreshApprovalNotificationStatus()
+    {
+        if (!notificationSettingsLoaded || closed) return false;
+        var suffix = notificationPreferenceSaved ? "" : " · 设置未写入磁盘";
+        if (!SystemApprovalNotifications.IsOn)
+        {
+            SystemApprovalNotificationStatus.Text = "已关闭 · 窗口内提示仍可用" + suffix;
+            return false;
+        }
+        try
+        {
+            if (AppNotificationManager.IsSupported())
+            {
+                if (systemNotifications == null)
+                {
+                    var manager = AppNotificationManager.Default;
+                    manager.NotificationInvoked += OnApprovalNotificationInvoked;
+                    try { manager.Register(); }
+                    catch { manager.NotificationInvoked -= OnApprovalNotificationInvoked; throw; }
+                    systemNotifications = manager;
+                }
+                var setting = systemNotifications.Setting;
+                SystemApprovalNotificationStatus.Text = (setting switch
+                {
+                    AppNotificationSetting.Enabled => "系统通知已启用",
+                    AppNotificationSetting.DisabledByGroupPolicy => "组织策略已关闭系统通知 · 仅窗口内提示",
+                    AppNotificationSetting.DisabledForUser or AppNotificationSetting.DisabledForApplication =>
+                        "Windows 通知权限已关闭 · 仅窗口内提示",
+                    _ => "系统通知不可用 · 仅窗口内提示"
+                }) + suffix;
+                return setting == AppNotificationSetting.Enabled;
+            }
+        }
+        catch (Exception) { } // Unsupported session, SDK activation or registration failure.
+        SystemApprovalNotificationStatus.Text = "系统通知不可用（如管理员模式）· 仅窗口内提示" + suffix;
+        return false;
+    }
+
+    private void UnregisterApprovalNotifications()
+    {
+        if (systemNotifications is not { } manager) return;
+        systemNotifications = null;
+        manager.NotificationInvoked -= OnApprovalNotificationInvoked;
+        try { manager.Unregister(); }
+        catch (Exception) { }
+    }
+
+    private static string NotificationInstanceKey(DaemonClient client)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(client.Pid);
+            string identity = $"{client.IdentityKey}|{process.StartTime.ToUniversalTime().Ticks}";
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+        }
+        catch (Exception) { return Guid.NewGuid().ToString("N"); }
+    }
+
+    private void NotifyApprovalArrived(ReviewConnection connection, Approval[] approvals)
+    {
+        var arrivals = connection.Arrivals.Observe(approvals, DateTimeOffset.UtcNow);
+        if (arrivals.Length == 0 || !IsCurrentReview(connection) || (active && ReviewSidebar.Visibility == Visibility.Visible)) return;
+        var latest = arrivals[^1];
+        attentionLocation = (connection, latest.Id);
+        RaiseAttention(arrivals.Length == 1 ? "有新审批请求" : $"有 {arrivals.Length} 项新审批请求",
+            "打开审批侧栏查看请求");
+        if (!RefreshApprovalNotificationStatus()) return;
+        foreach (var arrival in arrivals)
+        {
+            try
+            {
+                var notification = new AppNotificationBuilder()
+                    .AddArgument("approval", arrival.Id.ToString("D"))
+                    .AddArgument("instance", connection.NotificationInstance)
+                    .AddText("Agent2SSH · 待审批")
+                    .AddText($"来自 {arrival.Host} 的请求。点击查看审批。")
+                    .BuildNotification();
+                notification.Tag = arrival.Id.ToString("D");
+                systemNotifications!.Show(notification);
+                if (notification.Id != 0)
+                {
+                    SystemApprovalNotificationStatus.Text = $"Windows 通知已提交 · {arrival.Id:D}";
+                    continue;
+                }
+            }
+            catch (Exception) { }
+            SystemApprovalNotificationStatus.Text = "Windows 未接收系统通知 · 仅窗口内提示";
+            break;
+        }
+    }
+
+    private void OnApprovalNotificationInvoked(AppNotificationManager sender, AppNotificationActivatedEventArgs args)
+    {
+        if (!args.Arguments.TryGetValue("instance", out var instance) ||
+            !args.Arguments.TryGetValue("approval", out var approval) ||
+            !Guid.TryParse(approval, out var id) || id == Guid.Empty) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (closed || !SystemApprovalNotifications.IsOn) return;
+            Activate();
+            notificationLocation = (instance, id);
+            if (review is { Snapshot: not null } connection) LocateSystemNotification(connection);
+            else
+            {
+                OpenApprovalLocationSidebar();
+                ApprovalLocateStatus.Text = "正在核对通知对应的审批…";
+                if (finding == null && review == null) _ = DiscoverHosts(allowStart: false);
+            }
+        });
+    }
+
+    private void LocateSystemNotification(ReviewConnection connection)
+    {
+        if (notificationLocation is not { } route) return;
+        notificationLocation = null;
+        OpenApprovalLocationSidebar();
+        if (route.Instance != connection.NotificationInstance)
+        {
+            ApprovalLocateStatus.Text = "通知来自之前的 daemon 实例，无法确认对应审批。";
+            return;
+        }
+        RequestApprovalLocation(route.Id);
+    }
+
     private void RaiseAttention(string title, string detail)
     {
         if (closed || AttentionBar == null) return;
@@ -54,26 +193,28 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(AttentionBar, detail);
     }
 
-    private void DismissAttention(object sender, RoutedEventArgs e)
+    private void ResetAttention()
     {
-        if (AttentionBar == null) return;
-        AttentionBar.Visibility = Visibility.Collapsed;
-        // Returning focus is the caller's choice; dismissing only hides the strip.
+        attentionLocation = null;
+        if (AttentionBar != null) AttentionBar.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>Opens the approval sidebar from the attention strip; it decides nothing.</summary>
+    private void DismissAttention(object sender, RoutedEventArgs e) => ResetAttention();
+
     private void OpenAttention(object sender, RoutedEventArgs e)
     {
-        DismissAttention(sender, e);
-        ShowApprovals(sender, e);
+        var target = attentionLocation;
+        ResetAttention();
+        if (target is { } route && IsCurrentReview(route.Connection)) RequestApprovalLocation(route.Id);
+        else ShowApprovals(sender, e);
     }
 
-    /// <summary>Opens the activity page, filtered to what needs attention.</summary>
     private void OpenAttentionActivity(object sender, RoutedEventArgs e)
     {
-        DismissAttention(sender, e);
+        var target = attentionLocation;
+        ResetAttention();
         ShowActivity(sender, e);
-        ActivityAttentionOnly.IsChecked = true;
-        if (review is { } connection) RenderEvents(connection);
+        if (target is { } route && IsCurrentReview(route.Connection)) ShowApprovalEvents(route.Connection, route.Id);
+        else ActivityAttentionOnly.IsChecked = true;
     }
 }
