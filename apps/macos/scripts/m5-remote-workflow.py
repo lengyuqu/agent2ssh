@@ -180,6 +180,11 @@ def workflow(local, peer):
     prefix = f"/remote-workflow/qa-peer/{registry}/{instance}"
     assert local.request(prefix + "/health")["instance_id"] == instance
     assert all(host["port"] == peer.ssh_port for host in local.request(prefix + "/hosts"))
+    inventory = local.request(prefix + "/access")
+    assert inventory["routes"] == binding["routes"]
+    routes = {item["host"]: {"profiles": item["profiles"], "proxies": item["proxies"]}
+              for item in inventory["routes"]}
+    assert all(routes[host]["profiles"][0]["port"] == peer.ssh_port for host in ("poc", "poc-b"))
     print("PASS remote binding and identical aliases resolved on the selected service")
 
     socket = local.terminal(prefix)
@@ -213,11 +218,13 @@ def workflow(local, peer):
 
     local.request(prefix + "/exec-multi", {
         "hosts": ["poc", "poc-b"], "command": "echo batch >> events",
+        "expected_routes": [routes["poc"], routes["poc-b"]],
     })
     assert peer.markers() == ["interactive", "batch", "batch"] and not local.markers()
     print("PASS two-host batch dispatched once per alias on the peer")
     task = local.request(prefix + "/tasks", {
         "host": "poc", "command": "echo job >> events; cat service.txt", "request_id": str(uuid.uuid4()),
+        "expected_route": routes["poc"],
     })
     task_id = task["task_id"]
     deadline = time.monotonic() + 15

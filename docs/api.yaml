@@ -4610,9 +4610,14 @@ paths:
           description: Allowed operations for the remote principal.
           content:
             application/json:
-              schema: { type: object, required: [terminal, files], properties: { terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [routes, terminal, files], properties: { routes: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "401":
           description: Missing or invalid bearer, or unavailable registered credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: SSH configuration unavailable or service instance changed.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -4639,7 +4644,7 @@ paths:
           description: Remote health, allowed hosts and terminal and file availability.
           content:
             application/json:
-              schema: { type: object, required: [health, hosts, terminal, files], properties: { health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "400":
           description: Invalid input or an unsupported operation for this target.
           content:
@@ -4749,7 +4754,7 @@ paths:
       summary: Read an operation on the selected service
       description: >
         Requires local admin. The operation parameter represents the complete remaining
-        path, including any slashes. Only selected routes are available for health, hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
+        path, including any slashes. Only selected routes are available for health, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
         Use the original operation's request and response shapes. For terminal file
         operations the host query must identify the attached SSH host. Use client-bytes
         to transfer data between the GUI and the SSH target. Do not pass a Mac path as
