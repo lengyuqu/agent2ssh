@@ -9619,10 +9619,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/audit", get(audit))
         .route("/audit/export", get(audit_export))
         .route("/sftp/terminal/{id}", post(terminal_sftp_operation))
-        .route(
-            "/sftp/terminal/{id}/advanced",
-            post(terminal_file_advanced),
-        )
+        .route("/sftp/terminal/{id}/advanced", post(terminal_file_advanced))
         .route(
             "/sftp/terminal/{id}/transfers/{transfer_id}",
             get(terminal_sftp_progress).post(terminal_sftp_cancel),
