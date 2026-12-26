@@ -100,6 +100,8 @@ mod agent2ssh_daemon_auth;
 mod agent2ssh_daemon_trace;
 #[path = "agent2ssh_daemon/exec_tasks.rs"]
 mod exec_tasks;
+#[path = "agent2ssh_daemon/remote_workflow.rs"]
+mod remote_workflow;
 #[path = "agent2ssh_daemon/sftp_batch.rs"]
 mod sftp_batch;
 #[path = "agent2ssh_daemon/terminal_input.rs"]
@@ -1770,7 +1772,7 @@ async fn health() -> Json<serde_json::Value> {
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
-                         "webhook.test", "webhook.status", "approval.notification_instance"],
+                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow"],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -9730,6 +9732,26 @@ async fn main() -> anyhow::Result<()> {
         .route("/daemons", get(list_daemons))
         .route("/daemons/view", get(daemons_view))
         .route("/daemons/{alias}/exec", post(proxy_exec))
+        .route("/remote-workflow/bind", post(remote_workflow::bind))
+        .route("/remote-workflow/access", get(remote_workflow::access))
+        .route(
+            "/remote-workflow/{alias}/{registry}/{instance}/terminal",
+            get(remote_workflow::terminal),
+        )
+        .route(
+            "/remote-workflow/{alias}/{registry}/{instance}/{*operation}",
+            get(remote_workflow::dispatch)
+                .post(remote_workflow::dispatch)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    remote_workflow::WIRE_LIMIT,
+                )),
+        )
+        .route(
+            "/sftp/terminal/{id}/client-bytes",
+            post(remote_workflow::terminal_bytes).layer(axum::extract::DefaultBodyLimit::max(
+                remote_workflow::WIRE_LIMIT,
+            )),
+        )
         .route("/diagnostics", get(diagnose_all))
         .route("/diagnostics/{alias}", get(diagnose_alias))
         .route("/version-check/{alias}", get(version_check_alias))
@@ -9775,6 +9797,10 @@ async fn main() -> anyhow::Result<()> {
         // T2-16: Prompt waiter endpoints for 2FA/OTP responses
         .route("/prompts/pending", get(get_pending_prompts))
         .route("/prompts/respond", post(post_respond_prompt))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            remote_workflow::require_binding,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,

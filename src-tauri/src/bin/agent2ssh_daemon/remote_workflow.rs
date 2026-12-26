@@ -1,0 +1,801 @@
+use axum::{
+    body::Bytes,
+    extract::{ws, Extension, Path, Request, State, WebSocketUpgrade},
+    http::{header, HeaderMap, Method, StatusCode, Uri},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    Json,
+};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::time::Duration;
+use tokio_tungstenite::{tungstenite as websocket, WebSocketStream};
+use uuid::Uuid;
+
+use agent2ssh::remote::{
+    check_daemon_scope, check_version_compatibility, daemon_scope_allows_host,
+    resolve_registered_daemon, resolve_token, DaemonScope,
+};
+
+use super::{err, require_admin, AppState, AuthContext, ErrorBody, APPROVAL_INSTANCE};
+
+const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
+const HOST_HEADER: &str = "x-agent2ssh-workflow-host";
+const SOURCE: &str = "native-remote";
+pub(super) const FILE_LIMIT: usize = 16 * 1024 * 1024;
+pub(super) const WIRE_LIMIT: usize = ((FILE_LIMIT + 2) / 3) * 4 + 64 * 1024;
+type Failure = (StatusCode, Json<ErrorBody>);
+
+#[derive(Deserialize)]
+pub(super) struct Registration {
+    alias: String,
+    registry: String,
+}
+
+struct Target {
+    url: reqwest::Url,
+    token: String,
+    scope: Option<DaemonScope>,
+}
+
+impl Registration {
+    fn target(&self) -> Result<Target, Failure> {
+        let remote = resolve_registered_daemon(&self.alias, &self.registry).map_err(|_| {
+            coded(
+                StatusCode::CONFLICT,
+                "remote_registry_changed",
+                "Remote service registration changed; select it again.",
+            )
+        })?;
+        let url = reqwest::Url::parse(&remote.url)
+            .ok()
+            .filter(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.host().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Invalid remote service URL"))?;
+        let token = resolve_token(&remote)
+            .filter(|token| !token.trim().is_empty())
+            .ok_or_else(|| {
+                err(
+                    StatusCode::UNAUTHORIZED,
+                    "Remote service credential unavailable",
+                )
+            })?;
+        Ok(Target {
+            url,
+            token,
+            scope: remote.scope,
+        })
+    }
+
+    fn still_selects(&self, target: &Target) -> Result<(), Failure> {
+        let current = self.target()?;
+        if current.url == target.url && current.token == target.token {
+            return Ok(());
+        }
+        Err(coded(
+            StatusCode::CONFLICT,
+            "remote_registry_changed",
+            "Remote service registration changed; select it again.",
+        ))
+    }
+}
+
+fn coded(status: StatusCode, code: &str, message: &str) -> Failure {
+    (status, Json(ErrorBody::coded(code, message)))
+}
+
+fn binding_changed() -> Failure {
+    coded(
+        StatusCode::CONFLICT,
+        "remote_instance_changed",
+        "Remote service instance changed; select it again.",
+    )
+}
+
+fn transport_failed() -> Failure {
+    coded(
+        StatusCode::BAD_GATEWAY,
+        "remote_unavailable",
+        "The selected remote service stopped responding.",
+    )
+}
+
+fn client() -> Result<&'static reqwest::Client, Failure> {
+    static CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
+        std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .connect_timeout(Duration::from_secs(4))
+                .http1_only()
+                .build()
+        });
+    CLIENT.as_ref().map_err(|_| transport_failed())
+}
+
+fn command_limited(scope: &Option<DaemonScope>) -> bool {
+    scope.as_ref().is_some_and(|scope| {
+        !scope.allowed_commands.is_empty() || !scope.denied_commands.is_empty()
+    })
+}
+
+impl Target {
+    fn request(&self, method: Method, path: &str) -> Result<reqwest::RequestBuilder, Failure> {
+        let endpoint = format!("{}{}", self.url.as_str().trim_end_matches('/'), path);
+        Ok(client()?.request(method, endpoint).bearer_auth(&self.token))
+    }
+
+    fn bound_request(
+        &self,
+        method: Method,
+        path: &str,
+        instance: Uuid,
+    ) -> Result<reqwest::RequestBuilder, Failure> {
+        Ok(self
+            .request(method, path)?
+            .header(INSTANCE_HEADER, instance.to_string()))
+    }
+
+    async fn read(&self, path: &str, instance: Uuid) -> Result<Value, Failure> {
+        let response = self
+            .bound_request(Method::GET, path, instance)?
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+            .map_err(|_| transport_failed())?;
+        if response.status() == StatusCode::CONFLICT {
+            return Err(binding_changed());
+        }
+        if !response.status().is_success() {
+            return Err(err(response.status(), "Remote service read was refused"));
+        }
+        response.json().await.map_err(|_| transport_failed())
+    }
+
+    async fn hosts(&self, instance: Uuid) -> Result<Vec<Value>, Failure> {
+        let value = self.read("/hosts", instance).await?;
+        let rows = value.as_array().ok_or_else(transport_failed)?;
+        Ok(rows
+            .iter()
+            .filter(|host| {
+                host["name"].as_str().is_some_and(|name| {
+                    !agent2ssh::types::is_local_host(name)
+                        && self
+                            .scope
+                            .as_ref()
+                            .is_none_or(|scope| daemon_scope_allows_host(scope, name, &tags(host)))
+                })
+            })
+            .cloned()
+            .collect())
+    }
+}
+
+fn tags(profile: &Value) -> Vec<String> {
+    profile["tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tag| tag.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn select_host<'a>(hosts: &'a [Value], name: &str) -> Result<&'a Value, Failure> {
+    hosts
+        .iter()
+        .find(|host| host["name"].as_str() == Some(name))
+        .ok_or_else(|| {
+            err(
+                StatusCode::FORBIDDEN,
+                "Host is unavailable in this remote service scope",
+            )
+        })
+}
+
+fn allow_command(
+    target: &Target,
+    hosts: &[Value],
+    host: &str,
+    command: &str,
+) -> Result<(), Failure> {
+    let profile = select_host(hosts, host)?;
+    check_daemon_scope(&target.scope, host, &tags(profile), command)
+        .map_err(|message| err(StatusCode::FORBIDDEN, message))
+}
+
+fn instruction_field<'a>(body: &'a Value, field: &str) -> Result<&'a str, Failure> {
+    body[field]
+        .as_str()
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("Missing {field}")))
+}
+
+pub(super) async fn access(Extension(auth): Extension<AuthContext>) -> Json<Value> {
+    Json(json!({
+        "terminal": !command_limited(&auth.scope),
+        "files": auth.scope.is_none(),
+    }))
+}
+
+pub(super) async fn bind(
+    Extension(auth): Extension<AuthContext>,
+    Json(registration): Json<Registration>,
+) -> Result<Json<Value>, Failure> {
+    require_admin(&auth)?;
+    let target = registration.target()?;
+    let health = target
+        .request(Method::GET, "/health")?
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await
+        .map_err(|_| transport_failed())?
+        .error_for_status()
+        .map_err(|_| transport_failed())?
+        .json::<Value>()
+        .await
+        .map_err(|_| transport_failed())?;
+    let version = health["version"].as_str();
+    let instance = health["instance_id"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .filter(|id| id != &*APPROVAL_INSTANCE)
+        .filter(|_| {
+            health["ok"].as_bool() == Some(true)
+                && version.is_some()
+                && check_version_compatibility(version).compatible
+                && has_capability(&health, "remote.workflow")
+        })
+        .ok_or_else(|| {
+            coded(
+                StatusCode::PRECONDITION_FAILED,
+                "remote_workflow_unsupported",
+                "This remote daemon cannot bind desktop workflow requests to its instance.",
+            )
+        })?;
+    let permissions = target.read("/remote-workflow/access", instance).await?;
+    let hosts = target.hosts(instance).await?;
+    registration.still_selects(&target)?;
+    Ok(Json(json!({
+        "health": health,
+        "hosts": hosts,
+        "terminal": !command_limited(&target.scope) && permissions["terminal"] == true,
+        "files": permissions["files"] == true && has_capability(&health, "sftp.terminal"),
+    })))
+}
+
+fn has_capability(health: &Value, value: &str) -> bool {
+    health["capabilities"]
+        .as_array()
+        .is_some_and(|values| values.iter().any(|capability| capability == value))
+}
+
+/// Checked by the receiving instance in the same request as the action.
+pub(super) async fn require_binding(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if let Some(instance) = request.headers().get(INSTANCE_HEADER) {
+        let expected = instance
+            .to_str()
+            .ok()
+            .and_then(|raw| Uuid::parse_str(raw).ok());
+        if expected != Some(*APPROVAL_INSTANCE) {
+            return binding_changed().into_response();
+        }
+        if request.uri().path() == "/terminal"
+            && request
+                .extensions()
+                .get::<AuthContext>()
+                .is_some_and(|auth| command_limited(&auth.scope))
+        {
+            return err(
+                StatusCode::FORBIDDEN,
+                "Command-scoped credentials cannot open an interactive terminal",
+            )
+            .into_response();
+        }
+        if let Some(path) = request.uri().path().strip_prefix("/sftp/terminal/") {
+            let id = path
+                .split('/')
+                .next()
+                .and_then(|id| Uuid::parse_str(id).ok());
+            let Some(host) = request.headers().get(HOST_HEADER) else {
+                return err(
+                    StatusCode::FORBIDDEN,
+                    "Remote file request has no host binding",
+                )
+                .into_response();
+            };
+            let inputs = state.terminal_inputs.lock().await;
+            if !id
+                .as_ref()
+                .and_then(|id| inputs.get(id))
+                .is_some_and(|endpoint| {
+                    reqwest::Url::parse(&format!(
+                        "http://localhost/?{}",
+                        host.to_str().unwrap_or_default()
+                    ))
+                    .ok()
+                    .and_then(|url| url.query_pairs().next().map(|(_, host)| host.into_owned()))
+                    .as_deref()
+                        == Some(&endpoint.host)
+                })
+            {
+                return err(
+                    StatusCode::GONE,
+                    "The selected terminal attachment is unavailable",
+                )
+                .into_response();
+            }
+        }
+    }
+    next.run(request).await
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Route<'a> {
+    Health,
+    Hosts,
+    HostPolicy(&'a str),
+    Command,
+    Preview,
+    Batch,
+    Tasks,
+    Task(&'a str),
+    BatchLookup,
+    File(Files),
+    Risk,
+    Clipboard,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Files {
+    Operation,
+    Bytes,
+    Progress,
+    Cancel,
+}
+
+impl Route<'_> {
+    fn parse<'a>(method: &Method, path: &'a str) -> Option<Route<'a>> {
+        let parts = path.split('/').collect::<Vec<_>>();
+        match (method, parts.as_slice()) {
+            (&Method::GET, ["health"]) => Some(Route::Health),
+            (&Method::GET, ["hosts"]) => Some(Route::Hosts),
+            (&Method::GET, ["hosts", host, "policy"]) if path_segment(host) => {
+                Some(Route::HostPolicy(host))
+            }
+            (&Method::POST, ["exec", "preview"]) => Some(Route::Preview),
+            (&Method::POST, ["exec" | "tasks"]) => Some(Route::Command),
+            (&Method::POST, ["exec-multi"] | ["tasks", "multi"]) => Some(Route::Batch),
+            (&Method::GET, ["tasks"]) => Some(Route::Tasks),
+            (&Method::GET, ["tasks", id] | ["tasks", id, "result"]) if task_id(id) => {
+                Some(Route::Task(id))
+            }
+            (&Method::POST, ["tasks", id, "stop" | "output"]) if task_id(id) => {
+                Some(Route::Task(id))
+            }
+            (&Method::GET, ["tasks", "batches", id]) if path_segment(id) => {
+                Some(Route::BatchLookup)
+            }
+            (&Method::POST, ["sftp", "terminal", id]) if uuid(id) => {
+                Some(Route::File(Files::Operation))
+            }
+            (&Method::POST, ["sftp", "terminal", id, "client-bytes"]) if uuid(id) => {
+                Some(Route::File(Files::Bytes))
+            }
+            (&Method::GET, ["sftp", "terminal", id, "transfers", transfer])
+                if uuid(id) && uuid(transfer) =>
+            {
+                Some(Route::File(Files::Progress))
+            }
+            (&Method::POST, ["sftp", "terminal", id, "transfers", transfer])
+                if uuid(id) && uuid(transfer) =>
+            {
+                Some(Route::File(Files::Cancel))
+            }
+            (&Method::POST, ["risk", "check"]) => Some(Route::Risk),
+            (&Method::POST, ["redact", "clipboard"]) => Some(Route::Clipboard),
+            _ => None,
+        }
+    }
+}
+
+fn uuid(segment: &str) -> bool {
+    Uuid::parse_str(segment).is_ok()
+}
+
+fn task_id(segment: &str) -> bool {
+    segment.len() <= 128
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+        && segment != "."
+        && segment != ".."
+}
+
+fn path_segment(segment: &str) -> bool {
+    !segment.is_empty() && !matches!(segment, "." | "..")
+}
+
+fn parse_body(body: &[u8]) -> Result<Value, Failure> {
+    if body.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(body).map_err(|_| err(StatusCode::BAD_REQUEST, "Invalid JSON request"))
+}
+
+fn filter_results(body: &mut Value, key: &str, hosts: &[Value]) -> Result<(), Failure> {
+    let rows = body[key].as_array_mut().ok_or_else(transport_failed)?;
+    rows.retain(|row| {
+        row["host"]
+            .as_str()
+            .is_some_and(|host| select_host(hosts, host).is_ok())
+    });
+    Ok(())
+}
+
+fn query_host(uri: &Uri) -> Result<String, Failure> {
+    reqwest::Url::parse(&format!(
+        "http://localhost/?{}",
+        uri.query().unwrap_or_default()
+    ))
+    .ok()
+    .and_then(|query| {
+        query
+            .query_pairs()
+            .find(|(name, _)| name == "host")
+            .map(|(_, host)| host.into_owned())
+    })
+    .filter(|host| !host.is_empty())
+    .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing terminal host"))
+}
+
+fn file_command(kind: &Files, body: &Value) -> Result<String, Failure> {
+    if matches!(kind, Files::Progress | Files::Cancel) {
+        return Ok("sftp transfer".into());
+    }
+    let path = instruction_field(body, "path")?;
+    let verb = match (kind, instruction_field(body, "operation")?) {
+        (Files::Operation, "list") => "ls",
+        (Files::Operation, "read") => "read",
+        (Files::Operation, "mkdir") => "mkdir",
+        (Files::Operation, "rename") => {
+            return Ok(format!(
+                "sftp rename {path} -> {}",
+                instruction_field(body, "to")?
+            ))
+        }
+        (Files::Operation, "remove") if body["recursive"] == true => "rm-rf",
+        (Files::Operation, "remove") if body["directory"] == true => "rmdir",
+        (Files::Operation, "remove") => "rm",
+        (Files::Bytes, "upload") => "upload",
+        (Files::Bytes, "download") => "download",
+        _ => {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "Remote workflow cannot access paths on the daemon machine",
+            ))
+        }
+    };
+    Ok(format!("sftp {verb} {path}"))
+}
+
+async fn http_response(response: reqwest::Response) -> Result<Response, Failure> {
+    let status = response.status();
+    if status.is_redirection() {
+        return Err(transport_failed());
+    }
+    let bytes = response.bytes().await.map_err(|_| transport_failed())?;
+    Ok((status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+}
+
+pub(super) async fn dispatch(
+    Extension(auth): Extension<AuthContext>,
+    Path((alias, registry, instance, operation)): Path<(String, String, Uuid, String)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Failure> {
+    require_admin(&auth)?;
+    if instance == *APPROVAL_INSTANCE {
+        return Err(binding_changed());
+    }
+    let route = Route::parse(&method, &operation).ok_or_else(|| {
+        err(
+            StatusCode::NOT_FOUND,
+            "Operation unavailable in remote workflow",
+        )
+    })?;
+    let registration = Registration { alias, registry };
+    let target = registration.target()?;
+    if route == Route::Health {
+        // Keep this distinct from local daemon discovery and never start it.
+        return Ok(Json(target.read("/health", instance).await?).into_response());
+    }
+    if route == Route::Hosts {
+        return Ok(Json(target.hosts(instance).await?).into_response());
+    }
+
+    let mut json = parse_body(&body)?;
+    let hosts = target.hosts(instance).await?;
+    let file_host = match &route {
+        Route::HostPolicy(host) => {
+            select_host(&hosts, host)?;
+            None
+        }
+        Route::Command => {
+            let host = instruction_field(&json, "host")?;
+            let command = instruction_field(&json, "command")?;
+            allow_command(&target, &hosts, host, command)?;
+            json["source"] = json!(SOURCE);
+            None
+        }
+        Route::Preview if json["host"].is_string() => {
+            allow_command(
+                &target,
+                &hosts,
+                instruction_field(&json, "host")?,
+                instruction_field(&json, "command")?,
+            )?;
+            None
+        }
+        Route::Batch | Route::Preview => {
+            let command = instruction_field(&json, "command")?;
+            let targets = json["hosts"].as_array().ok_or_else(|| {
+                err(
+                    StatusCode::BAD_REQUEST,
+                    "Expected explicit SSH host selection",
+                )
+            })?;
+            if targets.is_empty() || json["tags"].as_array().is_some_and(|tags| !tags.is_empty()) {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    "Expected explicit SSH host selection",
+                ));
+            }
+            for host in targets {
+                let host = host
+                    .as_str()
+                    .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Invalid SSH host"))?;
+                allow_command(&target, &hosts, host, command)?;
+            }
+            json["source"] = json!(SOURCE);
+            None
+        }
+        Route::Task(id) => {
+            let metadata = target.read(&format!("/tasks/{id}"), instance).await?;
+            select_host(&hosts, instruction_field(&metadata, "host")?)?;
+            if method == Method::POST && operation.ends_with("/stop") {
+                allow_command(
+                    &target,
+                    &hosts,
+                    instruction_field(&metadata, "host")?,
+                    instruction_field(&metadata, "command")?,
+                )?;
+            }
+            if method == Method::GET && operation == format!("tasks/{id}") {
+                return Ok(Json(metadata).into_response());
+            }
+            None
+        }
+        Route::File(kind) => {
+            let host = query_host(&uri)?;
+            if matches!(kind, Files::Progress | Files::Cancel) {
+                select_host(&hosts, &host)?;
+            } else {
+                allow_command(&target, &hosts, &host, &file_command(kind, &json)?)?;
+            }
+            Some(host)
+        }
+        Route::Risk | Route::Tasks | Route::BatchLookup | Route::Clipboard => None,
+        Route::Health | Route::Hosts => unreachable!(),
+    };
+
+    // Preserve the original escaped path for aliases with characters such as
+    // spaces, percent signs or '#'. No query string goes upstream by default.
+    let original = uri.path().splitn(6, '/').nth(5).unwrap_or_default();
+    let endpoint = format!("/{original}");
+    let mut request = target
+        .bound_request(method, &endpoint, instance)?
+        .timeout(Duration::from_secs(3_600));
+    if !json.is_null() {
+        request = request.json(&json);
+    }
+    if let Some(trace) = headers.get("x-agent2ssh-trace-id") {
+        request = request.header("x-agent2ssh-trace-id", trace);
+    }
+    if let Some(host) = file_host {
+        let encoded = reqwest::Url::parse_with_params("http://localhost", [("host", host)])
+            .expect("static URL");
+        request = request.header(HOST_HEADER, encoded.query().unwrap_or_default());
+    }
+    if route == Route::BatchLookup {
+        request = request.query(&[("source", SOURCE)]);
+    }
+    registration.still_selects(&target)?;
+    let response = request.send().await.map_err(|_| transport_failed())?;
+    if matches!(route, Route::Tasks | Route::BatchLookup) && response.status().is_success() {
+        let mut response = response
+            .json::<Value>()
+            .await
+            .map_err(|_| transport_failed())?;
+        filter_results(
+            &mut response,
+            if route == Route::Tasks {
+                "tasks"
+            } else {
+                "results"
+            },
+            &hosts,
+        )?;
+        return Ok(Json(response).into_response());
+    }
+    http_response(response).await
+}
+
+pub(super) async fn terminal(
+    Extension(auth): Extension<AuthContext>,
+    Path((alias, registry, instance)): Path<(String, String, Uuid)>,
+    uri: Uri,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, Failure> {
+    require_admin(&auth)?;
+    if instance == *APPROVAL_INSTANCE {
+        return Err(binding_changed());
+    }
+    let registration = Registration { alias, registry };
+    let target = registration.target()?;
+    let host = query_host(&uri)?;
+    if command_limited(&target.scope) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Command-scoped registrations cannot open an interactive terminal",
+        ));
+    }
+    allow_command(&target, &target.hosts(instance).await?, &host, "terminal")?;
+    let key = websocket::handshake::client::generate_key();
+    let request = target
+        .bound_request(Method::GET, "/terminal", instance)?
+        .query(&[("host", host)])
+        .header(header::CONNECTION, "Upgrade")
+        .header(header::UPGRADE, "websocket")
+        .header(header::SEC_WEBSOCKET_VERSION, "13")
+        .header(header::SEC_WEBSOCKET_KEY, &key);
+    registration.still_selects(&target)?;
+    let response = tokio::time::timeout(Duration::from_secs(15), request.send())
+        .await
+        .map_err(|_| transport_failed())?
+        .map_err(|_| transport_failed())?;
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        return http_response(response).await;
+    }
+    let accept = websocket::handshake::derive_accept_key(key.as_bytes());
+    if response
+        .headers()
+        .get(header::SEC_WEBSOCKET_ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        != Some(accept.as_str())
+    {
+        return Err(transport_failed());
+    }
+    let stream = response.upgrade().await.map_err(|_| transport_failed())?;
+    let upstream =
+        WebSocketStream::from_raw_socket(stream, websocket::protocol::Role::Client, None).await;
+    Ok(upgrade.on_upgrade(move |local| relay(local, upstream, registration, target)))
+}
+
+async fn relay(
+    mut local: ws::WebSocket,
+    mut upstream: WebSocketStream<reqwest::Upgraded>,
+    registration: Registration,
+    target: Target,
+) {
+    let mut check = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            _ = check.tick() => {
+                if registration.still_selects(&target).is_err() {
+                    let _ = local.send(ws::Message::Text(json!({
+                        "type": "error",
+                        "error": "Remote service registration changed; select it again."
+                    }).to_string().into())).await;
+                    break;
+                }
+            }
+            incoming = local.next() => {
+                let outbound = match incoming {
+                    Some(Ok(ws::Message::Text(text))) => websocket::Message::Text(text.as_str().into()),
+                    Some(Ok(ws::Message::Binary(bytes))) => websocket::Message::Binary(bytes),
+                    Some(Ok(ws::Message::Ping(_) | ws::Message::Pong(_))) => continue,
+                    _ => break,
+                };
+                if registration.still_selects(&target).is_err() || upstream.send(outbound).await.is_err() {
+                    break;
+                }
+            }
+            incoming = upstream.next() => {
+                let outbound = match incoming {
+                    Some(Ok(websocket::Message::Text(text))) => ws::Message::Text(text.as_str().into()),
+                    Some(Ok(websocket::Message::Binary(bytes))) => ws::Message::Binary(bytes),
+                    Some(Ok(websocket::Message::Ping(_) | websocket::Message::Pong(_) | websocket::Message::Frame(_))) => continue,
+                    _ => break,
+                };
+                if local.send(outbound).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = upstream.close(None).await;
+    let _ = local.close().await;
+}
+
+pub(super) async fn terminal_bytes(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<super::terminal_sftp::ClientBytes>,
+) -> Result<Json<Value>, Failure> {
+    use super::terminal_sftp;
+    use anyhow::Context as _;
+
+    require_admin(&auth)?;
+    let attachment = terminal_sftp::attachment(&state, &auth, id).await?;
+    let host = attachment.profile.name.clone();
+    let command = body
+        .command()
+        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
+    let reservation = attachment.reserve(Some(body.transfer_id))?.ok_or_else(|| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not reserve client file transfer",
+        )
+    })?;
+    let preflight = super::preflight_guarded_request(
+        &state,
+        &auth,
+        &host,
+        super::host_tags(&host),
+        SOURCE.into(),
+        &command,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await
+    .map_err(terminal_sftp::managed_preflight_error)?;
+    let drain = state.drain_registry.register().await;
+    tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        let outcome = tokio::task::spawn_blocking(move || {
+            attachment.transfer_client_bytes(body, reservation, FILE_LIMIT)
+        })
+        .await
+        .context("client transfer worker failed")
+        .and_then(|result| result);
+        let failure = outcome.as_ref().err().map(|error| format!("{error:#}"));
+        super::append_operation_audit(
+            &preflight.source,
+            &host,
+            &command,
+            preflight.risk,
+            outcome.is_ok().then_some(0),
+            started.elapsed().as_millis(),
+            failure.as_deref(),
+        );
+        drain.unregister().await;
+        outcome.map(Json).map_err(terminal_sftp::operation_failure)
+    })
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+}
