@@ -19,7 +19,7 @@ struct RemoteClientFile: Sendable {
         let contentBase64: String?
     }
 
-    struct LocalVersion: Equatable, Sendable {
+    struct LocalVersion: Codable, Equatable, Sendable {
         let inode: ino_t
         let device: dev_t
         let size: off_t
