@@ -417,9 +417,7 @@
                       BorderThickness="0,1,0,0" BorderBrush="#2B3545" Padding="12,4,12,4" RowSpacing="4" ColumnSpacing="12">
                     <Grid.Resources>
                         <DataTemplate x:Key="TerminalFileEntryTemplate">
-                            <Grid ColumnSpacing="6" Background="Transparent" CanDrag="True"
-                                  PointerPressed="FileRowPointerPressed" DragStarting="FileRowDragStarting"
-                                  DropCompleted="FileRowDropCompleted">
+                            <Grid ColumnSpacing="6" Background="Transparent" PointerPressed="FileRowPointerPressed">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="78"/>
@@ -544,12 +542,12 @@
                     </Grid>
                     <ListView x:Name="FileLocalList" Grid.Row="3" Tag="local" SelectionMode="Extended"
                               ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
-                              KeyDown="PreviewKey" AllowDrop="True" DragOver="FileDragOver" Drop="FileDrop"
+                              KeyDown="PreviewKey"
                               SelectionChanged="FileSelectionChanged" AutomationProperties.Name="本机文件"
                               AutomationProperties.AutomationId="FileLocalList" Background="#171E2A"/>
                     <ListView x:Name="FileRemoteList" Grid.Row="3" Grid.Column="1" Tag="remote" SelectionMode="Extended"
                               ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
-                              KeyDown="PreviewKey" AllowDrop="True" DragOver="FileDragOver" Drop="FileDrop"
+                              KeyDown="PreviewKey"
                               SelectionChanged="FileSelectionChanged" AutomationProperties.Name="远端文件"
                               AutomationProperties.AutomationId="FileRemoteList" Background="#171E2A">
                         <ListView.ContextFlyout>
@@ -560,6 +558,12 @@
                             </MenuFlyout>
                         </ListView.ContextFlyout>
                     </ListView>
+                    <Border x:Name="FileLocalDropOutline" Grid.Row="3" IsHitTestVisible="False"
+                            BorderBrush="#84B9FF" BorderThickness="2" Background="#187BB4FF"
+                            CornerRadius="4" Visibility="Collapsed" AutomationProperties.AutomationId="FileLocalDropOutline"/>
+                    <Border x:Name="FileRemoteDropOutline" Grid.Row="3" Grid.Column="1" IsHitTestVisible="False"
+                            BorderBrush="#84B9FF" BorderThickness="2" Background="#187BB4FF"
+                            CornerRadius="4" Visibility="Collapsed" AutomationProperties.AutomationId="FileRemoteDropOutline"/>
                     <Grid x:Name="FileActions" Grid.Row="4" Grid.ColumnSpan="2" RowSpacing="4">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>

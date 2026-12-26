@@ -41,9 +41,11 @@ internal readonly record struct FileBrowserSort(FileSortKey Key, bool Descending
 }
 
 /// <summary>A drag's paths, entries and attachment are tied to one active file panel.</summary>
-internal sealed record FileDragSnapshot(Guid Id, FileTransferBinding Binding, long PanelRevision, bool Upload,
+internal sealed record FileDragSnapshot(FileTransferBinding Binding, long PanelRevision, bool Upload,
     string LocalPath, string RemotePath, long LocalRevision, long RemoteRevision, TerminalFileEntry[] Entries)
 {
+    internal static bool CrossedThreshold(double originX, double currentX) => Math.Abs(currentX - originX) >= 8;
+
     internal static TerminalFileEntry[] PickRows(TerminalFileEntry row, TerminalFileEntry[] selected,
         bool remote) => selected.Any(item => NameComparer(remote).Equals(item.Name, row.Name)) ? selected : [row];
 

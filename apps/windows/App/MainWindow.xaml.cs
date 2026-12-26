@@ -57,6 +57,7 @@ public sealed partial class MainWindow : Window
         BindSurface(demoSurface, null);
         TerminalLayoutHost.Children.Add(demoSurface);
         BindDividerDrag();
+        BindFileDrag();
         BindLayoutRegions();
         TerminalLayoutHost.SizeChanged += (_, _) => LayoutPaneSurfaces();
         RenderPaneLayout();
