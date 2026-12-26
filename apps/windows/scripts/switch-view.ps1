@@ -105,8 +105,10 @@ try {
     # Open a real session so the switch has something to preserve.
     if ((Get-Control HostsTab).Current.HelpText -ne '主机侧栏已展开') { Invoke-Button HostsTab }
     Wait-Ui2 { (Get-Label Service) -like '*2 台主机*' } 'Fixture hosts did not load' 30
-    $items = (Get-Control HostList).FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)
+    $items = @((Get-Control HostList).FindAll([System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition) |
+        Where-Object { $_.Current.Name -like 'w3-one*127.0.0.1*' })
+    if ($items.Count -ne 1) { throw 'Expected exactly one w3-one fixture row' }
     $items[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Invoke-Button OpenHost
     Wait-Ui2 { (Get-Label Bytes) -eq '已收到远端输出' } 'PTY did not connect' 30

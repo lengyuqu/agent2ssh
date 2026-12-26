@@ -147,6 +147,10 @@ function Test-WorkspaceView {
         throw 'Sidebar and width changes replaced a live SSH session'
     }
     Invoke-Button TerminalTab
+    if ($env:AGENT2SSH_TEST_B4_CROSS -eq '1') {
+        . "$PSScriptRoot/b4-cross-view.ps1"
+        Test-B4WorkspaceNavigation $leftId $rightId
+    }
     [void]$app.CloseMainWindow()
     Invoke-Button PrimaryButton
     if (!$app.WaitForExit(6000) -or $app.ExitCode) { throw 'Workspace window did not close normally' }

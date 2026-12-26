@@ -116,9 +116,12 @@ function Show-FixtureHosts {
 function Select-FixtureHost([int]$Index) {
     Show-FixtureHosts
     for ($i=0; $i -lt 150 -and (Get-Label Service) -notlike '*2 台主机*'; $i++) { Wait-Ui 200 }
-    $items = (Get-Control HostList).FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    Assert-View ($items.Count -eq 2 -and $items[0].Current.Name -like 'w3-one*127.0.0.1*') 'Fixture discovery'
+    # Group headings are not hosts. Check both endpoints before using a fixture index.
+    $items = @((Get-Control HostList).FindAll([System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition) |
+        Where-Object { $_.Current.Name -match '^w3-(one|two)\s' })
+    Assert-View ($items.Count -eq 2 -and $items[0].Current.Name -like 'w3-one*127.0.0.1*' -and
+        $items[1].Current.Name -like 'w3-two*127.0.0.1*') 'Fixture discovery'
     $items[$Index].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Ui
 }
