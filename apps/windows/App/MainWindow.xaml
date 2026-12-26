@@ -1821,6 +1821,8 @@
                 <!-- PW08: filtering only narrows what is visible; the heading keeps the real
                      pending count so a filter can never make a request look handled. -->
                 <StackPanel Grid.Row="3" Margin="14,0,14,8" Spacing="6" x:Name="ApprovalFilterRow">
+                    <Button x:Name="ApprovalPoliciesButton" Content="审批策略与匹配预览" Click="ShowApprovalPolicies"
+                            AutomationProperties.AutomationId="ApprovalPoliciesButton"/>
                     <TextBox x:Name="ApprovalFilter" PlaceholderText="筛选主机或命令"
                              TextChanged="ApprovalFilterChanged"
                              AutomationProperties.AutomationId="ApprovalFilter"

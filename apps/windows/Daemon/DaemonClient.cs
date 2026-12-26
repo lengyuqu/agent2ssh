@@ -237,7 +237,9 @@ internal sealed partial class DaemonClient : IDisposable
         return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
     }
 
-    internal async Task Verify(CancellationToken ct)
+    internal async Task Verify(CancellationToken ct) => _ = await VerifyHealth(ct).ConfigureAwait(false);
+
+    private async Task<JsonElement> VerifyHealth(CancellationToken ct)
     {
         var health = await Get<JsonElement>("health", ct);
         // WA04 C5: process identity (PID + config_dir) mismatch is an instance change; a version
@@ -254,6 +256,7 @@ internal sealed partial class DaemonClient : IDisposable
             ? supported.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
                 .Select(item => item.GetString()!).ToHashSet(StringComparer.Ordinal)
             : new HashSet<string>();
+        return health;
     }
 
     internal async Task<T> Get<T>(string path, CancellationToken ct) =>

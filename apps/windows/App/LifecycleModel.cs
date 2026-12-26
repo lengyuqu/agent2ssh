@@ -22,6 +22,7 @@ internal enum ExitSubject
     SnippetExecution,
     PlaybookExecution,
     PlaybookDraft,
+    ApprovalPolicyDraft,
     InflightOrUnknownOperation,
     ChildExclusiveOperation,
     ObservationWindow
@@ -79,6 +80,7 @@ internal static class ExitImpactInfo
         ExitSubject.SnippetExecution => "命令片段执行",
         ExitSubject.PlaybookExecution => "Playbook 执行",
         ExitSubject.PlaybookDraft => "Playbook 未保存草稿",
+        ExitSubject.ApprovalPolicyDraft => "审批策略未保存草稿",
         ExitSubject.InflightOrUnknownOperation => "在途提交及结果未知操作",
         ExitSubject.ChildExclusiveOperation => "子窗口独占操作（不可重复执行）",
         _ => "仅观察窗口"

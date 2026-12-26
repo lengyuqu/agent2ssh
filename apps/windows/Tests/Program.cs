@@ -22,6 +22,7 @@ try
     B3ReviewTests.Verify();
     SnippetEditorTests.Verify();
     OverviewTests.Verify();
+    ApprovalPolicyTests.Verify();
     return 0;
 }
 catch (Exception error)

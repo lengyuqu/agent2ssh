@@ -177,6 +177,16 @@ public sealed partial class MainWindow
             }
         }
 
+        if (approvalPolicyWindow is { } policies)
+        {
+            if (policies.HasDraft)
+                Add(ExitSubject.ApprovalPolicyDraft, "approval-policy-draft", "审批策略", 1,
+                    ExitImpact.UnsavedDraft, "退出会放弃未保存的策略草稿。");
+            if (policies.HasUnconfirmedWrite)
+                Add(ExitSubject.InflightOrUnknownOperation, "approval-policy-write", "审批策略写入", 1,
+                    ExitImpact.ResultUnknown, "可重新打开策略窗口读取服务端结果。");
+        }
+
         if (review is { } connection)
         {
             int sending = connection.Decisions.Count(pair => pair.Value == WriteStage.Sending);
