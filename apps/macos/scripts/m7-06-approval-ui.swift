@@ -96,9 +96,15 @@ func key(_ code: CGKeyCode, flags: CGEventFlags = .maskCommand) {
 
 func type(_ id: String, _ text: String) {
     let field = required(id)
-    guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success,
-          AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFString) == .success
-    else { fail("Could not set \(id)") }
+    guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+    else { fail("Could not focus \(id)") }
+    key(0)
+    Thread.sleep(forTimeInterval: 0.08)
+    var units = Array(text.utf16)
+    let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)
+    down?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+    down?.postToPid(pid)
+    CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)?.postToPid(pid)
     eventually(id + " value") {
         find(id).map { string($0, kAXValueAttribute) == text } ?? false
     }
