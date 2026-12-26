@@ -336,6 +336,38 @@ private struct ApprovalPolicyRuleEditor: View {
             .padding(16)
         }
         .frame(width: 515, height: 560)
+        .background(ApprovalDraftQuitHook())
+    }
+}
+
+/// AppKit disables the app menu's Quit item while a sheet is open. A rule
+/// draft can be incomplete (even invalid), so asking the user to apply it
+/// or cancel before quitting would lose the form the recovery store protects.
+private struct ApprovalDraftQuitHook: NSViewRepresentable {
+    func makeNSView(context: Context) -> Hook { Hook() }
+    func updateNSView(_ view: Hook, context: Context) {}
+    static func dismantleNSView(_ view: Hook, coordinator: ()) { view.stop() }
+
+    final class Hook: NSView {
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let window = self?.window, window.isKeyWindow, event.window === window,
+                      event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
+                      event.charactersIgnoringModifiers?.lowercased() == "q" else { return event }
+                if !event.isARepeat { NSApp.terminate(nil) }
+                return nil
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
     }
 }
 
