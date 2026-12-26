@@ -76,7 +76,7 @@ enum PreviewSyntaxRules {
         [
             blockComment, quoted,
             (.keyword, #"@[\p{L}_-][\w-]*"#),
-            (.key, #"(?<![\w.#:-])(?:--)?[\p{L}_][\w-]*+(?=[\t ]*:(?!:)(?:[\t ]|[^;{}\r\n]{0,256}(?:[;}]|$)))"#),
+            (.key, #"(?<![\w.#:-])(?:--)?[\p{L}_][\w-]{0,255}+(?=[\t ]*:(?!:)(?:[\t ]|[^;{}\r\n]{0,256}(?:[;}]|$)))"#),
             (.literal, #"#[0-9A-Fa-f]{3,8}\b|!important\b"#),
             (.number, #"(?<![\w-])[+-]?(?:[0-9]*+\.[0-9]++|[0-9]++)(?:[a-zA-Z]++|%)?"#),
             (.attribute, #"[.#][\p{L}_-][\w-]*"#),
@@ -203,7 +203,7 @@ enum PreviewSyntaxRules {
         ]),
         .graphql: Grammar([
             hashComment, (.string, #""""[\s\S]*?(?:"""|\z)"#), quoted,
-            shellVariable, (.attribute, #"@[\p{L}_]\w*"#),
+            (.variable, #"\$[\p{L}_]\w*"#), (.attribute, #"@[\p{L}_]\w*"#),
             words(.keyword, "query mutation subscription fragment on schema scalar type interface union enum input directive extend implements repeatable"),
             words(.literal, "true false null"), (.key, #"\b[\p{L}_]\w*+(?=[\t ]*:)"#),
             number, punctuation

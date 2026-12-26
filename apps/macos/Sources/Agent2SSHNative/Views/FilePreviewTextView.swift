@@ -160,12 +160,11 @@ final class PreviewScrollView: NSScrollView {
         wraps = value
         textView.isHorizontallyResizable = !value
         hasHorizontalScroller = !value
-        textView.frame.size.width = max(contentSize.width, 1)
+        container.widthTracksTextView = false
+        fitDocumentWidth(textView)
+        container.containerSize = NSSize(width: value ? wrapWidth(textView) : .greatestFiniteMagnitude,
+                                         height: .greatestFiniteMagnitude)
         container.widthTracksTextView = value
-        if !value {
-            container.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
-                                             height: CGFloat.greatestFiniteMagnitude)
-        }
         if anchor > 0 {
             textView.scrollRangeToVisible(NSRange(location: anchor, length: 0))
         }
@@ -181,6 +180,17 @@ final class PreviewScrollView: NSScrollView {
         moveOrigin(to: .zero)
     }
 
+    private func wrapWidth(_ textView: NSTextView) -> CGFloat {
+        max(contentSize.width - 2 * textView.textContainerInset.width, 1)
+    }
+
+    private func fitDocumentWidth(_ textView: NSTextView) {
+        let width = max(contentSize.width, 1)
+        if textView.frame.width != width {
+            textView.setFrameSize(NSSize(width: width, height: textView.frame.height))
+        }
+    }
+
     private func moveOrigin(to point: NSPoint) {
         var bounds = contentView.bounds
         bounds.origin = point
@@ -190,10 +200,13 @@ final class PreviewScrollView: NSScrollView {
 
     override func layout() {
         super.layout()
-        guard let document = documentView else { return }
+        guard let document = documentView as? NSTextView else { return }
         let clip = contentSize
         if wraps || document.frame.width < clip.width {
-            document.frame.size.width = max(clip.width, 1)
+            fitDocumentWidth(document)
+        }
+        if wraps, let container = document.textContainer, container.containerSize.width != wrapWidth(document) {
+            container.containerSize.width = wrapWidth(document)
         }
         if document.frame.height < clip.height {
             document.frame.size.height = clip.height
@@ -231,6 +244,8 @@ final class PreviewReadOnlyTextView: NSTextView {
         menu.addItem(select)
         return menu
     }
+
+    override func performFindPanelAction(_ sender: Any?) {}
 
     override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [] }
     override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool { false }
