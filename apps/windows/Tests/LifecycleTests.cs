@@ -46,18 +46,19 @@ internal static class LifecycleTests
         Check(!ExitImpact.ObservationOnly.RequiresConfirmation(), "observation only is informational");
         Check(ExitImpact.ResultUnknown.RequiresConfirmation() && ExitImpact.UnsavedDraft.RequiresConfirmation(), "unknown and draft block");
 
-        // All 14 required business categories (plus observation windows) are representable and titled.
+        // Every business category, including observation windows, has a unique value and a title.
         var required = new[]
         {
             ExitSubject.ActiveSshPty, ExitSubject.ClosingPane, ExitSubject.TerminalFileTransfer,
             ExitSubject.BatchFileOperation, ExitSubject.ManagedParallelTransfer, ExitSubject.BroadcastSend,
             ExitSubject.ForegroundSingleExec, ExitSubject.ForegroundBatchExec, ExitSubject.BackgroundExecTask,
             ExitSubject.SnippetExecution, ExitSubject.PlaybookExecution, ExitSubject.PlaybookDraft,
-            ExitSubject.InflightOrUnknownOperation, ExitSubject.ChildExclusiveOperation
+            ExitSubject.ApprovalPolicyDraft, ExitSubject.InflightOrUnknownOperation,
+            ExitSubject.ChildExclusiveOperation, ExitSubject.ObservationWindow
         };
         foreach (var subject in required)
             Check(!string.IsNullOrWhiteSpace(subject.Title()), $"subject title {subject}");
-        Equal("distinct subject enum values", 15, Enum.GetValues(typeof(ExitSubject)).Length);
+        Equal("distinct subject enum values", required.Length, Enum.GetValues(typeof(ExitSubject)).Length);
 
         // Explanations never promise remote command termination and pause text states exemptions.
         string pause = GateControlModel.BuildPauseExplanation();

@@ -23,6 +23,7 @@ try
     SnippetEditorTests.Verify();
     OverviewTests.Verify();
     ServiceMonitorTests.Verify();
+    ApprovalPolicyTests.Verify();
     return 0;
 }
 catch (Exception error)

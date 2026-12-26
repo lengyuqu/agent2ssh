@@ -154,7 +154,7 @@ internal sealed partial class DaemonClient
     internal static readonly AsyncLocal<CancellationToken> DialogCancellation = new();
 
     private async Task<T> Manage<T>(HttpMethod method, string path, object? body, CancellationToken ct,
-        bool readOnly = false, HttpClient? transport = null, bool sftpBackoff = false)
+        bool readOnly = false, HttpClient? transport = null, bool sftpBackoff = false, Guid? approvalInstance = null)
     {
         if (ct == CancellationToken.None && DialogCancellation.Value is { CanBeCanceled: true } dialogToken)
             ct = dialogToken;
@@ -166,6 +166,8 @@ internal sealed partial class DaemonClient
             Content = body == null ? new ByteArrayContent([]) : JsonContent.Create(body, options: ReviewJson)
         };
         request.Headers.ExpectContinue = false;
+        if (approvalInstance is { } instance)
+            request.Headers.Add("x-agent2ssh-approval-instance", instance.ToString("D"));
         try
         {
             using var response = await (transport ?? managementHttp).SendAsync(request, ct).ConfigureAwait(false);
