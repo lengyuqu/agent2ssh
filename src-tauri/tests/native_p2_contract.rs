@@ -84,31 +84,31 @@ impl IsolatedDaemon {
     }
 
     fn restart(&mut self) {
-        // SIGTERM lets the daemon clean up its PID/identity publication, the
-        // way a normal service restart does; SIGKILL would leave a retained
-        // PID file that the next start intentionally refuses to overwrite.
+        // Let the daemon retire its PID and instance record. An abrupt kill
+        // would turn this persistence check into a crash-recovery test.
         #[cfg(unix)]
         {
             let _ = Command::new("/bin/kill")
                 .args(["-TERM", &self.daemon.child.id().to_string()])
                 .status();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                match self.daemon.child.try_wait() {
-                    Ok(Some(_)) => break,
-                    _ if Instant::now() >= deadline => {
-                        let _ = self.daemon.child.kill();
-                        let _ = self.daemon.child.wait();
-                        break;
-                    }
-                    _ => std::thread::sleep(Duration::from_millis(50)),
-                }
-            }
         }
         #[cfg(not(unix))]
+        expect_ok(
+            &self.daemon,
+            "POST",
+            "/shutdown",
+            Some(json!({"expect_pid": self.daemon.child.id()})),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self
+            .daemon
+            .child
+            .try_wait()
+            .expect("wait for daemon")
+            .is_none()
         {
-            let _ = self.daemon.child.kill();
-            let _ = self.daemon.child.wait();
+            assert!(Instant::now() < deadline, "daemon did not stop for restart");
+            std::thread::sleep(Duration::from_millis(50));
         }
         self.daemon.addr = free_loopback_addr();
         self.daemon.child = spawn_daemon(&self.daemon.dir, &self.daemon.addr, &self.home);
