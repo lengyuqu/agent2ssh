@@ -177,7 +177,8 @@ struct M803LiveTests {
         let files = ["hosts.json", "secrets.enc"].map { directory.appending(path: $0) }
         let before = try files.map { try Data(contentsOf: $0) }
         var env = environment
-        let password = try #require(env.removeValue(forKey: "AGENT2SSH_M803_LEGACY_PASSWORD"))
+        let password = try #require(env["AGENT2SSH_M803_LEGACY_PASSWORD"])
+        env.removeValue(forKey: "AGENT2SSH_M803_LEGACY_PASSWORD")
         env["AGENT2SSH_CONFIG_DIR"] = directory.path
         env["AGENT2SSH_SECRETS_BACKEND"] = "encrypted"
         env["AGENT2SSH_AUTO_UNLOCK"] = "0"
