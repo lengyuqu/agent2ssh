@@ -221,7 +221,7 @@ public sealed partial class MainWindow
             e.Handled = true;
             return;
         }
-        if (e.Key == VirtualKey.Escape && !composing && !closeDialog && !editDialogOpen && gateDialog == null)
+        if (e.Key == VirtualKey.Escape && !composing && !hostSearchComposing && !closeDialog && !editDialogOpen && gateDialog == null)
         {
             // Esc unwinds the file preview first, then the temporary layout preview; a bare Esc
             // still reaches the terminal.

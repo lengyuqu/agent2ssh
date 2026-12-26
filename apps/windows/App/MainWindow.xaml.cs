@@ -62,6 +62,9 @@ public sealed partial class MainWindow : Window
         TerminalLayoutHost.SizeChanged += (_, _) => LayoutPaneSurfaces();
         RenderPaneLayout();
         BindInput();
+        Search.TextCompositionStarted += (_, _) => hostSearchComposing = true;
+        Search.TextCompositionEnded += (_, _) => hostSearchComposing = false;
+        Search.LostFocus += (_, _) => hostSearchComposing = false;
         BindPalette();
         BindRemote();
         BindCommandPanels();

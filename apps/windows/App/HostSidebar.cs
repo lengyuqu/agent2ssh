@@ -256,10 +256,13 @@ public sealed partial class MainWindow
             hostDirectory.MatchCount == 0 ? "没有匹配的主机" : "所有分组均已折叠，可选一个分组展开";
     }
 
+    private bool hostSearchComposing;
+
     private void HostSearchKey(object sender, KeyRoutedEventArgs e)
     {
         // Esc is handled by the workspace overlay before the search box sees it.
-        if (batchMode) return;
+        if (batchMode || hostSearchComposing || Held(VirtualKey.Control) ||
+            Held(VirtualKey.Menu) || Held(VirtualKey.Shift)) return;
         if (e.Key is VirtualKey.Up or VirtualKey.Down)
         {
             var rows = HostList.Items.OfType<Item>().ToList();
