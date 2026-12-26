@@ -1253,11 +1253,10 @@ final class ExecutionModel {
             singleRun?.phase = result.exitCode.map { $0 == 0 ? .success : .nonZeroExit($0) } ?? .noExitCode
         } catch {
             guard !Task.isCancelled, singleRun?.id == id else { return }
-            let phase = Self.classifyFailure(error)
-            singleRun?.phase = phase
+            let refusal = request.containerTarget.flatMap { _ in ContainerCaptureTarget.refusalMessage(error) }
+            singleRun?.phase = refusal.map(ExecutionPhase.failed) ?? Self.classifyFailure(error)
             singleRun?.failureEvidence = (error as? DaemonError)?.executionFailure
-            singleRun?.error = request.containerTarget == nil
-                ? error.localizedDescription : ContainerCaptureTarget.failureMessage(error)
+            singleRun?.error = refusal ?? error.localizedDescription
             singleRun?.finishedAt = Date()
         }
     }

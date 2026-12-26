@@ -84,11 +84,10 @@ fn parse(text: &str) -> Result<DocumentMut, EditError> {
         .map_err(|error| EditError::Invalid(format!("could not parse environments.toml: {error}")))
 }
 
-fn snapshot(document: &DocumentMut, text: Option<&str>) -> Result<Snapshot, EditError> {
-    let parsed: toml::Table = document
-        .to_string()
-        .parse()
-        .map_err(|_| EditError::Invalid("could not read environment definitions".into()))?;
+fn snapshot(text: Option<&str>) -> Result<Snapshot, EditError> {
+    let parsed: toml::Table = text.unwrap_or_default().parse().map_err(|error| {
+        EditError::Invalid(format!("could not parse environments.toml: {error}"))
+    })?;
     let mut definitions = Vec::new();
     if let Some(environments) = parsed.get("environment") {
         let rows = environments
@@ -203,10 +202,7 @@ pub fn edit(expected_config: &Path, request: Request) -> Result<Snapshot, EditEr
     let path = config.join(ENVIRONMENTS_FILE);
     if matches!(request, Request::Snapshot) {
         let text = read(&path)?;
-        return snapshot(
-            &parse(text.as_deref().unwrap_or_default())?,
-            text.as_deref(),
-        );
+        return snapshot(text.as_deref());
     }
     let _guard = store::lock_config_file(EDITOR_LOCK)?;
     let before = read(&path)?;
@@ -234,7 +230,7 @@ pub fn edit(expected_config: &Path, request: Request) -> Result<Snapshot, EditEr
             // Future metadata is left untouched and the runtime's existing
             // unknown-field diagnostic is preserved.
             let edited_id = definition.id.clone();
-            validate_definition(&definition)?;
+            validate(definition.clone()).map_err(EditError::Invalid)?;
             let destination = find(&rows, &edited_id)?;
             let origin = match original_id {
                 Some(id) => Some(find(&rows, &id)?.ok_or(EditError::Conflict)?),
@@ -266,7 +262,7 @@ pub fn edit(expected_config: &Path, request: Request) -> Result<Snapshot, EditEr
         document.insert("environment", Item::ArrayOfTables(rows));
     }
     let after = document.to_string();
-    let result = snapshot(&document, Some(&after))?;
+    let result = snapshot(Some(&after))?;
     // Also catch editors that do not acquire our advisory lock when they
     // finish a write while we validate and render the replacement.
     if read(&path)? != before {
@@ -276,10 +272,4 @@ pub fn edit(expected_config: &Path, request: Request) -> Result<Snapshot, EditEr
         store::write_private_text(&path, &after)?;
     }
     Ok(result)
-}
-
-fn validate_definition(definition: &RawEnvironment) -> Result<(), EditError> {
-    validate(definition.clone())
-        .map(|_| ())
-        .map_err(EditError::Invalid)
 }

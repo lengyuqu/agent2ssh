@@ -74,7 +74,7 @@ esac
         self.apple("2026-12-01T00:00:00Z")
         (self.profile / "approval_policies.toml").write_text(
             '[[policies]]\nname = "fixture review"\n'
-            'hosts = ["local:docker:*", "local:apple:*"]\n'
+            'hosts = ["local:docker:f1023469cdef", "local:apple:m704-apple"]\n'
             'command_pattern = "*m704-needs-approval*"\nrequires_approval = true\n'
         )
 
@@ -164,9 +164,11 @@ esac
         fields = ["platform", "context", "container_id", "exec_binary", "exec_args", "namespace", "instance_id"]
         return {key: row.get(key) for key in fields} | {"target_id": row["id"]}
 
-    def pending(self, host, command):
+    def pending(self, host, command, execution):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
+            if execution.done():
+                raise AssertionError(("Execution answered before approval", execution.result()))
             for card in self.request("/approvals"):
                 if card["status"] == "pending" and card["host"] == host and card["command"] == command:
                     return card["id"]
@@ -179,7 +181,7 @@ def environments(service):
     assert original["definitions"] == []
     service.editor({"action": "snapshot"}, code="profile_changed", directory=service.root)
     definition = {
-        "id": "m704-probe", "base": "sh", "description": "original",
+        "id": "m704-probe", "base": "zsh", "description": "original",
         "cwd": str(service.root / "work"), "prelude": "export M704_PRELUDE=first",
         "env": {"M704_ENV": "initial"},
     }
@@ -191,15 +193,18 @@ def environments(service):
     assert saved["definitions"][0]["cwd"] == definition["cwd"]
     assert service.toml.stat().st_mode & 0o777 == 0o600
     assert any(row["id"] == "local:m704-probe" for row in service.request("/local-environments")["environments"])
-    command = "printf '%s|%s|%s' \"$PWD\" \"$M704_ENV\" \"$M704_PRELUDE\""
+    command = (
+        "printf '%s|%s|%s|%s' \"$PWD\" \"$M704_ENV\" \"$M704_PRELUDE\" "
+        "\"${ZSH_VERSION:+zsh}${BASH_VERSION:+bash}\""
+    )
     invocation = {"command": command, "host": "local:m704-probe", "source": "native"}
     ran = service.request("/local-exec", invocation)
-    assert ran["exit_code"] == 0 and ran["stdout"] == f"{service.root / 'work'}|initial|first", ran
+    assert ran["exit_code"] == 0 and ran["stdout"] == f"{service.root / 'work'}|initial|first|zsh", ran
 
     service.editor(save, code="conflict")
     service.editor(save | {"expected_revision": saved["revision"]}, code="invalid")
     changed = definition | {
-        "cwd": str(service.root / "edited"), "prelude": "export M704_PRELUDE=second",
+        "base": "bash", "cwd": str(service.root / "edited"), "prelude": "export M704_PRELUDE=second",
         "env": {"M704_ENV": "changed"}, "description": "updated",
     }
     patch = {"action": "save", "original_id": definition["id"], "definition": changed,
@@ -212,7 +217,7 @@ def environments(service):
     refreshed = service.editor({"action": "snapshot"})
     updated = service.editor(patch | {"expected_revision": refreshed["revision"]})
     assert updated["definitions"][0]["env"] == changed["env"]
-    expected = f"{service.root / 'edited'}|changed|second"
+    expected = f"{service.root / 'edited'}|changed|second|bash"
     assert service.request("/local-exec", invocation)["stdout"] == expected
     service.stop()
     service.start()
@@ -249,7 +254,7 @@ def containers(service):
     assert service.request("/local-exec", body | {"host": "local"}, expect=400)["code"] == "container_invalid_target"
     with ThreadPoolExecutor(max_workers=1) as worker:
         result = worker.submit(service.request, "/local-exec", body)
-        card = service.pending(host, command)
+        card = service.pending(host, command, result)
         assert service.invocations() == []
         service.request(f"/approvals/{card}/approve", {}, method="POST")
         ran = result.result()
@@ -265,7 +270,7 @@ def containers(service):
     with ThreadPoolExecutor(max_workers=1) as worker:
         service.docker("Up 2 minutes")
         refused = worker.submit(service.request, "/local-exec", body | {"command": command + " # reject"}, expect=403)
-        card = service.pending(host, command + " # reject")
+        card = service.pending(host, command + " # reject", refused)
         service.request(f"/approvals/{card}/reject", {}, method="POST")
         refused.result()
     assert service.invocations() == ["docker:f1023469cdef"]
@@ -289,7 +294,7 @@ def containers(service):
     assert ran["stdout"] == "apple" and ran["exit_code"] == 0, ran
     with ThreadPoolExecutor(max_workers=1) as worker:
         result = worker.submit(service.request, "/local-exec", apple_body, expect=409)
-        card = service.pending(apple_host, command)
+        card = service.pending(apple_host, command, result)
         service.apple("2026-12-02T00:00:00Z")
         service.request(f"/approvals/{card}/approve", {}, method="POST")
         assert result.result()["code"] == "container_target_recreated"

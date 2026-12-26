@@ -280,7 +280,7 @@ impl EnvironmentRegistry {
 struct RegistryCache {
     /// `None` when the file is absent. A later create or edit changes this and
     /// the next lookup reads the file again.
-    fingerprint: Option<(SystemTime, u64)>,
+    fingerprint: Option<FileFingerprint>,
     registry: Arc<EnvironmentRegistry>,
 }
 
@@ -292,11 +292,27 @@ fn registry_slot() -> std::sync::MutexGuard<'static, Option<RegistryCache>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// `(mtime, length)` of `environments.toml`, or `None` when it is not there.
-fn file_fingerprint() -> Option<(SystemTime, u64)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileFingerprint {
+    modified: SystemTime,
+    length: u64,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+/// On Unix, include the file identity so an atomic replacement is visible even
+/// if the timestamp and length happen to match the previous version.
+fn file_fingerprint() -> Option<FileFingerprint> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
     let path = config_dir().ok()?.join(ENVIRONMENTS_FILE);
     let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
+    Some(FileFingerprint {
+        modified: meta.modified().ok()?,
+        length: meta.len(),
+        #[cfg(unix)]
+        identity: (meta.dev(), meta.ino()),
+    })
 }
 
 fn read_from_disk() -> EnvironmentRegistry {

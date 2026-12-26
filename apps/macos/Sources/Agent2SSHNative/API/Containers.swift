@@ -100,7 +100,7 @@ struct ContainerCaptureTarget: Encodable, Hashable, Sendable {
 
     var host: String { "local:\(platform):\(containerId)" }
 
-    static func failureMessage(_ error: any Error) -> String {
+    static func refusalMessage(_ error: any Error) -> String? {
         switch (error as? DaemonError)?.code {
         case "container_target_missing", "container_target_recreated", "container_target_changed",
              "container_target_not_running":
@@ -108,7 +108,7 @@ struct ContainerCaptureTarget: Encodable, Hashable, Sendable {
         case "container_runtime_unavailable":
             return L("容器运行时不可用，请检查服务并刷新。\(error.localizedDescription)")
         default:
-            return error.localizedDescription
+            return nil
         }
     }
 

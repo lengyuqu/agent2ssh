@@ -393,8 +393,11 @@ private struct LocalTargetSection: View {
             .padding(.horizontal, 12).padding(.top, 4)
 
             if !model.sshOnly {
-                LocalEnvironmentEditorButton(workspace: workspace)
-                    .padding(.horizontal, 12)
+                VStack(alignment: .leading, spacing: 4) {
+                    LocalEnvironmentEditorButton(workspace: workspace)
+                    ContainerCapturePicker(store: workspace.containers, model: model)
+                }
+                .padding(.horizontal, 12)
             }
 
             if let error = model.localEnvironmentsError {
@@ -437,10 +440,6 @@ private struct LocalTargetSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 12).padding(.bottom, 2)
                     .accessibilityIdentifier("exec-local-env-none")
-            }
-            if !model.sshOnly {
-                ContainerCapturePicker(store: workspace.containers, model: model)
-                    .padding(.horizontal, 12)
             }
         }
     }

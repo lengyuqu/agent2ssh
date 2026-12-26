@@ -3,13 +3,11 @@ import SwiftUI
 struct LocalEnvironmentEditorButton: View {
     let workspace: Workspace
     @State private var target: LocalEnvironmentEditorTarget?
-    @State private var open = false
 
     var body: some View {
         Button(L("管理自定义环境…"), systemImage: "slider.horizontal.3") {
             if let current = workspace.localEnvironmentEditorTarget {
                 target = current
-                open = true
             }
         }
         .buttonStyle(.borderless)
@@ -17,10 +15,8 @@ struct LocalEnvironmentEditorButton: View {
         .disabled(workspace.localEnvironmentEditorTarget == nil)
         .help(L("编辑当前本机配置目录中的 environments.toml。"))
         .accessibilityIdentifier("exec-environments-manage")
-        .sheet(isPresented: $open) {
-            if let target {
-                LocalEnvironmentEditorView(workspace: workspace, target: target)
-            }
+        .sheet(item: $target) { captured in
+            LocalEnvironmentEditorView(workspace: workspace, target: captured)
         }
     }
 }

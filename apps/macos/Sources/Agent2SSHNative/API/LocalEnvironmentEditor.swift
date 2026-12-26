@@ -59,7 +59,8 @@ enum LocalEnvironmentEditorError: LocalizedError {
     }
 }
 
-struct LocalEnvironmentEditorTarget: Equatable {
+struct LocalEnvironmentEditorTarget: Equatable, Identifiable {
+    var id: UUID { generation }
     let generation: UUID
     let configDir: String
 
