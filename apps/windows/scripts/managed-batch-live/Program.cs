@@ -91,6 +91,8 @@ internal static class Program
         internal int Refreshes;
         internal readonly List<string> RefreshedDirectories = [];
         internal int Changes;
+        internal Action? AfterPost;
+        internal Func<Task>? BeforeRouteCheck;
 
         internal LiveBatchHost(DaemonClient client, Func<DaemonClient?> current, Guid revision)
         {
@@ -111,6 +113,7 @@ internal static class Program
         public async Task VerifyRoutesAsync(SharedHostRoute[] routes, Guid expected, CancellationToken ct)
         {
             Require(expected);
+            if (BeforeRouteCheck != null) await BeforeRouteCheck();
             await client.VerifySharedHostRoutes(routes, ct);
             Require(expected);
         }
@@ -120,6 +123,7 @@ internal static class Program
         {
             Require(expected);
             var transfer = await client.StartManagedTransfer(request, ct);
+            AfterPost?.Invoke();
             Require(expected);
             return transfer;
         }
@@ -128,6 +132,7 @@ internal static class Program
         {
             Require(expected);
             var transfer = await client.ResumeTransfer(id, ct);
+            AfterPost?.Invoke();
             Require(expected);
             return transfer;
         }
@@ -455,7 +460,18 @@ internal static class Program
         int doneBefore = run.Rows.Count(row => row.State == ManagedFileState.Succeeded);
         Check(doneBefore >= 1 && doneBefore < run.Rows.Count,
             $"download other files completed while one stayed paused ({doneBefore}/{run.Rows.Count})");
+        string resumePath = $"/transfers/{pausedId:D}/resume";
+        await ProxyCall(env, "set", new { rules = new Dictionary<string, object>
+        {
+            [resumePath] = new { mode = "respond", status = 429, method = "POST", times = 1,
+                body = "{\"error\":\"execution limit\",\"sftp_retry_after_secs\":1}",
+                content_type = "application/json" }
+        } });
+        var retryWatch = System.Diagnostics.Stopwatch.StartNew();
         run.ResumeFile(pausedId, host);
+        await WaitUntil(() => ProxyCount(env, "POST", resumePath) >= 1, 10000, "first resume POST");
+        await Task.Delay(400);
+        Check(ProxyCount(env, "POST", resumePath) == 1, "marked resume 429 did not immediately replay");
         ulong maxResumeOffset = pauseRow.Transfer?.ResumedFrom ?? 0;
         while (!run.Execution.IsCompleted)
         {
@@ -463,6 +479,9 @@ internal static class Program
             await Task.Delay(50);
         }
         await run.Execution;
+        Check(ProxyCount(env, "POST", resumePath) == 2 && retryWatch.ElapsedMilliseconds >= 900,
+            "marked resume 429 retried once on the same transfer after backoff");
+        await ProxyCall(env, "reset", new { rules = true });
         Check(run.Rows.All(row => row.State == ManagedFileState.Succeeded), "download all rows succeeded after resume");
         Check(maxResumeOffset > 0, $"download continued with a real resume offset > 0 ({maxResumeOffset} bytes)");
         Check(pauseRow.Id == pausedId && pauseRow.Transfer?.Status == "succeeded",
@@ -784,18 +803,18 @@ internal static class Program
         string partPath = $"{targetDirectory}/.agent2ssh-{row.Id:D}.resume.part";
         Check(await RemoteStat(client, env.HostB, partPath),
             "daemon kept the resumable partial for the original transfer_id");
-        var failedSnapshot = row.Transfer;
         var failedId = row.Id;
-        run.ResumeFile(failedId, host);
-        ulong offsetSeen = failedSnapshot?.ResumedFrom ?? 0;
-        while (!run.Execution.IsCompleted)
-        {
-            if (row.Transfer?.ResumedFrom is { } current) offsetSeen = Math.Max(offsetSeen, current);
-            await Task.Delay(50);
-        }
-        await run.Execution;
+        DaemonClient? bound = client;
+        var changed = new LiveBatchHost(client, () => bound, revision) { AfterPost = () => bound = null };
+        run.ResumeFile(failedId, changed);
+        await run.Execution.WaitAsync(TimeSpan.FromSeconds(20));
+        Check(run.HasUnknown && run.ExitItems().Any(e => e.TaskId == failedId.ToString("D") &&
+            e.State == ManagedBatchExitState.Unknown), "binding changed after real resume response: exit retains original id");
+        await run.ReconcileAsync(host).WaitAsync(TimeSpan.FromSeconds(60));
+        Check(ProxyCount(env, "POST", $"/transfers/{failedId:D}/resume") == 1,
+            "resume after binding change reconciled by GET without another POST");
         Check(row.State == ManagedFileState.Succeeded, $"resumed upload succeeded ({row.State}: {row.Error})");
-        ulong finalOffset = row.Transfer?.ResumedFrom ?? offsetSeen;
+        ulong finalOffset = row.Transfer?.ResumedFrom ?? 0;
         Check(finalOffset > 0, $"resumed upload continued from an offset > 0 ({finalOffset} bytes)");
         Check(row.Id == failedId, "resume reused the original transfer_id");
         string finalHash = await RemoteSha256(client, env.HostB, targetDirectory + "/" + name);
@@ -822,6 +841,48 @@ internal static class Program
         var source = new ManagedFileBatchSource(ManagedFileEndpoint.Local, root, entries, revision, instance);
         var target = ManagedFileEndpoint.Remote(route);
         var plan = await ManagedFilePlanner.BuildAsync(planner, source, target, env.RemoteRoot, CancellationToken.None);
+        var original = route.Host;
+        var changed = original with { Port = (original.Port ?? 22) + 1 };
+        int checks = 0;
+        var routeHost = new LiveBatchHost(client, () => client, revision)
+        {
+            BeforeRouteCheck = async () =>
+            {
+                if (++checks == 2) await client.SaveHost(original, changed, null, null, CancellationToken.None);
+            }
+        };
+        var invalid = new ManagedFileBatchRun(plan, 1);
+        await ProxyCall(env, "reset", new { rules = true });
+        try
+        {
+            invalid.Start(routeHost);
+            await invalid.Execution.WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        finally
+        {
+            if (checks >= 2) await client.SaveHost(changed, original, null, null, CancellationToken.None);
+        }
+        invalid.Start(routeHost);
+        await invalid.Execution;
+        Check(checks == 2 && invalid.Abandoned && invalid.Error?.Contains("配置已变化") == true &&
+            ProxyCount(env, "POST", "/transfers") == 0, "worker route change stops whole plan even after host restored");
+
+        string extra = $"bound-{tag}.bin";
+        WritePayload(Path.Combine(root, extra), 4096, 45);
+        var single = source with { Entries = [new TerminalFileEntry(extra, "regular", 4096, 1700000000)] };
+        var startPlan = await ManagedFilePlanner.BuildAsync(planner, single, target, env.RemoteRoot, CancellationToken.None);
+        DaemonClient? bound = client;
+        var binding = new LiveBatchHost(client, () => bound, revision) { AfterPost = () => bound = null };
+        var uncertain = new ManagedFileBatchRun(startPlan, 1);
+        uncertain.Start(binding);
+        await uncertain.Execution.WaitAsync(TimeSpan.FromSeconds(20));
+        Check(uncertain.HasUnknown && uncertain.ExitItems().Single().State == ManagedBatchExitState.Unknown,
+            "binding changed after real start response: exit retains unknown item");
+        bound = client;
+        await uncertain.ReconcileAsync(binding).WaitAsync(TimeSpan.FromSeconds(20));
+        Check(uncertain.Rows[0].State == ManagedFileState.Succeeded && ProxyCount(env, "POST", "/transfers") == 1 &&
+            await RemoteSha256(client, env.HostA, startPlan.Files[0].Request.Path!) == Sha256File(Path.Combine(root, extra)),
+            "start recovered by original id without replay, remote hash matches");
         string first = $"/transfers/{plan.Files[0].Id:D}", second = $"/transfers/{plan.Files[1].Id:D}";
         var host = new LiveBatchHost(client, () => client, revision);
         await ProxyCall(env, "reset", new { rules = true });

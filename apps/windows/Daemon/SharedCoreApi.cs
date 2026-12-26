@@ -303,7 +303,7 @@ internal sealed partial class DaemonClient
         Manage<ManagedTransfer>(HttpMethod.Post, $"transfers/{id:D}/pause", null, ct);
 
     internal Task<ManagedTransfer> ResumeTransfer(Guid id, CancellationToken ct) =>
-        Manage<ManagedTransfer>(HttpMethod.Post, $"transfers/{id:D}/resume", null, ct);
+        Manage<ManagedTransfer>(HttpMethod.Post, $"transfers/{id:D}/resume", null, ct, sftpBackoff: true);
 
     internal Task<SftpBatchReport> RunSftpBatch(SftpBatchRequest request, CancellationToken ct) =>
         Manage<SftpBatchReport>(HttpMethod.Post, "sftp/batch", request, ct, transport: filesHttp);

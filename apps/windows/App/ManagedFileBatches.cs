@@ -62,6 +62,15 @@ internal sealed class ManagedFileBatchPlan
     internal bool IsExchange => Source.IsRemote && Destination.IsRemote;
     internal int ItemCount => Directories.Length + Files.Length;
     internal string Title => IsExchange ? "跨主机复制" : "并行传输";
+
+    internal ManagedFileBatchPlan WithReplacements(IReadOnlySet<Guid> approved)
+    {
+        var selected = Files.Where(file => !file.Request.Replace || approved.Contains(file.Id)).ToArray();
+        if (selected.Length == 0 && Directories.Length == 0)
+            throw new IOException("已跳过所有文件。请勾选要覆盖的文件，或取消批次。");
+        return selected.Length == Files.Length ? this : new ManagedFileBatchPlan(Source, SourceDirectory,
+            Destination, DestinationDirectory, Revision, DaemonInstance, Directories, selected);
+    }
 }
 
 /// <summary>One row of a managed batch. The vocabulary mirrors the macOS ManagedFileState so
@@ -176,6 +185,15 @@ internal static class ManagedFilePlanner
         var to = await ListAsync(api, destination, destinationPath, source.Revision, ct).ConfigureAwait(false);
         // Windows local names are compared without case; remote names are exact.
         var destinationNames = destination.IsRemote ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        // Reserve files and directories together, including descendants. Two distinct
+        // SFTP names may refer to the very same local path, even in an empty directory.
+        var destinations = new Dictionary<string, string>(destinationNames);
+        void Reserve(string relative)
+        {
+            string path = JoinRelative(destination.IsRemote, to.Path, relative);
+            if (!destinations.TryAdd(path, relative))
+                throw new IOException($"目标路径冲突：「{destinations[path]}」和「{relative}」指向同一位置。请更名或分开传输。");
+        }
         var directories = new List<string>();
         var files = new List<ManagedFileUnit>();
         var selectedNames = new HashSet<string>(StringComparer.Ordinal);
@@ -185,6 +203,7 @@ internal static class ManagedFilePlanner
             var entry = from.Entries.FirstOrDefault(item => item.Name == chosen.Name && item.Kind == chosen.Kind);
             if (!selectedNames.Add(chosen.Name) || entry == null)
                 throw new IOException("目录内容已变化，请重新预览。");
+            Reserve(entry.Name);
             var existing = to.Entries.FirstOrDefault(item => destinationNames.Equals(item.Name, entry.Name));
             if (existing != null && !(entry.Regular && existing.Regular))
                 throw new IOException($"目标已有同名项目「{entry.Name}」。请先另选目录或更名。");
@@ -208,6 +227,7 @@ internal static class ManagedFilePlanner
                         if (!child.Transferable || !WindowsTerminalFiles.IsRemoteName(child.Name))
                             throw new IOException($"目录包含符号链接或特殊文件「{child.Name}」。");
                         string next = relative + "/" + child.Name;
+                        Reserve(next);
                         if (child.Directory) pending.Enqueue((next, depth + 1));
                         else files.Add(Unit(source.Endpoint, from.Path, destination, to.Path, next, child.Size,
                             replace: false));
@@ -402,7 +422,25 @@ internal sealed class ManagedFileBatchRun
             if (row.State == ManagedFileState.Waiting) row.State = ManagedFileState.Cancelled;
     }
 
-    internal void StopScheduling() => Abandoned = true;
+    private bool stopped;
+    internal void StopScheduling() => stopped = Abandoned = true;
+
+    // A failed route check invalidates the entire preview, even if the mapping later
+    // changes back. Keep observing transfers already accepted by the original daemon.
+    private async Task<bool> VerifyDispatchRoutes(IManagedFileBatchHost host)
+    {
+        try
+        {
+            await host.VerifyRoutesAsync(Plan.Routes, Plan.Revision, CancellationToken.None);
+            return CanKeepScheduling(host);
+        }
+        catch (Exception ex)
+        {
+            Abandoned = true;
+            Error ??= $"路由核对失败，已停止派发，请重新预览。{ex.Message}";
+            return false;
+        }
+    }
 
     private bool CanKeepScheduling(IManagedFileBatchHost host) =>
         !PauseRequested && !CancelRequested && !Abandoned && host.Available &&
@@ -515,8 +553,7 @@ internal sealed class ManagedFileBatchRun
             host.OnBatchChanged();
             try
             {
-                await host.VerifyRoutesAsync(Plan.Routes, Plan.Revision, CancellationToken.None);
-                if (!CanKeepScheduling(host))
+                if (!await VerifyDispatchRoutes(host))
                 {
                     row.State = CancelRequested ? ManagedFileState.Cancelled : ManagedFileState.Waiting;
                     return;
@@ -526,7 +563,16 @@ internal sealed class ManagedFileBatchRun
                     row.State = ManagedFileState.Paused;
                     continue;
                 }
-                var transfer = await Dispatch(host, unit, previous);
+                ManagedTransfer transfer;
+                try { transfer = await Dispatch(host, unit, previous); }
+                catch (DaemonInstanceChangedException error)
+                {
+                    // The binding can change after the POST succeeded but before its
+                    // result reached the window. Retain the id and never replay it.
+                    MarkUnknown(row, error.Message);
+                    host.OnBatchChanged();
+                    return;
+                }
                 Apply(transfer, row);
                 host.OnBatchChanged();
                 await Observe(host, row);
@@ -584,7 +630,7 @@ internal sealed class ManagedFileBatchRun
                 waits++;
                 if (!await WaitForRateLimit(host, failure.Seconds, unit.Id))
                     throw new OperationCanceledException();
-                await host.VerifyRoutesAsync(Plan.Routes, Plan.Revision, CancellationToken.None);
+                if (!await VerifyDispatchRoutes(host)) throw new OperationCanceledException();
             }
         }
     }
@@ -593,7 +639,7 @@ internal sealed class ManagedFileBatchRun
     {
         for (int attempt = 0; attempt < RecoverAttempts; attempt++)
         {
-            if (!host.IsRevisionCurrent(Plan.Revision) || Abandoned) return null;
+            if (!host.IsRevisionCurrent(Plan.Revision) || stopped) return null;
             try { return await host.GetTransferAsync(id, Plan.Revision, CancellationToken.None); }
             catch (DaemonInstanceChangedException) { return null; }
             catch (Exception) { }
@@ -611,7 +657,7 @@ internal sealed class ManagedFileBatchRun
     private async Task Observe(IManagedFileBatchHost host, ManagedFileRow row, bool readOnly = false)
     {
         bool pauseSent = readOnly;
-        while (row.State == ManagedFileState.Running && !Abandoned)
+        while (row.State == ManagedFileState.Running && !stopped)
         {
             if (!host.IsRevisionCurrent(Plan.Revision) || !host.Available)
             {

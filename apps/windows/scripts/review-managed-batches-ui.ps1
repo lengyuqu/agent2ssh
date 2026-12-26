@@ -396,6 +396,15 @@ default_tag_max_sessions = 16
     & docker.exe exec -u fixture $containerB sh -c "mkdir -p '/tmp/ui-target'; printf 'original-B-content' > '/tmp/ui-target/中文 数据.bin'" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'could not seed host B destination' }
     $originalBHash = RemoteSha 'live-b' '/tmp/ui-target/中文 数据.bin'
+    & docker.exe exec -u fixture $containerB sh -c "printf 'keep-this-file' > '/tmp/ui-target/space name.bin'"
+    if ($LASTEXITCODE -ne 0) { throw 'could not seed skipped destination' }
+    $skippedHash = RemoteSha 'live-b' '/tmp/ui-target/space name.bin'
+    & docker.exe exec -u fixture $containerA sh -c 'mkdir /tmp/ui-case /tmp/ui-choices && touch /tmp/ui-case/One.txt /tmp/ui-case/one.txt && for n in $(seq 10 20); do touch /tmp/ui-choices/item$n; done'
+    if ($LASTEXITCODE -ne 0) { throw 'could not seed case and choice fixtures' }
+    $choiceRoot = Join-Path $work 'choices'
+    [void][IO.Directory]::CreateDirectory($choiceRoot)
+    $choiceNames = @(10..20 | ForEach-Object { "item$_" })
+    foreach ($name in $choiceNames) { [IO.File]::WriteAllText((Join-Path $choiceRoot $name), 'new') }
 
     $appInfo = [Diagnostics.ProcessStartInfo]::new((Join-Path $pkg 'Agent2SSHNative.exe'))
     $appInfo.WorkingDirectory = $pkg
@@ -561,6 +570,13 @@ default_tag_max_sessions = 16
     Wait-Review { $null -ne (Find-FileEntry FileRemoteList '中文 数据.bin') } 'completed batch did not refresh the remote pane still at /tmp' 20
     Write-Host 'PASS UI remote pane at destination refreshed after completion'
 
+    Clear-FileRows FileRemoteList
+    Select-FileRows FileRemoteList @('ui-case')
+    Invoke-Button FileDownload
+    Wait-Review { (Get-Label FileStatus) -like '*目标路径冲突*' } 'case-only aliases not rejected'
+    Assert-View (!(Test-Path (Join-Path $srcDir 'ui-case'))) 'collision created a partial directory'
+    Write-Host 'PASS UI refused nested Windows path collision before creating a directory'
+
     # ── Cross-host copy: choose host B, browse /tmp/ui-target, cancel overwrite ─
     Clear-FileRows FileRemoteList
     Wait-Review { (Find-FileEntry FileRemoteList '中文 数据.bin') } 'remote file row missing for cross-host copy'
@@ -592,7 +608,7 @@ default_tag_max_sessions = 16
 
     # ── Cross-host copy: explicit overwrite + directory tree ───────────────────
     Clear-FileRows FileRemoteList
-    Select-FileRows FileRemoteList @('中文 数据.bin', 'tree')
+    Select-FileRows FileRemoteList @('中文 数据.bin', 'tree', 'space name.bin')
     Wait-Review { (Get-Control FileCrossHostCopy).Current.IsEnabled } 'cross-host copy unavailable for second attempt' 10
     Invoke-Button FileCrossHostCopy
     Wait-Review { $null -ne (Get-Control CrossHostHost) } 'cross-host chooser missing (second)' 15
@@ -601,6 +617,11 @@ default_tag_max_sessions = 16
     Wait-Review { (Get-Label CrossHostStatus) -like '*/tmp/ui-target*' -and (Get-Label CrossHostStatus) -like '*项*' } 'dest dir did not reload' 25
     Invoke-ButtonNamed '预览' 10
     Wait-Review { (Get-Label ManagedBatchSummary) -like '*跨主机复制*' } 'cross-host preview missing (second)' 20
+    $skip = @((Get-Control ManagedReplace_0), (Get-Control ManagedReplace_1)) |
+        Where-Object { $_.Current.Name -eq 'space name.bin' } | Select-Object -First 1
+    Assert-View ($null -ne $skip) 'missing per-file overwrite choice'
+    $skip.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Wait-Review { (Get-Label ManagedBatchReplacements) -like '*覆盖 1 个*跳过 1 个*' } 'skip not reflected in summary'
     Invoke-ButtonNamed '确认覆盖并开始' 10
     Wait-Review { $null -eq (Get-Control ManagedBatchSummary) } 'cross-host preview dialog did not close after confirm' 15
     Wait-Review {
@@ -626,6 +647,34 @@ default_tag_max_sessions = 16
     Assert-View ((RemoteSha 'live-b' '/tmp/ui-target/tree/嵌套 文件.bin') -eq $hash3) 'cross-host nested tree file missing/mismatch'
     Assert-View ((RemoteSha 'live-b' '/tmp/ui-target/中文 数据.bin') -ne $originalBHash) 'cross-host target was not actually overwritten'
     Write-Host 'PASS UI cross-host copy overwrote conflicting file and copied recursive directory'
+    Assert-View ((RemoteSha 'live-b' '/tmp/ui-target/space name.bin') -eq $skippedHash) 'skipped file changed'
+    Assert-View (@((Api 'transfers' $null 'Get').transfers | Where-Object {
+        $_.operation.destination_path -eq '/tmp/ui-target/space name.bin'
+    }).Count -eq 0) 'skipped file was submitted'
+    Write-Host 'PASS UI skipped file retained original SHA-256 with no transfer record'
+
+    Invoke-Button TerminalTab
+    Ensure-FilePanel
+    Wait-FileRemoteDirectory '/tmp/ui-choices'
+    Wait-FileLocalDirectory $choiceRoot
+    Select-FileRows FileLocalList $choiceNames
+    Invoke-Button FileUpload
+    Wait-Review { (Get-Label ManagedBatchReplacements) -like '*同名文件 11 个*' } 'missing conflict pages'
+    Invoke-Button ManagedSkipAll
+    Invoke-Button ManagedReplaceNext
+    (Get-Control ManagedReplace_10).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Invoke-Button ManagedReplacePrevious
+    Wait-Review { (Get-Label ManagedBatchReplacements) -like '*覆盖 1 个*跳过 10 个*' } 'page lost choice'
+    Invoke-Button ManagedReplaceNext
+    Assert-View ((Get-Control ManagedReplace_10).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq
+        [System.Windows.Automation.ToggleState]::On) 'last row lost checkbox state'
+    Invoke-Button ManagedReplaceAll
+    Wait-Review { (Get-Label ManagedBatchReplacements) -like '*覆盖 11 个*跳过 0 个*' } 'select all missed hidden page'
+    Invoke-ButtonNamed '取消' 8
+    Wait-Review { $null -eq (Get-Control ManagedBatchSummary) } 'paged preview did not cancel'
+    Wait-FileRemoteDirectory '/tmp'
+    Wait-FileLocalDirectory $srcDir
+    Write-Host 'PASS UI paged choices retained across navigation; select/skip all covered every page'
 
     # ── Old daemon capability: entries disabled with a reason ──────────────────
     $healthNow = Api 'health' $null 'Get'
@@ -635,7 +684,6 @@ default_tag_max_sessions = 16
     $copy.capabilities = $stripped
     Proxy-Call 'set' @{ rules = @{ '/health' = @{ mode = 'respond'; status = 200; content_type = 'application/json';
         body = ($copy | ConvertTo-Json -Depth 6 -Compress) } } } | Out-Null
-    Invoke-Button TerminalTab
     Ensure-FilePanel
     Invoke-Button FileRemoteGo
     Wait-Review { !(Get-Control FileParallelMode).Current.IsEnabled } 'parallel toggle still enabled on old capability' 20

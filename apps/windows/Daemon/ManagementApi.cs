@@ -154,7 +154,7 @@ internal sealed partial class DaemonClient
     internal static readonly AsyncLocal<CancellationToken> DialogCancellation = new();
 
     private async Task<T> Manage<T>(HttpMethod method, string path, object? body, CancellationToken ct,
-        bool readOnly = false, HttpClient? transport = null)
+        bool readOnly = false, HttpClient? transport = null, bool sftpBackoff = false)
     {
         if (ct == CancellationToken.None && DialogCancellation.Value is { CanBeCanceled: true } dialogToken)
             ct = dialogToken;
@@ -190,7 +190,7 @@ internal sealed partial class DaemonClient
                         if (error.TryGetProperty("details", out var extra) && extra.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
                             details = extra.Clone();
                     }
-                    if (transport == filesHttp && response.StatusCode == HttpStatusCode.TooManyRequests &&
+                    if ((transport == filesHttp || sftpBackoff) && response.StatusCode == HttpStatusCode.TooManyRequests &&
                         error.ValueKind == JsonValueKind.Object && error.TryGetProperty("sftp_retry_after_secs", out var retry)
                         && retry.ValueKind == JsonValueKind.Number && retry.TryGetInt32(out int seconds) && seconds is >= 1 and <= 300)
                         throw new TerminalFileRateLimitException(seconds, message);

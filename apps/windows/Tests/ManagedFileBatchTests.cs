@@ -211,6 +211,56 @@ internal static class ManagedFileBatchTests
         finally { Directory.Delete(root, true); }
     }
 
+    private static async Task DestinationCollisionsAndChoices()
+    {
+        var target = NewTempDir();
+        try
+        {
+            var api = new FakePlannerApi();
+            var source = new ManagedFileBatchSource(ManagedFileEndpoint.Remote(Route("host-a")), "/src",
+                [File("Sample.txt"), File("sample.txt")], Guid.NewGuid(), "daemon#1");
+            api.Seed("host-a", "/src", source.Entries);
+            async Task Reject(ManagedFileBatchSource selection)
+            {
+                var error = await Throws<IOException>(() => ManagedFilePlanner.BuildAsync(api, selection,
+                    ManagedFileEndpoint.Local, target, CancellationToken.None));
+                Check(error.Message.Contains("目标路径冲突"), "case collision refused before dispatch");
+            }
+            await Reject(source);
+            System.IO.File.WriteAllText(Path.Combine(target, "SAMPLE.txt"), "original");
+            await Reject(source);
+            api.Seed("host-b", "/dest");
+            var remote = await ManagedFilePlanner.BuildAsync(api, source, ManagedFileEndpoint.Remote(Route("host-b")),
+                "/dest", CancellationToken.None);
+            Equal("remote names stay case sensitive", 2, remote.Files.Length);
+            api.Seed("host-a", "/src", Dir("tree"));
+            api.Seed("host-a", "/src/tree", File("log"), Dir("LOG"));
+            await Reject(source with { Entries = [Dir("tree")] });
+            api.Seed("host-a", "/src/tree", Dir("LOG"), Dir("log"));
+            await Reject(source with { Entries = [Dir("tree")] });
+            var files = Enumerable.Range(0, 42).Select(index => File($"f{index}")).ToArray();
+            api.Seed("host-a", "/src", files);
+            foreach (var file in files.Take(41)) System.IO.File.WriteAllText(Path.Combine(target, file.Name), "old");
+            var plan = await ManagedFilePlanner.BuildAsync(api, source with { Entries = files },
+                ManagedFileEndpoint.Local, target, CancellationToken.None);
+            Equal("all conflicts reachable", 41, plan.Replacements.Length);
+            var filtered = plan.WithReplacements(new HashSet<Guid> { plan.Files[40].Id });
+            Check(filtered.Files.SequenceEqual(plan.Files.Skip(40)) && filtered.Files[0].Request.Replace &&
+                !filtered.Files[1].Request.Replace, "choices preserve ids, order and non-conflicting units");
+            var host = new FakeBatchHost();
+            var run = new ManagedFileBatchRun(filtered, 2);
+            run.Start(host);
+            await run.Execution;
+            Check(host.Started.Select(r => r.TransferId).SequenceEqual(filtered.Files.Select(f => f.Id)),
+                "no skipped file is submitted");
+            var only = await ManagedFilePlanner.BuildAsync(api, source with { Entries = [files[0]] },
+                ManagedFileEndpoint.Local, target, CancellationToken.None);
+            var empty = await Throws<IOException>(() => Task.FromResult(only.WithReplacements(new HashSet<Guid>())));
+            Check(empty.Message.Contains("已跳过所有"), "all skipped produces no empty run");
+        }
+        finally { Directory.Delete(target, true); }
+    }
+
     private static async Task PlannerDownloadsAndExchange()
     {
         string localDest = NewTempDir();
@@ -970,11 +1020,73 @@ internal static class ManagedFileBatchTests
         Equal("unknown directory path", "/dst/d0", run.ExitItems().Single().DirectoryPath);
     }
 
+    private static async Task DispatchBoundaries()
+    {
+        foreach (bool resume in new[] { false, true })
+        {
+            var host = new FakeBatchHost();
+            var run = new ManagedFileBatchRun(Plan(2), 1);
+            var id = run.Rows[0].Id;
+            Task<ManagedTransfer> Changed()
+            {
+                host.AvailableFlag = host.RevisionFlag = false;
+                throw new DaemonInstanceChangedException();
+            }
+            if (resume)
+            {
+                host.OnStart = req => Task.FromResult(Snapshot(req.TransferId, "paused"));
+                run.Start(host);
+                await run.Execution;
+                host.OnResume = _ => Changed();
+            }
+            else host.OnStart = _ => Changed();
+            run.Start(host);
+            await run.Execution;
+            Check(run.HasUnknown && !run.CanContinue && run.ExitItems().Any(e =>
+                e.TaskId == id.ToString("D") && e.State == ManagedBatchExitState.Unknown),
+                "post-response instance change retains unknown exit item");
+            host.RevisionFlag = host.AvailableFlag = true;
+            run.Start(host);
+            await run.ReconcileAsync(host);
+            Check(host.Started.Count == (resume ? 2 : 1) && host.Resumed.Count == (resume ? 1 : 0) &&
+                run.Rows[0].State == ManagedFileState.Succeeded, "reconciliation uses only original id GET");
+        }
+
+        foreach (bool backoff in new[] { false, true })
+        {
+            var host = new FakeBatchHost();
+            host.OnVerify = () => host.VerifyCalls == (backoff ? 3 : 2)
+                ? Task.FromException(new IOException("配置已变化")) : Task.CompletedTask;
+            if (backoff) host.OnStart = _ => throw new TerminalFileRateLimitException(1, "限流");
+            var run = new ManagedFileBatchRun(Plan(3), 1);
+            run.Start(host);
+            await run.Execution;
+            run.Start(host);
+            await run.Execution;
+            Check(run.Abandoned && !run.CanContinue && run.Error?.Contains("配置已变化") == true &&
+                host.Started.Count == (backoff ? 1 : 0), "route mismatch stops all further writes even if restored");
+        }
+
+        var pending = new TaskCompletionSource<ManagedTransfer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parallel = new FakeBatchHost { OnGet = _ => pending.Task };
+        parallel.OnVerify = () => parallel.VerifyCalls == 3
+            ? Task.FromException(new IOException("配置已变化")) : Task.CompletedTask;
+        var active = new ManagedFileBatchRun(Plan(4), 3);
+        active.Start(parallel);
+        pending.SetResult(Snapshot(active.Rows[0].Id, "succeeded"));
+        await active.Execution.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(active.Abandoned && parallel.Started.Count == 1 && active.Rows[0].State == ManagedFileState.Succeeded,
+            "route mismatch leaves accepted workers observable");
+    }
+
     internal static void Verify()
     {
         PlannerUploadsRecursiveTrees().GetAwaiter().GetResult();
         PlannerConflictsAndSymlinks().GetAwaiter().GetResult();
         PlannerDownloadsAndExchange().GetAwaiter().GetResult();
+        DestinationCollisionsAndChoices().GetAwaiter().GetResult();
+        DispatchBoundaries().GetAwaiter().GetResult();
+        Console.WriteLine("PASS local collisions, replacement selection beyond 40, start/resume binding changes, route invalidation");
         ManagedTransferWireShape();
         foreach (var (concurrency, files, expectedMax) in new[] { (1, 4, 1), (2, 5, 2), (3, 6, 3) })
             ConcurrencyCap(concurrency, files, expectedMax).GetAwaiter().GetResult();

@@ -551,6 +551,69 @@ public sealed partial class MainWindow
         finally { closeDialog = false; }
     }
 
+    // Build only the visible page. Selections are keyed by the original transfer id,
+    // so changing pages cannot reset decisions or change which file they refer to.
+    private static void AddReplacementChoices(StackPanel fields, ManagedFileUnit[] conflicts,
+        HashSet<Guid> approved)
+    {
+        const int pageSize = 10;
+        int page = 0, pages = (conflicts.Length + pageSize - 1) / pageSize;
+        var label = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        AutomationProperties.SetAutomationId(label, "ManagedBatchReplacements");
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var list = new StackPanel();
+        fields.Children.Add(label);
+        fields.Children.Add(actions);
+        fields.Children.Add(list);
+        Button ActionButton(string title, string id)
+        {
+            var button = new Button { Content = title, Padding = new Thickness(8, 4, 8, 4) };
+            AutomationProperties.SetAutomationId(button, id);
+            actions.Children.Add(button);
+            return button;
+        }
+        void UpdateCount()
+        {
+            label.Text = $"同名文件 {conflicts.Length} 个，勾选覆盖 {approved.Count} 个，跳过 {conflicts.Length - approved.Count} 个" +
+                (pages > 1 ? $"（第 {page + 1}/{pages} 页）" : "");
+        }
+        var all = ActionButton("全部覆盖", "ManagedReplaceAll");
+        var none = ActionButton("全部跳过", "ManagedSkipAll");
+        var previous = ActionButton("上一页", "ManagedReplacePrevious");
+        var next = ActionButton("下一页", "ManagedReplaceNext");
+        all.Click += (_, _) =>
+        {
+            approved.UnionWith(conflicts.Select(file => file.Id));
+            RenderPage();
+        };
+        none.Click += (_, _) => { approved.Clear(); RenderPage(); };
+        previous.Click += (_, _) => { page--; RenderPage(); };
+        next.Click += (_, _) => { page++; RenderPage(); };
+        if (pages == 1) previous.Visibility = next.Visibility = Visibility.Collapsed;
+        void RenderPage()
+        {
+            previous.IsEnabled = page > 0;
+            next.IsEnabled = page < pages - 1;
+            list.Children.Clear();
+            for (int i = page * pageSize; i < Math.Min(conflicts.Length, (page + 1) * pageSize); i++)
+            {
+                var file = conflicts[i];
+                var box = new CheckBox
+                {
+                    Content = new TextBlock { Text = file.RelativePath, TextWrapping = TextWrapping.Wrap },
+                    IsChecked = approved.Contains(file.Id), HorizontalAlignment = HorizontalAlignment.Stretch
+                };
+                AutomationProperties.SetName(box, file.RelativePath);
+                AutomationProperties.SetAutomationId(box, $"ManagedReplace_{i}");
+                box.Checked += (_, _) => { approved.Add(file.Id); UpdateCount(); };
+                box.Unchecked += (_, _) => { approved.Remove(file.Id); UpdateCount(); };
+                list.Children.Add(box);
+            }
+            UpdateCount();
+        }
+        RenderPage();
+    }
+
     /// <summary>Shows the frozen plan (source → destination, counts, every replaced file and the
     /// 1–3 concurrency picker) and only dispatches after the confirmation. Directories were
     /// already checked for conflicts; nothing is created or sent while the dialog is open.</summary>
@@ -575,18 +638,7 @@ public sealed partial class MainWindow
         };
         AutomationProperties.SetAutomationId(summary, "ManagedBatchSummary");
         AutomationProperties.SetHelpText(summary, summary.Text);
-        var replaceBlock = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 12,
-            Foreground = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 240, 182, 127)),
-            Visibility = replacements.Length > 0 ? Visibility.Visible : Visibility.Collapsed,
-            Text = replacements.Length == 0 ? "" :
-                $"将覆盖 {replacements.Length} 个目标文件：\n" +
-                string.Join("\n", replacements.Take(40).Select(unit => unit.RelativePath)) +
-                (replacements.Length > 40 ? $"\n… 另外 {replacements.Length - 40} 项" : "")
-        };
-        AutomationProperties.SetAutomationId(replaceBlock, "ManagedBatchReplacements");
-        AutomationProperties.SetHelpText(replaceBlock, replaceBlock.Text);
+        var approved = replacements.Select(file => file.Id).ToHashSet();
         var concurrencyBox = new ComboBox
         {
             Header = "并发数", ItemsSource = new[] { "1", "2", "3" },
@@ -596,8 +648,8 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(concurrencyBox, "并发数");
         var fields = new StackPanel { Spacing = 8 };
         fields.Children.Add(summary);
-        fields.Children.Add(replaceBlock);
         fields.Children.Add(concurrencyBox);
+        if (replacements.Length > 0) AddReplacementChoices(fields, replacements, approved);
         var host = new WindowManagedBatchHost(this, source, plan.Revision);
         ManagedFileBatchRun? started = null;
         try
@@ -607,18 +659,19 @@ public sealed partial class MainWindow
                 {
                     if (closed || !ReferenceEquals(client, source) || !host.IsRevisionCurrent(plan.Revision))
                         throw new IOException("服务实例或配置已变化，请重新预览。");
+                    var selected = plan.WithReplacements(approved);
+                    int concurrency = Math.Clamp(concurrencyBox.SelectedIndex + 1, 1, 3);
                     await host.VerifyRoutesAsync(plan.Routes, plan.Revision, CancellationToken.None);
                     if (!host.Available || !host.IsRevisionCurrent(plan.Revision))
                         throw new IOException("服务实例或配置已变化，请重新预览。");
-                    int concurrency = Math.Clamp(concurrencyBox.SelectedIndex + 1, 1, 3);
-                    started = managedBatches.CreateAndStart(plan, concurrency, host);
+                    started = managedBatches.CreateAndStart(selected, concurrency, host);
                 }, CancellationToken.None);
             if (!accepted || started == null)
             {
                 if (!accepted) ReportFileStatus(tab, "已取消，未派发任何文件");
                 return;
             }
-            ReportFileStatus(tab, $"已开始{plan.Title} · {plan.Files.Length} 个文件 · " +
+            ReportFileStatus(tab, $"已开始{plan.Title} · {started.Plan.Files.Length} 个文件 · " +
                 $"{plan.Directories.Length} 个目录 · 并发 {started.Concurrency}");
             PublishManagedBatchUi();
         }
@@ -985,7 +1038,8 @@ public sealed partial class MainWindow
     {
         var request = row.Unit.Request;
         var transfer = row.Transfer;
-        string label = run.PausingFiles.Contains(row.Id) ? "正在请求暂停"
+        string label = run.Abandoned && row.State == ManagedFileState.Waiting ? "未派发，需重新预览"
+            : run.PausingFiles.Contains(row.Id) ? "正在请求暂停"
             : row.StateLabel(run.PauseRequested, run.Running);
         view.Label.Text = $"{row.Unit.RelativePath} · {label}";
         AutomationProperties.SetHelpText(view.Label,
