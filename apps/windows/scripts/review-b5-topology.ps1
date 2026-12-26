@@ -116,7 +116,9 @@ function Start-Daemon {
 $sshd = @'
 set -euo pipefail
 umask 077
-folder=/tmp/topology-sshd
+# Keep the authorized key below the fixture account's own home. OpenSSH
+# checks the parent directories and rejects the world-writable /tmp.
+folder=/home/fixture/topology-sshd
 mkdir "$folder"
 cd "$folder"
 ssh-keygen -q -t ed25519 -N '' -f host
@@ -191,14 +193,14 @@ function Start-Fixture([string]$role, [int]$proxyPort = 0) {
     $ready = $process.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(35)).GetAwaiter().GetResult()
     Check ($ready -match '^READY (.+)$') "OpenSSH fixture $name did not start [$ready]"
     $fixture.User = $Matches[1]
-    & $docker cp ('{0}:/tmp/topology-sshd/client' -f $name) $key
+    & $docker cp ('{0}:/home/fixture/topology-sshd/client' -f $name) $key
     Check ($LASTEXITCODE -eq 0) "Could not copy a fixture private key for $name"
     $fixture.Ip = (& $docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $name | Out-String).Trim()
     Check ($LASTEXITCODE -eq 0 -and $fixture.Ip -match '^\d+(\.\d+){3}$') "No private fixture IP for $name"
     return $fixture
 }
 function Get-Logins($fixture) {
-    $number = (& $docker exec $fixture.Name sh -c 'grep -c "Accepted publickey" /tmp/topology-sshd/sshd.log || true' | Out-String).Trim()
+    $number = (& $docker exec $fixture.Name sh -c 'grep -c "Accepted publickey" /home/fixture/topology-sshd/sshd.log || true' | Out-String).Trim()
     Check ($LASTEXITCODE -eq 0 -and $number -match '^\d+$') "Invalid SSH login count for $($fixture.Name) [$number]"
     return [int]$number
 }
@@ -319,14 +321,14 @@ try {
     $bindPort = Get-Port
     $forward = Api '/forwards?via=bastion' POST @{
         id = [Guid]::NewGuid(); host = 'target-through-jump'; direction = 'local'; bind_port = $bindPort
-        target_host = '127.0.0.1'; target_port = $target.Port; name = '共享标签'
+        target_host = '127.0.0.1'; target_port = $target.Port
     }
     Wait-Until {
         @(Api '/forwards/stats' | Where-Object { $_.id -eq $forward.id -and $_.listening -and $_.effective_port -eq $bindPort }).Count -eq 1
     } 'Fixture forward did not listen' 25
     $bannerClient = [Net.Sockets.TcpClient]::new()
     try {
-        $bannerClient.ConnectAsync('127.0.0.1', $bindPort).WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
+        [void]$bannerClient.ConnectAsync('127.0.0.1', $bindPort).WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
         $bannerReader = [IO.StreamReader]::new($bannerClient.GetStream())
         $banner = $bannerReader.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
         Check ($banner -like 'SSH-2.0-OpenSSH*') "Forward did not carry real OpenSSH bytes [$banner]"
@@ -353,7 +355,9 @@ try {
     $details = [ordered]@{}
     $details.jump = Select-Node Host 'target-through-jump'
     $details.proxy = Select-Node Host 'target-through-proxy'
-    $details.tunnel = Select-Node Tunnel $forward.id '共享标签'
+    # Runtime forwards get an ID from the daemon and have no saved display name.
+    Check ($forward.via -ceq 'bastion') 'Forward did not retain the configured jump'
+    $details.tunnel = Select-Node Tunnel $forward.id
     $details.orphan = Select-Node Proxy 'relay-unused' '共享标签'
     $details.cycle = Select-Node Host 'cycle-a'
     $details.self = Select-Node Host 'self-loop'
@@ -449,6 +453,13 @@ try {
 catch {
     $failure = "$($_.Exception.Message) $($_.ScriptStackTrace)"
     Write-Host "FAIL $failure"
+    if ($_.ErrorDetails.Message) { Write-Host $_.ErrorDetails.Message }
+    if ($topology -and !$app.HasExited) {
+        try {
+            Write-Host "Topology status $(Name-Of $topology TopologyStatus), action $(Name-Of $topology TopologyActionStatus)"
+            Write-Host (Name-Of $topology TopologyDetails)
+        } catch { Write-Host 'Topology window no longer available' }
+    }
 }
 finally {
     if ($app -and !$app.HasExited) {

@@ -121,7 +121,7 @@ function Send-FixtureTerminalInput {
     $cancel = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(12))
     try {
         $socket.Options.SetRequestHeader('Authorization', "Bearer $token")
-        $socket.ConnectAsync([Uri]"ws://$daemonAddress/terminal?host=$alias", $cancel.Token).GetAwaiter().GetResult()
+        [void]$socket.ConnectAsync([Uri]"ws://$daemonAddress/terminal?host=$alias", $cancel.Token).GetAwaiter().GetResult()
         $buffer = [ArraySegment[byte]]::new([byte[]]::new(8192))
         do {
             $message = $socket.ReceiveAsync($buffer, $cancel.Token).GetAwaiter().GetResult()
@@ -132,7 +132,7 @@ function Send-FixtureTerminalInput {
             if ($control.type -eq 'error') { throw "Fixture PTY error: $($control.error)" }
         } until ($control.type -eq 'connected')
         $payload = [ArraySegment[byte]]::new([Text.Encoding]::UTF8.GetBytes("printf B5_OVERVIEW_PTY`r"))
-        $socket.SendAsync($payload, [Net.WebSockets.WebSocketMessageType]::Binary, $true, $cancel.Token).GetAwaiter().GetResult()
+        [void]$socket.SendAsync($payload, [Net.WebSockets.WebSocketMessageType]::Binary, $true, $cancel.Token).GetAwaiter().GetResult()
         Wait-Until { @(Api 'audit?limit=70' | Where-Object {
             $_.action -eq 'terminal_send' -and $_.command -like '*B5_OVERVIEW_PTY*'
         }).Count -eq 1 } 'No real PTY input audit record' 10

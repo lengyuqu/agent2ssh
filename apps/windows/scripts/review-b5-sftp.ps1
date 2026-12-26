@@ -361,8 +361,9 @@ default_tag_max_sessions = 16
     Pass 'lost commit reply produces one write and exactly one stat read-back' @{ modes = (Remote-Modes $containerA); commits = 3; status = (Label FileAdvancedStatus) }
 
     $sshLogins = ((Docker-Checked @('exec','-u','fixture',$containerA,'bash','/tmp/a2s-sftp-login-count')) -join '').Trim()
-    Check ($sshLogins -eq '1' -and @(Trace | Where-Object semantic -EQ websocket).Count -eq 2) 'Advanced file operations opened another SSH connection or terminal WebSocket'
-    Pass 'all advanced operations reused the terminal attachment' @{ ssh_logins_a = $sshLogins; terminal_websockets = 2 }
+    $otherLogins = ((Docker-Checked @('exec','-u','fixture',$containerB,'bash','/tmp/a2s-sftp-login-count')) -join '').Trim()
+    Check ($sshLogins -eq '1' -and $otherLogins -eq '1' -and @(Trace | Where-Object semantic -EQ websocket).Count -eq 2) 'Advanced file operations opened another SSH connection or terminal WebSocket'
+    Pass 'all advanced operations reused the terminal attachment' @{ ssh_logins_a = $sshLogins; ssh_logins_b = $otherLogins; terminal_websockets = 2 }
 }
 catch {
     $failure = $_.ToString() + "`n" + $_.ScriptStackTrace
