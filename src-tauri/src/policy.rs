@@ -115,29 +115,11 @@ pub fn policy_approval_policies() -> Result<Option<Vec<ApprovalPolicy>>> {
 }
 
 pub fn save_policy_approval_policies(policies: &[ApprovalPolicy]) -> Result<bool> {
-    let Some(path) = existing_policy_path()? else {
-        return Ok(false);
-    };
-    let mut policy = load_policy_from_path(&path)?;
-    policy.approval.policies = policies.to_vec();
-    save_policy_to_path(&path, &policy)?;
-    // Drop the cached parse so this process reads the new policy immediately,
-    // independent of filesystem mtime granularity. (J1)
-    POLICY_CACHE.invalidate();
-    Ok(true)
+    crate::approval_editor::replace_active(policies, true)
 }
 
-fn save_policy_to_path(path: &Path, policy: &AgentPolicyFile) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let raw = match path.extension().and_then(|ext| ext.to_str()) {
-        Some("json") => serde_json::to_string_pretty(policy)?,
-        Some("toml") | None => toml::to_string_pretty(policy)?,
-        Some(ext) => return Err(anyhow!("unsupported policy file extension: {ext}")),
-    };
-    std::fs::write(path, raw)?;
-    Ok(())
+pub(crate) fn invalidate_policy_cache() {
+    POLICY_CACHE.invalidate();
 }
 
 #[cfg(test)]
