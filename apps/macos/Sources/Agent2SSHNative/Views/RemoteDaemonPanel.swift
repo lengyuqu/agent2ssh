@@ -55,6 +55,8 @@ struct RemoteDaemonPanelEntry: View {
 }
 
 private struct RemoteDaemonPanel: View {
+    private enum Section: Hashable { case preview, progress, receipt, error }
+
     @Environment(\.dismiss) private var dismiss
     @Bindable var store: RemoteDaemonPanelStore
 
@@ -74,23 +76,38 @@ private struct RemoteDaemonPanel: View {
             }
             .padding(16)
             Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    services
-                    if let service = store.service {
-                        remoteDetails(service)
-                        execution(service)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        services
+                        if let service = store.service {
+                            remoteDetails(service)
+                            execution(service)
+                        }
+                        if store.busy { executionProgress.id(Section.progress) }
+                        if let receipt = store.receipt { result(receipt).id(Section.receipt) }
+                        if let error = store.error {
+                            Label(error.message, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                                .accessibilityIdentifier("remote-daemon-error")
+                            .id(Section.error)
+                        }
                     }
-                    if store.checking || store.submitting != nil { executionProgress }
-                    if let receipt = store.receipt { result(receipt) }
-                    if let error = store.error {
-                        Label(error.message, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
-                            .accessibilityIdentifier("remote-daemon-error")
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+                .onChange(of: store.pending?.id) { _, id in
+                    if id != nil { scroll.scrollTo(Section.preview, anchor: .center) }
+                }
+                .onChange(of: store.busy) { _, busy in
+                    if busy { scroll.scrollTo(Section.progress, anchor: .bottom) }
+                }
+                .onChange(of: store.receipt?.plan.id) { _, id in
+                    if id != nil { scroll.scrollTo(Section.receipt, anchor: .top) }
+                }
+                .onChange(of: store.error) { _, error in
+                    if error != nil { scroll.scrollTo(Section.error, anchor: .bottom) }
+                }
             }
         }
         .frame(minWidth: 620, idealWidth: 680, minHeight: 500, idealHeight: 620)
@@ -241,7 +258,7 @@ private struct RemoteDaemonPanel: View {
                 }
                 if let plan = store.pending {
                     Divider()
-                    Text(L("核对待提交命令")).font(.headline)
+                    Text(L("核对待提交命令")).font(.headline).id(Section.preview)
                     target(plan)
                     output(plan.command)
                     Text(L("远程服务会按该服务的 scope、执行门禁与审批规则处理。"))
