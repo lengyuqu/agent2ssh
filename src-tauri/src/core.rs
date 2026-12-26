@@ -418,8 +418,29 @@ fn require_host_credentials_unlocked(
 }
 
 pub fn remove_unreferenced_host_core(name: &str) -> Result<()> {
+    remove_unreferenced_host(name, None)
+}
+
+pub fn remove_unreferenced_host_checked_core(name: &str, expected: &HostProfile) -> Result<()> {
+    remove_unreferenced_host(name, Some(expected))
+}
+
+fn remove_unreferenced_host(name: &str, expected: Option<&HostProfile>) -> Result<()> {
     let _guard = store_write_lock()?;
     let config = load_config()?;
+    if let Some(expected) = expected {
+        let current = config
+            .hosts
+            .iter()
+            .find(|host| host.name == name)
+            .ok_or_else(|| HostWriteError::Missing(name.into()))?;
+        if current.clone().redacted_for_transport() != *expected {
+            return Err(HostWriteError::Conflict(format!(
+                "host '{name}' changed after confirmation"
+            ))
+            .into());
+        }
+    }
     check_jump_references(&config, name)?;
     if config
         .hosts
