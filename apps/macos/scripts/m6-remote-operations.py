@@ -211,7 +211,7 @@ def review(local, peer, prefix):
 
 
 def restrictions(local, peer, prefix):
-    for operation in ("/shutdown", "/gate/pause", "/approval/mode", "/secrets/status"):
+    for operation in ("/shutdown", "/gate/pause", "/secrets/status"):
         request(local, prefix + operation, method="GET", status=404)
     request(local, prefix + "/audit?token=ignored", status=400)
     request(local, prefix + "/audit?host=poc&host=poc-b", status=400)

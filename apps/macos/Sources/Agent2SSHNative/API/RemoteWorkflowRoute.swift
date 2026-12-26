@@ -11,6 +11,7 @@ struct RemoteWorkflowBinding: Decodable, Sendable {
     let routes: [RemoteWorkflowInventory.Route]
     let terminal: Bool
     let files: Bool
+    var management: Bool? = nil
     var nonFile: Bool? = nil
     var advanced: Bool? = nil
     var terminalBoundRoute: Bool? = nil
@@ -26,6 +27,7 @@ struct RemoteWorkflowInventory: Decodable, Sendable {
 
     let hosts: [Host]
     let routes: [Route]
+    var management: Bool? = nil
     var nonFile: Bool? = nil
     var advanced: Bool? = nil
 

@@ -65,14 +65,20 @@ struct HostEditor: View {
             Text(draft.original == nil ? L("新增主机") : L("编辑主机")).font(.title2.bold())
                 .padding([.top, .horizontal], 18)
             Form {
+                if let service = workspace.remoteServiceName {
+                    Text(L("远程服务 · \(service)")).foregroundStyle(.secondary)
+                }
                 Section(L("连接")) {
                     TextField(L("别名"), text: $draft.profile.name).accessibilityIdentifier("editor-name")
                     TextField(L("地址"), text: $draft.profile.host).accessibilityIdentifier("editor-address")
                     TextField(L("用户名"), text: optional(\.user)).accessibilityIdentifier("editor-user")
                     TextField(L("端口（默认 22）"), text: $draft.port).accessibilityIdentifier("editor-port")
                     HStack {
-                        TextField(L("私钥路径"), text: optional(\.keyPath)).accessibilityIdentifier("editor-key")
-                        Button(L("引用文件…")) { choosingKey = true }.accessibilityIdentifier("editor-pick-key")
+                        TextField(workspace.remoteServiceName == nil ? L("私钥路径") : L("远程服务上的私钥路径"),
+                                  text: optional(\.keyPath)).accessibilityIdentifier("editor-key")
+                        if workspace.remoteServiceName == nil {
+                            Button(L("引用文件…")) { choosingKey = true }.accessibilityIdentifier("editor-pick-key")
+                        }
                     }
                     if workspace.canManageKeys {
                         HStack {
@@ -93,17 +99,19 @@ struct HostEditor: View {
                         }
                     }.accessibilityIdentifier("editor-group")
                 }
-                Section(L("认证")) {
-                    credential(L("密码"), key: "password", change: $draft.passwordChange, value: $draft.password)
-                    credential(L("持久私钥口令"), key: "passphrase", change: $draft.passphraseChange, value: $draft.passphrase)
-                    if workspace.credentials.status?.ready != true {
-                        if let status = workspace.credentials.status, status.keyMissing == true {
-                            Text(status.label).foregroundStyle(.secondary)
-                        } else if let intent = workspace.credentials.status?.intent {
-                            Button(intent.title) { unlock = intent }.accessibilityIdentifier("editor-unlock")
-                        }
-                        if let message = workspace.credentials.unlockMessage {
-                            Text(message).foregroundStyle(.secondary)
+                if workspace.remoteServiceName == nil {
+                    Section(L("认证")) {
+                        credential(L("密码"), key: "password", change: $draft.passwordChange, value: $draft.password)
+                        credential(L("持久私钥口令"), key: "passphrase", change: $draft.passphraseChange, value: $draft.passphrase)
+                        if workspace.credentials.status?.ready != true {
+                            if let status = workspace.credentials.status, status.keyMissing == true {
+                                Text(status.label).foregroundStyle(.secondary)
+                            } else if let intent = workspace.credentials.status?.intent {
+                                Button(intent.title) { unlock = intent }.accessibilityIdentifier("editor-unlock")
+                            }
+                            if let message = workspace.credentials.unlockMessage {
+                                Text(message).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -310,6 +318,9 @@ struct HostDeleteSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L("删除主机 \(host.name)")).font(.title2.bold())
             Text(host.address).font(.callout).foregroundStyle(.secondary)
+            if let service = workspace.remoteServiceName {
+                Text(L("远程服务 · \(service)")).foregroundStyle(.secondary)
+            }
             if !workspace.canAddressForRemoval(host) {
                 Text(L("该别名与服务路径冲突，请通过 CLI 或现有桌面版删除。"))
             }
@@ -409,6 +420,9 @@ struct HostFingerprintSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L("主机指纹 · \(host.name)")).font(.title2.bold())
+            if let service = workspace.remoteServiceName {
+                Text(L("远程服务 · \(service)")).foregroundStyle(.secondary)
+            }
             LabeledContent(L("地址"), value: fingerprint?.address ?? host.address)
             if let fingerprint {
                 LabeledContent(L("算法"), value: fingerprint.hostKeyAlgorithm)

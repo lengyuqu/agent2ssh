@@ -6,7 +6,7 @@ extension Notification.Name {
     static let auditMaintenanceDidChange = Notification.Name("Agent2SSH.auditMaintenanceDidChange")
 }
 
-enum AuditMaintenanceAction: String {
+enum AuditMaintenanceAction: String, Encodable {
     case rotate, clear
 
     var title: String {
@@ -48,6 +48,7 @@ struct AuditMaintenancePlan: Identifiable, Equatable, Sendable {
     let configDirectory: String
     let revision: UUID
     let workspaceInstance: UUID
+    var remoteService: String? = nil
 
     // Match the CLI's std::fs::canonicalize, including /private/tmp. Foundation
     // standardizes it back to /tmp, which is not the literal confirmed path.
@@ -61,6 +62,12 @@ struct AuditMaintenancePlan: Identifiable, Equatable, Sendable {
     var arguments: [String] {
         ["audit-maintenance", action.rawValue, "--expected-config-dir", configDirectory, "--confirm", "--json"]
     }
+}
+
+struct RemoteAuditMaintenanceRequest: Encodable, Sendable {
+    let action: AuditMaintenanceAction
+    let expectedConfigDir: String
+    let confirm = true
 }
 
 struct AuditMaintenanceReply: Decodable, Sendable {
