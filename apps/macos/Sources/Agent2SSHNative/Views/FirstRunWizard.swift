@@ -82,6 +82,7 @@ struct FirstRunWizard: View {
         }
         .padding(24)
         .frame(minWidth: 500, minHeight: 345, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("first-run-wizard")
         .sheet(item: $importSource) { source in
             switch source {
