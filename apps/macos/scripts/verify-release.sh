@@ -82,7 +82,7 @@ version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plis
     printf '%s\n' "$cli_version" "$daemon_version"
     [[ "$mcp_present" == "1" ]]
     printf 'agent2ssh-mcp helper present: %s\n' "$mcp_present"
-    for entry in Contents/MacOS/Agent2SSHNative Contents/Helpers/agent2ssh Contents/Helpers/agent2ssh-daemon Contents/Helpers/agent2ssh-mcp; do
+    for entry in Contents/MacOS/Agent2SSHNative Contents/Helpers/agent2ssh Contents/Helpers/agent2ssh-daemon Contents/Helpers/agent2ssh-mcp Contents/Helpers/NativeInstaller; do
         arch="$(lipo -archs "$app/$entry")"
         [[ "$arch" == arm64 ]]
         printf '%s %s\n' "$arch" "$entry"
@@ -137,7 +137,7 @@ printf 'Localization resources survived archive round-trip: en=%s zh-Hans=%s\n' 
     | tee -a "$output/localization.txt"
 (
     cd "$unpacked"
-    shasum -a 256 Contents/MacOS/Agent2SSHNative Contents/Helpers/agent2ssh Contents/Helpers/agent2ssh-daemon Contents/Helpers/agent2ssh-mcp
+    shasum -a 256 Contents/MacOS/Agent2SSHNative Contents/Helpers/agent2ssh Contents/Helpers/agent2ssh-daemon Contents/Helpers/agent2ssh-mcp Contents/Helpers/NativeInstaller
 ) | tee "$output/app-sha256.txt"
 mv "$scratch/$archive" "$output/$archive"
 (cd "$output" && shasum -a 256 "$archive") | tee "$output/archive-sha256.txt"
