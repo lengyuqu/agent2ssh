@@ -166,7 +166,7 @@ public sealed partial class MainWindow
         bool ctrl = Held(VirtualKey.Control), shift = Held(VirtualKey.Shift), alt = Held(VirtualKey.Menu);
         // PW25 / PW18: the command palette and the settings overlay are reachable in every
         // layout mode, including when every rail and toolbar has been collapsed.
-        if (PaletteKey(e.Key, ctrl, shift, alt)) { e.Handled = true; return; }
+        if (PaletteKey(e.Key, ctrl, shift, alt, e.KeyStatus.WasKeyDown)) { e.Handled = true; return; }
         // Global settings shortcut: reachable from terminal/activity/management and every layout
         // mode, including when the rail and toolbars are collapsed. It only opens/focuses the
         // existing settings overlay; the management page keeps its button too.

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
@@ -20,21 +21,32 @@ namespace Agent2SSHNative;
 /// </summary>
 public sealed partial class MainWindow
 {
-    private bool paletteOpen, paletteComposing;
+    private bool paletteOpen, paletteComposing, paletteEnterHeld;
     private FrameworkElement? paletteReturnFocus;
     private PaletteEntry[] paletteVisible = [];
+    private string paletteQuery = "";
     private DaemonClient? paletteSource, paletteSnippetSource;
     private HostEntry[] paletteHosts = [];
     private Snippet[] paletteSnippets = [];
     private int paletteLoad;
+    private PaletteCopyRequest? paletteCopy;
+
+    private sealed record PaletteCopyRequest(string EntryId, string Query, DaemonClient? Source);
 
     private const string PaletteComposingHint = "输入法组合中：Enter 只提交候选项，不执行动作。";
+    private const int ClipboardCannotOpen = unchecked((int)0x800401D0);
+    private static readonly TimeSpan ClipboardRetryDelay = TimeSpan.FromMilliseconds(60);
+    private const int ClipboardAttempts = 5;
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern uint GetClipboardSequenceNumber();
 
     private void BindPalette()
     {
         PaletteInput.TextCompositionStarted += (_, _) =>
         {
             paletteComposing = true;
+            paletteCopy = null;
             if (paletteOpen) ShowPaletteMessage(PaletteComposingHint);
         };
         PaletteInput.TextCompositionEnded += (_, _) =>
@@ -80,6 +92,7 @@ public sealed partial class MainWindow
         if (!paletteOpen) return;
         paletteOpen = false;
         paletteComposing = false;
+        paletteCopy = null;
         paletteLoad++;
         paletteSource = paletteSnippetSource = null;
         paletteHosts = [];
@@ -97,13 +110,22 @@ public sealed partial class MainWindow
     /// Runs before the terminal sees a key. While the palette's input is composing with an IME,
     /// no key is intercepted — Enter belongs to the IME, not to the selected action.
     /// </summary>
-    private bool PaletteKey(VirtualKey key, bool ctrl, bool shift, bool alt)
+    private bool PaletteKey(VirtualKey key, bool ctrl, bool shift, bool alt, bool repeated)
     {
+        if (key == VirtualKey.Enter)
+        {
+            // Key repeat can continue after the palette has opened another view.
+            if (paletteEnterHeld && repeated) return true;
+            if (!repeated) paletteEnterHeld = false;
+        }
         if (paletteComposing || composing) return false;
         if (ctrl && shift && !alt && key == VirtualKey.P)
         {
             if (closeDialog) return false;
-            if (paletteOpen) ClosePalette(); else OpenPalette();
+            if (!repeated)
+            {
+                if (paletteOpen) ClosePalette(); else OpenPalette();
+            }
             return true;
         }
         if (!paletteOpen) return false;
@@ -119,7 +141,11 @@ public sealed partial class MainWindow
                 MovePaletteSelection(-1);
                 return true;
             case VirtualKey.Enter:
-                ExecutePaletteSelection();
+                if (!repeated)
+                {
+                    paletteEnterHeld = true;
+                    ExecutePaletteSelection();
+                }
                 return true;
             default:
                 return false;
@@ -128,7 +154,9 @@ public sealed partial class MainWindow
 
     private void PaletteTextChanged(object sender, TextChangedEventArgs e)
     {
-        if (paletteOpen) RefreshPaletteEntries(resetSelection: true);
+        if (!paletteOpen || paletteQuery == PaletteInput.Text) return;
+        paletteCopy = null;
+        RefreshPaletteEntries(resetSelection: true);
     }
 
     /// <summary>Gives every result row a human-readable accessible name (Title · Detail)
@@ -142,13 +170,23 @@ public sealed partial class MainWindow
 
     private void PaletteSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        AutomationProperties.SetHelpText(PaletteResults,
-            (PaletteResults.SelectedItem as PaletteEntry)?.AccessibleName ?? "");
+        var selected = PaletteResults.SelectedItem as PaletteEntry;
+        if (selected != null && paletteCopy is { } request && request.EntryId != selected.Id)
+            paletteCopy = null;
+        AutomationProperties.SetHelpText(PaletteResults, selected?.AccessibleName ?? "");
     }
 
     private void PaletteItemClick(object sender, ItemClickEventArgs e)
     {
-        if (e.ClickedItem is PaletteEntry entry) DispatchPalette(entry);
+        if (e.ClickedItem is not PaletteEntry entry ||
+            !paletteVisible.Any(row => ReferenceEquals(row, entry))) return;
+        if (paletteQuery != PaletteInput.Text)
+        {
+            RefreshPaletteEntries(resetSelection: true);
+            return;
+        }
+        PaletteResults.SelectedItem = entry;
+        DispatchPalette(entry);
     }
 
     private void MovePaletteSelection(int delta)
@@ -161,6 +199,7 @@ public sealed partial class MainWindow
 
     private void ExecutePaletteSelection()
     {
+        if (paletteQuery != PaletteInput.Text) RefreshPaletteEntries(resetSelection: true);
         if (PaletteResults.SelectedItem is PaletteEntry entry) DispatchPalette(entry);
     }
 
@@ -169,6 +208,11 @@ public sealed partial class MainWindow
         if (!paletteOpen) return;
         string? selectedId = (PaletteResults.SelectedItem as PaletteEntry)?.Id;
         bool instanceChanged = paletteSource != client;
+        string query = PaletteInput.Text;
+        bool queryChanged = paletteQuery != query;
+        if (instanceChanged || queryChanged) paletteCopy = null;
+        if (queryChanged) resetSelection = true;
+        paletteQuery = query;
         bool preserveHost = true;
         if (selectedId is { } key && (key.StartsWith("host:", StringComparison.Ordinal) ||
             key.StartsWith("connect:", StringComparison.Ordinal)))
@@ -187,7 +231,9 @@ public sealed partial class MainWindow
         paletteSource = client;
         paletteHosts = inventory?.Hosts ?? [];
         var all = PaletteCatalog();
-        paletteVisible = CommandPaletteModel.Filter(all, PaletteInput.Text).ToArray();
+        var matches = CommandPaletteModel.Filter(all, query).ToArray();
+        if (!instanceChanged && preserveHost && !resetSelection && paletteVisible.SequenceEqual(matches)) return;
+        paletteVisible = matches;
         PaletteResults.ItemsSource = paletteVisible;
         if (paletteVisible.Length == 0)
         {
@@ -273,30 +319,13 @@ public sealed partial class MainWindow
         string id = entry.Id;
         if (id.StartsWith(CommandPaletteModel.ToolPrefix, StringComparison.Ordinal))
         {
-            string tool = id[CommandPaletteModel.ToolPrefix.Length..];
-            var route = CommandPaletteModel.RouteForTool(tool);
-            string? reason = PaletteToolUnavailable(tool, route);
-            try
-            {
-                var package = new DataPackage();
-                package.SetText(tool);
-                Clipboard.SetContent(package);
-            }
-            catch (Exception error)
-            {
-                ShowPaletteMessage($"无法复制 MCP 工具名 · {error.Message}");
-                return;
-            }
-            if (reason != null)
-            {
-                ShowPaletteMessage($"已复制 {tool} · {reason}");
-                return;
-            }
-            ClosePalette();
-            string? result = RunPaletteCommand(route.Id);
-            SetStatusMessage($"已复制 MCP 工具名：{tool} · {result ?? $"已定位至{route.Label}"}");
+            if (paletteCopy?.EntryId == id) return;
+            var request = new PaletteCopyRequest(id, paletteQuery, paletteSource);
+            paletteCopy = request;
+            _ = CopyPaletteTool(request);
             return;
         }
+        paletteCopy = null;
         if (id.StartsWith("snippet:", StringComparison.Ordinal))
         {
             InsertPaletteSnippet(id["snippet:".Length..]);
@@ -348,6 +377,107 @@ public sealed partial class MainWindow
         }
         ClosePalette();
         if (RunPaletteCommand(id) is { } failure) SetStatusMessage(failure);
+    }
+
+    private bool IsCurrentPaletteCopy(PaletteCopyRequest request) =>
+        ReferenceEquals(paletteCopy, request) && !closed && !closeDialog && !exiting && active &&
+        paletteOpen && ReferenceEquals(client, request.Source) && PaletteInput.Text == request.Query &&
+        (PaletteResults.SelectedItem as PaletteEntry)?.Id == request.EntryId;
+
+    private async Task CopyPaletteTool(PaletteCopyRequest request)
+    {
+        string tool = request.EntryId[CommandPaletteModel.ToolPrefix.Length..];
+        uint original = GetClipboardSequenceNumber();
+        try
+        {
+            // Let PreviewKeyDown mark Enter handled before a clipboard API can pump messages.
+            await Task.Yield();
+            if (!IsCurrentPaletteCopy(request)) return;
+            var package = new DataPackage();
+            package.SetText(tool);
+            bool set = false, flushed = false;
+            uint sequence = original;
+            for (int attempt = 0; attempt < ClipboardAttempts; attempt++)
+            {
+                if (!IsCurrentPaletteCopy(request)) return;
+                if (GetClipboardSequenceNumber() != sequence)
+                {
+                    ShowPaletteMessage("剪贴板内容已变化，请重新选择复制。");
+                    return;
+                }
+                try
+                {
+                    // Once Windows accepted the write, never set it again while finishing the copy.
+                    if (!set)
+                    {
+                        set = Clipboard.SetContentWithOptions(package, null);
+                        if (set) sequence = GetClipboardSequenceNumber();
+                    }
+                    if (set)
+                    {
+                        if (!IsCurrentPaletteCopy(request)) return;
+                        Clipboard.Flush();
+                        flushed = true;
+                        sequence = GetClipboardSequenceNumber();
+                        break;
+                    }
+                }
+                catch (Exception error) when (error.HResult == ClipboardCannotOpen) { }
+                if (attempt + 1 < ClipboardAttempts) await Task.Delay(ClipboardRetryDelay);
+            }
+
+            if (!IsCurrentPaletteCopy(request)) return;
+            if (!flushed)
+            {
+                ShowPaletteMessage("剪贴板正忙，请重试复制 MCP 工具名。");
+                return;
+            }
+            bool confirmed = await ConfirmPaletteClipboard(request, tool, sequence);
+            if (!IsCurrentPaletteCopy(request)) return;
+            if (!confirmed || GetClipboardSequenceNumber() != sequence)
+            {
+                ShowPaletteMessage("无法确认剪贴板中的 MCP 工具名，请重新选择复制。");
+                return;
+            }
+            var route = CommandPaletteModel.RouteForTool(tool);
+            string? reason = PaletteToolUnavailable(tool, route);
+            if (reason != null)
+            {
+                ShowPaletteMessage($"已复制 {tool} · {reason}");
+                return;
+            }
+            ClosePalette();
+            string? result = RunPaletteCommand(route.Id);
+            SetStatusMessage($"已复制 MCP 工具名：{tool} · {result ?? $"已定位至{route.Label}"}");
+        }
+        catch (Exception error)
+        {
+            if (IsCurrentPaletteCopy(request)) ShowPaletteMessage($"无法完成 MCP 工具名复制 · {error.Message}");
+        }
+        finally
+        {
+            if (ReferenceEquals(paletteCopy, request)) paletteCopy = null;
+        }
+    }
+
+    private async Task<bool> ConfirmPaletteClipboard(PaletteCopyRequest request, string tool, uint sequence)
+    {
+        for (int attempt = 0; attempt < ClipboardAttempts; attempt++)
+        {
+            if (!IsCurrentPaletteCopy(request) || GetClipboardSequenceNumber() != sequence) return false;
+            try
+            {
+                var content = Clipboard.GetContent();
+                if (content.Contains(StandardDataFormats.Text))
+                {
+                    string copied = await content.GetTextAsync().AsTask().WaitAsync(ClipboardRetryDelay);
+                    return string.Equals(copied, tool, StringComparison.Ordinal);
+                }
+            }
+            catch (Exception error) when (error.HResult == ClipboardCannotOpen || error is TimeoutException) { }
+            if (attempt + 1 < ClipboardAttempts) await Task.Delay(ClipboardRetryDelay);
+        }
+        return false;
     }
 
     private string? PaletteToolUnavailable(string name, PaletteToolRoute route)
