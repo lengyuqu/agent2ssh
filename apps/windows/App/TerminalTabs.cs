@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Windowing;
 
 namespace Agent2SSHNative;
@@ -64,7 +65,17 @@ public sealed partial class MainWindow
         .Where(tab => tab.CanReturn && !host.ChangesConnection(tab.Host))
         .MaxBy(tab => tab.LastActive);
 
-    private void DoubleOpen(object sender, DoubleTappedRoutedEventArgs e) => OpenSelected(sender, e);
+    private void DoubleOpen(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        for (var element = e.OriginalSource as DependencyObject; element != null && element != HostList;
+             element = VisualTreeHelper.GetParent(element))
+        {
+            if (element is not ListViewItem container) continue;
+            if (HostList.ItemFromContainer(container) is Item item)
+                OpenTerminal(item.Host, alwaysNew: false);
+            return;
+        }
+    }
 
     private void OpenSelected(object sender, RoutedEventArgs e)
     {

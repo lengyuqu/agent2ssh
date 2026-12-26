@@ -164,6 +164,8 @@ internal sealed class LayoutPreferences
     public LayoutModePreferences Compact { get; set; } = LayoutModePreferences.Defaults(LayoutMode.Compact);
     public LayoutModePreferences Focus { get; set; } = LayoutModePreferences.Defaults(LayoutMode.Focus);
 
+    public HashSet<HostAttribute> HostDisplayFields { get; set; } = new();
+
     [JsonIgnore] internal bool Recovered { get; set; }
     [JsonIgnore] internal string? Notice { get; set; }
 
@@ -218,6 +220,8 @@ internal sealed class LayoutPreferences
         Standard ??= LayoutModePreferences.Defaults(LayoutMode.Standard);
         Compact ??= LayoutModePreferences.Defaults(LayoutMode.Compact);
         Focus ??= LayoutModePreferences.Defaults(LayoutMode.Focus);
+        HostDisplayFields ??= new();
+        HostDisplayFields.RemoveWhere(field => !Enum.IsDefined(field));
         Standard.Clamp();
         Compact.Clamp();
         Focus.Clamp();

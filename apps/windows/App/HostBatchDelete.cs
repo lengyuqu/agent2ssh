@@ -18,6 +18,7 @@ namespace Agent2SSHNative;
 public sealed partial class MainWindow
 {
     private bool batchMode, batchBusy;
+    private readonly HashSet<string> batchHostNames = new(StringComparer.Ordinal);
 
     /// <summary>Whether the sidebar is collecting a batch instead of opening one host at a time.</summary>
     private bool BatchMode => batchMode;
@@ -33,13 +34,20 @@ public sealed partial class MainWindow
 
     private void SetBatchMode(bool on)
     {
-        batchMode = on;
+        if (batchMode == on) return;
+        rebuildingHosts = true;
+        try
+        {
+            // A single browsed host is separate from a batch the user explicitly selected.
+            if (on) HostList.SelectedItem = null;
+            else HostList.SelectedItems.Clear();
+            HostList.SelectionMode = on ? ListViewSelectionMode.Multiple : ListViewSelectionMode.Single;
+            batchHostNames.Clear();
+            batchMode = on;
+        }
+        finally { rebuildingHosts = false; }
         HostBatchBar.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         HostSingleBar.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
-        // Clear the collected rows before the mode changes: clearing a Multiple list after it
-        // has been switched back to Single raises E_UNEXPECTED inside WinUI's selection model.
-        if (!on) HostList.SelectedItems.Clear();
-        HostList.SelectionMode = on ? ListViewSelectionMode.Multiple : ListViewSelectionMode.Single;
         // Double-click opening is a single-target gesture; it stays off while a batch is collected.
         HostList.DoubleTapped -= DoubleOpen;
         if (!on) HostList.DoubleTapped += DoubleOpen;
@@ -47,22 +55,28 @@ public sealed partial class MainWindow
         // from there rather than by a second subscription.
         HostMultiSelect.IsChecked = on;
         AutomationProperties.SetHelpText(HostMultiSelect, on ? "多选已开启" : "多选已关闭");
-        UpdateBatchBar();
+        RebuildList();
     }
 
     private void UpdateBatchBar()
     {
         if (HostBatchBar == null) return;
         int count = BatchSelection.Length;
+        var hidden = HostDirectoryView.HiddenSelection(batchHostNames, hostDirectory.VisibleHosts);
+        HostBatchHidden.Visibility = hidden.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        HostBatchHidden.Content = $"查看隐藏的 {hidden.Length} 台";
+        HostBatchHiddenNames.Text = string.Join("\n", hidden);
         HostBatchDelete.Content = count == 0 ? "删除所选…" : $"删除所选（{count}）…";
         HostBatchDelete.IsEnabled = count > 0 && !batchBusy && client != null && Supports("hosts.write");
-        HostBatchClear.IsEnabled = count > 0 && !batchBusy;
+        HostBatchClear.IsEnabled = batchHostNames.Count > 0 && !batchBusy;
         HostBatchCount.Text = batchBusy ? "正在删除…" :
-            count == 0 ? "勾选要删除的主机；被引用或保持连接的会被跳过" : $"已选 {count} 台";
+            batchHostNames.Count == 0 ? "勾选主机" : $"已选 {batchHostNames.Count} 台";
+        ToolTipService.SetToolTip(HostBatchDelete, "删除当前可见的所选主机");
     }
 
     private void ClearBatch(object sender, RoutedEventArgs e)
     {
+        batchHostNames.Clear();
         HostList.SelectedItems.Clear();
         UpdateBatchBar();
     }
@@ -115,6 +129,8 @@ public sealed partial class MainWindow
         var summary = new List<string>();
         summary.Add($"将删除 {ready.Count} 台主机：");
         summary.Add(ready.Count == 0 ? "（无可删除项）" : string.Join("\n", ready.Select(host => $"· {host.Name}   {host.Address}")));
+        var hidden = HostDirectoryView.HiddenSelection(batchHostNames, hostDirectory.VisibleHosts);
+        if (hidden.Length > 0) summary.Add($"这 {hidden.Length} 台隐藏主机不会删除：{string.Join("、", hidden)}");
         if (skipped.Count > 0)
         {
             summary.Add("");

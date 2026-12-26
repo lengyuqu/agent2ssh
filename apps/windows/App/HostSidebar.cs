@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -10,11 +11,11 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
-    private sealed record Item(HostEntry Host, string Detail, string GroupHeading)
+    private sealed record Item(HostEntry Host, string Detail, string Attributes)
     {
         public string Name => Host.Name;
-        public string Label => $"{Host.Name}  {Detail}";
-        public Visibility GroupVisibility => GroupHeading.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        public string Label => $"{Host.Name}  {Detail}" + (Attributes.Length == 0 ? "" : $" · {Attributes}");
+        public Visibility AttributeVisibility => Attributes.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         public override string ToString() => Label;
     }
 
@@ -82,46 +83,204 @@ public sealed partial class MainWindow
         Show(LayoutRegion.Side, open);
     }
 
+    private readonly HostAttributeFilter hostFilter = new();
+    private HostDirectoryView hostDirectory = new([], 0);
+    private string? browsedHost, locatedHost;
+    private bool rebuildingHosts;
+
     private void FilterHosts(object sender, TextChangedEventArgs e)
     {
-        if (HostList != null) RebuildList(selectMatch: true);
+        if (HostList == null) return;
+        locatedHost = null;
+        RebuildList();
     }
 
-    private void RebuildList(bool selectMatch = false)
+    private void ResetHostFilters(object sender, RoutedEventArgs e) => ClearHostFilters();
+
+    private void ClearHostFilters()
     {
-        var selection = (HostList.SelectedItem as Item)?.Host.Name;
-        HostList.Items.Clear();
-        if (inventory is { } snapshot)
+        hostFilter.Clear();
+        locatedHost = null;
+        if (Search.Text.Length > 0) Search.Text = "";
+        else RebuildList();
+    }
+
+    private void RebuildList()
+    {
+        if (HostList == null) return;
+        var snapshot = inventory;
+        hostDirectory = HostDirectoryView.Build(snapshot?.Hosts ?? [], GroupName, GroupOrder,
+            Search.Text, hostFilter, ModePreferences.CollapsedGroups, locatedHost);
+        if (snapshot != null)
         {
-            var matches = snapshot.Hosts.Where(host => host.Matches(Search.Text, GroupName(host.Group)))
-                .GroupBy(host => host.Group).OrderBy(group => GroupOrder(group.Key)).ThenBy(group => GroupName(group.Key));
-            foreach (var group in matches)
+            var names = snapshot.Hosts.Select(host => host.Name).ToHashSet(StringComparer.Ordinal);
+            batchHostNames.IntersectWith(names);
+            if (browsedHost != null && !names.Contains(browsedHost)) browsedHost = null;
+            if (locatedHost != null && !names.Contains(locatedHost)) locatedHost = null;
+        }
+
+        rebuildingHosts = true;
+        try
+        {
+            HostList.Items.Clear();
+            bool filtering = HostDirectoryView.IsFiltering(Search.Text, hostFilter);
+            var connections = snapshot?.Connections.Where(connection => connection.Connected)
+                .ToLookup(connection => connection.Host, StringComparer.Ordinal);
+            var fields = HostAttributes.All.Where(layout.HostDisplayFields.Contains).ToArray();
+            foreach (var group in hostDirectory.Groups)
             {
-                string heading = GroupName(group.Key);
-                foreach (var host in group.OrderBy(host => host.Name))
+                HostList.Items.Add(HostGroupHeading(group, filtering));
+                if (!group.Expanded) continue;
+                foreach (var host in group.Hosts)
                 {
-                    var retained = snapshot.Connections.FirstOrDefault(connection => connection.Host == host.Name && connection.Connected);
-                    string detail = host.Address + (retained == null ? "" : retained.Healthy ? " · 已保留连接" : " · 保留连接异常");
-                    var item = new Item(host, detail, heading);
+                    var retained = connections?[host.Name].FirstOrDefault();
+                    string detail = host.Address + (retained == null ? "" :
+                        retained.Healthy ? " · 已保留连接" : " · 保留连接异常");
+                    var item = new Item(host, detail, HostAttributes.Display(host, fields));
                     HostList.Items.Add(item);
-                    if (selection == host.Name) HostList.SelectedItem = item;
-                    heading = "";
+                    if (batchMode)
+                    {
+                        if (batchHostNames.Contains(host.Name)) HostList.SelectedItems.Add(item);
+                    }
+                    else if (browsedHost == host.Name) HostList.SelectedItem = item;
                 }
             }
+            HostFilterButton.Content = hostFilter.ActiveCount == 0 ? "筛选" : $"筛选（{hostFilter.ActiveCount}）";
+            HostFieldsButton.Content = fields.Length == 0 ? "显示字段" : $"显示字段（{fields.Length}）";
+            HostFilterReset.Visibility = filtering ? Visibility.Visible : Visibility.Collapsed;
+            HostFilterCount.Visibility = (filtering || locatedHost != null) && snapshot != null ? Visibility.Visible : Visibility.Collapsed;
+            string count = filtering ? $"匹配 {hostDirectory.MatchCount} / {snapshot?.Hosts.Length ?? 0} 台" : "";
+            HostFilterCount.Text = locatedHost == null ? count : string.IsNullOrEmpty(count)
+                ? $"已定位 {locatedHost}" : $"{count} · 已定位 {locatedHost}";
         }
-        if (selectMatch && HostList.SelectedItem == null && HostList.Items.Count > 0 && Search.Text.Length != 0)
-            HostList.SelectedIndex = 0;
+        finally { rebuildingHosts = false; }
         UpdateHostEmpty();
         UpdateOpenHost();
         SyncPassphraseHosts();
     }
 
+    private ListViewItem HostGroupHeading(HostSidebarGroup group, bool filtering)
+    {
+        var heading = new Button
+        {
+            Content = $"{(group.Expanded ? "▾" : "▸")}  {group.Title}（{group.Hosts.Length}）",
+            Tag = group.Id,
+            Padding = new Thickness(0, 4, 0, 4),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            IsEnabled = !filtering
+        };
+        string state = filtering ? "筛选期间已展开" : group.Expanded ? "收起分组" : "展开分组";
+        AutomationProperties.SetName(heading, $"{state} · {group.Title} · {group.Hosts.Length} 台");
+        AutomationProperties.SetAutomationId(heading, "HostGroup-" + group.Id);
+        ToolTipService.SetToolTip(heading, $"{state} · {group.Title}");
+        heading.Click += ToggleHostGroup;
+        return new ListViewItem
+        {
+            Content = heading,
+            IsTabStop = false,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch
+        };
+    }
+
+    private void ToggleHostGroup(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string id } ||
+            HostDirectoryView.IsFiltering(Search.Text, hostFilter)) return;
+        // A temporary reveal behaves like its rendered state if the user clicks it.
+        var group = hostDirectory.Groups.FirstOrDefault(item => item.Id == id);
+        if (group == null) return;
+        if (group.Expanded) ModePreferences.CollapsedGroups[id] = true;
+        else ModePreferences.CollapsedGroups.Remove(id);
+        if (group.Hosts.Any(host => host.Name == locatedHost)) locatedHost = null;
+        SaveLayout();
+        RebuildList();
+        if (HostList.Items.OfType<ListViewItem>().Select(item => item.Content).OfType<Button>()
+                .FirstOrDefault(button => Equals(button.Tag, id)) is { } next)
+            next.Focus(FocusState.Programmatic);
+    }
+
+    private void ShowHostFilters(object sender, RoutedEventArgs e)
+    {
+        var fields = new StackPanel { Spacing = 4 };
+        var hosts = inventory?.Hosts ?? [];
+        foreach (var field in HostAttributes.All)
+        {
+            var options = new StackPanel { Spacing = 1 };
+            var clear = new Button { Content = "清除本字段" };
+            AutomationProperties.SetAutomationId(clear, $"HostFilter-{field}-Clear");
+            var choices = new List<CheckBox>();
+            foreach (var value in hostFilter.Options(field, hosts))
+            {
+                var choice = new CheckBox { Content = value ?? "未设置", IsChecked = hostFilter.Contains(field, value) };
+                AutomationProperties.SetAutomationId(choice, $"HostFilter-{field}-{(value == null ? "Unset" : $"Value-{value}")}");
+                choice.Click += (_, _) =>
+                {
+                    hostFilter.Set(field, value, choice.IsChecked == true);
+                    locatedHost = null;
+                    clear.IsEnabled = choices.Any(item => item.IsChecked == true);
+                    RebuildList();
+                };
+                choices.Add(choice);
+                options.Children.Add(choice);
+            }
+            if (choices.Count == 0) options.Children.Add(new TextBlock { Text = "没有可选值" });
+            clear.IsEnabled = choices.Any(item => item.IsChecked == true);
+            clear.Click += (_, _) =>
+            {
+                hostFilter.Clear(field);
+                foreach (var choice in choices) choice.IsChecked = false;
+                clear.IsEnabled = false;
+                locatedHost = null;
+                RebuildList();
+            };
+            options.Children.Add(clear);
+            var expander = new Expander { Header = field.Title(), Content = options, HorizontalAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetAutomationId(expander, $"HostFilter-{field}");
+            fields.Children.Add(expander);
+        }
+        new Flyout { Content = new ScrollViewer { Width = 240, MaxHeight = 360, Content = fields } }
+            .ShowAt(HostFilterButton);
+    }
+
+    private void ShowHostFields(object sender, RoutedEventArgs e)
+    {
+        var menu = new MenuFlyout();
+        foreach (var field in HostAttributes.All)
+        {
+            var toggle = new ToggleMenuFlyoutItem { Text = field.Title(), IsChecked = layout.HostDisplayFields.Contains(field) };
+            AutomationProperties.SetAutomationId(toggle, $"HostField-{field}");
+            toggle.Click += (_, _) =>
+            {
+                if (toggle.IsChecked) layout.HostDisplayFields.Add(field);
+                else layout.HostDisplayFields.Remove(field);
+                SaveLayout();
+                RebuildList();
+            };
+            menu.Items.Add(toggle);
+        }
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var reset = new MenuFlyoutItem { Text = "全部隐藏", IsEnabled = layout.HostDisplayFields.Count > 0 };
+        AutomationProperties.SetAutomationId(reset, "HostFieldsReset");
+        reset.Click += (_, _) =>
+        {
+            layout.HostDisplayFields.Clear();
+            SaveLayout();
+            RebuildList();
+        };
+        menu.Items.Add(reset);
+        menu.ShowAt(HostFieldsButton);
+    }
+
     private void UpdateHostEmpty()
     {
         if (HostEmpty == null) return;
-        HostEmpty.Visibility = HostList.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        HostEmpty.Text = finding != null ? "正在读取主机…" : inventory == null ? "刷新以连接本地 daemon" :
-            inventory.Hosts.Length == 0 ? "新增主机或导入 SSH 配置" : "没有匹配的主机";
+        bool hasVisibleHosts = HostList.Items.OfType<Item>().Any();
+        HostEmpty.Visibility = hasVisibleHosts ? Visibility.Collapsed : Visibility.Visible;
+        HostEmpty.Text = finding != null && inventory == null ? "正在读取主机…" :
+            inventory == null ? "刷新以连接本地 daemon" :
+            inventory.Hosts.Length == 0 ? "新增主机或导入 SSH 配置" :
+            hostDirectory.MatchCount == 0 ? "没有匹配的主机" : "所有分组均已折叠，可选一个分组展开";
     }
 
     private void HostSearchKey(object sender, KeyRoutedEventArgs e)
@@ -131,7 +290,18 @@ public sealed partial class MainWindow
             e.Handled = true;
             SetHostSidebar(false, focusSearch: true);
         }
-        if (e.Key == VirtualKey.Enter && (HostList.SelectedItem ?? HostList.Items.FirstOrDefault()) is Item item)
+        if (batchMode) return;
+        if (e.Key is VirtualKey.Up or VirtualKey.Down)
+        {
+            var rows = HostList.Items.OfType<Item>().ToList();
+            int index = HostDirectoryView.MoveSelection(HostList.SelectedItem is Item selected ? rows.IndexOf(selected) : -1,
+                e.Key == VirtualKey.Up ? -1 : 1, rows.Count);
+            if (index < 0) return;
+            e.Handled = true;
+            HostList.SelectedItem = rows[index];
+            HostList.ScrollIntoView(rows[index]);
+        }
+        if (e.Key == VirtualKey.Enter && HostList.SelectedItem is Item item)
         {
             e.Handled = true;
             OpenTerminal(item.Host, alwaysNew: false);
@@ -140,9 +310,27 @@ public sealed partial class MainWindow
 
     private void ChooseHost(object sender, SelectionChangedEventArgs e)
     {
-        // One handler serves both selection modes: a batch only refreshes its own bar, and
-        // never reaches the single-host actions.
-        if (batchMode) { UpdateBatchBar(); return; }
+        if (rebuildingHosts) return;
+        if (batchMode)
+        {
+            foreach (var item in e.RemovedItems.OfType<Item>()) batchHostNames.Remove(item.Host.Name);
+            foreach (var item in e.AddedItems.OfType<Item>()) batchHostNames.Add(item.Host.Name);
+        }
+        // A heading is a control, not a selectable SSH target. Use the previous host
+        // if ListView moved its selection onto a heading via pointer or keyboard.
+        var invalid = e.AddedItems.OfType<ListViewItem>().ToArray();
+        if (invalid.Length > 0)
+        {
+            rebuildingHosts = true;
+            try
+            {
+                if (batchMode)
+                    foreach (var heading in invalid) HostList.SelectedItems.Remove(heading);
+                else HostList.SelectedItem = HostList.Items.OfType<Item>().FirstOrDefault(row => row.Host.Name == browsedHost);
+            }
+            finally { rebuildingHosts = false; }
+        }
+        if (!batchMode) browsedHost = (HostList.SelectedItem as Item)?.Host.Name;
         UpdateOpenHost();
     }
 
@@ -151,10 +339,12 @@ public sealed partial class MainWindow
         if (args.InRecycleQueue)
         {
             args.ItemContainer.ContextFlyout = null;
+            ToolTipService.SetToolTip(args.ItemContainer, null);
             return;
         }
         if (args.Item is not Item item) return;
         AutomationProperties.SetName(args.ItemContainer, item.Label);
+        ToolTipService.SetToolTip(args.ItemContainer, item.Label);
         var menu = new MenuFlyout();
         var open = new MenuFlyoutItem();
         var newTab = new MenuFlyoutItem { Text = "在新标签中打开" };

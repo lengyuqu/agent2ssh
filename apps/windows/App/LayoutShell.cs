@@ -153,6 +153,8 @@ public sealed partial class MainWindow
         else if (mode == LayoutMode.Focus) layout.ExitFocus();
         if (next != LayoutMode.Focus) layout.Switch(next);
         mode = next;
+        locatedHost = null;
+        RebuildList();
         ApplyLayout();
         SaveLayout();
         SyncLayoutSwitches();
@@ -223,6 +225,8 @@ public sealed partial class MainWindow
     {
         // Only the current mode is reset; the other two preference sets are untouched.
         layout.ResetMode(mode);
+        locatedHost = null;
+        RebuildList();
         ApplyLayout();
         SaveLayout();
         SyncLayoutSwitches();
