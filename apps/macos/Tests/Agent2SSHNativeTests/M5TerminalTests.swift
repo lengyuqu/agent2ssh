@@ -213,3 +213,124 @@ struct M5TerminalAppearanceTests {
         #expect(data[pixel + 2] == expected.background.b)
     }
 }
+
+@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["AGENT2SSH_M5_LAYOUT_ROOT"] != nil,
+                           "Requires a temporary loopback OpenSSH and daemon profile"))
+struct M5TerminalLayoutLiveTests {
+    @Test func retainsRealShellsAcrossPresetsMovesAndFontChanges() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let root = try #require(env["AGENT2SSH_M5_LAYOUT_ROOT"])
+        try #require(root.hasPrefix("/private/tmp/a2s-m5-03-"))
+        try #require(env["HOME"] == root + "/home")
+        try #require(env["AGENT2SSH_CONFIG_DIR"] == root + "/profile")
+        _ = NSApplication.shared
+        let prefs = AppearancePreferences.shared
+        let saved = (prefs.theme, prefs.terminalPalette, prefs.terminalFontSize)
+        let workspace = Workspace()
+        workspace.start()
+        defer {
+            workspace.stop()
+            prefs.setTheme(saved.0)
+            prefs.setTerminalPalette(saved.1)
+            prefs.setTerminalFontSize(saved.2)
+        }
+        try await wait("fixture hosts") { workspace.available && workspace.hosts.count >= 2 }
+        prefs.setTerminalPalette(.app)
+        prefs.setTheme(.nord)
+        prefs.setTerminalFontSize(11)
+
+        workspace.openTerminal(for: "poc-b")
+        let second = try #require(workspace.terminal)
+        workspace.openTerminal(for: "poc", newTab: true)
+        let first = try #require(workspace.terminal)
+        let tab = try #require(workspace.tabs.currentTab)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 540),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: TerminalSplitView(
+            tab: tab, workspace: workspace, layout: testLayoutPreferences()))
+        window.contentView = hosting
+        defer { window.contentView = nil; window.close() }
+        try await wait("attached shells and laid-out first pane") {
+            hosting.layoutSubtreeIfNeeded()
+            return first.commandInputReady && second.commandInputReady && first.view.bounds.width > 900
+        }
+
+        let firstID = try #require(first.terminalId)
+        let secondID = try #require(second.terminalId)
+        let firstPID = try await shellPID(first, marker: "M5A", workspace: workspace)
+        workspace.tabs.selectLayout(.sideBySide, in: tab)
+        try #require(workspace.tabs.assign(second, to: 1, in: tab))
+        try await wait("moved pane mounted at half width") {
+            hosting.layoutSubtreeIfNeeded()
+            return second.view.window === window && (450...600).contains(second.view.bounds.width)
+        }
+        let secondPID = try await shellPID(second, marker: "M5B", workspace: workspace)
+        #expect(firstPID != secondPID && workspace.tabs.tabs.count == 1)
+
+        workspace.tabs.selectLayout(.single, in: tab)
+        try await wait("first pane parked") {
+            hosting.layoutSubtreeIfNeeded()
+            return first.view.window == nil && second.view.bounds.width > 900
+        }
+        #expect(first.isAttached && !first.visible)
+        workspace.tabs.selectLayout(.stacked, in: tab)
+        try await wait("stacked layout") {
+            hosting.layoutSubtreeIfNeeded()
+            return first.view.window === window && first.view.bounds.width > 900 && first.view.bounds.height < 300
+        }
+        prefs.setTheme(.midnightOps)
+        prefs.setTerminalFontSize(32)
+        workspace.tabs.selectLayout(.grid, in: tab)
+        try await wait("four-pane layout") {
+            hosting.layoutSubtreeIfNeeded()
+            return first.view.bounds.width < 600 && first.view.bounds.height < 300
+        }
+        #expect(tab.slots.filter { $0 == nil }.count == 2)
+        let files = first.files
+        try #require(workspace.tabs.assign(first, to: 3, in: tab))
+        try await wait("existing first shell moved to the bottom") {
+            hosting.layoutSubtreeIfNeeded()
+            let moved = first.view.convert(first.view.bounds, to: nil).midY
+            let upper = second.view.convert(second.view.bounds, to: nil).midY
+            return moved < upper
+        }
+        let movedFirstPID = try await shellPID(first, marker: "M5C", workspace: workspace)
+        let movedSecondPID = try await shellPID(second, marker: "M5D", workspace: workspace)
+        #expect(movedFirstPID == firstPID && movedSecondPID == secondPID)
+        #expect(first.terminalId == firstID && second.terminalId == secondID && first.files === files)
+        #expect(first.isAttached && second.isAttached)
+        if let evidence = env["AGENT2SSH_M5_LAYOUT_EVIDENCE"] {
+            let bitmap = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+            hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: evidence))
+        }
+        print("M5-03 live PTYs: two stable terminal IDs and shell PIDs, stty matched at 11 and 32 pt")
+    }
+
+    private func wait(_ label: String, _ check: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !check() {
+            guard ContinuousClock.now < deadline else { throw DaemonError(message: "Timed out: " + label) }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    private func shellPID(_ session: TerminalSession, marker: String, workspace: Workspace) async throws -> Int {
+        workspace.selectTerminal(session)
+        let size = session.view.terminalDimensions
+        session.view.insertText("echo \(marker)$$; stty size\r",
+                                replacementRange: NSRange(location: NSNotFound, length: 0))
+        func lines() -> [String] {
+            session.view.visibleText().split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        func candidate() -> Int? {
+            lines().lazy.filter { $0.hasPrefix(marker) }.compactMap { Int($0.dropFirst(marker.count)) }.first
+        }
+        try await wait("shell and grid \(marker)") {
+            candidate() != nil && lines().contains("\(size.rows) \(size.cols)")
+        }
+        return try #require(candidate())
+    }
+}
