@@ -204,7 +204,10 @@ internal sealed class ClipboardCopyCoordinator
             text.Contains("payload_too_large", StringComparison.OrdinalIgnoreCase))
             return "所选内容超过 1 MiB 上限，未写入剪贴板；原有剪贴板内容保持不变。";
         if (text.Contains("redact_rules", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("500", StringComparison.Ordinal))
+            text.Contains("redaction rules", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("500", StringComparison.Ordinal) ||
+            (error is DaemonApiException apiError &&
+             (apiError.Code == "redact_rules_unavailable" || (apiError.StatusCode.HasValue && (int)apiError.StatusCode.Value >= 500))))
             return "复制脱敏规则或服务异常；为保证安全未写入剪贴板，原有剪贴板内容保持不变。";
         if (error is System.Net.Http.HttpRequestException)
             return "无法连接 daemon 验证复制脱敏；未写入剪贴板，原有剪贴板内容保持不变。";

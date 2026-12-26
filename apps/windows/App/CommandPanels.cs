@@ -934,6 +934,8 @@ public sealed partial class MainWindow
         {
             writer.WriteBytes(png);
             writer.StoreAsync().AsTask().GetAwaiter().GetResult();
+            // DataWriter.Dispose closes the underlying stream; detach so Seek/SetBitmap can use it.
+            writer.DetachStream();
         }
         stream.Seek(0);
         var package = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
