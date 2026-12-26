@@ -282,8 +282,13 @@ function Copy-AndAssert($Range, [string]$Expected) {
     [Windows.Forms.Clipboard]::SetText('clipboard sentinel')
     (Get-ById FilePreviewText).SetFocus()
     $Range.Select()
+    Start-Sleep -Milliseconds 150
     Copy-Hotkey
-    Wait-For { [Windows.Forms.Clipboard]::GetText() -ceq $Expected } 'Clipboard differed from original preview selection' 5
+    Start-Sleep -Milliseconds 350
+    Wait-For {
+        try { [Windows.Forms.Clipboard]::GetText() -ceq $Expected }
+        catch [System.Runtime.InteropServices.ExternalException] { $false }
+    } 'Clipboard differed from original preview selection' 6
 }
 function Shot([string]$Name) {
     $r = $window.Current.BoundingRectangle
@@ -610,6 +615,9 @@ default_tag_max_sessions = 16
 }
 catch {
     $script:failure = $_.Exception.Message
+    if ($window -and $script:app -and !$script:app.HasExited) {
+        try { Write-Host "Preview $(Label FilePreviewMeta) / $(Label FilePreviewNote) / $(Label FileStatus)" } catch {}
+    }
     Write-Host "FAIL $($script:failure)"
     Write-Host $_.ScriptStackTrace
 }

@@ -10,7 +10,6 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
 
 namespace Agent2SSHNative;
@@ -206,10 +205,15 @@ public sealed partial class MainWindow
         if (previewDocument is not { } document) return;
         var selection = FilePreviewText.Document.Selection;
         if (selection.StartPosition == selection.EndPosition) return;
-        var data = new DataPackage();
-        data.SetText(document.OriginalRange(selection.StartPosition, selection.EndPosition));
-        Clipboard.SetContent(data);
         e.Handled = true;
+        try
+        {
+            WriteTextToClipboard(document.OriginalRange(selection.StartPosition, selection.EndPosition));
+        }
+        catch (Exception)
+        {
+            FilePreviewNote.Text = "剪贴板暂不可用，请稍后重新复制。";
+        }
     }
 
     private static Color PreviewColor(PreviewToken token) => token switch

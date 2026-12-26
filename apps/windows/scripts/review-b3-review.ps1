@@ -144,8 +144,9 @@ function Invoke-Element($el) {
     throw "No action for $($el.Current.Name)"
 }
 function Click([string]$id) {
-    Await { ($el = Ui $id) -and $el.Current.IsEnabled } "enabled $id"
-    Invoke-Element (Ui $id)
+    $target = @{}
+    Await { $target.Node = Ui $id; $target.Node -and $target.Node.Current.IsEnabled } "enabled $id"
+    Invoke-Element $target.Node
     Start-Sleep -Milliseconds 150
 }
 function Set-Text([string]$id, [string]$value) {
@@ -160,11 +161,16 @@ function Top-Windows {
     $root.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
 }
 function Select-Combo([string]$id, [string]$name) {
-    Await { ($field = Ui $id) -and $field.Current.IsEnabled } "enabled combo $id"
-    $combo = Ui $id
-    Check ($null -ne $combo) "combo $id stayed available"
-    $expander = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-    $expander.Expand()
+    $target = @{}
+    Await {
+        $target.Node = Ui $id
+        if (!$target.Node -or !$target.Node.Current.IsEnabled) { return $false }
+        $target.Pattern = $target.Node.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $target.Pattern.Expand()
+        return $true
+    } "enabled combo $id"
+    $combo = $target.Node
+    $expander = $target.Pattern
     $type = Property type ([System.Windows.Automation.ControlType]::ListItem)
     $query = [System.Windows.Automation.AndCondition]::new($type, (Property name $name))
     function Find-Option {
@@ -182,6 +188,7 @@ function Select-Combo([string]$id, [string]$name) {
         return $true
     } "combo $id / $name"
     try { $expander.Collapse() } catch {}
+    Start-Sleep -Milliseconds 220
 }
 function Open-App {
     $script:app = [Diagnostics.Process]::Start((New-Child $exe @() $relayPort))
