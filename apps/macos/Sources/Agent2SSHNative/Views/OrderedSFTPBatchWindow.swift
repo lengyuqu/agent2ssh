@@ -94,8 +94,10 @@ struct OrderedSFTPBatchWindow: View {
                     Text(L("服务会在单项失败后继续。")).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            ForEach(Array(model.drafts.indices), id: \.self) { index in
-                draftRow($model.drafts[index], index: index)
+            ForEach($model.drafts) { draft in
+                if let index = model.drafts.firstIndex(where: { $0.id == draft.wrappedValue.id }) {
+                    draftRow(draft, index: index)
+                }
             }
             HStack {
                 Button(L("添加操作")) { model.drafts.append(.init()) }

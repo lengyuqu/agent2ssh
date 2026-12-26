@@ -200,12 +200,14 @@ final class BinaryFileModel {
     }
 
     func readPreviousPage() async {
-        guard !busy, let selection = priorRanges.last, let target = currentPageTarget else { return }
-        if await loadPage(selection, target: target) { _ = priorRanges.popLast() }
+        guard !busy, let selection = priorRanges.last, let target = currentPageTarget,
+              let current = page else { return }
+        if await loadPage(selection, target: target, comparing: current) { _ = priorRanges.popLast() }
     }
 
     @discardableResult private func loadPage(_ selection: BinaryFileRange, target: RemoteEditorTarget,
-                                              following previous: BinaryFileReadPage? = nil) async -> Bool {
+                                              following previous: BinaryFileReadPage? = nil,
+                                              comparing current: BinaryFileReadPage? = nil) async -> Bool {
         guard uncertain == nil, preview == nil else { return false }
         snapshot = nil
         busy = true
@@ -216,7 +218,8 @@ final class BinaryFileModel {
             guard host == target.host, samePath(path, target.path), transport.isCurrent(target) else {
                 throw staleTarget
             }
-            if let previous, !result.follows(previous) {
+            if previous.map({ !result.follows($0) }) == true
+                || current.map({ !result.matchesVersion(of: $0) }) == true {
                 clearPage()
                 throw DaemonError(message: L("文件已变化或分段不连续，请重新读取。"))
             }

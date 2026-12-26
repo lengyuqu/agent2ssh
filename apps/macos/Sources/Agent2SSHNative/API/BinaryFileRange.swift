@@ -85,8 +85,12 @@ struct BinaryFileReadPage: Equatable, Sendable {
         sha256 = digest
     }
 
+    func matchesVersion(of page: Self) -> Bool {
+        size == page.size && modified == page.modified
+    }
+
     func follows(_ previous: Self) -> Bool {
-        offset == previous.next && size == previous.size && modified == previous.modified
+        offset == previous.next && matchesVersion(of: previous)
     }
 
     func text(carry: Data = Data()) -> BinaryFilePageText? {
@@ -101,8 +105,8 @@ struct BinaryFileReadPage: Equatable, Sendable {
         }
         // Remove only a plausible incomplete UTF-8 scalar at the page end.
         // Four-byte scalars can leave up to three bytes at that boundary.
-        guard truncated || size.map({ next < $0 }) == true else { return nil }
-        for count in 1...min(3, max(1, bytes.count)) {
+        guard size.map({ next < $0 }) ?? truncated, !bytes.isEmpty else { return nil }
+        for count in 1...min(3, bytes.count) {
             let tail = Array(bytes.suffix(count))
             guard tail.count == count, let lead = tail.first else { continue }
             let length: Int
