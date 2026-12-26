@@ -221,6 +221,16 @@ struct ServiceMonitorSnapshot: Decodable, Sendable {
         let loadAvg: String?
         let diskUsage: String?
         let memoryUsage: String?
+        let error: String?
+
+        var statusLabel: String {
+            if reachable { return L("可达") }
+            let reason = error?.lowercased() ?? ""
+            if reason.contains("timed out") || reason.contains("timeout") || reason.contains("deadline") {
+                return L("采集超时")
+            }
+            return L("不可达")
+        }
     }
 
     let collectedAt: String?
@@ -285,6 +295,11 @@ struct ServiceMonitorDiagnosticReport: Sendable {
     let data: ServiceMonitorRead<ServiceMonitorDiagnostic>
 }
 
+enum HealthCollectionOutcome: Sendable {
+    case collected(ServiceMonitorSnapshot)
+    case failed(HealthCollectionIssue)
+}
+
 @MainActor @Observable
 final class ServiceMonitorStore {
     @ObservationIgnored private let management: DaemonManagementCLI?
@@ -297,6 +312,10 @@ final class ServiceMonitorStore {
     private(set) var records: [ServiceMonitorService: ServiceMonitorRecord] = [:]
     private(set) var diagnostics: [ServiceMonitorService: ServiceMonitorDiagnosticReport] = [:]
     private(set) var diagnosing: Set<ServiceMonitorService> = []
+    private(set) var collection: [ServiceMonitorService: HealthCollectionOutcome] = [:]
+    private(set) var collecting: [ServiceMonitorService: UUID] = [:]
+    private(set) var doctorReports: [ServiceMonitorService: ServiceDoctorReport] = [:]
+    private(set) var runningDoctor: [ServiceMonitorService: UUID] = [:]
     private(set) var selected: [ServiceMonitorService] = [.local]
     private(set) var busy = false
     var period: ServiceMonitorPeriod = .day
@@ -343,6 +362,10 @@ final class ServiceMonitorStore {
             selected.removeAll { $0 == service }
             bindings.removeValue(forKey: service)
             diagnostics.removeValue(forKey: service)
+            collection.removeValue(forKey: service)
+            collecting.removeValue(forKey: service)
+            doctorReports.removeValue(forKey: service)
+            runningDoctor.removeValue(forKey: service)
         }
     }
 
@@ -404,6 +427,67 @@ final class ServiceMonitorStore {
         }
         guard !Task.isCancelled, selected.contains(service), bindings[service]?.revision == bound?.revision else { return }
         diagnostics[service] = ServiceMonitorDiagnosticReport(checkedAt: clock(), data: result)
+    }
+
+    func collectionOptions(_ service: ServiceMonitorService, local: ServiceMonitorBinding?) async throws
+        -> HealthCollectionOptions {
+        guard selected.contains(service), let local else { throw HealthCollectionIssue.unavailable }
+        let revision = registryRevision(for: service)
+        let options = try await ServiceMonitorAPI.collectionOptions(service, local: local, registry: revision)
+        guard selected.contains(service), revision == registryRevision(for: service) else {
+            throw HealthCollectionIssue.changed
+        }
+        return options
+    }
+
+    func collect(_ plan: HealthCollectionPlan, local: ServiceMonitorBinding?) async {
+        let service = plan.options.service
+        guard selected.contains(service), collecting[service] == nil else { return }
+        guard let local, plan.options.binding.localRevision == local.revision,
+              plan.options.registry == registryRevision(for: service) else {
+            collection[service] = .failed(.changed)
+            return
+        }
+        let id = UUID()
+        collecting[service] = id
+        collection.removeValue(forKey: service)
+        let outcome: HealthCollectionOutcome
+        do {
+            outcome = .collected(try await ServiceMonitorAPI.collect(plan))
+        } catch {
+            outcome = .failed(.init(error))
+        }
+        guard collecting[service] == id else { return }
+        collecting.removeValue(forKey: service)
+        collection[service] = outcome
+    }
+
+    func resetCollection() {
+        collecting.removeAll()
+        collection.removeAll()
+    }
+
+    func runDoctor(_ service: ServiceMonitorService) async {
+        guard selected.contains(service), runningDoctor[service] == nil else { return }
+        let id = UUID()
+        runningDoctor[service] = id
+        doctorReports.removeValue(forKey: service)
+        let report: ServiceDoctorReport
+        do {
+            guard let management else { throw DaemonManagementIssue.missingHelper }
+            let alias = if case .remote(let value) = service { Optional(value) } else { nil as String? }
+            report = try await management.doctor(alias: alias, registryRevision: registryRevision(for: service))
+        } catch {
+            report = .init(error: error)
+        }
+        guard runningDoctor[service] == id else { return }
+        runningDoctor.removeValue(forKey: service)
+        doctorReports[service] = report
+    }
+
+    private func registryRevision(for service: ServiceMonitorService) -> String? {
+        if case .remote = service { return registry?.revision }
+        return nil
     }
 
     func export() throws -> Data {

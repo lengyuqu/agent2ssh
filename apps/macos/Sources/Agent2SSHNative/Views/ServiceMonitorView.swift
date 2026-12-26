@@ -6,6 +6,11 @@ import UniformTypeIdentifiers
 struct ServiceMonitorView: View {
     static let windowID = "service-monitor"
 
+    private struct CollectionSheet: Identifiable {
+        let service: ServiceMonitorService
+        var id: ServiceMonitorService { service }
+    }
+
     private struct RefreshKey: Equatable {
         let visible: Bool
         let services: [ServiceMonitorService]
@@ -22,6 +27,8 @@ struct ServiceMonitorView: View {
     @State private var refreshID = UUID()
     @State private var exportNotice: String?
     @State private var graphFailures = false
+    @State private var collectionSheet: CollectionSheet?
+    @State private var copiedDoctor: ServiceMonitorService?
 
     var body: some View {
         @Bindable var store = store
@@ -83,6 +90,14 @@ struct ServiceMonitorView: View {
         }
         .frame(minWidth: 760, idealWidth: 970, minHeight: 465, idealHeight: 685)
         .background(OverviewWindowVisibility { visible = $0 })
+        .onChange(of: workspace.hostRevision) { _, _ in store.resetCollection() }
+        .sheet(item: $collectionSheet) { item in
+            HealthCollectionSheet(service: item.service) {
+                try await store.collectionOptions(item.service, local: workspace.monitorLocalBinding())
+            } submit: { plan in
+                Task { await store.collect(plan, local: workspace.monitorLocalBinding()) }
+            }
+        }
         .task { await store.loadRegistry() }
         .task(id: refresh) {
             guard refresh.visible, !refresh.services.isEmpty else { return }
@@ -279,6 +294,7 @@ struct ServiceMonitorView: View {
         let record = store.records[service]
         return GroupBox {
             VStack(alignment: .leading, spacing: 8) {
+                if section == .snapshot { collectionControls(service, now: now) }
                 if let issue = record?.issue { warning(issue.label, icon: "exclamationmark.triangle") }
                 if let sample = record?.sample {
                     let timestamp = sample.capturedAt.formatted(date: .abbreviated, time: .standard)
@@ -287,13 +303,19 @@ struct ServiceMonitorView: View {
                     switch section {
                     case .current: current(sample, resetAt: record?.resetAt)
                     case .trend: trend(sample)
-                    case .snapshot: snapshot(sample, now: now)
+                    case .snapshot:
+                        if !hasSameCollection(service, as: sample.snapshot.value) {
+                            savedSnapshot(sample, now: now)
+                        }
                     case .diagnostics: diagnostics(sample)
                     }
                 } else if record?.issue == nil {
                     Text(L("等待读取监控数据…")).foregroundStyle(.secondary)
                 }
-                if section == .diagnostics { diagnosticProbe(service) }
+                if section == .diagnostics {
+                    diagnosticProbe(service)
+                    doctor(service)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
@@ -375,29 +397,78 @@ struct ServiceMonitorView: View {
         } else if let issue = sample.trend.issue { warning(issue.label) }
     }
 
-    @ViewBuilder private func snapshot(_ sample: ServiceMonitorSample, now: Date) -> some View {
+    @ViewBuilder private func collectionControls(_ service: ServiceMonitorService, now: Date) -> some View {
+        let local = workspace.monitorLocalBinding()
+        let suffix = service.accessibilitySuffix
+        HStack {
+            Button(L("采集 SSH 健康快照"), systemImage: "waveform.path") {
+                collectionSheet = CollectionSheet(service: service)
+            }
+            .disabled(local?.health.supports(ServiceMonitorAPI.healthCollectionCapability) != true
+                      || store.collecting[service] != nil)
+            .accessibilityIdentifier("monitor-collect-\(suffix)")
+            if store.collecting[service] != nil {
+                ProgressView(L("正在采集 SSH 健康快照…"))
+                    .controlSize(.small)
+                    .accessibilityIdentifier("monitor-collect-progress-\(suffix)")
+            }
+        }
+        if let local, !local.health.supports(ServiceMonitorAPI.healthCollectionCapability) {
+            warning(HealthCollectionIssue.unsupported.label)
+        }
+        switch store.collection[service] {
+        case .collected(let collected):
+            VStack(alignment: .leading, spacing: 8) {
+                snapshotDetails(collected, heading: L("本次 SSH 健康采集"), now: now)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("monitor-collect-result-\(suffix)")
+        case .failed(let issue):
+            warning(issue.label)
+                .accessibilityIdentifier("monitor-collect-error-\(suffix)")
+        case nil:
+            EmptyView()
+        }
+    }
+
+    private func hasSameCollection(_ service: ServiceMonitorService, as snapshot: ServiceMonitorSnapshot?) -> Bool {
+        guard case .collected(let active) = store.collection[service] else { return false }
+        return active.collectedAt == snapshot?.collectedAt
+    }
+
+    @ViewBuilder private func savedSnapshot(_ sample: ServiceMonitorSample, now: Date) -> some View {
         if let snapshot = sample.snapshot.value {
-            if let date = snapshot.date, let hosts = snapshot.hosts {
-                let timestamp = date.formatted(date: .abbreviated, time: .standard)
-                Text(L("服务保存的 SSH 健康快照 · 采集于 \(timestamp)"))
-                    .font(.caption).foregroundStyle(.secondary)
-                if snapshot.isStale(at: now) { warning(L("此快照已超过 15 分钟。")) }
-                details([(L("采集耗时（毫秒）"), number(snapshot.totalMs))])
-                if hosts.isEmpty { Text(L("此快照没有主机记录。")).foregroundStyle(.secondary) }
-                ForEach(Array(hosts.enumerated()), id: \.offset) { _, host in
-                    DisclosureGroup {
-                        details([(L("SSH 延迟（毫秒）"), number(host.latencyMs)), (L("运行时间"), host.uptime ?? "—"),
-                                 (L("系统负载"), host.loadAvg ?? "—"), (L("磁盘用量"), host.diskUsage ?? "—"),
-                                 (L("内存用量"), host.memoryUsage ?? "—")])
-                    } label: {
-                        LabeledContent(host.host, value: host.reachable ? L("可达") : L("不可达"))
-                    }
-                }
+            if snapshot.date != nil {
+                snapshotDetails(snapshot, heading: L("服务保存的 SSH 健康快照"), now: now)
             } else {
                 Text(L("此服务暂无已保存的健康快照。刷新只读取服务已保存的结果。"))
                     .foregroundStyle(.secondary)
             }
         } else if let issue = sample.snapshot.issue { warning(issue.label) }
+    }
+
+    @ViewBuilder private func snapshotDetails(_ snapshot: ServiceMonitorSnapshot, heading: String, now: Date) -> some View {
+        if let date = snapshot.date, let hosts = snapshot.hosts {
+            let timestamp = date.formatted(date: .abbreviated, time: .standard)
+            Text(L("\(heading) · 采集于 \(timestamp)"))
+                .font(.caption).foregroundStyle(.secondary)
+            if snapshot.isStale(at: now) { warning(L("此快照已超过 15 分钟。")) }
+            details([(L("采集耗时（毫秒）"), number(snapshot.totalMs))])
+            if hosts.isEmpty { Text(L("此快照没有主机记录。")).foregroundStyle(.secondary) }
+            ForEach(Array(hosts.enumerated()), id: \.offset) { _, host in
+                DisclosureGroup {
+                    details([(L("SSH 延迟（毫秒）"), number(host.latencyMs)), (L("运行时间"), host.uptime ?? "—"),
+                             (L("系统负载"), host.loadAvg ?? "—"), (L("磁盘用量"), host.diskUsage ?? "—"),
+                             (L("内存用量"), host.memoryUsage ?? "—")])
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        LabeledContent(host.host, value: host.statusLabel)
+                        if let error = host.error { warning(error) }
+                    }
+                }
+                .accessibilityIdentifier("monitor-snapshot-host-\(host.host)")
+            }
+        }
     }
 
     private func diagnostics(_ sample: ServiceMonitorSample) -> some View {
@@ -429,6 +500,49 @@ struct ServiceMonitorView: View {
             case nil:
                 if let issue = report.data.issue { warning(issue.label) }
             }
+        }
+    }
+
+    @ViewBuilder private func doctor(_ service: ServiceMonitorService) -> some View {
+        let suffix = service.accessibilitySuffix
+        HStack {
+            Button(L("运行 CLI Doctor")) {
+                copiedDoctor = nil
+                Task { await store.runDoctor(service) }
+            }
+            .disabled(store.runningDoctor[service] != nil)
+            .accessibilityIdentifier("monitor-doctor-\(suffix)")
+            if store.runningDoctor[service] != nil {
+                ProgressView(L("正在运行 CLI Doctor…"))
+                    .controlSize(.small)
+                    .accessibilityIdentifier("monitor-doctor-progress-\(suffix)")
+            }
+        }
+        if let report = store.doctorReports[service] {
+            VStack(alignment: .leading, spacing: 8) {
+                if let failure = report.failure { warning(failure) }
+                if let summary = report.summary {
+                    Text(summary)
+                    Button(L("复制诊断摘要"), systemImage: "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(summary, forType: .string)
+                        copiedDoctor = service
+                    }
+                    .accessibilityIdentifier("monitor-doctor-copy-\(suffix)")
+                    if copiedDoctor == service { Text(L("已复制诊断摘要。")).font(.caption) }
+                }
+                if !report.output.isEmpty {
+                    DisclosureGroup(L("完整诊断结果")) {
+                        Text(report.output)
+                            .font(.system(.caption, design: .monospaced))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .accessibilityIdentifier("monitor-doctor-full-\(suffix)")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("monitor-doctor-result-\(suffix)")
         }
     }
 
