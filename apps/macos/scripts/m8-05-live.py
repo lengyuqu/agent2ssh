@@ -14,6 +14,7 @@ import socket
 from socketserver import BaseRequestHandler, ThreadingTCPServer
 from statistics import median
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -128,7 +129,7 @@ def shell_echo(terminal, index):
 
 
 def sample(pid):
-    rss = subprocess.check_output(["/bin/ps", "-p", str(pid), "-o", "rss="], text=True).strip()
+    rss = subprocess.check_output(["/bin/ps", "-p", str(pid), "-o", "rss="], text=True, timeout=5).strip()
     descriptors = subprocess.check_output(
         ["/usr/sbin/lsof", "-nP", "-p", str(pid), "-Fn"], text=True, timeout=5,
     )
@@ -220,13 +221,16 @@ def measure_tasks(endpoint, relay, ssh):
         seen = elapsed_ms(opened)
         offset = 0
         output = bytearray()
-        while True:
+        for _ in range(5):
             page = endpoint.request(route + "/output", {"stdout_offset": offset, "max_bytes": 5})["stdout"]
             chunk = base64.b64decode(page["content_base64"], validate=True)
+            assert page["offset"] == offset and page["next_offset"] == offset + len(chunk), page
             output.extend(chunk)
             offset = page["next_offset"]
             if not chunk:
                 break
+        else:
+            raise AssertionError("output pagination exceeded the expected five reads")
         assert output == b"m8-offline-output\n", output
     emit("sse_gap", reconnected_ms=seen, reread_bytes=len(output))
 
@@ -246,9 +250,11 @@ def measure_tasks(endpoint, relay, ssh):
     assert result["dispatched"] and result["outcome_unknown"], result
     read_ms = elapsed_ms(started)
     assert task(endpoint, identifier)["task_id"] == job["task_id"]
+    transports = ssh.counters()["accepted"]
     duplicate = endpoint.request("/tasks", body)
     assert duplicate["task_id"] == job["task_id"] and not duplicate["created"], duplicate
-    assert endpoint.markers() == ["dispatched"]
+    time.sleep(0.4)
+    assert ssh.counters()["accepted"] == transports and endpoint.markers() == ["dispatched"]
     emit("unknown_outcome", observed_ms=read_ms, status=result["status"], executions=1, duplicate_reserved=False)
 
 
@@ -326,8 +332,9 @@ def run_protocol(endpoint, ssh, http, args):
                 opcode, _ = terminal.recv_data()
                 if opcode == websocket.ABNF.OPCODE_CLOSE:
                     break
+            emit("blackhole_detected", detection_ms=elapsed_ms(started), relay=ssh.counters())
         except websocket.WebSocketConnectionClosedException:
-            pass
+            emit("blackhole_detected", detection_ms=elapsed_ms(started), relay=ssh.counters())
         except (websocket.WebSocketTimeoutException, AssertionError) as error:
             failures.append("Silent SSH link kept the terminal open for the full deadline")
             emit("blackhole_timeout", seconds=round(time.monotonic() - started, 2), error=type(error).__name__,
@@ -361,7 +368,7 @@ def native_workspace(endpoint):
         with test_log.open("wb") as log:
             subprocess.run(command, env=env, stdout=log, stderr=log, check=True, timeout=300)
     finally:
-        print(test_log.read_text(errors="replace"), flush=True)
+        print(test_log.read_text(errors="replace"), file=sys.stderr, flush=True)
     emit("native_workspace", elapsed_ms=elapsed_ms(started))
 
 
