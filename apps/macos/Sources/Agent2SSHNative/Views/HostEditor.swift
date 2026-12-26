@@ -310,7 +310,7 @@ struct HostDeleteSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L("删除主机 \(host.name)")).font(.title2.bold())
             Text(host.address).font(.callout).foregroundStyle(.secondary)
-            if !host.canDeleteOverHTTP {
+            if !workspace.canAddressForRemoval(host) {
                 Text(L("该别名与服务路径冲突，请通过 CLI 或现有桌面版删除。"))
             }
             if !refs.isEmpty { Text(L("请先解除 \(refs.joined(separator: L("、"))) 的跳板引用。")) }
@@ -334,7 +334,7 @@ struct HostDeleteSheet: View {
                     }
                 }
                 .accessibilityIdentifier("delete-confirm")
-                .disabled(busy || unknown || !host.canDeleteOverHTTP || retained || !refs.isEmpty || !workspace.canWriteHosts)
+                .disabled(busy || unknown || !workspace.canAddressForRemoval(host) || retained || !refs.isEmpty || !workspace.canWriteHosts)
             }
         }.padding(20).frame(width: 490).interactiveDismissDisabled(busy)
     }

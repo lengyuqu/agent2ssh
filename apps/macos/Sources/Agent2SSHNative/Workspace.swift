@@ -66,6 +66,12 @@ final class Workspace {
     private(set) var localEnvironments = LocalEnvironmentCatalog.unavailable
     private(set) var localEnvironmentsLoaded = false
     var supportsTerminalFiles: Bool { available && hostCapabilities.contains("sftp.terminal") }
+    var canRemoveByName: Bool {
+        canWriteHosts && hostCapabilities.contains("hosts.remove_by_name") && daemonHealth?.instanceId != nil
+    }
+
+    func canAddressForRemoval(_ host: Host) -> Bool { host.canDeleteOverHTTP || canRemoveByName }
+
     var canWriteHosts: Bool { available && hostCapabilities.contains("hosts.write") }
     var canImportHosts: Bool { available && hostCapabilities.contains("hosts.import_path") }
     var canCheckFingerprint: Bool { available && hostCapabilities.contains("hosts.fingerprint") }
@@ -2222,7 +2228,7 @@ final class Workspace {
                          changed: Set<String> = []) -> HostBatchPlan {
         HostBatchPlanner.plan(selected: selected, hosts: hosts, visible: visible,
                               retained: retainedHosts, connecting: connectionRequests,
-                              canWrite: canWriteHosts, changed: changed)
+                              canWrite: canWriteHosts, changed: changed, canRemoveByName: canRemoveByName)
     }
 
     /// The facts a deletion decision depends on, read fresh from the daemon.
@@ -2241,7 +2247,7 @@ final class Workspace {
             hosts: readHosts.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },
             retained: Set(readConnections.filter { $0.connected || $0.reconnecting }.map(\.host)),
             connecting: connectionRequests,
-            canWrite: canWriteHosts)
+            canWrite: canWriteHosts, canRemoveByName: canRemoveByName)
     }
 
     private static var bindingChangedForDeletion: DaemonError {
@@ -2300,7 +2306,7 @@ final class Workspace {
         // The confirmation's own snapshot. Everything below is compared to it.
         let confirmed = HostBatchSnapshot(
             revision: revision, hosts: hosts, retained: retainedHosts,
-            connecting: connectionRequests, canWrite: canWriteHosts)
+            connecting: connectionRequests, canWrite: canWriteHosts, canRemoveByName: canRemoveByName)
 
         for (index, target) in plan.targets.enumerated() {
             // A daemon restart or re-bind mid-run invalidates the plan: the
@@ -2394,13 +2400,30 @@ final class Workspace {
         }
     }
 
-    /// One host, one DELETE. Never retried.
+    /// Keep legacy DELETE for ordinary aliases. A path-normalized or reserved
+    /// name must travel in the body, bound to the reviewed service and profile.
+    private func submitHostRemoval(_ host: Host, daemon: Daemon, revision: UUID) async throws {
+        if host.canDeleteOverHTTP {
+            _ = try await daemon.mutate(EmptyResponse.self, "/hosts/\(DaemonSettings.pathSegment(host.name))",
+                                        method: "DELETE", revision: revision)
+            return
+        }
+        guard canRemoveByName, let instance = daemonHealth?.instanceId else {
+            throw Self.bindingChangedForDeletion
+        }
+        struct Removal: Encodable, Sendable {
+            let expected: Host
+            let expectedInstance: String
+        }
+        _ = try await daemon.post(EmptyResponse.self, "/host-removals",
+                                  body: Removal(expected: host, expectedInstance: instance), revision: revision)
+    }
+
+    /// One host, one mutation. Never retried.
     private func deleteOne(_ host: Host, daemon: Daemon, revision: UUID) async
         -> HostBatchOutcome.Result {
         do {
-            _ = try await daemon.mutate(EmptyResponse.self,
-                                        "/hosts/\(DaemonSettings.pathSegment(host.name))",
-                                        method: "DELETE", revision: revision)
+            try await submitHostRemoval(host, daemon: daemon, revision: revision)
             // A 2xx is a success, but the sheet's own list is only corrected
             // once the configuration agrees — a 200 with the host still listed
             // would otherwise be reported as deleted.
@@ -2502,12 +2525,11 @@ final class Workspace {
     }
 
     func deleteHost(_ host: Host, revision: UUID?) async throws {
-        guard host.canDeleteOverHTTP else { throw DaemonError(message: L("该别名不能通过此窗口删除，请使用 CLI 或现有桌面版。")) }
+        guard canAddressForRemoval(host) else { throw DaemonError(message: L("该别名不能通过此窗口删除，请使用 CLI 或现有桌面版。")) }
         let (daemon, revision) = try managementService(canWriteHosts, revision: revision)
         defer { refresh([.hosts, .connections]) }
         do {
-            _ = try await daemon.mutate(EmptyResponse.self, "/hosts/\(DaemonSettings.pathSegment(host.name))",
-                                        method: "DELETE", revision: revision)
+            try await submitHostRemoval(host, daemon: daemon, revision: revision)
             if self.revision == revision {
                 hosts.removeAll { $0.name == host.name }
                 if selected == host.name { selected = nil }
