@@ -202,7 +202,7 @@ struct EdgePeekPanel: View {
         }
         .padding(10)
         .frame(width: 168, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .background(NativeAppColors.floating, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.quaternary))
         .shadow(radius: 8, y: 3)
         // Entering the panel cancels the pending close; leaving it starts the

@@ -81,57 +81,136 @@ struct OverviewAuditSample: Equatable, Sendable {
     }
 }
 
+struct OverviewAuditClock {
+    let now: @MainActor () -> Date
+    let sleep: @MainActor (Duration) async throws -> Void
+
+    static let live = OverviewAuditClock(now: { .now }, sleep: { try await Task.sleep(for: $0) })
+}
+
 @MainActor @Observable
 final class OverviewAuditStore {
+    typealias Read = @MainActor (OverviewAuditWindow) async throws -> OverviewAuditSample
+
+    static let refreshInterval: Duration = .seconds(60)
     private(set) var sample: OverviewAuditSample?
     private(set) var requestedWindow: OverviewAuditWindow?
     private(set) var loading = false
     private(set) var error: String?
+    @ObservationIgnored private let clock: OverviewAuditClock
     @ObservationIgnored private var revision: UUID?
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var timerGeneration = UUID()
+    @ObservationIgnored private var presented: (revision: UUID, read: Read)?
+
+    init(clock: OverviewAuditClock = .live) {
+        self.clock = clock
+    }
+
+    isolated deinit {
+        task?.cancel()
+        timer?.cancel()
+    }
+
+    func present(revision: UUID, read: @escaping Read) {
+        guard presented?.revision != revision else { return }
+        cancel()
+        presented = (revision, read)
+        refreshVisible()
+    }
+
+    func refreshVisible() {
+        guard let presented else { return }
+        if !loading {
+            refresh(revision: presented.revision, now: clock.now(), read: presented.read)
+        }
+        schedule()
+    }
+
+    func maintenanceChanged() {
+        sample = nil
+        requestedWindow = nil
+        error = nil
+        cancelRead()
+        refreshVisible()
+    }
+
+    private func schedule() {
+        timer?.cancel()
+        let token = UUID()
+        timerGeneration = token
+        let clock = clock
+        timer = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            do { try await clock.sleep(Self.refreshInterval) } catch { return }
+            guard let self, self.timerGeneration == token, !Task.isCancelled else { return }
+            self.timer = nil
+            self.refreshVisible()
+        }
+    }
 
     @discardableResult
-    func refresh(revision: UUID, now: Date = .now,
-                 read: @escaping @MainActor (OverviewAuditWindow) async throws -> OverviewAuditSample) -> Task<Void, Never> {
+    func refresh(revision: UUID, now: Date = .now, read: @escaping Read) -> Task<Void, Never> {
         if self.revision != revision { sample = nil }
         self.revision = revision
-        cancel()
+        cancelRead()
         let generation = self.generation
         let window = OverviewAuditWindow(endingAt: now)
         requestedWindow = window
         loading = true
         error = nil
         let request = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
             do {
                 let result = try await read(window)
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
                 self.sample = result
-                self.loading = false
+                self.finishRead()
             } catch {
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
                 self.error = error.localizedDescription
-                self.loading = false
+                self.finishRead()
             }
         }
         task = request
         return request
     }
 
-    func cancel() {
-        generation = UUID()
-        task?.cancel()
+    private func finishRead() {
         task = nil
         loading = false
+    }
+
+    private func cancelRead() {
+        generation = UUID()
+        task?.cancel()
+        finishRead()
+    }
+
+    func cancel() {
+        presented = nil
+        timerGeneration = UUID()
+        timer?.cancel()
+        timer = nil
+        cancelRead()
     }
 }
 
 extension Workspace {
-    func refreshOverviewAudit() {
-        guard available, let revision = hostRevision else { return }
-        overviewAudit.refresh(revision: revision) { [weak self] window in
+    func showOverviewAudit(revision: UUID?) {
+        guard let revision, available, hostRevision == revision else {
+            overviewAudit.cancel()
+            return
+        }
+        overviewAudit.present(revision: revision) { [weak self] window in
             guard let self else { throw CancellationError() }
             return try await self.fetchOverviewAudit(window, revision: revision)
         }
+    }
+
+    func refreshOverviewAudit() {
+        overviewAudit.refreshVisible()
     }
 }

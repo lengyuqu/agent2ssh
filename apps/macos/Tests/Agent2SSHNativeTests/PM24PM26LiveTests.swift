@@ -133,6 +133,7 @@ struct PM24PM26LiveTests {
         #expect(card.command.contains("A2S_PM03_P4_LIVE"))
 
         // PM24 overview: six cards agree with the daemon's own snapshots.
+        workspace.showOverviewAudit(revision: workspace.hostRevision)
         workspace.refreshOverview()
         try await wait("overview audit and credentials") {
             workspace.overviewAudit.sample != nil && workspace.credentials.supported

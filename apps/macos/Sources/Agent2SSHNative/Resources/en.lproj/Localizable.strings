@@ -4019,3 +4019,10 @@
 "文件名通配符，如 *.txt" = "Filename glob, such as *.txt";
 "结果已达到搜索上限。" = "The search reached its result limit.";
 "找到 %@ 项" = "Found %@ items";
+"午夜指挥舱" = "Midnight Ops";
+"Dracula" = "Dracula";
+"Nord" = "Nord";
+"Solarized 浅色" = "Solarized Light";
+"界面主题预览" = "App Theme Preview";
+"切换界面背景、侧栏、弹层和强调色。终端配色可单独选择。" = "Changes window backgrounds, sidebars, overlays, and accents. Choose terminal colors separately.";
+"审计摘要使用独立的 24 小时查询，在概览可见时约每 60 秒刷新。" = "The audit summary uses a separate 24-hour query and refreshes every 60 seconds while Overview is visible.";

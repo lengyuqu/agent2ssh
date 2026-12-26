@@ -100,10 +100,17 @@ struct AppearanceSettingsView: View {
                         Text(theme.title).tag(theme)
                     }
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
                 .labelsHidden()
                 .accessibilityIdentifier("appearance-theme")
-                Text(L("即时切换窗口、弹层、菜单与侧栏的明暗外观；选择「跟随系统」时随系统外观变化。终端配色与界面主题分别设置。"))
+                if let palette = prefs.theme.appPalette {
+                    NativeThemePreview(palette: palette)
+                        .frame(width: 225, height: 62)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(L("界面主题预览"))
+                        .accessibilityIdentifier("appearance-theme-preview")
+                }
+                Text(L("切换界面背景、侧栏、弹层和强调色。终端配色可单独选择。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

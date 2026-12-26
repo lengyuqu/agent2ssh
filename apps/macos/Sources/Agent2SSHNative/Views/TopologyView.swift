@@ -61,7 +61,7 @@ final class TopologyWindowController: NSWindowController, NSWindowDelegate {
         window.center()
         let root = TopologyView(workspace: workspace, coordinator: coordinator,
                                 initialSelection: nodeID, initialKind: kind, initialQuery: query ?? "")
-        window.contentView = NSHostingView(rootView: root)
+        window.contentView = NSHostingView(rootView: root.nativeAppTheme())
         super.init(window: window)
         window.delegate = self
         NotificationCenter.default.addObserver(self, selector: #selector(appearanceChanged),
@@ -175,7 +175,7 @@ struct TopologyView: View {
             Divider()
             legendAndIssues
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(NativeAppColors.canvas)
         .task(id: signature) { await recompute() }
         .onAppear {
             refreshWorkspace()
@@ -282,7 +282,7 @@ struct TopologyView: View {
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
     }
 
     private var toolbarTitle: some View {
@@ -423,14 +423,14 @@ struct TopologyView: View {
                 if graph.nodes.count == 1, graph.online, workspace.hostsLoaded {
                     Text(L("当前仅有本地 daemon。配置主机、代理或隧道后会显示在拓扑中。"))
                         .font(.caption).padding(8)
-                        .background(.bar, in: RoundedRectangle(cornerRadius: 6))
+                        .background(NativeAppColors.chrome, in: RoundedRectangle(cornerRadius: 6))
                         .padding(12)
                         .accessibilityIdentifier("topology-daemon-only")
                 } else if !matchesAny {
                     Text(L("没有匹配的节点。清除搜索或筛选查看全部 \(graph.nodes.count) 个节点。"))
                         .font(.caption).foregroundStyle(.secondary)
                         .padding(8)
-                        .background(.bar, in: RoundedRectangle(cornerRadius: 6))
+                        .background(NativeAppColors.chrome, in: RoundedRectangle(cornerRadius: 6))
                         .padding(12)
                         .accessibilityIdentifier("topology-no-match")
                 }
@@ -438,7 +438,7 @@ struct TopologyView: View {
                     Label(L("daemon 离线：显示最后一次拓扑快照，节点连接状态未知。"), systemImage: "wifi.slash")
                         .font(.caption).foregroundStyle(.orange)
                         .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(.bar, in: RoundedRectangle(cornerRadius: 6))
+                        .background(NativeAppColors.chrome, in: RoundedRectangle(cornerRadius: 6))
                         .padding(12)
                         .accessibilityIdentifier("topology-offline")
                 }
@@ -837,7 +837,7 @@ struct TopologyView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
     }
 
     private func runtimeLegend(_ runtime: TopologyRuntime, _ label: String) -> some View {

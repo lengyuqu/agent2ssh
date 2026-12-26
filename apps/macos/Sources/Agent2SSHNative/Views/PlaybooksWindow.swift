@@ -29,7 +29,7 @@ final class PlaybooksWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.center()
         let host = NSHostingView(rootView: PlaybooksWindow(workspace: workspace, store: store,
-                                                          coordinator: coordinator))
+                                                          coordinator: coordinator).nativeAppTheme())
         host.frame = NSRect(x: 0, y: 0, width: 1120, height: 740)
         window.contentView = host
         super.init(window: window)
@@ -151,7 +151,7 @@ struct PlaybooksWindow: View {
         // the detail pane is transparent, and in dark mode its text is white on
         // whatever is behind the window — unreadable. The offscreen render caught
         // this; a screenshot of the real window would have too, but only by luck.
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(NativeAppColors.canvas)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("playbooks-window")
         .confirmationDialog(store.pending?.title ?? "", isPresented: promptBinding,
@@ -189,7 +189,7 @@ struct PlaybooksWindow: View {
             .accessibilityIdentifier("playbooks-refresh")
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
     }
 
     /// The dialog is driven by `store.pending`, and answering it must go back
@@ -294,7 +294,7 @@ private struct PlaybookListPane: View {
             Divider()
             footer
         }
-        .background(.bar)
+        .background(NativeAppColors.chrome)
     }
 
     private var searchField: some View {
@@ -1335,7 +1335,7 @@ private struct PlaybookNoticeBar: View {
             .accessibilityLabel(L("关闭提示"))
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
         .overlay(alignment: .top) { Divider() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("playbooks-notice")

@@ -6,6 +6,17 @@ import SwiftUI
 struct OverviewView: View {
     let workspace: Workspace
     var navigate: (OverviewRoute) -> Void = { _ in }
+    @State private var windowVisible = false
+
+    private struct Presentation: Equatable {
+        let revision: UUID
+        let instance: UUID
+    }
+
+    private var presentation: Presentation? {
+        guard windowVisible, workspace.available, let revision = workspace.hostRevision else { return nil }
+        return Presentation(revision: revision, instance: workspace.instanceToken)
+    }
 
     private var snapshot: OverviewSnapshot { OverviewModel.snapshot(workspace) }
 
@@ -28,12 +39,15 @@ struct OverviewView: View {
             .padding(12)
         }
         .background(.background)
-        .task(id: workspace.available ? workspace.hostRevision : nil) { workspace.refreshOverview() }
-        .onReceive(NotificationCenter.default.publisher(
-            for: Notification.Name("Agent2SSH.auditMaintenanceDidChange")
-        )) { notice in
-            if (notice.object as? Workspace) === workspace { workspace.refreshOverviewAudit() }
+        .background(OverviewWindowVisibility { visible in
+            windowVisible = visible
+            if !visible { workspace.showOverviewAudit(revision: nil) }
+        })
+        .onChange(of: presentation, initial: true) { _, current in
+            workspace.showOverviewAudit(revision: current?.revision)
+            if current != nil { workspace.refreshOverview() }
         }
+        .onDisappear { workspace.showOverviewAudit(revision: nil) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("overview")
     }
@@ -100,8 +114,8 @@ struct OverviewView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, minHeight: 124, alignment: .topLeading)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
+        .background(NativeAppColors.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(NativeAppColors.line))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("overview-card-\(card.kind.rawValue)")
     }
@@ -123,7 +137,7 @@ struct OverviewView: View {
     }
 
     private var footer: some View {
-        Text(L("审计摘要使用独立的 24 小时查询。"))
+        Text(L("审计摘要使用独立的 24 小时查询，在概览可见时约每 60 秒刷新。"))
             .font(.caption2).foregroundStyle(.tertiary)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("overview-scope-note")

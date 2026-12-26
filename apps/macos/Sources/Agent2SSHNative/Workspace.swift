@@ -932,7 +932,10 @@ final class Workspace {
     }
 
     private func auditMaintenanceChanged(_ plan: AuditMaintenancePlan) {
-        if instanceToken == plan.workspaceInstance { queryAudit(review.auditQuery) }
+        if instanceToken == plan.workspaceInstance {
+            queryAudit(review.auditQuery)
+            overviewAudit.maintenanceChanged()
+        }
         NotificationCenter.default.post(name: .auditMaintenanceDidChange, object: self)
     }
 

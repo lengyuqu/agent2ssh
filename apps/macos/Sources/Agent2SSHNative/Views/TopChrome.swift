@@ -77,7 +77,7 @@ struct TopChrome: View {
         }
         .padding(.horizontal, 10)
         .frame(height: stripHeight)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
         .overlay(alignment: .bottom) { Divider() }
         // Declared as a container so the strip's own id stays on the group:
         // applied to a plain stack, the identifier propagates to every child and
@@ -117,7 +117,7 @@ struct TopChrome: View {
                     .padding(.horizontal, density == .compact ? 8 : 10)
                     .frame(height: density == .compact ? 26 : 28)
                     .foregroundStyle(active ? Color.primary : Color.secondary)
-                    .background(active ? Color.primary.opacity(0.09) : .clear,
+                    .background(active ? NativeAppColors.selected(fallback: .primary.opacity(0.09)) : .clear,
                                 in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)

@@ -128,6 +128,9 @@ struct PM26AppearancePreferencesTests {
     }
 
     @Test func changeNotificationAndApplicationAppearance() throws {
+        let application = NSApplication.shared
+        let originalAppearance = application.appearance
+        defer { application.appearance = originalAppearance }
         let prefs = AppearancePreferences(defaults: defaults())
         var changes = 0
         let token = NotificationCenter.default.addObserver(forName: .appearancePreferencesChanged,

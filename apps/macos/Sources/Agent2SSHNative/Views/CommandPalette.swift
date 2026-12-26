@@ -59,7 +59,7 @@ struct CommandPalette: View {
             }
             .frame(width: 620)
             .frame(maxHeight: 460)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(NativeAppColors.raised)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.14)))
             .shadow(color: .black.opacity(0.28), radius: 22, x: 0, y: 10)
@@ -156,7 +156,7 @@ struct CommandPalette: View {
                 Image(systemName: command.systemImage)
                     .font(.system(size: 13))
                     .frame(width: 20)
-                    .foregroundStyle(command.isEnabled ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(command.isEnabled ? NativeAppColors.accent : Color.secondary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(command.title)
                         .font(.system(size: 13, weight: .medium))
@@ -185,7 +185,7 @@ struct CommandPalette: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Color.accentColor.opacity(0.16) : Color.clear,
+            .background(selected ? NativeAppColors.selected(fallback: .accentColor.opacity(0.16)) : Color.clear,
                         in: RoundedRectangle(cornerRadius: 6))
             .padding(.horizontal, 6)
             .contentShape(Rectangle())
