@@ -4059,3 +4059,9 @@
 "附有已匹配的 macOS 崩溃证据" = "Includes matched macOS crash evidence";
 "附有上次运行中断摘要" = "Includes a summary of the previous interruption";
 "附有本机统计计数" = "Includes local statistics counts";
+
+"请输入有效的 Base64 文件内容。空白输入不会写入。" = "Enter valid Base64 file contents. Empty input will not be written.";
+"文件内容超过 5 MiB，无法完整读写。" = "The file exceeds the 5 MiB limit for reading or writing the complete contents.";
+"请核对 SSH 主机和包含文件名的远端绝对路径。" = "Check the SSH host and the absolute remote path including the filename.";
+"服务、主机路由或文件读写能力已变化，请重新选择并核对。" = "The service, host route, or file capabilities changed. Select the target again and review it.";
+"无法核实完整文件写入结果，请只读检查目标文件。" = "Could not verify the complete write. Check the target file by reading it back.";
