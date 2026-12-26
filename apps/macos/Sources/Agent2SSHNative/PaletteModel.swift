@@ -49,6 +49,7 @@ enum PaletteDestination: Equatable {
     case importConfig
     case newTunnel(host: String?)
     case openFiles
+    case binaryFile(BinaryFileEntry, host: String?)
     case openBroadcast
     case insertSnippet(Snippet)
     case searchHosts
@@ -277,6 +278,7 @@ enum McpPaletteDestination: Equatable, Sendable {
     case newHost
     case newTunnel
     case openFiles
+    case binaryFile(BinaryFileEntry)
     case openTunnels
     case sessions
     case settingsSnippets
@@ -299,8 +301,7 @@ enum McpPaletteCondition: Equatable, Sendable {
     case daemonCapability(String)
     case hostCount(Int)
     case activeTerminal
-    case remoteRead
-    case remoteTextEdit
+    case binaryFiles
     case remoteFileOperations
     case all([McpPaletteCondition])
 
@@ -326,28 +327,15 @@ enum McpPaletteCondition: Equatable, Sendable {
             }
             return (workspace.terminal != nil || !workspace.tabs.live.isEmpty)
                 ? .enabled : .disabled(L("需要已连接的终端窗格"))
-        case .remoteRead:
+        case .binaryFiles:
             guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
-            guard workspace.supportsTerminalFiles,
-                  workspace.terminal != nil || !workspace.tabs.live.isEmpty else {
-                return .disabled(L("需要已连接的终端窗格才能浏览远端文件"))
-            }
-            return workspace.hostCapabilities.contains("sftp.terminal.read")
-                ? .enabled : .disabled(L("当前 daemon 不支持 sftp.terminal.read 能力"))
+            return Self.all([.hostCount(1), .daemonCapability("sftp.content"),
+                             .daemonCapability("sftp.content.bound_route")]).availability(in: workspace)
         case .remoteFileOperations:
             if workspace.supportsShared("sftp.terminal.advanced") {
                 return Self.activeTerminal.availability(in: workspace)
             }
             return Self.all([.daemonCapability("sftp.batch"), .activeTerminal]).availability(in: workspace)
-        case .remoteTextEdit:
-            guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
-            guard workspace.remoteEditors.supportsBoundEditing(workspace) else {
-                return .disabled(L("当前 daemon 缺少远端文本编辑能力。可在文件面板上传本地文件。"))
-            }
-            guard workspace.supportsTerminalFiles, workspace.terminal?.canUseFiles == true else {
-                return .disabled(L("需要已连接的终端窗格才能编辑远端文本"))
-            }
-            return .enabled
         case .all(let conditions):
             for condition in conditions {
                 let result = condition.availability(in: workspace)
@@ -506,16 +494,15 @@ enum McpPaletteDirectory {
                  ["task", "result", "结果", "任务"],
                  .daemonCapability("exec.tasks")),
             host("ssh_sftp_read", L("读取远端文件内容"),
-                 L("按字节或行范围只读远端文件；需已连接的终端窗格"),
-                 .openFiles,
-                 L("仅打开文件面板，不会读取或写入文件。"),
-                 ["sftp", "file", "read", "文件", "读取", "预览"],
-                 .remoteRead),
+                 L("完整读取远端文件并复制 Base64，最大 5 MiB"),
+                 .binaryFile(.read), "",
+                 ["base64", "sftp", "file", "read", "文件", "读取", "预览"],
+                 .binaryFiles),
             host("ssh_sftp_write", L("写入远端文件"),
-                 L("以 Base64 写入远端文件，可独占创建或按 SHA-256 替换"),
-                 .openFiles,
-                 L("在文件面板选择现有文本并编辑，或上传本地文件。通用 Base64 写入请使用 CLI 或 MCP。"),
-                 ["sftp", "file", "write", "写入", "文件", "编辑", "上传"], .remoteTextEdit),
+                 L("用 Base64 新建、替换或追加远端文件"),
+                 .binaryFile(.write), "",
+                 ["base64", "sftp", "file", "write", "写入", "文件", "编辑", "上传"],
+                 .binaryFiles),
             host("ssh_sftp_file", L("远端文件附加操作"),
                  L("主目录、路径解析、chmod、软链读取、校验和或 glob 搜索"),
                  .openFiles,
@@ -928,6 +915,8 @@ enum PaletteModel {
         case .newHost: .newHost
         case .newTunnel: .newTunnel(host: nil)
         case .openFiles: .openFiles
+        case .binaryFile(let entry):
+            .binaryFile(entry, host: workspace?.selected ?? workspace?.terminal?.host)
         case .openTunnels: .activity(.tunnels)
         case .sessions: .activity(.sessions)
         case .settingsSnippets: .settings(.snippets)

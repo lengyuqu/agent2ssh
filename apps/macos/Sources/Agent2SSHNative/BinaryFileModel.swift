@@ -1,0 +1,221 @@
+import Foundation
+import Observation
+
+enum BinaryFileEntry: Equatable, Sendable {
+    case read, write
+}
+
+enum BinaryFileWriteMode: String, CaseIterable, Identifiable {
+    case create, replace, append
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .create: L("新建文件")
+        case .replace: L("替换文件")
+        case .append: L("追加字节")
+        }
+    }
+}
+
+struct BinaryFilePreview {
+    let mode: BinaryFileWriteMode
+    let operation: BinaryFileWrite
+    let input: BinaryFileContent
+    let expected: BinaryFileContent
+}
+
+@MainActor
+protocol BinaryFileTransport {
+    func target(host: String, path: String) throws -> RemoteEditorTarget
+    func isCurrent(_ target: RemoteEditorTarget) -> Bool
+    func read(_ target: RemoteEditorTarget) async throws -> BinaryFileSnapshot
+    func write(_ operation: BinaryFileWrite, content: BinaryFileContent) async throws -> BinaryFileSnapshot
+}
+
+@MainActor
+struct WorkspaceBinaryFileTransport: BinaryFileTransport {
+    let workspace: Workspace
+
+    func target(host: String, path: String) throws -> RemoteEditorTarget {
+        try BinaryFileIO.target(workspace: workspace, host: host, path: path)
+    }
+
+    func isCurrent(_ target: RemoteEditorTarget) -> Bool {
+        BinaryFileIO.isCurrent(target, workspace: workspace)
+    }
+
+    func read(_ target: RemoteEditorTarget) async throws -> BinaryFileSnapshot {
+        try await BinaryFileIO.read(target, workspace: workspace)
+    }
+
+    func write(_ operation: BinaryFileWrite, content: BinaryFileContent) async throws -> BinaryFileSnapshot {
+        try await BinaryFileIO.write(operation, content: content, workspace: workspace)
+    }
+}
+
+@Observable @MainActor
+final class BinaryFileModel {
+    var entry: BinaryFileEntry
+    var host: String { didSet { if host != oldValue { targetEdited() } } }
+    var path = "" { didSet { if !samePath(path, oldValue) { targetEdited() } } }
+    var mode = BinaryFileWriteMode.create { didSet { preview = nil } }
+    var input = "" { didSet { preview = nil } }
+    private(set) var snapshot: BinaryFileSnapshot?
+    private(set) var preview: BinaryFilePreview?
+    private(set) var uncertain: BinaryFilePreview?
+    private(set) var message: String?
+    private(set) var busy = false
+    private(set) var hasError = false
+    @ObservationIgnored private let transport: any BinaryFileTransport
+
+    init(entry: BinaryFileEntry, host: String, transport: any BinaryFileTransport) {
+        self.entry = entry
+        self.host = host
+        self.transport = transport
+    }
+
+    var hasCurrentSnapshot: Bool {
+        guard let snapshot, snapshot.target.host == host,
+              samePath(snapshot.target.path, path) else { return false }
+        return transport.isCurrent(snapshot.target)
+    }
+
+    private func samePath(_ first: String, _ second: String) -> Bool {
+        first.utf8.elementsEqual(second.utf8)
+    }
+
+    private func targetEdited() {
+        snapshot = nil
+        preview = nil
+        if uncertain == nil { message = nil; hasError = false }
+    }
+
+    func read() async {
+        guard !busy, uncertain == nil else { return }
+        cancelPreview()
+        snapshot = nil
+        busy = true
+        defer { busy = false }
+        do {
+            let target = try transport.target(host: host, path: path)
+            let result = try await transport.read(target)
+            guard host == target.host, samePath(path, target.path), transport.isCurrent(target) else {
+                throw staleTarget
+            }
+            snapshot = result
+            report(L("已读取完整文件。"))
+        } catch {
+            report(error)
+        }
+    }
+
+    func prepare() {
+        guard !busy, uncertain == nil else { return }
+        preview = nil
+        do {
+            let content = try BinaryFileContent(base64: input)
+            let operation: BinaryFileWrite
+            if mode == .create {
+                let target = try transport.target(host: host, path: path)
+                guard transport.isCurrent(target) else { throw staleTarget }
+                operation = .create(target)
+            } else {
+                guard let snapshot, hasCurrentSnapshot else {
+                    throw DaemonError(message: L("替换或追加前，请读取同一主机和路径的完整文件。"))
+                }
+                operation = mode == .replace ? .replace(snapshot) : .append(snapshot)
+            }
+            preview = try BinaryFilePreview(mode: mode, operation: operation, input: content,
+                                            expected: operation.finalContent(content))
+            message = nil
+            hasError = false
+        } catch {
+            report(error)
+        }
+    }
+
+    func cancelPreview() { preview = nil }
+
+    func confirm() async {
+        guard !busy, uncertain == nil, let prepared = preview else { return }
+        preview = nil
+        guard transport.isCurrent(prepared.operation.target) else {
+            report(staleTarget)
+            return
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            snapshot = try await transport.write(prepared.operation, content: prepared.input)
+            input = ""
+            report(L("写入已完成，服务端已核对完整文件。"))
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            uncertain = prepared
+            snapshot = nil
+            report(error)
+        } catch {
+            snapshot = nil
+            report(error)
+        }
+    }
+
+    func checkWrite() async {
+        guard !busy, let pending = uncertain else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let current = try await transport.read(pending.operation.target)
+            guard current.content == pending.expected else {
+                report(L("现场文件与预期不同，写入仍待核对。"), isError: true)
+                return
+            }
+            uncertain = nil
+            snapshot = current
+            input = ""
+            report(L("已只读核对，完整文件与预期一致。"))
+        } catch {
+            report(error)
+        }
+    }
+
+    func leaveUncertainFile() {
+        guard !busy, uncertain != nil else { return }
+        // This window keeps uncertain targets blocked even if closed and reopened.
+        // Explicitly moving on clears the draft and path, never resubmits it.
+        uncertain = nil
+        path = ""
+        input = ""
+    }
+
+    func loadLocalFile(_ url: URL) {
+        guard !busy, uncertain == nil else { return }
+        do {
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            let bytes = try file.read(upToCount: RemoteEditorLimits.maxBytes + 1) ?? Data()
+            let content = try BinaryFileContent(bytes: bytes)
+            guard !bytes.isEmpty else {
+                throw DaemonError(message: L("请输入有效的 Base64 文件内容。空白输入不会写入。"))
+            }
+            input = content.base64
+            report(L("已载入本地文件的完整字节。"))
+        } catch {
+            report(error)
+        }
+    }
+
+    private var staleTarget: DaemonError {
+        DaemonError(message: L("服务、主机路由或文件读写能力已变化，请重新选择并核对。"))
+    }
+
+    private func report(_ message: String, isError: Bool = false) {
+        self.message = message
+        hasError = isError
+    }
+
+    private func report(_ error: any Error) {
+        report((error as? DaemonError)?.policyExplanation ?? error.localizedDescription, isError: true)
+    }
+}

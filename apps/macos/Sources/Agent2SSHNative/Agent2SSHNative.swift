@@ -141,6 +141,8 @@ struct MainWindow: View {
     /// PM25 command palette. A separate boolean from the layout palette: the
     /// two overlays have different shortcuts and different lifetimes.
     @State private var commandPaletteOpen = false
+    @State private var commandPaletteQuery = ""
+    @State private var binaryFileWindow = BinaryFileWindowCoordinator()
     @State private var palettePreviousResponder: NSResponder?
     @State private var overlays = ChromeOverlayState()
     @State private var windowWidth: CGFloat = 1190
@@ -222,7 +224,8 @@ struct MainWindow: View {
             }
             .overlay {
                 if commandPaletteOpen {
-                    CommandPalette(workspace: workspace, onChoose: runPaletteCommand,
+                    CommandPalette(workspace: workspace, initialQuery: commandPaletteQuery,
+                                   onChoose: runPaletteCommand,
                                    onClose: { closeCommandPalette() })
                         .transition(.opacity)
                         .zIndex(50)
@@ -386,7 +389,7 @@ struct MainWindow: View {
         VStack(spacing: 0) {
             TopChrome(workspace: workspace, layout: layout, page: $page, paletteOpen: $paletteOpen,
                       toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
-                      leaveFocus: leaveFocus)
+                      leaveFocus: leaveFocus, openMcpOperations: { openCommandPalette(query: ">") })
             FileDraftRecoveryBanner(store: workspace.remoteEditors)
             content
                 .overlay(alignment: .topTrailing) { approvalNotificationBanner }
@@ -531,6 +534,7 @@ struct MainWindow: View {
             openExecution: { workspace.execution.launch() },
             openPlaybooks: { workspace.playbooks.launch() },
             openPalette: { openCommandPalette() },
+            openBinaryFile: { showBinaryFile(.read, host: workspace.selected ?? workspace.terminal?.host) },
             openBroadcast: { workspace.openBroadcast() },
             canBroadcast: workspace.broadcastCandidates().count >= 2
         )
@@ -541,9 +545,10 @@ struct MainWindow: View {
     /// Opens the single palette instance and records the first responder so
     /// closing restores focus where the user was. Re-triggering while open
     /// never creates a second panel; it just keeps focus in the search field.
-    private func openCommandPalette() {
+    private func openCommandPalette(query: String = "") {
         guard !commandPaletteOpen else { return }
         palettePreviousResponder = NSApp.keyWindow?.firstResponder
+        commandPaletteQuery = query
         commandPaletteOpen = true
     }
 
@@ -568,6 +573,10 @@ struct MainWindow: View {
                 NSApp.keyWindow?.makeFirstResponder(nil)
             }
         }
+    }
+
+    private func showBinaryFile(_ entry: BinaryFileEntry, host: String?) {
+        binaryFileWindow.open(entry, host: host, workspace: workspace)
     }
 
     /// Runs a palette destination after the palette has closed and focus has
@@ -641,6 +650,8 @@ struct MainWindow: View {
             hostAction = .importConfig
         case .newTunnel(let host):
             workspace.openTunnelEditor = TunnelEditorDraft(host: host ?? workspace.selected ?? "")
+        case .binaryFile(let entry, let host):
+            showBinaryFile(entry, host: host)
         case .openFiles:
             page = .terminal
             workspace.tabs.displayed = true

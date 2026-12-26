@@ -31,6 +31,7 @@ struct ConsoleActions {
     /// PM25. The global command palette. It lives in the menu bar as well so
     /// it stays reachable in focus mode, where the terminal toolbar is folded.
     let openPalette: () -> Void
+    let openBinaryFile: () -> Void
     /// PM17. The system menu reaches it so broadcast stays usable in focus
     /// mode, where the terminal toolbar is folded.
     let openBroadcast: () -> Void
@@ -135,6 +136,8 @@ struct ConsoleCommands: Commands {
             Button(L("全局命令面板…")) { actions?.openPalette() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .accessibilityIdentifier("menu-open-palette")
+            Button(L("Base64 文件…")) { actions?.openBinaryFile() }
+                .accessibilityIdentifier("menu-open-binary-file")
             Divider()
             Button(L("执行命令…")) { actions?.openExecution() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
