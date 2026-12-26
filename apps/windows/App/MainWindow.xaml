@@ -1900,15 +1900,15 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="SSH 主机" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                <Button Grid.Column="1" x:Name="Discover" Content="刷新" Click="DiscoverClick"/>
-                <Button Grid.Column="2" x:Name="HostCreate" Content="+" Click="CreateHost" IsEnabled="False"
+                <TextBlock x:Name="HostToolbarTitle" Text="SSH 主机" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <Button Grid.Column="1" x:Name="Discover" Content="刷新" Padding="6,4" Click="DiscoverClick"/>
+                <Button Grid.Column="2" x:Name="HostCreate" Content="+" Padding="6,4" MinWidth="26" Click="CreateHost" IsEnabled="False"
                         AutomationProperties.Name="新增主机" ToolTipService.ToolTip="新增主机"/>
                 <!-- PW04: a toggle rather than a separate page, so the list keeps its search,
                      grouping and context menu while a batch is collected. -->
-                <ToggleButton Grid.Column="3" x:Name="HostMultiSelect" Content="多选" Click="ToggleBatchMode"
+                <ToggleButton Grid.Column="3" x:Name="HostMultiSelect" Content="多选" Padding="6,4" Click="ToggleBatchMode"
                               AutomationProperties.Name="多选主机" ToolTipService.ToolTip="多选主机以批量删除"/>
-                <Button Grid.Column="4" x:Name="HostActions" Content="···" AutomationProperties.Name="主机管理操作">
+                <Button Grid.Column="4" x:Name="HostActions" Content="···" Padding="6,4" AutomationProperties.Name="主机管理操作">
                     <Button.Flyout>
                         <MenuFlyout>
                             <MenuFlyoutItem x:Name="HostEdit" Text="编辑主机" Click="EditHost" IsEnabled="False"
@@ -2017,37 +2017,6 @@
             </StackPanel>
         </Grid>
 
-        <!-- PW09: the attention strip. It appears over the status bar and takes no focus, so a
-             notification can never pull the caret out of the terminal. -->
-        <Border Grid.Row="6" Grid.Column="2" x:Name="AttentionBar" Visibility="Collapsed"
-                Background="#2A2118" BorderThickness="0,1,0,0" BorderBrush="#6B5330"
-                Padding="14,6" Canvas.ZIndex="3" AutomationProperties.AutomationId="AttentionBar">
-            <Grid ColumnSpacing="10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <FontIcon Glyph="&#xE7BA;" FontSize="13" Foreground="#F0B67F" VerticalAlignment="Center"/>
-                <StackPanel Grid.Column="1" Spacing="1">
-                    <TextBlock x:Name="AttentionTitle" FontSize="12" FontWeight="SemiBold" Foreground="#F0B67F"
-                               AutomationProperties.AutomationId="AttentionTitle"/>
-                    <TextBlock x:Name="AttentionDetail" FontSize="11" Foreground="#B9A98A" TextWrapping="Wrap"
-                               AutomationProperties.AutomationId="AttentionDetail"/>
-                </StackPanel>
-                <Button Grid.Column="2" x:Name="AttentionOpen" Content="查看审批" Click="OpenAttention"
-                        Padding="8,2" AutomationProperties.AutomationId="AttentionOpen"/>
-                <Button Grid.Column="3" x:Name="AttentionActivity" Content="活动" Click="OpenAttentionActivity"
-                        Padding="8,2" AutomationProperties.AutomationId="AttentionActivityOpen"/>
-                <Button Grid.Column="4" x:Name="AttentionDismiss" Click="DismissAttention" Padding="6,2"
-                        AutomationProperties.Name="关闭提醒" ToolTipService.ToolTip="关闭提醒">
-                    <FontIcon Glyph="&#xE711;" FontSize="11"/>
-                </Button>
-            </Grid>
-        </Border>
-
         <!-- queue: input bytes plus the in-flight transfer summary. -->
         <Grid Grid.Row="5" Grid.Column="2" x:Name="QueueStrip" Padding="20,0" ColumnSpacing="16"
               BorderThickness="0,1,0,1" BorderBrush="#2B3545">
@@ -2089,8 +2058,41 @@
             </StackPanel>
             <TextBlock Grid.Column="1" x:Name="CanvasInfo" FontSize="12" Foreground="#B1C1D8"
                 VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-            <TextBlock Grid.Column="2" x:Name="Status" FontSize="12" Foreground="#A4B4CD"
+            <TextBlock Grid.Column="2" x:Name="Status" FontSize="12" MaxWidth="240" TextTrimming="CharacterEllipsis" Foreground="#A4B4CD"
                 VerticalAlignment="Center" AutomationProperties.AutomationId="PreviewStatus"/>
+            <!-- PW09: Cover only the status text. The transfer queue must remain clickable during an alert. -->
+            <Border Grid.ColumnSpan="3" x:Name="AttentionBar" Visibility="Collapsed"
+                    Background="#2A2118" BorderThickness="0,1,0,0" BorderBrush="#6B5330"
+                    Padding="8,0" Canvas.ZIndex="3" AutomationProperties.AutomationId="AttentionBar">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE7BA;" FontSize="13" Foreground="#F0B67F" VerticalAlignment="Center"/>
+                    <Grid Grid.Column="1" ColumnSpacing="8" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="AttentionTitle" FontSize="12" FontWeight="SemiBold" Foreground="#F0B67F"
+                                   AutomationProperties.AutomationId="AttentionTitle"/>
+                        <TextBlock x:Name="AttentionDetail" Grid.Column="1" FontSize="11" Foreground="#B9A98A" TextTrimming="CharacterEllipsis"
+                                   AutomationProperties.AutomationId="AttentionDetail"/>
+                    </Grid>
+                    <Button Grid.Column="2" x:Name="AttentionOpen" Content="查看审批" Click="OpenAttention"
+                            MinHeight="26" Padding="8,2" AutomationProperties.AutomationId="AttentionOpen"/>
+                    <Button Grid.Column="3" x:Name="AttentionActivity" Content="活动" Click="OpenAttentionActivity"
+                            MinHeight="26" Padding="8,2" AutomationProperties.AutomationId="AttentionActivityOpen"/>
+                    <Button Grid.Column="4" x:Name="AttentionDismiss" Click="DismissAttention" MinHeight="26" Padding="6,2"
+                            AutomationProperties.Name="关闭提醒" ToolTipService.ToolTip="关闭提醒">
+                        <FontIcon Glyph="&#xE711;" FontSize="11"/>
+                    </Button>
+                </Grid>
+            </Border>
             <Button Grid.Column="3" x:Name="WorkspaceTransfersButton" Content="传输队列"
                     Visibility="Collapsed" Padding="8,2" VerticalAlignment="Center"
                     AutomationProperties.AutomationId="WorkspaceTransfersButton">

@@ -185,6 +185,16 @@ function Pointer-At($Rect, [double]$X, [double]$Y, [switch]$Right) {
     [B4WorkspaceInput]::mouse_event($up,0,0,0,[UIntPtr]::Zero)
     Start-Sleep -Milliseconds 200
 }
+function Open-WorkspaceQueue {
+    Wait-For { Visible WorkspaceTransfersButton } 'queue entry outside the file panel'
+    $bounds = (UI WorkspaceTransfersButton).Current.BoundingRectangle
+    if (Visible AttentionBar) {
+        Assert-Workspace (!$bounds.IntersectsWith((UI AttentionBar).Current.BoundingRectangle)) 'Attention strip obscures the transfer button'
+    }
+    # InvokePattern would succeed even if another control were painted over the button.
+    Pointer-At $bounds .5 .5
+    Wait-For { Visible WorkspaceDaemonJobs } 'queue flyout after real mouse click'
+}
 function Resize-Window([int]$Width) {
     $scale = [B4WorkspaceInput]::GetDpiForWindow($script:hwnd) / 96.0
     Assert-Workspace ([B4WorkspaceInput]::MoveWindow($script:hwnd,30,30,
@@ -486,7 +496,7 @@ ttl_secs = 45
     Click FilesToggle
     Click TerminalPaneSelect2
     Assert-Workspace (!(Visible FileRemotePath)) 'Pane switch reopened hidden files'
-    Click WorkspaceTransfersButton
+    Open-WorkspaceQueue
     Wait-For { By-Prefix (UI WorkspaceTransferQueue) 'WorkspaceSerialDetail_' } 'hidden serial transfer'
     $serialCard = By-Prefix (UI WorkspaceTransferQueue) 'WorkspaceSerialDetail_'
     $serialBatch = $serialCard.Current.AutomationId -replace '^WorkspaceSerialDetail_', ''
@@ -521,7 +531,7 @@ ttl_secs = 45
     Dialog '开始批次'
     Click FilesToggle
     Click TerminalPaneSelect2
-    Click WorkspaceTransfersButton
+    Open-WorkspaceQueue
     Wait-For { By-Prefix (UI WorkspaceTransferQueue) 'WorkspaceManagedDetail_' } 'hidden managed batch'
     $managedCard = By-Prefix (UI WorkspaceTransferQueue) 'WorkspaceManagedDetail_'
     $managedBatch = $managedCard.Current.AutomationId -replace '^WorkspaceManagedDetail_', ''
@@ -552,7 +562,7 @@ ttl_secs = 45
     Click TerminalPaneClose1
     Click PrimaryButton
     Wait-For { !(Visible TerminalPaneView1) -and (Visible TerminalPaneView2) } 'closed only original pane'
-    Click WorkspaceTransfersButton
+    Open-WorkspaceQueue
     Wait-For { (Label $serialDetail) -like '*原窗格或会话已关闭*' } 'closed original pane visible in queue'
     Assert-Workspace (!(UI "WorkspaceSerialLocate_$serialBatch").Current.IsEnabled) 'Closed target can still be redirected'
     Pass 'Hidden managed batch, exact details, pause and continue original ID, SHA-256 and closed origin' @{

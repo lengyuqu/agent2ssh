@@ -49,6 +49,7 @@ public sealed partial class MainWindow
         MenuHosts.Text = open ? "收起主机侧栏" : "显示主机侧栏";
         bool docked = open && overlay.Region != LayoutRegion.Side;
         double width = ModePreferences.SidebarWidth;
+        HostToolbarTitle.Visibility = width < 240 ? Visibility.Collapsed : Visibility.Visible;
         SidebarColumn.Width = new GridLength(docked ? width : 0);
         HostSidebar.Width = width;
         Grid.SetColumnSpan(HostSidebar, docked ? 1 : 2);
