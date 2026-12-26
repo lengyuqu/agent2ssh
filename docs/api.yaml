@@ -772,6 +772,7 @@ components:
       type: object
       required: [host]
       properties:
+        expected_route: { $ref: "#/components/schemas/ExpectedExecRoute" }
         host: { type: string }
         source: { type: string, nullable: true }
 
@@ -1059,6 +1060,7 @@ components:
       type: object
       required: [playbook, host]
       properties:
+        expected_route: { $ref: "#/components/schemas/ExpectedExecRoute" }
         playbook: { type: string }
         host:     { type: string }
         force:    { type: boolean, default: false }
@@ -4611,7 +4613,7 @@ paths:
           description: Allowed operations for the remote principal.
           content:
             application/json:
-              schema: { type: object, required: [routes, terminal, files], properties: { routes: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [routes, terminal, files], properties: { non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "401":
           description: Missing or invalid bearer, or unavailable registered credential.
           content:
@@ -4645,7 +4647,7 @@ paths:
           description: Remote health, allowed hosts and terminal and file availability.
           content:
             application/json:
-              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "400":
           description: Invalid input or an unsupported operation for this target.
           content:
@@ -4756,6 +4758,10 @@ paths:
       description: >
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for health, metrics, metrics/trend, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
+        With remote.workflow.non_file and an unrestricted binding, this also supports
+        the selected approval, audit, tunnel, broadcast, session, playbook and snippet operations.
+        Use frozen expected_route for opening a PTY and running a playbook, and expected_routes
+        for snippet runs. Existing operation policies, gates and confirmation requirements apply.
         Use the original operation's request and response shapes. For terminal file
         operations the host query must identify the attached SSH host. Use client-stream or client-bytes
         to transfer data between the GUI and the SSH target. Do not pass a Mac path as
@@ -4852,6 +4858,10 @@ paths:
       description: >
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for exec, exec/preview, exec-multi, tasks, tasks/multi, task output and stop, risk/check, redact/clipboard and terminal file operations.
+        With remote.workflow.non_file and an unrestricted binding, this also supports
+        the selected approval, audit, tunnel, broadcast, session, playbook and snippet operations.
+        Use frozen expected_route for opening a PTY and running a playbook, and expected_routes
+        for snippet runs. Existing operation policies, gates and confirmation requirements apply.
         Use the original operation's request and response shapes. For terminal file
         operations the host query must identify the attached SSH host. Use client-stream or client-bytes
         to transfer data between the GUI and the SSH target. Do not pass a Mac path as
@@ -4945,6 +4955,100 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "502":
           description: The remote service is unavailable. A dispatched operation may have completed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+    delete:
+      summary: Remove a selected remote playbook, snippet, session or tunnel
+      description: >
+        Requires local admin and an unrestricted registered service with remote.workflow.non_file.
+        The operation path must name exactly one supported resource. The service registration
+        revision and remote process must match the current binding.
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema: { type: string }
+        - name: registry
+          in: path
+          required: true
+          schema: { type: string }
+        - name: instance
+          in: path
+          required: true
+          schema: { type: string }
+        - name: operation
+          in: path
+          required: true
+          schema: { type: string }
+        - name: host
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Operation completed.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400":
+          description: Invalid argument or operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or outside the token scope, or approval denied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No such resource or transfer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval expired before dispatch.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The reviewed definition, source, route or transfer changed. Refresh first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The attached terminal no longer exists.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Bytes exceed the request body limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution or transfer limit reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The request could not be completed. Check state before retrying a write.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: Remote operation may have been dispatched. Verify the result without repeating it.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -11922,6 +12026,7 @@ paths:
               type: object
               required: [name]
               properties:
+                expected_routes: { type: array, items: { $ref: "#/components/schemas/ExpectedExecRoute" } }
                 name: { type: string }
                 hosts: { type: array, items: { type: string } }
                 params: { type: object, additionalProperties: { type: string } }
@@ -12042,6 +12147,7 @@ paths:
               type: object
               required: [playbook, host]
               properties:
+                expected_route: { $ref: "#/components/schemas/ExpectedExecRoute" }
                 run_id: { type: string, format: uuid, description: "Optional client ID for retry-safe reservation and status recovery" }
                 playbook: { type: string }
                 host: { type: string }
