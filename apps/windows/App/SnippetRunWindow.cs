@@ -185,7 +185,7 @@ internal sealed class SnippetRunWindow : Window
         AutomationProperties.SetAutomationId(previewButton, "SnippetRunPreviewButton");
         runButton.Click += async (_, _) => await ExecuteRun();
         AutomationProperties.SetAutomationId(runButton, "SnippetRunExecute");
-        closeButton.Click += (_, _) => Close();
+        closeButton.Click += async (_, _) => await RequestClose();
         AutomationProperties.SetAutomationId(closeButton, "SnippetRunClose");
         AutomationProperties.SetAutomationId(checkedButton, "SnippetRunAcknowledge");
         checkedButton.Click += (_, _) =>
@@ -220,7 +220,18 @@ internal sealed class SnippetRunWindow : Window
     {
         if (allowClose || (!busy && !UnconfirmedExecution && !HasDraft)) return;
         args.Cancel = true;
+        await RequestClose();
+    }
+
+    private async Task RequestClose()
+    {
         if (closePromptActive) return;
+        if (!busy && !UnconfirmedExecution && !HasDraft)
+        {
+            allowClose = true;
+            Close();
+            return;
+        }
         if (busy)
         {
             SetStatus(submissionSent
