@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+
+namespace Agent2SSHNative;
+
+internal static class FileBrowserTests
+{
+    internal static void Verify()
+    {
+        SortAndSelection();
+        FrozenDrag();
+        PreviewSyntaxAndCopy();
+        Console.WriteLine("PASS file browser sorting, selection, drag binding and read-only preview syntax");
+    }
+
+    private static void SortAndSelection()
+    {
+        var files = new TerminalFileWorkspace();
+        var browser = files.Remote;
+        var two = new TerminalFileEntry("file2", "regular", 10, 20);
+        var ten = new TerminalFileEntry("file10", "regular", 2, 10);
+        var unknown = new TerminalFileEntry("other", "regular", null, null);
+        var folder = new TerminalFileEntry("folder", "directory", null, null);
+        var accent = new TerminalFileEntry("é", "regular", 10, 20);
+        var decomposed = accent with { Name = "e\u0301" };
+        browser.SetListing(new("/remote", [unknown, ten, folder, two, accent, decomposed]), false);
+        Check(browser.Visible("file", false).SequenceEqual([two, ten]), "numeric name order");
+        browser.ChangeSelection([], [ten, accent, decomposed]);
+        browser.Sort = browser.Sort.Toggle(FileSortKey.Size);
+        var smallFirst = browser.Visible("", false);
+        Check(smallFirst[0] == folder && smallFirst[1] == ten && smallFirst[^1] == unknown &&
+            Array.IndexOf(smallFirst, decomposed) < Array.IndexOf(smallFirst, accent), "known size and UTF-8 tie");
+        browser.Sort = browser.Sort.Toggle(FileSortKey.Size);
+        var largeFirst = browser.Visible("", false);
+        Check(largeFirst[0] == folder && largeFirst[^2] == ten && largeFirst[^1] == unknown &&
+            Array.IndexOf(largeFirst, decomposed) < Array.IndexOf(largeFirst, accent), "descending and stable tie");
+        browser.Sort = browser.Sort.Toggle(FileSortKey.Modified);
+        Check(browser.Visible("file", false).SequenceEqual([ten, two]), "time ascending");
+        browser.Sort = browser.Sort.Toggle(FileSortKey.Modified);
+        Check(browser.Visible("file", false).SequenceEqual([two, ten]), "time descending");
+        Check(files.Local.Sort == new FileBrowserSort(FileSortKey.Name, false), "independent local sort");
+        browser.ChangeSelection([ten], [two]); // only visible rows changed while the accent names are filtered out
+        browser.SetListing(new("/remote", [accent, two with { Size = 42 }, decomposed]), false);
+        Check(browser.Selection.SetEquals([two.Name, accent.Name, decomposed.Name]), "refresh/filter preserve identity");
+        browser.SetListing(new("/new", [two]), false);
+        Check(browser.Selection.Count == 0, "navigation clears selection");
+    }
+
+    private static void FrozenDrag()
+    {
+        var files = new TerminalFileWorkspace();
+        var first = new TerminalFileEntry("one", "regular", 4, 1);
+        var next = first with { Name = "中文 文档" };
+        var directory = new TerminalFileEntry("folder", "directory", null, 0);
+        files.Local.SetListing(new("L", [first, next, directory]), false);
+        files.Remote.SetListing(new("/R", [next]), false);
+        var binding = new FileTransferBinding(1, Guid.NewGuid(), "original", "daemon", 10);
+        var selected = new[] { first, next };
+        Check(FileDragSnapshot.PickRows(first, selected, false).SequenceEqual(selected), "selected drag carries group");
+        Check(FileDragSnapshot.PickRows(directory, selected, false).SequenceEqual([directory]), "unselected drag is one row");
+        Check(FileDragSnapshot.PickRows(first with { Name = "ONE" }, selected, true).Length == 1,
+            "remote identities preserve case");
+        var drag = new FileDragSnapshot(Guid.NewGuid(), binding, 10, true, "L", "/R",
+            files.Local.Revision, files.Remote.Revision, selected);
+        Check(drag.Rejection(true, 10, binding, files) == null, "opposite side accepts");
+        Check(drag.Rejection(false, 10, binding, files)?.Contains("本机和远端") == true, "same side rejects");
+        Check(drag.Rejection(true, 11, binding, files)?.Contains("窗格") == true, "switch-away-and-back rejects");
+        Check(drag.Rejection(true, 10, binding with { TerminalId = Guid.NewGuid() }, files) != null, "session change rejects");
+        Check(drag.Rejection(true, 10, binding with { DaemonPid = 11 }, files) != null, "daemon change rejects");
+        files.Local.SetListing(new("L", [first with { Size = 12 }, next, directory]), false);
+        Check(drag.Rejection(true, 10, binding, files)?.Contains("源项目") == true, "entry replacement rejects");
+        files.Local.SetListing(new("L", [first, next, directory]), false);
+        files.Remote.SetDraft("/somewhere");
+        files.Remote.SetDraft("/R");
+        Check(drag.Rejection(true, 10, binding, files)?.Contains("目录") == true, "draft change and restore rejects");
+        var download = drag with
+        {
+            Upload = false, Entries = [next], RemoteRevision = files.Remote.Revision
+        };
+        Check(download.Rejection(false, 10, binding, files) == null, "remote-to-local accepts");
+        var plan = new FileTransferPlan(true, "L", "/R", [first, next, directory],
+            new HashSet<string>([first.Name, next.Name], StringComparer.Ordinal));
+        var reviewed = plan.WithReplacements(new HashSet<string>([next.Name], StringComparer.Ordinal));
+        Check(reviewed.Entries.SequenceEqual([next, directory]) && reviewed.Replacements.SetEquals([next.Name]),
+            "skip omits only the unapproved replacement");
+    }
+
+    private static void PreviewSyntaxAndCopy()
+    {
+        (string Name, PreviewLanguage Language, string Text, string Token, PreviewToken Kind)[] cases =
+        [
+            ("config.JSON", PreviewLanguage.Json, "{\"键🔧\": \"plain\", \"x\": 42}", "\"键🔧\"", PreviewToken.Key),
+            ("a.yml", PreviewLanguage.Yaml, "name: value # note", "name", PreviewToken.Key),
+            ("a.toml", PreviewLanguage.Toml, "[server]\nport = 22", "[server]", PreviewToken.Attribute),
+            (".editorconfig", PreviewLanguage.Ini, "[*]\nindent_size = 2", "indent_size", PreviewToken.Key),
+            (".zshrc", PreviewLanguage.Shell, "export ROOT=$HOME", "$HOME", PreviewToken.Variable),
+            ("app.log.2026-12-26", PreviewLanguage.Log, "2026-12-26T15:02:01Z WARN id=3", "WARN", PreviewToken.Warn),
+            ("a.jsx", PreviewLanguage.JavaScript, "const x = true;", "const", PreviewToken.Keyword),
+            ("a.mts", PreviewLanguage.TypeScript, "interface A {}", "interface", PreviewToken.Keyword),
+            ("a.pyi", PreviewLanguage.Python, "@property\ndef run():\n    return True", "@property", PreviewToken.Attribute),
+            ("a.rs", PreviewLanguage.Rust, "#[derive(Debug)] fn x() {}", "#[derive(Debug)]", PreviewToken.Attribute),
+            ("a.go", PreviewLanguage.Go, "var x = `data`", "`data`", PreviewToken.String),
+            ("a.h", PreviewLanguage.C, "#include <stdio.h>", "#include", PreviewToken.Attribute),
+            ("a.hxx", PreviewLanguage.Cpp, "namespace test {}", "namespace", PreviewToken.Keyword),
+            ("a.java", PreviewLanguage.Java, "@Override class A {}", "@Override", PreviewToken.Attribute),
+            ("a.kts", PreviewLanguage.Kotlin, "fun test() = true", "fun", PreviewToken.Keyword),
+            ("a.swift", PreviewLanguage.Swift, "let x = 2", "let", PreviewToken.Keyword)
+        ];
+        foreach (var test in cases)
+        {
+            var language = FilePreviewSyntax.Detect(test.Name);
+            Check(language == test.Language, $"detect {test.Name}");
+            var spans = FilePreviewSyntax.Highlight(test.Text, language, CancellationToken.None);
+            Check(spans.Any(span => span.Token == test.Kind &&
+                test.Text.Substring(span.Start, span.Length) == test.Token), $"highlight {test.Name}");
+            int end = 0;
+            foreach (var span in spans)
+            {
+                Check(span.Start >= end && span.Start + span.Length <= test.Text.Length, $"span order {test.Name}");
+                end = span.Start + span.Length;
+            }
+        }
+        foreach (string name in new[] { "untyped.conf", "readme.txt", "app.log.old", "file" })
+        {
+            var type = FilePreviewSyntax.Detect(name);
+            Check(type == PreviewLanguage.Plain && FilePreviewSyntax.Highlight("{\"x\":42}", type, default).Length == 0,
+                $"plain fallback {name}");
+        }
+        string raw = "甲🔧\r\nline two\r第三行\n";
+        var document = new FilePreviewDocument(raw);
+        Check(document.Display == "甲🔧\rline two\r第三行\r" &&
+            document.OriginalRange(0, document.Display.Length + 1) == raw &&
+            document.OriginalRange(3, 4) == "\r\n" && document.OriginalRange(4, 12) == "line two",
+            "clipboard offsets preserve UTF-16 and mixed line endings");
+    }
+
+    private static void Check(bool condition, string label)
+    {
+        if (!condition) throw new InvalidDataException(label);
+    }
+}

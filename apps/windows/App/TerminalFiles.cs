@@ -17,6 +17,7 @@ public sealed partial class MainWindow
 {
     private bool paintingFiles;
     private TerminalPane? paintedFileTab;
+    private long filePanelRevision;
     private string[] paintedQueue = [];
     private string[] paintedQueueDetails = [];
 
@@ -26,15 +27,17 @@ public sealed partial class MainWindow
         !tab.Files.Closed && tab.Session.Writable && tab.Session.Id is Guid id && client == tab.Source &&
         tab.Source.Supports("sftp.terminal") ? new TerminalFileApi(tab.Source, id) : null;
 
+    private FileTransferBinding? CurrentFileBinding(TerminalPane tab) =>
+        FileApi(tab) != null && tab.Session.Id is Guid id
+            ? new FileTransferBinding(tab.ViewId, id, tab.Host.Name, tab.Source.Endpoint.ToString(), tab.Source.Pid)
+            : null;
+
     /// <summary>True only while the exact pane, terminal attachment and daemon instance the
     /// batch was frozen on are still alive. Switching tabs, splits or hosts leaves it true for
     /// the originating pane; a reconnected or replaced terminal makes it false.</summary>
     private bool BindingAlive(TerminalPane tab, TransferTask task)
     {
-        if (tab.Files.Closed || !tab.Session.Writable || tab.Session.Id is not Guid id ||
-            client != tab.Source || !tab.Source.Supports("sftp.terminal")) return false;
-        return task.Binding.Matches(new FileTransferBinding(tab.ViewId, id, tab.Host.Name,
-            tab.Source.Endpoint.ToString(), tab.Source.Pid));
+        return CurrentFileBinding(tab) is { } binding && task.Binding.Matches(binding);
     }
 
     private void ToggleFiles(object sender, RoutedEventArgs e)
@@ -75,7 +78,9 @@ public sealed partial class MainWindow
         if (currentPane is not { } tab || remotePage || !filesOpen)
         {
             FilesPanel.Visibility = Visibility.Collapsed;
+            if (paintedFileTab != null) filePanelRevision++;
             paintedFileTab = null;
+            CloseFilePreview(restoreFocus: false);
             return;
         }
         FilesPanel.Visibility = Visibility.Visible;
@@ -99,18 +104,15 @@ public sealed partial class MainWindow
         browser.Reading?.Cancel();
         using var reader = new CancellationTokenSource();
         browser.Reading = reader;
-        browser.Draft = path;
+        browser.SetDraft(path);
+        long draftRevision = browser.Revision;
         browser.Error = null;
         if (FilesVisible(tab)) PaintFiles(tab);
         try
         {
             var listing = await ListFiles(browser.Remote, path, api, reader.Token);
             if (reader.IsCancellationRequested || tab.Files.Closed) return;
-            if (!StringComparer.Ordinal.Equals(browser.Path, listing.Path)) browser.Selection.Clear();
-            browser.Path = browser.Draft = listing.Path;
-            browser.Entries = listing.Entries;
-            browser.Selection.IntersectWith(listing.Entries.Select(entry => entry.Name));
-            browser.HasListing = true;
+            browser.SetListing(listing, preserveDraft: browser.Revision != draftRevision);
         }
         catch (Exception) when (reader.IsCancellationRequested) { }
         catch (Exception ex) { browser.Error = ex.Message; }
@@ -132,6 +134,11 @@ public sealed partial class MainWindow
         if (!FilesVisible(tab)) return;
         var files = tab.Files;
         bool switched = paintedFileTab != tab;
+        if (switched)
+        {
+            filePanelRevision++;
+            CloseFilePreview(restoreFocus: false);
+        }
         paintedFileTab = tab;
         paintingFiles = true;
         try
@@ -142,6 +149,8 @@ public sealed partial class MainWindow
             ShowHiddenFiles.IsChecked = files.ShowHidden;
             PaintBrowser(files, files.Local, FileLocalList, FileLocalPath, switched);
             PaintBrowser(files, files.Remote, FileRemoteList, FileRemotePath, switched);
+            PaintFileSort(files.Local, FileLocalSortName, FileLocalSortSize, FileLocalSortModified);
+            PaintFileSort(files.Remote, FileRemoteSortName, FileRemoteSortSize, FileRemoteSortModified);
         }
         finally { paintingFiles = false; }
         UpdateFileActions(tab);
@@ -151,11 +160,7 @@ public sealed partial class MainWindow
         ListView list, TextBox path, bool switched)
     {
         if (path.Text != browser.Draft) path.Text = browser.Draft;
-        var visible = browser.Entries.Where(item =>
-                (files.ShowHidden || (!item.Hidden && !item.Name.StartsWith('.'))) &&
-                item.Name.Contains(files.Filter, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(item => item.Directory).ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(item => item.Name, StringComparer.Ordinal).ToArray();
+        var visible = browser.Visible(files.Filter, files.ShowHidden);
         if (!switched && list.ItemsSource is TerminalFileEntry[] current && current.SequenceEqual(visible)) return;
         list.ItemsSource = visible;
         foreach (var item in visible.Where(item => browser.Selection.Contains(item.Name))) list.SelectedItems.Add(item);
@@ -325,7 +330,7 @@ public sealed partial class MainWindow
     private void FilePathChanged(object sender, TextChangedEventArgs e)
     {
         if (paintingFiles || currentPane is not { } tab || !FilesVisible(tab) || sender is not TextBox input) return;
-        tab.Files.Browser(Equals(input.Tag, "remote")).Draft = input.Text;
+        tab.Files.Browser(Equals(input.Tag, "remote")).SetDraft(input.Text);
         UpdateFileActions(tab);
     }
 
@@ -341,8 +346,8 @@ public sealed partial class MainWindow
     {
         if (paintingFiles || currentPane is not { } tab || !FilesVisible(tab) || sender is not ListView list) return;
         var browser = tab.Files.Browser(Equals(list.Tag, "remote"));
-        browser.Selection.Clear();
-        browser.Selection.UnionWith(SelectedFiles(list).Select(item => item.Name));
+        browser.ChangeSelection(e.RemovedItems.OfType<TerminalFileEntry>(), e.AddedItems.OfType<TerminalFileEntry>());
+        tab.Files.LastSelectionRemote = browser.Remote;
         UpdateFileActions(tab);
     }
 
@@ -372,7 +377,7 @@ public sealed partial class MainWindow
         if (currentPane is not { } tab || sender is not ListView { SelectedItem: TerminalFileEntry entry } list ||
             list.SelectedItems.Count != 1) return;
         // PW06: a directory still navigates; a regular file opens the read-only preview.
-        if (entry.Regular) { _ = PreviewSelection(); return; }
+        if (entry.Regular) { _ = PreviewSelection(list); return; }
         if (!entry.Directory) return;
         var browser = tab.Files.Browser(Equals(list.Tag, "remote"));
         if (!browser.Settled) return;
@@ -420,5 +425,35 @@ public sealed partial class MainWindow
     {
         tab.Files.Status = status;
         if (FilesVisible(tab)) UpdateFileActions(tab);
+    }
+
+    private void FileSortClick(object sender, RoutedEventArgs e)
+    {
+        if (currentPane is not { } tab || !FilesVisible(tab) ||
+            sender is not Button { Tag: string tag }) return;
+        var browser = tab.Files.Browser(tag.StartsWith("remote", StringComparison.Ordinal));
+        var key = tag.EndsWith("size", StringComparison.Ordinal) ? FileSortKey.Size :
+            tag.EndsWith("modified", StringComparison.Ordinal) ? FileSortKey.Modified : FileSortKey.Name;
+        browser.Sort = browser.Sort.Toggle(key);
+        PaintFiles(tab);
+    }
+
+    private static void PaintFileSort(TerminalFileBrowser browser, Button name, Button size, Button modified)
+    {
+        Set(name, FileSortKey.Name, "名称");
+        Set(size, FileSortKey.Size, "大小");
+        Set(modified, FileSortKey.Modified, "修改时间");
+        void Set(Button button, FileSortKey key, string title)
+        {
+            bool active = browser.Sort.Key == key;
+            bool descending = browser.Sort.Descending;
+            var text = active ? $"{title} {(descending ? "↓" : "↑")}" : title;
+            if (Equals(button.Content, text)) return;
+            button.Content = text;
+            var description = active ? $"按{title}{(descending ? "降序" : "升序")}排列" : $"按{title}排序";
+            AutomationProperties.SetName(button, text);
+            AutomationProperties.SetHelpText(button, description);
+            ToolTipService.SetToolTip(button, description);
+        }
     }
 }

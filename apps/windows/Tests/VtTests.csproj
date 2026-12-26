@@ -16,6 +16,8 @@
     <!-- WA01 terminal SFTP batch model: per-file state, ids, directory steps and reconciliation. -->
     <Compile Include="../App/TerminalFileTransfer.cs" LinkBase="App" />
     <Compile Include="../App/TerminalFileWorkspace.cs" LinkBase="App" />
+    <Compile Include="../App/FileBrowserModel.cs" LinkBase="App" />
+    <Compile Include="../App/FilePreviewSyntax.cs" LinkBase="App" />
     <!-- WA04 unified lifecycle exit snapshot and re-confirmation policy (pure state). -->
     <Compile Include="../App/LifecycleModel.cs" LinkBase="App" />
     <!-- Managed parallel batches + cross-host exchange queue and planner. -->

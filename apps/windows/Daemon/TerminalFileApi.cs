@@ -14,6 +14,14 @@ internal sealed record TerminalFileEntry(string Name, string Kind, ulong? Size, 
     internal bool Directory => Kind == "directory";
     internal bool Regular => Kind == "regular";
     internal bool Transferable => Directory || Regular;
+    public string ModifiedDisplay
+    {
+        get
+        {
+            if (ModifiedUnix is not long unix || unix < -62135596800L || unix > 253402300799L) return "—";
+            return DateTimeOffset.FromUnixTimeSeconds(unix).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        }
+    }
     public string Detail => Kind switch
     {
         "directory" => "目录",

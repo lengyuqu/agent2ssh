@@ -4,10 +4,14 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.UI;
 
 namespace Agent2SSHNative;
 
@@ -22,6 +26,9 @@ public sealed partial class MainWindow
     private const int PreviewLimit = 1024 * 1024;
 
     private bool previewOpen;
+    private ListView? previewList;
+    private CancellationTokenSource? previewRequest;
+    private FilePreviewDocument? previewDocument;
 
     private void PreviewFile(object sender, RoutedEventArgs e) => _ = PreviewSelection();
 
@@ -30,20 +37,16 @@ public sealed partial class MainWindow
     {
         if (e.Key != Windows.System.VirtualKey.Space) return;
         e.Handled = true;
-        _ = PreviewSelection();
+        _ = PreviewSelection(sender as ListView);
     }
 
-    private async Task PreviewSelection()
+    private async Task PreviewSelection(ListView? requested = null)
     {
-        // The button and the double-click both express "preview this file", so this does not
-        // additionally require the panel to be counted as visible — a transfer refresh can
-        // leave the panel mid-layout while its selection is still valid.
-        if (currentPane is not { } tab || composing) return;
-        // The focused list decides which side is previewed, so a local file needs no daemon.
-        bool remote = FileRemoteList.SelectedItems.Count == 1 &&
-            (FileLocalList.SelectedItems.Count != 1 ||
-             ReferenceEquals(FocusManager.GetFocusedElement(Root.XamlRoot), FileRemoteList));
-        var list = remote ? FileRemoteList : FileLocalList;
+        if (currentPane is not { } tab || !FilesVisible(tab) || composing) return;
+        bool preferRemote = FileRemoteList.SelectedItems.Count == 1 &&
+            (FileLocalList.SelectedItems.Count != 1 || tab.Files.LastSelectionRemote);
+        var list = requested ?? (preferRemote ? FileRemoteList : FileLocalList);
+        bool remote = ReferenceEquals(list, FileRemoteList);
         if (list.SelectedItems.Count != 1 || list.SelectedItem is not TerminalFileEntry entry) return;
         if (!entry.Regular)
         {
@@ -57,7 +60,9 @@ public sealed partial class MainWindow
         string path;
         try { path = WindowsTerminalFiles.Join(remote, browser.Path, entry.Name); }
         catch (ArgumentException error) { ReportFileStatus(tab, error.Message); return; }
-        if (remote && FileApi(tab) is not { } api)
+        var api = remote ? FileApi(tab) : null;
+        var binding = remote ? CurrentFileBinding(tab) : null;
+        if (remote && (api == null || binding == null))
         {
             ReportFileStatus(tab, "等待 SSH 终端连接");
             return;
@@ -67,25 +72,75 @@ public sealed partial class MainWindow
             ReportFileStatus(tab, "当前 daemon 未声明只读预览能力");
             return;
         }
-        ShowPreview(entry.Name, path, remote ? null : "正在读取…");
+        previewRequest?.Cancel();
+        using var request = new CancellationTokenSource();
+        previewRequest = request;
+        previewList = list;
+        long revision = filePanelRevision;
+        string directory = browser.Path;
+        bool Current() => ReferenceEquals(previewRequest, request) && !request.IsCancellationRequested &&
+            FilesVisible(tab) && filePanelRevision == revision && list.SelectedItem is TerminalFileEntry selected &&
+            selected.Name == entry.Name && browser.Path == directory && browser.Entries.Contains(entry) &&
+            (!remote || CurrentFileBinding(tab) is { } current && binding!.Matches(current));
+        previewOpen = true;
+        FilePreview.Visibility = Visibility.Visible;
+        FilePreviewTitle.Text = entry.Name;
+        ToolTipService.SetToolTip(FilePreviewTitle, path);
+        SetPreviewResult("正在读取…", null, null, "只读预览。Esc 或「关闭」返回文件列表。");
+        FilePreviewClose.Focus(FocusState.Programmatic);
         try
         {
-            if (remote)
+            var result = remote ? await api!.Read(path, PreviewLimit, request.Token)
+                : await Task.Run(() => ReadLocalPreview(path, request.Token), request.Token);
+            if (!Current()) return;
+            var language = FilePreviewSyntax.Detect(entry.Name);
+            if (result.Content is not { } content || result.Truncated || result.Binary)
             {
-                var preview = await FileApi(tab)!.Read(path, PreviewLimit, CancellationToken.None);
-                if (closed) return;
-                ShowPreview(entry.Name, path, preview.Content, preview.Summary, preview.Truncated || preview.Binary);
+                var note = result.Truncated ? "文件超过 1 MiB，只显示元数据。"
+                    : result.Binary ? "二进制或无效 UTF-8，只显示元数据。" : "无法读取文件文本。";
+                SetPreviewResult(result.Summary, null, null, note);
+                return;
             }
-            else
+            var document = await Task.Run(() => new FilePreviewDocument(content), request.Token);
+            if (!Current()) return;
+            SetPreviewResult($"{result.Summary} · UTF-8 · {FilePreviewSyntax.Label(language)}", document, language,
+                "只读预览。Esc 或「关闭」返回文件列表。");
+            if (language == PreviewLanguage.Plain ||
+                Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id).HighContrast) return;
+            var spans = await Task.Run(() => FilePreviewSyntax.Highlight(document.LexText(), language, request.Token),
+                request.Token);
+            for (int offset = 0; offset < spans.Length && Current(); offset += 256)
             {
-                var local = await Task.Run(() => ReadLocalPreview(path));
-                if (closed) return;
-                ShowPreview(entry.Name, path, local.Content, local.Summary, local.Truncated || local.Binary);
+                var editor = FilePreviewText.Document;
+                editor.BatchDisplayUpdates();
+                try
+                {
+                    var range = editor.GetRange(0, 0);
+                    for (int index = offset; index < Math.Min(offset + 256, spans.Length); index++)
+                    {
+                        var span = spans[index];
+                        range.SetRange(span.Start, span.Start + span.Length);
+                        range.CharacterFormat.ForegroundColor = PreviewColor(span.Token);
+                    }
+                }
+                finally { editor.ApplyDisplayUpdates(); }
+                await Task.Yield();
             }
         }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception error)
         {
-            if (!closed) ShowPreview(entry.Name, path, null, $"无法预览 · {error.Message}", true);
+            if (Current() && previewDocument == null)
+                SetPreviewResult($"无法预览 · {error.Message}", null, null, "");
+            else if (Current()) FilePreviewNote.Text = $"只读预览 · 无法着色 · {error.Message}";
+        }
+        finally
+        {
+            if (ReferenceEquals(previewRequest, request))
+            {
+                if (!Current()) CloseFilePreview(restoreFocus: false);
+                else previewRequest = null;
+            }
         }
     }
 
@@ -93,43 +148,73 @@ public sealed partial class MainWindow
     /// Local read with the same rules as the daemon: bound the size, and refuse to render a file
     /// that is not valid UTF-8 or contains a NUL byte as if it were text.
     /// </summary>
-    private static TerminalFilePreview ReadLocalPreview(string path)
+    private static TerminalFilePreview ReadLocalPreview(string path, CancellationToken ct)
     {
-        var file = new FileInfo(path);
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         long size = file.Length;
         if (size > PreviewLimit) return new(false, size, Truncated: true, Binary: false, Content: null);
-        var bytes = File.ReadAllBytes(path);
-        if (bytes.Any(b => b == 0)) return new(false, size, Truncated: false, Binary: true, Content: null);
+        var buffer = new byte[PreviewLimit + 1];
+        int read = file.ReadAtLeast(buffer, buffer.Length, false);
+        ct.ThrowIfCancellationRequested();
+        if (read > PreviewLimit) return new(false, file.Length, Truncated: true, Binary: false, Content: null);
+        var bytes = buffer.AsSpan(0, read);
+        if (bytes.Contains((byte)0)) return new(false, read, Truncated: false, Binary: true, Content: null);
         try
         {
-            return new(true, size, Truncated: false, Binary: false,
+            return new(true, read, Truncated: false, Binary: false,
                 Content: new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes));
         }
         catch (DecoderFallbackException)
         {
-            return new(false, size, Truncated: false, Binary: true, Content: null);
+            return new(false, read, Truncated: false, Binary: true, Content: null);
         }
     }
 
     /// <summary>Renders the preview layer. A metadata-only result keeps the name and size visible.</summary>
-    private void ShowPreview(string name, string path, string? content, string? summary = null, bool metadataOnly = false)
+    private void SetPreviewResult(string summary, FilePreviewDocument? document, PreviewLanguage? language, string note)
     {
-        previewOpen = true;
-        FilePreview.Visibility = Visibility.Visible;
-        FilePreviewTitle.Text = name;
-        ToolTipService.SetToolTip(FilePreviewTitle, path);
-        FilePreviewMeta.Text = summary ?? "";
-        FilePreviewText.Text = content ?? "";
-        FilePreviewText.Visibility = content == null ? Visibility.Collapsed : Visibility.Visible;
-        // The preview is read-only, so the metadata note is the only thing shown when there is no text.
-        FilePreviewNote.Text = metadataOnly
-            ? "仅显示元数据：文件过大或不是 UTF-8 文本。预览不会写入或修改文件。"
-            : "只读预览。Esc 或「关闭」返回文件列表。";
-        AutomationProperties.SetHelpText(FilePreviewText, content ?? "");
-        AutomationProperties.SetHelpText(FilePreviewNote, FilePreviewNote.Text);
-        FilePreviewText.Select(0, 0);
-        FilePreviewClose.Focus(FocusState.Programmatic);
+        previewDocument = document;
+        FilePreviewMeta.Text = summary;
+        FilePreviewNote.Text = note;
+        AutomationProperties.SetHelpText(FilePreviewMeta, summary);
+        AutomationProperties.SetHelpText(FilePreviewText, language is { } grammar ? FilePreviewSyntax.Label(grammar) : "");
+        FilePreviewText.Document.SetText(TextSetOptions.None, document?.Display ?? "");
+        var all = FilePreviewText.Document.GetRange(0, document?.Display.Length ?? 0);
+        if (FilePreviewText.Foreground is SolidColorBrush foreground)
+            all.CharacterFormat.ForegroundColor = foreground.Color;
+        FilePreviewText.Document.Selection.SetRange(0, 0);
+        FilePreviewText.Visibility = document == null ? Visibility.Collapsed : Visibility.Visible;
     }
+
+    private void CopyPreviewSelection(object sender, TextControlCopyingToClipboardEventArgs e)
+    {
+        if (previewDocument is not { } document) return;
+        var selection = FilePreviewText.Document.Selection;
+        if (selection.StartPosition == selection.EndPosition) return;
+        var data = new DataPackage();
+        data.SetText(document.OriginalRange(selection.StartPosition, selection.EndPosition));
+        Clipboard.SetContent(data);
+        e.Handled = true;
+    }
+
+    private static Color PreviewColor(PreviewToken token) => token switch
+    {
+        PreviewToken.Comment or PreviewToken.Trace => Color.FromArgb(255, 150, 160, 172),
+        PreviewToken.Keyword => Color.FromArgb(255, 255, 140, 105),
+        PreviewToken.String => Color.FromArgb(255, 160, 220, 255),
+        PreviewToken.Number or PreviewToken.Debug => Color.FromArgb(255, 130, 190, 255),
+        PreviewToken.Literal => Color.FromArgb(255, 255, 180, 90),
+        PreviewToken.Key => Color.FromArgb(255, 255, 160, 190),
+        PreviewToken.Variable => Color.FromArgb(255, 130, 225, 205),
+        PreviewToken.Attribute => Color.FromArgb(255, 235, 200, 120),
+        PreviewToken.Info => Color.FromArgb(255, 120, 220, 230),
+        PreviewToken.Notice => Color.FromArgb(255, 160, 220, 160),
+        PreviewToken.Warn => Color.FromArgb(255, 255, 205, 100),
+        PreviewToken.Error => Color.FromArgb(255, 255, 130, 130),
+        PreviewToken.Fatal => Color.FromArgb(255, 255, 125, 145),
+        PreviewToken.Timestamp => Color.FromArgb(255, 160, 170, 180),
+        _ => Color.FromArgb(255, 200, 208, 218)
+    };
 
     private void ClosePreview(object sender, RoutedEventArgs e) => CloseFilePreview();
 
@@ -141,18 +226,19 @@ public sealed partial class MainWindow
         return true;
     }
 
-    private void CloseFilePreview()
+    private void CloseFilePreview(bool restoreFocus = true)
     {
         if (!previewOpen) return;
         previewOpen = false;
+        previewRequest?.Cancel();
+        previewRequest = null;
         FilePreview.Visibility = Visibility.Collapsed;
-        FilePreviewText.Text = "";
-        if (!remotePage && currentPane is { } tab && FilesVisible(tab))
-        {
-            // Return to the row that was being looked at, not the top of the list.
-            var list = FileRemoteList.SelectedItems.Count == 1 ? FileRemoteList : FileLocalList;
-            list.Focus(FocusState.Programmatic);
-        }
+        FilePreviewText.Document.SetText(TextSetOptions.None, "");
+        previewDocument = null;
+        var list = previewList;
+        previewList = null;
+        if (!restoreFocus) return;
+        if (list != null && currentPane is { } tab && FilesVisible(tab)) list.Focus(FocusState.Programmatic);
         else FocusTerminal();
     }
 }
