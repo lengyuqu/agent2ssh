@@ -23,6 +23,9 @@ pub(super) struct BatchBody {
     items: Vec<Value>,
     max_read_bytes: Option<usize>,
     max_list_entries: Option<usize>,
+    // Keep legacy fingerprints stable when this option was not supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stop_on_error: Option<bool>,
 }
 
 #[derive(Default)]
@@ -72,6 +75,7 @@ impl BatchRecord {
         let successful = results.iter().filter(|item| item["ok"] == true).count();
         json!({"batch_id":self.id,"finished":progress.finished.is_some(),"total":self.total,
             "completed":results.len(),"successful":successful,"failed":results.len()-successful,
+            "skipped":if progress.finished.is_some() { self.total - results.len() } else { 0 },
             "read_budget_bytes":self.read_budget,"read_bytes":progress.read_bytes,
             "list_budget_entries":self.list_budget,"list_entries":progress.list_entries,"results":results})
     }
@@ -311,6 +315,9 @@ async fn run(s: AppState, auth: AuthContext, body: BatchBody, batch: Arc<BatchRe
                         Some(agent2ssh::error_codes::code_for_message(&error.error).into());
                 }
                 progress.results.push(json!({"index":index,"id":item_id,"host":host,"operation":operation,"ok":false,"status":status.as_u16(),"error":error}));
+                if body.stop_on_error == Some(true) {
+                    break;
+                }
             }
         }
     }
