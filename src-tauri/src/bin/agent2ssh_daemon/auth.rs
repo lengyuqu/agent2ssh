@@ -148,8 +148,9 @@ pub(super) async fn auth_middleware(
         .unwrap_or_default();
     match authenticate_token(&state, &token) {
         Ok(auth) => {
-            let proxy = request.uri().path().starts_with("/daemons/")
-                && request.uri().path() != "/daemons/localhost/exec";
+            let path = request.uri().path();
+            let proxy = (path.starts_with("/daemons/") && path != "/daemons/localhost/exec")
+                || path.starts_with("/remote-workflow/");
             let mut request = request;
             request.extensions_mut().insert(auth.clone());
             let response = next.run(request).await;
