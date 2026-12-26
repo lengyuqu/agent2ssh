@@ -294,9 +294,16 @@ function Select-File([string]$Name) {
     throw "No selection pattern for $Name"
 }
 function By-Prefix($Root, [string]$Prefix) {
-    if ($Root) {
-        $Root.FindAll($scope, [Windows.Automation.Condition]::TrueCondition) |
+    # A Grid in a flyout need not have its own control-view peer. Search the
+    # candidate's popup and main window for the actual information text instead.
+    $roots = if ($Root) { @($Root) } else {
+        [Windows.Automation.AutomationElement]::RootElement.FindAll(
+            [Windows.Automation.TreeScope]::Children, (Property pid $script:app.Id))
+    }
+    foreach ($node in $roots) {
+        $found = $node.FindAll($scope, [Windows.Automation.Condition]::TrueCondition) |
             Where-Object { $_.Current.AutomationId -like "$Prefix*" } | Select-Object -First 1
+        if ($found) { return $found }
     }
 }
 function Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -511,8 +518,10 @@ ttl_secs = 45
     Assert-Workspace ($managedCard.Current.Name -like "*$ptyA*" -and $managedCard.Current.Name -like '*b4-alpha*') 'Managed detail lost origin or target'
     Click "WorkspaceManagedLocate_$managedBatch"
     Wait-For { Visible "BatchSummary_$managedBatch" } 'exact managed detail'
-    $row = (UI "BatchRows_$managedBatch").FindAll($scope,[Windows.Automation.Condition]::TrueCondition) |
-        Where-Object { $_.Current.AutomationId -match '^BatchRow_[a-f0-9-]{36}$' } | Select-Object -First 1
+    $row = $script:window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) |
+        Where-Object { $_.Current.AutomationId -match '^BatchRow_[a-f0-9-]{36}$' -and
+            $_.Current.HelpText -like "*|batch_id=$managedBatch|*" } | Select-Object -First 1
+    Assert-Workspace ($null -ne $row) 'No managed file row belonging to the selected batch'
     $managedId = $row.Current.AutomationId -replace '^BatchRow_', ''
     Wait-For { try { (Api "transfers/$managedId").bytes -gt 131072 } catch { $false } } 'managed receipt and progress'
     Click "BatchPause_$managedBatch"
