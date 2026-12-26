@@ -348,7 +348,11 @@ def groups_and_proxies(fixture, daemon):
     daemon.exec("socks5")
     assert daemon.send("/proxies/http", "DELETE") == {"removed": True}
     snapshot = {row["name"]: row for row in daemon.send("/hosts")}
-    assert snapshot["http"]["proxy_id"] is None and snapshot["socks5"]["proxy_id"] == "socks5"
+    # Deleting a proxy leaves the host explicitly unrouteable until the
+    # operator selects another route. A missing proxy is not a direct route.
+    assert snapshot["http"]["proxy_id"] == "http" and snapshot["socks5"]["proxy_id"] == "socks5"
+    daemon.exec("http", code=400)
+    daemon.write(snapshot["http"] | {"proxy_id": None}, "http")
     assert "proxy:http" not in json.loads((fixture.profile / "secrets.enc").read_bytes())["entries"]
     daemon.exec("http")
     daemon.exec("socks5")
@@ -580,6 +584,9 @@ def main():
             (fixture.root / "bin/security").write_text("#!/bin/sh\nexit 1\n")
             automatic_password(fixture, fallback=True)
         else:
+            # This suite measures each new proxy authentication. Retained
+            # connections are exercised separately by m8-05-live.py.
+            fixture.env["AGENT2SSH_AUTO_REUSE"] = "0"
             daemon = fixture.daemon()
             permissions(fixture, daemon)
             daemon.unlock(fixture.old, "initialize")
