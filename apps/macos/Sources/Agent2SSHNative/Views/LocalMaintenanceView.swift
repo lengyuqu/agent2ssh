@@ -68,7 +68,7 @@ struct LocalMaintenanceView: View {
                         if let policyPath {
                             Text(policyPath.lastPathComponent).foregroundStyle(.secondary)
                         }
-                        Text(L("阻止 (policy.riskRules.blocked) · 高风险 (policy.riskRules.high) · 中风险 (policy.riskRules.medium) · 审批策略 (policy.approvalPolicies)"))
+                        Text(L("阻止 \(policy.riskRules.blocked) · 高风险 \(policy.riskRules.high) · 中风险 \(policy.riskRules.medium) · 审批策略 \(policy.approvalPolicies)"))
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("maintenance-policy-result")
@@ -123,16 +123,17 @@ struct LocalMaintenanceView: View {
             List(selection: $selected) {
                 ForEach(pairs.reversed()) { pair in
                     VStack(alignment: .leading) {
-                        Text(L("快照 (pair.index) · 凭据代次 (pair.secretsGeneration)"))
+                        Text(L("快照 \(pair.index) · 凭据代次 \(pair.secretsGeneration)"))
                         Text(Date(timeIntervalSince1970: TimeInterval(pair.createdAt)), style: .date)
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .tag(pair.index)
-                    .accessibilityIdentifier("maintenance-pair-(pair.index)")
+                    .accessibilityIdentifier("maintenance-pair-\(pair.index)")
                 }
             }
             .scrollContentBackground(.hidden)
             .frame(height: min(CGFloat(pairs.count) * 51 + 8, 165))
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("maintenance-pairs")
         }
     }
@@ -208,7 +209,7 @@ private struct LocalMaintenanceReviewView: View {
     @ViewBuilder private var detail: some View {
         switch plan.preview {
         case .restore(let preview):
-            Text(L("快照 (preview.index) · 凭据代次 (preview.pair.secretsGeneration)"))
+            Text(L("快照 \(preview.index) · 凭据代次 \(preview.pair.secretsGeneration)"))
             Text(Date(timeIntervalSince1970: TimeInterval(preview.pair.createdAt)), style: .date)
             if preview.hasPendingCommit {
                 Label(L("请先处理待处理的配置事务。"), systemImage: "exclamationmark.circle")
@@ -226,11 +227,11 @@ private struct LocalMaintenanceReviewView: View {
                 Text(L("此事务仍可重放或无法确认其状态。请刷新本机配置后再检查。"))
             } else {
                 Text(L("只移除事务记录，保留当前主机和凭据数据。"))
-                Text(L("保留 (preview.orphanAccounts.count) 个未引用的凭据账户。"))
+                Text(L("保留 \(preview.orphanAccounts.count) 个未引用的凭据账户。"))
                 if preview.tmpExists { Text(L("已准备的临时文件会保留。")) }
             }
         case .clean(let preview):
-            Text(L("删除 (preview.dropped) 条过期记录，保留 (preview.kept) 条记录。"))
+            Text(L("删除 \(preview.dropped) 条过期记录，保留 \(preview.kept) 条记录。"))
         }
     }
 }
