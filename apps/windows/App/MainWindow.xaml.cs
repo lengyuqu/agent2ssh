@@ -67,6 +67,7 @@ public sealed partial class MainWindow : Window
         Search.LostFocus += (_, _) => hostSearchComposing = false;
         BindPalette();
         BindRemote();
+        BindOverview();
         BindCommandPanels();
         BindManagedBatchExitBridge();
         Root.SizeChanged += (_, _) => OnShellResized();
@@ -136,6 +137,7 @@ public sealed partial class MainWindow : Window
     {
         LayoutTerminal();
         RefreshVisiblePanes();
+        UpdateOverview();
     }
 
     // Window resizes reflow the shell but never write a preference: a snapped or narrow
