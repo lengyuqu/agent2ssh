@@ -76,6 +76,8 @@ struct LocalMaintenanceView: View {
             }
             .disabled(cli == nil || busy)
 
+            OfflineMaintenanceSections(cli: cli.map { OfflineMaintenanceCLI(helper: $0.helper) })
+
             if let issue {
                 Label(issue.message, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
                     .accessibilityIdentifier("maintenance-status")
