@@ -49,7 +49,7 @@ public sealed partial class MainWindow
         PublishClipboardText(summary, current);
 }
 
-internal sealed class ServiceMonitorWindow : Window
+internal sealed partial class ServiceMonitorWindow : Window
 {
     private sealed class Target(string? alias, string suffix)
     {
@@ -62,6 +62,7 @@ internal sealed class ServiceMonitorWindow : Window
         internal MonitorRecord Record { get; } = new();
         internal TextBlock Status { get; } = Text("ServiceMonitorStatus" + suffix);
         internal TextBlock Process { get; } = Text("ServiceMonitorProcess" + suffix);
+        internal TextBlock Diagnostics { get; } = Text("ServiceMonitorDiagnostics" + suffix);
         internal TextBlock Counters { get; } = Text("ServiceMonitorCounters" + suffix);
         internal TextBlock Trend { get; } = Text("ServiceMonitorTrend" + suffix);
         internal Canvas Graph { get; } = Id(new Canvas { Height = 105, Width = ChartWidth }, "ServiceMonitorGraph" + suffix);
@@ -84,7 +85,7 @@ internal sealed class ServiceMonitorWindow : Window
     private readonly Button copy = Button("复制摘要", "ServiceMonitorCopy");
     private readonly Button export = Button("导出摘要…", "ServiceMonitorExport");
     private readonly CheckBox automatic = Id(new CheckBox { Content = "自动刷新", IsChecked = true }, "ServiceMonitorAutoRefresh");
-    private readonly ComboBox section = Choice("监控分区", "ServiceMonitorSection", ["运行指标", "指标趋势"]);
+    private readonly ComboBox section = MonitorSections();
     private readonly ComboBox period = Choice("时间窗口", "ServiceMonitorPeriod", ["过去 24 小时", "过去 7 天", "过去 30 天", "全部留存记录"]);
     private readonly ComboBox granularity = Choice("粒度", "ServiceMonitorGranularity", ["按小时（UTC）", "按天（UTC）"]);
     private readonly StackPanel selectors = new() { Spacing = 5 };
@@ -93,6 +94,8 @@ internal sealed class ServiceMonitorWindow : Window
     private readonly TextBlock operation = Text("ServiceMonitorOperation");
     private readonly ScrollViewer cardScroll;
     private readonly StackPanel trendControls;
+    private readonly ScrollViewer comparisonSelectors;
+    private readonly TextBlock comparisonTitle;
     private readonly Target local = new(null, "Local") { Selected = true };
     private readonly Dictionary<string, Target> remotes = new(StringComparer.Ordinal);
     private readonly MonitorRefreshScope scope = new();
@@ -122,11 +125,12 @@ internal sealed class ServiceMonitorWindow : Window
         sidebar.RowDefinitions.Add(new() { Height = GridLength.Auto });
         sidebar.RowDefinitions.Add(new() { Height = GridLength.Auto });
         sidebar.RowDefinitions.Add(new());
-        var title = new TextBlock { Text = "对比服务", FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
-        Row(sidebar, title, 0);
+        comparisonTitle = new TextBlock { Text = "对比服务", FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+        Row(sidebar, comparisonTitle, 0);
         Row(sidebar, reload, 1);
         Row(sidebar, registryStatus, 2);
-        Row(sidebar, new ScrollViewer { Content = selectors }, 3);
+        comparisonSelectors = new ScrollViewer { Content = selectors };
+        Row(sidebar, comparisonSelectors, 3);
         root.Children.Add(sidebar);
 
         var content = new Grid { RowSpacing = 9 };
@@ -143,9 +147,15 @@ internal sealed class ServiceMonitorWindow : Window
         root.Children.Add(content);
         Content = root;
 
+        SetupHealthPanels();
         refresh.Click += (_, _) => _ = Refresh();
         reload.Click += (_, _) => _ = ReloadRegistry();
-        section.SelectionChanged += (_, _) => { Paint(); cardScroll.ChangeView(null, 0, null, true); };
+        section.SelectionChanged += (_, _) =>
+        {
+            ResetHealthView(false);
+            ChangeQuery();
+            cardScroll.ChangeView(null, 0, null, true);
+        };
         granularity.SelectionChanged += (_, _) => { summaryScope.Advance(); Paint(); };
         period.SelectionChanged += (_, _) => ChangeQuery();
         automatic.Checked += (_, _) => Tick();
@@ -175,7 +185,10 @@ internal sealed class ServiceMonitorWindow : Window
     private IEnumerable<Target> AllTargets => new[] { local }.Concat(remotes.Values);
     private IEnumerable<Target> Selected => AllTargets.Where(target => target.Selected);
 
-    internal void ShowSection(string value) => section.SelectedIndex = value == "trend" ? 1 : 0;
+    internal void ShowSection(string value) => section.SelectedIndex = value switch
+    {
+        "trend" => 1, "snapshot" => 2, "diagnostics" => 3, _ => 0
+    };
 
     private void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => UpdateVisibility();
 
@@ -198,6 +211,7 @@ internal sealed class ServiceMonitorWindow : Window
         {
             timer.Stop();
             CancelRead();
+            ResetHealthView(false);
             var load = loadingRegistry;
             loadingRegistry = null;
             load?.Cancel();
@@ -208,6 +222,11 @@ internal sealed class ServiceMonitorWindow : Window
     {
         if (!IsVisible) { UpdateVisibility(); return; }
         PaintStatus();
+        if (ShowingSnapshot)
+        {
+            TickHealthPanel();
+            return;
+        }
         if (automatic.IsChecked == true &&
             (DateTimeOffset.UtcNow >= refreshAfter || lastSource != owner.ServiceMonitorSource))
             _ = Refresh();
@@ -233,6 +252,7 @@ internal sealed class ServiceMonitorWindow : Window
     {
         if (!IsVisible || loadingRegistry != null) return;
         CancelRead();
+        StopHealthRead();
         using var attempt = new CancellationTokenSource();
         loadingRegistry = attempt;
         PaintStatus();
@@ -258,6 +278,7 @@ internal sealed class ServiceMonitorWindow : Window
             SetText(registryStatus, changed ? "登记已变化，请重新选择远程服务" :
                 next.Entries.Length == 0 ? "暂无已登记远程服务" : $"已登记 {next.Entries.Length} 项");
             PaintSelectors();
+            PaintHealthServices(changed);
         }
         catch (Exception error) when (!attempt.IsCancellationRequested)
         {
@@ -278,6 +299,11 @@ internal sealed class ServiceMonitorWindow : Window
 
     private async Task Refresh()
     {
+        if (ShowingSnapshot)
+        {
+            await ReadHealthPanel();
+            return;
+        }
         if (!IsVisible || reading != null || loadingRegistry != null) return;
         var targets = Selected.Where(target => target.Alias == null || target.Record.Issue != MonitorIssue.Changed).ToArray();
         if (targets.Length == 0) return;
@@ -355,8 +381,20 @@ internal sealed class ServiceMonitorWindow : Window
     private void Paint()
     {
         trendControls.Visibility = ShowingTrend ? Visibility.Visible : Visibility.Collapsed;
+        comparisonTitle.Visibility = comparisonSelectors.Visibility = refresh.Visibility =
+            ShowingSnapshot ? Visibility.Collapsed : Visibility.Visible;
+        copy.Visibility = export.Visibility = ShowingSnapshot || ShowingDiagnostics ? Visibility.Collapsed : Visibility.Visible;
+        cards.Children.Remove(healthPanel);
+        cards.Children.Remove(doctorPanel);
         foreach (var body in cards.Children.OfType<StackPanel>()) body.Children.Clear();
         cards.Children.Clear();
+        if (ShowingSnapshot)
+        {
+            cards.Children.Add(healthPanel);
+            PaintHealthStatus();
+            return;
+        }
+        if (ShowingDiagnostics) cards.Children.Add(doctorPanel);
         foreach (var target in Selected)
         {
             var body = new StackPanel { Spacing = 7, Padding = new Thickness(11, 5, 11, 10) };
@@ -369,6 +407,11 @@ internal sealed class ServiceMonitorWindow : Window
                 body.Children.Add(target.Graph);
                 body.Children.Add(target.Axis);
                 body.Children.Add(target.Details);
+            }
+            else if (ShowingDiagnostics)
+            {
+                body.Children.Add(target.Process);
+                body.Children.Add(target.Diagnostics);
             }
             else
             {
@@ -399,12 +442,25 @@ internal sealed class ServiceMonitorWindow : Window
                 $"密钥生成 {Availability(sample.Process.EmbeddedKeygenAvailable)}");
             SetText(target.Counters, sample?.Counters.Value is { } values ? CounterText(values)
                 : sample?.Counters.Issue?.Message() ?? "等待计数样本");
+            if (ShowingDiagnostics)
+            {
+                var trend = target.Record.TrendFor(Period);
+                SetText(target.Diagnostics, sample == null ? "等待服务诊断" :
+                    $"健康端点 {Availability(sample.Process.Ok)} · 运行指标 {sample.Counters.Issue?.Message() ?? "可用"} · " +
+                    $"指标趋势 {trend?.Issue?.Message() ?? (trend?.Value == null ? "未报告" : "可用")}");
+            }
             if (ShowingTrend) PaintTrend(target, trendData[target], start, end, slotHours, maximum);
         }
     }
 
     private void PaintStatus()
     {
+        if (ShowingSnapshot)
+        {
+            reload.IsEnabled = loadingRegistry == null;
+            SetText(operation, "");
+            return;
+        }
         bool selected = Selected.Any();
         reload.IsEnabled = loadingRegistry == null;
         refresh.IsEnabled = selected && reading == null && loadingRegistry == null;
