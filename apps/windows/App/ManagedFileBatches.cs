@@ -595,6 +595,7 @@ internal sealed class ManagedFileBatchRun
         {
             if (!host.IsRevisionCurrent(Plan.Revision) || Abandoned) return null;
             try { return await host.GetTransferAsync(id, Plan.Revision, CancellationToken.None); }
+            catch (DaemonInstanceChangedException) { return null; }
             catch (Exception) { }
             await Task.Delay(RecoverDelayMs);
         }
@@ -638,6 +639,7 @@ internal sealed class ManagedFileBatchRun
                 // resolves this row. In particular a lost pause response is not retried.
                 MarkUnknown(row, error.Message);
                 host.OnBatchChanged();
+                if (error is DaemonInstanceChangedException) return;
                 var recovered = await Recover(host, row.Id);
                 if (recovered == null) return;
                 Apply(recovered, row);
@@ -669,7 +671,8 @@ internal sealed class ManagedFileBatchRun
     private void MarkUnknown(ManagedFileRow row, string message)
     {
         row.State = ManagedFileState.Unknown;
-        row.Error = message;
+        row.Error = message.Contains("结果待确认", StringComparison.Ordinal)
+            ? message : $"结果待确认。{message}";
         // There may still be an active channel: the slot is not released to dispatch another
         // file, so the chosen concurrency is never exceeded.
     }

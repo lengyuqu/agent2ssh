@@ -941,6 +941,18 @@ internal static class ManagedFileBatchTests
             Equal("recovered pause", ManagedFileState.Paused, run.Rows[0].State);
         }
 
+        int oldReads = 0;
+        host = new FakeBatchHost
+        {
+            OnGet = _ => { oldReads++; throw new DaemonInstanceChangedException(); }
+        };
+        run = new ManagedFileBatchRun(Plan(1), 1);
+        run.Start(host);
+        await run.Execution.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(run.HasUnknown && !run.CanContinue && run.Rows[0].Error?.Contains("结果待确认") == true,
+            "daemon change preserves unknown result in the row notice");
+        Equal("changed instance stops polling", 1, oldReads);
+
         var mkdir = new TaskCompletionSource();
         host = new FakeBatchHost { OnMkdir = _ => mkdir.Task };
         run = new ManagedFileBatchRun(Plan(0, 1), 1);

@@ -54,6 +54,8 @@ function Test-Wa01ResumeFault {
     } })
     Invoke-Button FileUpload
     Wait-Wa01RowState 'file' $lossName @('Unconfirmed') 60
+    # The row and batch summary are separate UIA elements updated during the same refresh.
+    Wait-Wa01SummaryState 'Unconfirmed' 15
     $row = Find-Wa01Row 'file' $lossName
     $lossId = Get-Wa01Field $row.Help 'transfer_id'
     Assert-View ($lossId -match '^[a-f0-9-]{36}$') "WA01 fault transfer id: $($row.Help)"
