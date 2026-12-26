@@ -103,6 +103,7 @@ final class Workspace {
     /// menu). The window consumes it immediately; nothing new is navigated to.
     var mainPageRequest: ConsolePage?
     let review = ReviewStore()
+    let approvalPolicies = ApprovalPolicyStore()
     let auditMaintenance = AuditMaintenanceController()
     let credentials = CredentialStore()
     let snippets = SnippetStore()
@@ -1385,6 +1386,42 @@ final class Workspace {
     /// A read never writes: an unreadable or unknown value is reported as such and
     /// left alone. An unknown mode string is kept verbatim so the UI can say
     /// "unknown" instead of showing a mode the daemon did not send.
+    var approvalPolicyTarget: ApprovalPolicyTarget? {
+        guard available, remoteServiceName == nil, let health = daemonHealth else { return nil }
+        return ApprovalPolicyTarget(generation: instanceToken, directory: health.configDir,
+                                    editorSupported: health.supports("approval.policy_editor"))
+    }
+
+    var approvalPolicyClient: ApprovalPolicyClient? {
+        guard let target = approvalPolicyTarget, let daemon, let revision else { return nil }
+        let serverInstance = daemonHealth?.instanceId
+        return ApprovalPolicyClient(
+            target: target,
+            isCurrent: { [weak self] in self?.approvalPolicyTarget == target },
+            read: {
+                if target.editorSupported {
+                    return try await daemon.get(ApprovalPolicySnapshot.self, "/approval/policies/editor",
+                                                revision: revision)
+                }
+                let policies = try await daemon.get([ApprovalPolicy].self, "/approval/policies", revision: revision)
+                return ApprovalPolicySnapshot(source: nil, revision: nil, rules: policies.map {
+                    ApprovalPolicyRule(policy: $0)
+                })
+            },
+            write: { edit in
+                guard target.editorSupported else { throw DaemonError(message: L("此版本仅可查看审批策略。")) }
+                return try await daemon.mutate(ApprovalPolicySnapshot.self, "/approval/policies/editor",
+                                               method: "PUT", body: edit, revision: revision,
+                                               approvalInstance: serverInstance)
+            },
+            preview: { request in
+                guard target.editorSupported else { throw DaemonError(message: L("此版本仅可查看审批策略。")) }
+                return try await daemon.mutateDefinitive(ApprovalPolicyPreview.self, "/approval/policies/preview",
+                                                         method: "POST", body: request, revision: revision,
+                                                         approvalInstance: serverInstance)
+            })
+    }
+
     func refreshApprovalMode() async {
         guard available, let daemon, let revision, supports(.approvalMode) else { return }
         do {

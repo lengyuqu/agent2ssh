@@ -13,10 +13,12 @@ struct CloseProtectionSummary: Equatable, Sendable {
     /// F27: file writes currently in flight. Closing/quitting warns once.
     var editorSaving: Int = 0
     var workDrafts: Int = 0
+    var approvalPolicyDraft = false
 
     var needsConfirmation: Bool {
         !sessionTitles.isEmpty || activeTransfers > 0 || broadcastInFlight
             || executionInFlight || playbookDirty || editorDirtyDrafts > 0 || editorSaving > 0 || workDrafts > 0
+            || approvalPolicyDraft
     }
 }
 
@@ -34,7 +36,8 @@ enum TerminalClosePrompt {
             playbookDirty: workspace.playbooks.store?.hasUnsavedChanges == true,
             editorDirtyDrafts: workspace.remoteEditors.dirtyDraftCount,
             editorSaving: workspace.remoteEditors.savingDraftCount,
-            workDrafts: workspace.workRecovery.activeKinds.count)
+            workDrafts: workspace.workRecovery.activeKinds.count,
+            approvalPolicyDraft: workspace.approvalPolicies.isDirtyOrWriting)
     }
 
     static func message(for summary: CloseProtectionSummary, quitting: Bool) -> (title: String, detail: String) {
@@ -66,6 +69,9 @@ enum TerminalClosePrompt {
         if summary.playbookDirty {
             lines.append(summary.workDrafts > 0 ? L("\nPlaybooks 编辑器中有未保存的草稿。")
                                                  : L("\nPlaybooks 编辑器中有未保存的草稿，关闭后将丢失。"))
+        }
+        if summary.approvalPolicyDraft {
+            lines.append(L("\n审批策略有未保存的草稿或待确认的写入。退出后将失去草稿。"))
         }
         if summary.editorSaving > 0 {
             lines.append(L("\n有 \(summary.editorSaving) 个文件正在保存，关闭或退出可能中断写入并导致结果待确认。"))

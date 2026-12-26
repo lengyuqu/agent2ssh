@@ -743,10 +743,12 @@ actor Daemon {
 
     func mutate<T: Decodable & Sendable>(
         _ type: T.Type, _ path: String, method: String, body: (any Encodable & Sendable)? = nil,
-        query: [URLQueryItem] = [], revision: UUID? = nil, timeout: TimeInterval = 8
+        query: [URLQueryItem] = [], revision: UUID? = nil, timeout: TimeInterval = 8,
+        approvalInstance: String? = nil
     ) async throws -> T {
         try await mutateInternal(type, path, method: method, body: body, query: query,
-                                 revision: revision, timeout: timeout, preserveHTTPError: false)
+                                 revision: revision, timeout: timeout, preserveHTTPError: false,
+                                 approvalInstance: approvalInstance)
     }
 
     /// A write where every HTTP error response from the daemon (including
@@ -759,10 +761,12 @@ actor Daemon {
     /// remain `resultUnknown`.
     func mutateDefinitive<T: Decodable & Sendable>(
         _ type: T.Type, _ path: String, method: String, body: (any Encodable & Sendable)? = nil,
-        query: [URLQueryItem] = [], revision: UUID? = nil, timeout: TimeInterval = 8
+        query: [URLQueryItem] = [], revision: UUID? = nil, timeout: TimeInterval = 8,
+        approvalInstance: String? = nil
     ) async throws -> T {
         try await mutateInternal(type, path, method: method, body: body, query: query,
-                                 revision: revision, timeout: timeout, preserveHTTPError: true)
+                                 revision: revision, timeout: timeout, preserveHTTPError: true,
+                                 approvalInstance: approvalInstance)
     }
 
     private func mutateInternal<T: Decodable & Sendable>(
