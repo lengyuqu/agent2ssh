@@ -9,6 +9,7 @@ try
     Replay.Verify();
     Interactions.Verify();
     LayoutTests.Verify();
+    HostDirectoryTests.Verify();
     FeatureTests.Verify();
     TerminalTransferTests.Verify();
     FileBrowserTests.Verify();

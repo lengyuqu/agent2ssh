@@ -452,14 +452,13 @@ public sealed partial class MainWindow
     private void LocatePaletteHost(HostEntry host)
     {
         SetHostSidebar(true);
-        if (!host.Matches(Search.Text, GroupName(host.Group)))
-        {
-            Search.Text = "";
-            RebuildList();
-        }
+        // Reveal the exact alias alongside the current results without rewriting the
+        // search field or the folding preference.
+        locatedHost = host.Name;
+        RebuildList();
         var row = HostList.Items.OfType<Item>().FirstOrDefault(item => item.Host.Name == host.Name);
         if (row == null) return;
-        HostList.SelectedItem = row;
+        if (!batchMode) HostList.SelectedItem = row;
         HostList.ScrollIntoView(row);
         HostList.Focus(FocusState.Programmatic);
     }
