@@ -298,6 +298,7 @@ pub(super) async fn bind(
     .collect::<Vec<_>>();
     Ok(Json(json!({
         "file_extensions": file_extensions,
+        "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
         "health": health,
         "hosts": hosts,
         "routes": permissions["routes"],
@@ -799,6 +800,7 @@ pub(super) async fn terminal(
     Extension(auth): Extension<AuthContext>,
     Path((alias, registry, instance)): Path<(String, String, Uuid)>,
     uri: Uri,
+    headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Failure> {
     require_admin(&auth)?;
@@ -823,6 +825,10 @@ pub(super) async fn terminal(
         .header(header::UPGRADE, "websocket")
         .header(header::SEC_WEBSOCKET_VERSION, "13")
         .header(header::SEC_WEBSOCKET_KEY, &key);
+    let request = match headers.get(super::TERMINAL_ROUTE_HEADER) {
+        Some(route) => request.header(super::TERMINAL_ROUTE_HEADER, route),
+        None => request,
+    };
     registration.still_selects(&target)?;
     let response = tokio::time::timeout(Duration::from_secs(15), request.send())
         .await

@@ -1791,7 +1791,7 @@ async fn health() -> Json<serde_json::Value> {
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
-                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "approval.policy_editor", "remote.workflow.non_file"],
+                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file"],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -8390,6 +8390,49 @@ fn is_trusted_cors_origin(origin: &str) -> bool {
     port_ok && matches!(host, "localhost" | "127.0.0.1")
 }
 
+const TERMINAL_ROUTE_HEADER: &str = "x-agent2ssh-terminal-route";
+
+fn terminal_target(
+    name: &str,
+    headers: &HeaderMap,
+) -> Result<
+    (agent2ssh::HostProfile, Option<agent2ssh::types::AppConfig>),
+    (StatusCode, Json<ErrorBody>),
+> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let Some(header) = headers.get(TERMINAL_ROUTE_HEADER) else {
+        return agent2ssh::session::resolve_host(name)
+            .map(|host| (host, None))
+            .map_err(|e| err(StatusCode::BAD_REQUEST, e));
+    };
+    let expected = STANDARD
+        .decode(header.as_bytes())
+        .ok()
+        .and_then(|data| {
+            serde_json::from_slice::<agent2ssh::route_binding::ExpectedRoute>(&data).ok()
+        })
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Invalid terminal route"))?;
+    let config = agent2ssh::load_config().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let changed = || {
+        (
+            StatusCode::CONFLICT,
+            Json(ErrorBody::coded(
+                "route_changed",
+                "Terminal route changed; no connection opened",
+            )),
+        )
+    };
+    agent2ssh::route_binding::validate_routes(&config, &[name.to_owned()], &[expected])
+        .map_err(|_| changed())?;
+    let host = config
+        .hosts
+        .iter()
+        .find(|h| h.name == name)
+        .cloned()
+        .ok_or_else(changed)?;
+    Ok((host, Some(config)))
+}
+
 /// Attach an interactive shell to a host over a WebSocket. Unlike the buffered
 /// REST session API, this streams raw bytes in both directions in real time
 /// (ANSI, control chars, TUI programs). Browser WebSocket handshakes use the
@@ -8398,6 +8441,7 @@ async fn terminal_attach(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Query(params): Query<TerminalParams>,
+    headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
     let tags = host_tags(&params.host);
@@ -8408,9 +8452,11 @@ async fn terminal_attach(
     if let Err(e) = reject_if_gate_paused(&source, &params.host, "terminal") {
         return e.into_response();
     }
-    let host = match agent2ssh::session::resolve_host(&params.host) {
-        Ok(host) => host,
-        Err(e) => return err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    // Recovered panes must not follow a retargeted alias between the GUI's
+    // last read and the WebSocket upgrade. Reuse the same snapshot for jumps.
+    let (host, snapshot) = match terminal_target(&params.host, &headers) {
+        Ok(pair) => pair,
+        Err(e) => return e.into_response(),
     };
     let terminal_id = match register_limited_session_for_command(
         &s,
@@ -8436,25 +8482,28 @@ async fn terminal_attach(
                 .unregister_session(&terminal_id);
         });
     })
-    .on_upgrade(move |socket| handle_terminal(socket, host, auth, tags, source, s, terminal_id))
+    .on_upgrade(move |socket| {
+        handle_terminal(socket, host, snapshot, auth, tags, source, s, terminal_id)
+    })
 }
 
 async fn handle_terminal(
     socket: axum::extract::ws::WebSocket,
     host: agent2ssh::HostProfile,
+    snapshot: Option<agent2ssh::types::AppConfig>,
     auth: AuthContext,
     tags: Vec<String>,
     source: String,
     state: AppState,
     terminal_id: Uuid,
 ) {
-    use agent2ssh::embedded_ssh::{spawn_terminal_with_attachment, TerminalCommand, TerminalEvent};
+    use agent2ssh::embedded_ssh::{spawn_terminal_bound, TerminalCommand, TerminalEvent};
     use axum::extract::ws::Message;
     use futures_util::{SinkExt, StreamExt};
     let host_name = host.name.clone();
     let (attachment_tx, mut attachment_rx) = tokio::sync::oneshot::channel();
     let (terminal_tx, terminal_rx) =
-        spawn_terminal_with_attachment(host.clone(), 80, 24, Some(attachment_tx));
+        spawn_terminal_bound(host.clone(), 80, 24, Some(attachment_tx), snapshot);
     let mut recorder = if agent2ssh::load_recording_config().enabled {
         match agent2ssh::Recorder::new(&host_name, 80, 24) {
             Ok(recorder) => Some(recorder),

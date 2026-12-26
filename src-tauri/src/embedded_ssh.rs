@@ -2986,7 +2986,8 @@ pub fn spawn_terminal_with_attachment(
     spawn_terminal_bound(host, initial_cols, initial_rows, attachment, None)
 }
 
-pub(crate) fn spawn_terminal_bound(
+/// Open the transport and its jump/proxy chain using the same reviewed snapshot.
+pub fn spawn_terminal_bound(
     host: HostProfile,
     initial_cols: u32,
     initial_rows: u32,
