@@ -1108,6 +1108,9 @@ enum SecretsCommands {
     /// requires reverting references to the bare $agent2ssh-secret$ marker
     /// first — see the configuration guide.
     Retag {
+        /// Read a legacy store password from redirected standard input only for a confirmed retag.
+        #[arg(long, requires = "confirm")]
+        password_stdin: bool,
         /// Refuse if the configuration pair changed since the JSON preview.
         #[arg(long, requires = "confirm")]
         expected_revision: Option<String>,
@@ -2475,6 +2478,7 @@ async fn async_main() -> Result<()> {
     if let Commands::Secrets {
         command:
             SecretsCommands::Retag {
+                password_stdin,
                 confirm,
                 json,
                 expected_revision,
@@ -2483,6 +2487,16 @@ async fn async_main() -> Result<()> {
     {
         anyhow::ensure!(cli.daemon.is_none(), "retag is local only");
         if *confirm {
+            if *password_stdin {
+                let password = read_redirected_host_secret()?;
+                agent2ssh::secrets::unlock_with_intent(
+                    &password,
+                    agent2ssh::secrets::UnlockIntent::Unlock,
+                )
+                .map_err(|_| {
+                    anyhow::anyhow!("credential store is locked; check the legacy password")
+                })?;
+            }
             let message = agent2ssh::retag::apply_reviewed(expected_revision.as_deref())?;
             if *json {
                 println!(

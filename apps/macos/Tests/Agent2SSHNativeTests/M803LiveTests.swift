@@ -172,6 +172,30 @@ struct M803LiveTests {
         #expect(preview.legacyEntries.isEmpty)
     }
 
+    @Test func realLegacyStoreOnlyChangesAfterReviewedConfirmation() async throws {
+        let directory = try fixtureRoot().appending(path: "legacy", directoryHint: .isDirectory)
+        let files = ["hosts.json", "secrets.enc"].map { directory.appending(path: $0) }
+        let before = try files.map { try Data(contentsOf: $0) }
+        var env = environment
+        let password = try #require(env.removeValue(forKey: "AGENT2SSH_M803_LEGACY_PASSWORD"))
+        env["AGENT2SSH_CONFIG_DIR"] = directory.path
+        env["AGENT2SSH_SECRETS_BACKEND"] = "encrypted"
+        env["AGENT2SSH_AUTO_UNLOCK"] = "0"
+        let helper = DaemonManagementCLI(settings: try DaemonSettings(environment: env), environment: env)
+        let cli = OfflineMaintenanceCLI(helper: helper)
+        let plan = try await cli.retagPreview()
+        #expect(plan.upgradableRefs == 1)
+        #expect(try files.map { try Data(contentsOf: $0) } == before)
+        await #expect(throws: OfflineMaintenanceCLI.Issue.locked) { try await cli.applyRetag(plan) }
+        await #expect(throws: OfflineMaintenanceCLI.Issue.locked) {
+            try await cli.applyRetag(plan, legacyPassword: "incorrect-synthetic-password")
+        }
+        #expect(try files.map { try Data(contentsOf: $0) } == before)
+        try await cli.applyRetag(plan, legacyPassword: password)
+        let changed = try await cli.retagPreview()
+        #expect(changed.legacyEntries.isEmpty && changed.upgradableRefs == 0)
+    }
+
     private func fixtureRoot() throws -> URL {
         let path = try #require(environment["AGENT2SSH_M803_ROOT"])
         try #require(path.hasPrefix("/private/tmp/a8-03-"))

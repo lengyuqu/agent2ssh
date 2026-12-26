@@ -48,7 +48,7 @@ struct OfflineMaintenanceCLI: Sendable {
             case .outputExists: L("目标文件已存在。请选择新文件名。")
             case .backupAuthentication: L("无法验证此备份。请核对加密口令和备份文件。")
             case .backupIO: L("无法读取备份或保存解密文件。请检查文件和目录权限。")
-            case .locked: L("凭据库仍锁定。请先解锁本机凭据库，再重新检查。")
+            case .locked: L("凭据库仍锁定。请重新检查并填写旧库主密码。")
             case .noCredentialStore: L("此配置目录没有需要检查的凭据库。")
             case .previewUnavailable: L("无法读取旧凭据迁移预览。请核对配置和凭据库。")
             case .exportUnavailable: L("无法导出命令补全脚本。请检查保存位置和权限。")
@@ -106,12 +106,17 @@ struct OfflineMaintenanceCLI: Sendable {
         return preview
     }
 
-    func applyRetag(_ plan: RetagPreview) async throws {
+    func applyRetag(_ plan: RetagPreview, legacyPassword: String = "") async throws {
         guard let revision = plan.revision, !revision.isEmpty, plan.legacyEntries.count + plan.upgradableRefs > 0 else {
             throw Issue.unsupported
         }
         struct Receipt: Decodable { let applied: Bool }
-        let result = try await run(["secrets","retag","--confirm","--expected-revision",revision,"--json"], timeout: 45)
+        // The confirmation runs in a fresh CLI process. Respect the profile's
+        // normal auto-unlock preference. Only use stdin for manual legacy stores.
+        let input = legacyPassword.isEmpty ? nil : Data(legacyPassword.utf8)
+        var arguments = ["secrets", "retag", "--confirm", "--expected-revision", revision, "--json"]
+        if input != nil { arguments.append("--password-stdin") }
+        let result = try await run(arguments, confirmedRetag: true, input: input, timeout: 45)
         guard result.exitStatus == 0 else {
             let reason = String(decoding: result.stderr, as: UTF8.self)
             if reason.contains("changed since preview") { throw Issue.changed }
@@ -141,19 +146,19 @@ struct OfflineMaintenanceCLI: Sendable {
     }
 
     private func run(_ arguments: [String], secret: (String, String)? = nil,
-                     timeout: TimeInterval) async throws -> RemoteDaemonProcessResult {
+                     confirmedRetag: Bool = false, input: Data? = nil, timeout: TimeInterval) async throws -> RemoteDaemonProcessResult {
         try await Task.detached(priority: .userInitiated) {
             var environment = helper.environment
             // Routine offline commands must not trigger startup migration of
             // unrelated plaintext entries through automatic or env unlock.
             environment.removeValue(forKey: "AGENT2SSH_MASTER_PASSWORD")
             environment.removeValue(forKey: "AGENT2SSH_SYNC_PASSWORD")
-            environment["AGENT2SSH_AUTO_UNLOCK"] = "0"
+            if !confirmedRetag || input != nil { environment["AGENT2SSH_AUTO_UNLOCK"] = "0" }
             if let (name, value) = secret { environment[name] = value }
 
             let result: RemoteDaemonProcessResult
             do {
-                result = try helper.runner.run(helper.settings.cli, arguments, environment, timeout)
+                result = try helper.runner.run(helper.settings.cli, arguments, environment, timeout, input: input)
             } catch RemoteDaemonIssue.missingHelper {
                 throw Issue.missingHelper
             } catch {

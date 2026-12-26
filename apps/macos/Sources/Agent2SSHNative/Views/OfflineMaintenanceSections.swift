@@ -8,6 +8,7 @@ struct OfflineMaintenanceSections: View {
     @State private var shell: OfflineMaintenanceCLI.CompletionShell = .zsh
     @State private var retag: OfflineMaintenanceCLI.RetagPreview?
     @State private var reviewingRetag = false
+    @State private var legacyPassword = ""
     @State private var busy = false
     @State private var error: String?
     @State private var notice: String?
@@ -38,6 +39,7 @@ struct OfflineMaintenanceSections: View {
         Section(L("旧凭据迁移预览")) {
             Button(L("检查旧凭据…")) {
                 retag = nil
+                legacyPassword = ""
                 operate { retag = try await $0.retagPreview() }
             }
             .accessibilityIdentifier("maintenance-retag-preview")
@@ -45,14 +47,19 @@ struct OfflineMaintenanceSections: View {
                 Text(L("旧凭据条目 \(retag.legacyEntries.count) · 可升级引用 \(retag.upgradableRefs) · 缺失凭据引用 \(retag.unresolved)"))
                     .accessibilityIdentifier("maintenance-retag-result")
                 if retag.revision != nil && (retag.upgradableRefs > 0 || !retag.legacyEntries.isEmpty) {
+                    SecureField(L("旧库主密码（自动解锁时留空）"), text: $legacyPassword)
+                        .accessibilityIdentifier("maintenance-retag-password")
+                        .onDisappear { legacyPassword = "" }
                     Button(L("迁移旧凭据…")) { reviewingRetag = true }
                         .accessibilityIdentifier("maintenance-retag-review")
                         .alert(L("确认迁移旧凭据？"), isPresented: $reviewingRetag) {
-                            Button(L("取消"), role: .cancel) {}
+                            Button(L("取消"), role: .cancel) { legacyPassword = "" }
                             Button(L("确认迁移")) {
+                                let password = legacyPassword
+                                legacyPassword = ""
                                 self.retag = nil
                                 operate { cli in
-                                    try await cli.applyRetag(retag)
+                                    try await cli.applyRetag(retag, legacyPassword: password)
                                     notice = L("已完成旧凭据迁移。请重新检查状态。")
                                 }
                             }

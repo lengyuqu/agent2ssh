@@ -59,6 +59,32 @@ def seed_backup(endpoint, root, stack):
     return source, password
 
 
+def seed_legacy_credential(helpers, root, environment):
+    # An isolated, offline legacy profile. Never mutate the running fixture's vault.
+    directory = root / "legacy"
+    directory.mkdir(mode=0o700)
+    master = secrets.token_urlsafe(24)
+    marker = secrets.token_urlsafe(18)
+    env = environment | {"AGENT2SSH_CONFIG_DIR": str(directory), "AGENT2SSH_SECRETS_BACKEND": "encrypted",
+                         "AGENT2SSH_AUTO_UNLOCK": "0"}
+    cli = helpers / "agent2ssh"
+    subprocess.run([cli, "secrets", "set-password"], input=(master+"\n").encode(),
+                   env=env, capture_output=True, check=True, timeout=12)
+    subprocess.run([cli, "host", "add", "legacy", "--host", "127.0.0.1", "--password-stdin"],
+                   input=marker.encode(), env=env | {"AGENT2SSH_MASTER_PASSWORD": master},
+                   capture_output=True, check=True, timeout=12)
+    hosts = directory / "hosts.json"
+    vault = directory / "secrets.enc"
+    rows = json.loads(hosts.read_text())
+    rows["hosts"][0]["password"] = "$agent2ssh-secret$"
+    hosts.write_text(json.dumps(rows))
+    store = json.loads(vault.read_text())
+    for item in store["entries"].values():
+        item["tag"] = ""
+    vault.write_text(json.dumps(store))
+    return master
+
+
 def exercise(helpers):
     # Reuse the existing two-daemon fixture on loopback, with port forwarding
     # enabled only for these short-lived sshd instances.
@@ -100,6 +126,7 @@ def exercise(helpers):
         backup, password = seed_backup(local, root, stack)
         env = local.env | {
             "AGENT2SSH_M803_ROOT": str(root),
+            "AGENT2SSH_M803_LEGACY_PASSWORD": seed_legacy_credential(helpers, root, local.env),
             "AGENT2SSH_M803_TARGET_PORT": str(target.server_port),
             "AGENT2SSH_M803_APPROVAL_PORT": str(approval_port),
             "AGENT2SSH_M803_STALE_ADDR": stale.addr,
@@ -116,6 +143,9 @@ def exercise(helpers):
         assert len(peer.request("/forwards")) == 4
         assert not (stale.profile / "daemon.pid").exists()
         assert not (stale.profile / "daemon.instance.json").exists()
+        legacy = root / "legacy"
+        assert json.loads((legacy / "hosts.json").read_text())["hosts"][0]["password"].startswith("$agent2ssh-secret$:")
+        print("PASS legacy store preview, locked/wrong password refusal, confirmed local stdin migration")
         print("PASS isolated sidecars, native batch forwarding and approvals, stale recovery, offline backup and completions")
 
 
