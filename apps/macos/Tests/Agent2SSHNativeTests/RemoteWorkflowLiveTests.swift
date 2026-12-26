@@ -14,7 +14,7 @@ struct RemoteWorkflowLiveTests {
         let local = Daemon(settings: settings)
         let health = try await local.prepare()
         let localRevision = try #require(health.revision)
-        let localHosts = try await local.get([Host].self, "/hosts", revision: localRevision)
+        let localHosts = try await local.get([Agent2SSHNative.Host].self, "/hosts", revision: localRevision)
         let registry = try await cli.registry()
         let (remote, binding) = try await local.bindRemoteWorkflow(alias: "qa-peer",
                                                                   registry: registry.revision,
@@ -60,11 +60,11 @@ struct RemoteWorkflowLiveTests {
                                                        localPath: target.path, transferId: UUID()))
         let bytes = try Data(contentsOf: target)
         #expect(bytes == (try Data(contentsOf: peer.appending(path: "bytes 远程.bin"))))
-        #expect(copied.bytes == bytes.count)
+        #expect(copied.bytes == UInt64(bytes.count))
         let uploaded = try await files.run(FileRequest(operation: .upload,
                                                          path: peer.appending(path: "native-upload.bin").path,
                                                          localPath: target.path, transferId: UUID()))
-        #expect(uploaded.bytes == bytes.count)
+        #expect(uploaded.bytes == UInt64(bytes.count))
         #expect(try Data(contentsOf: peer.appending(path: "native-upload.bin")) == bytes)
 
         let names = ["poc", "poc-b"]

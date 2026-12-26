@@ -4169,3 +4169,5 @@
 "远程主机路由不可用。请刷新服务并重新选择主机。" = "The remote SSH route is unavailable. Refresh the service and select the host again.";
 "远程服务主机别名重复。请在该服务核对主机配置。" = "The remote service returned duplicate host aliases. Check the host configuration on that service.";
 "本机源文件已变化。请重新选择上传。" = "The local source file changed. Select it again to upload.";
+"请在所选远程服务核对并处理审批。" = "Review and handle the approval on the selected remote service.";
+"「%@」的远程 SSH 路由或访问范围已变化，请重新连接。" = "The remote SSH route or access scope for %@ changed. Reconnect to continue.";

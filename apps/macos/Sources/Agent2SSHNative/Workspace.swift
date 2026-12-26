@@ -359,7 +359,16 @@ final class Workspace {
     }
 
     private func adoptRemoteInventory(_ inventory: RemoteWorkflowInventory) throws {
-        remoteRoutes = try inventory.hostRoutes()
+        let latestRoutes = try inventory.hostRoutes()
+        for session in tabs.live {
+            let before = remoteRoutes[session.host].map(RemoteEditorRoutePayload.init)
+            let after = latestRoutes[session.host].map(RemoteEditorRoutePayload.init)
+            if !inventory.hosts.contains(where: session.matches) || before != after {
+                session.close()
+                noteError(L("「\(session.host)」的远程 SSH 路由或访问范围已变化，请重新连接。"))
+            }
+        }
+        remoteRoutes = latestRoutes
         hosts = inventory.hosts.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         if let selected, !hosts.contains(where: { $0.name == selected }) { self.selected = nil }
         hostsLoaded = true

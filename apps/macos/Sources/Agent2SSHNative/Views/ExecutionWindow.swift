@@ -711,6 +711,9 @@ private struct ApprovalBanner: View {
     }
 
     private var detail: String {
+        if model.sshOnly {
+            return L("请在所选远程服务核对并处理审批。")
+        }
         var lines = [String]()
         if isPredicted {
             lines.append(L("这是按风险与策略得出的预判；协议没有把审批卡与具体执行请求关联的字段，所以无法确认某一条就是本次执行的。"))
@@ -811,7 +814,7 @@ private struct ExecutionSinglePane: View {
                 if model.showAdvanced { advancedFields }
                 ApprovalBanner(model: model, targets: Set([model.singleTarget.hostName].compactMap { $0 }))
                 SingleResultView(run: model.singleRun, currentTarget: model.singleTarget,
-                                 currentCommand: model.singleCommand)
+                                 currentCommand: model.singleCommand, remote: model.sshOnly)
             }
             .padding(14)
         }
@@ -973,6 +976,7 @@ private struct SingleResultView: View {
     let run: SingleRun?
     let currentTarget: SingleTarget
     let currentCommand: String
+    let remote: Bool
     @State private var copied = false
 
     var body: some View {
@@ -1014,7 +1018,9 @@ private struct SingleResultView: View {
                     .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityIdentifier("exec-result-progress")
                 }
-                if let detail = run.phase.detail, !run.phase.isActive || run.phase == .awaitingApproval || run.phase == .running {
+                let detail = remote && run.phase == .awaitingApproval
+                    ? L("请在所选远程服务核对并处理审批。") : run.phase.detail
+                if let detail, !run.phase.isActive || run.phase == .awaitingApproval || run.phase == .running {
                     Text(detail).font(.caption).foregroundStyle(run.phase.isFailure ? .red : .secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
