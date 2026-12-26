@@ -4259,6 +4259,6 @@
 "无匹配项" = "No matches";
 
 "文件传输已暂停。" = "The file transfer is paused.";
-"已刷新传输目录。请重新选择文件并确认目标。" = "Transfer folders are refreshing. Select the files again and confirm the destination.";
+"请重新选择文件并确认目标。" = "Select the files again and confirm the destination.";
 "刷新目录后重新选择文件并确认目标。" = "Refresh the folders, then select the files again and confirm the destination.";
 "刷新目录" = "Refresh folders";

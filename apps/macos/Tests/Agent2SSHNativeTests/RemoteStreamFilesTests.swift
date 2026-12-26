@@ -18,15 +18,16 @@ struct RemoteStreamFilesTests {
                                    transferId: UUID(), replace: false)
         let peer = SimulatedStream(contents: data, privatePath: path.path, loseSecondPage: true)
         let client = RemoteStreamFiles()
+        let exchange: RemoteStreamFiles.Exchange = { try await peer.exchange($0) }
         do {
-            _ = try await client.run(transfer, route: expectedRoute, exchange: peer.exchange)
+            _ = try await client.run(transfer, route: expectedRoute, exchange: exchange)
             Issue.record("The lost reply should require verification")
         } catch let error as DaemonError {
             #expect(error.kind == .resultUnknown)
         }
-        if case .staged = try await client.verify(try #require(transfer.transferId), exchange: peer.exchange) {}
+        if case .staged = try await client.verify(try #require(transfer.transferId), exchange: exchange) {}
         else { Issue.record("The staged file should be available to resume") }
-        let receipt = try await client.run(transfer, route: expectedRoute, exchange: peer.exchange)
+        let receipt = try await client.run(transfer, route: expectedRoute, exchange: exchange)
         let confirmed = UInt64(RemoteStreamFiles.pageSize * 2)
         #expect(receipt.resumedFrom == confirmed)
         #expect(receipt.bytes == UInt64(data.count) - confirmed)
@@ -42,7 +43,7 @@ struct RemoteStreamFilesTests {
                                   transferId: UUID(), replace: false)
         let peer = SimulatedStream(contents: data, privatePath: dest.path)
         let client = RemoteStreamFiles()
-        let result = try await client.run(request, route: expectedRoute, exchange: peer.exchange)
+        let result = try await client.run(request, route: expectedRoute) { try await peer.exchange($0) }
         #expect(result.bytes == UInt64(data.count))
         #expect(try Data(contentsOf: dest) == data)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [dest.lastPathComponent])
@@ -55,7 +56,7 @@ struct RemoteStreamFilesTests {
         replacement.replace = true
         replacement.transferId = UUID()
         await #expect(throws: DaemonError.self) {
-            _ = try await client.run(replacement, route: expectedRoute, exchange: racing.exchange)
+            _ = try await client.run(replacement, route: expectedRoute) { try await racing.exchange($0) }
         }
         #expect(try Data(contentsOf: dest) == external)
     }
@@ -92,7 +93,8 @@ private actor SimulatedStream {
             return reply()
         case .uploadChunk:
             let offset = try #require(request.offset)
-            let data = try #require(Data(base64Encoded: try #require(request.contentBase64)))
+            let encoded = try #require(request.contentBase64)
+            let data = try #require(Data(base64Encoded: encoded))
             #expect(offset == cursor)
             #expect(data.count <= RemoteStreamFiles.pageSize)
             #expect(data == contents[Int(offset)..<(Int(offset) + data.count)])
