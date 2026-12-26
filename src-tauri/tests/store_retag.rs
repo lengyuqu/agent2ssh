@@ -672,3 +672,51 @@ fn retag_copes_with_a_passphrase_and_a_proxy_reference() {
         );
     });
 }
+
+#[test]
+#[serial_test::serial]
+fn desktop_preview_rejects_stale_configuration_without_migrating_it() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    make_legacy(dir.path());
+    let preview = || {
+        let result = run(dir.path(), &["secrets", "retag", "--json"], None, true);
+        assert!(result.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        report["revision"].as_str().unwrap().to_owned()
+    };
+    let confirm = |revision: &str| {
+        run(
+            dir.path(),
+            &[
+                "secrets",
+                "retag",
+                "--confirm",
+                "--expected-revision",
+                revision,
+                "--json",
+            ],
+            None,
+            true,
+        )
+    };
+    let old = preview();
+    let hosts = dir.path().join("hosts.json");
+    let secrets = dir.path().join("secrets.enc");
+    let mut changed = fs::read(&hosts).unwrap();
+    let original = fs::read(&secrets).unwrap();
+    changed.push(b'\n');
+    fs::write(&hosts, &changed).unwrap();
+    let denied = confirm(&old);
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("changed since preview"));
+    assert_eq!(fs::read(&hosts).unwrap(), changed);
+    assert_eq!(fs::read(&secrets).unwrap(), original);
+    let applied = confirm(&preview());
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    assert_fully_tagged(dir.path());
+}
