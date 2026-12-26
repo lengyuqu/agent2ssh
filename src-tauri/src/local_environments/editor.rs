@@ -49,6 +49,8 @@ pub enum EditError {
     Conflict,
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    Definition(String),
     #[error(transparent)]
     File(#[from] anyhow::Error),
 }
@@ -58,7 +60,7 @@ impl EditError {
         match self {
             Self::ProfileChanged => "profile_changed",
             Self::Conflict => "conflict",
-            Self::Invalid(_) => "invalid",
+            Self::Invalid(_) | Self::Definition(_) => "invalid",
             Self::File(_) => "file_error",
         }
     }
@@ -339,7 +341,7 @@ fn edit_file(
                     );
                 }
             }
-            validate(definition.clone()).map_err(EditError::Invalid)?;
+            validate(definition.clone()).map_err(EditError::Definition)?;
             if destination.is_some() && destination != origin {
                 return Err(EditError::Invalid(format!(
                     "environment '{edited_id}' already exists"

@@ -376,6 +376,7 @@ final class Workspace {
         hostRevision = binding.health.revision
         revision = binding.health.revision
         daemonHealth = binding.health
+        remoteApprovalRecoveryOrigin = binding.management == true ? binding.approvalRecoveryOrigin : nil
         available = true
         syncedAt = .now
         lastOnlineAt = .now
@@ -384,6 +385,8 @@ final class Workspace {
         configureRemoteOperations(binding.nonFile == true)
         configureRemoteManagement(binding.management == true, sensitive: binding.privateManagement == true, health: binding.health)
         configureAdvancedWorkflow(binding.advanced == true)
+        configureRemoteServiceManagement(binding.serviceManagement == true,
+                                         trusted: binding.trustedServiceManagement == true, health: binding.health)
     }
 
     private func configureAdvancedWorkflow(_ permitted: Bool) {
@@ -406,6 +409,26 @@ final class Workspace {
     var canUseIndependentFileTools: Bool {
         remoteServiceName == nil ? remoteWorkflow.active == nil : supportsShared("remote.workflow.advanced")
 
+    }
+
+    private(set) var remoteServiceTransportTrusted = false
+    var remoteApprovalRecoveryRequested = false
+    private var remoteApprovalRecoveryOrigin: String?
+
+    private func configureRemoteServiceManagement(_ allowed: Bool, trusted: Bool, health: Health) {
+        let capabilities: Set<String> = ["remote.workflow.service_management", "containers.discover",
+                                         "containers.capture-target", "netcatty.import", "netcatty.incremental"]
+        var updated = hostCapabilities.subtracting(capabilities)
+        if allowed, health.supports("remote.workflow.service_management") {
+            updated.formUnion(capabilities.intersection(health.capabilities ?? []))
+        }
+        if hostCapabilities != updated { hostCapabilities = updated }
+        remoteServiceTransportTrusted = allowed && trusted
+        if updated.contains("remote.workflow.service_management"), let revision {
+            containers.bind(self, revision: revision, capabilities: updated)
+        } else {
+            containers.reset()
+        }
     }
 
     var remoteManagementSupported: Bool { hostCapabilities.contains("remote.workflow.management") }
@@ -486,6 +509,8 @@ final class Workspace {
         configureRemoteOperations(inventory.nonFile == true)
         configureAdvancedWorkflow(inventory.advanced == true)
         configureRemoteManagement(inventory.management == true, sensitive: inventory.privateManagement == true, health: current)
+        configureRemoteServiceManagement(inventory.serviceManagement == true,
+                                         trusted: inventory.trustedServiceManagement == true, health: current)
         syncedAt = .now
         lastOnlineAt = .now
     }
@@ -1476,7 +1501,8 @@ final class Workspace {
         guard available, remoteServiceName == nil || remoteManagementSupported,
               let health = daemonHealth else { return nil }
         return ApprovalPolicyTarget(generation: instanceToken, directory: health.configDir,
-                                    editorSupported: health.supports("approval.policy_editor"))
+                                    editorSupported: health.supports("approval.policy_editor"),
+                                    recoveryOrigin: remoteApprovalRecoveryOrigin)
     }
 
     var approvalPolicyClient: ApprovalPolicyClient? {
@@ -1914,11 +1940,10 @@ final class Workspace {
     }
 
     func configureWorkRecovery(profile: URL?, remoteKey: String? = nil) {
-        workRecovery.configure(profile: profile, remoteKey: remoteKey)
-        if remoteKey == nil, remoteServiceName == nil {
-            workRecovery.observe(.approvalPolicy) { [weak self] in
-                self?.approvalPolicies.workDraft.map(WorkRecoveryRecord.Payload.approvalPolicy)
-            }
+        workRecovery.configure(profile: profile, remoteKey: remoteKey, approvalOrigin: remoteApprovalRecoveryOrigin)
+        workRecovery.observe(.approvalPolicy) { [weak self] in
+            guard let self, remoteServiceName == nil || remoteApprovalRecoveryOrigin != nil else { return nil }
+            return approvalPolicies.workDraft.map(WorkRecoveryRecord.Payload.approvalPolicy)
         }
         workRecovery.observe(.terminal) { [weak self] in
             guard let self else { return nil }
@@ -1937,10 +1962,16 @@ final class Workspace {
             return true
         case .single, .batch: return execution.restore(record, show: showWindows)
         case .approvalPolicy(let draft):
-            guard remoteServiceName == nil, approvalPolicies.canRestoreWorkDraft,
-                  (try? draft.validate()) != nil, workRecovery.activate(record) else { return false }
+            guard approvalPolicies.canRestoreWorkDraft, (try? draft.validate()) != nil,
+                  remoteServiceName == nil || approvalPolicyTarget?.editorSupported == true,
+                  draft.remoteOrigin == remoteApprovalRecoveryOrigin,
+                  workRecovery.activate(record) else { return false }
             approvalPolicies.restore(draft)
-            settingsSection = .review
+            if remoteServiceName == nil {
+                settingsSection = .review
+            } else {
+                remoteApprovalRecoveryRequested = true
+            }
             if let client = approvalPolicyClient {
                 Task { await approvalPolicies.reload(client) }
             }
@@ -2870,7 +2901,7 @@ final class Workspace {
         "/passphrase-cache/\(DaemonSettings.pathSegment(host))"
     }
 
-    private func managementService(_ supported: Bool, revision: UUID?) throws -> (Daemon, UUID) {
+    func managementService(_ supported: Bool, revision: UUID?) throws -> (Daemon, UUID) {
         guard supported, let daemon, let revision, revision == self.revision else {
             throw DaemonError(message: L("此操作暂不可用。请刷新本地服务。"))
         }
@@ -3395,7 +3426,7 @@ extension Workspace: ContainerService {
     func containerRuntimes() async throws -> ContainerRuntimesResponse {
         let (daemon, revision) = try containerService()
         return try await daemon.get(ContainerRuntimesResponse.self, "/containers/runtimes",
-                                    revision: revision, timeout: 25)
+                                    revision: revision, timeout: remoteServiceName == nil ? 25 : 65)
     }
 
     func containers(includeStopped: Bool, runtime: String?) async throws -> ContainersResponse {
@@ -3405,7 +3436,7 @@ extension Workspace: ContainerService {
             query.append(URLQueryItem(name: "runtime", value: runtime))
         }
         return try await daemon.get(ContainersResponse.self, "/containers", query: query,
-                                    revision: revision, timeout: 30)
+                                    revision: revision, timeout: remoteServiceName == nil ? 30 : 65)
     }
 
     func startContainerService(runtime: String?) async throws -> ContainerServiceStart {

@@ -13,10 +13,13 @@ struct RemoteWorkflowBinding: Decodable, Sendable {
     let files: Bool
     var management: Bool? = nil
     var privateManagement: Bool? = nil
+    var serviceManagement: Bool? = nil
+    var trustedServiceManagement: Bool? = nil
     var nonFile: Bool? = nil
     var advanced: Bool? = nil
     var terminalBoundRoute: Bool? = nil
     var fileExtensions: [String]? = nil
+    var approvalRecoveryOrigin: String? = nil
 }
 
 struct RemoteWorkflowInventory: Decodable, Sendable {
@@ -30,6 +33,8 @@ struct RemoteWorkflowInventory: Decodable, Sendable {
     let routes: [Route]
     var management: Bool? = nil
     var privateManagement: Bool? = nil
+    var serviceManagement: Bool? = nil
+    var trustedServiceManagement: Bool? = nil
     var nonFile: Bool? = nil
     var advanced: Bool? = nil
 

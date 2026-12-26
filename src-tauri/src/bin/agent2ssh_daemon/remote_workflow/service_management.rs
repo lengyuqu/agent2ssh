@@ -31,11 +31,9 @@ impl Operation {
 pub(super) fn trusted_transport(target: &Target) -> bool {
     target.url.scheme() == "https"
         || target.url.host_str().is_some_and(|host| {
-            host == "localhost"
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|address| address.is_loopback())
+            host.trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
         })
 }
 
@@ -184,9 +182,14 @@ fn require_bound_admin(auth: &AuthContext, headers: &HeaderMap) -> Result<(), Fa
 }
 
 fn environment_error(error: EditError) -> Failure {
+    // The registry's field validator excludes prelude bodies and variable
+    // values from diagnostics. Parse errors can contain full TOML lines.
+    if let EditError::Definition(ref message) = error {
+        return coded(StatusCode::BAD_REQUEST, error.code(), message);
+    }
     let (status, message) = match error {
         EditError::Conflict => (StatusCode::CONFLICT, "The service environment file changed. Refresh before editing."),
-        EditError::Invalid(_) => (StatusCode::BAD_REQUEST, "Invalid environment definition or environment file. Check the fields and the selected service's configuration."),
+        EditError::Invalid(_) | EditError::Definition(_) => (StatusCode::BAD_REQUEST, "Invalid environment definition or environment file. Check the fields and the selected service's configuration."),
         EditError::ProfileChanged => (StatusCode::CONFLICT, "The service profile changed."),
         EditError::File(_) => (StatusCode::INTERNAL_SERVER_ERROR, "The service could not access environments.toml."),
     };

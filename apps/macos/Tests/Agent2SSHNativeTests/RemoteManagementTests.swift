@@ -37,7 +37,8 @@ struct RemoteManagementTests {
         let revision = try #require(peer.hostRevision)
         #expect(peer.remoteManagementSupported && peer.canWriteHosts)
         #expect(peer.credentials.status == nil)
-        #expect(!peer.canManageKeys && !peer.canImportNetcatty)
+        #expect(!peer.canManageKeys)
+        #expect(peer.canImportNetcatty == peer.remoteServiceManagementSupported)
 
         let original = try #require(peer.hosts.first(where: { $0.name == "poc" }))
         let localSource = try #require(local.daemonConfigDir)

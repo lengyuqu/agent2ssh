@@ -51,7 +51,9 @@ struct WorkRecoveryRecord: NativeRecoveryRecord, Equatable {
         switch payload {
         case .terminal(let state): try state.validate()
         case .approvalPolicy(let draft):
-            guard source == "local" else { throw FileDraftRecoveryError.corrupt }
+            guard (source == "local") == (draft.remoteOrigin == nil) else {
+                throw FileDraftRecoveryError.corrupt
+            }
             try draft.validate()
         default: break
         }
@@ -65,10 +67,12 @@ struct ApprovalPolicyWorkDraft: Codable, Equatable, Sendable {
     let rows: [ApprovalPolicyRow]
     let selected: UUID?
     let editor: ApprovalPolicyEditorDraft?
+    var remoteOrigin: String? = nil
 
     func validate() throws {
         let ids = Set(rows.map(\.id))
         guard !directory.isEmpty, snapshot.revision?.isEmpty == false, ids.count == rows.count,
+              remoteOrigin.map({ $0.utf8.count == 64 && $0.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }) ?? true,
               selected.map(ids.contains) ?? true, editor?.rowID.map(ids.contains) ?? true,
               editor.map({ $0.source == snapshot.source }) ?? true else {
             throw FileDraftRecoveryError.corrupt
@@ -187,6 +191,7 @@ final class WorkRecovery {
 
     @ObservationIgnored private var writer: NativeRecoveryWriter<WorkRecoveryRecord>?
     @ObservationIgnored private var source = "local"
+    @ObservationIgnored private var approvalOrigin: String?
     @ObservationIgnored private var bindings: [WorkRecoveryRecord.Kind: Binding] = [:]
     @ObservationIgnored private var active: [WorkRecoveryRecord.Kind: WorkRecoveryRecord] = [:]
     @ObservationIgnored private var failures: [UUID: String] = [:]
@@ -200,9 +205,10 @@ final class WorkRecovery {
 
     init(now: @escaping () -> Date = Date.init) { self.now = now }
 
-    func configure(profile: URL?, remoteKey: String? = nil) {
+    func configure(profile: URL?, remoteKey: String? = nil, approvalOrigin: String? = nil) {
         guard writer == nil, let profile else { return }
         self.profile = profile.resolvingSymlinksInPath()
+        self.approvalOrigin = approvalOrigin
         if let remoteKey {
             let digest = SHA256.hash(data: Data(remoteKey.utf8))
             source = "remote-" + digest.map { String(format: "%02x", $0) }.joined()
@@ -221,7 +227,11 @@ final class WorkRecovery {
         switch result {
         case .success(let contents):
             let activeIDs = Set(active.values.map(\.id))
-            records = contents.records.filter { $0.source == source && !activeIDs.contains($0.id) }
+            records = contents.records.filter { record in
+                guard record.source == source, !activeIDs.contains(record.id) else { return false }
+                if case .approvalPolicy(let draft) = record.payload { return draft.remoteOrigin == approvalOrigin }
+                return true
+            }
             unreadable = contents.unreadable + contents.records.filter { $0.source != source }.count
         case .failure:
             readIssue = L("无法读取工作草稿恢复副本。")
