@@ -726,6 +726,7 @@ struct ManagedTransfersView: View {
             if let hash = row.sha256 { Text("SHA-256 " + hash).font(.caption2.monospaced()).textSelection(.enabled) }
             if let error = row.error { Text(error).font(.caption).foregroundStyle(.orange) }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("managed-transfer-" + row.id.uuidString)
     }
 
