@@ -171,7 +171,8 @@ struct M506BinaryFileTests {
         #expect(BinaryFileIO.isAmbiguousSFTPFailure(
             DaemonError(message: "SFTP rename reply lost", status: 400, kind: .response)))
         #expect(!BinaryFileIO.isAmbiguousSFTPFailure(
-            DaemonError(message: "remote file content conflict: /tmp/file", status: 400, kind: .response)))
+            DaemonError(message: "SFTP write '/tmp/file': remote file content conflict: /tmp/file",
+                        status: 400, kind: .response, code: "sftp_conflict")))
         #expect(!BinaryFileIO.isAmbiguousSFTPFailure(
             DaemonError(message: "target route changed", status: 409, kind: .response, code: "route_changed")))
     }

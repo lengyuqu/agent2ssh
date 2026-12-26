@@ -118,12 +118,10 @@ enum BinaryFileIO {
 
     static func isAmbiguousSFTPFailure(_ error: DaemonError) -> Bool {
         guard error.kind == .response, error.status == 400, !error.isPolicyRefusal else { return false }
-        // The writer may lose the SSH rename reply. The daemon maps generic
-        // SFTP errors to 400, including that case, so preserve certainty only
-        // for the explicit pre-publication rejections.
-        return !["remote file content conflict", "remote file creation or replacement conflict",
-                 "remote file metadata changed before reading", "remote file permissions changed before replacement"]
-            .contains(where: { error.message.hasPrefix($0) })
+        // A generic HTTP 400 may wrap a lost SSH rename reply. The daemon
+        // separately identifies failed preconditions and explicit SFTP refusals.
+        let rejected = ["sftp_conflict", "sftp_not_found", "sftp_permission_denied", "sftp_unsupported"]
+        return !rejected.contains(error.code ?? "")
     }
 
     /// Dispatch exactly once. A response that cannot prove the complete result
