@@ -4711,3 +4711,5 @@
 "默认 Shell" = "Default Shell";
 "工作目录" = "Working Directory";
 "值" = "Value";
+"服务已重启。请核对两端主机和路径，点击继续后重新验证。" = "Service restarted. Review both hosts and paths. Continue to revalidate.";
+"发布结果待核对。请先检查目标文件，不能直接重试。" = "Publication is uncertain. Inspect the destination before starting a new transfer.";

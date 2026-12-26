@@ -37,6 +37,10 @@ pub(super) struct Receipt {
 }
 
 impl Receipt {
+    pub(super) fn matches_checkpoint(&self, owner: [u8; 32], fingerprint: [u8; 32]) -> bool {
+        self.owner == owner && self.fingerprint == fingerprint
+    }
+
     pub fn owned_by(&self, auth: &AuthContext) -> bool {
         self.owner == auth.principal
     }

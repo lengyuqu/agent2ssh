@@ -441,6 +441,8 @@ pub(super) struct Transfer {
     pub(super) resumed_from: AtomicU64,
     require_existing_partial: AtomicBool,
     publication_started: AtomicBool,
+    publishing_marker: Mutex<Option<PathBuf>>,
+    managed_exchange: AtomicBool,
     published: AtomicBool,
     sha256: Mutex<Option<String>>,
 }
@@ -473,38 +475,9 @@ struct TransferFinish {
     finished_at: Option<Instant>,
 }
 
-struct ExchangeStage {
-    directory: Mutex<Option<tempfile::TempDir>>,
-    digest: Mutex<Option<String>>,
-}
-
-impl ExchangeStage {
-    fn new() -> Result<Self, Failure> {
-        let directory = tempfile::Builder::new()
-            .prefix("agent2ssh-exchange-")
-            .tempdir()
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        Ok(Self {
-            directory: Mutex::new(Some(directory)),
-            digest: Mutex::new(None),
-        })
-    }
-
-    fn path(&self) -> Result<PathBuf> {
-        Ok(self
-            .directory
-            .lock()
-            .unwrap()
-            .as_ref()
-            .context("exchange staging expired")?
-            .path()
-            .join("content"))
-    }
-
-    fn cleanup(&self) {
-        self.directory.lock().unwrap().take();
-    }
-}
+#[path = "managed_exchange.rs"]
+mod managed_exchange;
+use managed_exchange::ExchangeStage;
 
 pub(super) struct TransferRecord {
     host: String,
@@ -518,12 +491,36 @@ pub(super) struct TransferRecord {
     transfer: Arc<Transfer>,
     terminal_id: Option<Uuid>,
     remote: bool,
+    restored: bool,
     started: Instant,
     attempt: u32,
     state: Mutex<TransferFinish>,
 }
 
 impl TransferRecord {
+    fn retain_or_cleanup(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        let keep_for = if self.exchange_stage.is_some()
+            && matches!(
+                state.status,
+                TransferStatus::Paused | TransferStatus::Failed
+            ) {
+            24 * 3600
+        } else {
+            3600
+        };
+        if state
+            .finished_at
+            .is_none_or(|at| at.elapsed() < Duration::from_secs(keep_for))
+        {
+            return true;
+        }
+        if let Some(stage) = &self.exchange_stage {
+            stage.cleanup();
+        }
+        false
+    }
+
     fn visible(&self, auth: &AuthContext) -> bool {
         (auth.scope.is_none() || self.owner == auth.principal)
             && super::scope_allows_observe_host(auth, &self.host)
@@ -566,7 +563,7 @@ impl TransferRecord {
         });
         json!({"transfer_id":self.transfer.id,"host":self.host,"source":self.source,"phase":phase,
             "operation":self.operation,"terminal_id":self.terminal_id,"attempt":self.attempt,
-            "status":state.status,"pause_requested":state.status == TransferStatus::Running && self.transfer.cancelled.load(Ordering::Relaxed),
+            "status":state.status,"recovered_after_restart":self.restored,"pause_requested":state.status == TransferStatus::Running && self.transfer.cancelled.load(Ordering::Relaxed),
             "bytes":bytes,"total":total,"resumed_from":resumed_from,"bytes_per_second":rate,"eta_secs":eta,
             "sha256":self.transfer.sha256.lock().unwrap().clone(),"result":state.result,"error":state.error})
     }
@@ -623,6 +620,16 @@ impl TransferRecord {
             TransferStatus::Paused => ReceiptState::Paused,
             TransferStatus::Unknown => ReceiptState::Unknown,
         };
+        if let Some(stage) = &self.exchange_stage {
+            if matches!(
+                state.status,
+                TransferStatus::Paused | TransferStatus::Failed
+            ) {
+                if stage.checkpoint(self).is_err() {
+                    tracing::warn!("exchange progress checkpoint unavailable");
+                }
+            }
+        }
         self.receipts.finish(self.transfer.id, receipt_state);
         if matches!(
             state.status,
@@ -648,6 +655,7 @@ pub(super) enum TransferOrigin {
 
 pub(super) struct TransferRegistry {
     records: Mutex<HashMap<Uuid, Arc<TransferRecord>>>,
+    exchange_root: PathBuf,
     receipts: Arc<Receipts>,
 }
 
@@ -657,14 +665,18 @@ impl TransferRegistry {
         Self {
             records: Mutex::new(HashMap::new()),
             receipts: Arc::new(Receipts::memory()),
+            exchange_root: std::env::temp_dir().join(Uuid::new_v4().to_string()),
         }
     }
 
     pub(super) fn persistent(config_dir: &Path) -> Self {
-        Self {
+        let registry = Self {
+            exchange_root: config_dir.join("managed-exchanges"),
             records: Mutex::new(HashMap::new()),
             receipts: Arc::new(Receipts::persistent(config_dir, "transfer_receipts.json")),
-        }
+        };
+        registry.load_exchanges();
+        registry
     }
 
     pub(super) fn begin(
@@ -690,14 +702,7 @@ impl TransferRegistry {
             ));
         }
         let fingerprint = operation.receipt_identity(routes)?;
-        records.retain(|_, record| {
-            record
-                .state
-                .lock()
-                .unwrap()
-                .finished_at
-                .is_none_or(|at| at.elapsed() < Duration::from_secs(3600))
-        });
+        records.retain(|_, record| record.retain_or_cleanup());
         let attempt = match records.get(&id) {
             Some(previous) => {
                 if !previous.visible(auth)
@@ -749,7 +754,12 @@ impl TransferRegistry {
                 })
                 .min_by_key(|(_, at)| *at);
             if let Some((id, _)) = oldest {
-                records.remove(&id);
+                if let Some(stage) = records
+                    .remove(&id)
+                    .and_then(|record| record.exchange_stage.clone())
+                {
+                    stage.cleanup();
+                }
             } else {
                 return Err(err(
                     StatusCode::TOO_MANY_REQUESTS,
@@ -771,7 +781,7 @@ impl TransferRegistry {
                     .and_then(|record| record.exchange_stage.clone())
                 {
                     Some(stage) => stage,
-                    None => Arc::new(ExchangeStage::new()?),
+                    None => Arc::new(ExchangeStage::new(&self.exchange_root, id)?),
                 },
             )
         } else {
@@ -804,6 +814,7 @@ impl TransferRegistry {
             transfer,
             terminal_id,
             remote,
+            restored: false,
             started: Instant::now(),
             attempt,
             state: Mutex::new(TransferFinish {
@@ -813,19 +824,24 @@ impl TransferRegistry {
                 finished_at: None,
             }),
         });
+        if let Some(stage) = &record.exchange_stage {
+            if stage.checkpoint(&record).is_err() {
+                self.receipts.finish(id, ReceiptState::Failed);
+                return Err(err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Cannot save exchange checkpoint",
+                ));
+            }
+        }
         records.insert(id, record.clone());
         Ok(record)
     }
 
     fn reap(&self) {
-        self.records.lock().unwrap().retain(|_, record| {
-            record
-                .state
-                .lock()
-                .unwrap()
-                .finished_at
-                .is_none_or(|at| at.elapsed() < Duration::from_secs(3600))
-        });
+        self.records
+            .lock()
+            .unwrap()
+            .retain(|_, record| record.retain_or_cleanup());
     }
 
     pub(super) fn get(&self, auth: &AuthContext, id: Uuid) -> Result<Arc<TransferRecord>, Failure> {
@@ -935,6 +951,14 @@ async fn start_managed_on_route(
             StatusCode::BAD_REQUEST,
             "choose a different destination host for exchange",
         ));
+    }
+    if let Some(routes) = resume_routes {
+        if TransferRoutes::resolve(&host, &operation)? != routes {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "transfer routing changed since pause",
+            ));
+        }
     }
     let expected_routes = if remote {
         let destination = operation.destination_host().ok_or_else(|| {
@@ -1134,8 +1158,33 @@ async fn run_exchange(
         .as_ref()
         .context("exchange staging unavailable")?;
     let local = stage.path()?;
+    transfer.managed_exchange.store(true, Ordering::Relaxed);
+    let dest_route = record.destination_route.context("missing exchange route")?;
+    if *replace && !stage.directory.join("destination.json").exists() {
+        let (_, _session, sftp) =
+            agent2ssh::core::open_bound_managed_sftp(destination_host, 10, dest_route).await?;
+        let destination = destination_path.clone();
+        let track = transfer.clone();
+        let version = tokio::task::spawn_blocking(move || {
+            remote_destination_version(&sftp, Path::new(&destination), true, &track)
+        })
+        .await??;
+        stage.pin_destination(&version)?;
+    }
     let saved_digest = stage.digest.lock().unwrap().clone();
     let digest = if let Some(digest) = saved_digest {
+        let (_, _session, source) =
+            agent2ssh::core::open_bound_managed_sftp(&record.host, 10, record.route).await?;
+        let check = transfer.clone();
+        let source_path = path.clone();
+        let actual = tokio::task::spawn_blocking(move || {
+            digest_reader(source.open(Path::new(&source_path))?, &check)
+        })
+        .await??;
+        ensure!(
+            actual == digest,
+            "exchange source changed; refusing to resume"
+        );
         digest
     } else {
         let (profile, session, sftp) =
@@ -1190,6 +1239,8 @@ async fn run_exchange(
     transfer.resumed_from.store(0, Ordering::Relaxed);
     transfer.bytes.store(0, Ordering::Relaxed);
     *transfer.total.lock().unwrap() = Some(fs::metadata(&local)?.len());
+    stage.checkpoint(record)?;
+    *transfer.publishing_marker.lock().unwrap() = Some(stage.directory.join("publishing"));
     *transfer.sha256.lock().unwrap() = None;
     check_cancelled(transfer)?;
     let route = record
@@ -1989,6 +2040,15 @@ fn upload(
 ) -> Result<u64> {
     attachment.check()?;
     let destination_version = remote_destination_version(sftp, remote, replace, transfer)?;
+    if let Some(path) = transfer.publishing_marker.lock().unwrap().as_ref() {
+        if replace {
+            let pinned = fs::read(path.with_file_name("destination.json"))?;
+            ensure_destination(
+                &serde_json::from_slice(&pinned)?,
+                destination_version.clone(),
+            )?;
+        }
+    }
     let destination_metadata = remote_destination_mode(sftp, remote, replace)?;
     let source_meta = fs::symlink_metadata(local)?;
     ensure!(
@@ -2182,6 +2242,9 @@ fn upload(
     }
     attachment.check()?;
     check_cancelled(transfer)?;
+    if let Some(marker) = transfer.publishing_marker.lock().unwrap().as_ref() {
+        agent2ssh::store::write_private_json(marker, &transfer.id)?;
+    }
     transfer.publication_started.store(true, Ordering::SeqCst);
     if replace {
         sftp.replace_file(part, remote)?;
@@ -2222,7 +2285,7 @@ fn download(
             .context("could not determine remote file size")?
     };
     ensure!(
-        size <= MAX_DOWNLOAD,
+        size <= MAX_DOWNLOAD || transfer.managed_exchange.load(Ordering::Relaxed),
         "SFTP download is capped at 100 MiB per file"
     );
     *transfer.total.lock().unwrap() = Some(size);
