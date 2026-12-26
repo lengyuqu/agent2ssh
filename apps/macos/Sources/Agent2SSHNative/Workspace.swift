@@ -276,7 +276,8 @@ final class Workspace {
                      hostsLoaded: Bool = true, streamOnline: Bool = false,
                      version: String = "0.6.0", capabilities: Set<String> = [],
                      rules: [ForwardRule] = [], stats: [ForwardStats] = [],
-                     tunnelCapability: TunnelCapability = .live) {
+                     tunnelCapability: TunnelCapability = .live,
+                     recoveryIdentity: (profile: String, instance: String)? = nil) {
         self.hosts = hosts
         self.connections = connections
         self.connectionsLoaded = online
@@ -292,7 +293,8 @@ final class Workspace {
             available = true
             hostRevision = UUID()
             daemonHealth = Health(ok: true, version: version, pid: 4242,
-                                  configDir: "/tmp/agent2ssh-seed", capabilities: Array(capabilities))
+                                  configDir: recoveryIdentity?.profile ?? "/tmp/agent2ssh-seed",
+                                  capabilities: Array(capabilities), instanceId: recoveryIdentity?.instance)
             lastOnlineAt = .now
             syncedAt = .now
         } else {

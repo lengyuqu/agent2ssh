@@ -9,8 +9,8 @@ struct LocalEditorTarget: Sendable {
     var directory: URL { url.deletingLastPathComponent() }
 }
 
-struct LocalEditorFileVersion: Equatable, Sendable {
-    struct Identity: Equatable, Sendable {
+struct LocalEditorFileVersion: Codable, Equatable, Sendable {
+    struct Identity: Codable, Equatable, Sendable {
         let device: dev_t
         let inode: ino_t
 
@@ -108,6 +108,39 @@ enum LocalEditorFile {
         return try await perform {
             try withDirectory(url) { directory in
                 try replace(url, in: directory, bytes: bytes, expected: expected, expectedSHA256: expectedSHA256)
+            }
+        }
+    }
+
+    static func saveRecoveryCopy(_ record: FileDraftRecord, to url: URL) async throws {
+        try await perform {
+            let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
+            let name = url.lastPathComponent
+            guard FilePath.validName(name) else { throw LocalEditorFileError.specialFile }
+            let destination = parent.appendingPathComponent(name)
+            if case .local(let path, _) = record.target {
+                let original = URL(fileURLWithPath: path)
+                let frozen = original.deletingLastPathComponent().resolvingSymlinksInPath()
+                    .appendingPathComponent(original.lastPathComponent)
+                guard frozen.path != destination.path else { throw LocalEditorFileError.changed }
+            }
+            try withDirectory(destination) { directory in
+                let temporary = ".agent2ssh-recovered-\(UUID().uuidString)"
+                let fd = openat(directory.descriptor, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+                guard fd >= 0 else { throw LocalEditorFileError.posix() }
+                defer {
+                    close(fd)
+                    _ = unlinkat(directory.descriptor, temporary, 0)
+                }
+                try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: record.bytes)
+                guard fsync(fd) == 0 else { throw LocalEditorFileError.posix() }
+                try requireSameDirectory(destination, directory)
+                guard renameatx_np(directory.descriptor, temporary, directory.descriptor, name,
+                                   UInt32(RENAME_EXCL)) == 0 else { throw LocalEditorFileError.posix() }
+                let page = try readEntry(name, in: directory)
+                guard page.bytes == record.bytes, fsync(directory.descriptor) == 0 else {
+                    throw LocalEditorFileError.changed
+                }
             }
         }
     }
