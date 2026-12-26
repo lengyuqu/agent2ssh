@@ -256,6 +256,7 @@ final class Workspace {
             }
             return try await self.redactClipboard(text)
         }
+        containers.bindLauncher(ContainerTerminalLauncher.forBundle())
     }
 
     /// Test/render seeding for the read-only overview and topology models.
