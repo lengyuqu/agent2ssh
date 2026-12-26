@@ -29,6 +29,16 @@ struct SessionRead: Decodable, Sendable {
 /// input was accepted, never that a remote command succeeded.
 struct SessionWriteBody: Encodable, Sendable {
     let input: String
+    var source: String? = nil
+}
+
+struct PersistentSessionOpenBody: Encodable, Sendable {
+    let host: String
+    let source = "native"
+}
+
+struct PersistentSessionOpenReply: Decodable, Sendable {
+    let id: String
 }
 
 struct SessionWriteAck: Decodable, Sendable {
@@ -36,6 +46,33 @@ struct SessionWriteAck: Decodable, Sendable {
 }
 
 // MARK: - Resident local shells
+
+struct ResidentSessionOpenBody: Encodable, Equatable, Sendable {
+    let host: String
+    let reason: String?
+    let changeId: String?
+    let source = "native"
+}
+
+struct ResidentSessionOpenReply: Decodable, Equatable, Sendable {
+    let id: String
+    let host: String
+    let label: String
+    let warmupMs: Int
+}
+
+struct ResidentSessionCloseReply: Decodable, Sendable {
+    let closed: Bool
+    let id: String
+}
+
+struct ResidentSessionExecBody: Encodable, Equatable, Sendable {
+    let command: String
+    let timeoutSecs: Int?
+    let reason: String?
+    let changeId: String?
+    let source = "native"
+}
 
 /// One entry of `GET /resident-sessions`.
 struct ResidentSessionSummary: Decodable, Identifiable, Equatable, Sendable {
@@ -67,6 +104,125 @@ struct ResidentSessionDetail: Decodable, Identifiable, Equatable, Sendable {
     let droppedBytes: Int?
 
     var environment: String { host }
+}
+
+// MARK: - Confirmed actions
+
+/// Navigation supplied by the command palette. Creation targets are prefills.
+enum SessionNavigation: Equatable, Sendable {
+    case persistent(id: String?)
+    case resident(id: String?)
+    case createPersistent(host: String?)
+    case createResident(environment: String?)
+}
+
+struct SessionNavigationRequest: Equatable {
+    let id = UUID()
+    let target: SessionNavigation
+}
+
+enum SessionOperation: Equatable, Sendable {
+    case openPersistent(host: String)
+    case openResident(ResidentSessionOpenBody)
+    case writePersistent(PersistentSession, line: String)
+    case execResident(ResidentSessionSummary, ResidentSessionExecBody)
+
+    enum Route: Hashable, Sendable {
+        case openPersistent, openResident, writePersistent, execResident
+    }
+
+    enum Target: Hashable, Sendable {
+        case newPersistent(String)
+        case newResident(String)
+        case persistent(String)
+        case resident(String)
+
+        var route: Route {
+            switch self {
+            case .newPersistent: .openPersistent
+            case .newResident: .openResident
+            case .persistent: .writePersistent
+            case .resident: .execResident
+            }
+        }
+    }
+
+    var target: Target {
+        switch self {
+        case .openPersistent(let host): .newPersistent(host)
+        case .openResident(let body): .newResident(body.host)
+        case .writePersistent(let session, _): .persistent(session.id)
+        case .execResident(let session, _): .resident(session.id)
+        }
+    }
+
+    var host: String {
+        switch self {
+        case .openPersistent(let host): host
+        case .openResident(let body): body.host
+        case .writePersistent(let session, _): session.host
+        case .execResident(let session, _): session.host
+        }
+    }
+
+    var command: String {
+        switch self {
+        case .openPersistent: "session_open"
+        case .openResident: "resident-session open"
+        case .writePersistent(_, let line): line
+        case .execResident(_, let body): body.command
+        }
+    }
+
+    var timeoutSecs: Int? {
+        if case .execResident(_, let body) = self { return body.timeoutSecs }
+        return nil
+    }
+
+    var validationFailure: SessionFailure? {
+        switch self {
+        case .openPersistent, .openResident:
+            if host.isEmpty { return .failed(L("请先选择会话目标。")) }
+        case .writePersistent(_, let line):
+            return SessionOperation.lineFailure(line)
+        case .execResident(_, let body):
+            if body.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return .failed(L("请输入命令。"))
+            }
+            if let timeout = body.timeoutSecs, !(1...86_400).contains(timeout) {
+                return .failed(L("超时时间必须是 1–86400 之间的整数秒。"))
+            }
+        }
+        return nil
+    }
+
+    static func lineFailure(_ line: String) -> SessionFailure? {
+        if line.trimmingCharacters(in: .whitespaces).isEmpty { return .failed(L("请输入一行命令。")) }
+        if line.unicodeScalars.contains(where: CharacterSet.newlines.contains) {
+            return .failed(L("一次只能提交一行，不能包含换行。"))
+        }
+        if line.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
+            return .failed(L("命令不能包含控制字符。"))
+        }
+        return nil
+    }
+}
+
+struct SessionOperationPrompt: Equatable, Identifiable {
+    let id = UUID()
+    let operation: SessionOperation
+    let revision: UUID
+    var preview: String?
+    var failure: SessionFailure?
+    var checking = true
+}
+
+enum SessionOperationResponse: Equatable {
+    case persistentOpened(PersistentSession)
+    case residentOpened(ResidentSessionOpenReply)
+    case inputAccepted
+    case executed(ExecResult)
+    case failure(SessionFailure)
 }
 
 // MARK: - Errors
@@ -116,6 +272,22 @@ enum SessionFailure: Error, Equatable, Sendable {
         }
     }
 
+    /// Mutation handlers reuse status 400 for input, refusal, failed warm-up,
+    /// worker errors and expiry. Preserve the daemon's reason for these routes.
+    static func operation(_ error: any Error) -> SessionFailure {
+        guard let daemon = error as? DaemonError, daemon.kind == .response else {
+            return classify(error)
+        }
+        switch daemon.status {
+        case 400, 403:
+            return .failed(daemon.message)
+        case 408:
+            return .failed(L("审批已超时，操作未执行。"))
+        default:
+            return classify(error)
+        }
+    }
+
     /// Classify one failed response. The distinction is by status, never by
     /// matching the daemon's English prose.
     static func classify(_ error: any Error) -> SessionFailure {
@@ -123,8 +295,9 @@ enum SessionFailure: Error, Equatable, Sendable {
             return .failed(error.localizedDescription)
         }
         if daemon.kind == .resultUnknown { return .resultUnknown }
+        if daemon.message == L("daemon 实例已变化，请刷新。") { return .instanceChanged }
         switch daemon.status {
-        case 404 where daemon.kind == .response:
+        case 404, 405:
             // `DELETE /sessions/{id}` and the read both use 400 for "no such
             // live session"; 404 means the route itself is not there.
             return .routeMissing
@@ -139,7 +312,6 @@ enum SessionFailure: Error, Equatable, Sendable {
         default:
             break
         }
-        if daemon.message.contains("daemon 实例已变化") { return .instanceChanged }
         return .failed(daemon.message)
     }
 }

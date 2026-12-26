@@ -784,6 +784,7 @@ actor Daemon {
 
     func cancel() {
         discovery?.cancel()
+        credentials = nil
         http.invalidateAndCancel()
         events.invalidateAndCancel()
     }
