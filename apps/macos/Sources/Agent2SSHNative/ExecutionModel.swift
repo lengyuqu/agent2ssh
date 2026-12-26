@@ -304,6 +304,9 @@ final class ExecutionModel {
     // Single target and draft.
     private(set) var singleTarget: SingleTarget = .local
     private(set) var sshOnly = false
+    @ObservationIgnored private var remoteAdvancedAvailable: (() -> Bool)?
+    var allowsLocalTarget: Bool { !sshOnly || remoteAdvancedAvailable?() == true }
+    var allowsPing: Bool { !sshOnly || remoteAdvancedAvailable?() == true }
     @ObservationIgnored private var sshRoute: ((String) -> RemoteEditorRoutePayload?)?
     /// The daemon's local environments, as last read. PM16.
     ///
@@ -454,6 +457,9 @@ final class ExecutionModel {
         self.init(service: workspace, hosts: workspace.hosts, groups: workspace.hostGroups)
         sshOnly = workspace.remoteServiceName != nil
         if sshOnly {
+            remoteAdvancedAvailable = { [weak workspace] in
+                workspace?.supportsShared("remote.workflow.advanced") == true
+            }
             sshRoute = { [weak workspace] host in
                 workspace?.sharedHostRoute(host).map(RemoteEditorRoutePayload.init)
             }
@@ -509,7 +515,7 @@ final class ExecutionModel {
     }
 
     var singleValidationError: String? {
-        if sshOnly && singleTarget.isLocal { return L("请选择远程主机") }
+        if !allowsLocalTarget && singleTarget.isLocal { return L("请选择远程主机") }
         if singleCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return L("请输入要执行的命令。")
         }
@@ -589,7 +595,7 @@ final class ExecutionModel {
     }
 
     func setMode(_ next: ExecutionMode) {
-        guard mode != next, !(sshOnly && next == .ping) else { return }
+        guard mode != next, !(next == .ping && !allowsPing) else { return }
         mode = next
         singleFormError = nil
         batchFormError = nil
@@ -602,7 +608,7 @@ final class ExecutionModel {
     func setTagFilter(_ value: String?) { tagFilter = value }
 
     func setSingleTarget(_ target: SingleTarget) {
-        guard singleTarget != target, !(sshOnly && target.isLocal) else { return }
+        guard singleTarget != target, !(target.isLocal && !allowsLocalTarget) else { return }
         singleTarget = target
         previousSingleTarget = nil
         if singleRun?.phase.isActive != true { singleRun = nil }
@@ -1142,13 +1148,13 @@ final class ExecutionModel {
             throw ValidationError(L("所选目标无法映射为可执行的主机 id。"))
         }
         let route = sshRoute?(host)
-        if sshOnly && route == nil {
+        if sshOnly && !singleTarget.isLocal && route == nil {
             throw ValidationError(L("远程主机路由不可用。请刷新服务并重新选择主机。"))
         }
         return ExecutionRequest(
             host: host,
             command: singleCommand,
-            force: force,
+            force: force && !(sshOnly && singleTarget.isLocal),
             timeoutSecs: try Self.parseTimeout(singleTimeoutText),
             stdin: stdinText.isEmpty ? nil : stdinText,
             maxOutputBytes: try Self.parseMaxOutputBytes(maxOutputMiBText),
@@ -1297,7 +1303,7 @@ final class ExecutionModel {
 
     @discardableResult
     func runPing(hosts requested: [String]? = nil) -> Bool {
-        guard !pingBusy else { return false }
+        guard allowsPing, !pingBusy else { return false }
         let names: [String]
         if let requested {
             var seen = Set<String>()

@@ -1537,6 +1537,7 @@ async fn register_limited_session_for_command(
 struct PingBody {
     hosts: Vec<String>,
     timeout_secs: Option<u64>,
+    expected_routes: Option<Vec<agent2ssh::route_binding::ExpectedRoute>>,
 }
 #[derive(Deserialize)]
 struct ExecBody {
@@ -1794,7 +1795,7 @@ async fn health() -> Json<serde_json::Value> {
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file",
-                         remote_workflow::management::CAPABILITY, "hosts.remove_by_name"],
+                         remote_workflow::management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -3077,6 +3078,30 @@ async fn ping(
     for host in &body.hosts {
         check_daemon_scope(&auth.scope, host, &host_tags(host), "ping")
             .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
+    }
+    if let Some(expected) = body.expected_routes {
+        let config = agent2ssh::store::load_config().map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorBody::coded("route_unavailable", error)),
+            )
+        })?;
+        agent2ssh::route_binding::validate_routes(&config, &body.hosts, &expected).map_err(
+            |error| {
+                (
+                    StatusCode::CONFLICT,
+                    Json(ErrorBody::coded("route_changed", error)),
+                )
+            },
+        )?;
+        return Ok(Json(
+            agent2ssh::core::ping_hosts_with_snapshot(
+                body.hosts,
+                body.timeout_secs,
+                Some(Arc::new(config)),
+            )
+            .await,
+        ));
     }
     Ok(Json(ping_hosts_core(body.hosts, body.timeout_secs).await))
 }

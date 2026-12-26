@@ -192,7 +192,7 @@ struct ExecutionWindow: View {
                     .accessibilityIdentifier("remote-workflow-execution-source")
             }
             Picker(L("执行模式"), selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
-                ForEach(model.sshOnly ? [.single, .batch] : ExecutionMode.allCases) { mode in
+                ForEach(model.allowsPing ? ExecutionMode.allCases : [.single, .batch]) { mode in
                     Label(mode.title, systemImage: mode.symbol).tag(mode)
                 }
             }
@@ -325,7 +325,7 @@ private struct ExecutionHostPicker: View {
             }
 
             Divider()
-            if model.mode == .single && !model.sshOnly {
+            if model.mode == .single && model.allowsLocalTarget {
                 LocalTargetSection(model: model)
                 Divider().padding(.vertical, 2)
             }
@@ -403,7 +403,8 @@ private struct LocalTargetSection: View {
             // daemon without the list route still offers it.
             let defaultEnvironment = model.localEnvironments.environment(id: "local")
             row(id: "local", title: L("本机（local）"),
-                detail: defaultEnvironment?.disabledReason ?? L("在 daemon 所在机器执行，走 /local-exec"),
+                detail: defaultEnvironment?.disabledReason ?? (model.sshOnly
+                    ? L("在所选远程服务的机器上执行") : L("在 daemon 所在机器执行，走 /local-exec")),
                 symbol: "desktopcomputer", enabled: defaultEnvironment?.isSelectable ?? true)
             if let inventory = model.localEnvironments.inventory, let shells = inventory.shells {
                 LocalShellInventoryView(inventory: inventory, shells: shells)

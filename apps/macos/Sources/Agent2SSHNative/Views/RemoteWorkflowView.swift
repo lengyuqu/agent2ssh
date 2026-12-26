@@ -95,6 +95,8 @@ struct RemoteWorkflowView: View {
     @Bindable var layout: LayoutPreferences
     @State private var page: Page = .terminal
     @State private var auditPrefill: AuditPrefill?
+    @State private var binaryFiles = BinaryFileWindowCoordinator()
+    @State private var orderedSFTP = OrderedSFTPBatchWindowCoordinator()
 
     private enum Page { case terminal, tasks, sessions, tunnels, audit, approvals }
     @State private var hostQuery = ""
@@ -183,11 +185,31 @@ struct RemoteWorkflowView: View {
                 workspace.execution.launch(host: workspace.selected ?? workspace.hosts.first?.name)
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
-            .disabled(!workspace.available || workspace.hosts.isEmpty)
+            .disabled(!workspace.available || (workspace.hosts.isEmpty && !workspace.supportsShared("remote.workflow.advanced")))
             .accessibilityIdentifier("remote-workflow-execution")
             Button(L("后台执行"), systemImage: "list.bullet.rectangle") { page = .tasks }
                 .disabled(!workspace.hasSharedCapability("exec.tasks"))
                 .accessibilityIdentifier("remote-workflow-tasks")
+            if workspace.hasSharedCapability("remote.workflow.advanced") {
+                Menu(L("高级文件"), systemImage: "doc.badge.gearshape") {
+                    Button(L("读取 Base64 文件")) {
+                        binaryFiles.open(.read, host: workspace.selected ?? workspace.hosts.first?.name,
+                                         path: nil, workspace: workspace)
+                    }
+                    .accessibilityIdentifier("remote-workflow-binary-files")
+                    Button(L("写入 Base64 文件")) {
+                        binaryFiles.open(.write, host: workspace.selected ?? workspace.hosts.first?.name,
+                                         path: nil, workspace: workspace)
+                    }
+                    .accessibilityIdentifier("remote-workflow-binary-write")
+                    Button(L("有序文件批处理")) {
+                        orderedSFTP.open(workspace: workspace, host: workspace.selected)
+                    }
+                    .accessibilityIdentifier("remote-workflow-ordered-sftp")
+                }
+                .accessibilityIdentifier("remote-workflow-advanced-files")
+                .disabled(!workspace.available || workspace.hosts.isEmpty)
+            }
             Spacer()
             Button(L("刷新"), systemImage: "arrow.clockwise") {
                 Task { await workflow.refreshActive() }

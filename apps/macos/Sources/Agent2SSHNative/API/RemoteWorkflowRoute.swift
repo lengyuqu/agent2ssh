@@ -12,6 +12,7 @@ struct RemoteWorkflowBinding: Decodable, Sendable {
     let terminal: Bool
     let files: Bool
     var nonFile: Bool? = nil
+    var advanced: Bool? = nil
     var terminalBoundRoute: Bool? = nil
     var fileExtensions: [String]? = nil
 }

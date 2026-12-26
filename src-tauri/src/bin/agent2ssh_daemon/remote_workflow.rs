@@ -20,6 +20,10 @@ use agent2ssh::remote::{
 
 use super::{err, require_admin, AppState, AuthContext, ErrorBody, APPROVAL_INSTANCE};
 
+#[path = "remote_workflow/advanced.rs"]
+mod advanced;
+pub(super) const ADVANCED_CAPABILITY: &str = "remote.workflow.advanced";
+
 #[path = "remote_workflow/non_file.rs"]
 mod non_file;
 
@@ -250,6 +254,7 @@ pub(super) async fn access(
         "routes": routes,
         "non_file": auth.scope.is_none(),
         "management": auth.scope.is_none(),
+        "advanced": auth.scope.is_none(),
     })))
 }
 
@@ -310,6 +315,8 @@ pub(super) async fn bind(
         "routes": permissions["routes"],
         "terminal": !command_limited(&target.scope) && permissions["terminal"] == true,
         "files": permissions["files"] == true && has_capability(&health, "sftp.terminal"),
+        "advanced": target.scope.is_none() && permissions["advanced"] == true
+            && has_capability(&health, ADVANCED_CAPABILITY),
         "non_file": target.scope.is_none() && permissions["non_file"] == true
             && has_capability(&health, "remote.workflow.non_file"),
     })))
@@ -340,6 +347,18 @@ pub(super) async fn require_binding(
                 management::require_management_admin(auth, request.method(), request.uri().path())
             {
                 return error.into_response();
+            }
+        }
+        if advanced::Operation::parse(
+            request.method(),
+            request.uri().path().trim_start_matches('/'),
+        )
+        .is_some()
+        {
+            if let Some(auth) = request.extensions().get::<AuthContext>() {
+                if let Err(error) = advanced::check_scope(&auth.scope) {
+                    return error.into_response();
+                }
             }
         }
         if non_file::Operation::parse(
@@ -661,6 +680,22 @@ pub(super) async fn dispatch(
         return management::dispatch(
             operation,
             Registration { alias, registry },
+            instance,
+            method,
+            original,
+            &uri,
+            &headers,
+            &body,
+        )
+        .await;
+    }
+    if let Some(workflow) = advanced::Operation::parse(&method, original) {
+        let registration = Registration { alias, registry };
+        let target = registration.target()?;
+        return advanced::dispatch(
+            workflow,
+            registration,
+            target,
             instance,
             method,
             original,
