@@ -44,21 +44,23 @@ struct FirstRunAndHelpTests {
         }
         #expect(offline["containers_start_service"]?.availability.reason?.contains("离线") == true)
 
-        workspace.seedForTest(hosts: [], online: true, hostsLoaded: true, capabilities: ["sftp.terminal"])
+        let host = Agent2SSHNative.Host(name: "poc", host: "127.0.0.1", user: "fixture", port: 2222)
+        workspace.seedForTest(hosts: [host], online: true, hostsLoaded: true, capabilities: ["sftp.terminal"])
         let old = rows()
         #expect(old["containers_start_service"]?.availability.reason?.contains("containers.discover") == true)
-        #expect(old["ssh_sftp_write"]?.availability.reason?.contains("可在文件面板上传本地文件") == true)
+        #expect(old["ssh_sftp_write"]?.availability.reason?.contains("sftp.content") == true)
 
-        workspace.seedForTest(hosts: [], online: true, hostsLoaded: true, capabilities: capabilities)
+        workspace.seedForTest(hosts: [host], online: true, hostsLoaded: true, capabilities: capabilities)
+        workspace.selected = host.name
         let current = rows()
         #expect(current["containers_start_service"]?.destination == .activity(.containers))
         #expect(current["containers_start_service"]?.isEnabled == true)
-        #expect(current["ssh_sftp_write"]?.destination == .openFiles)
-        #expect(current["ssh_sftp_write"]?.availability.reason?.contains("终端窗格") == true)
+        #expect(current["ssh_sftp_write"]?.destination == .binaryFile(.write, host: "poc"))
+        #expect(current["ssh_sftp_write"]?.isEnabled == true)
+        #expect(workspace.terminal == nil)
 
         let write = try #require(McpPaletteDirectory.entry(named: "ssh_sftp_write"))
-        #expect(write.note.contains("上传本地文件"))
-        #expect(write.note.contains("通用 Base64 写入请使用 CLI 或 MCP"))
+        #expect(write.summary.contains("Base64"))
         #expect(workspace.containers.pendingStart == nil)
         #expect(workspace.remoteEditors.activeDraft == nil)
     }
