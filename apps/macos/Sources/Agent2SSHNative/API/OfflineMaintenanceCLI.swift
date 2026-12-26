@@ -27,6 +27,7 @@ struct OfflineMaintenanceCLI: Sendable {
     struct RetagPreview: Decodable, Sendable {
         struct Reference: Decodable, Sendable { let resolvable: Bool }
 
+        let revision: String?
         let legacyEntries: [String]
         let bareRefs: [Reference]
         let upgradableRefs: Int
@@ -36,7 +37,7 @@ struct OfflineMaintenanceCLI: Sendable {
 
     enum Issue: LocalizedError, Equatable {
         case missingHelper, unsupported, changed, unknown, outputExists, backupAuthentication, backupIO
-        case noCredentialStore, previewUnavailable, exportUnavailable
+        case noCredentialStore, locked, previewUnavailable, exportUnavailable
 
         var errorDescription: String? {
             switch self {
@@ -47,6 +48,7 @@ struct OfflineMaintenanceCLI: Sendable {
             case .outputExists: L("目标文件已存在。请选择新文件名。")
             case .backupAuthentication: L("无法验证此备份。请核对加密口令和备份文件。")
             case .backupIO: L("无法读取备份或保存解密文件。请检查文件和目录权限。")
+            case .locked: L("凭据库仍锁定。请先解锁本机凭据库，再重新检查。")
             case .noCredentialStore: L("此配置目录没有需要检查的凭据库。")
             case .previewUnavailable: L("无法读取旧凭据迁移预览。请核对配置和凭据库。")
             case .exportUnavailable: L("无法导出命令补全脚本。请检查保存位置和权限。")
@@ -102,6 +104,21 @@ struct OfflineMaintenanceCLI: Sendable {
             throw Issue.unsupported
         }
         return preview
+    }
+
+    func applyRetag(_ plan: RetagPreview) async throws {
+        guard let revision = plan.revision, !revision.isEmpty, plan.legacyEntries.count + plan.upgradableRefs > 0 else {
+            throw Issue.unsupported
+        }
+        struct Receipt: Decodable { let applied: Bool }
+        let result = try await run(["secrets","retag","--confirm","--expected-revision",revision,"--json"], timeout: 45)
+        guard result.exitStatus == 0 else {
+            let reason = String(decoding: result.stderr, as: UTF8.self)
+            if reason.contains("changed since preview") { throw Issue.changed }
+            if reason.contains("is locked") { throw Issue.locked }
+            throw Issue.unknown
+        }
+        guard (try? JSONDecoder().decode(Receipt.self, from: result.stdout))?.applied == true else { throw Issue.unknown }
     }
 
     func exportCompletions(_ shell: CompletionShell, to output: URL) async throws {

@@ -7,6 +7,7 @@ struct OfflineMaintenanceSections: View {
     @State private var password = ""
     @State private var shell: OfflineMaintenanceCLI.CompletionShell = .zsh
     @State private var retag: OfflineMaintenanceCLI.RetagPreview?
+    @State private var reviewingRetag = false
     @State private var busy = false
     @State private var error: String?
     @State private var notice: String?
@@ -43,6 +44,23 @@ struct OfflineMaintenanceSections: View {
             if let retag {
                 Text(L("旧凭据条目 \(retag.legacyEntries.count) · 可升级引用 \(retag.upgradableRefs) · 缺失凭据引用 \(retag.unresolved)"))
                     .accessibilityIdentifier("maintenance-retag-result")
+                if retag.revision != nil && (retag.upgradableRefs > 0 || !retag.legacyEntries.isEmpty) {
+                    Button(L("迁移旧凭据…")) { reviewingRetag = true }
+                        .accessibilityIdentifier("maintenance-retag-review")
+                        .alert(L("确认迁移旧凭据？"), isPresented: $reviewingRetag) {
+                            Button(L("取消"), role: .cancel) {}
+                            Button(L("确认迁移")) {
+                                self.retag = nil
+                                operate { cli in
+                                    try await cli.applyRetag(retag)
+                                    notice = L("已完成旧凭据迁移。请重新检查状态。")
+                                }
+                            }
+                            .accessibilityIdentifier("maintenance-retag-confirm")
+                        } message: {
+                            Text(L("更新本机凭据库和主机配置的引用标记，不修改密码。缺失的引用保持原样。"))
+                        }
+                }
             }
         }
         .disabled(cli == nil || busy)

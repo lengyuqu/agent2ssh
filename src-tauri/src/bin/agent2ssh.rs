@@ -1108,6 +1108,9 @@ enum SecretsCommands {
     /// requires reverting references to the bare $agent2ssh-secret$ marker
     /// first — see the configuration guide.
     Retag {
+        /// Refuse if the configuration pair changed since the JSON preview.
+        #[arg(long, requires = "confirm")]
+        expected_revision: Option<String>,
         /// Required to actually apply; without it only a preview is printed
         #[arg(long)]
         confirm: bool,
@@ -2467,6 +2470,44 @@ async fn async_main() -> Result<()> {
         }
     }
 
+    // A preview must see the state that the operator is reviewing. Do
+    // this before any opportunistic credential migration at normal startup.
+    if let Commands::Secrets {
+        command:
+            SecretsCommands::Retag {
+                confirm,
+                json,
+                expected_revision,
+            },
+    } = &cli.command
+    {
+        anyhow::ensure!(cli.daemon.is_none(), "retag is local only");
+        if *confirm {
+            let message = agent2ssh::retag::apply_reviewed(expected_revision.as_deref())?;
+            if *json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"applied":true,"message":message})
+                    )?
+                );
+            } else {
+                println!("{message}");
+            }
+        } else if *json {
+            let (scan, revision) = agent2ssh::retag::reviewed_preview()?;
+            let mut report = serde_json::to_value(scan)?;
+            report["revision"] = serde_json::json!(revision);
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            print!(
+                "{}",
+                agent2ssh::retag::describe(&agent2ssh::retag::preview()?)
+            );
+        }
+        return Ok(());
+    }
+
     // K1: best-effort one-shot migration of any legacy plaintext passwords into
     // the app-managed encrypted store. No-op once clean; never blocks startup
     // on failure.
@@ -3776,29 +3817,7 @@ async fn async_main() -> Result<()> {
                     );
                 }
             }
-            SecretsCommands::Retag { confirm, json } => {
-                if confirm {
-                    let message = agent2ssh::retag::apply()?;
-                    if json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&serde_json::json!({
-                                "applied": true,
-                                "message": message,
-                            }))?
-                        );
-                    } else {
-                        println!("{message}");
-                    }
-                } else {
-                    let scan = agent2ssh::retag::preview()?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&scan)?);
-                    } else {
-                        print!("{}", agent2ssh::retag::describe(&scan));
-                    }
-                }
-            }
+            SecretsCommands::Retag { .. } => unreachable!("handled before migration"),
         },
         Commands::Ping {
             hosts,
