@@ -370,6 +370,24 @@ else
   bad "MCP exec through the daemon"
 fi
 
+# src-tauri/tests/sftp_bound_route_e2e.rs exercises the real daemon's route-bound
+# /sftp/read and /sftp/write against two throwaway loopback sshd instances: page
+# sha256 vs full bytes, mode preservation, CAS conflict, no-recreate on delete,
+# and an alias re-pointed during approval returning 409 route_changed with zero
+# writes on either server.
+note "Route-bound SFTP content (CAS, mode preserve, approval-time route switch)"
+if ( cd "$REPO_ROOT/src-tauri" && \
+     AGENT2SSH_TEST_REQUIRE_SSH=1 \
+     AGENT2SSH_TEST_SSH_PORT="$SSH_PORT" \
+     AGENT2SSH_TEST_SSH_HOST=127.0.0.1 \
+     AGENT2SSH_TEST_SSH_USER=tester \
+     AGENT2SSH_TEST_SSH_KEY="$KEY_PATH" \
+     cargo test --no-default-features --features daemon --test sftp_bound_route_e2e -- --test-threads=1 ); then
+  ok "Route-bound SFTP content"
+else
+  bad "Route-bound SFTP content"
+fi
+
 # src-tauri/tests/cli_exec_ssh.rs pins `agent2ssh exec` as a script or a harness
 # drives it: the remote command's exit status, `--json` exiting 0 with the status
 # in the result, Agent2SSH's own failures exiting 1 with `{"ok": false, ...}` on
