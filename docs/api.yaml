@@ -90,7 +90,7 @@ info:
     rejection for the `Option` wrapper is `Infallible`, so the `.ok()` the
     handlers use turns *every* extraction error into "no body was sent" — a
     wrong content type, invalid JSON, or a field of the wrong type all read as an
-    absent body. Only the following operations read their body that way —
+    absent body. The following operations read their body that way —
     `/playbooks/{name}/dry-run`. Malformed input is ignored.
     The operation’s own 400 does not cover it. `/containers/start-service` looks
     like another and is not: its body is a plain `Json<ContainerStartBody>`, so
@@ -4140,7 +4140,29 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/ExecRequest" }
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ExecRequest"
+                - type: object
+                  properties:
+                    container_target:
+                      type: object
+                      description: >
+                        Requires containers.capture-target. Pass the selected discovery
+                        record with id mapped to target_id. The runtime and container ID
+                        must agree with host. After approval the daemon rechecks the
+                        target identity before non-interactive capture. Kubernetes
+                        remains interactive only.
+                      required: [platform, context, target_id, container_id, exec_binary, exec_args]
+                      properties:
+                        platform: { type: string, enum: [docker, wslc, apple] }
+                        context: { type: string }
+                        target_id: { type: string }
+                        container_id: { type: string }
+                        namespace: { type: string, nullable: true }
+                        instance_id: { type: string, nullable: true }
+                        exec_binary: { type: string }
+                        exec_args: { type: array, items: { type: string } }
       responses:
         "200":
           content:
@@ -4163,6 +4185,16 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "408":
           description: Approval timed out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Container stopped, was replaced or no longer matches the reviewed identity.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: The selected container runtime is unavailable.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -4906,7 +4938,7 @@ paths:
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for health, metrics, metrics/trend, GET health-snapshot, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
         For unrestricted bindings, management includes connections, groups, proxies,
-        approval policies and mode. Advanced file access includes SFTP batch receipts.
+        approval policies and mode. Advanced file access includes SFTP batch receipts and the selected identity’s managed exchanges.
         With remote.workflow.non_file and an unrestricted binding, this also supports
         the selected approval, audit, tunnel, broadcast, session, playbook and snippet operations.
         Use frozen expected_route for opening a PTY and running a playbook, and expected_routes
@@ -5013,6 +5045,8 @@ paths:
         host groups, proxies, approval previews, gate controls and audit maintenance.
         remote.workflow.advanced adds bound sftp/read, sftp/write, sftp/batch,
         ping and local-exec. A local execution here runs on the selected service.
+        remote.workflow.managed_transfers additionally allows transfer creation,
+        pause and resume for SSH-to-SSH exchanges. Both SSH routes must match.
         With remote.workflow.non_file and an unrestricted binding, this also supports
         the selected approval, audit, tunnel, broadcast, session, playbook and snippet operations.
         Use frozen expected_route for opening a PTY and running a playbook, and expected_routes
