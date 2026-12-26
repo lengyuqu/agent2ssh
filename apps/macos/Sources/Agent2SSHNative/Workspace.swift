@@ -7,6 +7,7 @@ import Observation
 enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     var id: String { rawValue }
     case appearance
+    case lifecycle
     case diagnostics
     case snippets
     case configSync

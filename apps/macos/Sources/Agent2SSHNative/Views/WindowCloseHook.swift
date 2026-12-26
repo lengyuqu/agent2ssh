@@ -98,7 +98,7 @@ enum TerminalClosePrompt {
 }
 
 struct WindowCloseHook: NSViewRepresentable {
-    let workspace: Workspace
+    let lifecycle: AppLifecycle
 
     @MainActor static func handleCommandW(workspace: Workspace) -> Bool {
         if workspace.isCommandPaletteOpen {
@@ -112,7 +112,7 @@ struct WindowCloseHook: NSViewRepresentable {
         return false
     }
 
-    func makeNSView(context: Context) -> CloseView { CloseView(workspace: workspace) }
+    func makeNSView(context: Context) -> CloseView { CloseView(lifecycle: lifecycle) }
     func updateNSView(_ nsView: CloseView, context: Context) {}
 
     @MainActor
@@ -120,8 +120,8 @@ struct WindowCloseHook: NSViewRepresentable {
         private let hook: CloseDelegate
         private weak var attachedWindow: NSWindow?
 
-        init(workspace: Workspace) {
-            hook = CloseDelegate(workspace: workspace)
+        init(lifecycle: AppLifecycle) {
+            hook = CloseDelegate(lifecycle: lifecycle)
             super.init(frame: .zero)
         }
 
@@ -133,6 +133,7 @@ struct WindowCloseHook: NSViewRepresentable {
             attachedWindow = window
             hook.original = window?.delegate
             window?.delegate = hook
+            if let window { hook.lifecycle.registerMainWindow(window) }
         }
     }
 
@@ -140,21 +141,21 @@ struct WindowCloseHook: NSViewRepresentable {
     private final class CloseDelegate: NSObject, NSWindowDelegate {
         // AppKit sets this delegate and forwards its optional methods on the main thread.
         nonisolated(unsafe) weak var original: (any NSWindowDelegate)?
-        private let workspace: Workspace
+        let lifecycle: AppLifecycle
 
-        init(workspace: Workspace) { self.workspace = workspace }
+        init(lifecycle: AppLifecycle) { self.lifecycle = lifecycle }
 
         func windowShouldClose(_ window: NSWindow) -> Bool {
             if let event = NSApp.currentEvent, event.type == .keyDown,
                event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
                event.charactersIgnoringModifiers == "w",
-               WindowCloseHook.handleCommandW(workspace: workspace) {
+               WindowCloseHook.handleCommandW(workspace: lifecycle.workspace) {
                 return false
             }
-            guard TerminalClosePrompt.confirm(workspace, quitting: false),
-                  original?.windowShouldClose?(window) ?? true else { return false }
-            workspace.tabs.endAll()
-            return true
+            if original?.windowShouldClose?(window) ?? true {
+                lifecycle.closeMainWindow(window)
+            }
+            return false
         }
 
         override func responds(to selector: Selector!) -> Bool {

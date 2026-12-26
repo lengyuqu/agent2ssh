@@ -3480,3 +3480,12 @@
 "自动复用 · 空闲" = "Automatic reuse · Idle";
 "约 %@ 秒后回收" = "Released in about %@ s";
 "暂无连接记录" = "No connections to display";
+"窗口与后台" = "Windows & Background";
+"关闭主窗口后继续在后台运行" = "Keep running in the background after closing the main window";
+"后台运行时，终端和传输会继续。点击 Dock 图标可恢复主窗口。按 ⌘Q 退出。" = "Terminals and transfers continue in the background. Click the Dock icon to reopen the main window. Press ⌘Q to quit.";
+"在菜单栏显示 Agent2SSH" = "Show Agent2SSH in the menu bar";
+"从菜单栏查看连接状态和待审批数量，或打开主窗口和设置。" = "Check the connection status and pending approval count, or open the main window and settings from the menu bar.";
+"无法保存窗口偏好。" = "Couldn’t save window preferences.";
+"显示主窗口" = "Show Main Window";
+"前往待审批" = "View Pending Approvals";
+"退出 Agent2SSH" = "Quit Agent2SSH";

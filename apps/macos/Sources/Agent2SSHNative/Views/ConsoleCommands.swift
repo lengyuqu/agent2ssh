@@ -49,10 +49,14 @@ extension FocusedValues {
 }
 
 struct ConsoleCommands: Commands {
+    let lifecycle: AppLifecycle
     @FocusedValue(\.consoleActions) private var actions
 
     var body: some Commands {
         let _ = AppearancePreferences.shared.language
+        CommandGroup(after: .windowArrangement) {
+            Button(L("显示主窗口")) { lifecycle.showMainWindow() }
+        }
         CommandMenu(L("终端")) {
             Button(L("搜索主机")) { actions?.search() }.keyboardShortcut("f")
             Button(L("新建终端标签页")) { actions?.newTab() }.keyboardShortcut("t")
