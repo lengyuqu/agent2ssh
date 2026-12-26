@@ -309,7 +309,9 @@ struct TerminalPage: View {
     private func hint(_ key: String, _ text: String) -> some View {
         HStack(spacing: 6) {
             Text(key).padding(.horizontal, 5).padding(.vertical, 3)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                .foregroundStyle(NativeAppColors.color(\.text, fallback: .primary))
+                .background(NativeAppColors.raised, in: RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(NativeAppColors.line))
             Text(text)
         }.font(.callout).foregroundStyle(.secondary)
     }
