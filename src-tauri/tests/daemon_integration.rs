@@ -2744,6 +2744,11 @@ fn handler_item<'a>(daemon: &'a str, handler: &str) -> Option<&'a str> {
             include_str!("../src/bin/agent2ssh_daemon/remote_workflow.rs"),
             format!("\npub(super) async fn {name}("),
         )
+    } else if let Some(name) = handler.strip_prefix("terminal_file_editor::") {
+        (
+            include_str!("../src/bin/agent2ssh_daemon/terminal_file_editor.rs"),
+            format!("\npub(super) async fn {name}("),
+        )
     } else if let Some(name) = handler.strip_prefix("terminal_sftp::client_stream::") {
         (
             include_str!("../src/bin/agent2ssh_daemon/terminal_client_stream.rs"),

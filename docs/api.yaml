@@ -5053,6 +5053,116 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /sftp/terminal/{id}/editor:
+    post:
+      summary: Read or replace a text file on its original SSH terminal connection
+      description: >
+        Requires sftp.terminal.editor and the admin owner of the terminal. Bind host, absolute path
+        and expected_route to the attachment. Read returns the SFTP content envelope plus canonical_path.
+        For a replace, supply expected_canonical_path and the original file digest together with
+        content_base64. The response reports the published digest and verification status. A changed
+        target is rejected. Verify by reading after any ambiguous write. Do not retry automatically.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation, host, path, expected_route]
+              properties:
+                operation: { type: string, enum: [read, write] }
+                host: { type: string }
+                path: { type: string }
+                expected_route: { $ref: "#/components/schemas/ExpectedExecRoute" }
+                offset: { type: integer, default: 0 }
+                max_bytes: { type: integer, minimum: 1, maximum: 5242880 }
+                timeout_secs: { type: integer, minimum: 1 }
+                expected_canonical_path: { type: string }
+                expected_sha256: { type: string }
+                content_base64: { type: string, format: byte }
+                verify: { type: boolean }
+      responses:
+        "200":
+          description: Operation completed.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400":
+          description: Invalid argument or operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or outside the token scope, or approval denied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No such resource or transfer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval expired before dispatch.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The reviewed definition, source, route or transfer changed. Refresh first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The attached terminal no longer exists.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Bytes exceed the request body limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "415":
+          description: A JSON Content-Type is required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON fields do not match the request schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution or transfer limit reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The request could not be completed. Check state before retrying a write.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: Remote operation may have been dispatched. Verify the result without repeating it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /sftp/terminal/{id}/client-stream:
     post:
       summary: Transfer a file in bounded pages on a terminal attachment
