@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use crate::{
     app_state::app_state,
-    embedded_ssh::{spawn_terminal, TerminalCommand, TerminalEvent},
+    embedded_ssh::{spawn_terminal_bound, TerminalCommand, TerminalEvent},
+    route_binding::{validate_routes, ExpectedRoute},
     store::{ensure_config_dir, load_config},
     types::HostProfile,
 };
@@ -114,6 +115,13 @@ fn probe_session_open(handle: &mut SessionHandle) -> Result<()> {
 }
 
 pub async fn session_open_core(host_name: &str) -> Result<Uuid> {
+    session_open_core_with_route(host_name, None).await
+}
+
+pub async fn session_open_core_with_route(
+    host_name: &str,
+    expected: Option<ExpectedRoute>,
+) -> Result<Uuid> {
     ensure_config_dir()?;
 
     // Enforce a global concurrent session cap to prevent unbounded thread
@@ -132,8 +140,29 @@ pub async fn session_open_core(host_name: &str) -> Result<Uuid> {
         }
     }
 
-    let host = resolve_host(host_name)?;
-    let (tx, rx) = spawn_terminal(host, DEFAULT_SESSION_COLS, DEFAULT_SESSION_ROWS);
+    let snapshot = if let Some(expected) = expected {
+        let config = load_config()?;
+        validate_routes(&config, &[host_name.to_string()], &[expected])?;
+        Some(config)
+    } else {
+        None
+    };
+    let host = match &snapshot {
+        Some(config) => config
+            .hosts
+            .iter()
+            .find(|host| host.name == host_name)
+            .cloned()
+            .context("route target missing")?,
+        None => resolve_host(host_name)?,
+    };
+    let (tx, rx) = spawn_terminal_bound(
+        host,
+        DEFAULT_SESSION_COLS,
+        DEFAULT_SESSION_ROWS,
+        None,
+        snapshot,
+    );
     let id = Uuid::new_v4();
 
     // Reserve a lifecycle entry before creating the resource. If

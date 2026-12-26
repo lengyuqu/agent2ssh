@@ -37,7 +37,9 @@ enum PaletteDestination: Equatable {
     case page(ConsolePage)
     case activity(TunnelSection)
     case settings(SettingsSection)
+    case approvalReview(ApprovalReviewTab)
     case remoteServices
+    case monitor(ServiceMonitorSection)
     case hostConnect(String)
     case hostLocate(String)
     case selectSession(UUID)
@@ -50,6 +52,7 @@ enum PaletteDestination: Equatable {
     case newTunnel(host: String?)
     case openFiles
     case binaryFile(BinaryFileEntry, host: String?, path: String? = nil)
+    case orderedSFTPBatch(host: String?, checksumPath: String? = nil)
     case executionForm(ExecutionMode, host: String?)
     case jobs(SharedJobsSection, taskID: String? = nil)
     case session(SessionNavigation)
@@ -278,7 +281,9 @@ enum McpPaletteDestination: Equatable, Sendable {
     case page(ConsolePage)
     case activity(TunnelSection)
     case settings(SettingsSection)
+    case approvalReview(ApprovalReviewTab)
     case remoteServices
+    case monitor(ServiceMonitorSection)
     case topology
     case openExecution
     case executionForm(ExecutionMode)
@@ -287,6 +292,8 @@ enum McpPaletteDestination: Equatable, Sendable {
     case newTunnel
     case openFiles
     case binaryFile(BinaryFileEntry)
+    case orderedSFTPBatch
+    case fileOperations
     case openTunnels
     case jobs(SharedJobsSection)
     case session(SessionNavigation)
@@ -312,6 +319,7 @@ enum McpPaletteCondition: Equatable, Sendable {
     case activeTerminal
     case binaryFiles
     case remoteFileOperations
+    case orderedSFTP
     case localService
     case all([McpPaletteCondition])
 
@@ -338,10 +346,19 @@ enum McpPaletteCondition: Equatable, Sendable {
             return workspace.terminal?.canUseFiles == true
                 ? .enabled : .disabled(L("需要已连接的终端窗格"))
         case .binaryFiles:
+            guard workspace.remoteServiceName == nil, workspace.remoteWorkflow.active == nil else {
+                return .disabled(L("请在当前远程服务的终端文件面板操作。"))
+            }
             guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
             return Self.all([.hostCount(1), .daemonCapability("sftp.content"),
                              .daemonCapability("sftp.content.bound_route")]).availability(in: workspace)
+        case .orderedSFTP:
+            guard workspace.remoteServiceName == nil, workspace.remoteWorkflow.active == nil else {
+                return .disabled(L("请在当前远程服务的终端文件面板操作。"))
+            }
+            return Self.all([.daemonCapability("sftp.batch.bound_route"), .hostCount(1)]).availability(in: workspace)
         case .remoteFileOperations:
+            if Self.orderedSFTP.availability(in: workspace).isEnabled { return .enabled }
             if workspace.supportsShared("sftp.terminal.advanced") {
                 return Self.activeTerminal.availability(in: workspace)
             }
@@ -429,8 +446,9 @@ enum McpPaletteDirectory {
             host("ssh_gate_status", L("执行开关状态"), L("查看执行是否暂停"), .overview, "", ["gate"]),
             host("ssh_approval_list", L("待审批列表"), L("列出待处理审批"), .overview, "", ["approval"]),
             host("ssh_approval_respond", L("审批处理"), L("批准或拒绝审批请求"), nil, L("原生界面仅在审批侧栏逐条人工决定；命令面板不会批准或拒绝任何审批。"), ["approval"]),
-            host("ssh_approval_policies_list", L("审批策略"), L("查看审批策略"), .settings(.review), "", ["approval", "policy"]),
-            host("ssh_approval_check", L("审批检查"), L("检查命令是否需要审批"), .openExecution, "", ["approval"]),
+            host("ssh_approval_policies_list", L("审批策略"), L("查看审批策略"), .approvalReview(.policies), "", ["approval", "policy"]),
+            host("ssh_approval_check", L("审批检查"), L("检查命令是否需要审批"), .approvalReview(.preview), "", ["approval"],
+                 .daemonCapability("approval.policy_editor")),
             host("ssh_webhook_config", L("通知 Webhook 配置"), L("查看或修改通知 Webhook"), .settingsNotifications, "", ["webhook", "notification"]),
             host("ssh_config_export", L("导出团队配置"), L("导出配置包"), .settingsConfigSync, "", ["config", "export"]),
             host("ssh_config_import", L("导入团队配置"), L("导入配置包"), .settingsConfigSync, "", ["config", "import"]),
@@ -453,10 +471,10 @@ enum McpPaletteDirectory {
             host("ssh_algo_prefs_clear", L("重置 SSH 算法偏好"), L("清除 SSH 算法偏好"), .settingsConnection, "", ["algorithm"]),
             // Diagnostics
             host("ssh_audit_export", L("导出审计记录"), L("导出审计日志"), .page(.audit), "", ["audit", "export"]),
-            host("ssh_doctor", L("本机服务诊断"), L("运行本地服务诊断"), .settingsDiagnostics, "", ["doctor", "diagnostics"]),
-            host("ssh_metrics", L("运行指标"), L("查看 daemon 指标"), .settingsDiagnostics, "", ["metrics"]),
-            host("ssh_metrics_trend", L("指标趋势"), L("查看指标趋势"), .settingsDiagnostics, "", ["metrics"]),
-            host("ssh_health_snapshot", L("健康快照"), L("查看 daemon 健康状态"), .overview, "", ["health"]),
+            host("ssh_doctor", L("本机服务诊断"), L("运行本地服务诊断"), .monitor(.diagnostics), "", ["doctor", "diagnostics"]),
+            host("ssh_metrics", L("运行指标"), L("查看 daemon 指标"), .monitor(.current), "", ["metrics"]),
+            host("ssh_metrics_trend", L("指标趋势"), L("查看指标趋势"), .monitor(.trend), "", ["metrics"]),
+            host("ssh_health_snapshot", L("健康快照"), L("查看已保存的主机健康快照"), .monitor(.snapshot), "", ["health"]),
             host("ssh_daemon_diagnose", L("daemon 诊断"), L("诊断指定的远程 daemon"), .remoteServices, "", ["daemon", "remote"]),
             host("ssh_daemon_version_check", L("daemon 版本检查"), L("检查 CLI 与远程服务的版本兼容性"), .remoteServices, "", ["version", "remote"]),
             host("ssh_daemons_view", L("远程服务"), L("查看本地与远程服务的健康摘要"),
@@ -506,7 +524,7 @@ enum McpPaletteDirectory {
                  ["task", "result", "结果", "任务"],
                  .daemonCapability("exec.tasks")),
             host("ssh_sftp_read", L("读取远端文件内容"),
-                 L("完整读取远端文件并复制 Base64，最大 5 MiB"),
+                 L("按字节、行或尾部读取，也可完整读取并复制 Base64"),
                  .binaryFile(.read), "",
                  ["base64", "sftp", "file", "read", "文件", "读取", "预览"],
                  .binaryFiles),
@@ -517,15 +535,14 @@ enum McpPaletteDirectory {
                  .binaryFiles),
             host("ssh_sftp_file", L("远端文件附加操作"),
                  L("主目录、路径解析、chmod、软链读取、校验和或 glob 搜索"),
-                 .openFiles,
-                 L("在远端文件操作菜单查看权限、按通配符搜索或解析路径。旧服务仍可通过远程文件批处理校验 SHA-256。"),
+                 .fileOperations,
+                 L("在文件面板或有序批次中查看路径和权限、按通配符搜索或校验 SHA-256。"),
                  ["sftp", "file", "chmod", "checksum", "glob", "文件", "权限", "通配符"], .remoteFileOperations),
             host("ssh_sftp_batch", L("远程文件批处理"),
-                 L("一次提交最多 32 项有序 SFTP 操作；需先在文件面板选中文件"),
-                 .openFiles,
-                 L("仅打开文件面板，不会读取或写入文件。"),
+                 L("按顺序预览、执行和查询最多 32 项 SFTP 操作"),
+                 .orderedSFTPBatch, "",
                  ["sftp", "batch", "批处理", "文件"],
-                 .all([.daemonCapability("sftp.batch"), .activeTerminal])),
+                 .orderedSFTP),
             host("ssh_transfer", L("托管文件传输"),
                  L("启动、查询、暂停或继续可校验可续传的 SFTP 传输"),
                  .jobs(.transfer),
@@ -789,7 +806,7 @@ enum PaletteModel {
             (.security, L("安全"), L("脱敏规则与剪贴板脱敏"), ["security", L("脱敏"), L("安全")], online),
             (.notifications, L("通知"), L("通知 Webhook 设置"), ["notification", "webhook", L("通知")], online),
             (.terminalRules, L("终端"), L("终端高亮规则"), ["terminal", L("高亮"), L("终端")], online),
-            (.review, L("审阅"), L("审批模式与策略"), ["review", L("审阅"), L("审批模式")], workspace.supports(.approvalMode)),
+            (.review, L("审阅"), L("审批模式与策略"), ["review", L("审阅"), L("审批模式")], true),
             (.integrations, L("Agent 集成"), L("MCP 客户端、CLI 与 Agent Skills"), ["agent", "mcp", L("集成")], workspace.supports(.mcp) || workspace.supports(.cliPath) || workspace.supports(.skills)),
             (.keys, L("SSH 密钥"), L("受管 SSH 密钥"), ["keys", L("密钥")], workspace.canManageKeys),
             (.groups, L("主机分组"), L("管理主机分组"), ["groups", L("分组")], workspace.canWriteGroups),
@@ -806,6 +823,19 @@ enum PaletteModel {
                 keywords: keywords + ["settings", L("设置")],
                 availability: available ? .enabled : .disabled(online ? L("当前 daemon 不支持该设置页") : offlineReason),
                 destination: .settings(section)))
+        }
+
+        for (tab, detail, symbol) in [
+            (ApprovalReviewTab.policies, L("查看和编辑本地审批策略"), "list.bullet.rectangle"),
+            (ApprovalReviewTab.preview, L("检查命令是否需要审批"), "checkmark.shield")
+        ] {
+            items.append(PaletteCommand(
+                id: "settings:approval-\(tab.rawValue)", group: .settings,
+                title: tab.title, detail: detail, shortcut: nil, systemImage: symbol,
+                keywords: ["approval", "policy", "review", "preview"],
+                availability: tab == .policies ? .enabled
+                    : McpPaletteCondition.daemonCapability("approval.policy_editor").availability(in: workspace),
+                destination: .approvalReview(tab)))
         }
 
         // Snippets — insertion only through the existing snippet pipeline.
@@ -926,7 +956,9 @@ enum PaletteModel {
         case .page(let page): return .page(page)
         case .activity(let section): return .activity(section)
         case .settings(let section): return .settings(section)
+        case .approvalReview(let tab): return .approvalReview(tab)
         case .remoteServices: return .remoteServices
+        case .monitor(let section): return .monitor(section)
         case .topology: return .openTopology
         case .openExecution: return .openExecution(host: nil)
         case .executionForm(let mode):
@@ -935,6 +967,14 @@ enum PaletteModel {
         case .newHost: return .newHost
         case .newTunnel: return .newTunnel(host: nil)
         case .openFiles: return .openFiles
+        case .orderedSFTPBatch:
+            return .orderedSFTPBatch(host: host)
+        case .fileOperations:
+            if McpPaletteCondition.orderedSFTP.availability(in: workspace).isEnabled,
+               argument != nil || workspace?.terminal?.canUseFiles != true {
+                return .orderedSFTPBatch(host: host, checksumPath: argument)
+            }
+            return .openFiles
         case .binaryFile(let entry):
             return .binaryFile(entry, host: host, path: argument)
         case .openTunnels: return .activity(.tunnels)
@@ -972,7 +1012,7 @@ private struct McpDestinationRequest {
             return nil
         }
         switch entry.destination {
-        case .binaryFile, .jobs(.exec), .session(.persistent), .session(.resident),
+        case .binaryFile, .fileOperations, .jobs(.exec), .session(.persistent), .session(.resident),
              .session(.createPersistent), .session(.createResident):
             break
         default: return nil

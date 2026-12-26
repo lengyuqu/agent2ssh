@@ -47,12 +47,18 @@ struct ApprovalNotificationBanner: View {
 
 struct ApprovalNotificationConfirmation: View {
     let plan: ApprovalNotificationPlan
+    var serviceName: String? = nil
     let confirm: () -> Void
     let cancel: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(plan.decision.reviewTitle).font(.headline)
+            if let serviceName {
+                Text(L("远程服务 · \(serviceName)"))
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("remote-workflow-decision-service")
+            }
             Text(L("请核对请求内容，再提交决定。"))
             LabeledContent(L("主机"), value: plan.request.host)
             if let address = plan.request.context?.hostAddress {

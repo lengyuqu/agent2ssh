@@ -1,0 +1,248 @@
+import Darwin
+import Foundation
+import Testing
+@testable import Agent2SSHNative
+
+@Suite @MainActor
+struct WorkRecoveryTests {
+    @Test func isolationEncryptionAndBounds() async throws {
+        let profile = try makeProfile()
+        defer { try? FileManager.default.removeItem(at: profile) }
+        let otherProfile = try makeProfile()
+        defer { try? FileManager.default.removeItem(at: otherProfile) }
+
+        let clock = Date(timeIntervalSince1970: 1234)
+        let first = WorkRecovery(now: { clock })
+        first.configure(profile: profile)
+        let snapshot = SingleWorkDraft(command: "m606-private-marker-中文", targetHint: "server",
+                                       timeout: "50", maxOutputMiB: "3")
+        first.checkpoint(.single(snapshot), kind: .single)
+        #expect(first.flush())
+
+        let localDisk = disk(for: profile)
+        let original = try #require(try localDisk.scan().records.first)
+        #expect(original.updatedAt == clock)
+        #expect(original.payload == .single(snapshot))
+        let directory = profile.appending(path: "native-work-recovery-local")
+        let file = directory.appending(path: original.id.uuidString + ".draft-v1")
+        #expect(try Data(contentsOf: file).range(of: Data(snapshot.command.utf8)) == nil)
+        #expect(try FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int == 0o700)
+        #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+
+        let remote = WorkRecovery()
+        remote.configure(profile: profile, remoteKey: "test-peer")
+        remote.checkpoint(.single(snapshot), kind: .single)
+        #expect(remote.flush())
+        #expect(try localDisk.scan().records == [original])
+        #expect(try disk(for: otherProfile).scan().records.isEmpty)
+
+        var big = snapshot
+        big.command = String(repeating: "X", count: 1_100_000)
+        first.checkpoint(.single(big), kind: .single)
+        #expect(!first.flush())
+        #expect(try localDisk.scan().records == [original])
+        try Data([0]).write(to: file)
+        #expect(try localDisk.scan().unreadable == 1)
+        #expect(try localDisk.scan().records.isEmpty)
+    }
+
+    @Test func restoredExecutionRequiresTargetsAndOmitsInputAndAuthority() async throws {
+        let profile = try makeProfile()
+        defer { try? FileManager.default.removeItem(at: profile) }
+        let first = Workspace()
+        first.configureWorkRecovery(profile: profile)
+        first.seedForTest(hosts: [.init(name: "host", host: "127.0.0.1")])
+        let model = ExecutionModel(workspace: first)
+        model.attachWorkRecovery(first.workRecovery)
+        model.setSingleCommand("printf probe")
+        model.stdinText = "m606-never-persist-stdin"
+        model.reasonText = "m606-never-persist-approval"
+        model.setForce(true)
+        model.setBatchCommand("printf batch")
+        model.setBatchSelection(["host"])
+        #expect(first.workRecovery.flush())
+
+        let second = Workspace()
+        second.seedForTest(hosts: [.init(name: "host", host: "127.0.0.2")])
+        second.configureWorkRecovery(profile: profile)
+        let records = try await waitForRecords(second.workRecovery, count: 2)
+        for record in records { #expect(second.restoreWorkDraft(record, showWindows: false)) }
+        let restored = try #require(second.execution.model)
+        #expect(restored.singleCommand == "printf probe" && restored.batchCommand == "printf batch")
+        #expect(restored.stdinText.isEmpty && restored.reasonText.isEmpty && !restored.force)
+        #expect(restored.singleTarget == .unselected && restored.batchSelection.isEmpty)
+        #expect(restored.singleWorkSnapshot?.targetHint == "host")
+        #expect(restored.batchWorkSnapshot?.targetHints == ["host"])
+        #expect(!restored.runSingle() && !restored.runBatch())
+        #expect(second.workRecovery.prepareExit(keep: false))
+        #expect(try disk(for: profile).scan().records.isEmpty)
+    }
+
+    @Test func terminalRestoreRebuildsOfflineTreeAndChecksFrozenRoute() throws {
+        let source = Workspace()
+        let host = Agent2SSHNative.Host(name: "target", host: "127.0.0.1", port: 29999)
+        source.seedForTest(hosts: [host])
+        let route = try #require(source.sharedHostRoute(host.name))
+        let digest = FileDraftRecord.routeSHA256(route)
+        let first = source.tabs.insert(host)
+        source.tabs.viewport = .init(width: 1000, height: 800)
+        let second = try #require(source.tabs.split(host, direction: .right))
+        let tab = try #require(source.tabs.currentTab)
+        tab.nickname = "双格"
+        if case .split(let split) = tab.layout { split.fraction = 0.62 }
+        source.tabs.selectLayout(.stacked, in: tab)
+        if case .split(let split) = tab.displayLayout { split.fraction = 0.35 }
+        first.recoveryRouteDigest = digest
+        second.recoveryRouteDigest = digest
+        let saved = try #require(source.tabs.workDraft())
+
+        let restored = Workspace()
+        restored.seedForTest(hosts: [host])
+        #expect(restored.tabs.restoreWorkDraft(saved))
+        #expect(restored.tabs.workDraft() == saved)
+        #expect(restored.tabs.live.isEmpty)
+        #expect(restored.tabs.sessions.allSatisfy { $0.isClosed && $0.terminalId == nil && $0.commandHistory.isEmpty })
+        let pane = try #require(restored.tabs.current)
+        #expect(pane.address == L("离线"))
+        #expect(!restored.canReconnectRestoredPane(pane)) // older daemon
+        restored.seedForTest(hosts: [host], capabilities: ["terminal.bound_route"])
+        #expect(restored.canReconnectRestoredPane(pane))
+        restored.seedForTest(hosts: [.init(name: "target", host: "127.0.0.1", port: 29998)], capabilities: ["terminal.bound_route"])
+        #expect(!restored.canReconnectRestoredPane(pane))
+    }
+
+    @Test func unappliedInvalidYAMLAndSuccessfulDiscardAcrossStores() async throws {
+        let profile = try makeProfile()
+        defer { try? FileManager.default.removeItem(at: profile) }
+        let writer = WorkRecovery()
+        writer.configure(profile: profile)
+        let store = PlaybookStore()
+        store.attachWorkRecovery(writer)
+        #expect(store.createNew())
+        store.editorMode = .yaml
+        store.setYAMLText("name: [bad\n")
+        #expect(!store.applyYAML())
+        #expect(writer.flush())
+        let reader = WorkRecovery()
+        reader.configure(profile: profile)
+        let record = try #require(try await waitForRecords(reader, count: 1).first)
+        guard case .playbook(let snapshot) = record.payload else {
+            Issue.record("Expected a playbook")
+            return
+        }
+        let recovered = PlaybookStore()
+        recovered.attachWorkRecovery(reader)
+        #expect(reader.activate(record))
+        recovered.restoreWorkDraft(snapshot)
+        #expect(recovered.hasUnappliedYAMLChanges)
+        #expect(recovered.yamlText == "name: [bad\n" && recovered.yamlError != nil)
+        #expect(recovered.runPlan == nil && recovered.runHost == nil && recovered.dryRun == nil)
+        recovered.discardDraft()
+        #expect(try disk(for: profile).scan().records.isEmpty)
+    }
+
+    private func makeProfile() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appending(path: "m606-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        return root
+    }
+}
+
+@MainActor
+private func waitForRecords(_ recovery: WorkRecovery, count: Int) async throws -> [WorkRecoveryRecord] {
+    for _ in 0..<100 {
+        if recovery.records.count == count { return recovery.records }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    throw CocoaError(.fileReadUnknown)
+}
+
+private func disk(for profile: URL) -> NativeRecoveryDisk<WorkRecoveryRecord> {
+    NativeRecoveryDisk(profile: profile, folder: "native-work-recovery-local",
+                       maxEnvelope: 1024 * 1024, maxRecords: 24)
+}
+
+@Suite @MainActor
+struct WorkRecoveryProcessTests {
+    private nonisolated static let stage = ProcessInfo.processInfo.environment["AGENT2SSH_M606_STAGE"]
+
+    @Test(.enabled(if: WorkRecoveryProcessTests.stage != nil))
+    func isolatedProcessStage() async throws {
+        let stage = try #require(Self.stage)
+        let settings = try DaemonSettings()
+        let workspace = Workspace()
+        workspace.configureWorkRecovery(profile: settings.directory)
+        await workspace.rediscoverDaemon()
+        defer { workspace.stop() }
+        for _ in 0..<200 {
+            if workspace.hostsLoaded && workspace.snippets.supported { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(workspace.available && workspace.hostsLoaded && workspace.snippets.supported)
+        let host = try #require(workspace.hosts.first { $0.name == "recovery-target" })
+        let ready = settings.directory.appending(path: "m606-kill-pid")
+        let command = "printf m606-should-never-run"
+        let snippet = SnippetWorkDraft(name: "片段", command: command, detail: "复验", favorite: true, parameters: nil)
+
+        switch stage {
+        case "checkpoint":
+            let playbooks = PlaybookStore()
+            playbooks.attachWorkRecovery(workspace.workRecovery)
+            #expect(playbooks.createNew())
+            playbooks.editorMode = .yaml
+            playbooks.setYAMLText("name: [bad\n")
+            #expect(!playbooks.applyYAML())
+            workspace.workRecovery.checkpoint(.snippet(snippet), kind: .snippet)
+            let execution = ExecutionModel(workspace: workspace)
+            execution.attachWorkRecovery(workspace.workRecovery)
+            execution.setMode(.ping) // Avoid risk preview during fixture preparation.
+            execution.setSingleCommand(command)
+            execution.setSingleTarget(.host(host.name))
+            execution.stdinText = "m606-probe-stdin"
+            execution.setBatchCommand(command)
+            execution.setBatchSelection([host.name])
+            let pane = workspace.tabs.insert(host)
+            pane.recoveryRouteDigest = FileDraftRecord.routeSHA256(try #require(workspace.sharedHostRoute(host.name)))
+            workspace.tabs.currentTab?.nickname = "离线检查"
+            // Wait for the normal asynchronous checkpoints, without a quit or
+            // explicit flush. The runner sends SIGKILL to this process afterward.
+            _ = try await waitForRecordsOnDisk(profile: settings.directory, count: 5)
+            try String(getpid()).write(to: ready, atomically: true, encoding: .utf8)
+            try await Task.sleep(for: .seconds(55))
+            Issue.record("The process was expected to be killed by the fixture.")
+        case "restore":
+            let records = try await waitForRecords(workspace.workRecovery, count: 5)
+            #expect(workspace.tabs.sessions.isEmpty && workspace.execution.model == nil)
+            #expect(Set(records.map(\.payload.kind)) == Set(WorkRecoveryRecord.Kind.allCases))
+            #expect(records.allSatisfy { !$0.payload.reviewText.isEmpty })
+            for record in records { #expect(workspace.restoreWorkDraft(record, showWindows: false)) }
+            #expect(workspace.recoveredSnippet == snippet)
+            #expect(workspace.playbooks.store?.yamlText == "name: [bad\n")
+            #expect(workspace.playbooks.store?.yamlError != nil)
+            #expect(workspace.execution.model?.singleCommand == command)
+            #expect(workspace.execution.model?.batchCommand == command)
+            #expect(workspace.execution.model?.singleTarget == .unselected)
+            #expect(workspace.execution.model?.batchSelection.isEmpty == true)
+            #expect(workspace.execution.model?.stdinText.isEmpty == true)
+            #expect(workspace.tabs.currentTab?.nickname == "离线检查")
+            #expect(workspace.tabs.current?.isClosed == true)
+            #expect(workspace.tabs.current?.terminalId == nil)
+            #expect(workspace.workRecovery.prepareExit(keep: false))
+        case "empty":
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(workspace.workRecovery.records.isEmpty)
+            #expect(workspace.tabs.sessions.isEmpty)
+        default: Issue.record("Unknown process stage")
+        }
+    }
+}
+
+private func waitForRecordsOnDisk(profile: URL, count: Int) async throws -> [WorkRecoveryRecord] {
+    for _ in 0..<100 {
+        let records = try disk(for: profile).scan().records
+        if records.count == count { return records }
+        try await Task.sleep(for: .milliseconds(30))
+    }
+    throw CocoaError(.fileReadUnknown)
+}

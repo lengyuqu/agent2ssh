@@ -530,14 +530,8 @@ where
     // low/medium, or skip cards entirely. The human path (desktop click) is
     // unaffected — it never consults the mode.
     let mode = crate::approval::load_approval_posture();
-    let needs_approval = !input.human_approved
-        && match mode {
-            crate::approval::ApprovalPosture::Full => false,
-            crate::approval::ApprovalPosture::Auto => risk == RiskLevel::High,
-            crate::approval::ApprovalPosture::Ask => {
-                approval_policy.is_some() || (risk == RiskLevel::High && !input.force)
-            }
-        };
+    let needs_approval =
+        !input.human_approved && mode.requires_card(risk, approval_policy.is_some(), input.force);
     if !needs_approval {
         return Ok(CommandAuthorization {
             risk,

@@ -35,6 +35,7 @@ struct SessionWriteBody: Encodable, Sendable {
 struct PersistentSessionOpenBody: Encodable, Sendable {
     let host: String
     let source = "native"
+    var expectedRoute: RemoteEditorRoutePayload? = nil
 }
 
 struct PersistentSessionOpenReply: Decodable, Sendable {
@@ -213,6 +214,7 @@ struct SessionOperationPrompt: Equatable, Identifiable {
     let id = UUID()
     let operation: SessionOperation
     let revision: UUID
+    var expectedRoute: RemoteEditorRoutePayload? = nil
     var preview: String?
     var failure: SessionFailure?
     var checking = true

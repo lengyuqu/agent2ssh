@@ -1,4 +1,7 @@
 //! File operations on an authenticated terminal's own SSH transport.
+#[path = "terminal_client_stream.rs"]
+pub(super) mod client_stream;
+
 use super::work_receipts::{ReceiptState, Receipts};
 use super::{err, AppState, AuthContext, ErrorBody};
 use agent2ssh::{
@@ -33,6 +36,7 @@ pub(super) struct Attachment {
     route: [u8; 32],
     closed: AtomicBool,
     transferring: Mutex<Option<Arc<Transfer>>>,
+    client_streams: client_stream::Streams,
     pub(super) chmod_grant: Mutex<Option<super::terminal_sftp_advanced::ChmodGrant>>,
 }
 
@@ -44,6 +48,7 @@ impl Attachment {
             route,
             closed: AtomicBool::new(false),
             transferring: Mutex::new(None),
+            client_streams: client_stream::Streams::default(),
             chmod_grant: Mutex::new(None),
         }
     }

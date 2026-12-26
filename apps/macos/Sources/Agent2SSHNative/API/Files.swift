@@ -19,6 +19,16 @@ struct FileListing: Decodable, Sendable {
     let entries: [FileEntry]
 }
 
+struct FileVersionHint: Encodable, Sendable {
+    let size: UInt64?
+    let modifiedUnix: Double?
+
+    init(_ entry: FileEntry) {
+        size = entry.size
+        modifiedUnix = entry.modifiedUnix
+    }
+}
+
 struct FileRequest: Encodable, Sendable {
     enum Operation: String, Encodable, Sendable { case list, mkdir, rename, remove, upload, download, read }
 
@@ -39,6 +49,8 @@ struct FileRequest: Encodable, Sendable {
     /// maps this to `max_bytes`, which the daemon accepts as an alias for
     /// `maxBytes`.
     var maxBytes: UInt64? = nil
+    var sourceVersion: FileVersionHint? = nil
+    var destinationVersion: FileVersionHint? = nil
 }
 
 struct FileResult: Decodable, Sendable {
@@ -86,11 +98,20 @@ protocol TerminalFileTransport: Sendable {
     var capabilities: Set<String> { get }
     var supportsPreview: Bool { get }
     var supportsResume: Bool { get }
+    var supportsClientStream: Bool { get }
     func list(_ path: String) async throws -> FileListing
     func run(_ request: FileRequest) async throws -> FileResult
     func read(_ path: String, maxBytes: UInt64) async throws -> FileReadResult
     func progress(_ id: UUID) async throws -> FileProgress
     func cancel(_ id: UUID) async throws
+    func verify(_ id: UUID) async throws -> RemoteStreamFiles.Verification?
+    func invalidate()
+}
+
+extension TerminalFileTransport {
+    var supportsClientStream: Bool { false }
+    func verify(_ id: UUID) async throws -> RemoteStreamFiles.Verification? { nil }
+    func invalidate() {}
 }
 
 struct TerminalFileAPI: TerminalFileTransport {
@@ -103,9 +124,17 @@ struct TerminalFileAPI: TerminalFileTransport {
     let capabilities: Set<String>
 
     var remoteHost: String? = nil
+    var expectedRoute: RemoteEditorRoutePayload? = nil
+    private let streams = RemoteStreamFiles()
+
+    var supportsClientStream: Bool {
+        remoteHost != nil && expectedRoute != nil && capabilities.contains(RemoteStreamFiles.capability)
+    }
 
     var supportsPreview: Bool { capabilities.contains("sftp.terminal.read") }
-    var supportsResume: Bool { capabilities.contains("sftp.terminal.resume") }
+    var supportsResume: Bool {
+        remoteHost == nil ? capabilities.contains("sftp.terminal.resume") : supportsClientStream
+    }
 
     private var route: String { "/sftp/terminal/\(terminal.uuidString)" }
     private func scoped(_ path: String) -> String {
@@ -122,6 +151,13 @@ struct TerminalFileAPI: TerminalFileTransport {
 
     func run(_ request: FileRequest) async throws -> FileResult {
         if remoteHost != nil, request.operation == .upload || request.operation == .download {
+            if capabilities.contains(RemoteStreamFiles.capability) {
+                guard let expectedRoute else {
+                    throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"),
+                                      status: 409, kind: .response, code: "route_changed")
+                }
+                return try await streams.run(request, route: expectedRoute, exchange: streamExchange)
+            }
             return try await transferClientBytes(request)
         }
         let result = try await daemon.post(FileResult.self, scoped(route), body: request, revision: revision,
@@ -149,11 +185,30 @@ struct TerminalFileAPI: TerminalFileTransport {
         return try await exchange.finish(reply)
     }
 
+    private func streamExchange(_ request: RemoteStreamFiles.Request) async throws -> RemoteStreamFiles.Reply {
+        try await daemon.post(RemoteStreamFiles.Reply.self, scoped(route + "/client-stream"),
+                              body: request, revision: revision,
+                              timeout: request.operation == .begin || request.operation == .finish ? 900 : 60)
+    }
+
     func progress(_ id: UUID) async throws -> FileProgress {
-        try await daemon.get(FileProgress.self, transferRoute(id), revision: revision)
+        if supportsClientStream { return try await streams.progress(id, exchange: streamExchange) }
+        return try await daemon.get(FileProgress.self, transferRoute(id), revision: revision)
     }
 
     func cancel(_ id: UUID) async throws {
-        _ = try await daemon.post(Acknowledgment.self, transferRoute(id), revision: revision)
+        if supportsClientStream {
+            try await streams.pause(id, exchange: streamExchange)
+        } else {
+            _ = try await daemon.post(Acknowledgment.self, transferRoute(id), revision: revision)
+        }
     }
+
+    func verify(_ id: UUID) async throws -> RemoteStreamFiles.Verification? {
+        guard supportsClientStream else { return nil }
+        return try await streams.verify(id, exchange: streamExchange)
+    }
+
+    func invalidate() { streams.invalidate() }
+
 }

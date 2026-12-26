@@ -207,9 +207,9 @@ final class TerminalTab: Identifiable {
     }
     var hasMultipleSlots: Bool { preset.map { $0.capacity > 1 } ?? (sessions.count > 1) }
 
-    init(_ session: TerminalSession) {
-        originHost = session.host
-        originNumber = session.number
+    init(_ session: TerminalSession, originHost: String? = nil, originNumber: Int? = nil) {
+        self.originHost = originHost ?? session.host
+        self.originNumber = originNumber ?? session.number
         active = session
         layout = .pane(session)
     }
@@ -267,5 +267,91 @@ final class TerminalTab: Identifiable {
 
     func replace(_ session: TerminalSession, with replacement: TerminalLayout) {
         layout = layout.replacing(session, with: replacement)
+    }
+}
+
+extension TerminalTabs {
+    func workDraft() -> TerminalWorkDraft? {
+        guard let index = tabs.firstIndex(where: { $0 === currentTab }) else { return nil }
+        return TerminalWorkDraft(tabs: tabs.map(\.workDraft), active: index)
+    }
+
+    @discardableResult
+    func restoreWorkDraft(_ draft: TerminalWorkDraft) -> Bool {
+        guard tabs.isEmpty, (try? draft.validate()) != nil else { return false }
+        tabs = draft.tabs.map { TerminalTab(workDraft: $0) }
+        for tab in tabs { tab.sessions.forEach { $0.visible = false } }
+        activate(tabs[draft.active].active, in: tabs[draft.active], focus: false)
+        return true
+    }
+
+    func replaceRecoveredPane(_ old: TerminalSession, with profile: Host) -> TerminalSession? {
+        guard old.recoveryIntent != nil, let tab = containing(old) else { return nil }
+        let pane = TerminalSession(profile: profile, number: old.number)
+        recentPanes.removeAll { $0 == old.id }
+        tab.replace(old, with: .pane(pane))
+        tab.reveal(pane, replacing: old)
+        activate(pane, in: tab)
+        return pane
+    }
+}
+
+extension TerminalTab {
+    var workDraft: TerminalWorkDraft.Tab {
+        let panes = sessions
+        return .init(nickname: nickname, originHost: originHost, originNumber: originNumber,
+                     panes: panes.map { .init(host: $0.host, number: $0.number, route: $0.recoveryRouteDigest, remoteInstance: $0.recoveryRemoteInstance) },
+                     tree: layout.workTree(panes: panes), active: panes.firstIndex { $0 === active } ?? 0,
+                     preset: preset?.rawValue,
+                     slots: slots.map { pane in panes.firstIndex { $0 === pane } },
+                     presetRatios: Dictionary(uniqueKeysWithValues: presetLayouts.map { ($0.rawValue, $1.workRatios) }))
+    }
+
+    convenience init(workDraft draft: TerminalWorkDraft.Tab) {
+        let panes = draft.panes.map { TerminalSession(recovery: $0) }
+        self.init(panes[draft.active], originHost: draft.originHost, originNumber: draft.originNumber)
+        nickname = draft.nickname
+        layout = Self.restoreTree(draft.tree, panes: panes)
+        preset = draft.preset.flatMap(TerminalLayoutPreset.init(rawValue:))
+        slots = draft.slots.map { $0.map { panes[$0] } }
+        for style in TerminalLayoutPreset.allCases {
+            guard let values = draft.presetRatios[style.rawValue] else { continue }
+            let tree = style.makeLayout()
+            for (split, fraction) in zip(tree.workSplits, values) { split.fraction = fraction }
+            presetLayouts[style] = tree
+        }
+        if let preset, presetLayouts[preset] == nil { presetLayouts[preset] = preset.makeLayout() }
+    }
+
+    private static func restoreTree(_ tree: TerminalWorkDraft.Tree, panes: [TerminalSession]) -> TerminalLayout {
+        switch tree {
+        case .pane(let index): return .pane(panes[index])
+        case .split(let right, let fraction, let first, let second):
+            let split = TerminalSplit(right ? .right : .below, restoreTree(first, panes: panes),
+                                      restoreTree(second, panes: panes))
+            split.fraction = fraction
+            return .split(split)
+        }
+    }
+}
+
+private extension TerminalLayout {
+    var workSplits: [TerminalSplit] {
+        switch self {
+        case .split(let split): [split] + split.first.workSplits + split.second.workSplits
+        case .pane, .slot: []
+        }
+    }
+
+    var workRatios: [Double] { workSplits.map { $0.fraction } }
+
+    func workTree(panes: [TerminalSession]) -> TerminalWorkDraft.Tree {
+        switch self {
+        case .pane(let pane): .pane(panes.firstIndex { $0 === pane } ?? 0)
+        case .split(let split):
+            .split(right: split.direction == .right, fraction: split.fraction,
+                   first: split.first.workTree(panes: panes), second: split.second.workTree(panes: panes))
+        case .slot: .pane(-1)
+        }
     }
 }

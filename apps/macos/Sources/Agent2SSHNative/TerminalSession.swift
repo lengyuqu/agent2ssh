@@ -9,10 +9,22 @@ final class TerminalSession: Identifiable {
     let id = UUID()
     private let profile: Host
     let number: Int
+    struct RecoveryIntent {
+        let route: String?
+        let remoteInstance: String?
+    }
+    private(set) var recoveryIntent: RecoveryIntent?
+    var recoveryRouteDigest: String?
+    var recoveryRemoteInstance: String?
+
     var host: String { profile.name }
     var title: String { number == 1 ? host : "\(host) · \(number)" }
-    var address: String { profile.address }
-    func matches(_ host: Host) -> Bool { !host.changesConnection(from: profile) }
+    // Offline layout records carry only the original alias and route digest.
+    // Never present the placeholder profile's default port as a real endpoint.
+    var address: String { recoveryIntent == nil ? profile.address : L("离线") }
+    func matches(_ host: Host) -> Bool {
+        recoveryIntent == nil && !host.changesConnection(from: profile)
+    }
     let view: TerminalInputView
     let files = TerminalFiles()
     private(set) var commandBlocks: [TerminalCommandBlockInfo] = []
@@ -148,11 +160,22 @@ final class TerminalSession: Identifiable {
         }
     }
 
-    func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = []) {
+    convenience init(recovery: TerminalWorkDraft.Pane) {
+        self.init(profile: Host(name: recovery.host, host: recovery.host), number: recovery.number)
+        recoveryIntent = RecoveryIntent(route: recovery.route, remoteInstance: recovery.remoteInstance)
+        recoveryRouteDigest = recovery.route
+        recoveryRemoteInstance = recovery.remoteInstance
+        phase = .closed
+        status = L("已恢复离线布局")
+        error = L("上次的终端进程已结束。重新连接将打开一个新终端。")
+    }
+
+    func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = [],
+               expectedFileRoute: RemoteEditorRoutePayload? = nil, restoredRoute: RemoteEditorRoutePayload? = nil) {
         receiveTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let request = try await daemon.terminalRequest(host: self.host, revision: revision)
+                let request = try await daemon.terminalRequest(host: self.host, revision: revision, restoredRoute: restoredRoute)
                 guard !Task.isCancelled else { return }
                 let network = Daemon.session(requestTimeout: 30)
                 let socket = network.webSocketTask(with: request)
@@ -168,7 +191,8 @@ final class TerminalSession: Identifiable {
                         self.view.feed(data)
                         if !visible && !hasNewOutput && !data.isEmpty { hasNewOutput = true }
                     case let .string(json):
-                        self.handleControl(json, daemon: daemon, revision: revision, capabilities: capabilities)
+                        self.handleControl(json, daemon: daemon, revision: revision, capabilities: capabilities,
+                                           expectedFileRoute: expectedFileRoute)
                     @unknown default:
                         break
                     }
@@ -193,7 +217,7 @@ final class TerminalSession: Identifiable {
     }
 
     private func handleControl(_ json: String, daemon: Daemon, revision: UUID?,
-                               capabilities: Set<String>) {
+                               capabilities: Set<String>, expectedFileRoute: RemoteEditorRoutePayload?) {
         struct Control: Decodable {
             let type: String
             let error: String?
@@ -214,7 +238,8 @@ final class TerminalSession: Identifiable {
                 // resume is always gated by the instance that will answer it.
                 files.bind(TerminalFileAPI(daemon: daemon, revision: revision, terminal: id,
                                            capabilities: capabilities,
-                                           remoteHost: daemon.remoteWorkflow == nil ? nil : host))
+                                           remoteHost: daemon.remoteWorkflow == nil ? nil : host,
+                                           expectedRoute: expectedFileRoute))
             }
             recordingId = control.recordingId
             fingerprintSha256 = control.fingerprintSha256

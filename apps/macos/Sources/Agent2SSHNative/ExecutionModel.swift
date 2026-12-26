@@ -50,6 +50,7 @@ enum BatchResultTab: String, CaseIterable, Identifiable {
 /// verbatim, because that is the string `/local-exec` accepts and re-deriving it
 /// is how `local:local:probe` gets sent.
 enum SingleTarget: Hashable, Sendable {
+    case unselected
     case host(String)
     case local
     case namedEnvironment(String)
@@ -61,6 +62,7 @@ enum SingleTarget: Hashable, Sendable {
     var hostField: String? {
         switch self {
         case .host(let name): name
+        case .unselected: nil
         case .local: "local"
         case .namedEnvironment(let id): id
         }
@@ -76,6 +78,7 @@ enum SingleTarget: Hashable, Sendable {
     var title: String {
         switch self {
         case .host(let name): name
+        case .unselected: L("请重新选择目标")
         case .local: L("本机（local）")
         case .namedEnvironment(let id): L("本机环境（\(id)）")
         }
@@ -84,7 +87,7 @@ enum SingleTarget: Hashable, Sendable {
     /// Whether this target runs on the daemon's own machine.
     var isLocal: Bool {
         switch self {
-        case .host: false
+        case .host, .unselected: false
         case .local, .namedEnvironment: true
         }
     }
@@ -361,6 +364,71 @@ final class ExecutionModel {
     private(set) var hostPendingApprovals: [String: Int] = [:]
 
     private(set) var focusCommandNonce = 0
+    private var previousSingleTarget: String?
+    private var previousBatchTargets: [String] = []
+    private var submittedSingleDraft: SingleWorkDraft?
+    private var submittedBatchDraft: BatchWorkDraft?
+    @ObservationIgnored private weak var workRecovery: WorkRecovery?
+
+    func attachWorkRecovery(_ recovery: WorkRecovery) {
+        workRecovery = recovery
+        recovery.observe(.single) { [weak self] in self?.singleWorkSnapshot.map(WorkRecoveryRecord.Payload.single) }
+        recovery.observe(.batch) { [weak self] in self?.batchWorkSnapshot.map(WorkRecoveryRecord.Payload.batch) }
+    }
+
+    var singleWorkSnapshot: SingleWorkDraft? {
+        guard !singleCommand.isEmpty || singleTimeoutText != "60" || maxOutputMiBText != "4" else { return nil }
+        let state = SingleWorkDraft(command: singleCommand, targetHint: singleTarget.hostField ?? previousSingleTarget,
+                                    timeout: singleTimeoutText, maxOutputMiB: maxOutputMiBText)
+        return state == submittedSingleDraft ? nil : state
+    }
+
+    var batchWorkSnapshot: BatchWorkDraft? {
+        guard !batchCommand.isEmpty || batchTimeoutText != "60" || !concurrencyText.isEmpty ||
+                !maxFailuresText.isEmpty || !batchSizeText.isEmpty || !pauseBetweenBatchesText.isEmpty ||
+                !batchSelection.isEmpty else { return nil }
+        let state = BatchWorkDraft(command: batchCommand,
+                                   targetHints: batchSelection.isEmpty ? previousBatchTargets : batchSelection.sorted(),
+                                   timeout: batchTimeoutText, concurrency: concurrencyText, maxFailures: maxFailuresText,
+                                   batchSize: batchSizeText, pause: pauseBetweenBatchesText)
+        return state == submittedBatchDraft ? nil : state
+    }
+
+    func restoreSingleWork(_ draft: SingleWorkDraft) {
+        mode = .single
+        singleTarget = .unselected
+        previousSingleTarget = draft.targetHint
+        singleCommand = draft.command
+        singleTimeoutText = draft.timeout
+        maxOutputMiBText = draft.maxOutputMiB
+        stdinText = ""
+        force = false
+        reasonText = ""
+        changeIdText = ""
+        sideEffectText = ""
+        pendingPrefill = nil
+        singleRun = nil
+        singleFormError = L("请重新选择目标")
+        submittedSingleDraft = nil
+        schedulePreview()
+    }
+
+    func restoreBatchWork(_ draft: BatchWorkDraft) {
+        mode = .batch
+        batchSelection = []
+        previousBatchTargets = draft.targetHints
+        batchCommand = draft.command
+        batchTimeoutText = draft.timeout
+        concurrencyText = draft.concurrency
+        maxFailuresText = draft.maxFailures
+        batchSizeText = draft.batchSize
+        pauseBetweenBatchesText = draft.pause
+        pendingPrefill = nil
+        batchRun = nil
+        batchFormError = L("请重新选择目标")
+        submittedBatchDraft = nil
+        schedulePreview()
+    }
 
     @ObservationIgnored private var singleTask: Task<Void, Never>?
     @ObservationIgnored private var batchTask: Task<Void, Never>?
@@ -446,6 +514,7 @@ final class ExecutionModel {
             return L("请输入要执行的命令。")
         }
         switch singleTarget {
+        case .unselected: return L("请重新选择目标")
         case .host(let name):
             if !hosts.contains(where: { $0.name == name }) { return L("所选主机已不存在，请重新选择。") }
         case .local:
@@ -535,6 +604,7 @@ final class ExecutionModel {
     func setSingleTarget(_ target: SingleTarget) {
         guard singleTarget != target, !(sshOnly && target.isLocal) else { return }
         singleTarget = target
+        previousSingleTarget = nil
         if singleRun?.phase.isActive != true { singleRun = nil }
         singleFormError = nil
         schedulePreview()
@@ -655,6 +725,7 @@ final class ExecutionModel {
     func setForce(_ value: Bool) { force = value }
 
     func toggleBatchHost(_ name: String) {
+        previousBatchTargets = []
         guard hosts.contains(where: { $0.name == name }) else { return }
         if batchSelection.contains(name) { batchSelection.remove(name) }
         else { batchSelection.insert(name) }
@@ -663,6 +734,7 @@ final class ExecutionModel {
     }
 
     func setBatchSelection(_ names: Set<String>) {
+        previousBatchTargets = []
         let valid = Set(hosts.map(\.name))
         batchSelection = names.intersection(valid)
         batchFormError = nil
@@ -670,12 +742,14 @@ final class ExecutionModel {
     }
 
     func selectFilteredBatchHosts() {
+        previousBatchTargets = []
         batchSelection.formUnion(filteredHosts.map(\.name))
         batchFormError = nil
         schedulePreview()
     }
 
     func clearBatchSelection() {
+        previousBatchTargets = []
         batchSelection.removeAll()
         batchFormError = nil
         schedulePreview()
@@ -907,6 +981,7 @@ final class ExecutionModel {
                 return
             }
             let target = singleTarget
+            guard target.hostField != nil else { singleRisk = RiskAssessment(); return }
             let timeout = Self.optionalTimeout(singleTimeoutText)
             singleRisk = RiskAssessment(checking: true, localTarget: target.isLocal)
             let debounce = previewDebounce
@@ -941,6 +1016,7 @@ final class ExecutionModel {
         var assessment = RiskAssessment(checking: false, localTarget: target.isLocal)
         do {
             switch target {
+            case .unselected: return
             case .local, .namedEnvironment:
                 // A local target is classified by /risk/check, never by the
                 // SSH-only /exec/preview. A named environment passes its id so
@@ -1141,6 +1217,8 @@ final class ExecutionModel {
                             phase: predicted ? .awaitingApproval : .running,
                             predictedApproval: predicted)
         singleRun = run
+        submittedSingleDraft = singleWorkSnapshot
+        workRecovery?.clear(.single)
         singleTask?.cancel()
         singleTask = Task { [weak self] in
             await self?.performSingle(id: run.id, request: request)
@@ -1510,6 +1588,7 @@ final class ExecutionCoordinator {
                 }
             }
             model = created
+            created.attachWorkRecovery(workspace.workRecovery)
         } else if let model {
             model.sync(hosts: workspace.hosts, groups: workspace.hostGroups)
             if named {
@@ -1520,6 +1599,24 @@ final class ExecutionCoordinator {
             }
         }
         showWindow()
+    }
+
+    func restore(_ record: WorkRecoveryRecord, show: Bool) -> Bool {
+        guard let workspace else { return false }
+        if model == nil {
+            let created = ExecutionModel(workspace: workspace)
+            model = created
+            created.attachWorkRecovery(workspace.workRecovery)
+        }
+        guard let model, !model.singleBusy, !model.batchBusy,
+              workspace.workRecovery.activate(record) else { return false }
+        switch record.payload {
+        case .single(let draft): model.restoreSingleWork(draft)
+        case .batch(let draft): model.restoreBatchWork(draft)
+        default: return false
+        }
+        if show { showWindow() }
+        return true
     }
 
     func launchForm(mode: ExecutionMode, host: String?) {

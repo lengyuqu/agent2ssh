@@ -38,7 +38,8 @@ struct SnippetsSettingsView: View {
         // by the CLI or another window must not need a manual refresh.
         .task { if store.supported { store.reload() } }
         .sheet(item: $draft) { item in
-            SnippetEditor(store: store, draft: item, supportsParameters: workspace.supportsShared("snippets.params")) { saved in
+            SnippetEditor(store: store, draft: item, supportsParameters: workspace.supportsShared("snippets.params"),
+                          recovery: workspace.workRecovery) { saved in
                 draft = nil
                 message = saved
             }
@@ -46,6 +47,7 @@ struct SnippetsSettingsView: View {
         .onChange(of: workspace.hostRevision) { _, _ in
             deletion = nil
             deletionRevision = nil
+            workspace.workRecovery.park(.snippet)
             draft = nil
             running = nil
         }
@@ -58,7 +60,12 @@ struct SnippetsSettingsView: View {
             Button(L("删除"), role: .destructive) { delete(snippet) }
             Button(L("取消"), role: .cancel) { deletion = nil }
         } message: { snippet in
-            Text(L("此操作只删除本机 daemon 中的片段，不影响任何终端。\n\(SnippetInsertion.summary(snippet.command, limit: 90))"))
+            if let service = workspace.remoteServiceName {
+                Text(L("从远程服务「\(service)」删除片段。") + "\n" +
+                     SnippetInsertion.summary(snippet.command, limit: 90))
+            } else {
+                Text(L("此操作只删除本机 daemon 中的片段，不影响任何终端。\n\(SnippetInsertion.summary(snippet.command, limit: 90))"))
+            }
         }
     }
 
@@ -80,7 +87,7 @@ struct SnippetsSettingsView: View {
                 message = nil
                 draft = SnippetDraft()
             }
-            .disabled(!store.supported)
+            .disabled(!store.supported || workspace.recoveredSnippet != nil)
             .accessibilityIdentifier("snippet-new")
         }
     }
@@ -139,8 +146,10 @@ struct SnippetsSettingsView: View {
             Spacer(minLength: 8)
             if workspace.supportsShared("snippets.params") {
                 Button(L("参数执行…")) { running = snippet }
+                    .accessibilityIdentifier("snippet-run-\(snippet.name)")
             }
             Button(L("编辑")) { message = nil; draft = SnippetDraft(snippet: snippet) }
+                .disabled(workspace.recoveredSnippet != nil)
                 .accessibilityIdentifier("snippet-edit-\(snippet.name)")
             Button(L("删除"), role: .destructive) {
                 deletionRevision = store.bindingRevision
@@ -185,6 +194,20 @@ struct SnippetDraft: Identifiable {
 
     var isNew: Bool { originalName == nil }
 
+    init(restored: SnippetWorkDraft) {
+        // Re-evaluate same-name collisions using the current service's inventory.
+        originalName = nil
+        name = restored.name
+        command = restored.command
+        description = restored.detail
+        favorite = restored.favorite
+        params = restored.parameters
+    }
+
+    var workDraft: SnippetWorkDraft {
+        .init(name: name, command: command, detail: description, favorite: favorite, parameters: params)
+    }
+
     init() {
         originalName = nil
         name = ""
@@ -217,6 +240,12 @@ struct SnippetEditor: View {
     let done: (String) -> Void
     let supportsParameters: Bool
     let expectedRevision: UUID?
+    var recovery: WorkRecovery?
+    let restoring: Bool
+
+    private var workDraft: SnippetWorkDraft {
+        .init(name: name, command: command, detail: description, favorite: favorite, parameters: params?.map(\.value))
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
@@ -232,11 +261,14 @@ struct SnippetEditor: View {
     @State private var saving = false
     @State private var error: String?
 
-    init(store: SnippetStore, draft: SnippetDraft, supportsParameters: Bool = false, done: @escaping (String) -> Void) {
+    init(store: SnippetStore, draft: SnippetDraft, supportsParameters: Bool = false,
+         recovery: WorkRecovery? = nil, restoring: Bool = false, done: @escaping (String) -> Void) {
         self.store = store
         self.draft = draft
         self.done = done
         self.supportsParameters = supportsParameters
+        self.recovery = recovery
+        self.restoring = restoring
         self.expectedRevision = store.bindingRevision
         _name = State(initialValue: draft.name)
         _command = State(initialValue: draft.command)
@@ -362,27 +394,49 @@ struct SnippetEditor: View {
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
-            if let error {
+            if let error = error ?? (restoring ? store.error : nil) {
                 Text(error).font(.callout).foregroundStyle(.red)
                     .accessibilityIdentifier("snippet-error")
+                if restoring && !store.loaded {
+                    Button(L("刷新")) { store.reload() }
+                }
             }
             Text(L("片段只保存文本。插入时写入当前终端的光标位置，不按回车，也不会发往其它窗格。"))
                 .font(.caption2).foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                Button(L("取消"), role: .cancel) { dismiss() }
+                if recovery?.activeKinds.contains(.snippet) == true {
+                    Button(L("保留草稿并关闭")) {
+                        recovery?.park(.snippet)
+                        dismiss()
+                    }
+                }
+                Button(recovery?.activeKinds.contains(.snippet) == true ? L("放弃并关闭") : L("取消"), role: .cancel) {
+                    recovery?.clear(.snippet)
+                    dismiss()
+                }
                     .accessibilityIdentifier("snippet-cancel")
                 Button(collision == nil ? L("保存") : L("替换")) { attemptSave() }
                     .buttonStyle(.borderedProminent)
                     .disabled(request.validate() != nil || saving || store.mutating ||
+                        (restoring && (!store.loaded || store.loading || store.uncertain)) ||
                         expectedRevision != store.bindingRevision)
                     .accessibilityIdentifier(collision == nil ? "snippet-save" : "snippet-replace")
             }
         }
         .padding(18)
         .frame(width: 480)
+        .task { if restoring { store.reload() } }
+        .onChange(of: workDraft, initial: true) { _, snapshot in
+            guard expectedRevision == store.bindingRevision else { return }
+            if restoring || snapshot != draft.workDraft {
+                recovery?.checkpoint(.snippet(snapshot), kind: .snippet)
+            } else {
+                recovery?.clear(.snippet)
+            }
+        }
         .disabled(saving)
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(saving || recovery?.activeKinds.contains(.snippet) == true)
         .confirmationDialog(L("替换同名片段「\(name)」？"),
                             isPresented: $confirmingReplace) {
             Button(L("替换"), role: .destructive) { save() }
@@ -409,6 +463,7 @@ struct SnippetEditor: View {
             saving = false
             switch result {
             case .success:
+                recovery?.clear(.snippet)
                 dismiss()
                 done(L("已保存片段「\(frozen.name)」。"))
             case .failure(let failure):

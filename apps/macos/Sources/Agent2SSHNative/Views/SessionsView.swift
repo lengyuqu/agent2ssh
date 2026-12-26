@@ -676,9 +676,11 @@ extension SessionsView {
                     Button(L("新建常驻 Shell…"), systemImage: "plus") { beginCreation("local") }
                         .accessibilityIdentifier("session-create-resident")
                         .disabled(!canPrepare)
-                    Button(L("一次性运行…")) { openOneShot() }
-                        .accessibilityIdentifier("resident-one-shot")
-                        .disabled(!workspace.available)
+                    if workspace.remoteServiceName == nil {
+                        Button(L("一次性运行…")) { openOneShot() }
+                            .accessibilityIdentifier("resident-one-shot")
+                            .disabled(!workspace.available)
+                    }
                 }
                 if workspace.gate?.paused == true {
                     Label(L("执行已暂停"), systemImage: "pause.circle").foregroundStyle(.orange)
@@ -703,7 +705,8 @@ extension SessionsView {
             let rows = catalog.failure == nil ? catalog.selectable : []
             var targets = rows.map { (id: $0.id, label: $0.description.isEmpty ? $0.id : "\($0.id) · \($0.description)") }
             if catalog.environment(id: "local")?.isSelectable != false && !targets.contains(where: { $0.id == "local" }) {
-                targets.insert((id: "local", label: L("默认本机（local）")), at: 0)
+                targets.insert((id: "local", label: workspace.remoteServiceName == nil
+                                ? L("默认本机（local）") : L("服务默认环境（local）")), at: 0)
             }
             return targets
         }
@@ -735,7 +738,8 @@ extension SessionsView {
     private var creationForm: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Picker(isCreatingResident ? L("本机环境") : L("SSH 主机"), selection: $createTarget) {
+                Picker(isCreatingResident ? (workspace.remoteServiceName == nil ? L("本机环境") : L("服务环境"))
+                       : L("SSH 主机"), selection: $createTarget) {
                     Text(L("请选择目标")).tag("")
                     if !createTarget.isEmpty && !hasCreationTarget {
                         Text(createTarget).tag(createTarget)
@@ -769,7 +773,11 @@ extension SessionsView {
                 Spacer()
                 Button(L("关闭表单")) { store.cancelOperation(); creating = false }
                     .accessibilityIdentifier("session-create-cancel")
-                Button(L("预览创建…")) { store.prepare(creationOperation) }
+                Button(L("预览创建…")) {
+                    let route = workspace.remoteServiceName == nil || isCreatingResident ? nil :
+                        workspace.sharedHostRoute(createTarget).map(RemoteEditorRoutePayload.init)
+                    store.prepare(creationOperation, expectedRoute: route)
+                }
                     .buttonStyle(.borderedProminent)
                     .disabled(!canPrepare || !hasCreationTarget || !creationRouteAvailable
                               || blocked(creationOperation.target))

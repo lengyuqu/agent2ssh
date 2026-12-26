@@ -20,7 +20,10 @@ use agent2ssh::remote::{
 
 use super::{err, require_admin, AppState, AuthContext, ErrorBody, APPROVAL_INSTANCE};
 
-const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
+#[path = "remote_workflow/non_file.rs"]
+mod non_file;
+
+pub(super) const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
 const HOST_HEADER: &str = "x-agent2ssh-workflow-host";
 const SOURCE: &str = "native-remote";
 pub(super) const FILE_LIMIT: usize = 16 * 1024 * 1024;
@@ -242,6 +245,7 @@ pub(super) async fn access(
         "terminal": !command_limited(&auth.scope),
         "files": auth.scope.is_none(),
         "routes": routes,
+        "non_file": auth.scope.is_none(),
     })))
 }
 
@@ -284,12 +288,24 @@ pub(super) async fn bind(
     let mut permissions = target.read("/remote-workflow/access", instance).await?;
     filter_results(&mut permissions, "routes", &hosts)?;
     registration.still_selects(&target)?;
+    let file_extensions = [
+        "sftp.terminal.client_stream",
+        "sftp.terminal.advanced",
+        "sftp.terminal.editor",
+    ]
+    .into_iter()
+    .filter(|capability| has_capability(&health, capability))
+    .collect::<Vec<_>>();
     Ok(Json(json!({
+        "file_extensions": file_extensions,
+        "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
         "health": health,
         "hosts": hosts,
         "routes": permissions["routes"],
         "terminal": !command_limited(&target.scope) && permissions["terminal"] == true,
         "files": permissions["files"] == true && has_capability(&health, "sftp.terminal"),
+        "non_file": target.scope.is_none() && permissions["non_file"] == true
+            && has_capability(&health, "remote.workflow.non_file"),
     })))
 }
 
@@ -312,6 +328,18 @@ pub(super) async fn require_binding(
             .and_then(|raw| Uuid::parse_str(raw).ok());
         if expected != Some(*APPROVAL_INSTANCE) {
             return binding_changed().into_response();
+        }
+        if non_file::Operation::parse(
+            request.method(),
+            request.uri().path().trim_start_matches('/'),
+        )
+        .is_some()
+        {
+            if let Some(auth) = request.extensions().get::<AuthContext>() {
+                if let Err(error) = non_file::require_unrestricted(&auth.scope) {
+                    return error.into_response();
+                }
+            }
         }
         if request.uri().path() == "/terminal"
             && request
@@ -366,6 +394,7 @@ pub(super) async fn require_binding(
 #[derive(Debug, PartialEq, Eq)]
 enum Route<'a> {
     Health,
+    Monitor,
     Inventory,
     Hosts,
     HostPolicy(&'a str),
@@ -384,6 +413,9 @@ enum Route<'a> {
 enum Files {
     Operation,
     Bytes,
+    Stream,
+    Advanced,
+    Editor,
     Progress,
     Cancel,
 }
@@ -393,6 +425,9 @@ impl Route<'_> {
         let parts = path.split('/').collect::<Vec<_>>();
         match (method, parts.as_slice()) {
             (&Method::GET, ["health"]) => Some(Route::Health),
+            (&Method::GET, ["metrics"] | ["metrics", "trend"] | ["health-snapshot"]) => {
+                Some(Route::Monitor)
+            }
             (&Method::GET, ["hosts"]) => Some(Route::Hosts),
             (&Method::GET, ["access"]) => Some(Route::Inventory),
             (&Method::GET, ["hosts", host, "policy"]) if path_segment(host) => {
@@ -413,6 +448,15 @@ impl Route<'_> {
             }
             (&Method::POST, ["sftp", "terminal", id]) if uuid(id) => {
                 Some(Route::File(Files::Operation))
+            }
+            (&Method::POST, ["sftp", "terminal", id, "client-stream"]) if uuid(id) => {
+                Some(Route::File(Files::Stream))
+            }
+            (&Method::POST, ["sftp", "terminal", id, "editor"]) if uuid(id) => {
+                Some(Route::File(Files::Editor))
+            }
+            (&Method::POST, ["sftp", "terminal", id, "advanced"]) if uuid(id) => {
+                Some(Route::File(Files::Advanced))
             }
             (&Method::POST, ["sftp", "terminal", id, "client-bytes"]) if uuid(id) => {
                 Some(Route::File(Files::Bytes))
@@ -488,6 +532,11 @@ fn file_command(kind: &Files, body: &Value) -> Result<String, Failure> {
     if matches!(kind, Files::Progress | Files::Cancel) {
         return Ok("sftp transfer".into());
     }
+    if matches!(kind, Files::Stream | Files::Advanced | Files::Editor) {
+        // The receiving attachment authorizes each actual operation. Command
+        // restrictions on the registration cannot be represented by a handle.
+        return Ok("sftp terminal files".into());
+    }
     let path = instruction_field(body, "path")?;
     let verb = match (kind, instruction_field(body, "operation")?) {
         (Files::Operation, "list") => "ls",
@@ -523,6 +572,20 @@ async fn http_response(response: reqwest::Response) -> Result<Response, Failure>
     Ok((status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
 
+// Only reconstruct known query values. The trend response includes the most
+// active host aliases, so it cannot be exposed as a host-filtered aggregate.
+fn monitor_path(operation: &str, query: Option<&str>) -> Result<&'static str, Failure> {
+    match (operation, query) {
+        ("metrics", None) => Ok("/metrics"),
+        ("health-snapshot", None) => Ok("/health-snapshot"),
+        ("metrics/trend", None | Some("period=24h")) => Ok("/metrics/trend?period=24h"),
+        ("metrics/trend", Some("period=7d")) => Ok("/metrics/trend?period=7d"),
+        ("metrics/trend", Some("period=30d")) => Ok("/metrics/trend?period=30d"),
+        ("metrics/trend", Some("period=all")) => Ok("/metrics/trend?period=all"),
+        _ => Err(err(StatusCode::BAD_REQUEST, "Invalid metrics selection")),
+    }
+}
+
 pub(super) async fn dispatch(
     Extension(auth): Extension<AuthContext>,
     Path((alias, registry, instance, operation)): Path<(String, String, Uuid, String)>,
@@ -535,6 +598,23 @@ pub(super) async fn dispatch(
     if instance == *APPROVAL_INSTANCE {
         return Err(binding_changed());
     }
+    let original = uri.path().splitn(6, '/').nth(5).unwrap_or_default();
+    if let Some(workflow) = non_file::Operation::parse(&method, original) {
+        let registration = Registration { alias, registry };
+        let target = registration.target()?;
+        return non_file::dispatch(
+            workflow,
+            registration,
+            target,
+            instance,
+            method,
+            original,
+            &uri,
+            &headers,
+            &body,
+        )
+        .await;
+    }
     let route = Route::parse(&method, &operation).ok_or_else(|| {
         err(
             StatusCode::NOT_FOUND,
@@ -543,6 +623,18 @@ pub(super) async fn dispatch(
     })?;
     let registration = Registration { alias, registry };
     let target = registration.target()?;
+    if route == Route::Monitor {
+        if target.scope.is_some() {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "Monitoring reads require an unscoped registration",
+            ));
+        }
+        let path = monitor_path(&operation, uri.query())?;
+        let snapshot = target.read(path, instance).await?;
+        registration.still_selects(&target)?;
+        return Ok(Json(snapshot).into_response());
+    }
     if route == Route::Health {
         // Keep this distinct from local daemon discovery and never start it.
         return Ok(Json(target.read("/health", instance).await?).into_response());
@@ -555,9 +647,21 @@ pub(super) async fn dispatch(
         let mut access = target.read("/remote-workflow/access", instance).await?;
         filter_results(&mut access, "routes", &hosts)?;
         registration.still_selects(&target)?;
-        return Ok(Json(json!({"hosts": hosts, "routes": access["routes"]})).into_response());
+        return Ok(Json(json!({
+            "hosts": hosts, "routes": access["routes"],
+            "non_file": target.scope.is_none() && access["non_file"] == true,
+        }))
+        .into_response());
     }
 
+    if route == Route::File(Files::Stream)
+        && body.len() > super::terminal_sftp::client_stream::WIRE_LIMIT
+    {
+        return Err(err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Upload page exceeds the wire limit",
+        ));
+    }
     let mut json = parse_body(&body)?;
     let hosts = target.hosts(instance).await?;
     let file_host = match &route {
@@ -622,6 +726,14 @@ pub(super) async fn dispatch(
         }
         Route::File(kind) => {
             let host = query_host(&uri)?;
+            if matches!(kind, Files::Stream | Files::Advanced | Files::Editor)
+                && command_limited(&target.scope)
+            {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    "Command-scoped registrations cannot use terminal file handles",
+                ));
+            }
             if matches!(kind, Files::Progress | Files::Cancel) {
                 select_host(&hosts, &host)?;
             } else {
@@ -631,17 +743,20 @@ pub(super) async fn dispatch(
         }
         Route::Risk => {
             if let Some(host) = json["host"].as_str() {
-                select_host(&hosts, host)?;
+                if agent2ssh::types::is_local_host(host) {
+                    non_file::check_access(&target, instance).await?;
+                } else {
+                    select_host(&hosts, host)?;
+                }
             }
             None
         }
         Route::Tasks | Route::BatchLookup | Route::Clipboard => None,
-        Route::Health | Route::Hosts | Route::Inventory => unreachable!(),
+        Route::Health | Route::Monitor | Route::Hosts | Route::Inventory => unreachable!(),
     };
 
     // Preserve the original escaped path for aliases with characters such as
     // spaces, percent signs or '#'. No query string goes upstream by default.
-    let original = uri.path().splitn(6, '/').nth(5).unwrap_or_default();
     let endpoint = format!("/{original}");
     let mut request = target
         .bound_request(method, &endpoint, instance)?
@@ -685,6 +800,7 @@ pub(super) async fn terminal(
     Extension(auth): Extension<AuthContext>,
     Path((alias, registry, instance)): Path<(String, String, Uuid)>,
     uri: Uri,
+    headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Failure> {
     require_admin(&auth)?;
@@ -709,6 +825,10 @@ pub(super) async fn terminal(
         .header(header::UPGRADE, "websocket")
         .header(header::SEC_WEBSOCKET_VERSION, "13")
         .header(header::SEC_WEBSOCKET_KEY, &key);
+    let request = match headers.get(super::TERMINAL_ROUTE_HEADER) {
+        Some(route) => request.header(super::TERMINAL_ROUTE_HEADER, route),
+        None => request,
+    };
     registration.still_selects(&target)?;
     let response = tokio::time::timeout(Duration::from_secs(15), request.send())
         .await
@@ -842,6 +962,30 @@ pub(super) async fn terminal_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_monitoring_is_read_only_and_honors_the_period() {
+        for op in ["metrics", "metrics/trend", "health-snapshot"] {
+            assert_eq!(Route::parse(&Method::GET, op), Some(Route::Monitor));
+            assert_eq!(Route::parse(&Method::POST, op), None);
+        }
+        for period in ["24h", "7d", "30d", "all"] {
+            let query = format!("period={period}");
+            assert_eq!(
+                monitor_path("metrics/trend", Some(&query)).unwrap(),
+                format!("/metrics/trend?{query}")
+            );
+        }
+        for query in ["period=weekly", "period=24h&period=7d", "other=1"] {
+            assert!(monitor_path("metrics/trend", Some(query)).is_err());
+        }
+        assert!(monitor_path("metrics", Some("period=7d")).is_err());
+        assert_eq!(
+            monitor_path("health-snapshot", None).unwrap(),
+            "/health-snapshot"
+        );
+        assert!(monitor_path("health-snapshot", Some("hosts=qa")).is_err());
+    }
 
     #[test]
     fn remote_workflow_allows_only_workflow_routes() {

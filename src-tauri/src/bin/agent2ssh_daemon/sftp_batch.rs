@@ -23,6 +23,9 @@ pub(super) struct BatchBody {
     items: Vec<Value>,
     max_read_bytes: Option<usize>,
     max_list_entries: Option<usize>,
+    // Keep legacy fingerprints stable when this option was not supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stop_on_error: Option<bool>,
 }
 
 #[derive(Default)]
@@ -72,6 +75,7 @@ impl BatchRecord {
         let successful = results.iter().filter(|item| item["ok"] == true).count();
         json!({"batch_id":self.id,"finished":progress.finished.is_some(),"total":self.total,
             "completed":results.len(),"successful":successful,"failed":results.len()-successful,
+            "skipped":if progress.finished.is_some() { self.total - results.len() } else { 0 },
             "read_budget_bytes":self.read_budget,"read_bytes":progress.read_bytes,
             "list_budget_entries":self.list_budget,"list_entries":progress.list_entries,"results":results})
     }
@@ -173,6 +177,75 @@ macro_rules! dispatch {
     }};
 }
 
+tokio::task_local! {
+    static BOUND_ITEM: (String, agent2ssh::route_binding::ExpectedRoute);
+}
+
+fn load_bound_config(
+    host: &str,
+    route: &agent2ssh::route_binding::ExpectedRoute,
+) -> Result<Arc<agent2ssh::types::AppConfig>, Failure> {
+    let config = load_config().map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody::coded("route_unavailable", error)),
+        )
+    })?;
+    agent2ssh::route_binding::validate_routes(
+        &config,
+        &[host.to_owned()],
+        std::slice::from_ref(route),
+    )
+    .map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            Json(ErrorBody::coded(
+                "route_changed",
+                format!("batch item route changed; no SFTP operation dispatched ({error:#})"),
+            )),
+        )
+    })?;
+    Ok(Arc::new(config))
+}
+
+/// Runs after policy and approval, before the handler can open an SFTP channel.
+pub(super) fn recheck_authorized_route(host: &str) -> Result<(), Failure> {
+    BOUND_ITEM
+        .try_with(|(expected_host, expected)| {
+            if expected_host != host {
+                return Err(invalid("bound batch item host changed"));
+            }
+            load_bound_config(host, expected).map(|_| ())
+        })
+        .unwrap_or(Ok(()))
+}
+
+async fn execute_bound_item(
+    s: &AppState,
+    auth: &AuthContext,
+    host: &str,
+    operation: &str,
+    value: Value,
+) -> Result<Value, Failure> {
+    // The specialized content handlers already verify and freeze their own route.
+    if !matches!(operation, "read" | "write") {
+        if let Some(expected) = value.get("expected_route").filter(|route| !route.is_null()) {
+            let route = serde_json::from_value(expected.clone()).map_err(invalid)?;
+            let config = load_bound_config(host, &route)?;
+            return BOUND_ITEM
+                .scope(
+                    (host.to_owned(), route),
+                    agent2ssh::core::with_sftp_batch_config(
+                        config,
+                        execute_item(s, auth, operation, value),
+                    ),
+                )
+                .await;
+        }
+    }
+    execute_item(s, auth, operation, value).await
+}
+
 async fn execute_item(
     s: &AppState,
     auth: &AuthContext,
@@ -198,6 +271,9 @@ async fn run(s: AppState, auth: AuthContext, body: BatchBody, batch: Arc<BatchRe
     for (index, item) in body.items.into_iter().enumerate() {
         let operation = item["operation"].as_str().unwrap_or_default().to_owned();
         let item_id = item["id"].as_str().map(str::to_owned);
+        let check_write_receipt = operation == "write"
+            && item["verify"] == true
+            && (!item["expected_route"].is_null() || body.stop_on_error.is_some());
         // Only an absent host inherits the batch default. A malformed
         // explicit target must never dispatch a mutation to that default.
         let host = match item.get("host") {
@@ -285,13 +361,25 @@ async fn run(s: AppState, auth: AuthContext, body: BatchBody, batch: Arc<BatchRe
             )));
             agent2ssh::store::with_exec_audit_context(
                 context,
-                execute_item(&s, &auth, &operation, value),
+                execute_bound_item(&s, &auth, host, &operation, value),
             )
             .await
         }
         .await;
         let mut progress = batch.progress.lock().await;
         match outcome {
+            Ok(result) if check_write_receipt && result["verified"] != true => {
+                let reason = result["verification_error"]
+                    .as_str()
+                    .unwrap_or("the write may have landed; verify the final file before retrying");
+                progress.results.push(json!({
+                    "index":index,"id":item_id,"host":host,"operation":operation,"ok":false,
+                    "status":200,"error":{"code":"sftp_write_unverified","error":reason},"result":result
+                }));
+                if body.stop_on_error == Some(true) {
+                    break;
+                }
+            }
             Ok(result) => {
                 if operation == "read" {
                     let length = result["next_offset"]
@@ -311,6 +399,9 @@ async fn run(s: AppState, auth: AuthContext, body: BatchBody, batch: Arc<BatchRe
                         Some(agent2ssh::error_codes::code_for_message(&error.error).into());
                 }
                 progress.results.push(json!({"index":index,"id":item_id,"host":host,"operation":operation,"ok":false,"status":status.as_u16(),"error":error}));
+                if body.stop_on_error == Some(true) {
+                    break;
+                }
             }
         }
     }

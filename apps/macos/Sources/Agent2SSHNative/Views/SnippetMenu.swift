@@ -71,6 +71,10 @@ struct SnippetMenu: View {
     }
 
     private func openSettings() {
+        if workspace.remoteServiceName != nil {
+            workspace.remoteSnippetsPresented = true
+            return
+        }
         NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     }
 }

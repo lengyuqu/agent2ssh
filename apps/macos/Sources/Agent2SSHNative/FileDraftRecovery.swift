@@ -3,7 +3,12 @@ import Darwin
 import Foundation
 import Observation
 
-struct FileDraftRecord: Codable, Identifiable, Sendable {
+protocol NativeRecoveryRecord: Codable, Identifiable, Sendable where ID == UUID {
+    var updatedAt: Date { get }
+    func validated() throws -> Self
+}
+
+struct FileDraftRecord: NativeRecoveryRecord {
     enum Target: Codable, Sendable {
         case local(path: String, version: LocalEditorFileVersion)
         case remote(path: String, host: String, revision: UUID, instanceID: String?, routeSHA256: String)
@@ -30,6 +35,8 @@ struct FileDraftRecord: Codable, Identifiable, Sendable {
     let attemptedSHA256: String?
     let bytes: Data
     let updatedAt: Date
+    var remoteServiceBinding: String? = nil
+    var remoteCanonicalPath: String? = nil
 
     var name: String { URL(fileURLWithPath: target.path).lastPathComponent }
     var location: String { target.host ?? FileSide.local.title }
@@ -54,6 +61,8 @@ struct FileDraftRecord: Codable, Identifiable, Sendable {
         guard bytes.count <= RemoteEditorLimits.maxBytes else { throw FileDraftRecoveryError.tooLarge }
         guard target.path.hasPrefix("/"), !target.path.utf8.contains(0), !name.isEmpty,
               Self.isDigest(baselineSHA256),
+              remoteServiceBinding.map(Self.isDigest) ?? true,
+              remoteCanonicalPath.map({ FilePath.shellQuoted($0) != nil }) ?? true,
               attemptedSHA256.map(Self.isDigest) ?? true,
               baselineSize <= RemoteEditorLimits.maxBytes,
               case .success = RemoteTextEncoding.decode(bytes) else { throw FileDraftRecoveryError.corrupt }
@@ -87,19 +96,25 @@ enum FileDraftRecoveryError: LocalizedError, Sendable {
 
 /// The cache is deliberately separate from the daemon's files and recovery
 /// incident marker. The profile-local key avoids lock or Keychain prompts.
-struct FileDraftRecoveryDisk: Sendable {
+typealias FileDraftRecoveryDisk = NativeRecoveryDisk<FileDraftRecord>
+
+struct NativeRecoveryDisk<Record: NativeRecoveryRecord>: Sendable {
     struct Contents: Sendable {
-        var records: [FileDraftRecord] = []
+        var records: [Record] = []
         var unreadable = 0
     }
 
     private let directory: URL
-    private static let keyName = "key-v1"
-    private static let suffix = ".draft-v1"
-    private static let maxEnvelope = 8 * 1024 * 1024
+    private static var keyName: String { "key-v1" }
+    private static var suffix: String { ".draft-v1" }
+    private let maxEnvelope: Int
+    private let maxRecords: Int
 
-    init(profile: URL) {
-        directory = profile.resolvingSymlinksInPath().appending(path: "native-editor-drafts", directoryHint: .isDirectory)
+    init(profile: URL, folder: String = "native-editor-drafts",
+         maxEnvelope: Int = 8 * 1024 * 1024, maxRecords: Int = .max) {
+        directory = profile.resolvingSymlinksInPath().appending(path: folder, directoryHint: .isDirectory)
+        self.maxEnvelope = maxEnvelope
+        self.maxRecords = maxRecords
     }
 
     func scan() throws -> Contents {
@@ -110,15 +125,16 @@ struct FileDraftRecoveryDisk: Sendable {
         guard !names.isEmpty else { return Contents() }
         let key = try readKey(in: descriptor)
         var contents = Contents()
-        for name in names {
+        contents.unreadable = max(0, names.count - maxRecords)
+        for name in names.prefix(maxRecords) {
             do {
                 guard let id = UUID(uuidString: String(name.dropLast(Self.suffix.count))) else {
                     throw FileDraftRecoveryError.corrupt
                 }
-                let envelope = try read(name, in: descriptor, maximum: Self.maxEnvelope)
+                let envelope = try read(name, in: descriptor, maximum: maxEnvelope)
                 let box = try AES.GCM.SealedBox(combined: envelope)
                 let data = try AES.GCM.open(box, using: key, authenticating: Data(id.uuidString.utf8))
-                let record = try JSONDecoder().decode(FileDraftRecord.self, from: data).validated()
+                let record = try JSONDecoder().decode(Record.self, from: data).validated()
                 guard record.id == id else { throw FileDraftRecoveryError.corrupt }
                 contents.records.append(record)
             } catch {
@@ -129,23 +145,32 @@ struct FileDraftRecoveryDisk: Sendable {
         return contents
     }
 
-    func write(_ record: FileDraftRecord) throws {
+    func write(_ record: Record) throws {
         _ = try record.validated()
         guard let descriptor = try openDirectory(create: true) else { throw FileDraftRecoveryError.unavailable }
         defer { close(descriptor) }
+        if !exists(fileName(record.id), in: descriptor), maxRecords != .max,
+           try recordNames().count >= maxRecords { throw FileDraftRecoveryError.tooLarge }
         let key: SymmetricKey
         if exists(Self.keyName, in: descriptor) {
             key = try readKey(in: descriptor)
         } else {
             guard try recordNames().isEmpty else { throw FileDraftRecoveryError.corrupt }
-            key = SymmetricKey(size: .bits256)
-            try writeAtomic(key.withUnsafeBytes { Data($0) }, to: Self.keyName, in: descriptor, replacing: false)
+            let generated = SymmetricKey(size: .bits256)
+            do {
+                try writeAtomic(generated.withUnsafeBytes { Data($0) }, to: Self.keyName,
+                                in: descriptor, replacing: false)
+                key = generated
+            } catch {
+                guard exists(Self.keyName, in: descriptor) else { throw error }
+                key = try readKey(in: descriptor)
+            }
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         let data = try encoder.encode(record)
         let envelope = try AES.GCM.seal(data, using: key, authenticating: Data(record.id.uuidString.utf8))
-        guard let combined = envelope.combined, combined.count <= Self.maxEnvelope else {
+        guard let combined = envelope.combined, combined.count <= maxEnvelope else {
             throw FileDraftRecoveryError.tooLarge
         }
         try writeAtomic(combined, to: fileName(record.id), in: descriptor, replacing: true)
@@ -244,20 +269,26 @@ struct FileDraftRecoveryDisk: Sendable {
 
 /// New edits replace the pending snapshot for that file. Completed writes and
 /// explicit quit/save/discard share one serial queue.
-final class FileDraftRecoveryWriter: @unchecked Sendable {
+typealias FileDraftRecoveryWriter = NativeRecoveryWriter<FileDraftRecord>
+
+final class NativeRecoveryWriter<Record: NativeRecoveryRecord>: @unchecked Sendable {
     private struct Job: Sendable {
-        let record: FileDraftRecord
+        let record: Record
         let complete: @Sendable (String?) -> Void
     }
 
     private let lock = NSLock()
     private var pending: [UUID: Job] = [:]
     private let queue = DispatchQueue(label: "agent2ssh.native-draft-recovery", qos: .utility)
-    private let disk: FileDraftRecoveryDisk
+    private let disk: NativeRecoveryDisk<Record>
 
-    init(profile: URL) { disk = FileDraftRecoveryDisk(profile: profile) }
+    init(profile: URL) { disk = NativeRecoveryDisk(profile: profile) }
+    init(disk: NativeRecoveryDisk<Record>) { self.disk = disk }
 
-    func schedule(_ record: FileDraftRecord, complete: @escaping @Sendable (String?) -> Void) {
+    func flush() { queue.sync {} }
+
+
+    func schedule(_ record: Record, complete: @escaping @Sendable (String?) -> Void) {
         let id = record.id
         lock.lock()
         let enqueue = pending.updateValue(Job(record: record, complete: complete), forKey: id) == nil
@@ -272,14 +303,14 @@ final class FileDraftRecoveryWriter: @unchecked Sendable {
         }
     }
 
-    func read(_ complete: @escaping @Sendable (Result<FileDraftRecoveryDisk.Contents, FileDraftRecoveryError>) -> Void) {
+    func read(_ complete: @escaping @Sendable (Result<NativeRecoveryDisk<Record>.Contents, FileDraftRecoveryError>) -> Void) {
         queue.async {
             do { complete(.success(try self.disk.scan())) }
             catch { complete(.failure(error as? FileDraftRecoveryError ?? .readFailed)) }
         }
     }
 
-    func write(_ record: FileDraftRecord) -> String? { queue.sync { Self.failure { try disk.write(record) } } }
+    func write(_ record: Record) -> String? { queue.sync { Self.failure { try disk.write(record) } } }
     func remove(_ id: UUID) -> String? { queue.sync { Self.failure { try disk.remove(id) } } }
 
     private static func failure(_ operation: () throws -> Void) -> String? {

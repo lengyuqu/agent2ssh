@@ -127,7 +127,7 @@ struct TerminalPage: View {
             Image(systemName: session.error == nil ? "terminal" : "exclamationmark.triangle.fill")
                 .foregroundStyle(session.error == nil ? Color.secondary : .orange)
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.error ?? L("SSH 连接已结束，仍可查看输出。"))
+                Text(workspace.restoredPaneNotice(session) ?? session.error ?? L("SSH 连接已结束，仍可查看输出。"))
                     .textSelection(.enabled)
                     .accessibilityIdentifier("terminal-error")
                 if !session.isClosed {
@@ -137,10 +137,10 @@ struct TerminalPage: View {
             }
             Spacer()
             if session.isClosed {
-                if workspace.hosts.contains(where: session.matches) {
+                if workspace.canReconnectRestoredPane(session) || (session.recoveryIntent == nil && workspace.hosts.contains(where: session.matches)) {
                     Button(L("重新连接")) { workspace.openTerminal(for: session.host, reopening: session) }
                         .disabled(!workspace.available)
-                        .accessibilityIdentifier("reopen-terminal")
+                        .accessibilityIdentifier(session.recoveryIntent == nil ? "reopen-terminal" : "work-recovery-reconnect")
                 } else {
                     Button(L("选择主机"), action: search)
                 }
@@ -360,7 +360,7 @@ private struct TerminalTabBar: View {
     private var newTerminalMenu: some View {
         let sections = HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: "").sections
         let current = workspace.terminal.flatMap { session in
-            workspace.hosts.contains(where: session.matches) ? session : nil
+            workspace.canReconnectRestoredPane(session) || (session.recoveryIntent == nil && workspace.hosts.contains(where: session.matches)) ? session : nil
         }
         return Menu {
             if let current {
@@ -456,7 +456,7 @@ private struct TerminalTabBar: View {
             if let tab = workspace.tabs.currentTab, !tab.hiddenSessions.isEmpty {
                 hiddenSessionsMenu(tab)
             }
-            if workspace.remoteServiceName == nil {
+            if workspace.remoteServiceName == nil || workspace.remoteOperationsSupported {
                 SnippetMenu(workspace: workspace, pageDisplayed: workspace.tabs.displayed)
             }
             filesButton
@@ -478,7 +478,7 @@ private struct TerminalTabBar: View {
                 Divider()
                 // PM17: one command to several already-connected terminals.
                 // A sheet, not a resident toolbar, and not a keyboard mode.
-                if workspace.remoteServiceName == nil {
+                if workspace.remoteServiceName == nil || workspace.remoteOperationsSupported {
                     Button(L("广播到已连接终端…"), systemImage: "antenna.radiowaves.left.and.right") {
                         workspace.openBroadcast()
                     }

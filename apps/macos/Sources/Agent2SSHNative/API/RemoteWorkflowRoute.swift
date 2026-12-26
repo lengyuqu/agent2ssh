@@ -11,6 +11,9 @@ struct RemoteWorkflowBinding: Decodable, Sendable {
     let routes: [RemoteWorkflowInventory.Route]
     let terminal: Bool
     let files: Bool
+    var nonFile: Bool? = nil
+    var terminalBoundRoute: Bool? = nil
+    var fileExtensions: [String]? = nil
 }
 
 struct RemoteWorkflowInventory: Decodable, Sendable {
@@ -22,6 +25,7 @@ struct RemoteWorkflowInventory: Decodable, Sendable {
 
     let hosts: [Host]
     let routes: [Route]
+    var nonFile: Bool? = nil
 
     func hostRoutes() throws -> [String: SharedHostRoute] {
         guard Set(hosts.map(\.name)).count == hosts.count else {

@@ -50,6 +50,8 @@ struct RemoteEditorTarget: Sendable {
     let revision: UUID
     let route: SharedHostRoute
     var daemonInstanceID: String? = nil
+    var serviceBinding: String? = nil
+    var expectedCanonicalPath: String? = nil
 
     var routePayload: RemoteEditorRoutePayload { RemoteEditorRoutePayload(route: route) }
 }
@@ -61,6 +63,11 @@ struct RemoteSFTPReadRequest: Encodable, Sendable {
     let maxBytes: Int
     let timeoutSecs: Int
     let expectedRoute: RemoteEditorRoutePayload
+    var operation: String? = nil
+    var tailBytes: UInt64? = nil
+    var tailLines: Int? = nil
+    var startLine: UInt64? = nil
+    var lineCount: Int? = nil
 }
 
 struct RemoteSFTPWriteRequest: Encodable, Sendable {
@@ -72,6 +79,8 @@ struct RemoteSFTPWriteRequest: Encodable, Sendable {
     let verify: Bool
     let timeoutSecs: Int
     let expectedRoute: RemoteEditorRoutePayload
+    var operation: String? = nil
+    var expectedCanonicalPath: String? = nil
 }
 
 /// Decoded by `Daemon.decode` (`convertFromSnakeCase`). Do not write snake_case
@@ -87,6 +96,7 @@ struct RemoteSFTPReadWire: Decodable, Sendable {
     let encoding: String
     let utf8Text: Bool
     let sha256: String
+    let canonicalPath: String?
 }
 
 struct RemoteSFTPWriteWire: Decodable, Sendable {
@@ -134,6 +144,7 @@ struct RemoteEditorWriteOutcome: Equatable, Sendable {
 /// the app uses `WorkspaceRemoteEditorTransport` over `Workspace.sharedPost`.
 @MainActor
 protocol RemoteEditorTransport: AnyObject {
+    var canonicalPath: String? { get }
     func hasBoundRouteCapability() -> Bool
     func isInstanceCurrent(_ revision: UUID) -> Bool
     func isRouteCurrent(_ route: SharedHostRoute) -> Bool
@@ -141,9 +152,14 @@ protocol RemoteEditorTransport: AnyObject {
     func writeFile(_ target: RemoteEditorTarget, bytes: Data, expectedSHA256: String) async throws -> RemoteEditorWriteOutcome
 }
 
+extension RemoteEditorTransport {
+    var canonicalPath: String? { nil }
+}
+
 @MainActor
 final class WorkspaceRemoteEditorTransport: RemoteEditorTransport {
     private weak var workspace: Workspace?
+    private(set) var canonicalPath: String?
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -151,6 +167,7 @@ final class WorkspaceRemoteEditorTransport: RemoteEditorTransport {
 
     func hasBoundRouteCapability() -> Bool {
         guard let workspace else { return false }
+        if workspace.remoteServiceName != nil { return workspace.supportsShared("sftp.terminal.editor") }
         return workspace.supportsShared("sftp.content")
             && workspace.supportsShared("sftp.content.bound_route")
     }
@@ -161,18 +178,25 @@ final class WorkspaceRemoteEditorTransport: RemoteEditorTransport {
 
     func isRouteCurrent(_ route: SharedHostRoute) -> Bool {
         guard let workspace else { return false }
-        return route.matches(hosts: workspace.hosts, proxies: workspace.proxies)
+        guard let current = workspace.sharedHostRoute(route.host.name) else { return false }
+        return RemoteEditorRoutePayload(route: current) == RemoteEditorRoutePayload(route: route)
     }
 
     func readFile(_ target: RemoteEditorTarget) async throws -> RemoteEditorReadPage {
-        let body = RemoteSFTPReadRequest(
+        var body = RemoteSFTPReadRequest(
             host: target.host, path: target.path, offset: 0,
             maxBytes: RemoteEditorLimits.maxBytes,
             timeoutSecs: Int(RemoteEditorLimits.requestTimeout),
             expectedRoute: target.routePayload)
-        let wire = try await workspaceSharedPost(
-            RemoteSFTPReadWire.self, "/sftp/read",
-            revision: target.revision, body: body)
+        if target.serviceBinding != nil { body.operation = "read" }
+        let wire = try await editorPost(RemoteSFTPReadWire.self, "/sftp/read", target: target, body: body)
+        if target.serviceBinding != nil {
+            guard let path = wire.canonicalPath, path.hasPrefix("/"),
+                  (canonicalPath ?? target.expectedCanonicalPath).map({ $0.utf8.elementsEqual(path.utf8) }) ?? true else {
+                throw Self.changed
+            }
+            canonicalPath = path
+        }
         guard wire.encoding == "base64", wire.offset == 0,
               let bytes = Data(base64Encoded: wire.contentBase64) else {
             throw DaemonError(message: L("daemon 返回了无法识别的文件编码，未展示内容。"), kind: .diagnostic)
@@ -192,30 +216,55 @@ final class WorkspaceRemoteEditorTransport: RemoteEditorTransport {
             throw DaemonError(message: L("内容超过 5 MiB 编辑上限，未发送写入。"), status: 400, kind: .response,
                               code: "sftp_content_too_large")
         }
-        let body = RemoteSFTPWriteRequest(
+        var body = RemoteSFTPWriteRequest(
             host: target.host, path: target.path,
             contentBase64: bytes.base64EncodedString(),
             expectedSha256: expectedSHA256, append: false, verify: true,
             timeoutSecs: Int(RemoteEditorLimits.requestTimeout),
             expectedRoute: target.routePayload)
-        let wire = try await workspaceSharedPost(
-            RemoteSFTPWriteWire.self, "/sftp/write",
-            revision: target.revision, body: body)
+        if target.serviceBinding != nil {
+            guard let canonicalPath else { throw Self.changed }
+            body.operation = "write"
+            body.expectedCanonicalPath = canonicalPath
+        }
+        let wire = try await editorPost(RemoteSFTPWriteWire.self, "/sftp/write", target: target, body: body)
         return RemoteEditorWriteOutcome(
             path: wire.path, size: wire.size, sha256: wire.sha256,
             replaced: wire.replaced, verified: wire.verified,
             verificationError: wire.verificationError)
     }
 
-    private func workspaceSharedPost<T: Decodable & Sendable>(
-        _ type: T.Type, _ path: String, revision: UUID, body: any Encodable & Sendable
+    private static var changed: DaemonError {
+        DaemonError(message: L("原终端连接已失效，无法在这条连接上继续。请重新开始。"),
+                    status: 409, kind: .response, code: "route_changed")
+    }
+
+    private func editorPost<T: Decodable & Sendable>(
+        _ type: T.Type, _ localRoute: String, target: RemoteEditorTarget, body: any Encodable & Sendable
     ) async throws -> T {
-        guard let workspace else {
-            throw DaemonError(message: L("本地服务不可用，未发送请求。"), kind: .diagnostic)
+        guard let workspace else { throw Self.changed }
+        if let binding = target.serviceBinding {
+            guard workspace.remoteFileServiceBinding == binding,
+                  let attachment = target.attachmentID,
+                  workspace.tabs.live.contains(where: { $0.id == target.paneID && $0.files.sessionID == attachment }),
+                  isInstanceCurrent(target.revision), isRouteCurrent(target.route) else { throw Self.changed }
+            let queryHost = DaemonSettings.pathSegment(target.host)
+            do {
+                return try await workspace.sharedPost(
+                    type, "/sftp/terminal/\(attachment.uuidString)/editor?host=\(queryHost)",
+                    capability: "sftp.terminal.editor", revision: target.revision, body: body,
+                    timeout: RemoteEditorLimits.requestTimeout)
+            } catch var error as DaemonError {
+                if error.code == "remote_unavailable" || error.code == "sftp_connection_lost" {
+                    error.kind = .resultUnknown
+                }
+                throw error
+            }
         }
+        guard workspace.remoteServiceName == nil else { throw Self.changed }
         return try await workspace.sharedPost(
-            type, path, capability: "sftp.content.bound_route",
-            revision: revision, body: body, timeout: RemoteEditorLimits.requestTimeout)
+            type, localRoute, capability: "sftp.content.bound_route",
+            revision: target.revision, body: body, timeout: RemoteEditorLimits.requestTimeout)
     }
 }
 

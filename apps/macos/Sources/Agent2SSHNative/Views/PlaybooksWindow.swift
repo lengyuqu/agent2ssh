@@ -24,7 +24,7 @@ final class PlaybooksWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "Playbooks — Agent2SSH"
+        window.title = workspace.remoteServiceName.map { L("Playbooks · \($0)") } ?? "Playbooks — Agent2SSH"
         window.minSize = NSSize(width: 900, height: 560)
         window.isReleasedWhenClosed = false
         window.center()
@@ -80,6 +80,7 @@ final class PlaybooksCoordinator {
             let created = PlaybookStore()
             created.bind(workspace, revision: workspace.hostRevision, canWrite: workspace.canWritePlaybooks)
             store = created
+            created.attachWorkRecovery(workspace.workRecovery)
             Task { await created.reload() }
         } else if let store {
             store.bind(workspace, revision: workspace.hostRevision, canWrite: workspace.canWritePlaybooks)
@@ -96,6 +97,24 @@ final class PlaybooksCoordinator {
             }
         }
         showWindow()
+    }
+
+    func restore(_ record: WorkRecoveryRecord, show: Bool) -> Bool {
+        guard let workspace, case .playbook(let draft) = record.payload else { return false }
+        if store == nil {
+            let created = PlaybookStore()
+            created.bind(workspace, revision: workspace.hostRevision, canWrite: workspace.canWritePlaybooks)
+            store = created
+            created.attachWorkRecovery(workspace.workRecovery)
+        }
+        guard let store, !store.hasUnsavedChanges, !store.busy, !store.running,
+              workspace.workRecovery.activate(record) else { return false }
+        store.restoreWorkDraft(draft)
+        if show {
+            showWindow()
+            Task { await store.reload() }
+        }
+        return true
     }
 
     func showWindow() {
@@ -173,7 +192,7 @@ struct PlaybooksWindow: View {
     private var titleBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "text.book.closed").foregroundStyle(.secondary)
-            Text("Playbooks").font(.headline)
+            Text(workspace.remoteServiceName.map { L("Playbooks · \($0)") } ?? L("Playbooks")).font(.headline)
             Text(L("daemon 上的剧本；保存通过 JSON 接口，不直接写 playbooks.toml"))
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
@@ -214,6 +233,17 @@ struct PlaybooksWindow: View {
             Button(L("保留草稿"), role: .cancel) { store.cancelPending() }
             Text(L("目标：\(target)"))
         case .closeWithDraft:
+            if workspace.workRecovery.profile != nil {
+                Button(L("保留草稿并关闭")) {
+                    guard workspace.workRecovery.flush() else {
+                        store.cancelPending()
+                        return
+                    }
+                    store.cancelPending()
+                    coordinator.closeWindow()
+                }
+                .accessibilityIdentifier("work-recovery-keep-playbook")
+            }
             Button(L("放弃并关闭"), role: .destructive) {
                 confirm(prompt)
             }
@@ -1137,12 +1167,14 @@ private struct PlaybookRunSection: View {
                     .disabled(store.running)
                     .accessibilityIdentifier("playbook-run-host")
                 }
-                Toggle(L("强制（force）"), isOn: Binding(get: { store.runForce },
-                                                  set: { store.runForce = $0 }))
-                    .toggleStyle(.checkbox)
-                    .disabled(store.running)
-                    .help(L("默认关闭。开启会跳过本应有人工审批的步骤；仍受服务端校验与审计约束。"))
-                    .accessibilityIdentifier("playbook-run-force")
+                if workspace.remoteServiceName == nil {
+                    Toggle(L("强制（force）"), isOn: Binding(get: { store.runForce },
+                                                      set: { store.runForce = $0 }))
+                        .toggleStyle(.checkbox)
+                        .disabled(store.running)
+                        .help(L("默认关闭。开启会跳过本应有人工审批的步骤；仍受服务端校验与审计约束。"))
+                        .accessibilityIdentifier("playbook-run-force")
+                }
                 Spacer()
             }
 

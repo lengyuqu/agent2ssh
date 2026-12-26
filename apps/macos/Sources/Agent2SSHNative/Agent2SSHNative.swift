@@ -19,6 +19,11 @@ struct Agent2SSHNativeApp: App {
             SettingsView(workspace: app.workspace, preferences: app.preferences)
                 .nativeAppTheme()
         }
+        Window(L("服务监控"), id: ServiceMonitorView.windowID) {
+            ServiceMonitorView(workspace: app.workspace)
+                .nativeAppTheme()
+        }
+        .defaultSize(width: 970, height: 685)
         Window(L("首次使用向导"), id: FirstRunWizard.windowID) {
             FirstRunWizard(workspace: app.workspace)
                 .nativeAppTheme()
@@ -59,6 +64,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
         statusItem = LifecycleStatusItem(lifecycle: self)
         workspace.recovery.begin(directory: workspace.diagnostics.directory)
         workspace.remoteEditors.configureRecovery(directory: preferences.directory)
+        workspace.configureWorkRecovery(profile: preferences.directory)
         workspace.recovery.beginApplicationDiagnostics(directory: workspace.diagnostics.directory,
                                                        bundleID: Bundle.main.bundleIdentifier)
         workspace.start()
@@ -109,8 +115,13 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         exit.confirm {
-            (workspace.remoteWorkflow.active.map { TerminalClosePrompt.confirm($0, quitting: true) } ?? true)
-                && TerminalClosePrompt.confirm(workspace, quitting: true)
+            let workspaces = [workspace.remoteWorkflow.active, workspace].compactMap { $0 }
+            var decisions: [(Workspace, TerminalClosePrompt.DraftDecision)] = []
+            for source in workspaces {
+                guard let decision = TerminalClosePrompt.decide(source, quitting: true) else { return false }
+                decisions.append((source, decision))
+            }
+            return decisions.allSatisfy { TerminalClosePrompt.apply($0.1, to: $0.0) }
         }
     }
 
@@ -129,6 +140,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
 
 struct MainWindow: View {
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     let workspace: Workspace
     weak var lifecycle: AppLifecycle?
     /// Injected by the render harness so a test never writes the real
@@ -143,6 +155,7 @@ struct MainWindow: View {
     @State private var commandPaletteOpen = false
     @State private var commandPaletteMCPDirectory = false
     @State private var binaryFileWindow = BinaryFileWindowCoordinator()
+    @State private var orderedSFTPBatch = OrderedSFTPBatchWindowCoordinator()
     @State private var palettePreviousResponder: NSResponder?
     @State private var overlays = ChromeOverlayState()
     @State private var windowWidth: CGFloat = 1190
@@ -359,6 +372,8 @@ struct MainWindow: View {
     var body: some View {
         VStack(spacing: 0) {
             RemoteWorkflowPicker(local: workspace)
+            WorkRecoveryArea(workspace: workspace.remoteWorkflow.active ?? workspace)
+                .id(ObjectIdentifier(workspace.remoteWorkflow.active ?? workspace))
             if let remote = workspace.remoteWorkflow.active {
                 RemoteWorkflowView(workspace: remote, workflow: workspace.remoteWorkflow, layout: layout)
                     .id(remote.instanceToken)
@@ -535,6 +550,9 @@ struct MainWindow: View {
             openPlaybooks: { workspace.playbooks.launch() },
             openPalette: { openCommandPalette() },
             openBinaryFile: { showBinaryFile(.read, host: workspace.selected ?? workspace.terminal?.host) },
+            openOrderedSFTPBatch: {
+                orderedSFTPBatch.open(workspace: workspace, host: workspace.selected ?? workspace.terminal?.host)
+            },
             openBroadcast: { workspace.openBroadcast() },
             canBroadcast: workspace.broadcastCandidates().count >= 2
         )
@@ -599,6 +617,13 @@ struct MainWindow: View {
         case .settings(let section):
             workspace.settingsSection = section
             openSettings()
+        case .approvalReview(let tab):
+            workspace.approvalPolicies.tab = tab
+            workspace.settingsSection = .review
+            openSettings()
+        case .monitor(let section):
+            workspace.monitoringSection = section
+            openWindow(id: ServiceMonitorView.windowID)
         case .remoteServices:
             RemoteDaemonPanelNavigation.request(for: workspace)
             openSettings()
@@ -652,6 +677,8 @@ struct MainWindow: View {
             workspace.openTunnelEditor = TunnelEditorDraft(host: host ?? workspace.selected ?? "")
         case .binaryFile(let entry, let host, let path):
             showBinaryFile(entry, host: host, path: path)
+        case .orderedSFTPBatch(let host, let checksumPath):
+            orderedSFTPBatch.open(workspace: workspace, host: host, checksumPath: checksumPath)
         case .executionForm(let mode, let host):
             workspace.execution.launchForm(mode: mode, host: host)
         case .jobs(let section, let taskID):
@@ -1134,7 +1161,7 @@ struct SettingsView: View {
         case .configSync, .recordings, .connection, .security, .notifications, .terminalRules:
             return workspace.available
         case .review:
-            return workspace.supports(.approvalMode)
+            return true
         case .integrations:
             return workspace.supports(.mcp) || workspace.supports(.cliPath) || workspace.supports(.skills)
         case .keys:
@@ -1231,7 +1258,7 @@ struct SettingsView: View {
         case .terminalRules:
             TerminalRulesSettingsView(workspace: workspace)
         case .review:
-            ReviewSettingsView(workspace: workspace)
+            ApprovalReviewSettingsView(workspace: workspace)
         case .integrations:
             AgentIntegrationSettingsView(workspace: workspace)
         case .keys:

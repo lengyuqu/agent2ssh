@@ -19,12 +19,14 @@ struct RemoteClientFile: Sendable {
         let contentBase64: String?
     }
 
-    private struct LocalVersion: Equatable, Sendable {
+    struct LocalVersion: Equatable, Sendable {
         let inode: ino_t
         let device: dev_t
         let size: off_t
         let modifiedSeconds: Int
         let modifiedNanos: Int
+        let changedSeconds: Int
+        let changedNanos: Int
         let permissions: UInt16
 
         init(_ metadata: stat) {
@@ -33,6 +35,8 @@ struct RemoteClientFile: Sendable {
             size = metadata.st_size
             modifiedSeconds = metadata.st_mtimespec.tv_sec
             modifiedNanos = metadata.st_mtimespec.tv_nsec
+            changedSeconds = metadata.st_ctimespec.tv_sec
+            changedNanos = metadata.st_ctimespec.tv_nsec
             permissions = metadata.st_mode & 0o777
         }
     }
@@ -78,15 +82,15 @@ struct RemoteClientFile: Sendable {
         return FileResult(ok: true, bytes: reply.bytes, resumedFrom: 0)
     }
 
-    private static var invalidReply: DaemonError {
+    static var invalidReply: DaemonError {
         DaemonError(message: L("远程服务未确认文件字节。请核对原位置。"), kind: .resultUnknown)
     }
 
-    private static var destinationChanged: DaemonError {
+    static var destinationChanged: DaemonError {
         DaemonError(message: L("本机目标文件已变化。请刷新文件列表。"), status: 409, kind: .response)
     }
 
-    private static func version(_ url: URL) throws -> LocalVersion? {
+    static func version(_ url: URL) throws -> LocalVersion? {
         var metadata = stat()
         if lstat(url.path, &metadata) == 0 {
             guard metadata.st_mode & S_IFMT == S_IFREG else { throw destinationChanged }

@@ -12,10 +12,13 @@ struct CloseProtectionSummary: Equatable, Sendable {
     var editorDirtyDrafts: Int = 0
     /// F27: file writes currently in flight. Closing/quitting warns once.
     var editorSaving: Int = 0
+    var workDrafts: Int = 0
+    var approvalPolicyDraft = false
 
     var needsConfirmation: Bool {
         !sessionTitles.isEmpty || activeTransfers > 0 || broadcastInFlight
-            || executionInFlight || playbookDirty || editorDirtyDrafts > 0 || editorSaving > 0
+            || executionInFlight || playbookDirty || editorDirtyDrafts > 0 || editorSaving > 0 || workDrafts > 0
+            || approvalPolicyDraft
     }
 }
 
@@ -32,7 +35,9 @@ enum TerminalClosePrompt {
             executionInFlight: (model?.singleBusy == true) || (model?.batchBusy == true) || workspace.remoteTaskRequests > 0,
             playbookDirty: workspace.playbooks.store?.hasUnsavedChanges == true,
             editorDirtyDrafts: workspace.remoteEditors.dirtyDraftCount,
-            editorSaving: workspace.remoteEditors.savingDraftCount)
+            editorSaving: workspace.remoteEditors.savingDraftCount,
+            workDrafts: workspace.workRecovery.activeKinds.count,
+            approvalPolicyDraft: workspace.approvalPolicies.isDirtyOrWriting)
     }
 
     static func message(for summary: CloseProtectionSummary, quitting: Bool) -> (title: String, detail: String) {
@@ -62,7 +67,11 @@ enum TerminalClosePrompt {
             lines.append(L("\n正在进行的单机或批量执行可能中断或结果待确认。"))
         }
         if summary.playbookDirty {
-            lines.append(L("\nPlaybooks 编辑器中有未保存的草稿，关闭后将丢失。"))
+            lines.append(summary.workDrafts > 0 ? L("\nPlaybooks 编辑器中有未保存的草稿。")
+                                                 : L("\nPlaybooks 编辑器中有未保存的草稿，关闭后将丢失。"))
+        }
+        if summary.approvalPolicyDraft {
+            lines.append(L("\n审批策略有未保存的草稿或待确认的写入。退出后将失去草稿。"))
         }
         if summary.editorSaving > 0 {
             lines.append(L("\n有 \(summary.editorSaving) 个文件正在保存，关闭或退出可能中断写入并导致结果待确认。"))
@@ -70,12 +79,29 @@ enum TerminalClosePrompt {
         if summary.editorDirtyDrafts > 0 {
             lines.append(L("\n文件编辑器中有 \(summary.editorDirtyDrafts) 份未保存草稿。"))
         }
+        if summary.workDrafts > 0 {
+            lines.append("\n" + L("有 \(summary.workDrafts) 项可保留的工作草稿或终端布局。"))
+        }
         return (title, lines.joined())
     }
 
+    enum DraftDecision {
+        case proceed, keep, discard
+    }
+
     static func confirm(_ workspace: Workspace, quitting: Bool, closeLabel: String? = nil) -> Bool {
+        if !quitting, !workspace.workRecovery.flush() {
+            showRecoveryFailure()
+            return false
+        }
+        guard let decision = decide(workspace, quitting: quitting, closeLabel: closeLabel) else { return false }
+        return apply(decision, to: workspace)
+    }
+
+    static func decide(_ workspace: Workspace, quitting: Bool, closeLabel: String? = nil) -> DraftDecision? {
+        workspace.workRecovery.flush()
         let summary = summarize(workspace)
-        guard summary.needsConfirmation else { return true }
+        guard summary.needsConfirmation else { return .proceed }
         let content = message(for: summary, quitting: quitting)
         let alert = NSAlert()
         alert.messageText = content.title
@@ -85,19 +111,21 @@ enum TerminalClosePrompt {
         } else { content.detail }
         let cancel = alert.addButton(withTitle: L("取消"))
         cancel.keyEquivalent = "\r"
-        if workspace.remoteEditors.recovery != nil && (summary.editorDirtyDrafts > 0 || summary.editorSaving > 0) {
-            let keep = alert.addButton(withTitle: L("保留文件草稿并退出"))
+        let hasFileDrafts = workspace.remoteEditors.recovery != nil &&
+            (summary.editorDirtyDrafts > 0 || summary.editorSaving > 0)
+        if quitting && (summary.workDrafts > 0 || hasFileDrafts) {
+            let keepTitle = summary.workDrafts == 0 ? L("保留文件草稿并退出") : L("保留草稿和布局并退出")
+            let discardTitle = summary.workDrafts == 0 ? L("放弃文件草稿并退出") : L("放弃草稿和布局并退出")
+            let keep = alert.addButton(withTitle: keepTitle)
             keep.keyEquivalent = ""
-            keep.setAccessibilityIdentifier("editor-quit-keep")
-            let discard = alert.addButton(withTitle: L("放弃文件草稿并退出"))
+            keep.setAccessibilityIdentifier(summary.workDrafts > 0 ? "work-quit-keep" : "editor-quit-keep")
+            let discard = alert.addButton(withTitle: discardTitle)
             discard.keyEquivalent = ""
-            discard.setAccessibilityIdentifier("editor-quit-discard")
+            discard.setAccessibilityIdentifier(summary.workDrafts > 0 ? "work-quit-discard" : "editor-quit-discard")
             switch alert.runModal() {
-            case .alertSecondButtonReturn:
-                return confirmFileDraftExit(workspace, keep: true)
-            case .alertThirdButtonReturn:
-                return confirmFileDraftExit(workspace, keep: false)
-            default: return false
+            case .alertSecondButtonReturn: return .keep
+            case .alertThirdButtonReturn: return .discard
+            default: return nil
             }
         }
         let defaultClose = summary.sessionTitles.isEmpty
@@ -105,17 +133,24 @@ enum TerminalClosePrompt {
             : (quitting ? L("关闭并退出") : L("关闭窗口"))
         let close = alert.addButton(withTitle: closeLabel ?? defaultClose)
         close.keyEquivalent = ""
-        return alert.runModal() == .alertSecondButtonReturn
+        return alert.runModal() == .alertSecondButtonReturn ? .proceed : nil
     }
 
-    private static func confirmFileDraftExit(_ workspace: Workspace, keep: Bool) -> Bool {
-        guard !workspace.remoteEditors.prepareFileDraftExit(keep: keep) else { return true }
+    static func apply(_ decision: DraftDecision, to workspace: Workspace) -> Bool {
+        if decision == .proceed { return true }
+        let keep = decision == .keep
+        guard !workspace.workRecovery.prepareExit(keep: keep) ||
+              !workspace.remoteEditors.prepareFileDraftExit(keep: keep) else { return true }
+        showRecoveryFailure()
+        return false
+    }
+
+    private static func showRecoveryFailure() {
         let failure = NSAlert()
         failure.messageText = L("草稿恢复副本未更新。")
         failure.informativeText = L("应用仍在运行。请检查磁盘或复制草稿，再重试退出。")
         failure.addButton(withTitle: L("确定"))
         failure.runModal()
-        return false
     }
 
     static func confirm(_ sessions: [TerminalSession], quitting: Bool, closeLabel: String? = nil) -> Bool {

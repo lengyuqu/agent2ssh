@@ -104,6 +104,8 @@ mod exec_tasks;
 mod remote_workflow;
 #[path = "agent2ssh_daemon/sftp_batch.rs"]
 mod sftp_batch;
+#[path = "agent2ssh_daemon/terminal_file_editor.rs"]
+mod terminal_file_editor;
 #[path = "agent2ssh_daemon/terminal_input.rs"]
 mod terminal_input;
 #[path = "agent2ssh_daemon/terminal_sftp.rs"]
@@ -771,7 +773,7 @@ async fn preflight_guarded_request(
     reason: Option<String>,
     change_id: Option<String>,
 ) -> Result<PreflightResult, (StatusCode, Json<ErrorBody>)> {
-    preflight_guarded_request_inner(
+    let preflight = preflight_guarded_request_inner(
         state,
         auth,
         host,
@@ -784,7 +786,20 @@ async fn preflight_guarded_request(
         change_id,
         AuthorizationUse::Exec { rewritable: false },
     )
-    .await
+    .await?;
+    if let Err(error) = sftp_batch::recheck_authorized_route(host) {
+        append_operation_audit(
+            &preflight.source,
+            host,
+            command,
+            preflight.risk,
+            None,
+            0,
+            Some(&error.1 .0.error),
+        );
+        return Err(error);
+    }
+    Ok(preflight)
 }
 
 /// [`preflight_guarded_request`] for a handler that runs whatever command the
@@ -1603,6 +1618,8 @@ struct SessionOpenBody {
     source: Option<String>,
     #[serde(default)]
     reuse_session_id: Option<Uuid>,
+    #[serde(default)]
+    expected_route: Option<agent2ssh::route_binding::ExpectedRoute>,
 }
 #[derive(Deserialize)]
 struct SessionWriteBody {
@@ -1683,6 +1700,8 @@ struct PlaybookRunBody {
     /// the run is refused with 409 unless the stored definition is identical.
     #[serde(default)]
     expected_playbook: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_route: Option<agent2ssh::route_binding::ExpectedRoute>,
     #[serde(skip)]
     route_key: Option<[u8; 32]>,
 }
@@ -1765,14 +1784,14 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error", "sftp.terminal.editor", "sftp.batch.bound_route",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
-                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow"],
+                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file"],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -2713,6 +2732,8 @@ struct SnippetRunBody {
     source: Option<String>,
     reason: Option<String>,
     expected_snippet: Option<Snippet>,
+    #[serde(default)]
+    expected_routes: Option<Vec<agent2ssh::route_binding::ExpectedRoute>>,
 }
 
 async fn snippet_run(
@@ -2753,7 +2774,7 @@ async fn snippet_run(
             strict_preflight: true,
             grouped: false,
             only_anomalies: false,
-            expected_routes: None,
+            expected_routes: body.expected_routes,
             reason: Some(reason),
             change_id: None,
             source: body.source,
@@ -3732,11 +3753,19 @@ async fn terminal_file_advanced(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(terminal): Path<Uuid>,
-    Json(request): Json<terminal_sftp_advanced::AdvancedRequest>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<terminal_sftp_advanced::AdvancedBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    terminal_sftp_advanced::handle(state, auth, terminal, request).await
+    terminal_sftp_advanced::handle(
+        state,
+        auth,
+        terminal,
+        request,
+        headers.contains_key(remote_workflow::INSTANCE_HEADER),
+    )
+    .await
 }
 
 async fn terminal_sftp_operation(
@@ -4615,7 +4644,9 @@ async fn session_open(
                 }
             };
             let started = Instant::now();
-            match session_open_core(&body.host).await {
+            match agent2ssh::session::session_open_core_with_route(&body.host, body.expected_route)
+                .await
+            {
                 Ok(id) => {
                     {
                         let mut limiter = s.limiter.lock().await;
@@ -5878,6 +5909,109 @@ async fn put_policies(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
+// The editor projects public fields only. A client must identify each
+// previously-read row by its original index and send the reviewed revision.
+async fn approval_editor_read(
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<agent2ssh::approval_editor::Snapshot>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::approval_editor::snapshot()
+        .map(Json)
+        .map_err(|_| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot read the current approval policy document",
+            )
+        })
+}
+
+async fn approval_editor_write(
+    Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<agent2ssh::approval_editor::Edit>,
+) -> Result<Json<agent2ssh::approval_editor::Snapshot>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    require_approval_instance(&headers)?;
+    agent2ssh::approval_editor::validate(&body.rules)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    agent2ssh::approval_editor::save(body)
+        .map_err(|_| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot confirm the saved policy document; read it again",
+            )
+        })?
+        .map(Json)
+        .ok_or_else(|| {
+            err(
+                StatusCode::CONFLICT,
+                "Approval rules changed; reload before saving",
+            )
+        })
+}
+
+#[derive(Deserialize)]
+struct RulePreview {
+    host: String,
+    command: String,
+    rules: Vec<agent2ssh::approval_editor::Rule>,
+}
+
+async fn approval_editor_preview(
+    Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<RulePreview>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    require_approval_instance(&headers)?;
+    ensure_command_length(&body.command)?;
+    if body.host.trim().is_empty() || body.command.trim().is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Host and command are required",
+        ));
+    }
+    agent2ssh::approval_editor::validate(&body.rules)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let target = command_authorization_target(&body.host);
+    let risk = apply_risk_override(
+        effective_command_risk(&body.command).await,
+        target.risk_override,
+    );
+    let (positions, active): (Vec<_>, Vec<_>) = body
+        .rules
+        .into_iter()
+        .enumerate()
+        .filter(|(_, row)| row.enabled)
+        .map(|(index, row)| (index, row.policy))
+        .unzip();
+    let found = agent2ssh::approval::first_matching_policy(
+        &active,
+        &body.host,
+        &target.tags,
+        &body.command,
+        risk,
+    );
+    let mode = load_approval_posture();
+    let matched = found.map(|i| &active[i]);
+    let by_policy = matched.is_some_and(|p| p.requires_approval);
+    let blocked = risk == agent2ssh::types::RiskLevel::Blocked;
+    Ok(Json(serde_json::json!({
+        "matched_index": found.map(|i| positions[i]),
+        "matched_policy": matched.map(|p| &p.name),
+        "policy_requires_approval": by_policy,
+        "requires_approval": !blocked && mode.requires_card(risk, by_policy, false),
+        "risk_level": risk,
+        "blocked": blocked,
+        "tags": target.tags,
+        "mode": mode,
+        "ttl_secs": matched.filter(|p|p.requires_approval).and_then(|p| p.ttl_secs)
+    })))
+}
+
 async fn approval_check(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -6797,8 +6931,26 @@ async fn playbook_start(
                     )),
                 ));
             }
-            let profile = agent2ssh::session::resolve_host(&host)
-                .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+            let config =
+                agent2ssh::store::load_config().map_err(|e| err(StatusCode::CONFLICT, e))?;
+            if let Some(expected) = &body.expected_route {
+                agent2ssh::route_binding::validate_routes(
+                    &config,
+                    std::slice::from_ref(&host),
+                    std::slice::from_ref(expected),
+                )
+                .map_err(|e| {
+                    (
+                        StatusCode::CONFLICT,
+                        Json(ErrorBody::coded("route_changed", e)),
+                    )
+                })?;
+            }
+            let profile = config
+                .hosts
+                .into_iter()
+                .find(|profile| profile.name == host)
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "unknown playbook host"))?;
             body.route_key = Some(
                 agent2ssh::connection::connection_identity(&profile)
                     .map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
@@ -8238,6 +8390,49 @@ fn is_trusted_cors_origin(origin: &str) -> bool {
     port_ok && matches!(host, "localhost" | "127.0.0.1")
 }
 
+const TERMINAL_ROUTE_HEADER: &str = "x-agent2ssh-terminal-route";
+
+fn terminal_target(
+    name: &str,
+    headers: &axum::http::HeaderMap,
+) -> Result<
+    (agent2ssh::HostProfile, Option<agent2ssh::types::AppConfig>),
+    (StatusCode, Json<ErrorBody>),
+> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let Some(header) = headers.get(TERMINAL_ROUTE_HEADER) else {
+        return agent2ssh::session::resolve_host(name)
+            .map(|host| (host, None))
+            .map_err(|e| err(StatusCode::BAD_REQUEST, e));
+    };
+    let expected = STANDARD
+        .decode(header.as_bytes())
+        .ok()
+        .and_then(|data| {
+            serde_json::from_slice::<agent2ssh::route_binding::ExpectedRoute>(&data).ok()
+        })
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Invalid terminal route"))?;
+    let config = load_config().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let changed = || {
+        (
+            StatusCode::CONFLICT,
+            Json(ErrorBody::coded(
+                "route_changed",
+                "Terminal route changed; no connection opened",
+            )),
+        )
+    };
+    agent2ssh::route_binding::validate_routes(&config, &[name.to_owned()], &[expected])
+        .map_err(|_| changed())?;
+    let host = config
+        .hosts
+        .iter()
+        .find(|h| h.name == name)
+        .cloned()
+        .ok_or_else(changed)?;
+    Ok((host, Some(config)))
+}
+
 /// Attach an interactive shell to a host over a WebSocket. Unlike the buffered
 /// REST session API, this streams raw bytes in both directions in real time
 /// (ANSI, control chars, TUI programs). Browser WebSocket handshakes use the
@@ -8246,6 +8441,7 @@ async fn terminal_attach(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Query(params): Query<TerminalParams>,
+    headers: axum::http::HeaderMap,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
     let tags = host_tags(&params.host);
@@ -8256,9 +8452,11 @@ async fn terminal_attach(
     if let Err(e) = reject_if_gate_paused(&source, &params.host, "terminal") {
         return e.into_response();
     }
-    let host = match agent2ssh::session::resolve_host(&params.host) {
-        Ok(host) => host,
-        Err(e) => return err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    // Recovered panes must not follow a retargeted alias between the GUI's
+    // last read and the WebSocket upgrade. Reuse the same snapshot for jumps.
+    let (host, snapshot) = match terminal_target(&params.host, &headers) {
+        Ok(pair) => pair,
+        Err(e) => return e.into_response(),
     };
     let terminal_id = match register_limited_session_for_command(
         &s,
@@ -8284,25 +8482,28 @@ async fn terminal_attach(
                 .unregister_session(&terminal_id);
         });
     })
-    .on_upgrade(move |socket| handle_terminal(socket, host, auth, tags, source, s, terminal_id))
+    .on_upgrade(move |socket| {
+        handle_terminal(socket, host, snapshot, auth, tags, source, s, terminal_id)
+    })
 }
 
 async fn handle_terminal(
     socket: axum::extract::ws::WebSocket,
     host: agent2ssh::HostProfile,
+    snapshot: Option<agent2ssh::types::AppConfig>,
     auth: AuthContext,
     tags: Vec<String>,
     source: String,
     state: AppState,
     terminal_id: Uuid,
 ) {
-    use agent2ssh::embedded_ssh::{spawn_terminal_with_attachment, TerminalCommand, TerminalEvent};
+    use agent2ssh::embedded_ssh::{spawn_terminal_bound, TerminalCommand, TerminalEvent};
     use axum::extract::ws::Message;
     use futures_util::{SinkExt, StreamExt};
     let host_name = host.name.clone();
     let (attachment_tx, mut attachment_rx) = tokio::sync::oneshot::channel();
     let (terminal_tx, terminal_rx) =
-        spawn_terminal_with_attachment(host.clone(), 80, 24, Some(attachment_tx));
+        spawn_terminal_bound(host.clone(), 80, 24, Some(attachment_tx), snapshot);
     let mut recorder = if agent2ssh::load_recording_config().enabled {
         match agent2ssh::Recorder::new(&host_name, 80, 24) {
             Ok(recorder) => Some(recorder),
@@ -9624,6 +9825,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/sftp/terminal/{id}", post(terminal_sftp_operation))
         .route("/sftp/terminal/{id}/advanced", post(terminal_file_advanced))
         .route(
+            "/sftp/terminal/{id}/editor",
+            post(terminal_file_editor::handle).layer(axum::extract::DefaultBodyLimit::max(
+                terminal_file_editor::WIRE_LIMIT,
+            )),
+        )
+        .route(
             "/sftp/terminal/{id}/transfers/{transfer_id}",
             get(terminal_sftp_progress).post(terminal_sftp_cancel),
         )
@@ -9685,6 +9892,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/approval/{id}/respond", post(approval_respond_generic))
         .route("/approval/policies", get(list_policies).put(put_policies))
         .route(
+            "/approval/policies/editor",
+            get(approval_editor_read).put(approval_editor_write),
+        )
+        .route("/approval/policies/preview", post(approval_editor_preview))
+        .route(
             "/approval/mode",
             get(approval_mode_get).put(approval_mode_put),
         )
@@ -9742,6 +9954,7 @@ async fn main() -> anyhow::Result<()> {
             "/remote-workflow/{alias}/{registry}/{instance}/{*operation}",
             get(remote_workflow::dispatch)
                 .post(remote_workflow::dispatch)
+                .delete(remote_workflow::dispatch)
                 .layer(axum::extract::DefaultBodyLimit::max(
                     remote_workflow::WIRE_LIMIT,
                 )),
@@ -9750,6 +9963,12 @@ async fn main() -> anyhow::Result<()> {
             "/sftp/terminal/{id}/client-bytes",
             post(remote_workflow::terminal_bytes).layer(axum::extract::DefaultBodyLimit::max(
                 remote_workflow::WIRE_LIMIT,
+            )),
+        )
+        .route(
+            "/sftp/terminal/{id}/client-stream",
+            post(terminal_sftp::client_stream::handle).layer(axum::extract::DefaultBodyLimit::max(
+                terminal_sftp::client_stream::WIRE_LIMIT,
             )),
         )
         .route("/diagnostics", get(diagnose_all))

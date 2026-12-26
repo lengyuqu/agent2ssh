@@ -1480,6 +1480,7 @@ async fn exec_ssh_core_impl(
         .source
         .clone()
         .unwrap_or_else(|| source_from_env("core"));
+    let snapshot = snapshot.or_else(|| BATCH_SFTP_CONFIG.try_with(Clone::clone).ok());
     let resolved = match snapshot.as_ref() {
         Some(config) => config
             .hosts
@@ -3329,6 +3330,19 @@ where
     .map(|(result, ())| result)
 }
 
+tokio::task_local! {
+    static BATCH_SFTP_CONFIG: std::sync::Arc<crate::types::AppConfig>;
+}
+
+/// Bind one batch item's SFTP connection to the configuration validated before
+/// the handler runs. The daemon checks the live configuration again after authorization.
+pub async fn with_sftp_batch_config<T>(
+    config: std::sync::Arc<crate::types::AppConfig>,
+    operation: impl std::future::Future<Output = T>,
+) -> T {
+    BATCH_SFTP_CONFIG.scope(config, operation).await
+}
+
 async fn sftp_dir_operation_with_value_core<F, T>(
     host_name: &str,
     path: &str,
@@ -4216,17 +4230,7 @@ async fn sftp_read_content_inner(
     source: Option<String>,
     snapshot: Option<std::sync::Arc<crate::types::AppConfig>>,
 ) -> Result<crate::types::SftpReadResult> {
-    use crate::types::{SftpReadResult, SFTP_CONTENT_MAX_BYTES};
-    use base64::Engine;
-    let limit = request.max_bytes.unwrap_or(256 * 1024);
-    if limit == 0 || limit > SFTP_CONTENT_MAX_BYTES {
-        return Err(anyhow!(
-            "max_bytes must be between 1 and {SFTP_CONTENT_MAX_BYTES}"
-        ));
-    }
-    if request.offset.checked_add(limit as u64).is_none() {
-        return Err(anyhow!("offset is too large"));
-    }
+    sftp_read_content_limit(&request)?;
     let host = request.host.clone();
     let path = request.path.clone();
     let (_, result) = sftp_dir_operation_with_value_core(
@@ -4237,49 +4241,79 @@ async fn sftp_read_content_inner(
         source,
         snapshot,
         move |sftp, path, timeout| {
-            let stat = sftp.lstat_optional(Path::new(&path))?.ok_or_else(|| {
-                crate::transport::Error::new(
-                    crate::transport::ErrorKind::SftpStatus(2),
-                    format!("no such remote file: {path}"),
-                )
-            })?;
-            if sftp_file_type_char(&stat) != '-' {
-                return Err(anyhow!("not a regular remote file: {path}"));
-            }
-            let mut file = sftp.open(Path::new(&path))?;
-            let stat = file.stat()?;
-            if sftp_file_type_char(&stat) != '-' {
-                return Err(anyhow!("not a regular remote file: {path}"));
-            }
-            let (offset, bytes, truncated) =
-                read_sftp_selection(&mut file, &request, stat.size, limit, timeout)?;
-            if request.tail_bytes.is_some()
-                || request.tail_lines.is_some()
-                || request.start_line.is_some()
-                || request.line_count.is_some()
-            {
-                let after = file.stat()?;
-                if after.size != stat.size || after.mtime != stat.mtime {
-                    return Err(anyhow!("remote file changed while selecting the range"));
-                }
-            }
-            file.close()?;
-            let result = SftpReadResult {
-                path,
-                offset,
-                next_offset: offset + bytes.len() as u64,
-                truncated,
-                size: stat.size,
-                modified_unix: stat.mtime,
-                utf8_text: !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok(),
-                encoding: "base64".into(),
-                content_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
-                sha256: sftp_content_digest(&bytes),
-            };
-            Ok((format!("read {} bytes", bytes.len()), result))
+            let result = sftp_read_content_on(sftp, &path, &request, timeout)?;
+            Ok((
+                format!("read {} bytes", result.next_offset - result.offset),
+                result,
+            ))
         },
     )
     .await?;
+    Ok(result)
+}
+
+fn sftp_read_content_limit(request: &crate::types::SftpReadRequest) -> Result<usize> {
+    use crate::types::SFTP_CONTENT_MAX_BYTES;
+    let limit = request.max_bytes.unwrap_or(256 * 1024);
+    if limit == 0 || limit > SFTP_CONTENT_MAX_BYTES {
+        return Err(anyhow!(
+            "max_bytes must be between 1 and {SFTP_CONTENT_MAX_BYTES}"
+        ));
+    }
+    if request.offset.checked_add(limit as u64).is_none() {
+        return Err(anyhow!("offset is too large"));
+    }
+    Ok(limit)
+}
+
+/// Read from an already authenticated SFTP channel.
+pub fn sftp_read_content_on(
+    sftp: &crate::transport::Sftp,
+    path: &str,
+    request: &crate::types::SftpReadRequest,
+    timeout: u64,
+) -> Result<crate::types::SftpReadResult> {
+    use base64::Engine;
+    let limit = sftp_read_content_limit(request)?;
+    let stat = sftp.lstat_optional(Path::new(path))?.ok_or_else(|| {
+        crate::transport::Error::new(
+            crate::transport::ErrorKind::SftpStatus(2),
+            format!("no such remote file: {path}"),
+        )
+    })?;
+    if sftp_file_type_char(&stat) != '-' {
+        return Err(anyhow!("not a regular remote file: {path}"));
+    }
+    let mut file = sftp.open(Path::new(path))?;
+    let stat = file.stat()?;
+    if sftp_file_type_char(&stat) != '-' {
+        return Err(anyhow!("not a regular remote file: {path}"));
+    }
+    let (offset, bytes, truncated) =
+        read_sftp_selection(&mut file, request, stat.size, limit, timeout)?;
+    if request.tail_bytes.is_some()
+        || request.tail_lines.is_some()
+        || request.start_line.is_some()
+        || request.line_count.is_some()
+    {
+        let after = file.stat()?;
+        if after.size != stat.size || after.mtime != stat.mtime {
+            return Err(anyhow!("remote file changed while selecting the range"));
+        }
+    }
+    file.close()?;
+    let result = crate::types::SftpReadResult {
+        path: path.into(),
+        offset,
+        next_offset: offset + bytes.len() as u64,
+        truncated,
+        size: stat.size,
+        modified_unix: stat.mtime,
+        utf8_text: !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok(),
+        encoding: "base64".into(),
+        content_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        sha256: sftp_content_digest(&bytes),
+    };
     Ok(result)
 }
 
@@ -4399,16 +4433,47 @@ async fn sftp_write_content_inner(
     source: Option<String>,
     snapshot: Option<std::sync::Arc<crate::types::AppConfig>>,
 ) -> Result<crate::types::SftpWriteResult> {
-    use crate::transport::{OpenFlags, OpenType};
-    use crate::types::{SftpWriteResult, SFTP_CONTENT_MAX_BYTES};
+    let bytes = decode_sftp_write(&request)?;
+    let host = match snapshot.as_ref() {
+        Some(config) => config
+            .hosts
+            .iter()
+            .find(|host| host.name == request.host)
+            .cloned()
+            .ok_or_else(|| anyhow!("unknown host profile: {}", request.host))?,
+        None => resolve_host(&request.host)?,
+    };
+    let host_name = request.host.clone();
+    let path = request.path.clone();
+    let (_, result) = sftp_dir_operation_with_value_core(
+        &host_name,
+        &path,
+        request.timeout_secs,
+        "write",
+        source,
+        snapshot,
+        move |sftp, path, timeout| {
+            let result =
+                sftp_write_content_on(sftp, &host, &path, &request, bytes, timeout, None, || {
+                    Ok(())
+                })?;
+            Ok((format!("wrote {} bytes", result.size), result))
+        },
+    )
+    .await?;
+    Ok(result)
+}
+
+/// Validate and decode a bounded SFTP content write before touching the target.
+pub fn decode_sftp_write(request: &crate::types::SftpWriteRequest) -> Result<Vec<u8>> {
+    use crate::types::SFTP_CONTENT_MAX_BYTES;
     use base64::Engine;
-    use std::io::Write;
     if request.content_base64.len() > SFTP_CONTENT_MAX_BYTES.div_ceil(3) * 4 {
         return Err(anyhow!(
             "content exceeds the {SFTP_CONTENT_MAX_BYTES}-byte limit"
         ));
     }
-    let mut bytes = base64::engine::general_purpose::STANDARD
+    let bytes = base64::engine::general_purpose::STANDARD
         .decode(&request.content_base64)
         .context("invalid base64 content")?;
     if bytes.len() > SFTP_CONTENT_MAX_BYTES {
@@ -4428,117 +4493,124 @@ async fn sftp_write_content_inner(
             "append requires expected_sha256 of the existing file"
         ));
     }
-    let host = match snapshot.as_ref() {
-        Some(config) => config
-            .hosts
-            .iter()
-            .find(|host| host.name == request.host)
-            .cloned()
-            .ok_or_else(|| anyhow!("unknown host profile: {}", request.host))?,
-        None => resolve_host(&request.host)?,
-    };
+    Ok(bytes)
+}
+
+/// Apply the existing checksum and atomic-publish contract on an already
+/// authenticated channel. The caller can recheck its attachment at commit.
+#[allow(clippy::too_many_arguments)]
+pub fn sftp_write_content_on(
+    sftp: &crate::transport::Sftp,
+    host: &HostProfile,
+    path: &str,
+    request: &crate::types::SftpWriteRequest,
+    mut bytes: Vec<u8>,
+    timeout: u64,
+    expected_canonical: Option<&str>,
+    before_publish: impl Fn() -> Result<()>,
+) -> Result<crate::types::SftpWriteResult> {
+    use crate::transport::{OpenFlags, OpenType};
+    use crate::types::{SftpWriteResult, SFTP_CONTENT_MAX_BYTES};
+    use std::io::Write;
     let endpoint = (
-        host.host,
+        host.host.clone(),
         host.port.unwrap_or(22),
-        host.jump_host,
-        host.proxy_id,
+        host.jump_host.clone(),
+        host.proxy_id.clone(),
     );
-    let (_, result) = sftp_dir_operation_with_value_core(
-        &request.host,
-        &request.path,
-        request.timeout_secs,
-        "write",
-        source,
-        snapshot,
-        move |sftp, path, timeout| {
-            let (parent, name) = sftp_remote_parent(&path)?;
-            let parent = sftp.canonicalize(Path::new(parent))?;
-            let canonical_target = sftp_remote_child(&parent, name);
-            let lock = sftp_path_lock(SftpPathKey::Remote(endpoint, canonical_target.clone()));
-            let _guard = acquire_sftp_path_lock(&lock, timeout, None)?;
-            let target = Path::new(&canonical_target);
-            let expected = request.expected_sha256.as_deref();
-            let mode = sftp_check_write_precondition(sftp, target, expected)?;
-            if request.append {
-                use std::io::Read;
-                let mut original = Vec::new();
-                let mut file = sftp.open(target)?;
-                (&mut file)
-                    .take(SFTP_CONTENT_MAX_BYTES as u64 + 1)
-                    .read_to_end(&mut original)?;
-                file.close()?;
-                if original.len() > SFTP_CONTENT_MAX_BYTES
-                    || !sftp_content_digest(&original)
-                        .eq_ignore_ascii_case(expected.expect("append validated"))
-                {
-                    return Err(anyhow!("remote file content conflict: {path}"));
-                }
-                if original.len() + bytes.len() > SFTP_CONTENT_MAX_BYTES {
-                    return Err(anyhow!(
-                        "appended file exceeds the {SFTP_CONTENT_MAX_BYTES}-byte limit"
-                    ));
-                }
-                original.append(&mut bytes);
-                bytes = original;
-            }
-            let staging = sftp_remote_child(
-                &parent,
-                &format!(".agent2ssh-write-{}", uuid::Uuid::new_v4()),
-            );
-            let staging = Path::new(&staging);
-            let mut file = sftp.open_mode(
-                staging,
-                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
-                0o600,
-                OpenType::File,
-            )?;
-            let outcome = (|| -> Result<()> {
-                file.write_all(&bytes)?;
-                file.flush()?;
-                if let Some(metadata) = mode {
-                    metadata.preserve_on(&mut file)?;
-                }
-                file.close()?;
-                if sftp_check_write_precondition(sftp, target, expected)? != mode {
-                    return Err(anyhow!(
-                        "remote file permissions changed before replacement"
-                    ));
-                }
-                if mode.is_some() {
-                    sftp.replace_file(staging, target)?;
-                } else {
-                    sftp.rename(staging, target, false)?;
-                }
-                Ok(())
-            })();
-            if outcome.is_err() {
-                let _ = sftp.unlink(staging);
-            }
-            outcome?;
-            let sha256 = sftp_content_digest(&bytes);
-            let (verified, verification_error) = if request.verify {
-                match sftp_check_write_precondition(sftp, target, Some(&sha256)) {
-                    Ok(_) => (Some(true), None),
-                    Err(error) => (
-                        Some(false),
-                        Some(format!("file published; verification failed: {error}")),
-                    ),
-                }
-            } else {
-                (None, None)
-            };
-            let result = SftpWriteResult {
-                path,
-                size: bytes.len() as u64,
-                sha256,
-                replaced: mode.is_some(),
-                verified,
-                verification_error,
-            };
-            Ok((format!("wrote {} bytes", bytes.len()), result))
-        },
-    )
-    .await?;
+    let (requested_parent, name) = sftp_remote_parent(path)?;
+    let parent = sftp.canonicalize(Path::new(requested_parent))?;
+    let canonical_target = sftp_remote_child(&parent, name);
+    if expected_canonical.is_some_and(|expected| expected != canonical_target) {
+        return Err(anyhow!("remote file canonical path conflict"));
+    }
+    let lock = sftp_path_lock(SftpPathKey::Remote(endpoint, canonical_target.clone()));
+    let _guard = acquire_sftp_path_lock(&lock, timeout, None)?;
+    let target = Path::new(&canonical_target);
+    let expected = request.expected_sha256.as_deref();
+    before_publish()?;
+    let mode = sftp_check_write_precondition(sftp, target, expected)?;
+    if request.append {
+        use std::io::Read;
+        let mut original = Vec::new();
+        let mut file = sftp.open(target)?;
+        (&mut file)
+            .take(SFTP_CONTENT_MAX_BYTES as u64 + 1)
+            .read_to_end(&mut original)?;
+        file.close()?;
+        if original.len() > SFTP_CONTENT_MAX_BYTES
+            || !sftp_content_digest(&original)
+                .eq_ignore_ascii_case(expected.expect("append validated"))
+        {
+            return Err(anyhow!("remote file content conflict: {path}"));
+        }
+        if original.len() + bytes.len() > SFTP_CONTENT_MAX_BYTES {
+            return Err(anyhow!(
+                "appended file exceeds the {SFTP_CONTENT_MAX_BYTES}-byte limit"
+            ));
+        }
+        original.append(&mut bytes);
+        bytes = original;
+    }
+    let staging = sftp_remote_child(
+        &parent,
+        &format!(".agent2ssh-write-{}", uuid::Uuid::new_v4()),
+    );
+    let staging = Path::new(&staging);
+    let mut file = sftp.open_mode(
+        staging,
+        OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
+        0o600,
+        OpenType::File,
+    )?;
+    let outcome = (|| -> Result<()> {
+        file.write_all(&bytes)?;
+        file.flush()?;
+        if let Some(metadata) = mode {
+            metadata.preserve_on(&mut file)?;
+        }
+        file.close()?;
+        if sftp_check_write_precondition(sftp, target, expected)? != mode {
+            return Err(anyhow!(
+                "remote file permissions changed before replacement"
+            ));
+        }
+        if sftp.canonicalize(Path::new(requested_parent))? != parent {
+            return Err(anyhow!("remote file parent changed before replacement"));
+        }
+        before_publish()?;
+        if mode.is_some() {
+            sftp.replace_file(staging, target)
+                .context("atomic SFTP publication failed")?;
+        } else {
+            sftp.rename(staging, target, false)?;
+        }
+        Ok(())
+    })();
+    if outcome.is_err() {
+        let _ = sftp.unlink(staging);
+    }
+    outcome?;
+    let sha256 = sftp_content_digest(&bytes);
+    let (verified, verification_error) = if request.verify {
+        match sftp_check_write_precondition(sftp, target, Some(&sha256)) {
+            Ok(_) => (Some(true), None),
+            Err(error) => (
+                Some(false),
+                Some(format!("file published; verification failed: {error}")),
+            ),
+        }
+    } else {
+        (None, None)
+    };
+    let result = SftpWriteResult {
+        path: path.into(),
+        size: bytes.len() as u64,
+        sha256,
+        replaced: mode.is_some(),
+        verified,
+        verification_error,
+    };
     Ok(result)
 }
 
@@ -4732,7 +4804,16 @@ pub async fn sftp_file_operation_core(
         .unwrap_or(&request.path)
         .to_owned();
     let host_name = request.host.clone();
-    let endpoint = resolve_host(&host_name)?;
+    let endpoint = match BATCH_SFTP_CONFIG.try_with(|config| {
+        config
+            .hosts
+            .iter()
+            .find(|host| host.name == host_name)
+            .cloned()
+    }) {
+        Ok(host) => host.ok_or_else(|| anyhow!("unknown host profile: {host_name}"))?,
+        Err(_) => resolve_host(&host_name)?,
+    };
     let endpoint_key = (
         endpoint.host,
         endpoint.port.unwrap_or(22),

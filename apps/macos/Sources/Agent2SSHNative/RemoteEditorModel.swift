@@ -1072,6 +1072,11 @@ final class RemoteDraftModel: Identifiable {
 
     func attachRecovery(_ recovery: FileDraftRecovery?) { self.recovery = recovery }
 
+    private var remoteCanonicalPath: String? {
+        guard case .remote(_, let transport) = source else { return nil }
+        return transport.canonicalPath
+    }
+
     private func recoveryRecord() -> FileDraftRecord? {
         if let restoredRecord { return restoredRecord }
         guard loaded, needsRecoveryDecision else { return nil }
@@ -1086,7 +1091,9 @@ final class RemoteDraftModel: Identifiable {
         return FileDraftRecord(id: id, target: target, paneID: paneID, originTitle: originTitle,
                                baselineSHA256: baselineSHA256, baselineSize: baselineSize,
                                baselineModifiedUnix: baselineModifiedUnix, attemptedSHA256: recoveryAttempt,
-                               bytes: encoding.encode(text), updatedAt: Date())
+                               bytes: encoding.encode(text), updatedAt: Date(),
+                               remoteServiceBinding: remoteTarget?.serviceBinding,
+                               remoteCanonicalPath: remoteCanonicalPath)
     }
 
     @discardableResult
@@ -1254,7 +1261,8 @@ final class RemoteEditorStore {
     /// Without the bound-route capability it returns false so callers can still
     /// show an explicit downgrade reason (or open the model to display it).
     func supportsBoundEditing(_ workspace: Workspace) -> Bool {
-        workspace.supportsShared("sftp.content") && workspace.supportsShared("sftp.content.bound_route")
+        if workspace.remoteServiceName != nil { return workspace.supportsShared("sftp.terminal.editor") }
+        return workspace.supportsShared("sftp.content") && workspace.supportsShared("sftp.content.bound_route")
     }
 
     @discardableResult
@@ -1278,7 +1286,8 @@ final class RemoteEditorStore {
             paneID: session.id, attachmentID: session.files.sessionID,
             originTitle: session.title, host: session.host, path: path,
             name: entry.name, revision: revision, route: route,
-            daemonInstanceID: workspace.daemonHealth?.instanceId)
+            daemonInstanceID: workspace.daemonHealth?.instanceId,
+            serviceBinding: workspace.remoteFileServiceBinding)
         let transport = transportFactory?() ?? WorkspaceRemoteEditorTransport(workspace: workspace)
         let paneID = target.paneID
         let attachmentID = target.attachmentID
@@ -1384,8 +1393,12 @@ final class RemoteEditorStore {
     }
 
     func configureRecovery(directory: URL?) {
-        guard recovery == nil else { return }
-        recovery = FileDraftRecovery(profile: directory)
+        inheritRecovery(FileDraftRecovery(profile: directory))
+    }
+
+    func inheritRecovery(_ recovery: FileDraftRecovery?) {
+        guard self.recovery == nil else { return }
+        self.recovery = recovery
         for draft in drafts.values {
             draft.attachRecovery(recovery)
             draft.checkpoint()
@@ -1432,15 +1445,28 @@ final class RemoteEditorStore {
                 guard supportsBoundEditing(workspace) else { throw FileDraftVerificationError.unsupported }
                 guard let revision = workspace.hostRevision, let instanceID,
                       let health = workspace.daemonHealth, health.instanceId == instanceID,
-                      recovery?.matchesProfile(health.configDir) == true,
+                      record.remoteServiceBinding == workspace.remoteFileServiceBinding,
                       let route = workspace.sharedHostRoute(host),
                       FileDraftRecord.routeSHA256(route) == expectedRoute else {
                     throw FileDraftVerificationError.routeChanged
                 }
+                let session: TerminalSession?
+                if record.remoteServiceBinding != nil {
+                    guard record.remoteCanonicalPath != nil,
+                          let attached = workspace.tabs.live.first(where: { $0.host == host && $0.canUseFiles })
+                    else { throw FileDraftVerificationError.routeChanged }
+                    session = attached
+                } else {
+                    guard recovery?.matchesProfile(health.configDir) == true else {
+                        throw FileDraftVerificationError.routeChanged
+                    }
+                    session = nil
+                }
                 let target = RemoteEditorTarget(
-                    paneID: record.paneID, attachmentID: nil, originTitle: record.originTitle,
-                    host: host, path: path, name: record.name, revision: revision, route: route,
-                    daemonInstanceID: instanceID)
+                    paneID: session?.id ?? record.paneID, attachmentID: session?.files.sessionID,
+                    originTitle: record.originTitle, host: host, path: path, name: record.name,
+                    revision: revision, route: route, daemonInstanceID: instanceID,
+                    serviceBinding: record.remoteServiceBinding, expectedCanonicalPath: record.remoteCanonicalPath)
                 let transport = transportFactory?() ?? WorkspaceRemoteEditorTransport(workspace: workspace)
                 guard transport.hasBoundRouteCapability(), transport.isInstanceCurrent(revision),
                       transport.isRouteCurrent(route) else { throw FileDraftVerificationError.routeChanged }

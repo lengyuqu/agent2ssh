@@ -49,6 +49,7 @@ final class Workspace {
     var hosts: [Host] = []
     private(set) var remoteServiceName: String?
     private(set) var remoteAllowsTerminal = true
+    private var remoteOperationsUpgradeRequired = false
     private(set) var remoteTaskRequests = 0
     let remoteWorkflow = RemoteWorkflowStore()
     @ObservationIgnored private var remoteRoutes: [String: SharedHostRoute] = [:]
@@ -102,6 +103,7 @@ final class Workspace {
     /// menu). The window consumes it immediately; nothing new is navigated to.
     var mainPageRequest: ConsolePage?
     let review = ReviewStore()
+    let approvalPolicies = ApprovalPolicyStore()
     let auditMaintenance = AuditMaintenanceController()
     let credentials = CredentialStore()
     let snippets = SnippetStore()
@@ -118,6 +120,7 @@ final class Workspace {
     let broadcast: BroadcastModel
     /// Set while the broadcast sheet is up, so the view can present it.
     var broadcastPresented = false
+    var remoteSnippetsPresented = false
     /// Mirrors MainWindow's command palette overlay so `⌘W` dismisses the
     /// palette before touching the terminal pane underneath.
     var isCommandPaletteOpen = false
@@ -171,6 +174,7 @@ final class Workspace {
     let recovery = NativeRecovery()
     /// Selected settings tab; onboarding and help entries can jump to one.
     var settingsSection: SettingsSection = .diagnostics
+    var monitoringSection: ServiceMonitorSection = .current
 
     /// Whether the daemon advertises one of this batch's capabilities.
     func supports(_ capability: AgentCapability) -> Bool {
@@ -186,6 +190,8 @@ final class Workspace {
     private(set) var gateChanging = false
     private(set) var gate: Gate?
     let tabs = TerminalTabs()
+    let workRecovery = WorkRecovery()
+    var recoveredSnippet: SnippetWorkDraft?
     @ObservationIgnored let execution = ExecutionCoordinator()
     @ObservationIgnored let sharedFiles = SharedFileWindows()
     /// F27: remote text editor drafts owned by Workspace, so pane switches,
@@ -314,6 +320,16 @@ final class Workspace {
         }
     }
 
+    var remoteFileServiceBinding: String? {
+        daemon?.remoteWorkflow.map { RemoteTextEncoding.sha256Hex(Data($0.prefix.utf8)) }
+    }
+
+    func monitorLocalBinding() -> ServiceMonitorBinding? {
+        guard remoteServiceName == nil, let health = daemonHealth,
+              let (daemon, revision) = try? executionService() else { return nil }
+        return ServiceMonitorBinding(daemon: daemon, health: health, revision: revision, localRevision: revision)
+    }
+
     func remoteWorkspace(alias: String, registry: String) async throws -> Workspace {
         let (local, revision) = try executionService()
         guard remoteServiceName == nil, hostCapabilities.contains("remote.workflow") else {
@@ -322,10 +338,14 @@ final class Workspace {
         let (client, binding) = try await local.bindRemoteWorkflow(alias: alias, registry: registry,
                                                                    revision: revision)
         let workspace = Workspace(daemon: client)
+        workspace.remoteEditors.inheritRecovery(remoteEditors.recovery)
         workspace.remoteServiceName = alias
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
         try workspace.adoptRemote(binding)
+        let origin = remoteWorkflow.registry?.entries.first { $0.alias == alias }?.origin ?? registry
+        let recoverySource = [alias, origin, binding.health.configDir].joined(separator: "\u{0}")
+        workspace.configureWorkRecovery(profile: workRecovery.profile, remoteKey: recoverySource)
         return workspace
     }
 
@@ -336,7 +356,11 @@ final class Workspace {
             "exec.tasks.batch_lookup",
         ])
         var capabilities = Set(binding.health.capabilities ?? []).intersection(safeCapabilities)
-        if binding.files { capabilities.insert("sftp.terminal") }
+        if binding.terminalBoundRoute == true { capabilities.insert("terminal.bound_route") }
+        if binding.files {
+            capabilities.insert("sftp.terminal")
+            capabilities.formUnion(binding.fileExtensions ?? [])
+        }
         try adoptRemoteInventory(RemoteWorkflowInventory(hosts: binding.hosts, routes: binding.routes))
         hostCapabilities = capabilities
         hostRevision = binding.health.revision
@@ -345,6 +369,46 @@ final class Workspace {
         available = true
         syncedAt = .now
         lastOnlineAt = .now
+        remoteOperationsUpgradeRequired = binding.nonFile == nil ||
+            binding.health.capabilities?.contains("remote.workflow.non_file") != true
+        configureRemoteOperations(binding.nonFile == true)
+    }
+
+    var remoteOperationsSupported: Bool { hostCapabilities.contains("remote.workflow.non_file") }
+
+    var remoteOperationsUnavailableMessage: String {
+        if remoteOperationsUpgradeRequired {
+            return L("请更新连接两端的 daemon 后使用远程自动化、会话和审阅。")
+        }
+        return L("当前远程登记或令牌的访问范围受限；自动化、会话和审阅需要完整服务访问权限。")
+    }
+
+    private func configureRemoteOperations(_ allowed: Bool) {
+        let optionalCapabilities: Set<String> = [
+            "remote.workflow.non_file", "playbooks.runtime_variables", "playbooks.runs",
+            "playbooks.run_receipts", "playbooks.write", "playbooks.documents_checked",
+            "playbooks.run_expected", "playbooks.dry_run_expected", "snippets.params",
+            "forwards.stats", "forwards.control", "forwards.control.save_current",
+            "local-environments.list", "local-environments.shells", "approval.notification_instance",
+        ]
+        let previous = remoteOperationsSupported
+        if allowed, let daemon, let revision {
+            hostCapabilities.formUnion(Set(daemonHealth?.capabilities ?? []).intersection(optionalCapabilities))
+            snippets.bind(daemon, revision: revision)
+            if !previous { snippets.reload() }
+            sessions.bind(daemon, revision: revision)
+            tunnels.bind(daemon, revision: revision, capabilities: hostCapabilities)
+            broadcast.bind(daemon, revision: revision)
+            refresh([.approvals, .gate])
+        } else if previous {
+            hostCapabilities.subtract(optionalCapabilities)
+            snippets.reset()
+            sessions.reset()
+            tunnels.reset()
+            broadcast.shutdown()
+            review.reset()
+            gate = nil
+        }
     }
 
     func refreshRemoteWorkflow() async throws {
@@ -356,6 +420,7 @@ final class Workspace {
         let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
         try adoptRemoteInventory(inventory)
         available = true
+        configureRemoteOperations(inventory.nonFile == true)
         syncedAt = .now
         lastOnlineAt = .now
     }
@@ -527,6 +592,7 @@ final class Workspace {
 
     func stop() {
         if remoteServiceName != nil {
+            playbooks.closeWindow()
             available = false
             revision = nil
             hostRevision = nil
@@ -1328,6 +1394,42 @@ final class Workspace {
     /// A read never writes: an unreadable or unknown value is reported as such and
     /// left alone. An unknown mode string is kept verbatim so the UI can say
     /// "unknown" instead of showing a mode the daemon did not send.
+    var approvalPolicyTarget: ApprovalPolicyTarget? {
+        guard available, remoteServiceName == nil, let health = daemonHealth else { return nil }
+        return ApprovalPolicyTarget(generation: instanceToken, directory: health.configDir,
+                                    editorSupported: health.supports("approval.policy_editor"))
+    }
+
+    var approvalPolicyClient: ApprovalPolicyClient? {
+        guard let target = approvalPolicyTarget, let daemon, let revision else { return nil }
+        let serverInstance = daemonHealth?.instanceId
+        return ApprovalPolicyClient(
+            target: target,
+            isCurrent: { [weak self] in self?.approvalPolicyTarget == target },
+            read: {
+                if target.editorSupported {
+                    return try await daemon.get(ApprovalPolicySnapshot.self, "/approval/policies/editor",
+                                                revision: revision)
+                }
+                let policies = try await daemon.get([ApprovalPolicy].self, "/approval/policies", revision: revision)
+                return ApprovalPolicySnapshot(source: nil, revision: nil, rules: policies.map {
+                    ApprovalPolicyRule(policy: $0)
+                })
+            },
+            write: { edit in
+                guard target.editorSupported else { throw DaemonError(message: L("此版本仅可查看审批策略。")) }
+                return try await daemon.mutate(ApprovalPolicySnapshot.self, "/approval/policies/editor",
+                                               method: "PUT", body: edit, revision: revision,
+                                               approvalInstance: serverInstance)
+            },
+            preview: { request in
+                guard target.editorSupported else { throw DaemonError(message: L("此版本仅可查看审批策略。")) }
+                return try await daemon.mutateDefinitive(ApprovalPolicyPreview.self, "/approval/policies/preview",
+                                                         method: "POST", body: request, revision: revision,
+                                                         approvalInstance: serverInstance)
+            })
+    }
+
     func refreshApprovalMode() async {
         guard available, let daemon, let revision, supports(.approvalMode) else { return }
         do {
@@ -1731,7 +1833,72 @@ final class Workspace {
         }
     }
 
+    func configureWorkRecovery(profile: URL?, remoteKey: String? = nil) {
+        workRecovery.configure(profile: profile, remoteKey: remoteKey)
+        workRecovery.observe(.terminal) { [weak self] in
+            guard let self else { return nil }
+            return tabs.workDraft()
+                .map(WorkRecoveryRecord.Payload.terminal)
+        }
+    }
+
+    @discardableResult
+    func restoreWorkDraft(_ record: WorkRecoveryRecord, showWindows: Bool = true) -> Bool {
+        switch record.payload {
+        case .playbook: return playbooks.restore(record, show: showWindows)
+        case .snippet(let state):
+            guard snippets.supported, recoveredSnippet == nil, workRecovery.activate(record) else { return false }
+            recoveredSnippet = state
+            return true
+        case .single, .batch: return execution.restore(record, show: showWindows)
+        case .terminal(let state):
+            guard tabs.tabs.isEmpty, (try? state.validate()) != nil,
+                  workRecovery.activate(record), tabs.restoreWorkDraft(state) else { return false }
+            mainPageRequest = .terminal
+            return true
+        }
+    }
+
+    func canReconnectRestoredPane(_ pane: TerminalSession) -> Bool {
+        guard remoteAllowsTerminal, available, hostsLoaded, hostCapabilities.contains("terminal.bound_route"),
+              let intent = pane.recoveryIntent,
+              let digest = intent.route, let route = sharedHostRoute(pane.host),
+              FileDraftRecord.routeSHA256(route) == digest else { return false }
+        if remoteServiceName != nil {
+            guard let instance = daemonHealth?.instanceId, instance == intent.remoteInstance else { return false }
+        }
+        return true
+    }
+
+    func restoredPaneNotice(_ pane: TerminalSession) -> String? {
+        guard pane.recoveryIntent != nil, !canReconnectRestoredPane(pane) else { return nil }
+        if !available { return L("daemon 未连接。") }
+        if !hostCapabilities.contains("terminal.bound_route") {
+            return L("当前 daemon 不支持这项功能。更新 daemon 后可用，其他功能不受影响。")
+        }
+        return L("原主机或服务已变化，无法重新连接恢复的窗格。")
+    }
+
+    private func reconnectRestoredPane(_ pane: TerminalSession) {
+        guard canReconnectRestoredPane(pane), let route = sharedHostRoute(pane.host),
+              let daemon, let revision else {
+            noteError(L("原主机或服务已变化，无法重新连接恢复的窗格。"))
+            return
+        }
+        perform {
+            try await self.verifySharedHostRoutes([route], revision: revision)
+            guard self.revision == revision, self.canReconnectRestoredPane(pane),
+                  let fresh = self.tabs.replaceRecoveredPane(pane, with: route.host) else { return }
+            self.selected = fresh.host
+            self.startTerminal(fresh, on: daemon, revision: revision, restoredRoute: RemoteEditorRoutePayload(route: route))
+        } finished: { _ in }
+    }
+
     func openTerminal(for host: String, newTab: Bool = false, reopening: TerminalSession? = nil) {
+        if let reopening, reopening.recoveryIntent != nil {
+            reconnectRestoredPane(reopening)
+            return
+        }
         guard remoteAllowsTerminal, let profile = hosts.first(where: { $0.name == host }) else { return }
         if !newTab, reopening == nil, let existing = tabs.existing(for: profile) {
             selectTerminal(existing)
@@ -1760,7 +1927,10 @@ final class Workspace {
         startTerminal(session, on: daemon, revision: revision)
     }
 
-    private func startTerminal(_ session: TerminalSession, on daemon: Daemon, revision: UUID) {
+    private func startTerminal(_ session: TerminalSession, on daemon: Daemon, revision: UUID,
+                               restoredRoute: RemoteEditorRoutePayload? = nil) {
+        session.recoveryRouteDigest = sharedHostRoute(session.host).map(FileDraftRecord.routeSHA256)
+        session.recoveryRemoteInstance = remoteServiceName == nil ? nil : daemonHealth?.instanceId
         session.view.activatePane = { [weak self, weak session] in
             guard let self, let session, tabs.focusFromView(session) else { return }
             selected = hosts.first(where: session.matches)?.name
@@ -1777,7 +1947,9 @@ final class Workspace {
             guard let self, let session, !session.isClosed else { return }
             self.execution.launch(host: session.host, command: text)
         }
-        session.start(on: daemon, revision: revision, capabilities: hostCapabilities)
+        let expectedFileRoute = remoteServiceName == nil ? nil : sharedHostRoute(session.host).map(RemoteEditorRoutePayload.init)
+        session.start(on: daemon, revision: revision, capabilities: hostCapabilities,
+                      expectedFileRoute: expectedFileRoute, restoredRoute: restoredRoute)
     }
 
     /// The panes a broadcast may target: every live terminal this client opened,
@@ -2731,6 +2903,13 @@ extension Workspace: PlaybookService {
     /// rather than silently weakening the confirmation.
     var supportsPlaybookRuntimeVariables: Bool { supportsShared("playbooks.runtime_variables") }
 
+    var needsBoundPlaybookRoute: Bool { remoteServiceName != nil }
+
+    func playbookRoute(for host: String) -> RemoteEditorRoutePayload? {
+        guard needsBoundPlaybookRoute else { return nil }
+        return sharedHostRoute(host).map(RemoteEditorRoutePayload.init)
+    }
+
     var supportsPlaybookRunGuard: Bool {
         available && hostCapabilities.contains("playbooks.run_expected")
     }
@@ -2746,7 +2925,8 @@ extension Workspace: PlaybookService {
     }
 
     private func playbookService() throws -> (Daemon, UUID) {
-        guard available, let daemon, let revision, revision == self.revision else {
+        guard available, remoteServiceName == nil || remoteOperationsSupported,
+              let daemon, let revision, revision == self.revision else {
             throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
         return (daemon, revision)
@@ -2790,8 +2970,18 @@ extension Workspace: PlaybookService {
         let (daemon, revision) = try playbookService()
         // `postJSON` keeps every key in `expected_playbook` verbatim; the
         // typed path would snake-case the document's keys a second time.
-        if supportsShared("playbooks.runs") && supportsShared("playbooks.run_receipts"),
-           var body = request.jsonBody.objectValue {
+        var body = request.jsonBody.objectValue ?? [:]
+        if needsBoundPlaybookRoute {
+            guard let expected = request.expectedRoute,
+                  let route = sharedHostRoute(request.host),
+                  expected == RemoteEditorRoutePayload(route: route) else {
+                throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
+            }
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            body["expected_route"] = try JSONDecoder().decode(JSONValue.self, from: encoder.encode(expected))
+        }
+        if supportsShared("playbooks.runs") && supportsShared("playbooks.run_receipts") {
             let id = UUID()
             body["run_id"] = .string(id.uuidString)
             let route = "/playbooks/runs/" + id.uuidString
@@ -2835,7 +3025,7 @@ extension Workspace: PlaybookService {
             throw DaemonError(message: L("结果待确认。请刷新核对。") + " · " + id.uuidString, kind: .resultUnknown)
         }
         return try await daemon.postJSON(PlaybookRunResult.self, "/playbooks/run",
-                                         body: request.jsonBody, revision: revision,
+                                         body: .object(body), revision: revision,
                                          timeout: PlaybookTimeouts.run(stepCount: stepCount))
     }
 }

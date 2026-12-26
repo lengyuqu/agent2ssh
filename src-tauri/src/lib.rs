@@ -1,6 +1,7 @@
 pub mod anomaly;
 pub mod app_state;
 pub mod approval;
+pub mod approval_editor;
 pub mod backup_crypto;
 pub mod cli_path;
 pub mod config_cache;

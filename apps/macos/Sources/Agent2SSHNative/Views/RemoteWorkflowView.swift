@@ -93,7 +93,10 @@ struct RemoteWorkflowView: View {
     let workspace: Workspace
     let workflow: RemoteWorkflowStore
     @Bindable var layout: LayoutPreferences
-    @State private var tasksShown = false
+    @State private var page: Page = .terminal
+    @State private var auditPrefill: AuditPrefill?
+
+    private enum Page { case terminal, tasks, sessions, tunnels, audit, approvals }
     @State private var hostQuery = ""
     @FocusState private var searching: Bool
 
@@ -108,18 +111,19 @@ struct RemoteWorkflowView: View {
         VStack(spacing: 0) {
             controls
             Divider()
+            operationControls
+            Divider()
+            BroadcastStatusBanner(workspace: workspace, model: workspace.broadcast)
+            FileDraftRecoveryBanner(store: workspace.remoteEditors)
             HStack(spacing: 0) {
                 hosts
                 Divider()
                 ZStack {
                     terminal
-                        .opacity(tasksShown ? 0 : 1)
-                        .allowsHitTesting(!tasksShown)
-                        .accessibilityHidden(tasksShown)
-                    if tasksShown {
-                        SharedTasksView(workspace: workspace)
-                            .accessibilityIdentifier("remote-workflow-task-list")
-                    }
+                        .opacity(page == .terminal ? 1 : 0)
+                        .allowsHitTesting(page == .terminal)
+                        .accessibilityHidden(page != .terminal)
+                    selectedPage
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -129,9 +133,33 @@ struct RemoteWorkflowView: View {
             }
         }
         .background(NativeAppColors.canvas)
-        .onChange(of: tasksShown) { _, shown in
-            workspace.tabs.displayed = !shown
-            if !shown { workspace.terminal?.focus() }
+        .modifier(FileDraftRecoveryPresentation(store: workspace.remoteEditors))
+        .confirmationDialog(L("插入多行片段「\(workspace.pendingSnippet?.snippet.name ?? "")」？"),
+                            isPresented: Binding(get: { workspace.pendingSnippet != nil },
+                                                 set: { if !$0 { workspace.cancelSnippet() } }),
+                            presenting: workspace.pendingSnippet) { plan in
+            Button(L("插入")) { workspace.confirmSnippet(plan, pageDisplayed: page == .terminal) }
+            Button(L("取消"), role: .cancel) { workspace.cancelSnippet() }
+        } message: { plan in
+            Text(plan.previewText)
+        }
+        .onChange(of: page) { _, page in
+            workspace.tabs.displayed = page == .terminal
+            if page == .terminal { workspace.terminal?.focus() }
+        }
+        .sheet(isPresented: Binding(get: { workspace.broadcastPresented },
+                                    set: { if !$0 { workspace.closeBroadcast() } })) {
+            BroadcastSheet(workspace: workspace, model: workspace.broadcast)
+        }
+        .sheet(isPresented: Binding(get: { workspace.remoteSnippetsPresented },
+                                    set: { workspace.remoteSnippetsPresented = $0 })) {
+            VStack {
+                if let service = workspace.remoteServiceName {
+                    Text(L("远程服务 · \(service)")).font(.headline).padding(.top, 12)
+                }
+                SnippetsSettingsView(workspace: workspace)
+                Button(L("关闭")) { workspace.remoteSnippetsPresented = false }.keyboardShortcut(.cancelAction).padding(8)
+            }
         }
         .task {
             while !Task.isCancelled {
@@ -143,10 +171,10 @@ struct RemoteWorkflowView: View {
 
     private var controls: some View {
         HStack(spacing: 10) {
-            Button(L("终端"), systemImage: "terminal") { tasksShown = false }
+            Button(L("终端"), systemImage: "terminal") { page = .terminal }
                 .accessibilityIdentifier("remote-workflow-terminal")
             Button(L("文件"), systemImage: "folder") {
-                tasksShown = false
+                page = .terminal
                 layout.set(.files, shown: !layout.visible(.files))
             }
             .disabled(!workspace.supportsTerminalFiles || workspace.terminal == nil)
@@ -157,7 +185,7 @@ struct RemoteWorkflowView: View {
             .keyboardShortcut("e", modifiers: [.command, .shift])
             .disabled(!workspace.available || workspace.hosts.isEmpty)
             .accessibilityIdentifier("remote-workflow-execution")
-            Button(L("后台执行"), systemImage: "list.bullet.rectangle") { tasksShown = true }
+            Button(L("后台执行"), systemImage: "list.bullet.rectangle") { page = .tasks }
                 .disabled(!workspace.hasSharedCapability("exec.tasks"))
                 .accessibilityIdentifier("remote-workflow-tasks")
             Spacer()
@@ -171,6 +199,64 @@ struct RemoteWorkflowView: View {
         .background(NativeAppColors.chrome)
     }
 
+    @ViewBuilder private var selectedPage: some View {
+        switch page {
+        case .terminal: EmptyView()
+        case .tasks:
+            SharedTasksView(workspace: workspace)
+                .accessibilityIdentifier("remote-workflow-task-list")
+        case .sessions where workspace.remoteOperationsSupported:
+            SessionsView(workspace: workspace, layout: layout)
+        case .tunnels where workspace.remoteOperationsSupported:
+            TunnelsView(workspace: workspace, layout: layout)
+        case .audit where workspace.remoteOperationsSupported:
+            AuditView(workspace: workspace, layout: layout, prefill: auditPrefill,
+                      consumePrefill: { auditPrefill = nil })
+        case .approvals where workspace.remoteOperationsSupported:
+            ApprovalPanel(workspace: workspace, layout: layout, openAudit: { host, source in
+                auditPrefill = AuditPrefill(host: host, source: source)
+                page = .audit
+            }, onFold: { page = .terminal })
+        default:
+            Text(workspace.remoteOperationsUnavailableMessage)
+        }
+    }
+
+    @ViewBuilder private var operationControls: some View {
+        if workspace.remoteOperationsSupported {
+            HStack(spacing: 8) {
+                Button(L("Playbooks"), systemImage: "text.book.closed") {
+                    workspace.playbooks.launch(host: workspace.selected)
+                }
+                .accessibilityIdentifier("remote-workflow-playbooks")
+                Button(L("命令片段"), systemImage: "text.badge.plus") { workspace.remoteSnippetsPresented = true }
+                    .accessibilityIdentifier("remote-workflow-snippets")
+                Button(L("广播"), systemImage: "megaphone") { workspace.openBroadcast() }
+                    .disabled(workspace.broadcastCandidates().count < 2 && !workspace.broadcast.hasRunState)
+                    .accessibilityIdentifier("remote-workflow-broadcast")
+                Button(L("会话"), systemImage: "rectangle.stack") { page = .sessions }
+                    .accessibilityIdentifier("remote-workflow-sessions")
+                Button(L("隧道"), systemImage: "arrow.left.arrow.right") { page = .tunnels }
+                    .accessibilityIdentifier("remote-workflow-tunnels")
+                Button(L("审计"), systemImage: "list.bullet.rectangle") { page = .audit }
+                    .accessibilityIdentifier("remote-workflow-audit")
+                Button(workspace.approvals.isEmpty ? L("审批") : L("待审批 \(workspace.approvals.count)"),
+                       systemImage: "checkmark.shield") { page = .approvals }
+                    .accessibilityIdentifier("remote-workflow-approvals")
+                Spacer(minLength: 0)
+            }
+            .controlSize(.small)
+            .padding(8)
+            .disabled(!workspace.available)
+        } else {
+            Text(workspace.remoteOperationsUnavailableMessage)
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .accessibilityIdentifier("remote-workflow-non-file-unavailable")
+        }
+    }
+
     private var hosts: some View {
         VStack(alignment: .leading, spacing: 6) {
             TextField(L("搜索主机"), text: $hostQuery)
@@ -181,7 +267,7 @@ struct RemoteWorkflowView: View {
                 Button {
                     workspace.selected = host.name
                     if workspace.remoteAllowsTerminal {
-                        tasksShown = false
+                        page = .terminal
                         workspace.openTerminal(for: host.name)
                     }
                 } label: {
@@ -211,11 +297,12 @@ struct RemoteWorkflowView: View {
                          open: { workspace.openTerminal(for: $0, newTab: $1) },
                          search: { searching = true },
                          newTab: {
-                if let host = workspace.terminal?.host ?? workspace.selected {
+                if workspace.terminal?.recoveryIntent != nil {
+                    searching = true
+                } else if let host = workspace.terminal?.host ?? workspace.selected {
                     workspace.openTerminal(for: host, newTab: true)
                 }
             })
-            .modifier(FileDraftRecoveryPresentation(store: workspace.remoteEditors))
         } else {
             ContentUnavailableView(L("请选择远程主机"), systemImage: "terminal")
         }

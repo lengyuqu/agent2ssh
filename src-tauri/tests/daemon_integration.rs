@@ -2739,12 +2739,23 @@ fn parse_route_table(daemon: &str) -> RouteTable {
 /// Resolve qualified handlers in the module where the real route lives.
 /// Unknown modules must fail the same checks as an unknown top-level handler.
 fn handler_item<'a>(daemon: &'a str, handler: &str) -> Option<&'a str> {
-    let (source, signature) = match handler.strip_prefix("remote_workflow::") {
-        Some(name) => (
+    let (source, signature) = if let Some(name) = handler.strip_prefix("remote_workflow::") {
+        (
             include_str!("../src/bin/agent2ssh_daemon/remote_workflow.rs"),
             format!("\npub(super) async fn {name}("),
-        ),
-        None => (daemon, format!("\nasync fn {handler}(")),
+        )
+    } else if let Some(name) = handler.strip_prefix("terminal_file_editor::") {
+        (
+            include_str!("../src/bin/agent2ssh_daemon/terminal_file_editor.rs"),
+            format!("\npub(super) async fn {name}("),
+        )
+    } else if let Some(name) = handler.strip_prefix("terminal_sftp::client_stream::") {
+        (
+            include_str!("../src/bin/agent2ssh_daemon/terminal_client_stream.rs"),
+            format!("\npub(crate) async fn {name}("),
+        )
+    } else {
+        (daemon, format!("\nasync fn {handler}("))
     };
     source.find(&signature).map(|at| &source[at + 1..])
 }
@@ -2761,6 +2772,9 @@ fn module_routes_keep_their_qualified_handlers_and_wildcard_parameters() {
         assert!(handler_params_of("", &handler).contains(": Bytes"));
         assert!(handler_body_of("", &handler).contains("require_admin("));
     }
+    let stream = "terminal_sftp::client_stream::handle";
+    assert!(handler_params_of("", stream).contains(": Json<Request>"));
+    assert!(handler_body_of("", stream).contains("require_admin("));
     assert!(handler_item("\nasync fn dispatch() {}", "missing::dispatch").is_none());
 }
 
@@ -2807,7 +2821,9 @@ fn handler_body_of<'a>(daemon: &'a str, handler: &str) -> &'a str {
 fn handler_params_of<'a>(daemon: &'a str, handler: &str) -> &'a str {
     let rest = handler_item(daemon, handler)
         .unwrap_or_else(|| panic!("cannot resolve the mounted handler `{handler}`"));
-    let rest = rest.trim_start_matches("pub(super) ");
+    let rest = rest
+        .trim_start_matches("pub(super) ")
+        .trim_start_matches("pub(crate) ");
     let Some(open) = rest.find('(') else {
         panic!("`{handler}` has no parameter list");
     };

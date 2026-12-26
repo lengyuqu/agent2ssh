@@ -82,6 +82,27 @@ private struct TerminalSplitPane: View {
                 }
         }
         .overlay {
+            if grouped && session.recoveryIntent != nil {
+                VStack(spacing: 5) {
+                    Text(L("已恢复离线布局"))
+                        .font(.callout).foregroundStyle(.secondary)
+                    if workspace.canReconnectRestoredPane(session) {
+                        Button(L("重新连接")) {
+                            workspace.openTerminal(for: session.host, reopening: session)
+                        }
+                        .accessibilityIdentifier("work-recovery-reconnect")
+                        .help(L("重新连接将打开一个新终端。"))
+                    } else {
+                        Text(workspace.restoredPaneNotice(session) ?? "")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding(8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .overlay {
             if grouped && active {
                 Rectangle().strokeBorder(Color.accentColor.opacity(0.9), lineWidth: 1)
                     .allowsHitTesting(false)
@@ -213,18 +234,18 @@ private struct TerminalSplitPane: View {
     private var status: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(session.title).font(.headline)
-            Text(session.error ?? L("SSH 连接已结束，仍可查看输出。"))
+            Text(workspace.restoredPaneNotice(session) ?? session.error ?? L("SSH 连接已结束，仍可查看输出。"))
                 .textSelection(.enabled)
             if !session.isClosed {
                 Text(L("请核对远端输入行。如需清除残留输入，可按 Control-C。"))
                     .font(.caption).foregroundStyle(.secondary)
-            } else if workspace.hosts.contains(where: session.matches) {
+            } else if workspace.canReconnectRestoredPane(session) || (session.recoveryIntent == nil && workspace.hosts.contains(where: session.matches)) {
                 Button(L("重新连接")) {
                     showStatus = false
                     workspace.openTerminal(for: session.host, reopening: session)
                 }
                 .disabled(!workspace.available)
-                .accessibilityIdentifier("reopen-pane-\(session.host)-\(session.number)")
+                .accessibilityIdentifier(session.recoveryIntent == nil ? "reopen-pane-\(session.host)-\(session.number)" : "work-recovery-reconnect")
             }
         }
         .padding(14).frame(width: 290, alignment: .leading)

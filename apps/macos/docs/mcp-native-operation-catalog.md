@@ -2,7 +2,7 @@
 
 主窗口顶栏点「MCP 工具」，直接输入工具名。全局命令面板用 `>` 进入同一目录。选择结果只导航或预填。写入、执行、停止或处理审批时，在目标界面继续确认。
 
-表格按 Rust `src-tauri/src/bin/agent2ssh_mcp/catalog.rs` 的注册顺序排列。专用表示原生界面内能完成对应用户操作。仅导航表示入口定位到相关界面或提供操作指引，协议精确参数可能超出原生交互。协议表示功能面向客户端会话。第五阶段补齐的原生缺口为 SSH 文件完整 Base64 读写以及 M5-04 的会话创建与常驻执行。
+表格按 Rust `src-tauri/src/bin/agent2ssh_mcp/catalog.rs` 的注册顺序排列。专用表示原生界面内能完成对应用户操作。仅导航表示入口定位到相关界面或提供操作指引，协议精确参数可能超出原生交互。协议表示功能面向客户端会话。
 
 在 `ssh_sftp_read` 或 `ssh_sftp_write` 后可用一个空格跟远端绝对路径，保留路径的大小写与内含空格。后台任务查询及停止入口可附完整 ID 进行只读定位。会话工具可按入口附会话 ID 或创建目标。常规搜索支持工具名和中英文关键词。
 
@@ -24,7 +24,7 @@ Base64 走本地注册 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_ping` | `core` | 专用 | 执行窗口直达连通性检查。 |
 | `ssh_risk_check` | `core` | 仅导航 | 执行窗口显示草稿风险与策略；独立请求参数在协议层。 |
 | `ssh_audit` | `core` | 专用 | 审计页查询与筛选。 |
-| `ssh_sftp_read` | `core` | 专用 | Base64 窗口完整读取并复制；字节或行范围参数在协议层。 |
+| `ssh_sftp_read` | `core` | 专用 | Base64 窗口完整读取、分段、翻页及尾部刷新。 |
 | `ssh_sftp_write` | `core` | 专用 | Base64 窗口独占新建、替换和追加，预览后确认。 |
 | `ssh_sftp_ls` | `core` | 专用 | 终端文件面板远端列表。 |
 | `ssh_sftp_stat` | `core` | 仅导航 | 终端文件行显示类型、大小和时间，高级文件菜单按能力显示其他字段。 |
@@ -50,8 +50,8 @@ Base64 走本地注册 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_task_start_multi` | `ops` | 专用 | 批量执行 → 后台执行 → 确认启动。 |
 | `ssh_transfer` | `ops` | 专用 | 任务的文件传输分段查看状态、取消和续传，从终端文件面板发起。 |
 | `ssh_session_usage` | `ops` | 专用 | M5-04 活动 → 会话 → 占用。 |
-| `ssh_sftp_batch` | `ops` | 仅导航 | 原生所选文件批处理预检后确认，通用有序混合 RPC 批次在协议层。 |
-| `ssh_sftp_file` | `ops` | 仅导航 | 高级文件菜单查看权限、路径和搜索；旧服务可在批处理中校验。 |
+| `ssh_sftp_batch` | `ops` | 专用 | 有序混合批次的预览、执行、遇错停止与回执查询。 |
+| `ssh_sftp_file` | `ops` | 专用 | 文件面板和有序批次提供权限、路径、链接、搜索及 SHA-256 校验。 |
 | `ssh_sftp_rmdir` | `ops` | 专用 | 文件面板空目录删除确认。 |
 | `ssh_sftp_rm_rf` | `ops` | 专用 | 文件面板目录递归删除确认。 |
 | `ssh_forward_control` | `ops` | 专用 | 活动 → 隧道，选中规则手动启停和检查健康。 |
@@ -75,8 +75,8 @@ Base64 走本地注册 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_gate_status` | `admin` | 专用 | 概览和顶部执行门禁状态。 |
 | `ssh_approval_list` | `admin` | 专用 | 概览与审批侧栏。 |
 | `ssh_approval_respond` | `admin` | 仅导航 | 面板列出说明，审批侧栏逐条人工处理。 |
-| `ssh_approval_policies_list` | `admin` | 专用 | 设置 → 审批策略。 |
-| `ssh_approval_check` | `admin` | 仅导航 | 执行窗口显示所填命令的审批需求。 |
+| `ssh_approval_policies_list` | `admin` | 专用 | 设置 → 审阅 → 审批策略，可编辑和确认保存。 |
+| `ssh_approval_check` | `admin` | 专用 | 设置 → 审阅，用当前草稿进行匹配测试。 |
 | `ssh_webhook_config` | `admin` | 专用 | 设置 → 通知，编辑和保存。 |
 | `ssh_config_export` | `admin` | 专用 | 设置 → 配置同步 → 导入导出，另存配置文件。 |
 | `ssh_config_import` | `admin` | 专用 | 设置 → 配置同步 → 导入导出，选择文件预览和确认。 |
@@ -97,10 +97,10 @@ Base64 走本地注册 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_algo_prefs_set` | `rules` | 专用 | 设置 → 连接，保存算法偏好。 |
 | `ssh_algo_prefs_clear` | `rules` | 专用 | 设置 → 连接，清除算法偏好。 |
 | `ssh_audit_export` | `diagnostics` | 专用 | 审计 → 导出，保留范围及保存确认。 |
-| `ssh_doctor` | `diagnostics` | 仅导航 | 设置诊断及诊断报告提供产品状态；CLI 诊断结果保持文本形式。 |
-| `ssh_metrics` | `diagnostics` | 专用 | 设置 → 诊断的运行指标。 |
-| `ssh_metrics_trend` | `diagnostics` | 仅导航 | 设置诊断展示当前指标，指标时间序列需要协议窗口及粒度参数。 |
-| `ssh_health_snapshot` | `diagnostics` | 仅导航 | 活动概览与设置诊断展示健康状态；结构化快照由协议返回。 |
+| `ssh_doctor` | `diagnostics` | 仅导航 | 服务监控的诊断页及诊断报告提供产品状态；CLI 诊断结果保持文本形式。 |
+| `ssh_metrics` | `diagnostics` | 专用 | 服务监控 → 运行指标，可比较已登记服务。 |
+| `ssh_metrics_trend` | `diagnostics` | 专用 | 服务监控 → 指标趋势，选择窗口与粒度。 |
+| `ssh_health_snapshot` | `diagnostics` | 专用 | 服务监控 → 健康快照，读取最近一次采集结果。 |
 | `ssh_daemon_diagnose` | `diagnostics` | 仅导航 | 设置远程服务可按服务刷新，结构化诊断由协议返回。 |
 | `ssh_daemon_version_check` | `diagnostics` | 仅导航 | 设置远程服务展示本地及对端版本，结构化兼容性结果由协议返回。 |
 | `ssh_daemons_view` | `diagnostics` | 专用 | 设置 → 远程服务，查看本地和远程服务摘要。 |

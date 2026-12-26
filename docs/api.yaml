@@ -355,6 +355,7 @@ components:
         completed: { type: integer }
         successful: { type: integer }
         failed: { type: integer }
+        skipped: { type: integer, description: Count of unsubmitted trailing items after a stop-on-error failure. }
         read_budget_bytes: { type: integer }
         read_bytes: { type: integer }
         list_budget_entries: { type: integer }
@@ -771,6 +772,7 @@ components:
       type: object
       required: [host]
       properties:
+        expected_route: { $ref: "#/components/schemas/ExpectedExecRoute" }
         host: { type: string }
         source: { type: string, nullable: true }
 
@@ -1058,6 +1060,7 @@ components:
       type: object
       required: [playbook, host]
       properties:
+        expected_route: { $ref: "#/components/schemas/ExpectedExecRoute" }
         playbook: { type: string }
         host:     { type: string }
         force:    { type: boolean, default: false }
@@ -4610,7 +4613,7 @@ paths:
           description: Allowed operations for the remote principal.
           content:
             application/json:
-              schema: { type: object, required: [routes, terminal, files], properties: { routes: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [routes, terminal, files], properties: { non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "401":
           description: Missing or invalid bearer, or unavailable registered credential.
           content:
@@ -4644,7 +4647,7 @@ paths:
           description: Remote health, allowed hosts and terminal and file availability.
           content:
             application/json:
-              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { terminal_bound_route: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "400":
           description: Invalid input or an unsupported operation for this target.
           content:
@@ -4699,6 +4702,14 @@ paths:
         The remote instance must still match the selected service. Keep terminal_id
         from the connected frame for file requests against that same service.
       parameters:
+        - name: X-Agent2SSH-Terminal-Route
+          in: header
+          required: false
+          description: >
+            Base64 of the JSON ExpectedExecRoute. Requires terminal.bound_route
+            or terminal_bound_route on the selected remote binding. A mismatch
+            returns 409 before upgrade. The shell uses the checked configuration.
+          schema: { type: string, format: byte }
         - name: alias
           in: path
           required: true
@@ -4754,9 +4765,13 @@ paths:
       summary: Read an operation on the selected service
       description: >
         Requires local admin. The operation parameter represents the complete remaining
-        path, including any slashes. Only selected routes are available for health, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
+        path, including any slashes. Only selected routes are available for health, metrics, metrics/trend, GET health-snapshot, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
+        With remote.workflow.non_file and an unrestricted binding, this also supports
+        the selected approval, audit, tunnel, broadcast, session, playbook and snippet operations.
+        Use frozen expected_route for opening a PTY and running a playbook, and expected_routes
+        for snippet runs. Existing operation policies, gates and confirmation requirements apply.
         Use the original operation's request and response shapes. For terminal file
-        operations the host query must identify the attached SSH host. Use client-bytes
+        operations the host query must identify the attached SSH host. Use client-stream or client-bytes
         to transfer data between the GUI and the SSH target. Do not pass a Mac path as
         a path on the daemon machine. Never retry a mutation automatically after a disconnect.
       parameters:
@@ -4851,8 +4866,12 @@ paths:
       description: >
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for exec, exec/preview, exec-multi, tasks, tasks/multi, task output and stop, risk/check, redact/clipboard and terminal file operations.
+        With remote.workflow.non_file and an unrestricted binding, this also supports
+        the selected approval, audit, tunnel, broadcast, session, playbook and snippet operations.
+        Use frozen expected_route for opening a PTY and running a playbook, and expected_routes
+        for snippet runs. Existing operation policies, gates and confirmation requirements apply.
         Use the original operation's request and response shapes. For terminal file
-        operations the host query must identify the attached SSH host. Use client-bytes
+        operations the host query must identify the attached SSH host. Use client-stream or client-bytes
         to transfer data between the GUI and the SSH target. Do not pass a Mac path as
         a path on the daemon machine. Never retry a mutation automatically after a disconnect.
       parameters:
@@ -4944,6 +4963,321 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "502":
           description: The remote service is unavailable. A dispatched operation may have completed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+    delete:
+      summary: Remove a selected remote playbook, snippet, session or tunnel
+      description: >
+        Requires local admin and an unrestricted registered service with remote.workflow.non_file.
+        The operation path must name exactly one supported resource. The service registration
+        revision and remote process must match the current binding.
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema: { type: string }
+        - name: registry
+          in: path
+          required: true
+          schema: { type: string }
+        - name: instance
+          in: path
+          required: true
+          schema: { type: string }
+        - name: operation
+          in: path
+          required: true
+          schema: { type: string }
+        - name: host
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Operation completed.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400":
+          description: Invalid argument or operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or outside the token scope, or approval denied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No such resource or transfer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval expired before dispatch.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The reviewed definition, source, route or transfer changed. Refresh first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The attached terminal no longer exists.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Bytes exceed the request body limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution or transfer limit reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The request could not be completed. Check state before retrying a write.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: Remote operation may have been dispatched. Verify the result without repeating it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /sftp/terminal/{id}/editor:
+    post:
+      summary: Read or replace a text file on its original SSH terminal connection
+      description: >
+        Requires sftp.terminal.editor and the admin owner of the terminal. Bind host, absolute path
+        and expected_route to the attachment. Read returns the SFTP content envelope plus canonical_path.
+        For a replace, supply expected_canonical_path and the original file digest together with
+        content_base64. The response reports the published digest and verification status. A changed
+        target is rejected. Verify by reading after any ambiguous write. Do not retry automatically.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation, host, path, expected_route]
+              properties:
+                operation: { type: string, enum: [read, write] }
+                host: { type: string }
+                path: { type: string }
+                expected_route: { $ref: "#/components/schemas/ExpectedExecRoute" }
+                offset: { type: integer, default: 0 }
+                max_bytes: { type: integer, minimum: 1, maximum: 5242880 }
+                timeout_secs: { type: integer, minimum: 1 }
+                expected_canonical_path: { type: string }
+                expected_sha256: { type: string }
+                content_base64: { type: string, format: byte }
+                verify: { type: boolean }
+      responses:
+        "200":
+          description: Operation completed.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400":
+          description: Invalid argument or operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or outside the token scope, or approval denied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No such resource or transfer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval expired before dispatch.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The reviewed definition, source, route or transfer changed. Refresh first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The attached terminal no longer exists.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Bytes exceed the request body limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "415":
+          description: A JSON Content-Type is required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON fields do not match the request schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution or transfer limit reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The request could not be completed. Check state before retrying a write.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: Remote operation may have been dispatched. Verify the result without repeating it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /sftp/terminal/{id}/client-stream:
+    post:
+      summary: Transfer a file in bounded pages on a terminal attachment
+      description: >
+        Requires sftp.terminal.client_stream. Begin with an explicit direction, target path, replace flag,
+        reviewed SSH route and a unique transfer ID. Supply the file size for upload. Exchange at most
+        512 KiB of decoded bytes per chunk with the exact offset. Use the same ID for status, pause and
+        resume while attached to the same terminal and daemon. The reply includes status, bytes, total
+        and resumed_from. Downloads include content_base64, offset, next_offset and sha256 per page.
+        Finish with a complete digest for upload. On a lost response consult status or verify before
+        attempting further changes. Client paths never appear in this request.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation, transfer_id]
+              properties:
+                operation: { type: string, enum: [begin, status, pause, resume, upload_chunk, download_chunk, finish, verify] }
+                transfer_id: { type: string, format: uuid }
+                direction: { type: string, enum: [upload, download] }
+                path: { type: string }
+                replace: { type: boolean }
+                size: { type: integer, minimum: 0 }
+                expected_route: { type: object }
+                offset: { type: integer, minimum: 0 }
+                content_base64: { type: string, format: byte }
+                sha256: { type: string }
+      responses:
+        "200":
+          description: Operation completed.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400":
+          description: Invalid argument or operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or outside the token scope, or approval denied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No such resource or transfer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval expired before dispatch.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The reviewed definition, source, route or transfer changed. Refresh first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The attached terminal no longer exists.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Bytes exceed the request body limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "415":
+          description: A JSON Content-Type is required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON fields do not match the request schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution or transfer limit reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The request could not be completed. Check state before retrying a write.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: Remote operation may have been dispatched. Verify the result without repeating it.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -5092,6 +5426,14 @@ paths:
         and no status, so a client reading this route learns which refusal it
         was from the text rather than from a code.
       parameters:
+        - name: X-Agent2SSH-Terminal-Route
+          in: header
+          required: false
+          description: >
+            Base64 of the JSON ExpectedExecRoute. Requires terminal.bound_route
+            or terminal_bound_route on the selected remote binding. A mismatch
+            returns 409 before upgrade. The shell uses the checked configuration.
+          schema: { type: string, format: byte }
         - name: host
           in: query
           required: true
@@ -8921,6 +9263,161 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /approval/policies/editor:
+    get:
+      summary: Read the effective approval rules for editing
+      description: Requires admin and approval.policy_editor. The source identifies the active policy file. The revision covers its entire contents.
+      responses:
+        "200":
+          description: Ordered rules including inactive entries, with zero-based origin indices.
+          content:
+            application/json:
+              schema: { type: object, required: [revision, source, rules], properties: { revision: { type: string }, source: { type: string }, rules: { type: array, items: { type: object, required: [enabled, policy], properties: { origin: { type: integer, minimum: 0, nullable: true }, enabled: { type: boolean }, policy: { $ref: "#/components/schemas/ApprovalPolicy" } } } } } }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or outside the token scope, or approval denied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The request could not be completed. Check state before retrying a write.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    put:
+      summary: Save reviewed approval policies with a revision check
+      description: >
+        Admin only. Preserve each retained origin when renaming or moving a row.
+        Omit origin for new rows. Disabled rules remain outside the live policy list.
+        Changing policy order affects first-match behavior. Re-read after an uncertain result.
+      parameters:
+        - name: X-Agent2SSH-Approval-Instance
+          in: header
+          required: false
+          description: Match the reviewed daemon instance or return 409.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, rules]
+              properties:
+                revision: { type: string }
+                rules: { type: array, items: { type: object, required: [enabled, policy], properties: { origin: { type: integer, minimum: 0, nullable: true }, enabled: { type: boolean }, policy: { $ref: "#/components/schemas/ApprovalPolicy" } } } }
+      responses:
+        "200":
+          description: Updated editor snapshot.
+          content:
+            application/json:
+              schema: { type: object, required: [revision, source, rules], properties: { revision: { type: string }, source: { type: string }, rules: { type: array, items: { type: object, required: [enabled, policy], properties: { origin: { type: integer, minimum: 0, nullable: true }, enabled: { type: boolean }, policy: { $ref: "#/components/schemas/ApprovalPolicy" } } } } } }
+        "400":
+          description: Invalid argument or operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or outside the token scope, or approval denied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The reviewed definition, source, route or transfer changed. Refresh first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Bytes exceed the request body limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "415":
+          description: A JSON Content-Type is required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON fields do not match the request schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The request could not be completed. Check state before retrying a write.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /approval/policies/preview:
+    post:
+      summary: Simulate ordered approval rules without writing policies or executing a command
+      description: >
+        Admin only. Use the current host tags, effective risk and agent approval posture with force off.
+        Returns a zero-based matched_index, matched_policy, policy_requires_approval, requires_approval,
+        risk_level, blocked, tags, mode and optional ttl_secs. A preview grants no authorization.
+      parameters:
+        - name: X-Agent2SSH-Approval-Instance
+          in: header
+          required: false
+          description: Match the reviewed daemon instance or return 409.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, command, rules]
+              properties:
+                host: { type: string }
+                command: { type: string }
+                rules: { type: array, items: { type: object, required: [enabled, policy], properties: { origin: { type: integer, minimum: 0, nullable: true }, enabled: { type: boolean }, policy: { $ref: "#/components/schemas/ApprovalPolicy" } } } }
+      responses:
+        "200":
+          description: Operation completed.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400":
+          description: Invalid argument or operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or outside the token scope, or approval denied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Bytes exceed the request body limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "415":
+          description: A JSON Content-Type is required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON fields do not match the request schema.
+          content:
+            text/plain:
+              schema: { type: string }
+
   /approval/policies:
     get:
       summary: List approval policies
@@ -11667,6 +12164,7 @@ paths:
               type: object
               required: [name]
               properties:
+                expected_routes: { type: array, items: { $ref: "#/components/schemas/ExpectedExecRoute" } }
                 name: { type: string }
                 hosts: { type: array, items: { type: string } }
                 params: { type: object, additionalProperties: { type: string } }
@@ -11787,6 +12285,7 @@ paths:
               type: object
               required: [playbook, host]
               properties:
+                expected_route: { $ref: "#/components/schemas/ExpectedExecRoute" }
                 run_id: { type: string, format: uuid, description: "Optional client ID for retry-safe reservation and status recovery" }
                 playbook: { type: string }
                 host: { type: string }
@@ -11888,7 +12387,7 @@ paths:
   /sftp/batch:
     post:
       summary: Run a batch of ordered direct SFTP operations
-      description: Each item uses the existing operation preflight, scope and audit. Individual refusals are included in the result rather than aborting unrelated items. The daemon reserves a batch_id before dispatch; a retry cannot change its items or replay a reserved batch. At most 32 items, with aggregate bounded read and list pages. An explicit malformed item host is rejected before dispatch. Only an omitted host inherits the batch default.
+      description: Each item uses the existing operation preflight, scope and audit. By default an item failure does not abort later items. With sftp.batch.stop_on_error and stop_on_error true, the first failure stops dispatch. Trailing operations are counted as skipped, without fabricated results. The daemon reserves a batch_id before dispatch; a retry cannot change its items or replay a reserved batch. At most 32 items, with aggregate bounded read and list pages. An explicit malformed item host is rejected before dispatch. Only an omitted host inherits the batch default.
       requestBody:
         required: true
         content:
@@ -11900,6 +12399,7 @@ paths:
                 batch_id: { type: string, format: uuid, nullable: true }
                 host: { type: string, nullable: true }
                 source: { type: string, nullable: true }
+                stop_on_error: { type: boolean, default: false }
                 max_read_bytes: { type: integer, minimum: 1, maximum: 5242880, default: 32768 }
                 max_list_entries: { type: integer, minimum: 1, maximum: 5000, default: 500 }
                 items:
@@ -11913,6 +12413,9 @@ paths:
                       operation: { type: string, enum: [read, write, ls, stat, file, mkdir, rename, rm, rmdir, rm-rf] }
                       id: { type: string }
                       host: { type: string }
+                      expected_route:
+                        allOf: [ { $ref: "#/components/schemas/ExpectedExecRoute" } ]
+                        description: When sftp.batch.bound_route is advertised, freeze the target for this operation. A changed route rejects the item.
                       path: { type: string }
                     additionalProperties: true
       responses:

@@ -43,7 +43,8 @@ struct M03PaletteCatalogLiveTests {
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-        var expectedDisabled: Set<String> = ["ssh_sftp_file", "ssh_sftp_batch"]
+        let canRunOrderedBatch = workspace.hostCapabilities.contains("sftp.batch.bound_route")
+        var expectedDisabled: Set<String> = canRunOrderedBatch ? [] : ["ssh_sftp_file", "ssh_sftp_batch"]
         let canAccessBinaryFiles = workspace.hostCapabilities.contains("sftp.content")
             && workspace.hostCapabilities.contains("sftp.content.bound_route")
         if !canAccessBinaryFiles { expectedDisabled.formUnion(["ssh_sftp_read", "ssh_sftp_write"]) }
@@ -60,8 +61,8 @@ struct M03PaletteCatalogLiveTests {
             "ssh_task_result": .jobs(.exec),
             "ssh_sftp_read": .binaryFile(.read, host: workspace.selected),
             "ssh_sftp_write": .binaryFile(.write, host: workspace.selected),
-            "ssh_sftp_file": .openFiles,
-            "ssh_sftp_batch": .openFiles,
+            "ssh_sftp_file": canRunOrderedBatch ? .orderedSFTPBatch(host: workspace.selected) : .openFiles,
+            "ssh_sftp_batch": .orderedSFTPBatch(host: workspace.selected),
             "ssh_transfer": .jobs(.transfer),
             "ssh_forward_control": .activity(.tunnels),
             "ssh_session_usage": .session(.occupancy),

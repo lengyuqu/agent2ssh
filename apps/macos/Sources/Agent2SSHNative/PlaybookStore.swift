@@ -20,6 +20,41 @@ import Observation
 ///    never be presented as covering the current draft.
 @MainActor @Observable
 final class PlaybookStore {
+    @ObservationIgnored private weak var workRecovery: WorkRecovery?
+
+    func attachWorkRecovery(_ recovery: WorkRecovery) {
+        workRecovery = recovery
+        recovery.observe(.playbook) { [weak self] in self?.workDraft.map(WorkRecoveryRecord.Payload.playbook) }
+    }
+
+    var workDraft: PlaybookWorkDraft? {
+        guard let draft, hasUnsavedChanges else { return nil }
+        return PlaybookWorkDraft(draft: draft, loadedName: loadedName, yamlMode: editorMode == .yaml,
+                                 yamlText: yamlText, yamlBaseline: yamlBaseline,
+                                 yamlError: yamlError, yamlErrorLine: yamlErrorLine)
+    }
+
+    func restoreWorkDraft(_ restored: PlaybookWorkDraft) {
+        draft = restored.draft
+        loadedName = restored.loadedName
+        editorMode = restored.yamlMode ? .yaml : .form
+        yamlText = restored.yamlText
+        yamlBaseline = restored.yamlBaseline
+        yamlError = restored.yamlError
+        yamlErrorLine = restored.yamlErrorLine
+        pending = nil
+        pendingTargetFingerprint = nil
+        paramValues = [:]
+        runHost = nil
+        runForce = false
+        runReason = ""
+        runChangeID = ""
+        runResult = nil
+        runError = nil
+        runUncertain = false
+        invalidatePreview(clearResult: true)
+    }
+
     // MARK: - Identity
 
     @ObservationIgnored private var service: (any PlaybookService)?
@@ -226,6 +261,10 @@ final class PlaybookStore {
         self.revision = revision
         self.canWrite = canWrite
         if changed {
+            if let workDraft {
+                workRecovery?.checkpoint(.playbook(workDraft), kind: .playbook)
+                workRecovery?.park(.playbook)
+            }
             generation = UUID()
             listTask?.cancel()
             resetForNewInstance()
@@ -306,7 +345,8 @@ final class PlaybookStore {
     @discardableResult
     func select(name: String) -> Bool {
         guard let document = documents.first(where: { $0.name == name }) else { return false }
-        if hasUnsavedChanges, loadedName != name {
+        if hasUnsavedChanges {
+            if loadedName == name { return true }
             pending = .discardDraft(target: name)
             return false
         }
@@ -991,6 +1031,7 @@ final class PlaybookStore {
             documents = rows
             let normalized = rows.first { $0.name == saved.name } ?? saved
             self.draft = PlaybookDraft(document: normalized)
+            workRecovery?.clear(.playbook)
             self.loadedName = normalized.name
             busy = false
             if let previousName, previousName != normalized.name {
@@ -1030,6 +1071,7 @@ final class PlaybookStore {
                 notice = L("核对结果：daemon 上「\(name)」的内容与草稿一致，保存实际已生效。")
                 noticeIsError = false
                 self.draft = PlaybookDraft(document: stored)
+                workRecovery?.clear(.playbook)
                 loadedName = stored.name
                 refreshYAMLFromDraft()
                 invalidatePreview(clearResult: true)
@@ -1159,6 +1201,9 @@ final class PlaybookStore {
             return L("预演结果未校验剧本定义（缺少 playbooks.dry_run_expected），不得据此运行。请升级 daemon 后重新预演并确认。")
         }
         guard let runHost, !runHost.isEmpty else { return L("请选择一个 SSH 主机作为运行目标。") }
+        if service.needsBoundPlaybookRoute && service.playbookRoute(for: runHost) == nil {
+            return L("主机连接配置已变化，请重新选择目标。")
+        }
         if previewIsCurrent == false { return L("请先预演，确认参数解析结果后再运行。") }
         if dryRun?.steps.contains(where: { !$0.unresolvedPlaceholders.isEmpty }) == true {
             return L("预演结果里还有未替换的占位符，运行会原样执行它们。请补全参数后重新预演。")
@@ -1186,7 +1231,8 @@ final class PlaybookStore {
             documentFingerprint: draft.document.raw.fingerprint,
             previewFingerprint: dryRunFingerprint ?? currentFingerprint,
             stepCount: dryRun.steps.count,
-            expectedDocument: draft.document)
+            expectedDocument: draft.document,
+            expectedRoute: service?.playbookRoute(for: runHost))
         runPlan = plan
         pending = .run(plan)
     }
@@ -1278,7 +1324,8 @@ final class PlaybookStore {
             reason: plan.reason,
             changeId: plan.changeID,
             source: "native",
-            expectedPlaybook: plan.expectedDocument.raw)
+            expectedPlaybook: plan.expectedDocument.raw,
+            expectedRoute: plan.expectedRoute)
         do {
             let result = try await service.runPlaybook(request, stepCount: plan.stepCount)
             guard expected == generation, self.revision == revision else { return }
@@ -1384,6 +1431,7 @@ final class PlaybookStore {
             documents = rows
             let normalized = rows.first { $0.name == saved.name } ?? saved
             self.draft = PlaybookDraft(document: normalized)
+            workRecovery?.clear(.playbook)
             loadedName = normalized.name
             busy = false
             pendingTargetFingerprint = nil
@@ -1401,6 +1449,7 @@ final class PlaybookStore {
 
     /// Throw the draft away. Used by the close prompt after the user agrees.
     func discardDraft() {
+        workRecovery?.clear(.playbook)
         draft = nil
         loadedName = nil
         yamlText = ""
@@ -1500,9 +1549,13 @@ struct PlaybookRunPlan: Equatable, Identifiable, Sendable {
     /// the daemon as `expected_playbook` so it executes this snapshot or
     /// refuses with 409 — never a newer definition read by name.
     let expectedDocument: PlaybookDocument
+    var expectedRoute: RemoteEditorRoutePayload? = nil
 
     var confirmationText: String {
         var lines = [L("剧本：\(name)"), L("目标主机：\(host)（SSH）"), L("步骤数：\(stepCount)")]
+        if let profile = expectedRoute?.profiles.first {
+            lines.append(L("地址") + " " + profile.host + (profile.port.map { ":\($0)" } ?? ""))
+        }
         if params.isEmpty {
             lines.append(L("参数：无"))
         } else {
