@@ -13,6 +13,11 @@ struct TopologyPoint: Equatable, Sendable {
 /// connected right now, and "unknown" is never shown as "offline" or
 /// "disconnected".
 enum TopologyRuntime: String, Equatable, Sendable {
+    case online
+    case offline
+    case reuseConnecting
+    case reuseActive
+    case reuseIdle
     case connected
     case reconnecting
     case degraded
@@ -25,6 +30,11 @@ enum TopologyRuntime: String, Equatable, Sendable {
 
     var title: String {
         switch self {
+        case .online: L("服务在线")
+        case .offline: L("服务离线")
+        case .reuseConnecting: L("自动复用 · 正在连接")
+        case .reuseActive: L("自动复用 · 使用中")
+        case .reuseIdle: L("自动复用 · 空闲")
         case .connected: L("已保持连接")
         case .reconnecting: L("正在重连")
         case .degraded: L("连接异常")
@@ -37,16 +47,18 @@ enum TopologyRuntime: String, Equatable, Sendable {
         }
     }
 
-    var isProblem: Bool { self == .failed || self == .degraded }
-    var isLive: Bool { self == .connected || self == .active }
+    var isProblem: Bool { self == .failed || self == .degraded || self == .offline }
+    var isLive: Bool { self == .online || self == .connected || self == .active || self == .reuseActive }
 }
 
 struct TopologyNode: Identifiable, Equatable, Sendable {
     enum Kind: String, CaseIterable, Identifiable, Sendable {
-        case host, proxy, tunnel
+        case daemon, host, proxy, tunnel, endpoint
         var id: String { rawValue }
         var title: String {
             switch self {
+            case .daemon: L("本地 daemon")
+            case .endpoint: L("目标端点")
             case .host: L("主机")
             case .proxy: L("代理")
             case .tunnel: L("隧道")
@@ -54,6 +66,8 @@ struct TopologyNode: Identifiable, Equatable, Sendable {
         }
         var systemImage: String {
             switch self {
+            case .daemon: "bolt.horizontal.circle"
+            case .endpoint: "scope"
             case .host: "server.rack"
             case .proxy: "network"
             case .tunnel: "arrow.left.arrow.right"
@@ -62,7 +76,7 @@ struct TopologyNode: Identifiable, Equatable, Sendable {
     }
 
     /// Stable across refreshes and independent of display names:
-    /// `host:<alias>`, `proxy:<id>`, `tunnel:<uuid>`.
+    /// `daemon`, `host:<alias>`, `proxy:<id>`, `tunnel:<uuid>`, or a target address/port.
     let id: String
     let kind: Kind
     let label: String
@@ -84,9 +98,11 @@ struct TopologyFact: Equatable, Sendable {
 
 struct TopologyEdge: Identifiable, Equatable, Sendable {
     enum Kind: String, Sendable, CaseIterable {
-        case jump, proxy, tunnel, tunnelVia
+        case managedHost, jump, proxy, tunnel, tunnelVia, tunnelTarget
         var title: String {
             switch self {
+            case .managedHost: L("管理主机")
+            case .tunnelTarget: L("隧道目标")
             case .jump: L("跳板关系")
             case .proxy: L("代理关系")
             case .tunnel: L("隧道归属")
@@ -96,6 +112,8 @@ struct TopologyEdge: Identifiable, Equatable, Sendable {
         /// Legend wording for the directed edge: from → to.
         var forwardLabel: String {
             switch self {
+            case .managedHost: L("管理主机 →")
+            case .tunnelTarget: L("转发到目标端点 →")
             case .jump: L("经跳板访问 →")
             case .proxy: L("经代理访问 →")
             case .tunnel: L("在此主机上创建隧道 →")
@@ -104,8 +122,7 @@ struct TopologyEdge: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// `<from>|<to>|<kind>` — stable as long as the relation exists.
-    let id: String
+    var id: String { "\(from.utf8.count):\(from)\(to.utf8.count):\(to)\(kind.rawValue)" }
     let from: String
     let to: String
     let kind: Kind
@@ -114,7 +131,7 @@ struct TopologyEdge: Identifiable, Equatable, Sendable {
 
 struct TopologyIssue: Identifiable, Equatable, Sendable {
     enum Kind: String, Sendable {
-        case duplicateHost, duplicateProxy, missingJump, selfJump, missingProxy, missingVia, cycle
+        case duplicateHost, duplicateProxy, duplicateTunnel, missingJump, selfJump, missingProxy, missingVia, cycle
     }
     let id: String
     let kind: Kind
@@ -129,7 +146,19 @@ struct TopologyGraph: Equatable, Sendable {
     let online: Bool
     let statsAvailable: Bool
 
-    func node(_ id: String) -> TopologyNode? { nodes.first { $0.id == id } }
+    private let nodesByID: [String: TopologyNode]
+
+    init(nodes: [TopologyNode], edges: [TopologyEdge], issues: [TopologyIssue],
+         online: Bool, statsAvailable: Bool) {
+        self.nodes = nodes
+        self.edges = edges
+        self.issues = issues
+        self.online = online
+        self.statsAvailable = statsAvailable
+        nodesByID = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func node(_ id: String) -> TopologyNode? { nodesByID[id] }
     var hostNodes: [TopologyNode] { nodes.filter { $0.kind == .host } }
     var orphanIDs: [String] {
         let linked = Set(edges.flatMap { [$0.from, $0.to] })
@@ -155,7 +184,15 @@ struct TopologyLayout: Equatable, Sendable {
     func point(_ id: String) -> TopologyPoint? { positions[id] }
 }
 
+struct TopologyDaemonFacts: Equatable, Sendable {
+    var address: String?
+    var version: String?
+    var pid: Int?
+    var lastOnlineAt: Date?
+}
+
 enum TopologyModel {
+    static let daemonID = "daemon"
     static let hostPrefix = "host:"
     static let proxyPrefix = "proxy:"
     static let tunnelPrefix = "tunnel:"
@@ -164,6 +201,15 @@ enum TopologyModel {
     static func proxyID(_ id: String) -> String { proxyPrefix + id }
     static func tunnelID(_ id: UUID) -> String { tunnelPrefix + id.uuidString }
 
+    static func endpointID(host: String, port: Int) -> String {
+        "endpoint:" + endpointAddress(host: host.lowercased(), port: port)
+    }
+
+    static func endpointAddress(host: String, port: Int) -> String {
+        let address = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        return address.contains(":") ? "[\(address)]:\(port)" : "\(address):\(port)"
+    }
+
     /// Builds the read-only graph from the state the workspace already holds.
     /// Nothing is written, nothing is connected and no request is sent.
     @MainActor
@@ -171,15 +217,30 @@ enum TopologyModel {
         build(hosts: workspace.hosts, proxies: workspace.proxies,
               rules: workspace.tunnels.rules, stats: workspace.tunnels.stats,
               statsAvailable: workspace.tunnels.capability == .live,
-              connections: workspace.connections, online: workspace.available)
+              connections: workspace.connections, online: workspace.available,
+              connectionsKnown: workspace.connectionsLoaded, terminalCounts: workspace.topologyTerminalCounts,
+              daemon: workspace.topologyDaemonFacts)
     }
 
     static func build(hosts: [Host], proxies: [HostProxy], rules: [ForwardRule],
                       stats: [UUID: ForwardStats], statsAvailable: Bool,
-                      connections: [Connection], online: Bool) -> TopologyGraph {
+                      connections: [Connection], online: Bool, connectionsKnown: Bool = true,
+                      terminalCounts: [String: Int] = [:], daemon: TopologyDaemonFacts = .init()) -> TopologyGraph {
         var nodes: [TopologyNode] = []
         var edges: [TopologyEdge] = []
         var issues: [TopologyIssue] = []
+        var daemonFacts: [TopologyFact] = []
+        if let address = daemon.address { daemonFacts.append(TopologyFact(label: L("地址"), value: address)) }
+        if let version = daemon.version { daemonFacts.append(TopologyFact(label: L("版本"), value: version)) }
+        if let pid = daemon.pid { daemonFacts.append(TopologyFact(label: "PID", value: String(pid))) }
+        if !online, let last = daemon.lastOnlineAt {
+            daemonFacts.append(TopologyFact(label: L("最后在线"),
+                                            value: last.formatted(date: .numeric, time: .standard)))
+        }
+        nodes.append(TopologyNode(id: daemonID, kind: .daemon, label: L("本地 daemon"),
+                                  subtitle: daemon.address ?? "", runtime: online ? .online : .offline,
+                                  jumpHost: nil, viaHost: nil, missingReferences: [], inCycle: false,
+                                  alias: nil, facts: daemonFacts))
 
         // Duplicate aliases are not two hosts: the daemon keys hosts by name.
         // Keep the first entry and report the duplicate instead of drawing two
@@ -215,7 +276,7 @@ enum TopologyModel {
         for cycle in cycles {
             cycleHosts.formUnion(cycle)
             let ordered = cycle.sorted()
-            issues.append(TopologyIssue(id: "cycle:" + ordered.joined(separator: ","), kind: .cycle,
+            issues.append(TopologyIssue(id: "cycle:" + ordered.map { "\($0.utf8.count):\($0)" }.joined(), kind: .cycle,
                                         message: L("跳板关系形成循环：\(ordered.joined(separator: " → "))"),
                                         nodeIDs: ordered.map(hostID)))
         }
@@ -223,6 +284,8 @@ enum TopologyModel {
         let connectionMap = Dictionary(connections.map { ($0.host, $0) }, uniquingKeysWith: { first, _ in first })
 
         for host in uniqueHosts {
+            edges.append(TopologyEdge(from: daemonID, to: hostID(host.name),
+                                      kind: .managedHost, label: host.name))
             var missing: [String] = []
             var jump: String?
             if let target = host.jumpHost, !target.isEmpty {
@@ -233,8 +296,7 @@ enum TopologyModel {
                                                 nodeIDs: [hostID(host.name)]))
                 } else if hostMap[target] != nil {
                     jump = target
-                    let edge = TopologyEdge(id: "\(hostID(host.name))|\(hostID(target))|jump",
-                                            from: hostID(host.name), to: hostID(target),
+                    let edge = TopologyEdge(from: hostID(host.name), to: hostID(target),
                                             kind: .jump, label: L("经 \(target) 跳板"))
                     edges.append(edge)
                 } else {
@@ -248,8 +310,7 @@ enum TopologyModel {
             if let id = host.proxyId, !id.isEmpty {
                 if let found = proxyMap[id] {
                     proxy = found
-                    edges.append(TopologyEdge(id: "\(hostID(host.name))|\(proxyID(id))|proxy",
-                                              from: hostID(host.name), to: proxyID(id),
+                    edges.append(TopologyEdge(from: hostID(host.name), to: proxyID(id),
                                               kind: .proxy, label: L("经代理 \(found.name)")))
                 } else {
                     missing.append(L("缺少代理：\(id)"))
@@ -258,34 +319,24 @@ enum TopologyModel {
                                                 nodeIDs: [hostID(host.name)]))
                 }
             }
-            let runtime: TopologyRuntime
-            if !online {
-                runtime = .unknown
-            } else if let entry = connectionMap[host.name] {
-                if entry.reconnecting {
-                    runtime = .reconnecting
-                } else if entry.connected && entry.healthy {
-                    runtime = .connected
-                } else if entry.connected && !entry.healthy {
-                    runtime = .degraded
-                } else if entry.lastError != nil {
-                    runtime = .failed
-                } else {
-                    runtime = .notConnected
-                }
-            } else {
-                runtime = .notConnected
-            }
+            let entry = connectionMap[host.name]
+            let retained = retainedRuntime(entry, known: online && connectionsKnown)
+            let runtime = retained == .notConnected ? reuseRuntime(entry?.autoReuse) ?? retained : retained
             var facts = [
                 TopologyFact(label: L("别名"), value: host.name),
                 TopologyFact(label: L("地址"), value: host.address),
-                TopologyFact(label: L("分组"), value: host.group ?? "default")
+                TopologyFact(label: L("分组"), value: host.group ?? "default"),
+                TopologyFact(label: L("手动保持"), value: retained.title),
+                TopologyFact(label: L("自动复用"), value: reuseTitle(entry?.autoReuse,
+                                                                  known: online && connectionsKnown)),
+                TopologyFact(label: L("PTY 会话"), value: online ? String(terminalCounts[host.name, default: 0])
+                                                               : L("状态未知"))
             ]
             if let jump { facts.append(TopologyFact(label: L("跳板机"), value: jump)) }
             else if let raw = host.jumpHost, !raw.isEmpty { facts.append(TopologyFact(label: L("跳板机（缺失）"), value: raw)) }
             if let proxy { facts.append(TopologyFact(label: L("代理"), value: "\(proxy.name) · \(proxy.protocolName.uppercased())")) }
             else if let raw = host.proxyId, !raw.isEmpty { facts.append(TopologyFact(label: L("代理（缺失）"), value: raw)) }
-            if let error = connectionMap[host.name]?.lastError { facts.append(TopologyFact(label: L("连接错误"), value: error)) }
+            if online, connectionsKnown, let error = entry?.lastError { facts.append(TopologyFact(label: L("连接错误"), value: error)) }
             if cycleHosts.contains(host.name) { facts.append(TopologyFact(label: L("提示"), value: L("处于跳板循环中"))) }
             for item in missing { facts.append(TopologyFact(label: L("缺失引用"), value: item)) }
             let subtitle = [host.user.map { "\($0)@\(host.host)" } ?? host.host,
@@ -298,28 +349,41 @@ enum TopologyModel {
 
         // Proxies: only listed when the daemon returned them. An unreferenced
         // proxy is still a real configured object and appears isolated.
+        let proxyUsers = Dictionary(grouping: uniqueHosts.compactMap(\.proxyId), by: { $0 })
         for proxy in proxyMap.values.sorted(by: { $0.id < $1.id }) {
-            let referencing = uniqueHosts.filter { $0.proxyId == proxy.id }.count
+            let referencing = proxyUsers[proxy.id]?.count ?? 0
             nodes.append(TopologyNode(
                 id: proxyID(proxy.id), kind: .proxy, label: proxy.name,
                 subtitle: "\(proxy.protocolName.uppercased()) · \(proxy.host):\(proxy.port)",
-                runtime: online ? .unknown : .unknown, jumpHost: nil, viaHost: nil,
+                runtime: .unknown, jumpHost: nil, viaHost: nil,
                 missingReferences: [], inCycle: false, alias: nil,
                 facts: [
                     TopologyFact(label: "ID", value: proxy.id),
                     TopologyFact(label: L("协议"), value: proxy.protocolName.uppercased()),
                     TopologyFact(label: L("地址"), value: "\(proxy.host):\(proxy.port)"),
                     TopologyFact(label: L("用户名"), value: proxy.username ?? L("未提供")),
-                    TopologyFact(label: L("引用主机"), value: L("\(referencing) 台"))
+                    TopologyFact(label: L("引用主机"), value: L("\(referencing) 台")),
+                    TopologyFact(label: L("实时状态"), value: L("daemon 未报告代理的独立连接状态"))
                 ]))
         }
 
-        for rule in rules.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
+        var seenTunnels = Set<UUID>()
+        var endpoints: [String: (address: String, count: Int)] = [:]
+        for rule in rules {
             let id = tunnelID(rule.id)
+            guard seenTunnels.insert(rule.id).inserted else {
+                issues.append(TopologyIssue(id: "duplicate-\(id)", kind: .duplicateTunnel,
+                                            message: L("隧道 ID 重复：\(rule.id.uuidString)（只显示第一条）"),
+                                            nodeIDs: [id]))
+                continue
+            }
+            let endpoint = endpointID(host: rule.targetHost, port: rule.targetPort)
+            let address = endpointAddress(host: rule.targetHost, port: rule.targetPort)
+            endpoints[endpoint, default: (address, 0)].count += 1
+            edges.append(TopologyEdge(from: id, to: endpoint, kind: .tunnelTarget, label: address))
             var missing: [String] = []
             if hostMap[rule.host] != nil {
-                edges.append(TopologyEdge(id: "\(hostID(rule.host))|\(id)|tunnel",
-                                          from: hostID(rule.host), to: id,
+                edges.append(TopologyEdge(from: hostID(rule.host), to: id,
                                           kind: .tunnel, label: rule.label))
             } else {
                 missing.append(L("所属主机不存在：\(rule.host)"))
@@ -331,8 +395,7 @@ enum TopologyModel {
             if let target = rule.via, !target.isEmpty {
                 if hostMap[target] != nil {
                     via = target
-                    edges.append(TopologyEdge(id: "\(id)|\(hostID(target))|tunnelVia",
-                                              from: id, to: hostID(target),
+                    edges.append(TopologyEdge(from: id, to: hostID(target),
                                               kind: .tunnelVia, label: L("经 \(target)")))
                 } else {
                     missing.append(L("缺少跳板机：\(target)"))
@@ -341,7 +404,7 @@ enum TopologyModel {
                                                 nodeIDs: [id]))
                 }
             }
-            let state = statsAvailable ? stats[rule.id] : nil
+            let state = online && statsAvailable ? stats[rule.id] : nil
             let runtime: TopologyRuntime
             if !online || !statsAvailable {
                 runtime = .unknown
@@ -360,25 +423,55 @@ enum TopologyModel {
                 TopologyFact(label: L("方向"), value: direction.title),
                 TopologyFact(label: L("所属主机"), value: rule.host),
                 TopologyFact(label: L("绑定端口"), value: rule.bindPort == 0 ? L("自动分配") : "\(rule.bindPort)"),
-                TopologyFact(label: L("目标"), value: "\(rule.targetHost):\(rule.targetPort)"),
-                TopologyFact(label: L("实时状态"), value: statsAvailable ? (state?.state.title ?? L("未知")) : L("此 daemon 不提供隧道统计"))
+                TopologyFact(label: L("目标"), value: address),
+                TopologyFact(label: L("实时状态"), value: online && !statsAvailable
+                    ? L("此 daemon 不提供隧道统计") : (state?.state.title ?? L("未知")))
             ]
             if let port = state?.listeningPort { facts.append(TopologyFact(label: L("实际监听端口"), value: "\(port)")) }
-            if let state, statsAvailable {
-                facts.append(TopologyFact(label: L("连接数"), value: "\(state.connections)"))
-                facts.append(TopologyFact(label: L("流量"), value: "↑\(state.bytesTx) B · ↓\(state.bytesRx) B"))
-            }
             if let via { facts.append(TopologyFact(label: L("经跳板"), value: via)) }
             for item in missing { facts.append(TopologyFact(label: L("缺失引用"), value: item)) }
             nodes.append(TopologyNode(
                 id: id, kind: .tunnel, label: rule.label,
-                subtitle: "\(rule.host) · \(rule.direction.flag) \(rule.targetHost):\(rule.targetPort)",
+                subtitle: "\(rule.host) · \(rule.direction.flag) \(address)",
                 runtime: runtime, jumpHost: nil, viaHost: via,
                 missingReferences: missing, inCycle: false, alias: rule.host, facts: facts))
         }
 
-        return TopologyGraph(nodes: nodes, edges: edges, issues: issues, online: online,
-                             statsAvailable: statsAvailable)
+        for (id, endpoint) in endpoints.sorted(by: { $0.key < $1.key }) {
+            nodes.append(TopologyNode(id: id, kind: .endpoint, label: endpoint.address,
+                                      subtitle: L("配置的转发目标"), runtime: .unknown, jumpHost: nil,
+                                      viaHost: nil, missingReferences: [], inCycle: false, alias: nil,
+                                      facts: [TopologyFact(label: L("关联隧道"), value: String(endpoint.count))]))
+        }
+
+        var uniqueIssues = Set<String>()
+        return TopologyGraph(nodes: nodes, edges: edges,
+                             issues: issues.filter { uniqueIssues.insert($0.id).inserted },
+                             online: online, statsAvailable: statsAvailable)
+    }
+
+    private static func retainedRuntime(_ entry: Connection?, known: Bool) -> TopologyRuntime {
+        guard known else { return .unknown }
+        guard let entry else { return .notConnected }
+        if entry.reconnecting { return .reconnecting }
+        if entry.connected { return entry.healthy ? .connected : .degraded }
+        return entry.lastError == nil ? .notConnected : .failed
+    }
+
+    private static func reuseRuntime(_ reuse: Connection.AutoReuse?) -> TopologyRuntime? {
+        switch reuse?.state {
+        case "connecting": .reuseConnecting
+        case "active": .reuseActive
+        case "idle": .reuseIdle
+        default: nil
+        }
+    }
+
+    private static func reuseTitle(_ reuse: Connection.AutoReuse?, known: Bool) -> String {
+        guard known else { return L("状态未知") }
+        guard let reuse else { return L("未报告自动复用连接") }
+        let status = reuseRuntime(reuse)?.title ?? L("状态未知")
+        return L("\(status) · 活动通道 \(reuse.activeChannels) · 已复用通道 \(reuse.reusedChannels)")
     }
 
     /// Finds every cycle in the jump-host function graph. Each host has at most
@@ -386,7 +479,6 @@ enum TopologyModel {
     static func jumpCycles(hosts: [String], jump: (String) -> String?) -> [[String]] {
         var color: [String: Int] = [:] // 0 unseen, 1 visiting, 2 done
         var cycles: [[String]] = []
-        var seenKeys = Set<String>()
         for start in hosts.sorted() where color[start] == nil {
             var path: [String] = []
             var index: [String: Int] = [:]
@@ -395,8 +487,7 @@ enum TopologyModel {
                 if color[name] == 2 { break }
                 if let at = index[name] {
                     let cycle = Array(path[at...])
-                    let key = cycle.sorted().joined(separator: ",")
-                    if seenKeys.insert(key).inserted { cycles.append(cycle) }
+                    cycles.append(cycle)
                     break
                 }
                 if color[name] == 1 { break }
@@ -411,9 +502,9 @@ enum TopologyModel {
     }
 
     /// Deterministic layered layout:
-    /// - hosts in columns by jump-chain depth (a jump host sits left of the
-    ///   host that uses it), cycle members fall back to depth 0;
-    /// - proxies after the host columns; tunnels after proxies;
+    /// - the local daemon anchors the left of the graph;
+    /// - hosts are arranged by jump-chain depth, with cycles in the first host column;
+    /// - proxies, tunnel rules and their endpoints follow the hosts;
     /// - rows sorted by stable identity.
     /// Same input always yields the same positions, so a refresh does not make
     /// existing nodes jump around.
@@ -443,15 +534,17 @@ enum TopologyModel {
             _ = hostDepth(node.id, stack: [])
         }
         let maxHostDepth = depth.values.max() ?? 0
-        let proxyColumn = maxHostDepth + 1
-        let tunnelColumn = maxHostDepth + 2
+        let proxyColumn = maxHostDepth + 2
+        let tunnelColumn = maxHostDepth + 3
 
         var columns: [String: Int] = [:]
         for node in graph.nodes {
             switch node.kind {
-            case .host: columns[node.id] = depth[node.id] ?? 0
+            case .daemon: columns[node.id] = 0
+            case .host: columns[node.id] = (depth[node.id] ?? 0) + 1
             case .proxy: columns[node.id] = proxyColumn
             case .tunnel: columns[node.id] = tunnelColumn
+            case .endpoint: columns[node.id] = tunnelColumn + 1
             }
         }
         let grouped = Dictionary(grouping: graph.nodes) { columns[$0.id] ?? 0 }
@@ -478,7 +571,11 @@ enum TopologyModel {
             + (Double((columns.values.max() ?? 0) + 1)) * columnStep - TopologyLayout.columnGap
         let height = TopologyLayout.margin * 2
             + Double(max(1, maxRows)) * rowStep - TopologyLayout.rowGap
+        let heightWithMinimum = max(height, 200)
+        if positions[daemonID] != nil {
+            positions[daemonID]?.y = (heightWithMinimum - TopologyLayout.nodeSize.height) / 2
+        }
         return TopologyLayout(positions: positions, columns: columns,
-                              size: (max(width, 320), max(height, 200)))
+                              size: (max(width, 320), heightWithMinimum))
     }
 }

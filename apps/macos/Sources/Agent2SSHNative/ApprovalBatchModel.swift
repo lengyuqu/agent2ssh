@@ -122,9 +122,14 @@ enum ApprovalEligibility: Equatable, Sendable {
     static func of(_ target: ApprovalBatchTarget, in rows: [Approval],
                    busy: Set<String> = [], uncertain: Set<String> = [],
                    now: Date = .now) -> ApprovalEligibility {
-        if uncertain.contains(target.id) { return .uncertain }
-        if busy.contains(target.id) { return .busy }
-        guard let row = rows.first(where: { $0.id == target.id }) else { return .missing }
+        of(id: target.id, in: rows, busy: busy, uncertain: uncertain, now: now)
+    }
+
+    static func of(id: String, in rows: [Approval], busy: Set<String> = [],
+                   uncertain: Set<String> = [], now: Date = .now) -> ApprovalEligibility {
+        if uncertain.contains(id) { return .uncertain }
+        if busy.contains(id) { return .busy }
+        guard let row = rows.first(where: { $0.id == id }) else { return .missing }
         if row.status != "pending" { return .notPending(row.status) }
         guard let expiresAt = row.expiresAt else { return .expiryUnknown }
         if expiresAt <= now { return .expired }

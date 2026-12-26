@@ -36,11 +36,14 @@ struct DiagnosticsSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                NativeRecoverySection(workspace: workspace)
                 versionSection
+                RemoteDaemonPanelEntry(workspace: workspace)
                 notificationSection
                 consoleSection
                 logSection
                 reportSection
+                DiagnosticsBundleSection(workspace: workspace, appVersion: appVersion, appBuild: appBuild)
             }
             .padding(16)
         }

@@ -1,9 +1,8 @@
 import Foundation
 
 /// The six summaries the activity page's overview segment presents. Each card
-/// is backed by state the workspace already holds (or reads through the same
-/// daemon routes the dedicated pages use), so the overview adds no polling and
-/// no second source of truth.
+/// uses workspace snapshots. Executions and audit anomalies share a dedicated
+/// bounded query, independent of the review page's filters.
 enum OverviewKind: String, CaseIterable, Identifiable, Sendable {
     case hosts, approvals, anomalies, executions, credentials, daemon
 
@@ -52,8 +51,7 @@ struct OverviewCard: Identifiable, Equatable, Sendable {
     let value: String
     let detail: String
     let state: OverviewCardState
-    /// A short scope statement when the number is bounded (for example an
-    /// audit query capped at 50 rows).
+    /// The time window and limit when the number comes from a bounded sample.
     let scope: String?
     let route: OverviewRoute
     let actionTitle: String
@@ -76,16 +74,17 @@ struct OverviewInputs {
     var hostsReadError: String?
     var hosts: [Host] = []
     var connections: [Connection] = []
-    var openTerminalHosts: Set<String> = []
+    var openTerminalCount = 0
     var eventStreamOnline = false
     var pendingApprovals = 0
     var resolvedApprovals = 0
     var tunnels: [Tunnel] = []
     var tunnelsLoaded = false
     var gate: Gate?
-    var auditRows: [AuditEntry] = []
-    var auditLoadedAt: Date?
-    var auditLimit = AuditQuery.limit
+    var audit: OverviewAuditSample?
+    var auditWindow: OverviewAuditWindow?
+    var auditLoading = false
+    var auditError: String?
     var credentialsSupported = false
     var credentialStatus: CredentialStatus?
     var credentialReadFailed = false
@@ -107,15 +106,17 @@ enum OverviewModel {
         inputs.hostsReadError = workspace.hostsReadError
         inputs.hosts = workspace.hosts
         inputs.connections = workspace.connections
-        inputs.openTerminalHosts = Set(workspace.tabs.live.map(\.host))
+        inputs.openTerminalCount = workspace.topologyTerminalCounts.values.reduce(0, +)
         inputs.eventStreamOnline = workspace.eventStreamOnline
         inputs.pendingApprovals = workspace.approvals.count
         inputs.resolvedApprovals = workspace.review.resolved.count
         inputs.tunnels = workspace.tunnels.tunnels
         inputs.tunnelsLoaded = workspace.tunnels.loaded
         inputs.gate = workspace.gate
-        inputs.auditRows = workspace.review.audit
-        inputs.auditLoadedAt = workspace.review.auditTime
+        inputs.audit = workspace.overviewAudit.sample
+        inputs.auditWindow = workspace.overviewAudit.requestedWindow
+        inputs.auditLoading = workspace.overviewAudit.loading
+        inputs.auditError = workspace.overviewAudit.error
         inputs.credentialsSupported = workspace.credentials.supported
         inputs.credentialStatus = workspace.credentials.status
         inputs.credentialReadFailed = workspace.credentials.unlockMessage != nil && workspace.credentials.status == nil
@@ -143,7 +144,7 @@ enum OverviewModel {
         let connected = inputs.connections.filter { $0.connected && $0.healthy }
         let reconnecting = inputs.connections.filter { $0.reconnecting }
         let withError = inputs.connections.filter { $0.lastError != nil }
-        let terminals = inputs.openTerminalHosts.count
+        let terminals = inputs.openTerminalCount
         var detail = L("保持连接 \(connected.count) 台 · 重连中 \(reconnecting.count) 台 · 终端会话 \(terminals) 个")
         if !withError.isEmpty { detail += L(" · 最近出错 \(withError.count) 台") }
         // A host with no active connection is simply not connected; it is never
@@ -194,15 +195,16 @@ enum OverviewModel {
     }
 
     private static func anomaliesCard(_ inputs: OverviewInputs) -> OverviewCard {
-        let failedAudit = inputs.auditRows.filter { $0.result == "error" }
+        let audit = !inputs.auditLoading && inputs.auditError == nil ? inputs.audit : nil
+        let failedAudit = audit?.failed ?? 0
         let failedTunnels = inputs.tunnels.filter { $0.stats?.state.isFailure == true || $0.stats?.state == .error }
         let brokenConnections = inputs.connections.filter { $0.lastError != nil || $0.reconnecting }
         var parts: [String] = []
-        if !failedAudit.isEmpty { parts.append(L("审计中失败执行 \(failedAudit.count) 条")) }
+        if failedAudit > 0 { parts.append(L("审计中失败执行 \(failedAudit) 条")) }
         if !failedTunnels.isEmpty { parts.append(L("隧道失败 \(failedTunnels.count) 条")) }
         if !brokenConnections.isEmpty { parts.append(L("连接异常 \(brokenConnections.count) 条")) }
         if inputs.gate?.paused == true { parts.append(L("执行开关已暂停")) }
-        let total = failedAudit.count + failedTunnels.count + brokenConnections.count + (inputs.gate?.paused == true ? 1 : 0)
+        let total = failedAudit + failedTunnels.count + brokenConnections.count + (inputs.gate?.paused == true ? 1 : 0)
         let state: OverviewCardState
         let value: String
         let detail: String
@@ -210,13 +212,13 @@ enum OverviewModel {
             value = L("离线")
             detail = L("daemon 离线，异常状态无法确认。")
             state = .offline
-        } else if inputs.auditLoadedAt == nil && !inputs.tunnelsLoaded {
+        } else if audit == nil && !inputs.tunnelsLoaded {
             value = L("未知")
             detail = L("审计与隧道状态尚未读取。")
             state = .unknown(L("尚未读取"))
         } else if total == 0 {
             value = L("未发现异常")
-            detail = inputs.auditLoadedAt == nil ? L("仅检查了已载入的隧道与连接状态。") : L("基于已载入的审计记录、隧道与连接状态。")
+            detail = audit == nil ? L("仅检查了已载入的隧道与连接状态。") : L("基于已载入的审计记录、隧道与连接状态。")
             state = .empty
         } else {
             value = L("\(total) 项")
@@ -224,46 +226,44 @@ enum OverviewModel {
             state = .ready
         }
         return OverviewCard(kind: .anomalies, value: value, detail: detail, state: state,
-                            scope: inputs.auditLoadedAt == nil ? nil : L("审计最多 \(inputs.auditLimit) 条"),
+                            scope: audit?.scope,
                             route: .anomalies, actionTitle: L("查看审计"))
     }
 
     private static func executionsCard(_ inputs: OverviewInputs) -> OverviewCard {
-        let rows = inputs.auditRows
-        let succeeded = rows.filter { $0.result == "success" }.count
-        let failed = rows.filter { $0.result == "error" }.count
-        var value: String
-        var detail: String
-        var state: OverviewCardState = .ready
-        if !inputs.available && rows.isEmpty {
-            return OverviewCard(kind: .executions, value: L("离线"), detail: L("daemon 离线，尚未取得审计记录。"),
-                                state: .offline, scope: nil, route: .audit, actionTitle: L("打开审计"))
-        }
-        if inputs.auditLoadedAt == nil && rows.isEmpty {
-            value = L("尚未读取")
-            detail = L("打开审计或刷新以读取最近记录。")
-            state = .unknown(L("尚未读取"))
-        } else if rows.isEmpty {
-            value = L("0 条记录")
-            detail = L("已读取审计，暂无记录。")
-            state = .empty
+        let value: String
+        let detail: String
+        let state: OverviewCardState
+        let scope: String?
+        if !inputs.available && inputs.audit == nil {
+            value = L("离线")
+            detail = L("daemon 离线，尚未取得审计记录。")
+            scope = nil
+            state = .offline
+        } else if inputs.available, let error = inputs.auditError {
+            value = L("读取失败")
+            detail = error
+            scope = inputs.auditWindow.map(OverviewAuditSample.scope(for:))
+            state = .failed(error)
+        } else if inputs.available && inputs.auditLoading {
+            value = L("读取中…")
+            detail = L("正在查询过去 24 小时的审计记录。")
+            scope = inputs.auditWindow.map(OverviewAuditSample.scope(for:))
+            state = .loading
+        } else if let audit = inputs.audit {
+            value = L("\(audit.count) 条记录")
+            var outcomes = [L("执行成功 \(audit.succeeded)"), L("执行失败 \(audit.failed)")]
+            if audit.otherExecutions > 0 { outcomes.append(L("其他执行结果 \(audit.otherExecutions)")) }
+            let summary = outcomes.joined(separator: " · ")
+            detail = inputs.available ? summary : L("离线 · 最后快照：\(summary)")
+            scope = audit.scope
+            state = inputs.available ? (audit.count == 0 ? .empty : .ready) : .offline
         } else {
-            value = L("\(rows.count) 条记录")
-            var parts = [L("成功 \(succeeded)"), L("失败 \(failed)")]
-            let other = rows.count - succeeded - failed
-            if other > 0 { parts.append(L("其他 \(other)")) }
-            if let time = inputs.auditLoadedAt {
-                parts.append(L("读取于 \(OverviewModel.time(time))"))
-            }
-            detail = parts.joined(separator: " · ")
-            if !inputs.available {
-                detail = L("离线 · 最后快照：") + detail
-                state = .offline
-            }
+            value = L("尚未读取")
+            detail = L("刷新概览以读取过去 24 小时的审计记录。")
+            scope = nil
+            state = .unknown(L("尚未读取"))
         }
-        // The daemon returns at most `limit` rows; the card states that scope
-        // instead of presenting the page as a complete history.
-        let scope = L("最多显示最近 \(inputs.auditLimit) 条，并非完整历史")
         return OverviewCard(kind: .executions, value: value, detail: detail, state: state,
                             scope: scope, route: .audit, actionTitle: L("打开审计"))
     }

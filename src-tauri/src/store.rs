@@ -256,28 +256,53 @@ pub fn audit_path() -> Result<PathBuf> {
 /// append-only by design, so clearing is an explicit operator action — the
 /// UI must confirm before calling this.
 pub fn clear_audit() -> Result<()> {
+    clear_audit_with_result().map(|_| ())
+}
+
+/// Whether the clear removed history from the active file or a numbered archive.
+pub fn clear_audit_with_result() -> Result<bool> {
     ensure_config_dir()?;
     let _guard = audit_write_lock()?;
     let path = audit_path()?;
-    let mut removed_any = false;
-    if path.exists() {
-        std::fs::write(&path, b"")?;
-        removed_any = true;
-    }
-    for entry in std::fs::read_dir(
-        path.parent()
-            .ok_or_else(|| anyhow::anyhow!("audit path has no parent"))?,
-    )? {
+    let active = audit_file_len(&path)?.unwrap_or(0);
+    let mut archives = Vec::new();
+    let directory = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("audit path has no parent"))?;
+    for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with("audit.jsonl.") {
-            std::fs::remove_file(entry.path())?;
-            removed_any = true;
+        if let Some(index) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("audit.jsonl."))
+        {
+            if index
+                .parse::<u64>()
+                .is_ok_and(|number| number > 0 && index == number.to_string())
+            {
+                anyhow::ensure!(!entry.file_type()?.is_dir(), "audit archive is a directory");
+                archives.push(entry.path());
+            }
         }
     }
-    let _ = removed_any;
-    Ok(())
+    if active > 0 {
+        // Replace the directory entry so other readers retain their open
+        // file, and a hard link elsewhere keeps its own history.
+        tempfile::NamedTempFile::new_in(directory)?.persist(&path)?;
+    }
+    for archive in &archives {
+        fs::remove_file(archive)?;
+    }
+    Ok(active > 0 || !archives.is_empty())
+}
+
+fn audit_file_len(path: &Path) -> Result<Option<u64>> {
+    match fs::symlink_metadata(path) {
+        Ok(file) if file.is_file() => Ok(Some(file.len())),
+        Ok(_) => anyhow::bail!("the active audit path must be a regular file"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub fn ensure_config_dir() -> Result<()> {
@@ -1479,16 +1504,15 @@ pub fn rotate_audit_if_needed(max_size_bytes: u64) -> Result<()> {
 }
 
 fn rotate_audit_if_needed_unlocked(max_size_bytes: u64) -> Result<()> {
-    const AUDIT_ROTATION_COUNT: usize = 10;
     let path = audit_path()?;
-    if !path.exists() {
-        return Ok(());
+    if path.exists() && fs::metadata(&path)?.len() > max_size_bytes {
+        rotate_active_audit_unlocked(&path)?;
     }
-    let metadata = std::fs::metadata(&path)?;
-    if metadata.len() <= max_size_bytes {
-        return Ok(());
-    }
+    Ok(())
+}
 
+fn rotate_active_audit_unlocked(path: &Path) -> Result<()> {
+    const AUDIT_ROTATION_COUNT: usize = 10;
     // Shift existing rotations: `.n-1` -> `.n`, dropping the oldest if needed.
     for i in (2..=AUDIT_ROTATION_COUNT).rev() {
         let src = path.with_extension(format!("jsonl.{}", i - 1));
@@ -1511,7 +1535,7 @@ fn rotate_audit_if_needed_unlocked(max_size_bytes: u64) -> Result<()> {
     if rotated.exists() {
         std::fs::remove_file(&rotated)?;
     }
-    std::fs::rename(&path, &rotated)?;
+    std::fs::rename(path, &rotated)?;
 
     // Publish audit rotated event
     crate::events::publish_event(
@@ -1522,7 +1546,18 @@ fn rotate_audit_if_needed_unlocked(max_size_bytes: u64) -> Result<()> {
     Ok(())
 }
 
-/// Public wrapper for CLI/daemon invocation of audit rotation with the default 10 MB limit.
+/// Rotate any nonempty active audit log under the same lock as append.
+pub fn rotate_audit_now() -> Result<bool> {
+    let _guard = audit_write_lock()?;
+    let path = audit_path()?;
+    if audit_file_len(&path)?.unwrap_or(0) == 0 {
+        return Ok(false);
+    }
+    rotate_active_audit_unlocked(&path)?;
+    Ok(true)
+}
+
+/// Public wrapper for audit rotation with the default 10 MB limit.
 pub fn rotate_audit_core() -> Result<()> {
     rotate_audit_if_needed(10 * 1024 * 1024)
 }

@@ -50,6 +50,7 @@ extension FocusedValues {
 
 struct ConsoleCommands: Commands {
     let lifecycle: AppLifecycle
+    @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.consoleActions) private var actions
 
     var body: some Commands {
@@ -60,6 +61,10 @@ struct ConsoleCommands: Commands {
                 lifecycle.openSettings?()
                 NativeUpdater.shared.check()
             }
+        }
+        CommandGroup(after: .help) {
+            Button(L("首次使用向导…")) { openWindow(id: FirstRunWizard.windowID) }
+                .accessibilityIdentifier("menu-first-run")
         }
         CommandGroup(after: .windowArrangement) {
             Button(L("显示主窗口")) { lifecycle.showMainWindow() }

@@ -135,7 +135,7 @@ struct PM24PM26LiveTests {
         // PM24 overview: six cards agree with the daemon's own snapshots.
         workspace.refreshOverview()
         try await wait("overview audit and credentials") {
-            workspace.review.auditTime != nil && workspace.credentials.supported
+            workspace.overviewAudit.sample != nil && workspace.credentials.supported
         }
         let snapshot = OverviewModel.snapshot(workspace)
         #expect(snapshot.cards.count == 6)
@@ -152,7 +152,7 @@ struct PM24PM26LiveTests {
         #expect(snapshot.card(.approvals)?.value == "1 条待审批")
         #expect(snapshot.card(.anomalies)?.state == .ready)
         #expect(snapshot.card(.anomalies)?.detail.contains("失败执行") == true)
-        #expect(snapshot.card(.executions)?.scope?.contains("50") == true)
+        #expect(snapshot.card(.executions)?.scope?.contains("5000") == true)
         let (secretsStatus, _) = try await http(manifest, "GET", "/secrets/status")
         #expect(secretsStatus == 200)
         #expect(snapshot.card(.credentials)?.value.isEmpty == false)

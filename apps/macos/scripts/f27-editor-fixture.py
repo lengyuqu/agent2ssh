@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""F27 real-GUI remote text editor verification against two isolated OpenSSH servers.
+"""F27 real-GUI local and remote text editor verification against two isolated OpenSSH servers.
 
 Isolated fixture (no user config, no Keychain, no user daemon):
 - two throwaway sshd instances on high loopback ports, `internal-sftp -d <root>`;
@@ -426,6 +426,9 @@ def main():
     ]
     local_dir = root / "ui-local"
     local_dir.mkdir()
+    local_text = local_dir / "normal.txt"
+    local_text.write_bytes(b"\xef\xbb\xbfLOCAL ORIGINAL\r\n")
+    local_text.chmod(0o640)
     (local_dir / "p1.txt").write_text("parallel payload ONE\n")
     (local_dir / "p2.txt").write_text("parallel payload TWO\n")
     local_down = root / "ui-local-down"
@@ -626,6 +629,8 @@ def main():
                 r["name"] == "parallel-transfer-and-cross-host-copy-regression" and r["passed"] for r in results_doc["results"]) else True,
             "gui-writes-forwarded-through-real-daemon": stats_final.get("forwardedWrites", 0) >= 5,
         }
+        if any(r["name"] == "local-edit-same-name-conflict" for r in results_doc["results"]):
+            server_checks["local-file-external-edit-preserved"] = local_text.read_bytes() == b"external edit\n"
         independent_failed = [k for k, v in server_checks.items() if not v]
         summary = {
             "appOriginalPath": str(app),

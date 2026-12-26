@@ -115,12 +115,22 @@ struct AuditView: View {
         }
         .onChange(of: workspace.instanceToken) { _, _ in
             exporter.cancelPending(reason: .daemonChanged)
+            workspace.auditMaintenance.cancel()
+        }
+        .sheet(item: Binding(get: { workspace.auditMaintenance.plan },
+                             set: { if $0 == nil { workspace.auditMaintenance.cancel() } })) { plan in
+            AuditMaintenanceConfirmation(plan: plan, confirm: {
+                Task {
+                    await workspace.auditMaintenance.confirm(plan.id, apply: workspace.confirmAuditMaintenance)
+                }
+            }, cancel: workspace.auditMaintenance.cancel)
         }
         .onChange(of: review.auditQuery) { _, _ in
             exporter.cancelPending(reason: .superseded)
         }
         .onDisappear {
             exporter.cancelPending(reason: .cancelled)
+            workspace.auditMaintenance.cancel()
         }
     }
 
@@ -213,6 +223,7 @@ struct AuditView: View {
                     .disabled(selectedCount == 0)
                     .accessibilityIdentifier("audit-copy-selected")
                 exportMenu(rows: rows)
+                AuditMaintenanceMenu(workspace: workspace)
                 if exporter.busy {
                     ProgressView().controlSize(.small)
                     Text(L("正在导出…")).font(.caption).foregroundStyle(.secondary)
@@ -245,6 +256,17 @@ struct AuditView: View {
                 Text(folded)
                     .font(.caption2).foregroundStyle(.secondary)
                     .accessibilityIdentifier("audit-narrow-columns")
+            }
+            if workspace.auditMaintenance.busy {
+                ProgressView(L("正在处理审计…")).controlSize(.small)
+                    .accessibilityIdentifier("audit-maintenance-busy")
+            }
+            if let notice = workspace.auditMaintenance.notice {
+                Text(notice)
+                    .font(.caption2)
+                    .foregroundStyle(workspace.auditMaintenance.failed ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("audit-maintenance-notice")
             }
             if let notice = exporter.notice {
                 Text(notice)

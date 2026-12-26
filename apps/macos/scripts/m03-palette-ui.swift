@@ -259,7 +259,7 @@ func rowInfo(_ tool: String) -> [String: Any] {
     ]
 }
 
-// 1. Search all 19 new names in the real palette.
+// 1. Search the covered MCP names in the real palette.
 var allRows: [[String: Any]] = []
 for tool in tools {
     setQuery(">" + tool)
@@ -284,6 +284,7 @@ appendJSON([
     "notice": reason,
     "palette_still_open": exists("palette-search")
 ], "disabled-notice.json")
+guard reason.contains("终端窗格"), exists("palette-search") else { exit(1) }
 screenshot("disabled-ssh-sftp-write")
 
 // 3. Open one real destination per category.
@@ -301,6 +302,8 @@ let openings: [Opening] = [
     Opening(tool: "ssh_playbook_save", category: "playbooks", expectedID: "playbooks-window", expectedLabel: nil),
     Opening(tool: "ssh_snippet_run", category: "snippets", expectedID: "settings-nav-snippets", expectedLabel: "命令片段"),
     Opening(tool: "ssh_load_tools", category: "mcp_session", expectedID: "settings-nav-integrations", expectedLabel: "Agent 集成"),
+    Opening(tool: "containers_start_service", category: "containers", expectedID: "activity-section", expectedLabel: "容器"),
+    Opening(tool: "ssh_daemons_view", category: "remote_services", expectedID: "remote-daemon-panel", expectedLabel: "点击「刷新服务」"),
 ]
 
 for opening in openings {
@@ -329,7 +332,20 @@ for opening in openings {
     print("OPEN \(opening.tool) -> \(opening.expectedID) value=\(value) labelVisible=\(extra)")
     screenshot("open-\(opening.category)-\(opening.tool)")
     // Close the secondary window/sheet opened by this destination before the next one.
-    if ["playbooks", "snippets", "mcp_session"].contains(opening.category) {
+    guard extra, !exists("palette-search") else { exit(1) }
+    if opening.category == "remote_services" {
+        // SwiftUI can expose the label as AXDescription instead of AXTitle.
+        let close = waitFor("remote services close button") { button in
+            guard string(button, kAXRoleAttribute) == kAXButtonRole as String else { return false }
+            return [kAXTitleAttribute, kAXDescriptionAttribute].contains {
+                ["关闭", "Close"].contains(string(button, $0))
+            }
+        }
+        guard AXUIElementPerformAction(close, kAXPressAction as CFString) == .success else { exit(1) }
+        Thread.sleep(forTimeInterval: 0.3)
+        guard !exists("remote-daemon-panel") else { exit(1) }
+    }
+    if ["playbooks", "snippets", "mcp_session", "remote_services"].contains(opening.category) {
         postKey(13, flags: [.maskCommand])
         Thread.sleep(forTimeInterval: 0.3)
     }
@@ -354,9 +370,19 @@ if (attribute(readRow, kAXEnabledAttribute) as? Bool) == true {
     print("OPEN ssh_sftp_read -> file-remote-list")
     screenshot("open-files-ssh_sftp_read")
 } else {
-    postKey(53)
-    screenshot("files-ssh_sftp_read-unavailable")
+    fputs("Expected SFTP read for the attached fixture terminal\n", stderr)
+    exit(1)
 }
+
+setQuery(">ssh_sftp_write")
+let writeRow = byID("palette-row-mcp:ssh_sftp_write")
+guard attribute(writeRow, kAXEnabledAttribute) as? Bool == true,
+      labelContains("通用 Base64 写入") else { exit(1) }
+postKey(36)
+_ = byID("file-remote-list")
+guard !exists("palette-search") else { exit(1) }
+appendJSON(["tool": "ssh_sftp_write", "category": "files", "destination_id": "file-remote-list",
+            "palette_closed": true], "opens.jsonl")
 
 // 5. Keyboard regression: Esc clears query then closes, and focus returns.
 openPalette()
