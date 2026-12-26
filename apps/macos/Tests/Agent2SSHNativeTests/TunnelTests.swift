@@ -197,7 +197,10 @@ import Testing
 /// "update your daemon" message.
 @MainActor @Test func pm01ADaemonWithoutARevisionStillBindsTheTunnelStore() throws {
     let source = try repairSource("Workspace.swift")
-    let block = try #require(source.range(of: "tunnels.bind(daemon, revision: revision"))
+    // Remote workspaces bind their own store. Check the local health update,
+    // whose daemon may legitimately omit a revision.
+    let update = try #require(source.range(of: "private func updateDaemon(_ health: Health)"))
+    let block = try #require(source[update.upperBound...].range(of: "tunnels.bind(daemon, revision: revision"))
     let context = source[block.lowerBound...].prefix(1_200)
     #expect(context.contains("} else if let daemon {"), "缺少无 revision 的降级分支")
     #expect(context.contains("tunnels.bind(daemon, revision: nil"))

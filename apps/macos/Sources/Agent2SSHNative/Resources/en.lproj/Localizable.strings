@@ -4533,3 +4533,4 @@
 "核对本机进程" = "Check Local Process";
 "运行服务诊断" = "Run Service Diagnostics";
 "诊断检查于 %@" = "Diagnostics checked %@";
+"放弃" = "Discard";
