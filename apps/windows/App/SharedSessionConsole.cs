@@ -16,7 +16,7 @@ public sealed partial class MainWindow
 {
     private SessionOccupancyReport? sessionOccupancy;
     private Retained[] connectionStatuses = [];
-    private bool sessionSideBusy, sessionOccupancyClosing;
+    private bool sessionSideBusy, sessionOccupancyClosing, updatingSessionSideRows;
     private string? sessionSideNotice, changingConnectionHost;
     private int sessionSideRead;
     private DateTimeOffset sessionSideNext;
@@ -34,15 +34,23 @@ public sealed partial class MainWindow
         sessionSideNotice = null;
         changingConnectionHost = null;
         sessionSideNext = default;
-        if (closed)
+        if (SessionOccupancyList != null) ReplaceSessionSideRows(SessionOccupancyList, null);
+        if (ConnectionList != null) ReplaceSessionSideRows(ConnectionList, null);
+        if (!closed) PaintSessionSide();
+    }
+
+    private void ReplaceSessionSideRows(ListView list, object? rows, object? selected = null)
+    {
+        // ItemsSource invalidates selection synchronously. Let the caller finish the
+        // replacement before painting the new detail and enabled controls.
+        if (ReferenceEquals(list.ItemsSource, rows)) return;
+        updatingSessionSideRows = true;
+        try
         {
-            if (SessionOccupancyList != null) SessionOccupancyList.ItemsSource = null;
-            if (ConnectionList != null) ConnectionList.ItemsSource = null;
-            return;
+            list.ItemsSource = rows;
+            if (selected != null) list.SelectedItem = selected;
         }
-        if (SessionOccupancyList != null) SessionOccupancyList.ItemsSource = null;
-        if (ConnectionList != null) ConnectionList.ItemsSource = null;
-        PaintSessionSide();
+        finally { updatingSessionSideRows = false; }
     }
 
     private void SessionSectionChecked(object sender, RoutedEventArgs e)
@@ -136,7 +144,7 @@ public sealed partial class MainWindow
         var report = sessionOccupancy;
         if (report == null)
         {
-            SessionOccupancyList.ItemsSource = null;
+            ReplaceSessionSideRows(SessionOccupancyList, null);
             SessionOccupancyLimits.Text = Supports("sessions.usage") ? "正在读取会话占用…" : "当前 daemon 未声明 sessions.usage 能力。";
             SessionOccupancyClose.IsEnabled = false;
             return;
@@ -145,8 +153,8 @@ public sealed partial class MainWindow
         var rows = Supports("sessions.usage") ? report.Sessions : [];
         if (SessionOccupancyList.ItemsSource is not SessionUsageRow[] current || !current.SequenceEqual(rows))
         {
-            SessionOccupancyList.ItemsSource = rows;
-            if (selected is { } id) SessionOccupancyList.SelectedItem = rows.FirstOrDefault(item => item.Id == id);
+            ReplaceSessionSideRows(SessionOccupancyList, rows,
+                selected is { } id ? rows.FirstOrDefault(item => item.Id == id) : null);
         }
         var counts = SessionOccupancyModel.Counts(report);
         var lines = new List<string>
@@ -166,15 +174,18 @@ public sealed partial class MainWindow
             !sessionSideBusy && !sessionOccupancyClosing && client != null;
     }
 
-    private void SessionOccupancySelectionChanged(object sender, SelectionChangedEventArgs e) => PaintOccupancy();
+    private void SessionOccupancySelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!closed && !updatingSessionSideRows) PaintOccupancy();
+    }
 
     private void PaintConnections()
     {
         if (ConnectionList.ItemsSource is not Retained[] current || !current.SequenceEqual(connectionStatuses))
         {
             var selected = (ConnectionList.SelectedItem as Retained)?.Host;
-            ConnectionList.ItemsSource = connectionStatuses;
-            if (selected != null) ConnectionList.SelectedItem = connectionStatuses.FirstOrDefault(row => row.Host == selected);
+            ReplaceSessionSideRows(ConnectionList, connectionStatuses,
+                selected != null ? connectionStatuses.FirstOrDefault(row => row.Host == selected) : null);
         }
         var chosen = ConnectionList.SelectedItem as Retained;
         if (chosen == null)
@@ -212,7 +223,10 @@ public sealed partial class MainWindow
             ? "当前 daemon 未声明 connections.reconnect 能力。" : null);
     }
 
-    private void ConnectionSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintConnections();
+    private void ConnectionSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!closed && !updatingSessionSideRows) PaintConnections();
+    }
 
     private async void CloseOccupiedSession(object sender, RoutedEventArgs e)
     {
