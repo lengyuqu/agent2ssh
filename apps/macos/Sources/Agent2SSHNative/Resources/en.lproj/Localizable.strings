@@ -3480,3 +3480,8 @@
 "自动复用 · 空闲" = "Automatic reuse · Idle";
 "约 %@ 秒后回收" = "Released in about %@ s";
 "暂无连接记录" = "No connections to display";
+"终端字体" = "Terminal Font";
+"系统等宽字体" = "System Monospaced";
+"搜索等宽字体" = "Search Monospaced Fonts";
+"所选字体不可用，已使用系统等宽字体。" = "The selected font is unavailable. Using the system monospaced font.";
+"字体与字号即时应用于终端和回放。网格变化时自动调整远端终端大小。" = "Font changes apply instantly to terminals and replays. The remote terminal resizes when the grid changes.";

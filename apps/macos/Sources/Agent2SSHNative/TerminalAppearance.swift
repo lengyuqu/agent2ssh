@@ -1,33 +1,95 @@
 import AppKit
 import GhosttyVt
 
-/// Font metrics for a terminal view, derived from the chosen point size.
-/// Cell dimensions scale from the established 13 pt baseline (8 × 18) and are
-/// recomputed whenever the appearance preference changes, so the grid, mouse
-/// mapping, cursor and IME candidate rectangle all use the same numbers.
-struct TerminalMetrics: Equatable {
-    static let baselineSize = 13
-    static let baselineCellWidth: CGFloat = 8
-    static let baselineCellHeight: CGFloat = 18
+/// Store the face's PostScript name. AppKit supplies the localized family
+/// label for the picker, which can change with the user's language.
+struct TerminalFont: Identifiable {
+    let id: String
+    let name: String
 
-    let size: Int
-    let regular: NSFont
-    let bold: NSFont
-    let cellWidth: CGFloat
-    let cellHeight: CGFloat
-
-    init(size: Int) {
-        let clamped = AppearanceLimits.clampFontSize(size)
-        self.size = clamped
-        regular = NSFont.monospacedSystemFont(ofSize: CGFloat(clamped), weight: .regular)
-        bold = NSFont.monospacedSystemFont(ofSize: CGFloat(clamped), weight: .bold)
-        let ratio = CGFloat(clamped) / CGFloat(Self.baselineSize)
-        cellWidth = (Self.baselineCellWidth * ratio).rounded(.up)
-        cellHeight = (Self.baselineCellHeight * ratio).rounded(.up)
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || name.localizedStandardContains(query) || id.localizedStandardContains(query)
     }
 
-    func italic(_ base: NSFont) -> NSFont {
-        NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+    static func installed() -> [TerminalFont] {
+        let manager = NSFontManager.shared
+        var families: [String: NSFont] = [:]
+        for id in manager.availableFonts where !id.hasPrefix(".") {
+            guard let font = resolve(id, size: 13), let family = font.familyName,
+                  !manager.traits(of: font).contains(.italicFontMask) else { continue }
+            if let previous = families[family],
+               abs(manager.weight(of: previous) - 5) <= abs(manager.weight(of: font) - 5) { continue }
+            families[family] = font
+        }
+        return families.map { family, font in
+            TerminalFont(id: font.fontName, name: manager.localizedName(forFamily: family, face: nil))
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    static func resolve(_ id: String?, size: CGFloat) -> NSFont? {
+        guard let id, !id.hasPrefix("."), let font = NSFont(name: id, size: size),
+              font.fontName == id, font.isFixedPitch else { return nil }
+        // Some fixed-pitch faces only cover symbols or use proportional Latin
+        // glyphs. Verify their actual advances before putting them on a grid.
+        let ascii = Array(" !0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz|".utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: ascii.count)
+        guard CTFontGetGlyphsForCharacters(font, ascii, &glyphs, ascii.count) else { return nil }
+        var advances = [CGSize](repeating: .zero, count: ascii.count)
+        _ = CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advances, glyphs.count)
+        let width = advances[0].width
+        guard width > 0, advances.allSatisfy({ abs($0.width - width) < 0.01 }) else { return nil }
+        return font
+    }
+}
+
+/// All grid coordinates are in points, snapped once to the backing pixel
+/// grid. Ghostty's pixel reports and mouse encoder use the same integer sizes.
+struct TerminalMetrics: Equatable {
+    let size: Int
+    let fontID: String?
+    let scale: CGFloat
+    let regular: NSFont
+    let bold: NSFont
+    let italic: NSFont
+    let boldItalic: NSFont
+    let cellWidth: CGFloat
+    let cellHeight: CGFloat
+    let baseline: CGFloat
+
+    init(size: Int, fontID: String? = nil, scale: CGFloat = 1) {
+        self.size = AppearanceLimits.clampFontSize(size)
+        self.fontID = fontID
+        self.scale = max(1, scale)
+        let points = CGFloat(self.size)
+        let manager = NSFontManager.shared
+        if let face = TerminalFont.resolve(fontID, size: points) {
+            regular = face
+            bold = manager.convert(face, toHaveTrait: .boldFontMask)
+        } else {
+            regular = NSFont.monospacedSystemFont(ofSize: points, weight: .regular)
+            bold = NSFont.monospacedSystemFont(ofSize: points, weight: .bold)
+        }
+        italic = manager.convert(regular, toHaveTrait: .italicFontMask)
+        boldItalic = manager.convert(bold, toHaveTrait: .italicFontMask)
+        let advance = ("M" as NSString).size(withAttributes: [.font: regular]).width
+        cellWidth = max(1, (advance * self.scale).rounded() / self.scale)
+        let line = max(regular.ascender - regular.descender + regular.leading,
+                       NSLayoutManager().defaultLineHeight(for: regular))
+        cellHeight = ((line + 2) * self.scale).rounded(.up) / self.scale
+        let center = (cellHeight + regular.ascender + regular.descender) / 2
+        baseline = (center * self.scale).rounded() / self.scale
+    }
+
+    var pixelWidth: UInt32 { UInt32((cellWidth * scale).rounded()) }
+    var pixelHeight: UInt32 { UInt32((cellHeight * scale).rounded()) }
+
+    func face(style: GhosttyStyleFlags) -> NSFont {
+        switch style & 3 {
+        case 1: bold
+        case 2: italic
+        case 3: boldItalic
+        default: regular
+        }
     }
 }
 
@@ -59,7 +121,7 @@ extension TerminalPalette {
         let ratio = Self.contrast(fg, bg)
         let floor: CGFloat = isHighContrast ? 7.0 : 3.0
         guard ratio < floor else { return color }
-        let target: NSColor = Self.relativeLuminance(bg) < 0.5 ? .white : .black
+        let target: NSColor = Self.relativeLuminance(bg) < 0.179 ? .white : .black
         return Self.blend(fg, toward: target, ratio: floor, background: bg)
     }
 
@@ -105,7 +167,8 @@ extension TerminalPalette {
     }
 }
 
-extension TerminalPalette {
-    var ghosttyBackground: GhosttyColorRgb { GhosttyColorRgb(r: background.r, g: background.g, b: background.b) }
-    var ghosttyForeground: GhosttyColorRgb { GhosttyColorRgb(r: foreground.r, g: foreground.g, b: foreground.b) }
+extension NSColor {
+    convenience init(terminalRGB: GhosttyColorRgb) {
+        self.init(paletteRGB: (terminalRGB.r, terminalRGB.g, terminalRGB.b))
+    }
 }

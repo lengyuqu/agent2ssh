@@ -112,6 +112,7 @@ struct PM26AppearancePreferencesTests {
         prefs.setTheme(.dark)
         prefs.setTerminalPalette(.highContrast)
         _ = prefs.setTerminalFontSize(16)
+        prefs.setTerminalFontID("Menlo-Regular")
         let layoutAfter = try #require(store.data(forKey: "layout"))
         #expect(layoutBefore == layoutAfter, "外观变更不得改写布局偏好文件")
         let layoutJSON = try #require(try JSONSerialization.jsonObject(with: layoutAfter) as? [String: Any])
@@ -167,7 +168,7 @@ struct PM26AppearancePreferencesTests {
 
 @Suite @MainActor
 struct PM26TerminalAppearanceTests {
-    @Test func palettesResolveForAllFourChoices() throws {
+    @Test func palettesResolveForAllChoices() throws {
         for choice in TerminalPaletteChoice.allCases {
             let light = TerminalPalette.resolve(choice, systemIsDark: false)
             let dark = TerminalPalette.resolve(choice, systemIsDark: true)
@@ -223,13 +224,13 @@ struct PM26TerminalAppearanceTests {
 
     @Test func terminalViewsReadPreferencesAndObserveChanges() throws {
         let terminal = try String(contentsOf: sourceURL("TerminalInputView.swift"), encoding: .utf8)
-        #expect(terminal.contains("AppearancePreferences.shared.terminalFontSize"))
-        #expect(terminal.contains("AppearancePreferences.shared.palette()"))
+        #expect(terminal.contains("prefs.terminalMetrics(scale: scale)"))
+        #expect(terminal.contains("prefs.palette()"))
         #expect(terminal.contains(".appearancePreferencesChanged"))
         #expect(terminal.contains("resizePTY(dimensions.0, dimensions.1)"))
         #expect(!terminal.contains("ofSize: 13"))
         let replay = try String(contentsOf: sourceURL("Views/RecordingPlayerWindow.swift"), encoding: .utf8)
-        #expect(replay.contains("AppearancePreferences.shared.terminalFontSize"))
+        #expect(replay.contains("AppearancePreferences.shared.terminalMetrics("))
         #expect(replay.contains("AppearancePreferences.shared.palette()"))
         #expect(!replay.contains("ofSize: 13"))
         #expect(!replay.contains("resizePTY"), "回放不得通知远端 PTY")
@@ -237,7 +238,7 @@ struct PM26TerminalAppearanceTests {
 
     @Test func appearanceSettingsSurfaceCoversAllControls() throws {
         let settings = try String(contentsOf: sourceURL("Views/AppearanceSettingsView.swift"), encoding: .utf8)
-        for id in ["appearance-language", "appearance-theme", "appearance-font-size",
+        for id in ["appearance-language", "appearance-theme", "appearance-font", "appearance-font-search", "appearance-font-size",
                    "appearance-terminal-palette", "appearance-reset", "appearance-palette-preview"] {
             #expect(settings.contains(id))
         }
@@ -401,12 +402,12 @@ struct PM26LocalizationTests {
         prefs.handleSystemAppearanceChange()
         #expect(notifications == 0)
 
-        // theme=.dark, palette=.system -> silent.
+        // A forced window theme must not mask a system-dependent terminal palette.
         prefs.setTheme(.dark)
         prefs.setTerminalPalette(.system)
         notifications = 0
         prefs.handleSystemAppearanceChange()
-        #expect(notifications == 0)
+        #expect(notifications == 1)
     }
 }
 

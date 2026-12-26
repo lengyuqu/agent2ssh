@@ -260,6 +260,7 @@ final class TerminalCommandJournal {
         var info: TerminalCommandBlockInfo
         let start: CommandGridAnchor
         var end: CommandGridAnchor?
+        var endBeforeBoundary = false
         var endSharesRow = false
         var foldWatch: FoldWatch?
         var foldInvalidated = false
@@ -541,7 +542,11 @@ final class TerminalCommandJournal {
     }
 
     private func endPoint(_ block: Block, terminal: GhosttyTerminal?) -> GhosttyPointCoordinate? {
-        if block.info.endedAt != nil { return block.end?.point() }
+        if block.info.endedAt != nil {
+            return block.endBeforeBoundary
+                ? lastOutputPoint(terminal, before: block.end)
+                : block.end?.point()
+        }
         return lastOutputPoint(terminal, before: cursorAnchor(terminal), atCursor: true)
     }
 
@@ -685,8 +690,14 @@ final class TerminalCommandJournal {
     private func close(_ terminal: GhosttyTerminal?, before boundary: CommandGridAnchor?, state: TerminalCommandState, atCursor: Bool = false) {
         guard let block = active else { return }
         if isPrimary(terminal), let last = lastOutputPoint(terminal, before: boundary, atCursor: atCursor) {
-            block.end = anchor(terminal, point: last)
             block.endSharesRow = boundary?.point()?.y == last.y
+            // A hard newline ends the block just before the next row. The
+            // last column of the previous row may be padding. A tracked
+            // reference to that padding can shrink toward the middle of a
+            // reflowed line. Track the boundary instead and resolve its
+            // preceding row at the current terminal width.
+            block.endBeforeBoundary = !block.endSharesRow
+            block.end = block.endBeforeBoundary ? boundary : anchor(terminal, point: last)
             if let first = block.start.point() {
                 watchFold(block, from: Int(first.y), through: Int(last.y) - (block.endSharesRow ? 1 : 0),
                           terminal: terminal)

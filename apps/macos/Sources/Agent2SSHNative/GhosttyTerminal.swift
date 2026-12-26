@@ -58,10 +58,7 @@ final class GhosttyTerminalModel {
         checked(ghostty_mouse_event_new(nil, &mouseEvent))
         var trackLastCell = true
         checked(ghostty_mouse_encoder_set(mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &trackLastCell))
-        var background = GhosttyColorRgb(r: 14, g: 17, b: 21)
-        var foreground = GhosttyColorRgb(r: 224, g: 230, b: 240)
-        checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background))
-        checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground))
+        setPalette(.dark)
         checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA,
                                     Unmanaged.passUnretained(self).toOpaque()))
         let capture: GhosttyTerminalWritePtyFn = { _, user, bytes, length in
@@ -221,11 +218,39 @@ final class GhosttyTerminalModel {
         }
     }
 
-    func setColors(background: GhosttyColorRgb, foreground: GhosttyColorRgb) {
-        var bg = background
-        var fg = foreground
+    func setPalette(_ palette: TerminalPalette) {
+        func rgb(_ color: TerminalPalette.RGB) -> GhosttyColorRgb {
+            GhosttyColorRgb(r: color.r, g: color.g, b: color.b)
+        }
+        var bg = rgb(palette.background)
+        var fg = rgb(palette.foreground)
+        var cursor = rgb(palette.cursor)
         checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg))
         checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg))
+        checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cursor))
+        // Start from Ghostty's defaults on every switch. Preserve the 6×6×6
+        // cube and grayscale ramp, including when returning to a legacy theme.
+        checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, nil))
+        guard !palette.ansi.isEmpty else { return }
+        var colors = [GhosttyColorRgb](repeating: .init(), count: 256)
+        colors.withUnsafeMutableBufferPointer { buffer in
+            checked(ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT, buffer.baseAddress))
+            for (index, hex) in palette.ansi.enumerated() {
+                buffer[index] = rgb(TerminalPalette.rgb(hex))
+            }
+            checked(ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, buffer.baseAddress))
+        }
+    }
+
+    func hyperlink(at point: GhosttyPointCoordinate) -> String? {
+        var ref = GhosttyGridRef()
+        guard ghostty_terminal_grid_ref(terminal, .init(tag: GHOSTTY_POINT_TAG_SCREEN,
+            value: .init(coordinate: point)), &ref) == GHOSTTY_SUCCESS else { return nil }
+        var length = 0
+        guard ghostty_grid_ref_hyperlink_uri(&ref, nil, 0, &length) == GHOSTTY_OUT_OF_SPACE else { return nil }
+        var bytes = [UInt8](repeating: 0, count: length)
+        guard ghostty_grid_ref_hyperlink_uri(&ref, &bytes, bytes.count, &length) == GHOSTTY_SUCCESS else { return nil }
+        return String(bytes: bytes.prefix(length), encoding: .utf8)
     }
 
     func scroll(_ tag: GhosttyTerminalScrollViewportTag) {
