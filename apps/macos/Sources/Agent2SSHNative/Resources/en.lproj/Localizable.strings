@@ -1554,7 +1554,7 @@
 "恢复默认高亮规则" = "Restore Default Highlighting Rules";
 "成功" = "Success";
 "成功 %@" = "Succeeded: %@";
-"成功按退出码 0 统计；失败包含非零退出、未返回与网络错误。daemon 汇总：返回结果 %@ · 错误 %@ · 跳过 %@。" = "Only exit code 0 counts as success. Failures include nonzero exit codes, missing responses, and network errors. Daemon summary: %@ results returned · %@ errors · %@ skipped.";
+"仅退出码为 0 计为成功。非零退出、缺少退出码或连接错误计为失败。" = "Only exit code 0 counts as success. Nonzero or missing exit codes and connection errors count as failures.";
 "成功（exit 0）" = "Success (exit 0)";
 "所属主机" = "Host";
 "所属主机不存在：%@" = "Host does not exist: %@";
@@ -3474,3 +3474,9 @@
 "本地导出：当前可见 %@ 条；%@。" = "Local export: %@ currently visible rows; %@.";
 "没有可复制的所选记录。" = "No selected records to copy.";
 "已复制所选 %@ 条记录（JSON，按显示顺序），未执行任何命令。" = "Copied %@ selected records (JSON, in display order) without running anything.";
+"自动复用" = "Automatic reuse";
+"自动复用 · 正在连接" = "Automatic reuse · Connecting";
+"自动复用 · 使用中" = "Automatic reuse · Active";
+"自动复用 · 空闲" = "Automatic reuse · Idle";
+"约 %@ 秒后回收" = "Released in about %@ s";
+"暂无连接记录" = "No connections to display";

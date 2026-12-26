@@ -1325,7 +1325,7 @@ private struct BatchResultView: View {
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("exec-batch-stopped-early")
             }
-            Text(L("成功按退出码 0 统计；失败包含非零退出、未返回与网络错误。daemon 汇总：返回结果 \(response.successful) · 错误 \(response.failed) · 跳过 \(response.skipped)。"))
+            Text(L("仅退出码为 0 计为成功。非零退出、缺少退出码或连接错误计为失败。"))
                 .font(.caption2).foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("exec-batch-daemon-summary")
@@ -1397,6 +1397,7 @@ private struct BatchRowsView: View {
         let color: Color = {
             switch kind {
             case .none: .green
+            case .skipped: .secondary
             case .commandExit: .orange
             case .networkOrExecutionError, .missingExitCode: .red
             }
@@ -1405,7 +1406,7 @@ private struct BatchRowsView: View {
             model.setBatchActiveHost(row.host)
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: kind.isSuccess ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                Image(systemName: kind.symbol)
                     .foregroundStyle(color)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(row.host).fontWeight(.medium).lineLimit(1)
@@ -1430,9 +1431,12 @@ private struct BatchRowsView: View {
 }
 
 private extension ResultFailureKind {
-    var isSuccess: Bool {
-        if case .none = self { return true }
-        return false
+    var symbol: String {
+        switch self {
+        case .none: "checkmark.circle.fill"
+        case .skipped: "forward.end"
+        default: "xmark.octagon.fill"
+        }
     }
 }
 
@@ -1464,7 +1468,9 @@ private struct BatchRowDetail: View {
                     }
                 }
             }
-            if row.missing {
+            if row.skipped {
+                Label(L("跳过"), systemImage: "forward.end").foregroundStyle(.secondary)
+            } else if row.missing {
                 Label(L("daemon 未返回该主机的结果；不能当作成功。"), systemImage: "questionmark.circle")
                     .font(.callout).foregroundStyle(.orange)
                     .accessibilityIdentifier("exec-batch-row-missing")
@@ -1511,6 +1517,7 @@ private struct BatchRowDetail: View {
     private var color: Color {
         switch row.failureKind {
         case .none: .green
+        case .skipped: .secondary
         case .commandExit: .orange
         case .networkOrExecutionError, .missingExitCode: .red
         }

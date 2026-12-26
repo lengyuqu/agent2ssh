@@ -96,14 +96,23 @@ struct PM03LiveTests {
         #expect(truncated.durationMs >= 0)
         model.maxOutputMiBText = "4"
 
-        // Timeout: daemon 400 timeout is a distinct state, no retry.
+        // A timeout does not prove that the SSH process stopped. Check the
+        // structured evidence separately from the HTTP status and the audit.
         model.setSingleTimeoutText("1")
         model.setSingleCommand("sleep 3")
         let beforeTimeout = try await api.auditCount(search: "sleep 3")
         #expect(model.runSingle())
         await model.waitForSingleRunToFinish()
-        if case .timedOut = try #require(model.singleRun?.phase) {} else {
-            Issue.record("expected timedOut, got \(String(describing: model.singleRun?.phase))")
+        let timedRun = try #require(model.singleRun)
+        let evidence = try #require(timedRun.failureEvidence)
+        let stopped = try #require(evidence.processStopped)
+        #expect(evidence.outcomeUnknown == !stopped)
+        #expect(evidence.outputComplete == false)
+        switch (stopped, timedRun.phase) {
+        case (false, .unknown(let detail)), (true, .timedOut(let detail)):
+            #expect(detail.localizedCaseInsensitiveContains("timed out"))
+        default:
+            Issue.record("Unexpected timeout phase \(timedRun.phase) with process_stopped=\(stopped)")
         }
         try await Task.sleep(for: .milliseconds(120))
         #expect(try await api.auditCount(search: "sleep 3") == beforeTimeout + 1)
@@ -145,9 +154,11 @@ struct PM03LiveTests {
         await model.waitForBatchRunToFinish()
         let batchResponse = try #require(model.batchRun?.response)
         #expect(batchResponse.totalHosts == 3)
-        // Daemon counts returned result objects as successful (beta returned exit 4).
-        #expect(batchResponse.successful == 2)
-        #expect(batchResponse.failed == 1)
+        // Both reachable hosts returned results, but beta exited with 4.
+        #expect(batchResponse.results.compactMap(\.result).count == 2)
+        #expect(batchResponse.successful == 1)
+        #expect(batchResponse.failed == 2)
+        #expect(batchResponse.skipped == 0)
         #expect(model.batchRun?.phase == .batchFinished(successful: 1, failed: 2, skipped: 0))
         #expect(model.batchCommandSuccesses == 1 && model.batchCommandFailures == 2)
         let rows = model.batchRows
@@ -160,8 +171,16 @@ struct PM03LiveTests {
         #expect(model.batchComparison.comparisons.first { $0.host == "beta" }?.status == .multipleDiffs)
         #expect(model.batchComparison.comparisons.first { $0.host == "unreachable" }?.status == .error)
         #expect(try String(contentsOf: counter, encoding: .utf8).components(separatedBy: "\n").filter { $0 == "run" }.count == 2)
-        let auditAfterBatch = try await api.auditCount(search: "batch-counter")
-        #expect(auditAfterBatch == 2)
+        // Every attempt is audited. Only the two reachable hosts can
+        // append to the counter; the failed connection must have no exit code.
+        let auditAfterBatch = try await api.auditRows(search: "batch-counter")
+        #expect(auditAfterBatch.map(\.host).sorted() == ["alpha", "beta", "unreachable"])
+        let alpha = try #require(auditAfterBatch.first { $0.host == "alpha" })
+        let beta = try #require(auditAfterBatch.first { $0.host == "beta" })
+        let unreachable = try #require(auditAfterBatch.first { $0.host == "unreachable" })
+        #expect(alpha.exitCode == 0 && alpha.outcome == "success")
+        #expect(beta.exitCode == 4 && beta.outcome == "error")
+        #expect(unreachable.exitCode == nil && unreachable.outcome == "error")
         model.setBatchResultTab(.all)
         try await capture(window: window, hosting: hosting, model: model, name: "pm03-batch-partial-failure.png")
         model.setBatchResultTab(.failed)
@@ -177,7 +196,8 @@ struct PM03LiveTests {
         model.setBatchResultTab(.compare)
         try await Task.sleep(for: .milliseconds(100))
         #expect(try String(contentsOf: counter, encoding: .utf8).components(separatedBy: "\n").filter { $0 == "run" }.count == 2)
-        #expect(try await api.auditCount(search: "batch-counter") == auditAfterBatch)
+        let afterCompare = try await api.auditRows(search: "batch-counter")
+        #expect(afterCompare.map(\.id).sorted() == auditAfterBatch.map(\.id).sorted())
 
         // ── 4: Ping (SSH reachability, not ICMP) ─────────────────────────────
         model.setMode(.ping)
@@ -409,6 +429,10 @@ private struct LiveAPI: Sendable {
     }
 
     func auditCount(search: String) async throws -> Int {
+        try await auditRows(search: search).count
+    }
+
+    func auditRows(search: String) async throws -> [AuditEntry] {
         var components = URLComponents(url: baseURL.appending(path: "audit"), resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "limit", value: "200"),
@@ -418,7 +442,6 @@ private struct LiveAPI: Sendable {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
         try Daemon.check(response, data: data)
-        let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] ?? []
-        return rows.filter { ($0["command"] as? String)?.contains(search) == true }.count
+        return try Daemon.decode([AuditEntry].self, from: data).filter { $0.command.contains(search) }
     }
 }

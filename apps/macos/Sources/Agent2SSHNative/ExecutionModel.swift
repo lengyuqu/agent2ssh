@@ -469,7 +469,7 @@ final class ExecutionModel {
         return ExecutionCompare.rows(targets: run.targets, response: run.response)
     }
 
-    var batchCommandSuccesses: Int { batchRows.filter { !$0.isFailure }.count }
+    var batchCommandSuccesses: Int { batchRows.filter(\.isSuccess).count }
     var batchCommandFailures: Int { batchRows.filter(\.isFailure).count }
 
     var batchComparison: BatchComparison {
@@ -1173,12 +1173,11 @@ final class ExecutionModel {
             batchRun?.response = response
             batchRun?.error = nil
             batchRun?.finishedAt = Date()
-            // Daemon `successful` counts hosts that returned any ExecResult
-            // (including a non-zero exit). The user-facing summary counts
-            // exit 0 as success and everything else as failure.
+            // Count exit 0 as success, including with older daemons whose
+            // aggregate reflected returned objects. Skips stay separate.
             let rows = ExecutionCompare.rows(targets: request.hosts, response: response)
             batchRun?.phase = .batchFinished(
-                successful: rows.filter { !$0.isFailure }.count,
+                successful: rows.filter(\.isSuccess).count,
                 failed: rows.filter(\.isFailure).count,
                 skipped: response.skipped)
         } catch {
@@ -1419,6 +1418,7 @@ final class ExecutionModel {
 
     static func copyText(for row: BatchResultRow) -> String {
         if let result = row.result { return copyText(for: result) }
+        if row.skipped { return "host: \(row.host)\nstatus: skipped" }
         let detail = row.error ?? (row.missing ? L("daemon 未返回该主机的结果") : L("无结果"))
         return "host: \(row.host)\nerror: \(detail)"
     }

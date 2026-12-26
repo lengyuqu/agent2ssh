@@ -284,6 +284,9 @@ def check(fixture):
         "host": host, "command": "sleep 3", "timeout_secs": 1, "source": "native",
     })
     assert timeout_status == 400 and "timed out" in str(timeout_payload).lower(), (timeout_status, timeout_payload)
+    assert timeout_payload["timed_out"] is True
+    assert isinstance(timeout_payload["process_stopped"], bool)
+    assert timeout_payload["details"]["outcome_unknown"] == (not timeout_payload["process_stopped"])
     print("PASS single exec: Chinese/multiline/stdin/stderr/nonzero/truncate/timeout")
 
     # Batch partial failure and client-side compare proof against daemon /exec/compare
@@ -299,14 +302,16 @@ def check(fixture):
         "hosts": [host, second, dead], "command": command, "strategy": {"concurrency": 2},
         "source": "native",
     }), "exec multi")
-    # The daemon counts returned result objects as "successful" even when the
-    # command exited non-zero; native computes its own command outcome counts.
-    assert batch["total_hosts"] == 3 and batch["successful"] == 2 and batch["failed"] == 1, batch
+    assert batch["total_hosts"] == 3 and batch["successful"] == 1 and batch["failed"] == 2, batch
+    assert batch["skipped"] == 0 and sum(r["result"] is not None for r in batch["results"]) == 2
     by_host = {row["host"]: row for row in batch["results"]}
     assert by_host[host]["result"]["stdout"] == "host=alpha\n"
     assert by_host[second]["result"]["exit_code"] == 4 and by_host[second]["result"]["stderr"] == "beta-err\n"
     assert by_host[dead]["result"] is None and by_host[dead]["error"]
     assert counter.read_text().count("run") == 2, counter.read_text()
+    status, audit = request(fixture, "GET", "/audit?limit=200&search=counter.txt")
+    assert status == 200 and sorted(row["host"] for row in audit) == sorted([host, second, dead]), audit
+    assert {row["host"]: row.get("exit_code") for row in audit} == {host: 0, second: 4, dead: None}
     # A client that called /exec/compare would run the command again.
     comparison = assert_ok(*request(fixture, "POST", "/exec/compare", {
         "hosts": [host, second], "command": command, "force": False,

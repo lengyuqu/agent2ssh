@@ -127,6 +127,7 @@ enum ExecutionDiffEngine {
 
 enum ResultFailureKind: Equatable, Sendable {
     case none
+    case skipped
     case networkOrExecutionError(String)
     case commandExit(Int)
     case missingExitCode
@@ -134,6 +135,7 @@ enum ResultFailureKind: Equatable, Sendable {
     var title: String {
         switch self {
         case .none: L("退出码 0")
+        case .skipped: L("跳过")
         case .networkOrExecutionError: L("网络/执行错误")
         case .commandExit(let code): L("命令失败（退出码 \(code)）")
         case .missingExitCode: L("已返回但无退出码")
@@ -174,19 +176,19 @@ struct BatchResultRow: Identifiable, Equatable, Sendable {
     let result: ExecResult?
     let error: String?
     let missing: Bool
+    var skipped = false
     var failureEvidence: ExecFailureEvidence? = nil
 
     var id: String { host }
     var failureKind: ResultFailureKind {
+        if skipped { return .skipped }
         if let error { return .networkOrExecutionError(error) }
         guard let result else { return .networkOrExecutionError(L("daemon 未返回该主机的结果")) }
         guard let code = result.exitCode else { return .missingExitCode }
         return code == 0 ? .none : .commandExit(code)
     }
-    var isFailure: Bool {
-        if case .none = failureKind { return false }
-        return true
-    }
+    var isSuccess: Bool { failureKind == .none }
+    var isFailure: Bool { !skipped && !isSuccess }
 }
 
 struct HostComparison: Identifiable, Equatable, Sendable {
@@ -227,11 +229,15 @@ enum ExecutionCompare {
         for item in response?.results ?? [] where byHost[item.host] == nil {
             byHost[item.host] = item
         }
+        // A stopped batch omits skipped hosts. Only attribute omissions to
+        // skips if every missing target is accounted for by the daemon.
+        let omitted = targets.filter { byHost[$0] == nil }.count
+        let skipsKnown = omitted > 0 && response?.skipped == omitted
         return targets.map { host in
             if let item = byHost[host] {
                 return BatchResultRow(host: host, result: item.result, error: item.error, missing: false, failureEvidence: item.errorDetails)
             }
-            return BatchResultRow(host: host, result: nil, error: nil, missing: true)
+            return BatchResultRow(host: host, result: nil, error: nil, missing: true, skipped: skipsKnown)
         }
     }
 

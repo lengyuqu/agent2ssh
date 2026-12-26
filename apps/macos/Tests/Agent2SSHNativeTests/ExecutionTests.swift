@@ -685,6 +685,29 @@ struct ExecutionTests {
         #expect(model.batchComparison.comparisons.first { $0.host == "b" }?.status == .multipleDiffs)
     }
 
+    @Test("Only exit zero succeeds; a skipped target is not a second failure")
+    func batchTotalsKeepSkippedTargetsSeparate() async throws {
+        let service = MockExecutionService()
+        let model = ExecutionModel(service: service, hosts: [host("a"), host("b"), host("c")],
+                                   groups: [], previewDebounce: .milliseconds(5))
+        model.setMode(.batch)
+        model.setBatchSelection(["a", "b", "c"])
+        model.setBatchCommand("printf batch")
+        service.batchHandler = { _ in
+            ExecMultiBatchResult(results: [
+                ExecMultiResult(host: "a", result: result("a", exit: 0), error: nil),
+                ExecMultiResult(host: "b", result: result("b", exit: 4), error: nil),
+            ], totalHosts: 3, successful: 1, failed: 1, skipped: 1, stoppedEarly: true)
+        }
+        #expect(model.runBatch())
+        await model.waitForBatchRunToFinish()
+        #expect(model.batchRun?.phase == .batchFinished(successful: 1, failed: 1, skipped: 1))
+        #expect(model.batchCommandSuccesses == 1 && model.batchCommandFailures == 1)
+        #expect(model.batchRows.filter(\.isFailure).map(\.host) == ["b"])
+        #expect(model.batchRows.last?.failureKind == .skipped)
+        #expect(service.batchRequests.count == 1)
+    }
+
     @Test("Batch conflict, missing host and multiline request fields")
     func batchRequestValidation() async throws {
         let service = MockExecutionService()

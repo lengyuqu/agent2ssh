@@ -11,6 +11,16 @@ struct Connection: Decodable, Sendable {
     var activeChannels: Int? = nil
     var reusedChannels: Int? = nil
     var attempt: Attempt? = nil
+    // A pooled SSH transport is distinct from an explicitly retained host.
+    // Keep connected/healthy unchanged for topology, sidebar and edit guards.
+    var autoReuse: AutoReuse? = nil
+
+    struct AutoReuse: Decodable, Sendable {
+        let state: String
+        let activeChannels: Int
+        let reusedChannels: UInt64
+        let idleRemainingSecs: UInt64?
+    }
 
     struct Attempt: Decodable, Sendable {
         let phase: String

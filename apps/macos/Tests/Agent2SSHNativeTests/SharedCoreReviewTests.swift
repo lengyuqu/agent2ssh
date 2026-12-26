@@ -3,6 +3,60 @@ import Testing
 @testable import Agent2SSHNative
 
 struct SharedCoreReviewTests {
+    @Test @MainActor func connectionDiagnosticsKeepAutomaticChannelsSeparateFromRetention() throws {
+        func row(_ state: String, remaining: String = "null") throws -> Connection {
+            let json = """
+            {"host":"demo","connected":false,"healthy":false,"reconnecting":false,
+             "active_channels":0,"reused_channels":0,"auto_reuse":{"state":"\(state)",
+             "active_channels":\(state == "active" ? 1 : 0),"reused_channels":2,"idle_remaining_secs":\(remaining)}}
+            """
+            return try Daemon.decode(Connection.self, from: Data(json.utf8))
+        }
+        let connecting = try row("connecting")
+        #expect(connecting.diagnosticTitle == L("自动复用 · 正在连接"))
+        let active = try row("active")
+        #expect(!active.connected && !active.healthy && !active.reconnecting)
+        #expect(active.activeChannels == 0 && active.reusedChannels == 0)
+        #expect(active.diagnosticTitle == L("自动复用 · 使用中"))
+        #expect(active.diagnosticChannels == L("活动通道 \(1) · 已复用通道 \(2)"))
+        let idle = try row("idle", remaining: "41")
+        #expect(idle.diagnosticTitle == L("自动复用 · 空闲"))
+        #expect(idle.diagnosticChannels == L("活动通道 \(0) · 已复用通道 \(2)") + " · " + L("约 \(41) 秒后回收"))
+        let retained = Connection(host: idle.host, connected: true, healthy: true, reconnecting: false,
+                                  lastError: nil, activeChannels: 0, reusedChannels: 3, autoReuse: idle.autoReuse)
+        #expect(retained.automaticTransport == nil)
+        #expect(retained.diagnosticTitle == L("已连接"))
+        #expect(retained.diagnosticChannels == L("活动通道 \(0) · 已复用通道 \(3)"))
+        let legacy = try Daemon.decode(Connection.self, from: Data(
+            #"{"host":"demo","connected":false,"healthy":false,"reconnecting":false}"#.utf8))
+        #expect(legacy.autoReuse == nil && legacy.diagnosticChannels == nil)
+        #expect(legacy.diagnosticTitle == L("未连接"))
+    }
+
+    @Test @MainActor func timeoutDistinguishesConfirmedStopFromUncertainOutcome() throws {
+        let url = try #require(URL(string: "http://127.0.0.1:1/exec"))
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 400, httpVersion: nil, headerFields: nil))
+        for stopped in [true, false] {
+            let data = Data("""
+            {"error":"SSH command timed out","timed_out":true,"process_stopped":\(stopped),"partial_stdout":"partial"}
+            """.utf8)
+            do {
+                try Daemon.check(response, data: data)
+                Issue.record("Expected a timeout error")
+            } catch let error as DaemonError {
+                #expect(error.executionFailure?.processStopped == stopped)
+                #expect(error.executionFailure?.outcomeUnknown == !stopped)
+                #expect(error.executionFailure?.stdout == "partial")
+                #expect(error.executionFailure?.outputComplete == false)
+                let phase = ExecutionModel.classifyFailure(error)
+                switch (stopped, phase) {
+                case (true, .timedOut), (false, .unknown): break
+                default: Issue.record("Inconsistent timeout classification: \(phase)")
+                }
+            }
+        }
+    }
+
     @Test func batchLookupDecodesLiveAndUnavailableRows() throws {
         let payload = """
         {"request_id":"batch-1","results":[

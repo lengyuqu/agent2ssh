@@ -103,40 +103,67 @@ struct SessionOccupancyView: View {
     }
 }
 
+extension Connection {
+    var automaticTransport: AutoReuse? { connected || reconnecting ? nil : autoReuse }
+
+    var diagnosticTitle: String {
+        if reconnecting { return L("正在重连") }
+        if connected { return healthy ? L("已连接") : L("连接异常") }
+        switch automaticTransport?.state {
+        case "connecting": return L("自动复用 · 正在连接")
+        case "active": return L("自动复用 · 使用中")
+        case "idle": return L("自动复用 · 空闲")
+        case .some: return L("自动复用")
+        case nil: return L("未连接")
+        }
+    }
+
+    var diagnosticChannels: String? {
+        if let reuse = automaticTransport {
+            let counts = L("活动通道 \(reuse.activeChannels) · 已复用通道 \(reuse.reusedChannels)")
+            if reuse.state == "idle", let seconds = reuse.idleRemainingSecs {
+                return counts + " · " + L("约 \(seconds) 秒后回收")
+            }
+            return counts
+        }
+        guard let activeChannels, let reusedChannels else { return nil }
+        return L("活动通道 \(activeChannels) · 已复用通道 \(reusedChannels)")
+    }
+}
+
 struct ConnectionDiagnosticsView: View {
     let workspace: Workspace
     @State private var rows: [Connection] = []
     @State private var snapshotRevision: UUID?
     @State private var error: String?
 
-    private func connectionTitle(_ row: Connection) -> String {
-        if row.reconnecting { return L("正在重连") }
-        if row.healthy { return L("已连接") }
-        if row.connected { return L("连接异常") }
-        return L("未连接")
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if let error { Text(error).font(.caption).foregroundStyle(.orange) }
-                if rows.isEmpty { Text(L("暂无保留连接")).font(.caption).foregroundStyle(.secondary) }
+                if rows.isEmpty { Text(L("暂无连接记录")).font(.caption).foregroundStyle(.secondary) }
                 ForEach(rows, id: \.host) { row in
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
                             Text(row.host).fontWeight(.medium)
                             Spacer()
-                            Text(connectionTitle(row))
+                            Text(row.diagnosticTitle)
                                 .foregroundStyle(row.healthy ? .green : .secondary)
-                            Button(row.connected ? L("重新连接") : L("连接")) {
+                            let automatic = row.automaticTransport != nil
+                            Button(automatic ? L("保持连接") : (row.connected ? L("重新连接") : L("连接"))) {
                                 guard snapshotRevision == workspace.hostRevision else { return }
-                                workspace.reconnectRetained(row.host)
+                                if automatic {
+                                    workspace.retain(row.host, connect: true)
+                                } else {
+                                    workspace.reconnectRetained(row.host)
+                                }
                             }
+                            .accessibilityIdentifier("connection-action-\(row.host)")
                             .disabled(row.reconnecting || !workspace.available || workspace.connectionRequests.contains(row.host) ||
                                 snapshotRevision != workspace.hostRevision)
                         }
-                        if let active = row.activeChannels, let reused = row.reusedChannels {
-                            Text(L("活动通道 \(active) · 已复用通道 \(reused)"))
+                        if let channels = row.diagnosticChannels {
+                            Text(channels)
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if let attempt = row.attempt {
