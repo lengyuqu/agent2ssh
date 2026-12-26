@@ -34,7 +34,11 @@ internal sealed record OverviewAuditSample(OverviewAuditWindow Window, int Count
             if (row.Ts < window.Since || row.Ts > window.Until) continue;
             count++;
             if (row.TerminalInput || row.Action is not (null or "exec")) continue;
-            switch (row.Outcome)
+            // A rejected command can carry outcome=error without ever executing.
+            // Older audit entries only expose an exit code. Match macOS AuditEntry.result.
+            string? outcome = row.Prevented ? "not_executed" : row.Outcome ??
+                (row.ExitCode is int code ? code == 0 ? "success" : "error" : null);
+            switch (outcome)
             {
                 case "success": success++; break;
                 case "error": failed++; break;

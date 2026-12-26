@@ -23,6 +23,15 @@ internal static class OverviewTests
         ], window);
         Check(audit is { Count: 6, Succeeded: 1, Failed: 1, OtherExecutions: 1, ReachedLimit: false },
             "Bounds, older execution format, and PTY/non-exec separation");
+        var legacy = exec with { Action = null, Outcome = null };
+        var decisions = OverviewAuditSample.From([
+            exec with { Outcome = "error", Decision = "rejected", ExitCode = null },
+            exec with { Outcome = "error", Decision = "timed_out" },
+            exec with { Decision = "blocked" }, legacy, legacy with { ExitCode = 7 },
+            legacy with { ExitCode = null }
+        ], window);
+        Check(decisions is { Count: 6, Succeeded: 1, Failed: 1, OtherExecutions: 4 },
+            "Unexecuted decisions never count as successes or failures; legacy exits remain classified");
         var capped = OverviewAuditSample.From(Enumerable.Repeat(exec, 5001).ToArray(), window);
         Check(capped is { Count: 5000, ReachedLimit: true } && capped.Scope.Contains("已达到上限"), "Bounded and marked sample");
 

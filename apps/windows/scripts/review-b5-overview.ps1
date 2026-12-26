@@ -336,8 +336,11 @@ ttl_secs = 100
     Wait-Until { !(Visible OverviewRefresh) -and (Visible ActivityFilter) } 'Event view did not replace overview'
     $next = Exec-Result (Exec 'printf B5_OVERVIEW_NEW')
     Check ($next.stdout -ceq 'B5_OVERVIEW_NEW') 'Fixture follow-up did not run'
+    $rows = @(Api 'audit?limit=70' | Select-Object id,ts,action,outcome,decision,exit_code)
+    Write-Json 'refresh-audit.json' $rows
+    Check (@($rows | Where-Object decision -EQ 'rejected').Count -eq 1) 'Missing rejected request in audit'
     Press-Ui OverviewOpen
-    Wait-Until { (Label OverviewExecutionsDetail) -like '执行成功 2 · 执行失败 1*' } 'Returning to overview did not refresh the sample'
+    Wait-Until { (Label OverviewExecutionsDetail) -eq '执行成功 2 · 执行失败 1 · 其他执行结果 1' } 'Returning to overview misclassified the rejected request or missed the new execution'
     Start-Sleep -Seconds 5
     Check ((Label OverviewExecutionsDetail) -like '执行成功 2 · 执行失败 1*') 'Late reply replaced the new overview sample'
     Check (@(OverviewReads).Count -eq 2) 'Unexpected duplicate overview query around page switch'
@@ -383,6 +386,9 @@ ttl_secs = 100
 } catch {
     $failure = $_
     Write-Host "FAIL $($_.Exception.Message)"
+    if ($window -and !$app.HasExited) {
+        Write-Host "Overview: $(Label OverviewStatus) | $(Label OverviewExecutionsValue) | $(Label OverviewExecutionsDetail) | $(Label OverviewApprovalsValue)"
+    }
 } finally {
     if ($relay -and !$relay.HasExited) {
         try { Write-Json 'request-trace.json' @((Relay stats).requests) } catch { Write-Host "Request trace unavailable: $($_.Exception.Message)" }
