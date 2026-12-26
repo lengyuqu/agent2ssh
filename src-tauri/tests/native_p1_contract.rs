@@ -2679,3 +2679,279 @@ fn batch4_review_origin_follows_rename_but_does_not_claim_a_reused_deleted_alias
     assert_eq!(repeat["hostsImported"], json!([]));
     assert_eq!(repeat["hostsSkippedExisting"], json!(["original-2"]));
 }
+
+#[cfg(unix)]
+#[test]
+fn m4_05_advanced_sftp_on_real_terminal_and_local_shell_inventory() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(root) = std::env::var_os("AGENT2SSH_TEST_ADVANCED_ROOT") else {
+        eprintln!("skipping: use advanced-sftp-fixture.py to create an isolated loopback profile");
+        return;
+    };
+    let root = std::path::PathBuf::from(root).canonicalize().unwrap();
+    assert!(root.starts_with("/private/tmp") || root.starts_with("/tmp"));
+    assert!(root
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("a2adv-"));
+    let fixture = ssh_fixture().expect("isolated SSH fixture");
+    assert_eq!(fixture.host, "127.0.0.1");
+    let daemon = daemon_with_fixture("m4-05-advanced", &fixture);
+    let ssh = open_terminal(&daemon, "fixture");
+    let route = format!("/sftp/terminal/{}/advanced", ssh.terminal_id);
+    let file = root.join("with space 文本.txt");
+    let sibling = root.join("second.txt");
+    let link = root.join("link 中文");
+    let current_mode =
+        |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let post = |body| api(&daemon, reqwest::Method::POST, &route, Some(body));
+
+    let (status, health) = api(&daemon, reqwest::Method::GET, "/health", None);
+    assert_eq!(status, 200);
+    for capability in ["sftp.terminal.advanced", "local-environments.shells"] {
+        assert!(health["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(capability)));
+    }
+    let (status, environments) = api(&daemon, reqwest::Method::GET, "/local-environments", None);
+    assert_eq!(status, 200);
+    assert_eq!(environments["default_execution_shell"], "/bin/sh");
+    assert!(environments["login_shell"]
+        .as_str()
+        .is_some_and(|path| path.starts_with('/')));
+    assert!(environments["shells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|shell| shell["path"] == "/bin/sh"));
+    assert!(environments["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| {
+            row["id"] == "local:sh" && row["available"] == true && row["program"] == "/bin/sh"
+        }));
+    let (status, executed) = api(
+        &daemon,
+        reqwest::Method::POST,
+        "/local-exec",
+        Some(json!({
+            "host":"local:sh", "command":"printf '%s' 'fixture-shell-selected'"
+        })),
+    );
+    assert_eq!(status, 200, "{executed}");
+    assert_eq!(executed["stdout"], "fixture-shell-selected");
+
+    let selected = || {
+        let (status, stats) = post(json!({"operation":"stat","paths":[file,sibling]}));
+        assert_eq!(status, 200, "{stats}");
+        let entries = stats["entries"].as_array().unwrap();
+        assert_eq!(entries[0]["metadata"]["name"], "with space 文本.txt");
+        assert_eq!(entries[0]["target"]["mode"], current_mode(&file));
+        assert_eq!(entries[1]["target"]["mode"], current_mode(&sibling));
+        entries
+            .iter()
+            .map(|item| item["target"].clone())
+            .collect::<Vec<Value>>()
+    };
+    let (status, found) = post(json!({"operation":"search","path":root,"pattern":"*.txt"}));
+    assert_eq!(status, 200, "{found}");
+    assert_eq!(found["entries"].as_array().unwrap().len(), 3);
+    assert!(found["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["path"] == json!(file)));
+    let (status, linked) = post(json!({"operation":"readlink","path":link}));
+    assert_eq!(status, 200, "{linked}");
+    assert_eq!(linked["link_target"], "with space 文本.txt");
+    let (status, resolved) = post(json!({"operation":"resolve","path":link}));
+    assert_eq!(status, 200, "{resolved}");
+    assert_eq!(resolved["path"], json!(file));
+
+    fs::write(
+        daemon.dir.join("approval_policies.toml"),
+        "[[policies]]\nname = 'advanced chmod fixture'\nhosts = ['fixture']\ncommand_pattern = 'sftp chmod *'\nrequires_approval = true\nttl_secs = 30\n",
+    ).unwrap();
+    let prepare = |route: &str, targets: Vec<Value>, mode: u32| {
+        let addr = daemon.addr.clone();
+        let token = daemon.token.clone();
+        let route = route.to_owned();
+        thread::spawn(move || {
+            api_raw(
+                &api_thread_client(),
+                &addr,
+                &token,
+                reqwest::Method::POST,
+                &route,
+                Some(json!({
+                    "operation":"prepare_chmod","targets":targets,"mode":mode
+                })),
+            )
+        })
+    };
+    let decide = |name: &str, verb: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let (status, rows) = api(&daemon, reqwest::Method::GET, "/approvals", None);
+            assert_eq!(status, 200);
+            if let Some(row) = rows.as_array().unwrap().iter().find(|row| {
+                row["status"] == "pending"
+                    && row["command"]
+                        .as_str()
+                        .is_some_and(|command| command.contains(name))
+            }) {
+                let id = row["id"].as_str().unwrap();
+                let (status, body) = api(
+                    &daemon,
+                    reqwest::Method::POST,
+                    &format!("/approvals/{id}/{verb}"),
+                    None,
+                );
+                assert_eq!(status, 200, "{body}");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "missing chmod approval for {name}"
+            );
+            thread::sleep(Duration::from_millis(35));
+        }
+    };
+    let first_targets = selected();
+    let denied = prepare(&route, first_targets.clone(), 0o640);
+    decide("with space 文本", "reject");
+    let (status, denied) = denied.join().unwrap();
+    assert!((400..500).contains(&status), "{denied}");
+    assert!(denied["grant"].is_null());
+    assert_eq!(
+        (current_mode(&file), current_mode(&sibling)),
+        (0o644, 0o644)
+    );
+
+    let stale = prepare(&route, first_targets, 0o640);
+    decide("with space 文本", "approve");
+    decide("second.txt", "approve");
+    let (status, stale) = stale.join().unwrap();
+    assert_eq!(status, 200, "{stale}");
+    assert_eq!(
+        (current_mode(&file), current_mode(&sibling)),
+        (0o644, 0o644)
+    );
+    fs::set_permissions(&sibling, fs::Permissions::from_mode(0o600)).unwrap();
+    let (status, refused) = post(json!({"operation":"commit_chmod","grant":stale["grant"]}));
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(
+        (current_mode(&file), current_mode(&sibling)),
+        (0o644, 0o600)
+    );
+
+    let prepared = prepare(&route, selected(), 0o640);
+    decide("with space 文本", "approve");
+    decide("second.txt", "approve");
+    let (status, grant) = prepared.join().unwrap();
+    assert_eq!(status, 200, "{grant}");
+    let commit = json!({"operation":"commit_chmod","grant":grant["grant"]});
+    let (status, changed) = post(commit.clone());
+    assert_eq!(status, 200, "{changed}");
+    assert_eq!(changed["items"].as_array().unwrap().len(), 2);
+    assert!(changed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| item["verified"] == true));
+    assert_eq!(post(commit).0, 409, "single-use grant");
+    assert_eq!(
+        (current_mode(&file), current_mode(&sibling)),
+        (0o640, 0o640)
+    );
+
+    let route_targets = selected();
+    let changed_route = prepare(&route, route_targets.clone(), 0o600);
+    let host_path = daemon.dir.join("hosts.json");
+    let original = fs::read(&host_path).unwrap();
+    let mut config: Value = serde_json::from_slice(&original).unwrap();
+    config["hosts"][0]["port"] = json!(1u16);
+    // Wait for the first approval to exist before changing the alias route.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (_, rows) = api(&daemon, reqwest::Method::GET, "/approvals", None);
+        if rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["status"] == "pending")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(35));
+    }
+    let replacement = daemon.dir.join("hosts-replaced.json");
+    fs::write(&replacement, serde_json::to_vec(&config).unwrap()).unwrap();
+    fs::rename(&replacement, &host_path).unwrap();
+    decide("with space 文本", "approve");
+    let (status, stopped) = changed_route.join().unwrap();
+    assert_eq!(status, 410, "{stopped}");
+    assert!(stopped["grant"].is_null());
+    assert_eq!(
+        (current_mode(&file), current_mode(&sibling)),
+        (0o640, 0o640)
+    );
+    drop(ssh);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while post(json!({"operation":"stat","paths":[file]})).0 != 404 {
+        assert!(
+            Instant::now() < deadline,
+            "terminal attachment was not retired"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+
+    fs::write(&replacement, original).unwrap();
+    fs::rename(&replacement, &host_path).unwrap();
+    let reopened = open_terminal(&daemon, "fixture");
+    let fresh_route = format!("/sftp/terminal/{}/advanced", reopened.terminal_id);
+    let pending = prepare(&fresh_route, route_targets, 0o600);
+    decide("with space 文本", "approve");
+    decide("second.txt", "approve");
+    let (status, old_grant) = pending.join().unwrap();
+    assert_eq!(status, 200, "{old_grant}");
+    assert_eq!(
+        (current_mode(&file), current_mode(&sibling)),
+        (0o640, 0o640)
+    );
+    drop(reopened);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let (status, _) = api(
+            &daemon,
+            reqwest::Method::POST,
+            &fresh_route,
+            Some(json!({"operation":"stat","paths":[file]})),
+        );
+        if status == 404 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "terminal attachment was not retired"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+    let (status, failure) = api(
+        &daemon,
+        reqwest::Method::POST,
+        &fresh_route,
+        Some(json!({"operation":"commit_chmod","grant":old_grant["grant"]})),
+    );
+    assert_eq!(status, 404, "{failure}");
+    assert_eq!(
+        (current_mode(&file), current_mode(&sibling)),
+        (0o640, 0o640)
+    );
+}

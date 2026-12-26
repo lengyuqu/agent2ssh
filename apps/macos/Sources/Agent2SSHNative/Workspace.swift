@@ -2562,7 +2562,7 @@ extension Workspace: ExecutionService {
             let response = try await daemon.get(LocalEnvironmentsResponse.self, "/local-environments",
                                                 revision: revision)
             guard revision == self.revision else { return }
-            localEnvironments = LocalEnvironmentCatalog(rows: response.environments)
+            localEnvironments = LocalEnvironmentCatalog(rows: response.environments, inventory: response)
             localEnvironmentsLoaded = true
         } catch {
             guard revision == self.revision else { return }
@@ -2570,7 +2570,7 @@ extension Workspace: ExecutionService {
             localEnvironmentsLoaded = true
             localEnvironments = LocalEnvironmentCatalog(
                 rows: localEnvironments.rows,
-                failure: Self.describeEnvironmentReadFailure(error))
+                failure: Self.describeEnvironmentReadFailure(error), inventory: localEnvironments.inventory)
         }
         execution.model?.adopt(localEnvironments)
     }
@@ -2599,7 +2599,7 @@ extension Workspace: ExecutionService {
         }
         let response = try await daemon.get(LocalEnvironmentsResponse.self, "/local-environments",
                                             revision: revision)
-        let catalog = LocalEnvironmentCatalog(rows: response.environments)
+        let catalog = LocalEnvironmentCatalog(rows: response.environments, inventory: response)
         // Keep the workspace copy in step: the audit prefill reads it before the
         // workbench window exists.
         localEnvironments = catalog

@@ -33,6 +33,7 @@ pub(super) struct Attachment {
     route: [u8; 32],
     closed: AtomicBool,
     transferring: Mutex<Option<Arc<Transfer>>>,
+    pub(super) chmod_grant: Mutex<Option<super::terminal_sftp_advanced::ChmodGrant>>,
 }
 
 impl Attachment {
@@ -43,11 +44,13 @@ impl Attachment {
             route,
             closed: AtomicBool::new(false),
             transferring: Mutex::new(None),
+            chmod_grant: Mutex::new(None),
         }
     }
 
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.chmod_grant.lock().unwrap().take();
         if let Some(transfer) = self.transferring.lock().unwrap().as_ref() {
             transfer.cancelled.store(true, Ordering::SeqCst);
         }
@@ -93,6 +96,17 @@ impl Attachment {
             attachment: self.clone(),
             transfer,
         }))
+    }
+
+    pub(super) fn with_advanced_sftp<T>(
+        &self,
+        operation: impl FnOnce(&Sftp) -> Result<T>,
+    ) -> Result<T> {
+        self.check()?;
+        let sftp = self.session.open_sftp_attachment()?;
+        let result = operation(&sftp);
+        let _ = sftp.close();
+        result
     }
 
     pub(super) fn run(&self, body: Operation, reservation: Option<Reservation>) -> Result<Value> {

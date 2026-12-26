@@ -20,6 +20,7 @@ struct TerminalFilesView: View {
     @FocusState private var focusedSide: FileSide?
     @State private var restarting: TransferFile?
     @State private var dropTargetSide: FileSide?
+    @State private var advanced = AdvancedSftpController()
 
     private struct NameAction: Identifiable {
         let side: FileSide
@@ -39,6 +40,87 @@ struct TerminalFilesView: View {
     private var files: TerminalFiles { session.files }
     private var remoteEnabled: Bool { enabled && session.canUseFiles }
 
+    private var advancedScope: SftpAdvancedScope? {
+        guard remoteEnabled, files.remote.settled, workspace.terminal?.id == session.id,
+              workspace.supportsShared("sftp.terminal.advanced"),
+              let revision = files.revision, revision == workspace.hostRevision,
+              let terminal = files.sessionID, let route = workspace.sharedHostRoute(session.host)
+        else { return nil }
+        return SftpAdvancedScope(terminal: terminal, revision: revision, instance: workspace.instanceToken,
+                                 host: session.host, directory: Data(files.remote.path.utf8),
+                                 selection: files.remote.selection, route: RemoteEditorRoutePayload(route: route))
+    }
+
+    private func advancedRequest<Reply: Decodable & Sendable>(
+        _ type: Reply.Type, _ request: SftpAdvancedRequest, scope: SftpAdvancedScope
+    ) async throws -> Reply {
+        guard scope == advancedScope else {
+            throw DaemonError(message: L("文件目标或选区已变化，未提交权限变更。"))
+        }
+        return try await workspace.sharedPost(type, "/sftp/terminal/\(scope.terminal.uuidString)/advanced",
+                                              capability: "sftp.terminal.advanced", revision: scope.revision,
+                                              body: request, timeout: 900)
+    }
+
+    private func openAdvanced(_ panel: AdvancedSftpController.Panel, entries: [FileEntry]) {
+        guard let scope = advancedScope else { return }
+        let directory = files.remote.path
+        let paths = entries.map { FilePath.join(directory, $0.name) }
+        advanced.open(panel, scope: scope)
+        Task {
+            switch panel {
+            case .permissions:
+                await advanced.readPermissions(paths: paths) {
+                    try await advancedRequest(SftpStatReply.self, $0, scope: scope)
+                }
+            case .search:
+                break
+            case .link:
+                guard let path = paths.first else { return }
+                await advanced.readLink(path: path) {
+                    try await advancedRequest(SftpAdvancedMetadata.self, $0, scope: scope)
+                }
+            case .resolved:
+                await advanced.resolve(path: paths.first ?? directory) {
+                    try await advancedRequest(SftpResolveReply.self, $0, scope: scope)
+                }
+            }
+        }
+    }
+
+    private func runAdvancedSearch() {
+        guard let scope = advanced.scope else { return }
+        let directory = String(decoding: scope.directory, as: UTF8.self)
+        Task {
+            await advanced.search(directory: directory) {
+                try await advancedRequest(SftpSearchReply.self, $0, scope: scope)
+            }
+        }
+    }
+
+    private func confirmAdvancedMode() {
+        guard let scope = advanced.scope else { return }
+        Task {
+            await advanced.changeMode(current: { advancedScope },
+                prepare: { try await advancedRequest(SftpModeGrant.self, $0, scope: scope) },
+                commit: { try await advancedRequest(SftpModeReply.self, $0, scope: scope) },
+                report: { message, verified in
+                    if verified { workspace.noteAction(message) }
+                    else { workspace.noteError(message) }
+                })
+            if scope == advancedScope, advanced.stats.isEmpty {
+                files.navigate(.remote, String(decoding: scope.directory, as: UTF8.self))
+            }
+        }
+    }
+
+    private func locateAdvanced(_ entry: SftpAdvancedMetadata) {
+        guard let scope = advanced.scope, scope == advancedScope,
+              let location = entry.browseLocation else { return }
+        advanced.close()
+        files.navigate(.remote, location.directory, reveal: location.name)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             fileBar
@@ -55,6 +137,11 @@ struct TerminalFilesView: View {
                     pane(.remote, columns: columns)
                         .frame(minWidth: 195, maxWidth: .infinity, maxHeight: .infinity)
                 }
+            }
+            if advanced.panel != nil {
+                Divider()
+                AdvancedSftpPanel(model: advanced, search: runAdvancedSearch,
+                                  changeMode: confirmAdvancedMode, locate: locateAdvanced)
             }
             if hasPrompt {
                 Divider()
@@ -113,6 +200,10 @@ struct TerminalFilesView: View {
                     .accessibilityIdentifier("remote-editor-overlay")
             }
         }
+        .onChange(of: advancedScope) { _, current in
+            if let frozen = advanced.scope, frozen != current { advanced.close() }
+        }
+        .onDisappear { advanced.close() }
         .onChange(of: workspace.remoteEditors.activeDraft?.fileSide) { old, new in
             if new == nil { focusedSide = old }
         }
@@ -372,26 +463,32 @@ struct TerminalFilesView: View {
                 emptyState(side, browser: browser)
             } else {
                 columnHeader(side, columns: columns)
-                List(selection: $browser.selection) {
-                    ForEach(browser.visible) { entry in
-                        row(entry, side: side, browser: browser, enabled: sideEnabled, columns: columns)
-                            .tag(entry.id)
+                ScrollViewReader { scroller in
+                    List(selection: $browser.selection) {
+                        ForEach(browser.visible) { entry in
+                            row(entry, side: side, browser: browser, enabled: sideEnabled, columns: columns)
+                                .tag(entry.id)
+                                .id(entry.id)
+                        }
                     }
-                }
-                .listStyle(.inset(alternatesRowBackgrounds: true))
-                .accessibilityIdentifier("file-\(side.rawValue)-list")
-                .focused($focusedSide, equals: side)
-                .onKeyPress(.space, phases: .down) { key in
-                    guard key.modifiers.isEmpty, enabled, !files.preview.isPresented,
-                          workspace.remoteEditors.activeDraft == nil,
-                          (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
-                    else { return .ignored }
-                    openPreview(side)
-                    return .handled
-                }
-                .overlay {
-                    if browser.loading && !browser.hasListing {
-                        ProgressView().controlSize(.small)
+                    .onChange(of: browser.reveal) { _, reveal in
+                        if let reveal { scroller.scrollTo(reveal.entry, anchor: .center) }
+                    }
+                    .listStyle(.inset(alternatesRowBackgrounds: true))
+                    .accessibilityIdentifier("file-\(side.rawValue)-list")
+                    .focused($focusedSide, equals: side)
+                    .onKeyPress(.space, phases: .down) { key in
+                        guard key.modifiers.isEmpty, enabled, !files.preview.isPresented,
+                              workspace.remoteEditors.activeDraft == nil,
+                              (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
+                        else { return .ignored }
+                        openPreview(side)
+                        return .handled
+                    }
+                    .overlay {
+                        if browser.loading && !browser.hasListing {
+                            ProgressView().controlSize(.small)
+                        }
                     }
                 }
             }
@@ -470,6 +567,19 @@ struct TerminalFilesView: View {
                 .disabled(!enabled || browser.selected.isEmpty || hasPrompt || files.running)
                 .accessibilityIdentifier("file-\(side.rawValue)-delete")
             if side == .remote {
+                Button(L("远端权限…")) { openAdvanced(.permissions, entries: browser.selected) }
+                    .disabled(!enabled || advancedScope == nil || !(1...20).contains(browser.selected.count))
+                    .accessibilityIdentifier("file-advanced-permissions")
+                Button(L("按通配符搜索…")) { openAdvanced(.search, entries: []) }
+                    .disabled(!enabled || advancedScope == nil)
+                    .accessibilityIdentifier("file-advanced-search")
+                Button(L("查看链接目标")) { openAdvanced(.link, entries: browser.selected) }
+                    .disabled(!enabled || advancedScope == nil || browser.selected.count != 1
+                              || browser.selected.first?.kind != .symlink)
+                    .accessibilityIdentifier("file-advanced-readlink")
+                Button(L("解析远端路径")) { openAdvanced(.resolved, entries: browser.selected) }
+                    .disabled(!enabled || advancedScope == nil || browser.selected.count > 1)
+                    .accessibilityIdentifier("file-advanced-resolve")
                 Button(L("插入路径到终端"), systemImage: "terminal") {
                     if let entry = browser.selected.first { session.insertRemotePath(FilePath.join(browser.path, entry.name)) }
                 }.disabled(!enabled || browser.selected.count != 1)
@@ -557,6 +667,14 @@ struct TerminalFilesView: View {
             Button(side == .local ? L("上传到远端") : L("下载到本机")) { prepareTransfer(side, entries: [entry]) }
                 .disabled(!remoteEnabled || !browser.settled || !files.browser(side.other).settled || !entry.transferable || hasPrompt || files.running)
             if side == .remote {
+                Button(L("远端权限…")) { openAdvanced(.permissions, entries: [entry]) }
+                    .disabled(!enabled || advancedScope == nil)
+                if entry.kind == .symlink {
+                    Button(L("查看链接目标")) { openAdvanced(.link, entries: [entry]) }
+                        .disabled(!enabled || advancedScope == nil)
+                }
+                Button(L("解析远端路径")) { openAdvanced(.resolved, entries: [entry]) }
+                    .disabled(!enabled || advancedScope == nil)
                 if workspace.supportsShared("sftp.managed_exchange"), entry.transferable {
                     Button(L("复制到其他主机…")) { prepareExchange(entries: [entry]) }
                         .disabled(!canUseSharedFiles || !browser.settled)
