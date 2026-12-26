@@ -433,3 +433,46 @@ fn reviewed_cleanup_checks_the_exact_input_even_if_counts_stay_the_same() {
     assert_eq!(reviewed(dir, &confirm)["applied"], true);
     assert!(fs::read_to_string(&file).unwrap().trim().is_empty());
 }
+
+#[test]
+fn a_replayable_commit_is_never_discarded_by_review_or_confirmation() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    seed(dir);
+    let original = files(dir);
+    let prepared = [original.0.as_slice(), b"\n"].concat();
+    let log = agent2ssh::store_commit::CommitLog {
+        version: 1,
+        hosts_sha256: sha256_bytes(&prepared),
+        secrets_sha256: sha256_bytes(&original.1),
+        secrets_generation: 1,
+        tmp_name: "hosts.json.tmp.777".into(),
+    };
+    let staged = dir.join(&log.tmp_name);
+    let pending = dir.join(".commit.json");
+    fs::write(&staged, &prepared).unwrap();
+    fs::write(&pending, serde_json::to_vec(&log).unwrap()).unwrap();
+    let preview = reviewed(
+        dir,
+        &["config-repair", "--discard-pending", "--review-json"],
+    );
+    assert_eq!(preview["preview"]["can_discard"], false);
+    let result = run(
+        dir,
+        &[
+            "config-repair",
+            "--discard-pending",
+            "--confirm",
+            "--review-json",
+            "--expected-revision",
+            preview["revision"].as_str().unwrap(),
+        ],
+        None,
+        false,
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("refusing discard"));
+    assert_eq!(files(dir), original);
+    assert_eq!(fs::read(staged).unwrap(), prepared);
+    assert!(pending.exists());
+}

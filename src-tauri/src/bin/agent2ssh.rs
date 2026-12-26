@@ -4320,7 +4320,7 @@ async fn async_main() -> Result<()> {
                 } else {
                     print!("{}", agent2ssh::config_repair::describe_discard(&preview));
                 }
-                if !review_json && preview.has_pending {
+                if !review_json && preview.has_pending && (preview.can_discard || confirm) {
                     if confirm {
                         println!("{}", agent2ssh::config_repair::apply_discard(&preview)?);
                     } else if !json {

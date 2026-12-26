@@ -91,7 +91,8 @@ info:
     handlers use turns *every* extraction error into "no body was sent" — a
     wrong content type, invalid JSON, or a field of the wrong type all read as an
     absent body. Only the following operations read their body that way —
-    `/playbooks/{name}/dry-run`. Its own 400 does not cover it. `/containers/start-service` looks
+    `/playbooks/{name}/dry-run`. Malformed input is ignored.
+    The operation’s own 400 does not cover it. `/containers/start-service` looks
     like another and is not: its body is a plain `Json<ContainerStartBody>`, so
     a malformed body there is refused like any other `Json<T>` handler. This list names paths,
     and `api_yaml_documents_how_each_handler_reads_its_body` checks it against
