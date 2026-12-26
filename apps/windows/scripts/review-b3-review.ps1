@@ -27,6 +27,9 @@ if (Test-Path -LiteralPath $out) { throw "Use a new output directory: $out" }
 $cfg = Join-Path $out 'daemon'
 $layout = Join-Path $out 'layout'
 [void](New-Item -ItemType Directory -Path $cfg, $layout -Force)
+foreach ($folder in 'Desktop','Documents','Downloads','Pictures') {
+    [void][IO.Directory]::CreateDirectory((Join-Path $out $folder))
+}
 $fixture = $relay = $app = $win = $admin = $null
 $started = $nativeClicked = $clipboardChanged = $false
 $key = Join-Path $out 'client'
@@ -197,21 +200,40 @@ function Close-App {
     }
 }
 function Save-Picker([string]$destination, [switch]$Cancel) {
+    Start-Sleep -Milliseconds 400
+    Log "Picker request: $(Label AuditExportStatus)"
     function Find-Filename {
-        foreach ($scope in @(Top-Windows | Where-Object {
-            $_.Current.IsEnabled -and ($_.Current.ProcessId -eq $app.Id -or
-                [B3ReviewWin]::GetWindow([IntPtr]$_.Current.NativeWindowHandle,4) -eq $app.MainWindowHandle)
+        # A stale shell location can display a nested warning in this fixture's own Save As.
+        foreach ($warning in '位置不可用','Location is not available') {
+            $notice = Desc $win (Property name $warning)
+            if ($notice -and $notice.Current.ClassName -eq '#32770' -and $notice.Current.IsEnabled) {
+                $ok = Desc $notice (Property id '1')
+                if ($ok -and $ok.Current.IsEnabled) { Invoke-Element $ok; return $null }
+            }
+        }
+        foreach ($scope in @($win) + @(Top-Windows | Where-Object {
+            $_.Current.ProcessId -eq $app.Id -or $_.Current.ClassName -eq '#32770' -or
+                $_.Current.Name -in 'Save As','另存为','保存文件'
         })) {
-            foreach ($id in '1001','FileNameControlHost','FileNameTextBox') {
-                $field = Desc $scope (Property id $id)
-                if (!$field) { continue }
-                $candidate = $null
-                if (!$field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$candidate)) {
-                    $field = Desc $field (Property type ([System.Windows.Automation.ControlType]::Edit))
+            $edits = $scope.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                (Property type ([System.Windows.Automation.ControlType]::Edit)))
+            foreach ($field in $edits) {
+                $value = $null
+                if (!$field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$value)) { continue }
+                if ($value.Current.Value -like 'agent2ssh-audit-*' -and !$picker.Diagnosed) {
+                    $picker.Diagnosed=$true
+                    Log "Picker field $($field.Current.AutomationId) enabled=$($field.Current.IsEnabled) readOnly=$($value.Current.IsReadOnly) value=$($value.Current.Value)"
                 }
-                if ($field -and $field.Current.IsEnabled -and !$field.Current.IsOffscreen -and
-                    $field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$candidate) -and
-                    !$candidate.Current.IsReadOnly) { return @{ Field=$field; Scope=$scope } }
+                if (!$field.Current.IsEnabled -or $value.Current.IsReadOnly) { continue }
+                # FileSavePicker may be brokered outside the WinUI process. Require its
+                # specific suggested filename instead of relying on a localized window title.
+                if ($value.Current.Value -eq $destination -and !$Cancel -or $value.Current.Value -match '^agent2ssh-audit-(visible|filtered)-\d{8}-\d{6}(\.(jsonl|csv))?$') {
+                    $parent = $field
+                    while ($parent -and $parent.Current.ClassName -ne '#32770') {
+                        $parent = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($parent)
+                    }
+                    if ($parent) { return @{ Field=$field; Scope=$parent } }
+                }
             }
         }
     }
@@ -346,7 +368,6 @@ default_tag_per_minute = 250
 using System;
 using System.Runtime.InteropServices;
 public static class B3ReviewWin {
-    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);

@@ -179,8 +179,20 @@ function Choose-Palette([string]$query, [string]$entry, [switch]$stayOpen) {
     if (!$stayOpen) { Wait-Until { !(Visible-Ui PaletteInput) } "Palette stayed open while opening $entry" }
 }
 function Tool([string]$name, [switch]$stayOpen) {
+    if (!$script:clipboardTouched) {
+        $script:previousClipboard = [System.Windows.Forms.Clipboard]::GetDataObject()
+        $script:clipboardTouched = $true
+    }
     Choose-Palette "> $name" "tool-$name" -stayOpen:$stayOpen
-    Wait-Until { [System.Windows.Forms.Clipboard]::GetText() -ceq $name } "Clipboard did not contain the exact MCP name [$name]"
+    # Let the WinRT delayed data provider finish before opening the clipboard.
+    Start-Sleep -Milliseconds 350
+    try {
+        Wait-Until { [System.Windows.Forms.Clipboard]::GetText() -ceq $name } "Clipboard did not contain the exact MCP name [$name]" 6
+    } catch {
+        Write-Host "Tool $name appExited=$($app.HasExited) palette=$(Ui-Text PaletteStatus) status=$(Ui-Text Status)"
+        throw
+    }
+    Write-Host "Verified clipboard tool $name"
 }
 function Find-WindowWith([string]$id) {
     $root = [System.Windows.Automation.AutomationElement]::RootElement
@@ -537,6 +549,14 @@ catch {
     Write-Host "FAIL $failure"
 }
 finally {
+    if ($script:clipboardTouched) {
+        try {
+            if ([System.Windows.Forms.Clipboard]::GetText() -cin $expected) {
+                if ($script:previousClipboard) { [System.Windows.Forms.Clipboard]::SetDataObject($script:previousClipboard, $true) }
+                else { [System.Windows.Forms.Clipboard]::Clear() }
+            }
+        } catch { Write-Warning 'Clipboard restoration unavailable' }
+    }
     Write-Json 'transport.json' $transport.ToArray()
     if ($app -and !$app.HasExited) { $app.Kill(); [void]$app.WaitForExit(5000) }
     if ($relay -and !$relay.HasExited) { $relay.Kill(); [void]$relay.WaitForExit(5000) }
