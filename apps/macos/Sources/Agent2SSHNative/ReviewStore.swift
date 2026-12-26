@@ -36,7 +36,60 @@ final class ReviewStore {
     var auditTime: Date?
     var auditError: String?
     var auditLoading = false
+    private(set) var auditSampleQuery: AuditQuery?
+    private(set) var auditReceivedCount = 0
+    var auditReachedLimit: Bool { auditReceivedCount >= AuditQuery.limit }
     var auditQuery = AuditQuery()
+    @ObservationIgnored private var auditRequest: UUID?
+
+    func applyAuditQuery(_ query: AuditQuery) {
+        if query != auditQuery {
+            cancelAuditRequest()
+            clearAuditSample()
+        }
+        auditQuery = query
+    }
+
+    func beginAuditRequest() -> UUID {
+        let token = UUID()
+        auditRequest = token
+        auditLoading = true
+        auditError = nil
+        return token
+    }
+
+    func finishAuditRequest(_ token: UUID, query: AuditQuery,
+                            result: Result<AuditService.Rows, any Error>) {
+        guard auditRequest == token else { return }
+        cancelAuditRequest()
+        switch result {
+        case .success(let payload):
+            auditReceivedCount = payload.entries.count
+            audit = payload.entries.prefix(AuditQuery.limit).filter { row in
+                guard let date = row.auditDate, let since = query.since, let until = query.until else { return true }
+                return date >= since && date <= until
+            }
+            auditRaw = payload.raw
+            auditSampleQuery = query
+            auditTime = .now
+        case .failure(let error):
+            auditError = error.localizedDescription
+        }
+    }
+
+    func cancelAuditRequest() {
+        auditRequest = nil
+        auditLoading = false
+    }
+
+    private func clearAuditSample() {
+        audit.removeAll()
+        auditRaw.removeAll()
+        auditTime = nil
+        auditSampleQuery = nil
+        auditReceivedCount = 0
+        auditError = nil
+    }
 
     @ObservationIgnored private var recentEvents = RecentEvents(capacity: 512)
     @ObservationIgnored private var decided = [String: String]()
@@ -116,9 +169,7 @@ final class ReviewStore {
         decided.removeAll()
         recentEvents = RecentEvents(capacity: 512)
         activity.removeAll()
-        audit.removeAll()
-        auditRaw.removeAll()
-        auditTime = nil
-        auditError = nil
+        cancelAuditRequest()
+        clearAuditSample()
     }
 }

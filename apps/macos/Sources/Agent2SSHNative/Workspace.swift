@@ -592,7 +592,7 @@ final class Workspace {
         localEnvironments = .unavailable
         localEnvironmentsLoaded = false
         execution.model?.adopt(.unavailable)
-        review.auditLoading = false
+        review.cancelAuditRequest()
         pendingRefresh.removeAll()
         readErrors.removeAll()
     }
@@ -940,33 +940,23 @@ final class Workspace {
     }
 
     func queryAudit(_ query: AuditQuery) {
-        guard query.valid else { return }
+        guard let request = query.resolved() else { return }
         auditRequested = true
-        if query != review.auditQuery {
-            review.audit.removeAll()
-            review.auditRaw.removeAll()
-            review.auditTime = nil
-        }
-        review.auditQuery = query
-        guard available, let daemon, let revision else { return }
+        review.applyAuditQuery(query)
         auditTask?.cancel()
-        review.auditLoading = true
-        review.auditError = nil
+        review.cancelAuditRequest()
+        guard available, let daemon, let revision else { return }
+        let token = review.beginAuditRequest()
         auditTask = Task { [weak self, generation] in
             guard let self else { return }
-            defer {
-                if generation == self.generation, !Task.isCancelled { self.review.auditLoading = false }
-            }
+            let result: Result<AuditService.Rows, any Error>
             do {
-                let payload = try await AuditService.fetchRows(daemon: daemon, revision: revision, query: query)
-                guard generation == self.generation, !Task.isCancelled else { return }
-                self.review.audit = payload.entries
-                self.review.auditRaw = payload.raw
-                self.review.auditTime = .now
+                result = .success(try await AuditService.fetchRows(daemon: daemon, revision: revision, query: request))
             } catch {
-                guard generation == self.generation, !Task.isCancelled else { return }
-                self.review.auditError = error.localizedDescription
+                result = .failure(error)
             }
+            guard generation == self.generation, !Task.isCancelled else { return }
+            self.review.finishAuditRequest(token, query: request, result: result)
         }
     }
 
@@ -974,12 +964,12 @@ final class Workspace {
     /// bytes are the daemon's own JSONL/CSV output (already redacted at write
     /// time); permission and capability failures surface as typed failures.
     func exportAudit(_ query: AuditQuery, format: AuditExportFormat) async throws -> Data {
-        guard query.valid else { throw AuditExportFailure.superseded }
+        guard let request = query.resolved() else { throw AuditExportFailure.superseded }
         guard available, let daemon, let revision else { throw AuditExportFailure.daemonUnavailable }
         let generation = self.generation
         do {
             let data = try await AuditService.export(daemon: daemon, revision: revision,
-                                                     query: query, format: format)
+                                                     query: request, format: format)
             guard generation == self.generation, revision == self.revision else {
                 throw AuditExportFailure.daemonChanged
             }

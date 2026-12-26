@@ -278,8 +278,18 @@ enum AuditSelection {
 enum AuditExportScope: Equatable, Sendable {
     /// Daemon `/audit/export` with the applied server-side filters only.
     case server
-    /// Client-generated file from the rows on screen right now.
     case localVisible
+    case localSample
+    case localSelected
+
+    var label: String {
+        switch self {
+        case .server: L("服务端条件")
+        case .localVisible: L("表格已显示项")
+        case .localSample: L("全部匹配样本")
+        case .localSelected: L("所选记录")
+        }
+    }
 }
 
 enum AuditExportFormat: String, CaseIterable, Identifiable, Sendable {
@@ -294,8 +304,8 @@ enum AuditExportFormat: String, CaseIterable, Identifiable, Sendable {
 struct AuditExportSnapshot: Equatable, Sendable {
     let scope: AuditExportScope
     let query: AuditQuery
-    let resultFilter: String
     let format: AuditExportFormat
+    var reachedLimit = false
 }
 
 struct AuditExportReceipt: Equatable, Sendable {
@@ -304,6 +314,7 @@ struct AuditExportReceipt: Equatable, Sendable {
     let count: Int
     let path: String
     let query: AuditQuery
+    let reachedLimit: Bool
 }
 
 enum AuditExportFailure: Error, Equatable, Sendable {
@@ -354,22 +365,17 @@ enum AuditExportFailure: Error, Equatable, Sendable {
 }
 
 enum AuditExportPolicy {
-    /// The daemon export accepts server-side filters only. A local result
-    /// filter cannot be expressed there, so server export is disabled rather
-    /// than silently widening the selection; the local visible export remains.
-    static func serverAllowed(resultFilter: String, online: Bool, loaded: Bool) -> Bool {
-        resultFilter.isEmpty && online && loaded
+    static func serverAllowed(filters: AuditLocalFilters, online: Bool, loaded: Bool) -> Bool {
+        filters.isEmpty && online && loaded
     }
 
-    static func localVisibleAllowed(visibleCount: Int, busy: Bool) -> Bool {
-        visibleCount > 0 && !busy
+    static func localAllowed(count: Int, busy: Bool) -> Bool {
+        count > 0 && !busy
     }
 }
 
 enum AuditExport {
-    /// Same cap as the visible audit query. The daemon's export endpoint accepts
-    /// a limit; sending 50 explicitly avoids its 20-row default and keeps the
-    /// export scope identical to what the page says it queried.
+    /// Use the same cap as the queried sample and override the daemon default.
     static var limit: Int { AuditQuery.limit }
     static let csvHeader = "id,timestamp,host,command,exit_code,duration_ms,risk_level,reason,change_id,source"
 
@@ -404,7 +410,13 @@ enum AuditExport {
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = .current
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let kind = scope == .server ? "filtered" : "visible"
+        let kind: String
+        switch scope {
+        case .server: kind = "filtered"
+        case .localVisible: kind = "visible"
+        case .localSample: kind = "sample"
+        case .localSelected: kind = "selected"
+        }
         return "agent2ssh-audit-\(kind)-\(formatter.string(from: now)).\(format.fileExtension)"
     }
 
@@ -527,13 +539,14 @@ enum AuditExport {
         switch scope {
         case .server:
             return L("服务端已应用条件「\(AuditAppliedScope.summary(query))」，最多 \(limit) 条")
-        case .localVisible:
-            return L("本地当前可见项（含本地结果筛选）")
+        case .localVisible, .localSample, .localSelected:
+            return scope.label
         }
     }
 
     static func receiptNotice(_ receipt: AuditExportReceipt) -> String {
-        L("已导出 \(receipt.count) 条到 \(receipt.path)（\(receipt.format.title)，\(scopeLabel(receipt.scope, query: receipt.query))）。")
+        let message = L("已导出 \(receipt.count) 条到 \(receipt.path)（\(receipt.format.title)，\(scopeLabel(receipt.scope, query: receipt.query))）。")
+        return receipt.reachedLimit ? message + L("已达样本上限，可能有更早的匹配项。") : message
     }
 }
 
@@ -573,17 +586,23 @@ final class AuditExportController {
         lastReceipt = nil
         notice = nil
         let suggested = AuditExport.suggestedFilename(scope: snapshot.scope, format: snapshot.format)
-        guard let url = savePanel(suggested, snapshot.format) else {
-            lastFailure = .cancelled
-            notice = AuditExportFailure.cancelled.message
-            return
-        }
         let runToken = UUID()
         token = runToken
         busy = true
-        let localData: Data? = snapshot.scope == .localVisible
-            ? AuditExport.localData(rows: rows, rawByID: rawByID, format: snapshot.format)
-            : nil
+        let url = savePanel(suggested, snapshot.format)
+        // The modal save panel runs its own event loop. A filter or instance
+        // change during it must still invalidate this frozen scope.
+        guard token == runToken else { return }
+        guard currentInstance() == instanceToken else {
+            busy = false
+            finish(.daemonChanged)
+            return
+        }
+        guard let url else {
+            busy = false
+            finish(.cancelled)
+            return
+        }
         task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
@@ -592,10 +611,12 @@ final class AuditExportController {
                     self.task = nil
                 }
             }
-            var data: Data
+            let data: Data
             switch snapshot.scope {
-            case .localVisible:
-                data = localData ?? Data()
+            case .localVisible, .localSample, .localSelected:
+                data = await Task.detached {
+                    AuditExport.localData(rows: rows, rawByID: rawByID, format: snapshot.format)
+                }.value
             case .server:
                 do {
                     data = try await fetchServer(snapshot.query, snapshot.format)
@@ -621,9 +642,11 @@ final class AuditExportController {
                 return
             }
             guard !Task.isCancelled, self.token == runToken else { return }
-            let count = AuditExport.recordCount(data: data, format: snapshot.format)
+            let count = snapshot.scope == .server ? AuditExport.recordCount(data: data, format: snapshot.format) : rows.count
+            let reachedLimit = snapshot.scope == .server ? count >= AuditExport.limit : snapshot.reachedLimit
             let receipt = AuditExportReceipt(scope: snapshot.scope, format: snapshot.format,
-                                             count: count, path: url.path, query: snapshot.query)
+                                             count: count, path: url.path, query: snapshot.query,
+                                             reachedLimit: reachedLimit)
             self.lastReceipt = receipt
             self.lastFailure = nil
             self.notice = AuditExport.receiptNotice(receipt)

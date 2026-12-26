@@ -89,7 +89,7 @@ struct ApprovalModeUpdate: Encodable, Sendable {
 }
 
 struct AuditQuery: Equatable, Sendable {
-    static let limit = 50
+    static let limit = 5_000
 
     var host = ""
     var agent = ""
@@ -97,10 +97,26 @@ struct AuditQuery: Equatable, Sendable {
     var decision = ""
     var since: Date?
     var until: Date?
+    var range = AuditStatistics.Range.day
 
-    var valid: Bool {
-        guard let since, let until else { return true }
-        return since <= until
+    var hasCustomDates: Bool { since != nil || until != nil }
+
+    var valid: Bool { resolved() != nil }
+
+    /// Freeze both inclusive bounds once, even for a rolling preset. Explicit
+    /// dates can anchor a historical window. An open start is bounded to 30 days.
+    func resolved(now: Date = .now) -> AuditQuery? {
+        let upper = until ?? now
+        let lower = since ?? upper.addingTimeInterval(-(hasCustomDates ? AuditStatistics.Range.month : range).seconds)
+        guard lower <= upper, upper.timeIntervalSince(lower) <= AuditStatistics.Range.month.seconds else { return nil }
+        var query = self
+        query.since = Self.millisecond(lower)
+        query.until = Self.millisecond(upper)
+        return query
+    }
+
+    private static func millisecond(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: (date.timeIntervalSince1970 * 1_000).rounded(.down) / 1_000)
     }
 
     var parameters: [URLQueryItem] {
@@ -109,13 +125,14 @@ struct AuditQuery: Equatable, Sendable {
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { items.append(URLQueryItem(name: name, value: trimmed)) }
         }
-        if let since { items.append(URLQueryItem(name: "since", value: APITime.string(since))) }
-        if let until { items.append(URLQueryItem(name: "until", value: APITime.string(until))) }
+        let formatter = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        if let since { items.append(URLQueryItem(name: "since", value: formatter.format(since))) }
+        if let until { items.append(URLQueryItem(name: "until", value: formatter.format(until))) }
         return items
     }
 }
 
-struct AuditEntry: Decodable, Identifiable {
+struct AuditEntry: Decodable, Identifiable, Sendable {
     let id: String
     let ts: String
     let host: String

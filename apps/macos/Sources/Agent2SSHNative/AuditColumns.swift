@@ -59,7 +59,7 @@ enum AuditColumn: String, CaseIterable, Identifiable, Sendable {
         if narrow {
             switch self {
             case .host: return 68
-            case .time: return 64
+            case .time: return 86
             case .decision: return 58
             case .result: return 58
             default: return 60
@@ -68,7 +68,7 @@ enum AuditColumn: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .host: return 88
         case .source: return 62
-        case .time: return 76
+        case .time: return 105
         case .decision: return 74
         case .result: return 70
         case .exitCode: return 46
