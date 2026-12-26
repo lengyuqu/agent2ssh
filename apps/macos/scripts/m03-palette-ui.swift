@@ -272,20 +272,20 @@ try! JSONSerialization.data(withJSONObject: allRows, options: [.prettyPrinted])
     .write(to: evidence.appendingPathComponent("rows.json"))
 
 // 2. Disabled reason: pressing Enter must keep the palette open with the notice.
-setQuery(">ssh_sftp_write")
-let disabledRow = byID("palette-row-mcp:ssh_sftp_write")
+setQuery(">ssh_sftp_upload")
+let disabledRow = byID("palette-row-mcp:ssh_sftp_upload")
 postKey(36)
 Thread.sleep(forTimeInterval: 0.25)
 let notice = byID("palette-notice")
 let reason = string(notice, kAXValueAttribute)
 appendJSON([
-    "tool": "ssh_sftp_write",
+    "tool": "ssh_sftp_upload",
     "row_label": [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].map { string(disabledRow, $0) }.filter { !$0.isEmpty }.joined(separator: "，"),
     "notice": reason,
     "palette_still_open": exists("palette-search")
 ], "disabled-notice.json")
 guard reason.contains("终端窗格"), exists("palette-search") else { exit(1) }
-screenshot("disabled-ssh-sftp-write")
+screenshot("disabled-ssh-sftp-upload")
 
 // 3. Open one real destination per category.
 struct Opening {
@@ -295,8 +295,8 @@ struct Opening {
     let expectedLabel: String?
 }
 let openings: [Opening] = [
-    Opening(tool: "ssh_task_poll", category: "tasks", expectedID: "activity-section", expectedLabel: "任务"),
-    Opening(tool: "ssh_transfer", category: "transfers", expectedID: "activity-section", expectedLabel: "任务"),
+    Opening(tool: "ssh_task_poll", category: "tasks", expectedID: "shared-jobs-section", expectedLabel: "后台执行"),
+    Opening(tool: "ssh_transfer", category: "transfers", expectedID: "shared-jobs-section", expectedLabel: "文件传输"),
     Opening(tool: "ssh_forward_control", category: "forwards", expectedID: "activity-section", expectedLabel: "隧道"),
     Opening(tool: "ssh_session_usage", category: "sessions", expectedID: "session-kind", expectedLabel: "占用"),
     Opening(tool: "ssh_playbook_save", category: "playbooks", expectedID: "playbooks-window", expectedLabel: nil),
@@ -351,38 +351,44 @@ for opening in openings {
     }
 }
 
-// 4. Real file panel destination (needs a connected terminal pane).
+// 4. Enter the MCP directory from the visible top-chrome control. Type
+// an ordinary name, since the directory mode does not need a query prefix.
+guard AXUIElementPerformAction(byID("mcp-operations-open"), kAXPressAction as CFString) == .success else { exit(1) }
+setQuery("ssh_sftp_write")
+let writeRow = byID("palette-row-mcp:ssh_sftp_write")
+guard attribute(writeRow, kAXEnabledAttribute) as? Bool == true else { exit(1) }
+postKey(36)
+_ = byID("binary-file-window")
+_ = byID("binary-file-input")
+guard !exists("palette-search") else { exit(1) }
+appendJSON(["tool": "ssh_sftp_write", "category": "files", "destination_id": "binary-file-window",
+            "palette_closed": true], "opens.jsonl")
+screenshot("open-binary-file-write")
+postKey(13, flags: [.maskCommand])
+
+setQuery(">ssh_sftp_read")
+_ = byID("palette-row-mcp:ssh_sftp_read")
+postKey(36)
+_ = byID("binary-file-window")
+_ = byID("binary-file-read")
+appendJSON(["tool": "ssh_sftp_read", "category": "files", "destination_id": "binary-file-window",
+            "palette_closed": !exists("palette-search")], "opens.jsonl")
+screenshot("open-binary-file-read")
+postKey(13, flags: [.maskCommand])
+
+// File listing remains in the existing connected terminal file panel.
 setQuery("打开主机终端：alpha")
-let hostRow = waitFor("host-connect:alpha") { string($0, kAXIdentifierAttribute) == "palette-row-host-connect:alpha" }
-_ = hostRow
+_ = byID("palette-row-host-connect:alpha")
 postKey(36)
 Thread.sleep(forTimeInterval: 2.0)
-setQuery(">ssh_sftp_read")
-let readRow = byID("palette-row-mcp:ssh_sftp_read")
-appendJSON(["tool": "ssh_sftp_read", "row_label": [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].map { string(readRow, $0) }.filter { !$0.isEmpty }.joined(separator: "，"),
-            "enabled": attribute(readRow, kAXEnabledAttribute) as? Bool ?? false], "file-row.json")
-if (attribute(readRow, kAXEnabledAttribute) as? Bool) == true {
-    postKey(36)
-    _ = waitFor("file-remote-list", seconds: 10) { string($0, kAXIdentifierAttribute) == "file-remote-list" }
-    appendJSON(["tool": "ssh_sftp_read", "category": "files", "destination_id": "file-remote-list",
-                "palette_closed": !exists("palette-search")], "opens.jsonl")
-    _ = byID("file-remote-entry-palette-readonly.txt")
-    print("OPEN ssh_sftp_read -> file-remote-list")
-    screenshot("open-files-ssh_sftp_read")
-} else {
-    fputs("Expected SFTP read for the attached fixture terminal\n", stderr)
-    exit(1)
-}
-
-setQuery(">ssh_sftp_write")
-let writeRow = byID("palette-row-mcp:ssh_sftp_write")
-guard attribute(writeRow, kAXEnabledAttribute) as? Bool == true,
-      labelContains("通用 Base64 写入") else { exit(1) }
+setQuery(">ssh_sftp_ls")
+_ = byID("palette-row-mcp:ssh_sftp_ls")
 postKey(36)
-_ = byID("file-remote-list")
-guard !exists("palette-search") else { exit(1) }
-appendJSON(["tool": "ssh_sftp_write", "category": "files", "destination_id": "file-remote-list",
-            "palette_closed": true], "opens.jsonl")
+_ = byID("file-remote-list", seconds: 10)
+_ = byID("file-remote-entry-palette-readonly.txt")
+appendJSON(["tool": "ssh_sftp_ls", "category": "files", "destination_id": "file-remote-list",
+            "palette_closed": !exists("palette-search")], "opens.jsonl")
+screenshot("open-terminal-file-list")
 
 // 5. Keyboard regression: Esc clears query then closes, and focus returns.
 openPalette()
