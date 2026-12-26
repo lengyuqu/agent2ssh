@@ -4292,3 +4292,7 @@
 "服务默认环境（local）" = "Service default environment (local)";
 "服务环境" = "Service environment";
 "向选中的终端各发送一条命令。服务会在末尾追加一次回车，命令可能立即执行。" = "The service sends the command and a Return to each selected terminal. The command may run immediately.";
+"文件传输已暂停。" = "The file transfer is paused.";
+"已刷新传输目录。请重新选择文件并确认目标。" = "Transfer folders are refreshing. Select the files again and confirm the destination.";
+"刷新目录后重新选择文件并确认目标。" = "Refresh the folders, then select the files again and confirm the destination.";
+"刷新目录" = "Refresh folders";

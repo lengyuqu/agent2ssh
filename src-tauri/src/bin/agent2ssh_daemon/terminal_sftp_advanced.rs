@@ -7,6 +7,7 @@ use super::{
 };
 use agent2ssh::{
     core::{check_sftp_chmod_target, sftp_file_read_on, sftp_file_stat_on, SftpChmodTarget},
+    route_binding::ExpectedRoute,
     types::{SftpFileAction, SftpFileRequest},
 };
 use anyhow::{anyhow, ensure, Result};
@@ -49,6 +50,13 @@ pub(super) enum AdvancedRequest {
     },
 }
 
+#[derive(Deserialize)]
+pub(super) struct AdvancedBody {
+    expected_route: Option<ExpectedRoute>,
+    #[serde(flatten)]
+    request: AdvancedRequest,
+}
+
 pub(super) struct ChmodGrant {
     id: Uuid,
     expires: Instant,
@@ -60,12 +68,30 @@ pub(super) async fn handle(
     state: AppState,
     auth: AuthContext,
     terminal: Uuid,
-    request: AdvancedRequest,
+    body: AdvancedBody,
+    remote: bool,
 ) -> Result<Json<Value>, Failure> {
+    let AdvancedBody {
+        expected_route,
+        request,
+    } = body;
     let attachment = terminal_sftp::attachment(&state, &auth, terminal).await?;
     attachment.check().map_err(gone)?;
     let host = attachment.profile.name.clone();
-    let source = source_from_transport();
+    let source = if remote {
+        "native-remote".into()
+    } else {
+        source_from_transport()
+    };
+    if remote && expected_route.is_none() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "The remote workflow requires expected_route.",
+        ));
+    }
+    if let Some(expected) = &expected_route {
+        terminal_sftp::client_stream::check_route(&attachment, expected)?;
+    }
 
     if let AdvancedRequest::PrepareChmod { targets, mode } = request {
         validate_chmod(&targets, mode).map_err(bad_request)?;

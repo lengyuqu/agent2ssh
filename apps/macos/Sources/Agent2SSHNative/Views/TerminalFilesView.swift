@@ -57,9 +57,15 @@ struct TerminalFilesView: View {
         guard scope == advancedScope else {
             throw DaemonError(message: L("文件目标或选区已变化，未提交权限变更。"))
         }
-        return try await workspace.sharedPost(type, "/sftp/terminal/\(scope.terminal.uuidString)/advanced",
+        var body = request
+        var path = "/sftp/terminal/\(scope.terminal.uuidString)/advanced"
+        if workspace.remoteServiceName != nil {
+            body.expectedRoute = scope.route
+            path += "?host=" + DaemonSettings.pathSegment(scope.host)
+        }
+        return try await workspace.sharedPost(type, path,
                                               capability: "sftp.terminal.advanced", revision: scope.revision,
-                                              body: request, timeout: 900)
+                                              body: body, timeout: 900)
     }
 
     private func openAdvanced(_ panel: AdvancedSftpController.Panel, entries: [FileEntry]) {
@@ -854,16 +860,20 @@ struct TerminalFilesView: View {
                     .accessibilityLabel(L("失败原因"))
             }
         } else if task.state == .restartRequired, let file = task.files.first(where: { $0.state == .restartRequired }) {
-            Button(L("重新开始")) { restarting = file }
+            Button(files.streamRequiresNewSelection ? L("刷新目录") : L("重新开始")) {
+                if files.streamRequiresNewSelection { files.restartFile(file.id) }
+                else { restarting = file }
+            }
                 .buttonStyle(.borderless).font(.caption)
-                .help(L("使用新的 transfer_id 从头复制。之前的部分文件会保留在磁盘上。"))
+                .help(files.streamRequiresNewSelection ? L("刷新目录后重新选择文件并确认目标。")
+                          : L("使用新的 transfer_id 从头复制。之前的部分文件会保留在磁盘上。"))
                 .accessibilityIdentifier("file-restart-transfer")
             Image(systemName: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
                 .help(file.reason ?? L("daemon 拒绝继续这个部分文件。"))
                 .accessibilityLabel(L("需要重新开始"))
                 .accessibilityIdentifier("file-restart-reason")
         } else if task.state == .unconfirmed {
-            Button(L("刷新核对")) { files.navigate(task.direction.other, files.browser(task.direction.other).path) }
+            Button(L("刷新核对")) { files.verifyTransfer() }
                 .buttonStyle(.borderless).font(.caption)
                 .help(L("上一次请求的结果未知。先刷新目录核对目标，不会自动重发。"))
                 .accessibilityIdentifier("file-verify-transfer")
@@ -1039,7 +1049,7 @@ struct TerminalFilesView: View {
 
     private func editHelp(_ side: FileSide) -> String {
         if side == .local { return L("编辑选中的本机文本文件（保存带版本冲突检查）") }
-        return workspace.supportsShared("sftp.content.bound_route")
+        return workspace.remoteEditors.supportsBoundEditing(workspace)
             ? L("编辑选中的远端文本文件（保存带版本冲突检查）")
             : L("编辑远端文本文件（当前 daemon 若不支持路由绑定将明确降级）")
     }

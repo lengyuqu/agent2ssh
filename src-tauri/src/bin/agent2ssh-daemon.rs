@@ -104,6 +104,8 @@ mod exec_tasks;
 mod remote_workflow;
 #[path = "agent2ssh_daemon/sftp_batch.rs"]
 mod sftp_batch;
+#[path = "agent2ssh_daemon/terminal_file_editor.rs"]
+mod terminal_file_editor;
 #[path = "agent2ssh_daemon/terminal_input.rs"]
 mod terminal_input;
 #[path = "agent2ssh_daemon/terminal_sftp.rs"]
@@ -1769,7 +1771,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error", "sftp.terminal.editor",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
@@ -3738,11 +3740,19 @@ async fn terminal_file_advanced(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(terminal): Path<Uuid>,
-    Json(request): Json<terminal_sftp_advanced::AdvancedRequest>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<terminal_sftp_advanced::AdvancedBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    terminal_sftp_advanced::handle(state, auth, terminal, request).await
+    terminal_sftp_advanced::handle(
+        state,
+        auth,
+        terminal,
+        request,
+        headers.contains_key(remote_workflow::INSTANCE_HEADER),
+    )
+    .await
 }
 
 async fn terminal_sftp_operation(
@@ -9748,6 +9758,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/audit/export", get(audit_export))
         .route("/sftp/terminal/{id}", post(terminal_sftp_operation))
         .route("/sftp/terminal/{id}/advanced", post(terminal_file_advanced))
+        .route(
+            "/sftp/terminal/{id}/editor",
+            post(terminal_file_editor::handle).layer(axum::extract::DefaultBodyLimit::max(
+                terminal_file_editor::WIRE_LIMIT,
+            )),
+        )
         .route(
             "/sftp/terminal/{id}/transfers/{transfer_id}",
             get(terminal_sftp_progress).post(terminal_sftp_cancel),

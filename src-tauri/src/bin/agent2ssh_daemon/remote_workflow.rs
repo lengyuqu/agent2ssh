@@ -23,7 +23,7 @@ use super::{err, require_admin, AppState, AuthContext, ErrorBody, APPROVAL_INSTA
 #[path = "remote_workflow/non_file.rs"]
 mod non_file;
 
-const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
+pub(super) const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
 const HOST_HEADER: &str = "x-agent2ssh-workflow-host";
 const SOURCE: &str = "native-remote";
 pub(super) const FILE_LIMIT: usize = 16 * 1024 * 1024;
@@ -288,10 +288,14 @@ pub(super) async fn bind(
     let mut permissions = target.read("/remote-workflow/access", instance).await?;
     filter_results(&mut permissions, "routes", &hosts)?;
     registration.still_selects(&target)?;
-    let file_extensions = ["sftp.terminal.client_stream", "sftp.terminal.advanced"]
-        .into_iter()
-        .filter(|capability| has_capability(&health, capability))
-        .collect::<Vec<_>>();
+    let file_extensions = [
+        "sftp.terminal.client_stream",
+        "sftp.terminal.advanced",
+        "sftp.terminal.editor",
+    ]
+    .into_iter()
+    .filter(|capability| has_capability(&health, capability))
+    .collect::<Vec<_>>();
     Ok(Json(json!({
         "file_extensions": file_extensions,
         "health": health,
@@ -410,6 +414,7 @@ enum Files {
     Bytes,
     Stream,
     Advanced,
+    Editor,
     Progress,
     Cancel,
 }
@@ -443,6 +448,9 @@ impl Route<'_> {
             }
             (&Method::POST, ["sftp", "terminal", id, "client-stream"]) if uuid(id) => {
                 Some(Route::File(Files::Stream))
+            }
+            (&Method::POST, ["sftp", "terminal", id, "editor"]) if uuid(id) => {
+                Some(Route::File(Files::Editor))
             }
             (&Method::POST, ["sftp", "terminal", id, "advanced"]) if uuid(id) => {
                 Some(Route::File(Files::Advanced))
@@ -521,7 +529,7 @@ fn file_command(kind: &Files, body: &Value) -> Result<String, Failure> {
     if matches!(kind, Files::Progress | Files::Cancel) {
         return Ok("sftp transfer".into());
     }
-    if matches!(kind, Files::Stream | Files::Advanced) {
+    if matches!(kind, Files::Stream | Files::Advanced | Files::Editor) {
         // The receiving attachment authorizes each actual operation. Command
         // restrictions on the registration cannot be represented by a handle.
         return Ok("sftp terminal files".into());
@@ -714,7 +722,9 @@ pub(super) async fn dispatch(
         }
         Route::File(kind) => {
             let host = query_host(&uri)?;
-            if matches!(kind, Files::Stream | Files::Advanced) && command_limited(&target.scope) {
+            if matches!(kind, Files::Stream | Files::Advanced | Files::Editor)
+                && command_limited(&target.scope)
+            {
                 return Err(err(
                     StatusCode::FORBIDDEN,
                     "Command-scoped registrations cannot use terminal file handles",

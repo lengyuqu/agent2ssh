@@ -12,7 +12,13 @@ const MAX_RECORDS: usize = 128;
 const SOURCE: &str = "native-remote";
 
 #[derive(Default)]
-pub(super) struct Streams(AsyncMutex<HashMap<Uuid, Arc<AsyncMutex<Record>>>>);
+pub(super) struct Streams(AsyncMutex<HashMap<Uuid, Arc<Slot>>>);
+
+#[derive(Default)]
+struct Slot {
+    record: Arc<AsyncMutex<Record>>,
+    track: Transfer,
+}
 
 #[derive(Deserialize)]
 pub(crate) struct Request {
@@ -30,6 +36,7 @@ enum Operation {
         replace: bool,
         size: Option<u64>,
         expected_route: ExpectedRoute,
+        expected_version: Option<VersionHint>,
     },
     Status,
     Pause,
@@ -45,6 +52,28 @@ enum Operation {
         sha256: Option<String>,
     },
     Verify,
+}
+
+#[derive(Deserialize)]
+struct VersionHint {
+    size: Option<u64>,
+    modified_unix: Option<f64>,
+}
+
+impl VersionHint {
+    fn check(&self, current: FileStat) -> Result<()> {
+        let matches = self.size.is_none_or(|size| current.size == Some(size))
+            && self
+                .modified_unix
+                .is_none_or(|mtime| current.mtime.map(|value| value as f64) == Some(mtime));
+        if kind(&current) == EntryKind::Regular && matches {
+            Ok(())
+        } else {
+            Err(resume_rejected(
+                "the remote file changed after the directory listing",
+            ))
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -155,12 +184,21 @@ fn outcome_unknown() -> Failure {
 fn transfer_error(error: anyhow::Error) -> Failure {
     if error.is::<Conflict>() || error.is::<ResumeRejected>() {
         conflict(format!("{error:#}"))
+    } else if error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|error| error.kind() == io::ErrorKind::Interrupted)
+    {
+        coded(
+            StatusCode::GONE,
+            "sftp_stream_paused",
+            "The transfer is paused.",
+        )
     } else {
         super::super::sftp_err(error)
     }
 }
 
-pub(super) fn check_route(
+pub(crate) fn check_route(
     attachment: &Attachment,
     expected: &ExpectedRoute,
 ) -> Result<(), Failure> {
@@ -177,7 +215,7 @@ pub(super) fn check_route(
     validate().map_err(|error| coded(StatusCode::CONFLICT, "route_changed", format!("{error:#}")))
 }
 
-fn canonical_path(sftp: &Sftp, path: &str) -> Result<(String, String)> {
+pub(crate) fn canonical_path(sftp: &Sftp, path: &str) -> Result<(String, String)> {
     validate_entry(path)?;
     let (parent, name) = path.rsplit_once('/').context("invalid file path")?;
     let parent = sftp.canonicalize(Path::new(if parent.is_empty() { "/" } else { parent }))?;
@@ -186,7 +224,7 @@ fn canonical_path(sftp: &Sftp, path: &str) -> Result<(String, String)> {
 }
 
 impl Streams {
-    async fn acquire(&self, id: Uuid, begin: bool) -> Result<Arc<AsyncMutex<Record>>, Failure> {
+    async fn acquire(&self, id: Uuid, begin: bool) -> Result<Arc<Slot>, Failure> {
         let mut records = self.0.lock().await;
         if let Some(record) = records.get(&id) {
             return Ok(record.clone());
@@ -198,7 +236,7 @@ impl Streams {
             let oldest = records
                 .iter()
                 .filter_map(|(id, record)| {
-                    let value = record.try_lock().ok()?;
+                    let value = record.record.try_lock().ok()?;
                     value.completed_at.map(|finished| (*id, finished))
                 })
                 .min_by_key(|(_, finished)| *finished);
@@ -211,7 +249,7 @@ impl Streams {
             };
             records.remove(&id);
         }
-        let record = Arc::new(AsyncMutex::new(Record::default()));
+        let record = Arc::new(Slot::default());
         records.insert(id, record.clone());
         Ok(record)
     }
@@ -229,21 +267,25 @@ pub(crate) async fn handle(
     require_admin(&auth)?;
     let attachment = attachment(&state, &auth, terminal).await?;
     let id = request.transfer_id;
-    let record = attachment
+    let slot = attachment
         .client_streams
         .acquire(id, matches!(request.operation, Operation::Begin { .. }))
         .await?;
+    if matches!(request.operation, Operation::Pause) {
+        slot.track.cancelled.store(true, Ordering::SeqCst);
+    }
 
     // A detached worker keeps a request's offset and publication receipt even
     // when its HTTP client disappears after sending the request.
     tokio::spawn(async move {
-        let mut record = record.lock_owned().await;
+        let mut record = slot.record.clone().lock_owned().await;
         if let Operation::Begin {
             direction,
             path,
             replace,
             size,
             expected_route,
+            expected_version,
         } = request.operation
         {
             if record.started.is_some() {
@@ -285,8 +327,14 @@ pub(crate) async fn handle(
                     &attachment.profile.name,
                     &command,
                 )?;
-                let outcome = attachment
-                    .with_advanced_sftp(|sftp| begin(sftp, id, direction, &path, size, replace));
+                let outcome = attachment.with_advanced_sftp(|sftp| {
+                    check_cancelled(&slot.track)?;
+                    let (_, canonical) = canonical_path(sftp, &path)?;
+                    if let Some(expected) = expected_version {
+                        expected.check(source_stat(sftp, Path::new(&canonical))?)?;
+                    }
+                    begin(sftp, id, direction, &path, size, replace, &slot.track)
+                });
                 if let Err(error) = &outcome {
                     append_operation_audit(
                         &preflight.source,
@@ -328,7 +376,7 @@ pub(crate) async fn handle(
             let started = record.started.as_mut().ok_or_else(unavailable)?;
             check_route(&attachment, &started.expected_route)?;
             let was_finished = started.outcome == Outcome::Finished;
-            let reply = started.run(&attachment, request.operation);
+            let reply = started.run(&attachment, &slot.track, request.operation);
             if !was_finished && started.outcome == Outcome::Finished {
                 append_operation_audit(
                     &started.preflight.source,
@@ -358,14 +406,15 @@ fn begin(
     path: &str,
     size: Option<u64>,
     replace: bool,
+    track: &Transfer,
 ) -> Result<(String, u64, Contents)> {
     let (parent, canonical) = canonical_path(sftp, path)?;
     let target = Path::new(&canonical);
     match direction {
         Direction::Upload => {
             let total = size.context("upload size is required")?;
-            let destination =
-                remote_destination_version(sftp, target, replace, &Transfer::default())?;
+            let destination = remote_destination_version(sftp, target, replace, track)?;
+            check_cancelled(track)?;
             let stage = format!(
                 "{}/.agent2ssh-client-{id}.part",
                 parent.trim_end_matches('/')
@@ -412,11 +461,17 @@ impl Started {
         })
     }
 
-    fn run(&mut self, attachment: &Attachment, operation: Operation) -> Result<Value, Failure> {
+    fn run(
+        &mut self,
+        attachment: &Attachment,
+        track: &Transfer,
+        operation: Operation,
+    ) -> Result<Value, Failure> {
         if matches!(operation, Operation::Status) {
             return Ok(self.reply());
         }
         if matches!(operation, Operation::Pause) {
+            track.cancelled.store(true, Ordering::SeqCst);
             self.paused = true;
             return Ok(self.reply());
         }
@@ -443,7 +498,15 @@ impl Started {
                 "The transfer is paused.",
             ));
         }
-        let result = attachment.with_advanced_sftp(|sftp| self.step(attachment, sftp, operation));
+        if matches!(operation, Operation::Resume) {
+            track.cancelled.store(false, Ordering::SeqCst);
+        }
+        let result = attachment.with_advanced_sftp(|sftp| {
+            if !matches!(operation, Operation::Verify) {
+                check_cancelled(track)?;
+            }
+            self.step(attachment, sftp, track, operation)
+        });
         if self.outcome == Outcome::PublicationUnknown {
             return Err(outcome_unknown());
         }
@@ -454,6 +517,7 @@ impl Started {
         &mut self,
         attachment: &Attachment,
         sftp: &Sftp,
+        track: &Transfer,
         operation: Operation,
     ) -> Result<Value> {
         let (_, canonical) = canonical_path(sftp, &self.requested)?;
@@ -540,7 +604,7 @@ impl Started {
                 check_stage(sftp, Path::new(stage), self.offset)?;
                 ensure_destination(
                     destination,
-                    remote_destination_version(sftp, target, *replace, &Transfer::default())?,
+                    remote_destination_version(sftp, target, *replace, track)?,
                 )?;
                 self.paused = false;
                 self.resumed_from = self.offset;
@@ -565,7 +629,6 @@ impl Started {
                     sha256.as_deref() == Some(&expected),
                     "upload digest does not match the staged receipt"
                 );
-                let track = Transfer::default();
                 agent2ssh::core::with_sftp_destination_lock(
                     &attachment.profile,
                     sftp,
@@ -577,12 +640,12 @@ impl Started {
                         let path = Path::new(stage);
                         check_stage(sftp, path, self.total)?;
                         let reader = sftp.open(path)?;
-                        if digest_reader(reader, &track)? != expected {
+                        if digest_reader(reader, track)? != expected {
                             return Err(resume_rejected("staged upload content changed"));
                         }
                         ensure_destination(
                             destination,
-                            remote_destination_version(sftp, target, *replace, &track)?,
+                            remote_destination_version(sftp, target, *replace, track)?,
                         )?;
                         let mut output =
                             sftp.open_mode(path, OpenFlags::WRITE, 0, OpenType::File)?;
@@ -605,6 +668,7 @@ impl Started {
                                 "execution gate paused before publication",
                             ));
                         }
+                        check_cancelled(track)?;
                         self.outcome = Outcome::PublicationUnknown;
                         if *replace {
                             sftp.replace_file(path, target)?;
