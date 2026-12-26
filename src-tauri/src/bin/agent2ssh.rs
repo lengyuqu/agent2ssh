@@ -574,6 +574,63 @@ enum ContainerCommands {
         #[arg(long, value_name = "RUNTIME")]
         runtime: Option<String>,
     },
+    /// Re-verify a captured container target and request the system terminal to
+    /// open its interactive shell (not a captured /local-exec request)
+    Open {
+        /// Platform captured from discovery
+        #[arg(long, value_enum, value_name = "PLATFORM")]
+        platform: ContainerOpenPlatform,
+        /// Exact context captured from discovery (local for local runtimes)
+        #[arg(long, value_name = "CONTEXT")]
+        context: String,
+        /// Stable target id captured from discovery
+        #[arg(long = "target-id", value_name = "ID")]
+        target_id: String,
+        /// Container id (Docker/wslc/Apple) or pod name (Kubernetes)
+        #[arg(long = "container-id", value_name = "ID")]
+        container_id: String,
+        /// Exact Kubernetes namespace (required for k8s; never defaulted)
+        #[arg(long, value_name = "NAMESPACE")]
+        namespace: Option<String>,
+        /// Opaque instance identity captured from discovery: Kubernetes pod
+        /// metadata.uid or Apple container creationDate (optional)
+        #[arg(long = "instance-id", value_name = "ID")]
+        instance_id: Option<String>,
+        /// Exec binary path captured from discovery
+        #[arg(long = "exec-binary", value_name = "PATH")]
+        exec_binary: String,
+        /// One captured exec argv element; repeat in order (pass --exec-arg=VALUE
+        /// when VALUE starts with a dash)
+        #[arg(long = "exec-arg", value_name = "ARG", allow_hyphen_values = true)]
+        exec_args: Vec<String>,
+        /// Output one JSON result object (protocol 1)
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Platform ids accepted by `containers open --platform`.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum ContainerOpenPlatform {
+    #[value(name = "docker")]
+    Docker,
+    #[value(name = "wslc")]
+    Wslc,
+    #[value(name = "apple")]
+    Apple,
+    #[value(name = "k8s")]
+    K8s,
+}
+
+impl From<ContainerOpenPlatform> for agent2ssh::ContainerPlatform {
+    fn from(value: ContainerOpenPlatform) -> Self {
+        match value {
+            ContainerOpenPlatform::Docker => Self::Docker,
+            ContainerOpenPlatform::Wslc => Self::Wslc,
+            ContainerOpenPlatform::Apple => Self::Apple,
+            ContainerOpenPlatform::K8s => Self::K8s,
+        }
+    }
 }
 
 /// A key algorithm the CLI accepts. Deliberately a clap enum rather than a
@@ -4292,6 +4349,30 @@ async fn async_main() -> Result<()> {
                     );
                 }
             }
+            ContainerCommands::Open {
+                platform,
+                context,
+                target_id,
+                container_id,
+                namespace,
+                instance_id,
+                exec_binary,
+                exec_args,
+                json,
+            } => {
+                let request = agent2ssh::container_terminal::ContainerOpenRequest {
+                    platform: platform.into(),
+                    context,
+                    target_id,
+                    container_id,
+                    namespace,
+                    instance_id,
+                    exec_binary,
+                    exec_args,
+                };
+                let outcome = agent2ssh::container_terminal::open_container_target(&request);
+                print_container_open_outcome(json, &request, outcome)?;
+            }
         },
         Commands::Keys { command } => match command {
             KeyCommands::Algorithm { name, json } => {
@@ -6129,6 +6210,65 @@ fn truncate_cell(value: &str, width: usize) -> String {
 /// Print discovered container targets as a table, or explain why the list is
 /// empty. The empty case lists every runtime with its state, so "no containers
 /// running" is distinguishable from "no runtime installed".
+/// Print `containers open` as either a JSON envelope (protocol 1) or a single
+/// human line, and exit 1 on any refusal or failure. On success it says only
+/// that the terminal request was handed off; it never claims a shell entered
+/// the container.
+fn print_container_open_outcome(
+    json: bool,
+    request: &agent2ssh::container_terminal::ContainerOpenRequest,
+    outcome: Result<
+        agent2ssh::container_terminal::ContainerOpenReceipt,
+        agent2ssh::container_terminal::ContainerOpenError,
+    >,
+) -> Result<()> {
+    use std::io::Write;
+    let (ok, code, message, target) = match outcome {
+        Ok(receipt) => (
+            true,
+            "launch_requested",
+            format!(
+                "Requested the system terminal to open container '{}'. This only hands the request to the terminal; it does not confirm that a shell started inside the container.",
+                receipt.target.container_name
+            ),
+            Some(receipt.target),
+        ),
+        Err(error) => (false, error.code.as_str(), error.message, None),
+    };
+    if json {
+        let mut payload = serde_json::json!({
+            "protocol": 1,
+            "ok": ok,
+            "code": code,
+            "message": message,
+        });
+        if let Some(target) = &target {
+            payload["terminal"] = serde_json::json!("Terminal.app");
+            payload["target"] = serde_json::to_value(target)?;
+        } else {
+            payload["request"] = serde_json::json!({
+                "platform": request.platform.id(),
+                "context": &request.context,
+                "target_id": &request.target_id,
+                "container_id": &request.container_id,
+                "namespace": &request.namespace,
+                "instance_id": &request.instance_id,
+            });
+        }
+        println!("{}", serde_json::to_string(&payload)?);
+    } else if ok {
+        println!("{message}");
+    } else {
+        eprintln!("{message}");
+    }
+    std::io::stdout().flush().ok();
+    std::io::stderr().flush().ok();
+    if !ok {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 fn print_container_targets(targets: &[agent2ssh::ContainerDiscoveryTarget]) {
     if !targets.is_empty() {
         println!(

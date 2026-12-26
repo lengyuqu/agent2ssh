@@ -47,6 +47,11 @@ struct ContainerDiscoveryTarget: Decodable, Identifiable, Equatable, Sendable {
     let execArgs: [String]
     let execBinary: String
     let namespace: String?
+    /// Opaque instance identity used to notice a same-name replacement:
+    /// Kubernetes pod `metadata.uid` or Apple `configuration.creationDate`
+    /// (Apple container names are ids and can be reused). Absent for Docker
+    /// and wslc, whose immutable container id is already in the target id.
+    let instanceId: String?
 
     /// The copyable exec command, quoted for a POSIX shell. The client only
     /// puts this on the clipboard; it never executes it.

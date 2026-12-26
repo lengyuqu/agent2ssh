@@ -20,6 +20,7 @@ final class ContainerStore {
     }
 
     @ObservationIgnored private var service: (any ContainerService)?
+    @ObservationIgnored private var launcher: (any ContainerTerminalLaunching)?
     private(set) var revision: UUID?
     private(set) var capabilities: Set<String> = []
     @ObservationIgnored private(set) var epoch = UUID()
@@ -46,6 +47,17 @@ final class ContainerStore {
     private(set) var pendingStart: ContainerStartPlan?
     private(set) var notice: String?
     private(set) var actionError: String?
+
+    /// F43: the target whose terminal request is currently in flight. Non-nil
+    /// disables every "open in terminal" action, so a double click cannot
+    /// spawn two discovery/launch helpers or two Terminal windows.
+    private(set) var launchingTargetID: String?
+    /// Honest feedback after the helper confirmed the handoff to Terminal.app:
+    /// only "requested", never "entered the container".
+    private(set) var launchNotice: String?
+    /// Last refusal/failure reason for opening a terminal; kept alongside the
+    /// copyable command so the user can still fall back to a manual copy.
+    private(set) var launchError: String?
 
     /// Filter selection: `"auto"` lets the daemon pick; otherwise a runtime id.
     var runtimeFilter = "auto"
@@ -104,6 +116,12 @@ final class ContainerStore {
 
     // MARK: Binding
 
+    /// The macOS adapter is app-scoped and survives daemon re-binds; only the
+    /// daemon-derived discovery state is cleared on a generation change.
+    func bindLauncher(_ launcher: (any ContainerTerminalLaunching)?) {
+        self.launcher = launcher
+    }
+
     func bind(_ service: (any ContainerService)?, revision: UUID?, capabilities: Set<String>) {
         guard let service, let revision else {
             if self.service != nil || self.revision != nil { clearInstanceState() }
@@ -145,6 +163,9 @@ final class ContainerStore {
         pendingStart = nil
         notice = nil
         actionError = nil
+        launchingTargetID = nil
+        launchNotice = nil
+        launchError = nil
         runtimeFilter = "auto"
         includeStopped = false
         searchText = ""
@@ -323,6 +344,85 @@ final class ContainerStore {
                 await loadRuntimes(force: true)
             }
             return true
+        }
+    }
+
+    // MARK: Open in Terminal (F43)
+
+    /// Request Terminal.app to open the clicked container's interactive shell.
+    ///
+    /// The target snapshot is captured here; the bundled CLI then re-discovers
+    /// and re-verifies the exact target before launching. Only one request may
+    /// be in flight, and a late result from an old daemon epoch is dropped.
+    func openInTerminal(_ target: ContainerDiscoveryTarget) async {
+        guard supported, bound, state == .ready else {
+            launchNotice = nil
+            launchError = L("当前没有可用的容器列表，未请求打开终端。")
+            return
+        }
+        guard launchingTargetID == nil else { return }
+        guard let launcher else {
+            launchNotice = nil
+            launchError = L("无法打开终端：随包 CLI 适配器未绑定。未请求打开终端；仍可手动复制 exec 命令。")
+            return
+        }
+        let request = ContainerTerminalRequest(target: target)
+        if let issue = request.validationIssue {
+            launchNotice = nil
+            launchError = L("无法可靠识别该容器目标：\(issue)。未请求打开终端；仍可手动复制 exec 命令。")
+            return
+        }
+        let planEpoch = epoch
+        let name = target.containerName
+        launchingTargetID = target.id
+        launchNotice = nil
+        launchError = nil
+        defer {
+            if planEpoch == epoch { launchingTargetID = nil }
+        }
+        let result = await launcher.openInTerminal(request)
+        guard planEpoch == epoch else {
+            // The daemon instance changed while the helper was running. This
+            // result belongs to the previous generation; do not write its
+            // notice/error into the new state.
+            return
+        }
+        switch result {
+        case .success:
+            launchError = nil
+            launchNotice = L("已请求在 Terminal.app 中打开 \(name)。这只表示打开请求已交给系统终端，不代表已进入容器；请在终端窗口检查。")
+        case .failure(let failure):
+            launchNotice = nil
+            launchError = Self.launchFailureMessage(failure, name: name)
+        }
+    }
+
+    private static func launchFailureMessage(_ failure: ContainerTerminalFailure,
+                                             name: String) -> String {
+        let detail = failure.detail.isEmpty ? L("无附加信息") : failure.detail
+        switch failure.kind {
+        case .helperMissing:
+            return L("无法打开 \(name)：随包 CLI 缺失或不可执行（\(detail)）。未请求打开终端；仍可手动复制 exec 命令。")
+        case .helperIncompatible:
+            return L("无法打开 \(name)：随包 CLI 不兼容（\(detail)）。未请求打开终端；请使用匹配的应用构建，或手动复制 exec 命令。")
+        case .runtimeUnavailable:
+            return L("无法打开 \(name)：容器运行时不可用（\(detail)）。未请求打开终端；请刷新列表或启动运行时服务后重试。")
+        case .targetMissing:
+            return L("无法打开 \(name)：目标已停止、消失或已重建（\(detail)）。未请求打开终端；请刷新列表后重新选择，并核对没有同名的新容器。")
+        case .targetNotRunning:
+            return L("无法打开 \(name)：目标当前未在运行（\(detail)）。未请求打开终端；请启动容器并刷新列表。")
+        case .targetChanged:
+            return L("无法打开 \(name)：目标与列表所见不一致（\(detail)）。为避免进入错误目标，未请求打开终端；请刷新后重试。")
+        case .targetRecreated:
+            return L("无法打开 \(name)：同名目标已被重建（\(detail)）。为避免进入新容器，未请求打开终端；请刷新列表后重新选择。")
+        case .invalidTarget:
+            return L("无法可靠识别 \(name)：\(detail)。未请求打开终端；仍可手动复制 exec 命令。")
+        case .invalidArgv:
+            return L("无法打开 \(name)：启动参数未通过校验（\(detail)）。未请求打开终端；仍可复制命令手动检查。")
+        case .terminalLaunchFailed:
+            return L("无法打开 \(name)：Terminal.app 启动失败（\(detail)）。未请求打开终端；可复制 exec 命令后在终端中手动运行。")
+        case .protocolViolation, .processFailed:
+            return L("无法打开 \(name)：随包 CLI 调用失败（\(detail)）。未请求打开终端；仍可手动复制 exec 命令。")
         }
     }
 }

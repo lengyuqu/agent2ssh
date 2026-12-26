@@ -48,19 +48,26 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     private func writeCommandImage(_ text: String, pasteboard: NSPasteboard) -> Bool {
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font, .foregroundColor: palette.foregroundNSColor
-        ]
-        let content = NSAttributedString(string: text, attributes: attributes)
+        // Only the redacted text enters the image. Let Ghostty wrap it with
+        // the same tab stops and wide-cell rules as the interactive pane.
         let width = min(CGFloat(1024), max(280, bounds.width))
-        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
-        let measured = content.boundingRect(with: NSSize(width: width - 32, height: .greatestFiniteMagnitude), options: options)
-        let height = ceil(measured.height) + 32
-        guard height <= 4096 else { return false }
-        let image = NSImage(size: NSSize(width: width, height: max(height, 48)), flipped: false) { rect in
-            self.palette.backgroundNSColor.setFill()
+        let columns = Int((width - 32) / cellWidth)
+        let maxRows = Int((4096 - 32) / cellHeight)
+        let model = GhosttyTerminalModel(cols: UInt16(columns), rows: UInt16(maxRows))
+        let plain = text.unicodeScalars.filter {
+            $0 == "\n" || $0 == "\t" || !CharacterSet.controlCharacters.contains($0)
+        }
+        model.feed(String(plain).replacingOccurrences(of: "\n", with: "\r\n"))
+        let rows = Int(model.value(GHOSTTY_TERMINAL_DATA_CURSOR_Y, UInt16(0))) + 1
+        let scrollbar = model.value(GHOSTTY_TERMINAL_DATA_SCROLLBAR, GhosttyTerminalScrollbar())
+        guard scrollbar.total <= maxRows else { return false }
+        let frame = model.frame()
+        let renderer = TerminalRenderer(metrics: metrics, palette: palette, origin: NSPoint(x: 16, y: 16))
+        let height = CGFloat(rows) * cellHeight + 32
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: true) { rect in
+            renderer.palette.backgroundNSColor.setFill()
             rect.fill()
-            content.draw(with: rect.insetBy(dx: 16, dy: 16), options: options)
+            renderer.draw(frame, in: rect)
             return true
         }
         guard let tiff = image.tiffRepresentation,
@@ -119,16 +126,17 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     private var selectionDrag = false
     private var remoteDrag = false
     private var scrollRemainder: CGFloat = 0
-    private var lastScale: CGFloat = 0
 
     /// Font size and color palette follow AppearancePreferences (PM26) and
     /// are re-applied live without touching the SSH session or PTY contents.
     private var metrics = TerminalMetrics(size: AppearanceLimits.defaultFontSize)
     private var palette = TerminalPalette.dark
-    private var lastCellWidth: CGFloat = 0
-    private var lastCellHeight: CGFloat = 0
+    private var lastPixelWidth: UInt32 = 0
+    private var lastPixelHeight: UInt32 = 0
+    private var renderer: TerminalRenderer {
+        TerminalRenderer(metrics: metrics, palette: palette, origin: NSPoint(x: leftInset, y: inset))
+    }
     private var font: NSFont { metrics.regular }
-    private var boldFont: NSFont { metrics.bold }
     private var cellWidth: CGFloat { metrics.cellWidth }
     private var cellHeight: CGFloat { metrics.cellHeight }
     private let inset: CGFloat = 8
@@ -166,17 +174,23 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     /// recomputes the grid and lets the existing WS resize path notify the
     /// remote PTY; the SSH connection and shell are untouched.
     private func applyAppearance() {
-        let nextMetrics = TerminalMetrics(size: AppearancePreferences.shared.terminalFontSize)
-        let nextPalette = AppearancePreferences.shared.palette()
-        let paletteChanged = nextPalette != palette
-        metrics = nextMetrics
-        palette = nextPalette
-        if paletteChanged {
-            terminal.setColors(background: nextPalette.ghosttyBackground,
-                               foreground: nextPalette.ghosttyForeground)
+        let prefs = AppearancePreferences.shared
+        let nextPalette = prefs.palette()
+        if palette != nextPalette {
+            palette = nextPalette
+            terminal.setPalette(palette)
         }
-        updateSize()
+        updateMetrics()
         refresh()
+    }
+
+    private func updateMetrics() {
+        let prefs = AppearancePreferences.shared
+        let scale = window?.backingScaleFactor ?? 1
+        guard metrics.size != prefs.terminalFontSize || metrics.fontID != prefs.terminalFontID ||
+              metrics.scale != scale else { return }
+        metrics = prefs.terminalMetrics(scale: scale)
+        updateSize()
     }
 
     func feed(_ data: Data) {
@@ -214,22 +228,20 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        updateSize()
+        updateMetrics()
+        refresh()
     }
 
     private func updateSize() {
         guard bounds.width >= leftInset + inset + cellWidth, bounds.height >= inset * 2 + cellHeight else { return }
         let cols = UInt16(clamping: Int((bounds.width - leftInset - inset) / cellWidth))
         let rows = UInt16(clamping: Int((bounds.height - 2 * inset) / cellHeight))
-        let scale = window?.backingScaleFactor ?? 1
         let dimensions = (Int(cols), Int(rows))
-        guard terminalDimensions != dimensions || lastScale != scale
-                || lastCellWidth != cellWidth || lastCellHeight != cellHeight else { return }
-        lastScale = scale
-        lastCellWidth = cellWidth
-        lastCellHeight = cellHeight
-        terminal.resize(cols: cols, rows: rows, cellWidth: UInt32(cellWidth * scale),
-                        cellHeight: UInt32(cellHeight * scale))
+        guard terminalDimensions != dimensions || lastPixelWidth != metrics.pixelWidth ||
+                lastPixelHeight != metrics.pixelHeight else { return }
+        lastPixelWidth = metrics.pixelWidth
+        lastPixelHeight = metrics.pixelHeight
+        terminal.resize(cols: cols, rows: rows, cellWidth: metrics.pixelWidth, cellHeight: metrics.pixelHeight)
         if terminalDimensions != dimensions {
             terminalDimensions = dimensions
             resizePTY(dimensions.0, dimensions.1)
@@ -253,8 +265,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     private func box(x: Int, y: Int) -> NSRect {
-        NSRect(x: leftInset + CGFloat(x) * cellWidth, y: inset + CGFloat(y) * cellHeight,
-               width: cellWidth, height: cellHeight)
+        renderer.box(x: x, y: y)
     }
 
     private func cursorBox(_ frame: TerminalFrame) -> NSRect {
@@ -287,67 +298,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             }
         }
 
-        for (y, row) in frame.grid.enumerated() {
-            let rowRect = box(x: 0, y: y)
-            guard rowRect.minY < damage.maxY, rowRect.maxY > damage.minY else { continue }
-            // Paint backgrounds first so a wide glyph can occupy its trailing cell.
-            for (x, cell) in row.enumerated() {
-                let inverse = cell.style & (1 << 4) != 0
-                if cell.selected || inverse || cell.background != nil {
-                    let background = cell.selected ? palette.selectionBackgroundNSColor
-                        : inverse ? cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
-                        : cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
-                    background.setFill()
-                    box(x: x, y: y).fill()
-                }
-            }
-            // Highlight rules tint matched cells in the rendering layer only.
-            if !compiledHighlights.isEmpty {
-                let colors = TerminalHighlightMatcher.colors(cells: row, compiled: compiledHighlights)
-                for (column, color) in colors.sorted(by: { $0.key < $1.key }) {
-                    guard column >= 0, column < row.count else { continue }
-                    let span = row[column].width == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1
-                    NSColor(srgbRed: color.red, green: color.green, blue: color.blue, alpha: 0.42).setFill()
-                    NSRect(x: leftInset + CGFloat(column) * cellWidth, y: rowRect.minY,
-                           width: cellWidth * CGFloat(span), height: cellHeight).fill()
-                }
-            }
-            for (x, cell) in row.enumerated() where !cell.text.isEmpty && cell.style & (1 << 5) == 0 {
-                let inverse = cell.style & (1 << 4) != 0
-                let cellBackground = inverse ? cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
-                    : cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
-                let rawForeground = cell.selected ? palette.selectionForegroundNSColor
-                    : inverse ? cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
-                    : cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
-                var foreground = cell.selected ? rawForeground
-                    : palette.adjustedForeground(rawForeground, against: cellBackground)
-                if cell.style & (1 << 2) != 0 { foreground = foreground.withAlphaComponent(0.6) }
-                var face = cell.style & 1 != 0 ? boldFont : font
-                if cell.style & (1 << 1) != 0 {
-                    face = NSFontManager.shared.convert(face, toHaveTrait: .italicFontMask)
-                }
-                var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: foreground]
-                let underline = (cell.style >> 8) & 7
-                if underline != 0 {
-                    attributes[.underlineStyle] = underline == 2
-                        ? NSUnderlineStyle.double.rawValue : NSUnderlineStyle.single.rawValue
-                }
-                if cell.style & (1 << 6) != 0 {
-                    attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-                }
-                var rect = box(x: x, y: y)
-                if cell.width == GHOSTTY_CELL_WIDE_WIDE { rect.size.width *= 2 }
-                if cell.style & (1 << 7) != 0 {
-                    foreground.setFill()
-                    NSRect(x: rect.minX, y: rect.minY + 1, width: rect.width, height: 1).fill()
-                }
-                NSGraphicsContext.saveGraphicsState()
-                rect.clip()
-                (cell.text as NSString).draw(at: NSPoint(x: rect.minX, y: rect.minY + 1),
-                                             withAttributes: attributes)
-                NSGraphicsContext.restoreGraphicsState()
-            }
-        }
+        renderer.draw(frame, in: damage, highlights: compiledHighlights)
 
         for marker in frame.commandRanges {
             if let row = marker.headerRow, case let .folded(hiddenRows) = marker.foldState {
@@ -357,7 +308,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
         let cursor = cursorBox(frame)
         if frame.cursorInViewport && frame.cursorVisible {
-            let color = palette.cursorNSColor
+            let color = frame.cursorColor.map(NSColor.init(terminalRGB:)) ?? palette.cursorNSColor
             color.setFill()
             if window?.isKeyWindow == true && window?.firstResponder === self {
                 switch frame.cursorStyle {
@@ -386,9 +337,11 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             ])
             if preeditSelection.location < overlay.length {
                 let range = NSIntersectionRange(preeditSelection, NSRange(location: 0, length: overlay.length))
-                overlay.addAttribute(.backgroundColor, value: palette.selectionBackgroundNSColor, range: range)
+                overlay.addAttributes([.backgroundColor: palette.selectionBackgroundNSColor,
+                                       .foregroundColor: palette.selectionForegroundNSColor], range: range)
             }
-            overlay.draw(at: cursor.origin)
+            let y = cursor.minY + metrics.baseline - font.ascender
+            overlay.draw(at: NSPoint(x: cursor.minX, y: y))
         }
     }
 
@@ -418,14 +371,14 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let last = cells.lastIndex { !$0.text.isEmpty || $0.background != nil ||
             $0.width == GHOSTTY_CELL_WIDE_SPACER_TAIL } ?? -1
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: max(9, font.pointSize - 2), weight: .medium),
+            .font: font,
             .foregroundColor: palette.foregroundNSColor
         ]
         let title = NSAttributedString(string: foldedLabel(count), attributes: attributes)
         let size = title.size()
         let x = box(x: last + 1, y: row).minX + 8
         guard x + size.width + 12 <= bounds.width - inset else { return }
-        let y = box(x: 0, y: row).midY - size.height / 2
+        let y = box(x: 0, y: row).minY + metrics.baseline - font.ascender
         let rect = NSRect(x: x, y: y, width: size.width + 12, height: size.height)
         palette.foregroundNSColor.withAlphaComponent(0.12).setFill()
         NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
@@ -434,6 +387,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        updateMetrics()
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
         center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
@@ -548,13 +502,13 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
     private func sendMouse(_ event: NSEvent, action: GhosttyMouseAction, button: GhosttyMouseButton) {
         let point = convert(event.locationInWindow, from: nil)
-        let scale = window?.backingScaleFactor ?? 1
+        let scale = metrics.scale
         var size = GhosttyMouseEncoderSize()
         ghostty_sized_init(&size, MemoryLayout<GhosttyMouseEncoderSize>.size)
         size.screen_width = UInt32(bounds.width * scale)
         size.screen_height = UInt32(bounds.height * scale)
-        size.cell_width = UInt32(cellWidth * scale)
-        size.cell_height = UInt32(cellHeight * scale)
+        size.cell_width = metrics.pixelWidth
+        size.cell_height = metrics.pixelHeight
         size.padding_left = UInt32(leftInset * scale)
         size.padding_top = UInt32(inset * scale)
         size.padding_right = size.screen_width - min(size.screen_width,
@@ -571,17 +525,27 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         if !report.isEmpty { (sendUserControl ?? sendUserInput)(report) }
     }
 
+    /// Both selection and OSC 8 hit testing use the post-fold screen mapping.
+    func screenPoint(at location: NSPoint, clamp: Bool = false) -> GhosttyPointCoordinate? {
+        let rows = snapshot().screenRows
+        guard !rows.isEmpty else { return nil }
+        let col = Int(floor((location.x - leftInset) / cellWidth))
+        let row = Int(floor((location.y - inset) / cellHeight))
+        if !clamp && (!rows.indices.contains(row) || col < 0 || col >= terminalDimensions.cols) { return nil }
+        let x = min(max(0, col), terminalDimensions.cols - 1)
+        let y = min(max(0, row), rows.count - 1)
+        return .init(x: UInt16(x), y: UInt32(rows[y]))
+    }
+
     private func select(with event: NSEvent, type: GhosttySelectionGestureEventType) {
         let location = convert(event.locationInWindow, from: nil)
-        let rows = snapshot().screenRows
-        guard !rows.isEmpty else { return }
-        let col = max(0, min(terminalDimensions.cols - 1, Int((location.x - leftInset) / cellWidth)))
-        let row = max(0, min(rows.count - 1, Int((location.y - inset) / cellHeight)))
-        terminal.selectionEvent(type, at: .init(x: UInt16(col), y: UInt32(rows[row])),
-            space: GHOSTTY_POINT_TAG_SCREEN, x: Double(location.x), y: Double(location.y),
+        guard let point = screenPoint(at: location, clamp: true) else { return }
+        let scale = metrics.scale
+        terminal.selectionEvent(type, at: point,
+            space: GHOSTTY_POINT_TAG_SCREEN, x: Double(location.x * scale), y: Double(location.y * scale),
             geometry: .init(columns: UInt32(terminalDimensions.cols),
-                cell_width: UInt32(cellWidth), padding_left: UInt32(leftInset),
-                screen_height: UInt32(max(1, bounds.height))),
+                cell_width: metrics.pixelWidth, padding_left: UInt32(leftInset * scale),
+                screen_height: UInt32(max(1, bounds.height * scale))),
             timestamp: UInt64(event.timestamp * 1_000_000_000),
             repeatInterval: UInt64(NSEvent.doubleClickInterval * 1_000_000_000))
         refresh()
@@ -872,12 +836,5 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         actualRange?.pointee = range
         guard let window else { return .zero }
         return window.convertToScreen(convert(cursorBox(snapshot()), to: nil))
-    }
-}
-
-private extension NSColor {
-    convenience init(terminalRGB: GhosttyColorRgb) {
-        self.init(srgbRed: CGFloat(terminalRGB.r) / 255, green: CGFloat(terminalRGB.g) / 255,
-                  blue: CGFloat(terminalRGB.b) / 255, alpha: 1)
     }
 }

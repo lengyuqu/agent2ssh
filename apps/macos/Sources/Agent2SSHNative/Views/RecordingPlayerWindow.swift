@@ -20,9 +20,6 @@ final class ReplayTerminalView: NSView {
     /// requests. Font size and palette changes never alter recorded content.
     private var metrics = TerminalMetrics(size: AppearanceLimits.defaultFontSize)
     private var palette = TerminalPalette.dark
-    private var font: NSFont { metrics.regular }
-    private var boldFont: NSFont { metrics.bold }
-    private var cellWidth: CGFloat { metrics.cellWidth }
     private var cellHeight: CGFloat { metrics.cellHeight }
     private let inset: CGFloat = 8
 
@@ -50,22 +47,31 @@ final class ReplayTerminalView: NSView {
     @objc private func appearanceDidChange() { applyAppearance() }
 
     private func applyAppearance() {
-        let nextMetrics = TerminalMetrics(size: AppearancePreferences.shared.terminalFontSize)
+        let nextMetrics = AppearancePreferences.shared.terminalMetrics(scale: window?.backingScaleFactor ?? 1)
         let nextPalette = AppearancePreferences.shared.palette()
-        let metricsChanged = nextMetrics != metrics
+        let metricsChanged = nextMetrics.pixelWidth != metrics.pixelWidth || nextMetrics.pixelHeight != metrics.pixelHeight
         let paletteChanged = nextPalette != palette
         metrics = nextMetrics
         palette = nextPalette
         if paletteChanged {
-            terminal.setColors(background: nextPalette.ghosttyBackground,
-                               foreground: nextPalette.ghosttyForeground)
+            terminal.setPalette(nextPalette)
         }
         if metricsChanged {
             terminal.resize(cols: UInt16(clamping: dimensions.cols), rows: UInt16(clamping: dimensions.rows),
-                            cellWidth: UInt32(cellWidth), cellHeight: UInt32(cellHeight))
+                            cellWidth: metrics.pixelWidth, cellHeight: metrics.pixelHeight)
         }
         frameData = nil
         needsDisplay = true
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        applyAppearance()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyAppearance()
     }
 
     override var isFlipped: Bool { true }
@@ -79,6 +85,7 @@ final class ReplayTerminalView: NSView {
         terminal = GhosttyTerminalModel(cols: UInt16(clamping: safeCols),
                                         rows: UInt16(clamping: safeRows))
         dimensions = (safeCols, safeRows)
+        terminal.setPalette(palette)
         frameData = nil
         needsDisplay = true
     }
@@ -94,7 +101,7 @@ final class ReplayTerminalView: NSView {
         let safeCols = max(1, min(cols, 1000))
         let safeRows = max(1, min(rows, 1000))
         terminal.resize(cols: UInt16(clamping: safeCols), rows: UInt16(clamping: safeRows),
-                        cellWidth: UInt32(cellWidth), cellHeight: UInt32(cellHeight))
+                        cellWidth: metrics.pixelWidth, cellHeight: metrics.pixelHeight)
         dimensions = (safeCols, safeRows)
         frameData = nil
         needsDisplay = true
@@ -120,11 +127,6 @@ final class ReplayTerminalView: NSView {
 
     override func accessibilityValue() -> Any? { visibleText }
 
-    private func box(x: Int, y: Int) -> NSRect {
-        NSRect(x: inset + CGFloat(x) * cellWidth, y: inset + CGFloat(y) * cellHeight,
-               width: cellWidth, height: cellHeight)
-    }
-
     override func draw(_ dirtyRect: NSRect) {
         let damage = dirtyRect.intersection(bounds)
         guard !damage.isEmpty else { return }
@@ -132,63 +134,14 @@ final class ReplayTerminalView: NSView {
         defer { NSGraphicsContext.restoreGraphicsState() }
         bounds.clip()
         let frame = snapshot()
-        let defaultBackground = palette.backgroundNSColor
-        let defaultForeground = palette.foregroundNSColor
-        defaultBackground.setFill()
+        palette.backgroundNSColor.setFill()
         damage.fill()
-
-        for (y, row) in frame.grid.enumerated() {
-            let rowRect = box(x: 0, y: y)
-            guard rowRect.minY < damage.maxY, rowRect.maxY > damage.minY else { continue }
-            for (x, cell) in row.enumerated() {
-                let inverse = cell.style & (1 << 4) != 0
-                if inverse || cell.background != nil {
-                    let background = inverse
-                        ? cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
-                        : cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
-                    background.setFill()
-                    box(x: x, y: y).fill()
-                }
-            }
-            for (x, cell) in row.enumerated() where !cell.text.isEmpty && cell.style & (1 << 5) == 0 {
-                let inverse = cell.style & (1 << 4) != 0
-                let cellBackground = inverse ? cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
-                    : cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
-                let rawForeground = inverse
-                    ? cell.background.map(NSColor.init(terminalRGB:)) ?? defaultBackground
-                    : cell.foreground.map(NSColor.init(terminalRGB:)) ?? defaultForeground
-                var foreground = palette.adjustedForeground(rawForeground, against: cellBackground)
-                if cell.style & (1 << 2) != 0 { foreground = foreground.withAlphaComponent(0.6) }
-                var face = cell.style & 1 != 0 ? boldFont : font
-                if cell.style & (1 << 1) != 0 {
-                    face = NSFontManager.shared.convert(face, toHaveTrait: .italicFontMask)
-                }
-                var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: foreground]
-                let underline = (cell.style >> 8) & 7
-                if underline != 0 {
-                    attributes[.underlineStyle] = underline == 2
-                        ? NSUnderlineStyle.double.rawValue : NSUnderlineStyle.single.rawValue
-                }
-                if cell.style & (1 << 6) != 0 {
-                    attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-                }
-                var rect = box(x: x, y: y)
-                if cell.width == GHOSTTY_CELL_WIDE_WIDE { rect.size.width *= 2 }
-                if cell.style & (1 << 7) != 0 {
-                    foreground.setFill()
-                    NSRect(x: rect.minX, y: rect.minY + 1, width: rect.width, height: 1).fill()
-                }
-                NSGraphicsContext.saveGraphicsState()
-                rect.clip()
-                (cell.text as NSString).draw(at: NSPoint(x: rect.minX, y: rect.minY + 1),
-                                             withAttributes: attributes)
-                NSGraphicsContext.restoreGraphicsState()
-            }
-        }
+        let renderer = TerminalRenderer(metrics: metrics, palette: palette, origin: NSPoint(x: inset, y: inset))
+        renderer.draw(frame, in: damage)
 
         if frame.cursorInViewport && frame.cursorVisible {
-            let cursor = box(x: frame.cursorX, y: frame.cursorY)
-            let color = palette.cursorNSColor
+            let cursor = renderer.box(x: frame.cursorX, y: frame.cursorY)
+            let color = frame.cursorColor.map(NSColor.init(terminalRGB:)) ?? palette.cursorNSColor
             color.withAlphaComponent(0.7).setStroke()
             NSBezierPath(rect: cursor.insetBy(dx: 0.5, dy: 0.5)).stroke()
         }
@@ -451,13 +404,5 @@ final class RecordingPlayerCoordinator {
         controller?.close()
         controller = nil
         model = nil
-    }
-}
-
-
-private extension NSColor {
-    convenience init(terminalRGB: GhosttyColorRgb) {
-        self.init(srgbRed: CGFloat(terminalRGB.r) / 255, green: CGFloat(terminalRGB.g) / 255,
-                  blue: CGFloat(terminalRGB.b) / 255, alpha: 1)
     }
 }

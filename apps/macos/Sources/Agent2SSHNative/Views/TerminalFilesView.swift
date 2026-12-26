@@ -85,7 +85,7 @@ struct TerminalFilesView: View {
         // The overlay sits above the lists so the selection and scroll offset
         // underneath survive an open/close cycle untouched.
         .overlay {
-            if let request = files.preview.request {
+            if let request = files.preview.request, !workspace.remoteEditors.isPresented {
                 ZStack(alignment: .top) {
                     Rectangle().fill(.black.opacity(0.06))
                         .onTapGesture { closePreview() }
@@ -98,6 +98,22 @@ struct TerminalFilesView: View {
                 }
                 .transition(.opacity)
                 .accessibilityIdentifier("file-preview-overlay")
+            }
+            if let draft = workspace.remoteEditors.activeDraft {
+                RemoteEditorView(model: draft,
+                                 previewAllowed: editorPreviewAllowed(for: draft),
+                                 onPreview: editorPreviewAction(for: draft),
+                                 onDownload: editorDownloadAction(for: draft))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.background)
+                    .padding(6)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("remote-editor-overlay")
+            }
+        }
+        .onChange(of: workspace.remoteEditors.activeDraftID) { old, new in
+            if old != nil && new == nil {
+                focusedSide = .remote
             }
         }
         .task(id: remoteEnabled) {
@@ -301,6 +317,7 @@ struct TerminalFilesView: View {
                     .font(.caption)
                     .frame(minWidth: 50, idealWidth: 100, maxWidth: 115)
                     .accessibilityIdentifier("file-\(side.rawValue)-filter")
+                if side == .remote { editButton(browser: browser, enabled: sideEnabled) }
                 transferButton(side)
             }
             .buttonStyle(.borderless)
@@ -366,6 +383,7 @@ struct TerminalFilesView: View {
                 .focused($focusedSide, equals: side)
                 .onKeyPress(.space, phases: .down) { key in
                     guard key.modifiers.isEmpty, enabled, !files.preview.isPresented,
+                          !workspace.remoteEditors.isPresented,
                           (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
                     else { return .ignored }
                     openPreview(side)
@@ -532,6 +550,11 @@ struct TerminalFilesView: View {
                 Button(L("预览"), systemImage: "doc.text.magnifyingglass") { openPreview(side, entry: entry) }
                     .disabled(!enabled || (side == .remote && !remoteEnabled))
                     .accessibilityIdentifier("file-\(side.rawValue)-preview-\(entry.name)")
+                if side == .remote {
+                    Button(L("编辑…"), systemImage: "square.and.pencil") { openEditor(entry) }
+                        .disabled(!enabled || !remoteEnabled || !browser.settled)
+                        .accessibilityIdentifier("file-remote-edit-\(entry.name)")
+                }
             }
             Button(side == .local ? L("上传到远端") : L("下载到本机")) { prepareTransfer(side, entries: [entry]) }
                 .disabled(!remoteEnabled || !browser.settled || !files.browser(side.other).settled || !entry.transferable || hasPrompt || files.running)
@@ -881,6 +904,68 @@ struct TerminalFilesView: View {
         files.preview.close()
         focusedSide = side
         return true
+    }
+
+    // MARK: - Remote text editing (F27)
+
+    private func editButton(browser: FileBrowser, enabled: Bool) -> some View {
+        let draft = browser.selectedFile
+        return Button(L("编辑"), systemImage: "square.and.pencil") {
+            if let draft { openEditor(draft) }
+            else { files.note(L("先选中一个普通文件再点编辑")) }
+        }
+        .disabled(!enabled || !remoteEnabled || !browser.settled || draft == nil)
+        .help(workspace.supportsShared("sftp.content.bound_route")
+              ? L("编辑选中的远端文本文件（保存带版本冲突检查）")
+              : L("编辑远端文本文件（当前 daemon 若不支持路由绑定将明确降级）"))
+        .accessibilityIdentifier("file-remote-edit")
+    }
+
+    private func openEditor(_ entry: FileEntry) {
+        guard remoteEnabled, entry.kind == .regular else {
+            files.note(L("只能编辑普通远程文本文件"))
+            return
+        }
+        let browser = files.remote
+        guard browser.settled else {
+            files.note(L("请等远端目录加载完成后再编辑"))
+            return
+        }
+        files.preview.close()
+        browser.selection = [entry.id]
+        if workspace.remoteEditors.openEditor(session: session, directory: browser.path, entry: entry) == nil {
+            files.note(L("无法打开远程编辑器：缺少主机路由或服务实例。"))
+        }
+    }
+
+    private func entryForEditor(_ draft: RemoteDraftModel) -> FileEntry? {
+        files.remote.entries.first {
+            $0.kind == .regular && $0.name == draft.name
+                && FilePath.join(files.remote.path, $0.name) == draft.path
+        }
+    }
+
+    private func editorPreviewAllowed(for draft: RemoteDraftModel) -> Bool {
+        guard remoteEnabled, files.canPreview, let entry = entryForEditor(draft) else { return false }
+        return entry.size.map { $0 <= FilePreviewPlanner.byteLimit } ?? true
+    }
+
+    private func editorPreviewAction(for draft: RemoteDraftModel) -> (() -> Void)? {
+        guard editorPreviewAllowed(for: draft), let entry = entryForEditor(draft) else { return nil }
+        return {
+            _ = draft.requestClose()
+            workspace.remoteEditors.activeDraftID = nil
+            files.previewFile(.remote, entry: entry)
+        }
+    }
+
+    private func editorDownloadAction(for draft: RemoteDraftModel) -> (() -> Void)? {
+        guard remoteEnabled, let entry = entryForEditor(draft), entry.transferable else { return nil }
+        return {
+            _ = draft.requestClose()
+            workspace.remoteEditors.activeDraftID = nil
+            self.prepareTransfer(.remote, entries: [entry])
+        }
     }
 
     private func confirmName(_ action: NameAction) {

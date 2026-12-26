@@ -2650,7 +2650,15 @@ async fn open_operation_sftp(
     host: &HostProfile,
     timeout: u64,
 ) -> Result<(crate::transport::Session, crate::transport::Sftp)> {
-    crate::connection::open_operation(host, timeout, None, move |session| {
+    open_operation_sftp_with_snapshot(host, timeout, None).await
+}
+
+async fn open_operation_sftp_with_snapshot(
+    host: &HostProfile,
+    timeout: u64,
+    snapshot: Option<std::sync::Arc<crate::types::AppConfig>>,
+) -> Result<(crate::transport::Session, crate::transport::Sftp)> {
+    crate::connection::open_operation(host, timeout, snapshot, move |session| {
         session.sftp_with_timeout(timeout)
     })
     .await
@@ -3308,6 +3316,7 @@ where
         timeout_secs,
         operation,
         source,
+        None,
         move |host, path, timeout| task(host, path, timeout).map(|stdout| (stdout, ())),
     )
     .await
@@ -3320,6 +3329,7 @@ async fn sftp_dir_operation_with_value_core<F, T>(
     timeout_secs: Option<u64>,
     operation: &str,
     source: Option<String>,
+    snapshot: Option<std::sync::Arc<crate::types::AppConfig>>,
     task: F,
 ) -> Result<(ExecResult, T)>
 where
@@ -3330,7 +3340,16 @@ where
     let command = sftp_operation_command(operation, path);
     let classified =
         crate::risk_config::classify_effective_risk(&command, classify_risk(&command)).await;
-    let host = match resolve_host(host_name) {
+    let resolved = match snapshot.as_ref() {
+        Some(config) => config
+            .hosts
+            .iter()
+            .find(|host| host.name == host_name)
+            .cloned()
+            .ok_or_else(|| anyhow!("unknown host profile: {host_name}")),
+        None => resolve_host(host_name),
+    };
+    let host = match resolved {
         Ok(host) => host,
         Err(error) => {
             crate::store::append_operation_audit(
@@ -3373,7 +3392,8 @@ where
     let audit_path = path.to_owned();
     tokio::spawn(crate::store::inherit_exec_audit(async move {
         let task_result = async {
-            let (session, sftp) = open_operation_sftp(&host, timeout).await?;
+            let (session, sftp) =
+                open_operation_sftp_with_snapshot(&host, timeout, snapshot.clone()).await?;
             tokio::task::spawn_blocking(move || {
                 crate::connection::check_route(&session, &host)?;
                 task(&sftp, remote_path, timeout)
@@ -3489,6 +3509,7 @@ pub async fn sftp_read_dir_core_with_source(
         timeout_secs,
         "ls",
         source,
+        None,
         |sftp, path, _timeout| {
             let entries = read_sftp_directory(sftp, &path)?;
             let stdout = entries
@@ -3568,6 +3589,7 @@ pub async fn sftp_list_metadata(
         request.timeout_secs,
         "ls",
         source,
+        None,
         move |sftp, path, _| {
             let entries = read_sftp_directory(sftp, &path)?;
             let total = entries.len();
@@ -3607,6 +3629,7 @@ pub async fn sftp_stat_metadata(
         request.timeout_secs,
         "stat",
         source,
+        None,
         |sftp, path, _| {
             let path = Path::new(&path);
             // LSTAT preserves a symbolic link and its own attributes, even if dangling.
@@ -4170,6 +4193,23 @@ pub async fn sftp_read_content_core(
     request: crate::types::SftpReadRequest,
     source: Option<String>,
 ) -> Result<crate::types::SftpReadResult> {
+    sftp_read_content_inner(request, source, None).await
+}
+
+/// Same reader bound to a configuration snapshot already validated by the daemon.
+pub async fn sftp_read_content_core_with_snapshot(
+    request: crate::types::SftpReadRequest,
+    source: Option<String>,
+    snapshot: std::sync::Arc<crate::types::AppConfig>,
+) -> Result<crate::types::SftpReadResult> {
+    sftp_read_content_inner(request, source, Some(snapshot)).await
+}
+
+async fn sftp_read_content_inner(
+    request: crate::types::SftpReadRequest,
+    source: Option<String>,
+    snapshot: Option<std::sync::Arc<crate::types::AppConfig>>,
+) -> Result<crate::types::SftpReadResult> {
     use crate::types::{SftpReadResult, SFTP_CONTENT_MAX_BYTES};
     use base64::Engine;
     let limit = request.max_bytes.unwrap_or(256 * 1024);
@@ -4189,6 +4229,7 @@ pub async fn sftp_read_content_core(
         request.timeout_secs,
         "read",
         source,
+        snapshot,
         move |sftp, path, timeout| {
             let stat = sftp.lstat_optional(Path::new(&path))?.ok_or_else(|| {
                 crate::transport::Error::new(
@@ -4335,6 +4376,23 @@ pub async fn sftp_write_content_core(
     request: crate::types::SftpWriteRequest,
     source: Option<String>,
 ) -> Result<crate::types::SftpWriteResult> {
+    sftp_write_content_inner(request, source, None).await
+}
+
+/// Same writer bound to a configuration snapshot already validated by the daemon.
+pub async fn sftp_write_content_core_with_snapshot(
+    request: crate::types::SftpWriteRequest,
+    source: Option<String>,
+    snapshot: std::sync::Arc<crate::types::AppConfig>,
+) -> Result<crate::types::SftpWriteResult> {
+    sftp_write_content_inner(request, source, Some(snapshot)).await
+}
+
+async fn sftp_write_content_inner(
+    request: crate::types::SftpWriteRequest,
+    source: Option<String>,
+    snapshot: Option<std::sync::Arc<crate::types::AppConfig>>,
+) -> Result<crate::types::SftpWriteResult> {
     use crate::transport::{OpenFlags, OpenType};
     use crate::types::{SftpWriteResult, SFTP_CONTENT_MAX_BYTES};
     use base64::Engine;
@@ -4364,7 +4422,15 @@ pub async fn sftp_write_content_core(
             "append requires expected_sha256 of the existing file"
         ));
     }
-    let host = resolve_host(&request.host)?;
+    let host = match snapshot.as_ref() {
+        Some(config) => config
+            .hosts
+            .iter()
+            .find(|host| host.name == request.host)
+            .cloned()
+            .ok_or_else(|| anyhow!("unknown host profile: {}", request.host))?,
+        None => resolve_host(&request.host)?,
+    };
     let endpoint = (
         host.host,
         host.port.unwrap_or(22),
@@ -4377,6 +4443,7 @@ pub async fn sftp_write_content_core(
         request.timeout_secs,
         "write",
         source,
+        snapshot,
         move |sftp, path, timeout| {
             let (parent, name) = sftp_remote_parent(&path)?;
             let parent = sftp.canonicalize(Path::new(parent))?;
@@ -4526,7 +4593,7 @@ pub async fn sftp_file_operation_core(
         endpoint.proxy_id,
     );
     let (_, result) = sftp_dir_operation_with_value_core(
-        &host_name, &audit_path, request.timeout_secs, operation, source,
+        &host_name, &audit_path, request.timeout_secs, operation, source, None,
         move |sftp, _, timeout| {
             let path = Path::new(&request.path);
             let response = (|| -> Result<serde_json::Value> {

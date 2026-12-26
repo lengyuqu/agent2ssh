@@ -27,11 +27,15 @@ cargo build --locked --manifest-path "$repo/src-tauri/Cargo.toml" \
 swift build --package-path "$project" -c "$profile" --disable-automatic-resolution
 swift_bin="$(swift build --package-path "$project" -c "$profile" --show-bin-path)"
 app="${AGENT2SSH_NATIVE_APP_PATH:-$project/.build/Agent2SSH Native.app}"
+identity="${AGENT2SSH_NATIVE_SIGN_IDENTITY:--}"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 install -m 755 "$swift_bin/Agent2SSHNative" "$app/Contents/MacOS/Agent2SSHNative"
+install -m 755 "$swift_bin/NativeInstaller" "$app/Contents/Helpers/NativeInstaller"
 for binary in agent2ssh agent2ssh-daemon agent2ssh-mcp; do
     install -m 755 "$CARGO_TARGET_DIR/$profile/$binary" "$app/Contents/Helpers/$binary"
-    codesign --force --sign - "$app/Contents/Helpers/$binary"
+done
+for binary in agent2ssh agent2ssh-daemon agent2ssh-mcp NativeInstaller; do
+    codesign --force --sign "$identity" "$app/Contents/Helpers/$binary"
 done
 # Fail loudly rather than shipping a bundle whose MCP registration would silently
 # resolve elsewhere.
@@ -50,8 +54,17 @@ localization_resource_root "$resource_bundle" >/dev/null
 rm -rf "$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
 cp -R "$resource_bundle" "$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
 install -m 644 "$project/Info.plist" "$app/Contents/Info.plist"
+if [[ -n "${AGENT2SSH_NATIVE_UPDATE_FEED:-}${AGENT2SSH_NATIVE_UPDATE_PUBLIC_KEY:-}" ]]; then
+    : "${AGENT2SSH_NATIVE_UPDATE_FEED:?}" "${AGENT2SSH_NATIVE_UPDATE_PUBLIC_KEY:?}"
+    [[ "$identity" != "-" ]] || { echo "A production feed requires a signing identity" >&2; exit 1; }
+    plutil -replace NativeUpdateFeed -string "$AGENT2SSH_NATIVE_UPDATE_FEED" "$app/Contents/Info.plist"
+    plutil -replace NativeUpdatePublicKey -string "$AGENT2SSH_NATIVE_UPDATE_PUBLIC_KEY" "$app/Contents/Info.plist"
+fi
 install -m 644 "$repo/src-tauri/icons/icon.icns" "$app/Contents/Resources/icon.icns"
 install -m 644 "$project/LICENSE-Ghostty.txt" "$app/Contents/Resources/LICENSE-Ghostty.txt"
-codesign --force --sign - "$app"
+codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
+if [[ -n "${AGENT2SSH_NATIVE_UPDATE_FEED:-}" ]]; then
+    "$swift_bin/NativeUpdateFeed" validate "$app"
+fi
 printf '%s\n' "$app"

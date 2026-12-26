@@ -1833,3 +1833,67 @@ async fn mcp_dynamic_group_load_refreshes_only_its_own_stdio_session() {
     assert!(child.wait().await.unwrap().success());
     assert!(other.wait().await.unwrap().success());
 }
+
+// ── F43: container terminal open ──────────────────────────────────────────
+
+#[tokio::test]
+async fn cli_containers_open_help_and_refusal_are_structured() {
+    let help = tokio::process::Command::new(cli_bin())
+        .args(["containers", "open", "--help"])
+        .output()
+        .await
+        .expect("run containers open --help");
+    assert!(
+        help.status.success(),
+        "containers open --help should exit 0, got: {:?}\nstderr: {}",
+        help.status.code(),
+        String::from_utf8_lossy(&help.stderr)
+    );
+    let help_out = String::from_utf8_lossy(&help.stdout);
+    for flag in [
+        "--platform",
+        "--context",
+        "--target-id",
+        "--instance-id",
+        "--exec-arg",
+    ] {
+        assert!(help_out.contains(flag), "help lacks {flag}:\n{help_out}");
+    }
+
+    let dir = std::env::temp_dir().join(format!("agent2ssh-f43-smoke-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create smoke config dir");
+    let refusal = tokio::process::Command::new(cli_bin())
+        .env(CONFIG_DIR_ENV, &dir)
+        .args([
+            "containers",
+            "open",
+            "--platform",
+            "k8s",
+            "--context",
+            "prod",
+            "--target-id",
+            "kubectl_exec:prod:payments:api:app",
+            "--container-id",
+            "api",
+            "--exec-binary",
+            "/usr/local/bin/kubectl",
+            "--exec-arg=exec",
+            "--exec-arg=--",
+            "--exec-arg=/bin/sh",
+            "--json",
+        ])
+        .output()
+        .await
+        .expect("run containers open refusal");
+    assert_eq!(refusal.status.code(), Some(1));
+    let payload: serde_json::Value =
+        serde_json::from_slice(&refusal.stdout).expect("refusal is protocol JSON");
+    assert_eq!(payload["protocol"], 1);
+    assert_eq!(payload["ok"], false);
+    assert_eq!(payload["code"], "invalid_target");
+    assert!(payload["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("namespace"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

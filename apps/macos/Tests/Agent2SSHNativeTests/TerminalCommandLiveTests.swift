@@ -20,6 +20,134 @@ struct TerminalCommandLiveTests {
         session.view.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
+    @Test func hotAppearanceAcrossRealSplitPTYs() async throws {
+        let root = try #require(ProcessInfo.processInfo.environment["AGENT2SSH_TERMINAL_COMMAND_ROOT"])
+        try #require(root.hasPrefix("/private/tmp/a2s-sh-"))
+        let evidence = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["AGENT2SSH_SHARED_LIVE_EVIDENCE"]))
+        let prefs = AppearancePreferences.shared
+        let saved = (prefs.terminalFontID, prefs.terminalFontSize, prefs.terminalPalette)
+        let workspace = Workspace()
+        workspace.start()
+        defer {
+            workspace.stop()
+            prefs.setTerminalFontID(saved.0)
+            prefs.setTerminalFontSize(saved.1)
+            prefs.setTerminalPalette(saved.2)
+        }
+        try await until("fixture online") { workspace.available && workspace.hosts.contains { $0.name == "poc" } }
+        _ = NSApplication.shared
+        workspace.tabs.displayed = true
+        prefs.setTerminalFontID(nil)
+        prefs.setTerminalFontSize(13)
+        prefs.setTerminalPalette(.dark)
+        workspace.openTerminal(for: "poc")
+        let first = try #require(workspace.terminal)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 540),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TerminalSplitView(
+            tab: try #require(workspace.tabs.currentTab), workspace: workspace, layout: testLayoutPreferences()))
+        window.orderFrontRegardless()
+        defer { window.close() }
+        try await until("first pane") { first.commandInputReady && first.view.bounds.width > 900 }
+        workspace.splitTerminal(.right, host: "poc-b")
+        let second = try #require(workspace.terminal)
+        try #require(first !== second)
+        try await until("two panes") { second.commandInputReady && first.view.bounds.width < 600 }
+        let panes = [first, second]
+        let ids = panes.map(\.terminalId)
+        let sample = "printf '\\033[1;32mF24\\033[0m \\033[31mred\\033[0m \\033[3;34mblue\\033[0m\\n" +
+            "中文 🙂 e\u{301}\\tTAB\\n┌────┐\\n│ ABC│\\n└────┘\\n\\033[38;5;208m256\\033[0m " +
+            "\\033[38;2;90;200;150mRGB\\033[0m\\n" + String(repeating: "abcdefghij", count: 8) + "\\n'"
+        for pane in panes {
+            workspace.selectTerminal(pane)
+            type(sample + "\r", into: pane)
+            try await until("sample output") {
+                pane.commandInputReady && pane.view.visibleText().contains("└────┘")
+            }
+        }
+        let block = try #require(first.commandBlocks.last)
+        let raw = try #require(first.view.terminal.commandBlockText(block.id))
+        let replay = ReplayTerminalView(cols: 56, rows: 10)
+        replay.frame = NSRect(x: 0, y: 0, width: 620, height: 260)
+        replay.feed(Data("\u{1b}[1;32mF24\u{1b}[0m 中文 🙂 e\u{301}\tTAB\r\n┌────┐\r\n│ ABC│\r\n└────┘".utf8))
+        let replayText = replay.visibleText
+        var pids: [String] = []
+        let modes: [(String?, Int, TerminalPaletteChoice)] = [
+            (nil, 13, .dark), ("Menlo-Regular", 13, .githubDark),
+            ("Menlo-Regular", 16, .tokyoNight), ("Menlo-Regular", 16, .dracula),
+            ("Menlo-Regular", 16, .nord), ("Menlo-Regular", 16, .solarizedLight),
+            ("Menlo-Regular", 16, .amber), (nil, 13, .system)
+        ]
+        for (index, mode) in modes.enumerated() {
+            let (font, size, palette) = mode
+            let before = panes.map { $0.view.terminalDimensions }
+            first.view.selectAll(nil)
+            let selection = try #require(first.view.terminal.copySelection())
+            prefs.setTerminalPalette(palette)
+            #expect(first.view.terminal.copySelection() == selection)
+            for (i, pane) in panes.enumerated() {
+                #expect(pane.view.terminalDimensions == before[i])
+            }
+            prefs.setTerminalFontID(font)
+            prefs.setTerminalFontSize(size)
+            #expect(first.view.terminal.copySelection()?.contains("└────┘") == true)
+            #expect(replay.visibleText == replayText && !replay.acceptsFirstResponder)
+            #expect(first.view.terminal.commandBlockText(block.id) == raw)
+            try await Task.sleep(for: .milliseconds(250))
+            let tag = "\(index)-\(palette.rawValue)-\(size)"
+            first.view.terminal.clearSelection()
+            first.view.feed(Data())
+            try capture(first.view, to: evidence.appending(path: "terminal-\(tag).png"))
+            if index == 6 {
+                try capture(replay, to: evidence.appending(path: "replay-\(tag).png"))
+                let board = NSPasteboard.withUniqueName()
+                defer { board.releaseGlobally() }
+                let result = await first.view.copyCommandBlock(block.id, image: true, imagePasteboard: board)
+                guard case .copied = result else { throw DaemonError(message: "F24 PNG failed") }
+                let png = try #require(board.data(forType: .png))
+                try png.write(to: evidence.appending(path: "image-\(tag).png"))
+            }
+            for (i, pane) in panes.enumerated() {
+                let dims = pane.view.terminalDimensions
+                let grid = prefs.terminalMetrics(scale: window.backingScaleFactor)
+                #expect(dims.cols == Int((pane.view.bounds.width - 26) / grid.cellWidth))
+                #expect(dims.rows == Int((pane.view.bounds.height - 16) / grid.cellHeight))
+                let prefix = "GRID\(index)_"
+                workspace.selectTerminal(pane)
+                type("echo \(prefix)$$; stty size\r", into: pane)
+                try await until("shell and grid \(tag) pane \(i)") {
+                    let lines = pane.view.visibleText().split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+                    return lines.contains { $0.hasPrefix(prefix) } && lines.contains("\(dims.rows) \(dims.cols)")
+                }
+                let lines = pane.view.visibleText().split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+                let pid = try #require(lines.first { $0.hasPrefix(prefix) })
+                let shell = String(pid.dropFirst(prefix.count))
+                if index == 0 { pids.append(shell) }
+                #expect(shell == pids[i] && pane.terminalId == ids[i])
+                print("F24 \(tag) pane=\(i) PID=\(shell) stty=\(dims.rows) \(dims.cols) grid=\(grid.cellWidth)x\(grid.cellHeight) scale=\(grid.scale)")
+            }
+            // Repeat the same fixture output before the next appearance change.
+            if index + 1 < modes.count {
+                for pane in panes {
+                    workspace.selectTerminal(pane)
+                    type(sample + "\r", into: pane)
+                    try await until("same sample") {
+                        pane.commandInputReady && pane.view.visibleText().contains("└────┘")
+                    }
+                }
+            }
+        }
+        #expect(pids[0] != pids[1])
+    }
+
+    private func capture(_ view: NSView, to url: URL) throws {
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let png = try #require(rep.representation(using: .png, properties: [:]))
+        try png.write(to: url)
+    }
+
     @Test func actualSSHCommandBoundariesCopyAndPaneHistory() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AGENT2SSH_TERMINAL_COMMAND_ROOT"])
         try #require(path.hasPrefix("/private/tmp/a2s-sh-"))

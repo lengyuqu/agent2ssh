@@ -22,6 +22,7 @@ struct HelpAboutView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 versionSection
+                NativeUpdateView()
                 checklistSection
                 shortcutsSection
                 documentsSection
