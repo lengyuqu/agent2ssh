@@ -20,7 +20,9 @@ public sealed partial class MainWindow
     private readonly Dictionary<LayoutRegion, FrameworkElement> layoutHosts = new();
     private LayoutMode mode = LayoutMode.Standard;
     private bool applyingLayout;
-    private LayoutRegion? peeking;
+    private WorkspaceOverlay overlay;
+    private Control? overlayReturnFocus;
+    private bool? lastHostNarrow;
     private LayoutRegion? edgeCandidate;
     private bool edgeDrag;
     private DispatcherTimer? edgeHover, edgeLeave;
@@ -83,14 +85,20 @@ public sealed partial class MainWindow
             FootRow.Height = new GridLength(32);
 
             // files / review are panels, not strips: their switch decides whether they exist.
-            bool files = terminal && set.Shows(LayoutRegion.Files);
+            bool files = terminal && (set.Shows(LayoutRegion.Files) || overlay.Region == LayoutRegion.Files);
+            Grid.SetRow(FilesPanel, overlay.Region == LayoutRegion.Files ? 0 : 1);
+            FilesPanel.VerticalAlignment = overlay.Region == LayoutRegion.Files
+                ? VerticalAlignment.Bottom : VerticalAlignment.Stretch;
+            Canvas.SetZIndex(FilesPanel, overlay.Region == LayoutRegion.Files ? 2 : 0);
             FilesPanel.Visibility = files ? Visibility.Visible : Visibility.Collapsed;
-            bool review = set.Shows(LayoutRegion.Review);
+
+            bool review = WorkspaceLayout.Shows(overlay, LayoutRegion.Review, ReviewOverlays, set.Shows(LayoutRegion.Review));
+            bool docked = review && overlay.Region != LayoutRegion.Review;
             ReviewSidebar.Visibility = review ? Visibility.Visible : Visibility.Collapsed;
-            // Dock beside the page only when there is room. Narrow windows overlay the sidebar
-            // across both columns (right aligned) instead of squeezing it into the zero-width
-            // second column, which placed it outside the window.
-            bool docked = review && ContentArea.ActualWidth >= 900;
+            ReviewBackdrop.Visibility = overlay is { Region: LayoutRegion.Review, IsPeek: false }
+                ? Visibility.Visible : Visibility.Collapsed;
+            SidebarBackdrop.Visibility = overlay is { Region: LayoutRegion.Side, IsPeek: false }
+                ? Visibility.Visible : Visibility.Collapsed;
             Grid.SetColumn(ReviewSidebar, docked ? 1 : 0);
             Grid.SetColumnSpan(ReviewSidebar, docked ? 1 : 2);
             Canvas.SetZIndex(ReviewSidebar, docked ? 1 : 8);
@@ -106,7 +114,6 @@ public sealed partial class MainWindow
             // every mode because it also carries commands the rail has no page for (tunnel,
             // execution, tab naming); with the rail shown it is simply a second path to them.
             PageMenu.Visibility = Visibility.Visible;
-            MenuHosts.Text = sidebarOpen ? "收起主机侧栏" : "显示主机侧栏";
             MenuFiles.Text = filesOpen ? "收起终端文件" : "终端文件";
             UpdateResidentBar();
             if (LeftGrip != null) SyncGrips();
@@ -148,6 +155,8 @@ public sealed partial class MainWindow
     private void SelectMode(LayoutMode next)
     {
         if (next == mode) return;
+        ClearWorkspaceOverlay();
+        overlayReturnFocus = null;
         // Entering focus remembers the mode to return to; leaving it restores that mode.
         if (next == LayoutMode.Focus) layout.EnterFocus();
         else if (mode == LayoutMode.Focus) layout.ExitFocus();
@@ -175,9 +184,15 @@ public sealed partial class MainWindow
     private void ToggleRegion(LayoutRegion region, bool visible)
     {
         if (!LayoutRegionInfo.IsCollapsible(region)) return;
+        if (overlay.Region == region) ClearWorkspaceOverlay();
         var set = ModePreferences;
         set[region] = visible ? RegionState.On : RegionState.Off;
-        ApplyLayout();
+        if (visible && (region == LayoutRegion.Side && SidebarOverlays ||
+                        region == LayoutRegion.Review && ReviewOverlays))
+        {
+            SetWorkspaceSidebar(region, true);
+        }
+        else ApplyLayout();
         SaveLayout();
     }
 
@@ -222,6 +237,7 @@ public sealed partial class MainWindow
     private void LayoutResetClick(object sender, RoutedEventArgs e)
     {
         // Only the current mode is reset; the other two preference sets are untouched.
+        ClearWorkspaceOverlay();
         layout.ResetMode(mode);
         ApplyLayout();
         SaveLayout();
@@ -285,18 +301,15 @@ public sealed partial class MainWindow
     /// <summary>Temporary edge preview: shows a region over the grid and never writes a preference.</summary>
     private void StartPeek(LayoutRegion region)
     {
-        if (!ModePreferences.EdgePeek || composing || closeDialog || peeking != null) return;
-        if (region is not (LayoutRegion.Side or LayoutRegion.Review or LayoutRegion.Files)) return;
-        peeking = region;
+        if (!ModePreferences.EdgePeek || composing || closeDialog || settingsOpen || paletteOpen ||
+            overlay.Region != null || !CanPeekRegion(region)) return;
+        overlay = WorkspaceOverlay.Peek(region);
         ApplyLayout();
     }
 
     private void EndPeek()
     {
-        if (peeking == null) return;
-        edgeCandidate = null;
-        peeking = null;
-        ApplyLayout();
+        if (overlay.IsPeek) DismissWorkspaceOverlay(restoreFocus: false);
     }
 
     /// <summary>Wires the layout hosts and the five collapsible switches once the window is constructed.</summary>
@@ -358,7 +371,7 @@ public sealed partial class MainWindow
             leave.Stop();
             // The preview retracts when the pointer has left the edge band, whether it left
             // the window or moved into the grid.
-            if (peeking != null && edgeCandidate == null) EndPeek();
+            if (overlay.IsPeek && edgeCandidate == null) EndPeek();
         };
         edgeHover = hover;
         edgeLeave = leave;
@@ -380,7 +393,8 @@ public sealed partial class MainWindow
             {
                 edgeCandidate = null;
                 hover.Stop();
-                if (peeking != null) leave.Start();
+                if (overlay.IsPeek && !InWorkspacePeek(point.Position) && !SidebarContainsFocus(overlay.Region!.Value)) leave.Start();
+                else leave.Stop();
                 return;
             }
             leave.Stop();
@@ -391,11 +405,14 @@ public sealed partial class MainWindow
                 hover.Start();
             }
         }), true);
-        Root.AddHandler(UIElement.PointerExitedEvent, new PointerEventHandler((_, _) =>
+        Root.AddHandler(UIElement.PointerExitedEvent, new PointerEventHandler((_, e) =>
         {
+            var position = e.GetCurrentPoint(Root).Position;
+            if (position.X >= 0 && position.X < Root.ActualWidth &&
+                position.Y >= 0 && position.Y < Root.ActualHeight) return;
             edgeCandidate = null;
             hover.Stop();
-            if (peeking != null) leave.Start();
+            if (overlay.IsPeek && !SidebarContainsFocus(overlay.Region!.Value)) leave.Start();
         }), true);
         // Dragging a divider, resizing or a modal must not pop a panel over the work.
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) =>
@@ -411,31 +428,139 @@ public sealed partial class MainWindow
     /// <summary>The collapsed region whose edge the pointer is resting on, if any.</summary>
     private LayoutRegion? EdgeAt(Windows.Foundation.Point point, Windows.Foundation.Rect bounds)
     {
-        var set = ModePreferences;
         const double Band = 10;
-        if (!set.Shows(LayoutRegion.Side) && point.X <= Band) return LayoutRegion.Side;
-        if (!set.Shows(LayoutRegion.Review) && point.X >= bounds.Width - Band) return LayoutRegion.Review;
-        if (!set.Shows(LayoutRegion.Files) && point.Y >= bounds.Height - Band) return LayoutRegion.Files;
+        if (!bounds.Contains(point)) return null;
+        if (CanPeekRegion(LayoutRegion.Side) && point.X <= Band) return LayoutRegion.Side;
+        if (CanPeekRegion(LayoutRegion.Review) && point.X >= bounds.Width - Band) return LayoutRegion.Review;
+        if (CanPeekRegion(LayoutRegion.Files) && point.Y >= bounds.Height - Band) return LayoutRegion.Files;
         return null;
     }
 
     /// <summary>Clicking a grip or its preview is the explicit act that persists the region.</summary>
     private void FixRegion(LayoutRegion region)
     {
-        EndPeek();
-        ModePreferences[region] = RegionState.On;
-        ApplyLayout();
-        SaveLayout();
-        SyncLayoutSwitches();
+        switch (region)
+        {
+            case LayoutRegion.Side: SetHostSidebar(true, focusSearch: true); break;
+            case LayoutRegion.Review: ShowApprovals(ApprovalsTab, new RoutedEventArgs()); break;
+            default: ToggleRegion(region, true); SyncLayoutSwitches(); break;
+        }
     }
 
     /// <summary>A grip only exists while its region is collapsed, so it never covers content.</summary>
+    private bool ReviewOverlays => WorkspaceLayout.ReviewNeedsOverlay(Root.ActualWidth,
+        !SidebarOverlays && ModePreferences.Shows(LayoutRegion.Side) ? ModePreferences.SidebarWidth : 0);
+
+    private bool CanPeekRegion(LayoutRegion region) => overlay.Region != region && (region switch
+    {
+        LayoutRegion.Side => SidebarOverlays || !ModePreferences.Shows(region),
+        LayoutRegion.Review => ReviewOverlays || !ModePreferences.Shows(region),
+        LayoutRegion.Files => !remotePage && currentPane != null && !ModePreferences.Shows(region),
+        _ => false
+    });
+
+    private bool InWorkspacePeek(Windows.Foundation.Point point) => overlay.Region switch
+    {
+        LayoutRegion.Side => point.X >= 0 && point.X <= HostSidebar.Width,
+        LayoutRegion.Review => point.X >= ContentArea.ActualWidth - ReviewSidebar.Width,
+        LayoutRegion.Files => point.Y >= ContentArea.ActualHeight - FilesPanel.Height,
+        _ => false
+    };
+
+    private bool SidebarContainsFocus(LayoutRegion region)
+    {
+        if (Root.XamlRoot == null) return false;
+        var sidebar = region == LayoutRegion.Side ? HostSidebar :
+            region == LayoutRegion.Review ? ReviewSidebar : FilesPanel;
+        for (var element = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
+             element != null; element = VisualTreeHelper.GetParent(element))
+        {
+            if (ReferenceEquals(element, sidebar)) return true;
+        }
+        return false;
+    }
+
+    private void SetWorkspaceSidebar(LayoutRegion region, bool open)
+    {
+        bool narrow = region == LayoutRegion.Side ? SidebarOverlays : ReviewOverlays;
+        if (narrow && open)
+        {
+            if (overlay.Region == null || overlay.IsPeek)
+                overlayReturnFocus = Root.XamlRoot == null ? null :
+                    FocusManager.GetFocusedElement(Root.XamlRoot) as Control;
+            overlay = WorkspaceOverlay.Open(region);
+        }
+        else
+        {
+            if (overlay.Region == region) ClearWorkspaceOverlay();
+            if (!narrow && ModePreferences.Shows(region) != open)
+            {
+                ModePreferences[region] = open ? RegionState.On : RegionState.Off;
+                SaveLayout();
+            }
+        }
+        ApplyLayout();
+        SyncLayoutSwitches();
+    }
+
+    private void ClearWorkspaceOverlay()
+    {
+        overlay = default;
+        edgeCandidate = null;
+        edgeHover?.Stop();
+        edgeLeave?.Stop();
+    }
+
+    private bool DismissWorkspaceOverlay(bool restoreFocus = true)
+    {
+        if (overlay.Region is not { } region) return false;
+        ClearWorkspaceOverlay();
+        ApplyLayout();
+        if (restoreFocus) RestoreSidebarFocus(region);
+        else overlayReturnFocus = null;
+        return true;
+    }
+
+    private void RestoreSidebarFocus(LayoutRegion region)
+    {
+        var previous = overlayReturnFocus;
+        overlayReturnFocus = null;
+        if (previous != null && previous.XamlRoot == Root.XamlRoot && previous.Focus(FocusState.Programmatic)) return;
+        if (!remotePage && AcceptInput) FocusTerminal();
+        else (region == LayoutRegion.Side ? HostsTab : ApprovalsTab).Focus(FocusState.Programmatic);
+    }
+
+    private void WorkspaceBackdropTapped(object sender, TappedRoutedEventArgs e)
+    {
+        e.Handled = DismissWorkspaceOverlay();
+    }
+
+    private void ReflowWorkspaceOverlay()
+    {
+        if (overlay is { Region: LayoutRegion.Side, IsPeek: false } && !SidebarOverlays ||
+            overlay is { Region: LayoutRegion.Review, IsPeek: false } && !ReviewOverlays)
+        {
+            var region = overlay.Region!.Value;
+            ClearWorkspaceOverlay();
+            if (!ModePreferences.Shows(region) && SidebarContainsFocus(region))
+                RestoreSidebarFocus(region);
+            else overlayReturnFocus = null;
+        }
+        bool narrow = SidebarOverlays;
+        overlay = WorkspaceLayout.ReflowHost(overlay, lastHostNarrow != true && narrow,
+            ModePreferences.Shows(LayoutRegion.Side));
+        lastHostNarrow = narrow;
+        ApplyLayout();
+    }
+
     private void SyncGrips()
     {
         var set = ModePreferences;
-        LeftGrip.Visibility = set.Shows(LayoutRegion.Side) ? Visibility.Collapsed : Visibility.Visible;
-        RightGrip.Visibility = set.Shows(LayoutRegion.Review) ? Visibility.Collapsed : Visibility.Visible;
-        BottomGrip.Visibility = set.Shows(LayoutRegion.Files) ? Visibility.Collapsed : Visibility.Visible;
+        LeftGrip.Visibility = !sidebarOpen || overlay is { Region: LayoutRegion.Side, IsPeek: true }
+            ? Visibility.Visible : Visibility.Collapsed;
+        RightGrip.Visibility = CanPeekRegion(LayoutRegion.Review) || overlay is { Region: LayoutRegion.Review, IsPeek: true }
+            ? Visibility.Visible : Visibility.Collapsed;
+        BottomGrip.Visibility = !remotePage && !set.Shows(LayoutRegion.Files) ? Visibility.Visible : Visibility.Collapsed;
 
         bool peekingAllowed = set.EdgePeek;
         ToolTipService.SetToolTip(LeftGrip, peekingAllowed ? "临时查看主机面板，点击固定" : "点击固定主机面板");

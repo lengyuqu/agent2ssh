@@ -29,7 +29,7 @@ public sealed partial class MainWindow
         ActivityPage.Visibility = page == ActivityPage ? Visibility.Visible : Visibility.Collapsed;
         ManagementPage.Visibility = page == ManagementPage ? Visibility.Visible : Visibility.Collapsed;
         TerminalPage.Visibility = remotePage ? Visibility.Collapsed : Visibility.Visible;
-        if (SidebarOverlays) SetHostSidebar(false);
+        DismissWorkspaceOverlay(restoreFocus: false);
         // Tabs and the command bar belong to the terminal page; a mode change or a page
         // change only reflows the grid, it never recreates a session.
         ApplyLayout();
@@ -172,6 +172,7 @@ public sealed partial class MainWindow
                 Discover.Content = "刷新";
                 ReviewDiscover.Content = "重新发现";
                 UpdateHostEmpty();
+                PaintWorkspaceOnboarding();
             }
         }
     }
@@ -190,6 +191,7 @@ public sealed partial class MainWindow
 
     private void UpdateOpenHost()
     {
+        PaintWorkspaceOnboarding();
         var selected = HostList.SelectedItem as Item;
         bool current = selected != null && FindTerminalTab(selected.Host) != null;
         OpenHost.Content = current ? "返回终端" : "打开终端";

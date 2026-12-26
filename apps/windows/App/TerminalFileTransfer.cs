@@ -120,6 +120,7 @@ internal sealed class TransferFile : TransferItem
     internal string? Reason { get; set; }
     internal string? Sha256 { get; set; }
     internal int Attempts { get; set; }
+    internal bool DaemonObserved { get; set; }
 
     internal string Source => Upload ? LocalPath : RemotePath;
     internal string Destination => Upload ? RemotePath : LocalPath;
@@ -168,6 +169,7 @@ internal sealed class TransferFile : TransferItem
     internal void Complete(ulong? resumedFrom, ulong? copiedBytes)
     {
         State = TransferFileState.Done;
+        DaemonObserved = true;
         Reason = null;
         if (resumedFrom is { } offset) ResumedFrom = offset;
         ulong start = ResumedFrom ?? 0;
@@ -188,6 +190,7 @@ internal sealed class TransferFile : TransferItem
         Reason = null;
         Sha256 = null;
         Attempts = 0;
+        DaemonObserved = false;
     }
 
     internal bool SameEndpoint(bool upload, string localPath, string remotePath) =>
@@ -528,6 +531,7 @@ internal static class TransferReconciliation
     {
         if (transfer != null)
         {
+            file.DaemonObserved = true;
             file.ResumedFrom = transfer.ResumedFrom;
             file.Bytes = transfer.Bytes;
             if (transfer.Total is { } total) file.Total = total;
@@ -565,6 +569,7 @@ internal static class TransferReconciliation
             return;
         }
         if (previousStatus == null) return;
+        file.DaemonObserved = true;
         switch (previousStatus)
         {
             case "succeeded":

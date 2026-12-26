@@ -479,6 +479,7 @@ public sealed partial class MainWindow
         {
             try { NotifyPaneClosing(tab.Session, false); } catch { }
             tab.Files.Close();
+            PaintWorkspaceTransfers();
             TerminalLayoutHost.Children.Remove(tab.View);
             tab.View.Dispose();
             tab.Session.Dispose();

@@ -93,9 +93,7 @@ public sealed partial class MainWindow : Window
             {
                 ApplyLayout();
                 Reset();
-                // Standard mode shows the host panel, so its list has to be filled: opening a
-                // panel is what loads hosts, and the panel is already open here.
-                if (sidebarOpen && finding == null && inventory == null) _ = DiscoverHosts();
+                if (finding == null && inventory == null) _ = DiscoverHosts();
             });
         };
         Activated += (_, e) =>
@@ -141,8 +139,7 @@ public sealed partial class MainWindow : Window
     // window is a temporary layout decision, not a user choice.
     private void OnShellResized()
     {
-        LayoutHostSidebar();
-        ApplyLayout();
+        ReflowWorkspaceOverlay();
     }
 
     private void OnReload(object sender, RoutedEventArgs e) => Reset();

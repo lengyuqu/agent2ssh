@@ -22,6 +22,7 @@ public sealed partial class MainWindow
     private string[] paintedQueueDetails = [];
 
     private bool filesOpen => ModePreferences.Shows(LayoutRegion.Files);
+    private bool filesShown => filesOpen || overlay.Region == LayoutRegion.Files;
 
     private TerminalFileApi? FileApi(TerminalPane tab) =>
         !tab.Files.Closed && tab.Session.Writable && tab.Session.Id is Guid id && client == tab.Source &&
@@ -44,10 +45,8 @@ public sealed partial class MainWindow
     {
         if (currentPane == null || remotePage) return;
         // The file panel is a layout region; its switch and this button share one preference.
-        bool open = !ModePreferences.Shows(LayoutRegion.Files);
-        ModePreferences[LayoutRegion.Files] = open ? RegionState.On : RegionState.Off;
-        ApplyLayout();
-        SaveLayout();
+        bool open = !filesOpen;
+        ToggleRegion(LayoutRegion.Files, open);
         SyncLayoutSwitches();
         if (!open) FocusTerminal();
     }
@@ -67,6 +66,7 @@ public sealed partial class MainWindow
     {
         if (closed) return;
         int transfers = Panes.Count(tab => tab.Files.Transfer != null);
+        PaintWorkspaceTransfers();
         FilesToggle.IsEnabled = currentPane != null && !remotePage;
         FilesToggle.Content = transfers == 0 ? "文件" : $"文件 ({transfers})";
         // The transfer summary stays reachable after the panel or the strip collapses.
@@ -75,7 +75,7 @@ public sealed partial class MainWindow
             ResidentTransfer.Text = transfers == 0 ? "" : $"传输 {transfers}";
             ResidentTransfer.Visibility = transfers == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
-        if (currentPane is not { } tab || remotePage || !filesOpen)
+        if (currentPane is not { } tab || remotePage || !filesShown)
         {
             FilesPanel.Visibility = Visibility.Collapsed;
             if (paintedFileTab != null) filePanelRevision++;
@@ -95,7 +95,7 @@ public sealed partial class MainWindow
     }
 
     private bool FilesVisible(TerminalPane tab) =>
-        !closed && !remotePage && filesOpen && currentPane == tab && FilesPanel.Visibility == Visibility.Visible;
+        !closed && !remotePage && filesShown && currentPane == tab && FilesPanel.Visibility == Visibility.Visible;
 
     private async Task ReadFiles(TerminalPane tab, TerminalFileBrowser browser, string path)
     {
@@ -424,6 +424,7 @@ public sealed partial class MainWindow
     private void ReportFileStatus(TerminalPane tab, string status)
     {
         tab.Files.Status = status;
+        if (tab.Files.Task != null) PaintWorkspaceTransfers();
         if (FilesVisible(tab)) UpdateFileActions(tab);
     }
 

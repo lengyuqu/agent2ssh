@@ -406,6 +406,26 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <Canvas x:Name="TerminalLayoutHost" Background="Transparent"/>
+                <Border x:Name="WorkspaceWelcome" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Background="#1D2634" BorderBrush="#354459" BorderThickness="1" CornerRadius="10"
+                        Padding="24" Margin="18" MaxWidth="480" Visibility="Collapsed"
+                        AutomationProperties.AutomationId="WorkspaceWelcome">
+                    <StackPanel Spacing="12">
+                        <TextBlock x:Name="WorkspaceWelcomeTitle" FontSize="20" FontWeight="SemiBold"
+                                   AutomationProperties.AutomationId="WorkspaceWelcomeTitle"/>
+                        <TextBlock x:Name="WorkspaceWelcomeDetail" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                   IsTextSelectionEnabled="True" AutomationProperties.AutomationId="WorkspaceWelcomeDetail"/>
+                        <StackPanel x:Name="WorkspaceFirstUse" Orientation="Horizontal" Spacing="8"
+                                    AutomationProperties.AutomationId="WorkspaceFirstUse">
+                            <Button x:Name="WorkspaceAddHost" Content="新增主机…" Click="CreateHost"
+                                    AutomationProperties.AutomationId="WorkspaceAddHost"/>
+                            <Button x:Name="WorkspaceImport" Content="导入 OpenSSH 配置…" Click="WorkspaceImportClick"
+                                    AutomationProperties.AutomationId="WorkspaceImport"/>
+                        </StackPanel>
+                        <Button x:Name="WorkspaceRetry" Content="重试" Click="DiscoverClick"
+                                AutomationProperties.AutomationId="WorkspaceRetry"/>
+                    </StackPanel>
+                </Border>
                 <!-- headers: the split-pane title strip. Collapsing it leaves the active outline. -->
                 <Grid x:Name="PaneHeaderOverlay" VerticalAlignment="Top" HorizontalAlignment="Stretch"
                       Height="30" Background="#161D29" Visibility="Collapsed" IsHitTestVisible="False"
@@ -1712,6 +1732,9 @@
             </Grid>
 
             <!-- review: the approval sidebar. Its own column so collapsing frees the width. -->
+            <Border x:Name="ReviewBackdrop" Grid.ColumnSpan="2" Canvas.ZIndex="7"
+                    Background="#66090C12" Visibility="Collapsed" Tapped="WorkspaceBackdropTapped"
+                    AutomationProperties.AutomationId="ReviewBackdrop"/>
             <Grid Grid.Column="1" x:Name="ReviewSidebar" Width="360" Background="#121822"
                   AutomationProperties.AutomationId="ReviewSidebar"
                   BorderThickness="1,0,0,0" BorderBrush="#2B3545" Visibility="Collapsed">
@@ -1728,7 +1751,7 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="审批" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    <Button Grid.Column="1" Click="CloseReview" Padding="8,4" AutomationProperties.Name="收起审批侧栏"
+                    <Button Grid.Column="1" x:Name="ReviewCloseButton" Click="CloseReview" Padding="8,4" AutomationProperties.Name="收起审批侧栏"
                             AutomationProperties.AutomationId="CloseReviewSidebar"
                             ToolTipService.ToolTip="收起审批侧栏">
                         <FontIcon Glyph="&#xE711;" FontSize="12"/>
@@ -1853,7 +1876,8 @@
         </Grid>
 
         <Border Grid.Row="1" Grid.RowSpan="5" Grid.Column="1" Grid.ColumnSpan="2" Canvas.ZIndex="2" x:Name="SidebarBackdrop"
-                Background="#66090C12" Visibility="Collapsed" Tapped="DismissHostSidebar"/>
+                Background="#66090C12" Visibility="Collapsed" Tapped="WorkspaceBackdropTapped"
+                AutomationProperties.AutomationId="SidebarBackdrop"/>
         <Grid Grid.Row="1" Grid.RowSpan="5" Grid.Column="1" x:Name="HostSidebar"
               Width="260" HorizontalAlignment="Left" Background="#141A24" BorderBrush="#2B3545" BorderThickness="0,0,1,0"
               Visibility="Collapsed" Padding="12,10" RowSpacing="8">
@@ -2019,10 +2043,11 @@
             </Button>
         </Grid>
 
-        <Grid Grid.Row="6" Grid.Column="2" x:Name="FootBar" Padding="20,0" Background="#1D2330" ColumnSpacing="16">
+        <Grid Grid.Row="6" Grid.Column="2" x:Name="FootBar" Padding="20,0" Background="#1D2330" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <StackPanel Orientation="Horizontal" Spacing="8">
@@ -2033,6 +2058,38 @@
                 VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
             <TextBlock Grid.Column="2" x:Name="Status" FontSize="12" Foreground="#A4B4CD"
                 VerticalAlignment="Center" AutomationProperties.AutomationId="PreviewStatus"/>
+            <Button Grid.Column="3" x:Name="WorkspaceTransfersButton" Content="传输队列"
+                    Visibility="Collapsed" Padding="8,2" VerticalAlignment="Center"
+                    AutomationProperties.AutomationId="WorkspaceTransfersButton">
+                <Button.Flyout>
+                    <Flyout x:Name="WorkspaceTransferFlyout" Placement="TopEdgeAlignedRight"
+                            Opening="OpenWorkspaceTransfers" Closed="CloseWorkspaceTransfers">
+                        <Grid Width="460" RowSpacing="8" AutomationProperties.AutomationId="WorkspaceTransferQueue">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="传输队列" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <Button Grid.Column="1" x:Name="WorkspaceDaemonJobs" Content="后台传输…" Click="OpenWorkspaceDaemonJobs"
+                                        AutomationProperties.AutomationId="WorkspaceDaemonJobs"/>
+                            </Grid>
+                            <ScrollViewer Grid.Row="1" MaxHeight="260" VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel Spacing="6">
+                                    <TextBlock x:Name="WorkspaceQueueEmpty" Text="暂无传输记录"/>
+                                    <StackPanel x:Name="WorkspaceSerialCards" Spacing="4"/>
+                                    <StackPanel x:Name="WorkspaceManagedCards" Spacing="4"/>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
         </Grid>
 
         <!-- Edge grips: the pointer resting near an edge previews a collapsed region;
