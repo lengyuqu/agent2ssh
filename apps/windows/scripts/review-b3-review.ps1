@@ -157,7 +157,7 @@ function Top-Windows {
     $root.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
 }
 function Select-Combo([string]$id, [string]$name) {
-    Await { Ui $id } "combo $id"
+    Await { ($field = Ui $id) -and $field.Current.IsEnabled } "enabled combo $id"
     $combo = Ui $id
     Check ($null -ne $combo) "combo $id stayed available"
     $expander = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
@@ -198,9 +198,9 @@ function Close-App {
 }
 function Save-Picker([string]$destination, [switch]$Cancel) {
     function Find-Filename {
-        foreach ($scope in @($win) + @(Top-Windows | Where-Object {
-            $_.Current.ProcessId -eq $app.Id -or $_.Current.ClassName -eq '#32770' -or
-                $_.Current.Name -in 'Save As','另存为','保存文件'
+        foreach ($scope in @(Top-Windows | Where-Object {
+            $_.Current.IsEnabled -and ($_.Current.ProcessId -eq $app.Id -or
+                [B3ReviewWin]::GetWindow([IntPtr]$_.Current.NativeWindowHandle,4) -eq $app.MainWindowHandle)
         })) {
             foreach ($id in '1001','FileNameControlHost','FileNameTextBox') {
                 $field = Desc $scope (Property id $id)
@@ -209,14 +209,25 @@ function Save-Picker([string]$destination, [switch]$Cancel) {
                 if (!$field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$candidate)) {
                     $field = Desc $field (Property type ([System.Windows.Automation.ControlType]::Edit))
                 }
-                if ($field) { return @{ Field=$field; Scope=$scope } }
+                if ($field -and $field.Current.IsEnabled -and !$field.Current.IsOffscreen -and
+                    $field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$candidate) -and
+                    !$candidate.Current.IsReadOnly) { return @{ Field=$field; Scope=$scope } }
             }
         }
     }
-    Await { Find-Filename } 'audit file picker'
-    $dialog = Find-Filename
+    $picker = @{}
+    Await {
+        $picker.Dialog = Find-Filename
+        if (!$picker.Dialog) { return $false }
+        if (!$Cancel) {
+            $value = $picker.Dialog.Field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            $value.SetValue($destination)
+            return $value.Current.Value -eq $destination
+        }
+        return $true
+    } 'enabled audit file picker owned by candidate'
+    $dialog = $picker.Dialog
     if ($Cancel) { $dialog.Field.SetFocus(); [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); return }
-    $dialog.Field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($destination)
     $save = Desc $dialog.Scope ([System.Windows.Automation.AndCondition]::new((Property id '1'),
         (Property type ([System.Windows.Automation.ControlType]::Button))))
     if ($save) { Invoke-Element $save }
@@ -335,6 +346,7 @@ default_tag_per_minute = 250
 using System;
 using System.Runtime.InteropServices;
 public static class B3ReviewWin {
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
