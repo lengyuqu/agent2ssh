@@ -106,6 +106,8 @@ mod sftp_batch;
 mod terminal_input;
 #[path = "agent2ssh_daemon/terminal_sftp.rs"]
 mod terminal_sftp;
+#[path = "agent2ssh_daemon/terminal_sftp_advanced.rs"]
+mod terminal_sftp_advanced;
 #[path = "agent2ssh_daemon/work_receipts.rs"]
 mod work_receipts;
 
@@ -1761,13 +1763,13 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
-                         "approval.mode", "local-environments.list", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
+                         "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance"],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
@@ -3722,6 +3724,17 @@ async fn terminal_sftp_cancel(
         .cancelled
         .store(true, Ordering::SeqCst);
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+async fn terminal_file_advanced(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(terminal): Path<Uuid>,
+    Json(request): Json<terminal_sftp_advanced::AdvancedRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    terminal_sftp_advanced::handle(state, auth, terminal, request).await
 }
 
 async fn terminal_sftp_operation(
@@ -6429,9 +6442,14 @@ async fn list_playbooks(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
+const PLAYBOOK_RUN_CONFLICT: &str =
+    "playbook definition changed since the preview; reload, preview and confirm again";
+
 // A raw snapshot and its executable projection must always come from the same read.
 fn playbook_snapshot(
     name: &str,
+    expected: Option<&serde_json::Value>,
+    conflict: &'static str,
 ) -> Result<(serde_json::Value, Playbook), (StatusCode, Json<ErrorBody>)> {
     let document = agent2ssh::playbook::load_playbook_documents()
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
@@ -6443,6 +6461,17 @@ fn playbook_snapshot(
                 format!("playbook not found: '{name}'"),
             )
         })?;
+    if let Some(expected) = expected.filter(|value| *value != &document) {
+        // Validate only to distinguish a malformed request from a stale preview.
+        // Comparing typed projections would hide edits to extension fields.
+        serde_json::from_value::<Playbook>(expected.clone()).map_err(|e| {
+            err(
+                StatusCode::BAD_REQUEST,
+                format!("invalid expected_playbook: {e}"),
+            )
+        })?;
+        return Err(err(StatusCode::CONFLICT, conflict));
+    }
     let typed = serde_json::from_value(document.clone())
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok((document, typed))
@@ -6511,17 +6540,11 @@ async fn run_playbook_owned(
     // an edit or delete by another client after this point cannot change what
     // runs. The lock for playbooks.toml is not held here or while waiting for
     // an approval: only the short read/write in the store takes it.
-    let (document, playbook) = playbook_snapshot(&body.playbook)?;
-    if body
-        .expected_playbook
-        .as_ref()
-        .is_some_and(|expected| expected != &document)
-    {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "playbook definition changed since the preview; reload, preview and confirm again",
-        ));
-    }
+    let (_, playbook) = playbook_snapshot(
+        &body.playbook,
+        body.expected_playbook.as_ref(),
+        PLAYBOOK_RUN_CONFLICT,
+    )?;
     let params_for_dry_run = body.params.clone().unwrap_or_default();
     let dry_run = dry_run_playbook_definition(&playbook, &params_for_dry_run)
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
@@ -6778,14 +6801,11 @@ async fn playbook_start(
                 agent2ssh::connection::connection_identity(&profile)
                     .map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
             );
-            let (document, definition) = playbook_snapshot(&body.playbook)?;
-            if body
-                .expected_playbook
-                .as_ref()
-                .is_some_and(|expected| expected != &document)
-            {
-                return Err(err(StatusCode::CONFLICT, "playbook changed since preview"));
-            }
+            let (document, definition) = playbook_snapshot(
+                &body.playbook,
+                body.expected_playbook.as_ref(),
+                PLAYBOOK_RUN_CONFLICT,
+            )?;
             dry_run_playbook_definition(&definition, &body.params.clone().unwrap_or_default())
                 .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
             body.expected_playbook = Some(document);
@@ -6959,17 +6979,11 @@ async fn dry_run_playbook_handler(
     // the template resolution must see the same authoritative copy. A 409
     // here means the preview would have shown commands from another version;
     // nothing is executed by a dry-run handler either way.
-    let (document, playbook) = playbook_snapshot(&name)?;
-    if body
-        .expected_playbook
-        .as_ref()
-        .is_some_and(|expected| expected != &document)
-    {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "playbook definition changed since it was loaded; reload and preview again",
-        ));
-    }
+    let (_, playbook) = playbook_snapshot(
+        &name,
+        body.expected_playbook.as_ref(),
+        "playbook definition changed since it was loaded; reload and preview again",
+    )?;
     let params = body.params.unwrap_or_default();
     dry_run_playbook_definition(&playbook, &params)
         .map(Json)
@@ -9606,6 +9620,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/audit", get(audit))
         .route("/audit/export", get(audit_export))
         .route("/sftp/terminal/{id}", post(terminal_sftp_operation))
+        .route("/sftp/terminal/{id}/advanced", post(terminal_file_advanced))
         .route(
             "/sftp/terminal/{id}/transfers/{transfer_id}",
             get(terminal_sftp_progress).post(terminal_sftp_cancel),
@@ -9948,8 +9963,24 @@ async fn local_environments_list(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
+    let environments = agent2ssh::local_environments::list_runtime_environment_entries();
+    let shells: Vec<_> = agent2ssh::shell_list::list_shells()
+        .into_iter()
+        .filter_map(|mut shell| {
+            let path = agent2ssh::shell_list::executable_path(std::path::Path::new(&shell.path))?;
+            shell.path = path.to_string_lossy().into_owned();
+            Some(shell)
+        })
+        .collect();
+    let default_execution_shell = environments
+        .iter()
+        .find(|row| row.environment.id == "local")
+        .and_then(|row| row.program.as_deref());
     Ok(Json(serde_json::json!({
-        "environments": agent2ssh::local_environments::list_environment_entries(),
+        "environments": environments,
+        "shells": shells,
+        "login_shell": agent2ssh::shell_list::account_login_shell(),
+        "default_execution_shell": default_execution_shell,
     })))
 }
 

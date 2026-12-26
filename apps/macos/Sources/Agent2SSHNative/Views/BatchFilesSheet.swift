@@ -93,7 +93,7 @@ final class SharedFileWindows: NSObject, NSWindowDelegate {
     func openBatch(workspace: Workspace, selection: BatchFileSelection, refresh: @escaping () -> Void) -> BatchFilesModel {
         let model = BatchFilesModel(workspace: workspace, selection: selection, refresh: refresh)
         let window = makeWindow(title: L("远程文件批处理"), width: 620, height: 510)
-        window.contentView = NSHostingView(rootView: BatchFilesSheet(model: model) { [weak window] in window?.performClose(nil) })
+        window.contentView = NSHostingView(rootView: BatchFilesSheet(model: model) { [weak window] in window?.performClose(nil) }.nativeAppTheme())
         batches[window] = model
         window.makeKeyAndOrderFront(nil)
         return model
@@ -101,21 +101,21 @@ final class SharedFileWindows: NSObject, NSWindowDelegate {
 
     func openTransfer(workspace: Workspace, submission: ManagedTransferSubmission) {
         let window = makeWindow(title: L("文件传输"), width: 660, height: 520)
-        window.contentView = NSHostingView(rootView: ManagedTransfersView(workspace: workspace, submission: submission))
+        window.contentView = NSHostingView(rootView: ManagedTransfersView(workspace: workspace, submission: submission).nativeAppTheme())
         transfers.insert(window)
         window.makeKeyAndOrderFront(nil)
     }
 
     func openTransferHistory(workspace: Workspace) {
         let window = makeWindow(title: L("文件传输"), width: 680, height: 620)
-        window.contentView = NSHostingView(rootView: ManagedTransfersView(workspace: workspace))
+        window.contentView = NSHostingView(rootView: ManagedTransfersView(workspace: workspace).nativeAppTheme())
         transfers.insert(window)
         window.makeKeyAndOrderFront(nil)
     }
 
     func openTransferBatch(workspace: Workspace, plan: ManagedFileBatchPlan) {
         let window = makeWindow(title: L("文件传输"), width: 680, height: 620)
-        window.contentView = NSHostingView(rootView: ManagedTransfersView(workspace: workspace, batchSubmission: plan))
+        window.contentView = NSHostingView(rootView: ManagedTransfersView(workspace: workspace, batchSubmission: plan).nativeAppTheme())
         transfers.insert(window)
         window.makeKeyAndOrderFront(nil)
     }
@@ -124,7 +124,7 @@ final class SharedFileWindows: NSObject, NSWindowDelegate {
         let window = makeWindow(title: L("跨主机复制"), width: 680, height: 620)
         window.contentView = NSHostingView(rootView: CrossHostCopyView(workspace: workspace, source: source) {
             [weak window] in window?.performClose(nil)
-        })
+        }.nativeAppTheme())
         transfers.insert(window)
         window.makeKeyAndOrderFront(nil)
     }

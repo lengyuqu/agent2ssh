@@ -4577,6 +4577,147 @@ fn sftp_file_digest(sftp: &crate::transport::Sftp, path: &Path) -> Result<(u64, 
     Ok((size, hex::encode(hash.finalize())))
 }
 
+/// Shared read operations on an already-authorized SFTP channel, including a
+/// channel attached to the terminal whose identity the client selected.
+pub fn sftp_file_read_on(
+    sftp: &crate::transport::Sftp,
+    request: &crate::types::SftpFileRequest,
+    timeout: u64,
+) -> Result<serde_json::Value> {
+    use crate::types::SftpFileAction as Action;
+    use serde_json::json;
+    let path = Path::new(&request.path);
+    Ok(match request.action {
+        Action::Home => json!({"path":sftp.canonicalize(Path::new("."))?}),
+        Action::Resolve => json!({"path":sftp.canonicalize(path)?}),
+        Action::Readlink => {
+            let stat = sftp_required_stat(sftp, path)?;
+            if !sftp_is_symlink(&stat) {
+                return Err(anyhow!("not a symbolic link"));
+            }
+            serde_json::to_value(rich_sftp_metadata(sftp, path, &stat))?
+        }
+        Action::Checksum => {
+            let (size, sha256) = sftp_file_digest(sftp, path)?;
+            json!({"path":request.path,"size":size,"sha256":sha256})
+        }
+        Action::Search => {
+            let pattern = request
+                .pattern
+                .as_deref()
+                .ok_or_else(|| anyhow!("pattern required"))?;
+            let limit = request.limit.unwrap_or(100);
+            if !(1..=1000).contains(&limit) {
+                return Err(anyhow!("limit must be 1–1000"));
+            }
+            let root = sftp.canonicalize(path)?;
+            let mut pending = vec![(root.clone(), 0usize)];
+            let mut entries = Vec::new();
+            let mut visited = 0usize;
+            let started = Instant::now();
+            let mut truncated = false;
+            'search: while let Some((dir, depth)) = pending.pop() {
+                if depth > MAX_WALK_DEPTH {
+                    truncated = true;
+                    continue;
+                }
+                let mut children = sftp.readdir(Path::new(&dir))?;
+                children.sort_by_key(|(path, _)| sftp_entry_name(path));
+                let mut directories = Vec::new();
+                for (entry, stat) in children {
+                    let name = sftp_entry_name(&entry);
+                    if name == "." || name == ".." {
+                        continue;
+                    }
+                    visited += 1;
+                    if visited > 20000 || started.elapsed().as_secs() >= timeout {
+                        truncated = true;
+                        break 'search;
+                    }
+                    let entry_path = sftp_remote_child(&dir, &name);
+                    if crate::store::glob_match(pattern, &name) {
+                        if entries.len() == limit {
+                            truncated = true;
+                            break 'search;
+                        }
+                        entries.push(rich_sftp_metadata(sftp, Path::new(&entry_path), &stat));
+                    }
+                    if sftp_is_directory(&stat) && !sftp_is_symlink(&stat) {
+                        directories.push((entry_path, depth + 1));
+                    }
+                }
+                pending.extend(directories.into_iter().rev());
+            }
+            json!({"path":root,"pattern":pattern,"entries":entries,"visited":visited,"truncated":truncated})
+        }
+        _ => return Err(anyhow!("expected a read-only SFTP file operation")),
+    })
+}
+
+/// The SFTP v3 attributes and canonical path used to recheck a chmod target.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SftpChmodTarget {
+    pub path: String,
+    pub canonical_path: String,
+    pub file_type: String,
+    pub mode: u32,
+    pub size: Option<u64>,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub modified_unix: Option<u64>,
+}
+
+fn sftp_chmod_target(
+    sftp: &crate::transport::Sftp,
+    path: &Path,
+    stat: &crate::transport::FileStat,
+) -> Result<SftpChmodTarget> {
+    let file_type = sftp_file_type(stat);
+    anyhow::ensure!(
+        matches!(file_type, "file" | "directory"),
+        "chmod requires a regular file or directory"
+    );
+    let mode = stat
+        .perm
+        .ok_or_else(|| anyhow!("the server did not supply a mode"))?;
+    Ok(SftpChmodTarget {
+        path: path.to_string_lossy().into_owned(),
+        canonical_path: sftp.canonicalize(path)?,
+        file_type: file_type.into(),
+        mode: mode & 0o7777,
+        size: stat.size,
+        uid: stat.uid,
+        gid: stat.gid,
+        modified_unix: stat.mtime,
+    })
+}
+
+pub fn sftp_file_stat_on(
+    sftp: &crate::transport::Sftp,
+    path: &Path,
+) -> Result<(crate::types::SftpFileMetadata, Option<SftpChmodTarget>)> {
+    let stat = sftp_required_stat(sftp, path)?;
+    let target = match sftp_file_type(&stat) {
+        "file" | "directory" if stat.perm.is_some() => Some(sftp_chmod_target(sftp, path, &stat)?),
+        _ => None,
+    };
+    Ok((rich_sftp_metadata(sftp, path, &stat), target))
+}
+
+pub fn check_sftp_chmod_target(
+    sftp: &crate::transport::Sftp,
+    expected: &SftpChmodTarget,
+) -> Result<()> {
+    let path = Path::new(&expected.path);
+    let current = sftp_chmod_target(sftp, path, &sftp_required_stat(sftp, path)?)?;
+    anyhow::ensure!(
+        current == *expected,
+        "the remote file changed: {}",
+        expected.path
+    );
+    Ok(())
+}
+
 pub async fn sftp_file_operation_core(
     request: crate::types::SftpFileRequest,
     source: Option<String>,
@@ -4604,23 +4745,12 @@ pub async fn sftp_file_operation_core(
             let path = Path::new(&request.path);
             let response = (|| -> Result<serde_json::Value> {
                 Ok(match request.action {
-                    Action::Home => json!({"path":sftp.canonicalize(Path::new("."))?}),
-                    Action::Resolve => json!({"path":sftp.canonicalize(path)?}),
-                    Action::Readlink => {
-                        let stat = sftp_required_stat(sftp, path)?;
-                        if !sftp_is_symlink(&stat) { return Err(anyhow!("not a symbolic link")); }
-                        serde_json::to_value(rich_sftp_metadata(sftp, path, &stat))?
-                    }
                     Action::Chmod => {
                         let mode = request.mode.filter(|mode| *mode <= 0o7777).ok_or_else(|| anyhow!("mode must be 0 through 4095 (octal 07777)"))?;
                         let stat = sftp_required_stat(sftp, path)?;
                         if !matches!(sftp_file_type_char(&stat), '-' | 'd') { return Err(anyhow!("chmod requires a regular file or directory")); }
                         sftp.set_mode(path, mode)?;
                         serde_json::to_value(rich_sftp_metadata(sftp, path, &sftp_required_stat(sftp, path)?))?
-                    }
-                    Action::Checksum => {
-                        let (size, sha256) = sftp_file_digest(sftp, path)?;
-                        json!({"path":request.path,"size":size,"sha256":sha256})
                     }
                     Action::Copy => {
                         let target = request.target_path.as_deref().ok_or_else(|| anyhow!("target_path required"))?;
@@ -4653,41 +4783,7 @@ pub async fn sftp_file_operation_core(
                         if outcome.is_err() { let _ = sftp.unlink(staging); }
                         outcome?
                     }
-                    Action::Search => {
-                        let pattern = request.pattern.as_deref().ok_or_else(|| anyhow!("pattern required"))?;
-                        let limit = request.limit.unwrap_or(100);
-                        if !(1..=1000).contains(&limit) { return Err(anyhow!("limit must be 1–1000")); }
-                        let root = sftp.canonicalize(path)?;
-                        let mut pending = vec![(root.clone(), 0usize)];
-                        let mut entries = Vec::new();
-                        let mut visited = 0usize;
-                        let started = Instant::now();
-                        let mut truncated = false;
-                        'search: while let Some((dir, depth)) = pending.pop() {
-                            if depth > MAX_WALK_DEPTH { truncated = true; continue; }
-                            let mut children = sftp.readdir(Path::new(&dir))?;
-                            children.sort_by_key(|(path, _)| sftp_entry_name(path));
-                            let mut directories = Vec::new();
-                            for (entry, stat) in children {
-                                let name = sftp_entry_name(&entry);
-                                if name == "." || name == ".." { continue; }
-                                visited += 1;
-                                if visited > 20000 || started.elapsed().as_secs() >= timeout {
-                                    truncated = true; break 'search;
-                                }
-                                let entry_path = sftp_remote_child(&dir, &name);
-                                if crate::store::glob_match(pattern, &name) {
-                                    if entries.len() == limit { truncated = true; break 'search; }
-                                    entries.push(rich_sftp_metadata(sftp, Path::new(&entry_path), &stat));
-                                }
-                                if sftp_is_directory(&stat) && !sftp_is_symlink(&stat) {
-                                    directories.push((entry_path, depth + 1));
-                                }
-                            }
-                            pending.extend(directories.into_iter().rev());
-                        }
-                        json!({"path":root,"pattern":pattern,"entries":entries,"visited":visited,"truncated":truncated})
-                    }
+                    _ => sftp_file_read_on(sftp, &request, timeout)?,
                 })
             })().map_err(|error| sftp_operation_failure(error, operation, &request.path, request.target_path.as_deref()))?;
             Ok((format!("{operation} {}", request.path), response))

@@ -378,6 +378,13 @@ final class ExecutionModel {
         }
     }
 
+    /// Initial discovery can finish before the workbench is opened.
+    /// Later refreshes arrive through Workspace.refreshLocalEnvironments().
+    convenience init(workspace: Workspace) {
+        self.init(service: workspace, hosts: workspace.hosts, groups: workspace.hostGroups)
+        if workspace.localEnvironmentsLoaded { adopt(workspace.localEnvironments) }
+    }
+
     // MARK: Presentation helpers
 
     var filteredHosts: [Host] {
@@ -433,7 +440,9 @@ final class ExecutionModel {
         case .host(let name):
             if !hosts.contains(where: { $0.name == name }) { return L("所选主机已不存在，请重新选择。") }
         case .local:
-            break
+            if localEnvironments.environment(id: "local")?.available == false {
+                return L("当前无法启动此执行环境。")
+            }
         case .namedEnvironment(let id):
             // The environment is the daemon's, so the client cannot vouch for it
             // from memory: a deleted, renamed or invalid definition has to stop
@@ -1465,8 +1474,7 @@ final class ExecutionCoordinator {
                 refusal: String? = nil, command: String? = nil, named: Bool = true) {
         guard let workspace else { return }
         if model == nil {
-            let created = ExecutionModel(service: workspace, hosts: workspace.hosts,
-                                         groups: workspace.hostGroups)
+            let created = ExecutionModel(workspace: workspace)
             // The first-open path used to guess: the selected host, else the first
             // host, else local. A guessed target is exactly what put a local audit
             // command on an SSH host, so the target now comes only from what the

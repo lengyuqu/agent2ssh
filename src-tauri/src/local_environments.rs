@@ -443,6 +443,52 @@ pub struct EnvironmentListing {
     pub problem: Option<String>,
 }
 
+/// Runtime availability is separate from configuration validity and never
+/// turns an arbitrary discovered shell into a new local:* target.
+#[derive(serde::Serialize)]
+pub struct RuntimeEnvironmentListing {
+    #[serde(flatten)]
+    pub environment: EnvironmentListing,
+    pub available: bool,
+    pub program: Option<String>,
+    pub availability_problem: Option<String>,
+}
+
+pub fn list_runtime_environment_entries() -> Vec<RuntimeEnvironmentListing> {
+    list_environment_entries()
+        .into_iter()
+        .map(|environment| {
+            let mut listing = RuntimeEnvironmentListing {
+                environment,
+                available: false,
+                program: None,
+                availability_problem: None,
+            };
+            if !listing.environment.valid {
+                return listing;
+            }
+            match crate::local_exec::resolve_plan_for_host(&listing.environment.id) {
+                Ok(plan) => {
+                    if plan.cwd.as_ref().is_some_and(|dir| !dir.is_dir()) {
+                        listing.availability_problem =
+                            Some("the working directory is unavailable".into());
+                        return listing;
+                    }
+                    listing.program = crate::shell_list::executable_path(&plan.program)
+                        .map(|path| path.to_string_lossy().into_owned());
+                    listing.available = listing.program.is_some();
+                    if !listing.available {
+                        listing.availability_problem =
+                            Some("the shell executable is unavailable".into());
+                    }
+                }
+                Err(error) => listing.availability_problem = Some(error.to_string()),
+            }
+            listing
+        })
+        .collect()
+}
+
 fn listing_base(base: LocalEnvironment) -> String {
     match base {
         LocalEnvironment::Default => "default".to_string(),

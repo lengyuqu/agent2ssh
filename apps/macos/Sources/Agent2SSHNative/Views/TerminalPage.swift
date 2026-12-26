@@ -71,8 +71,9 @@ struct TerminalPage: View {
                 TerminalSplitView(tab: tab, workspace: workspace, layout: layout)
                     .id(tab.id)
                     .frame(minHeight: 138, maxHeight: .infinity)
-                if filesShown && (workspace.supportsTerminalFiles
-                                  || workspace.remoteEditors.visibleDraft(in: layout)?.fileSide == .local) {
+                let draft = workspace.remoteEditors.visibleDraft(in: layout)
+                if filesShown && (workspace.supportsTerminalFiles || draft?.fileSide == .local
+                                  || draft?.openedFromRecovery == true) {
                     divider(mainHeight: height, limit: fileLimit)
                     TerminalFilesView(session: session, workspace: workspace, layout: layout,
                                       enabled: workspace.supportsTerminalFiles) {
@@ -87,7 +88,8 @@ struct TerminalPage: View {
                 }
             } else if let draft = workspace.remoteEditors.visibleDraft(in: layout) {
                 // Keep the original text and bound route accessible without opening another SSH session.
-                RemoteEditorView(model: draft, previewAllowed: false, onPreview: nil, onDownload: nil)
+                RemoteEditorView(model: draft, previewAllowed: false, onPreview: nil, onDownload: nil,
+                                 recoveryStore: workspace.remoteEditors)
                     .id(draft.id)
                     .padding(6)
                     .accessibilityIdentifier("remote-editor-standalone")
@@ -299,7 +301,7 @@ struct TerminalPage: View {
             RegionFoldButton(region: .queue, shown: true) { layout.set(.queue, shown: false) }
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("standalone-queue-bar")
     }
@@ -307,7 +309,9 @@ struct TerminalPage: View {
     private func hint(_ key: String, _ text: String) -> some View {
         HStack(spacing: 6) {
             Text(key).padding(.horizontal, 5).padding(.vertical, 3)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                .foregroundStyle(NativeAppColors.color(\.text, fallback: .primary))
+                .background(NativeAppColors.raised, in: RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(NativeAppColors.line))
             Text(text)
         }.font(.callout).foregroundStyle(.secondary)
     }
@@ -346,7 +350,7 @@ private struct TerminalTabBar: View {
         }
         .padding(.horizontal, 8)
         .frame(height: rowHeight, alignment: .bottom)
-        .background(Color(red: 0.12, green: 0.135, blue: 0.155))
+        .background(NativeAppColors.color(\.sidebar, fallback: Color(red: 0.12, green: 0.135, blue: 0.155)))
         .environment(\.colorScheme, .dark)
         .sheet(item: $renaming, onDismiss: { workspace.terminal?.focus() }) { tab in
             TabTitleEditor(tab: tab)
@@ -499,7 +503,8 @@ private struct TerminalTabBar: View {
 
     private var filesButton: some View {
         let open = layout.visible(.files)
-        let canOpen = workspace.remoteEditors.activeDraft?.fileSide == .local
+        let canOpen = workspace.remoteEditors.activeDraft?.openedFromRecovery == true
+            || workspace.remoteEditors.activeDraft?.fileSide == .local
             || (workspace.supportsTerminalFiles && workspace.terminal?.canUseFiles == true)
         return Button(open ? L("收起文件") : L("打开文件"), systemImage: open ? "folder.fill" : "folder") {
             layout.set(.files, shown: !layout.shown(.files))
@@ -575,7 +580,8 @@ private struct TerminalTabBar: View {
                 .frame(minWidth: 66, maxWidth: 168, minHeight: density.tabHeight - 6, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .foregroundStyle(active ? Color.white : Color.white.opacity(0.78))
+            .foregroundStyle(NativeAppColors.color(\.sidebarText,
+                                                   fallback: active ? Color.white : Color.white.opacity(0.78)))
             .accessibilityIdentifier("tab-\(tab.originHost)-\(tab.originNumber)")
             .accessibilityAddTraits(active ? [.isSelected] : [])
             Button {
@@ -590,10 +596,11 @@ private struct TerminalTabBar: View {
             .help(L("关闭 \(tab.title)"))
         }
         .padding(.leading, 10).padding(.trailing, 4)
-        .background(active ? Color(red: 0.055, green: 0.067, blue: 0.086) : Color.white.opacity(0.055),
+        .background(active ? NativeAppColors.color(\.selection, fallback: Color(red: 0.055, green: 0.067, blue: 0.086))
+                           : Color.white.opacity(0.055),
                     in: UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8))
         .overlay(alignment: .top) {
-            if active { Capsule().fill(Color.accentColor).frame(height: 2).padding(.horizontal, 10) }
+            if active { Capsule().fill(NativeAppColors.sidebarAccent).frame(height: 2).padding(.horizontal, 10) }
         }
         .help("\(tab.address) · \(tab.active.status)")
         .contextMenu {

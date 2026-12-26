@@ -127,6 +127,11 @@ struct ConsoleCommands: Commands {
             .disabled(actions?.snippetNames.isEmpty != false)
         }
         CommandMenu(L("工具")) {
+            Button(L("文件草稿恢复…")) {
+                lifecycle.showMainWindow()
+                lifecycle.workspace.remoteEditors.openRecoveryList()
+            }
+            .accessibilityIdentifier("editor-recovery-menu")
             Button(L("全局命令面板…")) { actions?.openPalette() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .accessibilityIdentifier("menu-open-palette")

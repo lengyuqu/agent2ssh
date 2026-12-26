@@ -29,7 +29,7 @@ final class PlaybooksWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.center()
         let host = NSHostingView(rootView: PlaybooksWindow(workspace: workspace, store: store,
-                                                          coordinator: coordinator))
+                                                          coordinator: coordinator).nativeAppTheme())
         host.frame = NSRect(x: 0, y: 0, width: 1120, height: 740)
         window.contentView = host
         super.init(window: window)
@@ -151,7 +151,7 @@ struct PlaybooksWindow: View {
         // the detail pane is transparent, and in dark mode its text is white on
         // whatever is behind the window — unreadable. The offscreen render caught
         // this; a screenshot of the real window would have too, but only by luck.
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(NativeAppColors.canvas)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("playbooks-window")
         .confirmationDialog(store.pending?.title ?? "", isPresented: promptBinding,
@@ -189,54 +189,57 @@ struct PlaybooksWindow: View {
             .accessibilityIdentifier("playbooks-refresh")
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
     }
 
-    /// The dialog is driven by `store.pending`, and answering it must go back
-    /// through the store so a cancelled prompt writes nothing.
-    private var promptBinding: Binding<Bool> {
-        Binding(get: { store.pending != nil },
-                set: { shown in if !shown { store.cancelPending() } })
+    // SwiftUI dismisses every button by writing false, even on confirm.
+    // Only the explicit cancel action may discard the pending decision.
+    var promptBinding: Binding<Bool> { .constant(store.pending != nil) }
+
+    @discardableResult
+    func confirm(_ prompt: PlaybookStore.PlaybookPrompt) -> Task<Void, Never> {
+        Task {
+            guard store.pending == prompt else { return }
+            await store.confirmPending()
+            if case .closeWithDraft = prompt { coordinator.closeWindow() }
+        }
     }
 
     @ViewBuilder private func promptButtons(_ prompt: PlaybookStore.PlaybookPrompt) -> some View {
         switch prompt {
         case .discardDraft(let target):
             Button(L("放弃修改并切换"), role: .destructive) {
-                Task { await store.confirmPending() }
+                confirm(prompt)
             }
             Button(L("保留草稿"), role: .cancel) { store.cancelPending() }
             Text(L("目标：\(target)"))
         case .closeWithDraft:
             Button(L("放弃并关闭"), role: .destructive) {
-                Task {
-                    await store.confirmPending()
-                    coordinator.closeWindow()
-                }
+                confirm(prompt)
             }
             Button(L("继续编辑"), role: .cancel) { store.cancelPending() }
         case .overwrite:
-            Button(L("覆盖保存"), role: .destructive) { Task { await store.confirmPending() } }
+            Button(L("覆盖保存"), role: .destructive) { confirm(prompt) }
             Button(L("取消"), role: .cancel) { store.cancelPending() }
         case .delete(let name):
-            Button(L("删除「\(name)」"), role: .destructive) { Task { await store.confirmPending() } }
+            Button(L("删除「\(name)」"), role: .destructive) { confirm(prompt) }
             Button(L("取消"), role: .cancel) { store.cancelPending() }
         case .renameKeepsOriginal(let from, let to):
-            Button(L("保存为新剧本「\(to)」")) { Task { await store.confirmPending() } }
+            Button(L("保存为新剧本「\(to)」")) { confirm(prompt) }
             Button(L("取消"), role: .cancel) { store.cancelPending() }
             Text(L("原剧本「\(from)」不会被删除，也不会被改名。"))
         case .saveAsOverwrite(let from, let to, _):
-            Button(L("覆盖「\(to)」"), role: .destructive) { Task { await store.confirmPending() } }
+            Button(L("覆盖「\(to)」"), role: .destructive) { confirm(prompt) }
             Button(L("取消"), role: .cancel) { store.cancelPending() }
             Text(L("目标「\(to)」会被整体替换；原剧本「\(from)」保留。"))
         case .regenerateYAML:
-            Button(L("丢弃并重新生成"), role: .destructive) { Task { await store.confirmPending() } }
+            Button(L("丢弃并重新生成"), role: .destructive) { confirm(prompt) }
             Button(L("取消"), role: .cancel) { store.cancelPending() }
         case .conflict:
-            Button(L("用我的草稿覆盖"), role: .destructive) { Task { await store.confirmPending() } }
+            Button(L("用我的草稿覆盖"), role: .destructive) { confirm(prompt) }
             Button(L("取消并保留草稿"), role: .cancel) { store.cancelPending() }
         case .run(let plan):
-            Button(L("运行（只发送一次）")) { Task { await store.confirmPending() } }
+            Button(L("运行（只发送一次）")) { confirm(prompt) }
             Button(L("取消"), role: .cancel) { store.cancelPending() }
             Text(L("目标：\(plan.host)"))
         }
@@ -294,7 +297,7 @@ private struct PlaybookListPane: View {
             Divider()
             footer
         }
-        .background(.bar)
+        .background(NativeAppColors.chrome)
     }
 
     private var searchField: some View {
@@ -1335,7 +1338,7 @@ private struct PlaybookNoticeBar: View {
             .accessibilityLabel(L("关闭提示"))
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
         .overlay(alignment: .top) { Divider() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("playbooks-notice")

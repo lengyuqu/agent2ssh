@@ -338,6 +338,74 @@ pub fn default_shell() -> Option<ShellInfo> {
     shells.first().cloned()
 }
 
+/// Absolute executable paths for the diagnostics inventory. Existing launcher
+/// selection stays in local_exec, with its own environment override.
+pub fn executable_path(program: &std::path::Path) -> Option<PathBuf> {
+    let path = if program.is_absolute() {
+        program.to_path_buf()
+    } else if program.components().count() == 1 {
+        which(program.to_str()?)?
+    } else {
+        return None;
+    };
+    let path = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let metadata = path.metadata().ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    Some(path)
+}
+
+/// The system account's login shell, independently of the daemon's $SHELL or
+/// AGENT2SSH_LOCAL_SHELL overrides. The query does not change the account.
+#[cfg(unix)]
+pub fn account_login_shell() -> Option<String> {
+    use std::{ffi::CStr, mem::MaybeUninit, ptr};
+    let mut passwd = MaybeUninit::<libc::passwd>::uninit();
+    let mut result = ptr::null_mut();
+    let requested = unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) };
+    let length = usize::try_from(requested)
+        .unwrap_or(16 * 1024)
+        .clamp(1024, 1024 * 1024);
+    let mut buffer = vec![0; length];
+    let code = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            passwd.as_mut_ptr(),
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut result,
+        )
+    };
+    if code != 0 || result.is_null() {
+        return None;
+    }
+    let path = unsafe { (*result).pw_shell };
+    if path.is_null() {
+        return None;
+    }
+    let path = unsafe { CStr::from_ptr(path) }.to_str().ok()?;
+    std::path::Path::new(path)
+        .is_absolute()
+        .then(|| path.to_string())
+}
+
+#[cfg(not(unix))]
+pub fn account_login_shell() -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

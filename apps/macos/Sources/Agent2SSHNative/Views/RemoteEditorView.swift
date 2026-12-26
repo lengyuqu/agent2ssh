@@ -9,6 +9,7 @@ struct RemoteEditorView: View {
     let previewAllowed: Bool
     let onPreview: (() -> Void)?
     let onDownload: (() -> Void)?
+    var recoveryStore: RemoteEditorStore? = nil
 
     private var isLocal: Bool { model.fileSide == .local }
 
@@ -23,7 +24,8 @@ struct RemoteEditorView: View {
             } else if model.diffPresented {
                 diffBody
             } else {
-                banners
+                if let recoveryStore { FileDraftRecoveryEditorBar(model: model, store: recoveryStore) }
+                if model.restoredRecord == nil { banners }
                 if model.closeConfirmationPending { closeConfirmBar }
                 if model.reloadConfirmationPending { reloadConfirmBar }
                 textBody
@@ -66,7 +68,7 @@ struct RemoteEditorView: View {
                     .font(.caption2).foregroundStyle(statusColor)
                     .accessibilityIdentifier("editor-status-label")
                 Spacer(minLength: 8)
-                if model.loaded {
+                if model.loaded && model.restoredRecord == nil {
                     Button(L("撤销"), systemImage: "arrow.uturn.backward") { model.undo() }
                         .labelStyle(.iconOnly).disabled(!model.canUndo)
                         .accessibilityIdentifier("editor-undo")
@@ -317,6 +319,10 @@ struct RemoteEditorView: View {
             if model.canSave {
                 Button(L("保存并关闭")) { model.saveAndClose() }
                     .accessibilityIdentifier("editor-close-save")
+            }
+            if model.canKeepForLater {
+                Button(L("保留草稿并关闭")) { model.keepAndClose() }
+                    .accessibilityIdentifier("editor-close-keep")
             }
             Button(L("放弃草稿并关闭"), role: .destructive) { model.confirmDiscardAndClose() }
                 .tint(.red)

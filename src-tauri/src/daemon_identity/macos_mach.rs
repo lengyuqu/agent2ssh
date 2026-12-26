@@ -43,10 +43,21 @@ pub enum StopOutcome {
 }
 
 pub fn stop(config: &Path, pid: u32) -> StopOutcome {
+    stop_expected(config, pid, None)
+}
+
+pub(crate) fn stop_expected(
+    config: &Path,
+    pid: u32,
+    expected: Option<(&str, &str)>,
+) -> StopOutcome {
     let (config_id, instance_id) = match super::macos::mach_target(config, pid) {
         Ok(value) => value,
         Err(error) => return StopOutcome::Refused(error.to_string()),
     };
+    if expected.is_some_and(|target| target != (config_id.as_str(), instance_id.as_str())) {
+        return StopOutcome::Refused("the confirmed daemon instance has changed".into());
+    }
     let token = match super::macos::read_existing_token(config) {
         Ok(value) => value,
         Err(error) => return StopOutcome::Refused(error.to_string()),

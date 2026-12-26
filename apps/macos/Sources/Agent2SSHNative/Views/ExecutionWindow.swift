@@ -118,7 +118,7 @@ final class ExecutionWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.center()
         let host = NSHostingView(rootView: ExecutionWindow(workspace: workspace, model: model,
-                                                           coordinator: coordinator))
+                                                           coordinator: coordinator).nativeAppTheme())
         host.frame = NSRect(x: 0, y: 0, width: 1180, height: 760)
         window.contentView = host
         super.init(window: window)
@@ -165,7 +165,7 @@ struct ExecutionWindow: View {
             Divider()
             footer
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(NativeAppColors.canvas)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("execution-window")
         .onAppear {
@@ -207,7 +207,7 @@ struct ExecutionWindow: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 46)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
     }
 
     private var displayPhase: ExecutionPhase {
@@ -241,7 +241,7 @@ struct ExecutionWindow: View {
         }
         .padding(.horizontal, 12)
         .frame(minHeight: 28)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
         .accessibilityIdentifier("exec-footer")
     }
 }
@@ -348,7 +348,7 @@ private struct ExecutionHostPicker: View {
                 .accessibilityIdentifier("exec-host-list")
             }
         }
-        .background(.bar)
+        .background(NativeAppColors.chrome)
     }
 
 /// The "本机环境" group of the single-target picker (PM16).
@@ -395,9 +395,13 @@ private struct LocalTargetSection: View {
 
             // The default target is always present: it needs no definition, so a
             // daemon without the list route still offers it.
+            let defaultEnvironment = model.localEnvironments.environment(id: "local")
             row(id: "local", title: L("本机（local）"),
-                detail: L("在 daemon 所在机器执行，走 /local-exec"),
-                symbol: "desktopcomputer", enabled: true)
+                detail: defaultEnvironment?.disabledReason ?? L("在 daemon 所在机器执行，走 /local-exec"),
+                symbol: "desktopcomputer", enabled: defaultEnvironment?.isSelectable ?? true)
+            if let inventory = model.localEnvironments.inventory, let shells = inventory.shells {
+                LocalShellInventoryView(inventory: inventory, shells: shells)
+            }
 
             ForEach(model.localEnvironments.selectable.filter { !$0.isDefault }) { environment in
                 row(id: environment.id, title: environment.shortID,
@@ -406,7 +410,7 @@ private struct LocalTargetSection: View {
                     enabled: true)
             }
 
-            ForEach(model.localEnvironments.disabled) { environment in
+            ForEach(model.localEnvironments.disabled.filter { !$0.isDefault }) { environment in
                 row(id: environment.id, title: environment.shortID,
                     detail: environment.disabledReason ?? L("不可用"),
                     symbol: "exclamationmark.triangle",

@@ -1535,6 +1535,9 @@ components:
       type: object
       required: [id, base, description, env_count, source, valid, problem]
       properties:
+        available: { type: boolean }
+        program: { type: [string, 'null'] }
+        availability_problem: { type: [string, 'null'] }
         id: { type: string }
         base: { type: string }
         description: { type: string }
@@ -1931,7 +1934,7 @@ paths:
     get:
       summary: List local execution environments
       description: >-
-        Requires the unrestricted admin token. Lists the built-in environments, valid user-defined `local:<id>` definitions from `environments.toml`, and invalid definitions as disabled rows with `valid: false` and a `problem` reason. Variable values are never included. The file is re-read when its mtime or length changes.
+        Requires the unrestricted admin token. Lists the built-in environments, valid user-defined `local:<id>` definitions from `environments.toml`, and invalid definitions as disabled rows with `valid: false` and a `problem` reason. Variable values are never included. The file is re-read when its mtime or length changes. When `local-environments.shells` is advertised, the reply adds the executable Shell inventory, the account login shell, and the effective executable for plain `local`. Each environment adds separate `available` and `program` fields. Only listed environment IDs are execution targets.
       responses:
         "200":
           description: Built-in and user-defined environments.
@@ -1944,6 +1947,17 @@ paths:
                   environments:
                     type: array
                     items: { $ref: "#/components/schemas/LocalEnvironmentEntry" }
+                  login_shell: { type: [string, 'null'] }
+                  default_execution_shell: { type: [string, 'null'] }
+                  shells:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, family, path]
+                      properties:
+                        name: { type: string }
+                        family: { type: string }
+                        path: { type: string }
         "401":
           description: Missing or invalid bearer token.
           content:
@@ -2318,7 +2332,9 @@ paths:
                     description: >
                       Optional capability negotiation. `sftp.content.bound_route` enables the
                       `expected_route` check and snapshot execution on `/sftp/read` and
-                      `/sftp/write`. `exec.bound_routes` enables route checks
+                      `/sftp/write`. `sftp.terminal.advanced` enables advanced path and permission operations on terminal attachments.
+                      `local-environments.shells` adds detected Shells and executable availability to `/local-environments`.
+                      `exec.bound_routes` enables route checks
                       for foreground execution. `exec.tasks.bound_routes` enables the same checks
                       for background jobs. `exec.tasks.batch_lookup` enables read-only batch
                       recovery. `playbooks.documents_checked` enables exact document reads and
@@ -5315,6 +5331,104 @@ paths:
                         description: Current daemon rate window in seconds. This marker confirms the step never ran and may be sent again after the delay.
         "500":
           description: Internal error; the caller must verify the actual destination state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /sftp/terminal/{id}/advanced:
+    post:
+      summary: Look up remote paths or change permissions using one terminal attachment
+      description: >
+        Requires `sftp.terminal.advanced` and the admin bearer that owns the terminal.
+        Read operations use the same SFTP channel, policy, and audit chain as other terminal file operations.
+        `stat` returns `entries` in input order, with `metadata` and an optional chmod `target`.
+        `search` matches filename globs recursively without following symbolic links, with at most 200 matches.
+        `readlink` returns link metadata, and `resolve` returns a canonical path.
+        `prepare_chmod` authorizes each exact selected target through the existing gate and approval chain and produces a 30-second grant without modifying any modes.
+        `commit_chmod` consumes that grant once on the same attachment, rechecks the gate, host route and all supplied metadata, then returns per-file verification in `items`. Any changed target before writes refuses the entire batch. Failures during writes can return partial verification. A client must freshly read and confirm before another attempt.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation]
+              properties:
+                operation: { type: string, enum: [stat, search, readlink, resolve, prepare_chmod, commit_chmod] }
+                paths: { type: array, maxItems: 20, items: { type: string }, description: Absolute paths for stat. }
+                path: { type: string, description: Absolute path for search or path lookup. }
+                pattern: { type: string, description: Filename glob for search. }
+                targets: { type: array, maxItems: 20, items: { type: object }, description: Unmodified target objects from stat. }
+                mode: { type: integer, minimum: 0, maximum: 4095, description: New Unix mode encoded as an integer. }
+                grant: { type: string, format: uuid, description: Single-use grant returned by prepare_chmod. }
+      responses:
+        "200":
+          description: Read result, authorization grant, or per-file verification, selected by operation.
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Invalid request or a refused file lookup.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Invalid or missing bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Unrestricted admin or policy authorization was denied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: The terminal attachment is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval timed out.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Chmod target changed, or grant expired or consumed. No mode was changed by this request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The terminal closed or its SSH route changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: Request body does not use application/json.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON body does not match the selected operation.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution gate is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limits were reached during authorization.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Internal error. Verify the target state before any further action.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

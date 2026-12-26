@@ -10,13 +10,18 @@ struct Agent2SSHNativeApp: App {
             MainWindow(workspace: app.workspace, lifecycle: app)
                 .frame(minWidth: 950, minHeight: 500)
                 .background(WindowCloseHook(lifecycle: app))
+                .nativeAppTheme()
         }
         .defaultSize(width: 1_190, height: 680)
         .windowStyle(.hiddenTitleBar)
         .commands { ConsoleCommands(lifecycle: app) }
-        Settings { SettingsView(workspace: app.workspace, preferences: app.preferences) }
+        Settings {
+            SettingsView(workspace: app.workspace, preferences: app.preferences)
+                .nativeAppTheme()
+        }
         Window(L("首次使用向导"), id: FirstRunWizard.windowID) {
             FirstRunWizard(workspace: app.workspace)
+                .nativeAppTheme()
         }
         .defaultSize(width: 540, height: 380)
     }
@@ -53,6 +58,9 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
         started = true
         statusItem = LifecycleStatusItem(lifecycle: self)
         workspace.recovery.begin(directory: workspace.diagnostics.directory)
+        workspace.remoteEditors.configureRecovery(directory: preferences.directory)
+        workspace.recovery.beginApplicationDiagnostics(directory: workspace.diagnostics.directory,
+                                                       bundleID: Bundle.main.bundleIdentifier)
         workspace.start()
         NativeUpdater.shared.start { [weak self] completion in
             guard let self else { completion(false); return }
@@ -343,6 +351,7 @@ struct MainWindow: View {
 
     var body: some View {
         observedChrome
+            .modifier(FileDraftRecoveryPresentation(store: workspace.remoteEditors))
             .task(id: promptPollingRevision) {
                 if promptPollingRevision != nil { await workspace.credentials.pollPrompts() }
             }
@@ -362,6 +371,7 @@ struct MainWindow: View {
             TopChrome(workspace: workspace, layout: layout, page: $page, paletteOpen: $paletteOpen,
                       toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
                       leaveFocus: leaveFocus)
+            FileDraftRecoveryBanner(store: workspace.remoteEditors)
             content
                 .overlay(alignment: .topTrailing) { approvalNotificationBanner }
             FootChrome(workspace: workspace, layout: layout, retry: retry,
@@ -762,7 +772,7 @@ struct MainWindow: View {
                     compact: density == .compact)
             .frame(width: max(240, min(320, layout.profile.width)))
             .frame(maxHeight: .infinity)
-            .background(.bar)
+            .background(NativeAppColors.chrome)
             .overlay(alignment: .trailing) { Divider() }
             .shadow(radius: 12, x: 4)
             .accessibilityElement(children: .contain)
@@ -848,7 +858,7 @@ struct MainWindow: View {
         ApprovalPanel(workspace: workspace, layout: layout, openAudit: openAudit)
             .frame(width: min(340, max(260, windowWidth * 0.42)))
             .frame(maxHeight: .infinity)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(NativeAppColors.raised)
             .overlay(alignment: .leading) { Divider() }
             .shadow(radius: 12, x: -4)
             // A container, so the panel's own id does not replace the ids of
@@ -967,7 +977,7 @@ struct MainWindow: View {
                 Spacer()
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(.bar)
+            .background(NativeAppColors.chrome)
             Divider()
             content
         }
@@ -1143,6 +1153,8 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.sidebar)
+            .scrollContentBackground(NativeAppColors.palette == nil ? .automatic : .hidden)
+            .nativeSidebarTheme()
             .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 220)
             .accessibilityIdentifier("settings-sidebar")
         } detail: {

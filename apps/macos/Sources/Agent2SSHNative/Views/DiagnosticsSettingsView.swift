@@ -4,10 +4,7 @@ import UniformTypeIdentifiers
 
 /// Settings → 诊断 (PM23 A + E).
 ///
-/// Read-only diagnostics plus safe local actions: log tail refresh/export and
-/// confirmed clear, system report copy/export, opening the web console without
-/// any token in its URL, and daemon rediscovery / explicit local start. There
-/// is deliberately no stop or restart control for the shared daemon.
+/// Local service controls, remote registry, log management and system reports.
 struct DiagnosticsSettingsView: View {
     let workspace: Workspace
     @State private var notificationsOn = false
@@ -37,12 +34,14 @@ struct DiagnosticsSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 NativeRecoverySection(workspace: workspace)
+                NativeFaultDiagnosticsSection(recovery: workspace.recovery)
                 versionSection
                 RemoteDaemonPanelEntry(workspace: workspace)
                 notificationSection
                 consoleSection
                 logSection
                 reportSection
+                LocalTelemetrySection(model: workspace.recovery.telemetry)
                 DiagnosticsBundleSection(workspace: workspace, appVersion: appVersion, appBuild: appBuild)
             }
             .padding(16)
@@ -111,38 +110,7 @@ struct DiagnosticsSettingsView: View {
                         .accessibilityIdentifier("daemon-upgrade-guidance")
                 }
                 Divider()
-                HStack(spacing: 8) {
-                    Button(L("重新发现")) { Task { await workspace.rediscoverDaemon() } }
-                        .disabled(workspace.lifecycleBusy)
-                        .help(L("重新查找本地运行中的 daemon（不会自动启动服务）"))
-                        .accessibilityIdentifier("daemon-rediscover")
-                    Button(L("启动本地服务")) { Task { await workspace.startLocalDaemon() } }
-                        .disabled(workspace.lifecycleBusy || workspace.available)
-                        .help(workspace.available
-                              ? L("本地 daemon 已在线，无需启动")
-                              : L("通过 daemon CLI 启动本地服务（需要时）"))
-                        .accessibilityIdentifier("daemon-start-local")
-                    if workspace.lifecycleBusy {
-                        ProgressView().controlSize(.small)
-                            .accessibilityIdentifier("daemon-lifecycle-busy")
-                    }
-                    Spacer()
-                }
-                if let notice = workspace.lifecycleNotice {
-                    Text(notice).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("daemon-lifecycle-notice")
-                }
-                if let error = workspace.lifecycleError {
-                    Text(error).font(.caption).foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("daemon-lifecycle-error")
-                }
-                Text(L("本应用不提供停止或重启共享 daemon 的按钮：daemon 由 CLI/桌面端与其他客户端共同使用，停止它会中断他人的活动终端、转发与待审批请求。"))
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("daemon-lifecycle-note")
+                LocalDaemonLifecycleControls(workspace: workspace)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

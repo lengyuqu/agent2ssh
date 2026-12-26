@@ -9,18 +9,32 @@ public enum Application {
     public static let binaries = [executable, installer, "Contents/Helpers/agent2ssh",
                                   "Contents/Helpers/agent2ssh-daemon", "Contents/Helpers/agent2ssh-mcp"]
 
-    private static func team(_ url: URL) throws -> String? {
+    private static func team(_ url: URL, requiresDeveloperID: Bool,
+                             requiresNotarization: Bool = false) throws -> String? {
+        var requirement: SecRequirement?
+        if requiresDeveloperID {
+            // Apple TN3127: Developer ID CA extension and Developer ID Application leaf,
+            // distinct from an Apple Development certificate or Developer ID Installer.
+            var expression = """
+            anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists
+            and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
+            """
+            if requiresNotarization { expression += " and notarized" }
+            guard SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess,
+                  requirement != nil else { throw UpdateFailure.invalid }
+        }
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
               SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode),
-                                         nil) == errSecSuccess else { throw UpdateFailure.invalid }
+                                         requirement) == errSecSuccess else { throw UpdateFailure.invalid }
         var info: CFDictionary?
         guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation),
                                            &info) == errSecSuccess else { throw UpdateFailure.invalid }
         return (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
     }
 
-    public static func validate(_ app: URL, expected: Release, feed: Feed) throws -> String? {
+    public static func validate(_ app: URL, expected: Release, feed: Feed,
+                                requireNotarization: Bool = true) throws -> String? {
         let resources = app.appending(path: "Contents/Resources")
         let bundle = resources.appending(path: "Agent2SSHNative_Agent2SSHNative.bundle")
         let files = FileManager.default
@@ -33,7 +47,8 @@ public enum Application {
                           .appending(path: "\(language).lproj/Localizable.strings").path)
                   }
               }) else { throw UpdateFailure.invalid }
-        let identity = try team(app)
+        let identity = try team(app, requiresDeveloperID: !expected.isFixture,
+                                requiresNotarization: requireNotarization)
         guard expected.isFixture || identity != nil else { throw UpdateFailure.invalid }
         for path in binaries {
             let binary = app.appending(path: path)
@@ -42,7 +57,7 @@ public enum Application {
             // MH_MAGIC_64, CPU_TYPE_ARM64, little endian. The release gate ships one slice.
             guard files.isExecutableFile(atPath: binary.path),
                   try handle.read(upToCount: 8) == Data([0xcf, 0xfa, 0xed, 0xfe, 12, 0, 0, 1]),
-                  try team(binary) == identity else { throw UpdateFailure.invalid }
+                  try team(binary, requiresDeveloperID: !expected.isFixture) == identity else { throw UpdateFailure.invalid }
         }
         return identity
     }

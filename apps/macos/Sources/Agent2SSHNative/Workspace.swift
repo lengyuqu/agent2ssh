@@ -276,7 +276,8 @@ final class Workspace {
                      hostsLoaded: Bool = true, streamOnline: Bool = false,
                      version: String = "0.6.0", capabilities: Set<String> = [],
                      rules: [ForwardRule] = [], stats: [ForwardStats] = [],
-                     tunnelCapability: TunnelCapability = .live) {
+                     tunnelCapability: TunnelCapability = .live,
+                     recoveryIdentity: (profile: String, instance: String)? = nil) {
         self.hosts = hosts
         self.connections = connections
         self.connectionsLoaded = online
@@ -292,7 +293,8 @@ final class Workspace {
             available = true
             hostRevision = UUID()
             daemonHealth = Health(ok: true, version: version, pid: 4242,
-                                  configDir: "/tmp/agent2ssh-seed", capabilities: Array(capabilities))
+                                  configDir: recoveryIdentity?.profile ?? "/tmp/agent2ssh-seed",
+                                  capabilities: Array(capabilities), instanceId: recoveryIdentity?.instance)
             lastOnlineAt = .now
             syncedAt = .now
         } else {
@@ -395,8 +397,7 @@ final class Workspace {
     }
 
     /// Diagnostics → 启动本地服务: explicitly ask the daemon CLI to start a
-    /// local daemon if none is running. There is intentionally no stop or
-    /// restart control: this app does not own the shared daemon's lifecycle.
+    /// local daemon if none is running.
     func startLocalDaemon() async {
         guard !lifecycleBusy else { return }
         if available {
@@ -424,6 +425,27 @@ final class Workspace {
         } catch {
             recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
             lifecycleError = L("启动本地服务失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// Reconcile the observed result without starting a second process.
+    func reconcileLocalDaemonLifecycle(previousPID: Int, receipt: LocalDaemonReceipt) async {
+        switch receipt.outcome {
+        case .refused, .unknown: return
+        case .stopped, .stoppedStartFailed, .restarted: break
+        }
+        if daemonPID == previousPID {
+            available = false
+            daemonHealth = nil
+            eventStreamOnline = false
+            hostsLoaded = false
+            invalidateInFlight()
+            tabs.endAll()
+        }
+        if receipt.status?.binding != nil, !available {
+            await rediscoverDaemon()
+        } else if !available {
+            status = receipt.outcome.message
         }
     }
 
@@ -567,6 +589,9 @@ final class Workspace {
         auditTask?.cancel()
         auditTask = nil
         overviewAudit.cancel()
+        localEnvironments = .unavailable
+        localEnvironmentsLoaded = false
+        execution.model?.adopt(.unavailable)
         review.auditLoading = false
         pendingRefresh.removeAll()
         readErrors.removeAll()
@@ -907,7 +932,10 @@ final class Workspace {
     }
 
     private func auditMaintenanceChanged(_ plan: AuditMaintenancePlan) {
-        if instanceToken == plan.workspaceInstance { queryAudit(review.auditQuery) }
+        if instanceToken == plan.workspaceInstance {
+            queryAudit(review.auditQuery)
+            overviewAudit.maintenanceChanged()
+        }
         NotificationCenter.default.post(name: .auditMaintenanceDidChange, object: self)
     }
 
@@ -2534,13 +2562,14 @@ extension Workspace: ExecutionService {
                 rows: [],
                 failure: L("当前 daemon 没有 local-environments.list 能力，只能使用默认本机（local）。"))
             localEnvironmentsLoaded = true
+            execution.model?.adopt(localEnvironments)
             return
         }
         do {
             let response = try await daemon.get(LocalEnvironmentsResponse.self, "/local-environments",
                                                 revision: revision)
             guard revision == self.revision else { return }
-            localEnvironments = LocalEnvironmentCatalog(rows: response.environments)
+            localEnvironments = LocalEnvironmentCatalog(rows: response.environments, inventory: response)
             localEnvironmentsLoaded = true
         } catch {
             guard revision == self.revision else { return }
@@ -2548,7 +2577,7 @@ extension Workspace: ExecutionService {
             localEnvironmentsLoaded = true
             localEnvironments = LocalEnvironmentCatalog(
                 rows: localEnvironments.rows,
-                failure: Self.describeEnvironmentReadFailure(error))
+                failure: Self.describeEnvironmentReadFailure(error), inventory: localEnvironments.inventory)
         }
         execution.model?.adopt(localEnvironments)
     }
@@ -2577,7 +2606,10 @@ extension Workspace: ExecutionService {
         }
         let response = try await daemon.get(LocalEnvironmentsResponse.self, "/local-environments",
                                             revision: revision)
-        let catalog = LocalEnvironmentCatalog(rows: response.environments)
+        guard available, self.revision == revision else {
+            throw DaemonError(message: L("服务已变化，请刷新。"))
+        }
+        let catalog = LocalEnvironmentCatalog(rows: response.environments, inventory: response)
         // Keep the workspace copy in step: the audit prefill reads it before the
         // workbench window exists.
         localEnvironments = catalog

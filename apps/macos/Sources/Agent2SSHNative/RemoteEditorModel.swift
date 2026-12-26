@@ -21,13 +21,32 @@ enum RemoteNoticeTone: Equatable, Sendable {
 @MainActor
 @Observable
 final class RemoteDraftModel: Identifiable {
-    let id = UUID()
-    private enum Source {
+    let id: UUID
+    let openedFromRecovery: Bool
+    enum Source {
+        case restored(FileDraftRecord)
         case local(LocalEditorTarget)
         case remote(RemoteEditorTarget, any RemoteEditorTransport)
     }
 
-    private let source: Source
+    private var source: Source
+
+    var restoredRecord: FileDraftRecord? {
+        if case .restored(let record) = source { return record }
+        return nil
+    }
+
+    private(set) var recoveryNotice: String?
+    private(set) var recoveryChecking = false
+    private(set) var recoveryIssue: String?
+    @ObservationIgnored private var recovery: FileDraftRecovery?
+    @ObservationIgnored private var checkpointGeneration = UUID()
+    @ObservationIgnored private var recoveryWritten = false
+    @ObservationIgnored private var recoveryAttempt: String?
+
+    var needsRecoveryDecision: Bool { isDirty || recoveryAttempt != nil || restoredRecord != nil }
+    var canKeepForLater: Bool { recovery != nil && needsRecoveryDecision }
+
 
     var localTarget: LocalEditorTarget? {
         if case .local(let target) = source { return target }
@@ -39,18 +58,22 @@ final class RemoteDraftModel: Identifiable {
         return nil
     }
 
-    var fileSide: FileSide { localTarget == nil ? .remote : .local }
-    var locationLabel: String { remoteTarget?.host ?? FileSide.local.title }
-    var path: String { localTarget?.url.path ?? remoteTarget?.path ?? "" }
-    var name: String { localTarget?.url.lastPathComponent ?? remoteTarget?.name ?? "" }
+    var fileSide: FileSide {
+        localTarget != nil || (restoredRecord != nil && restoredRecord?.target.host == nil) ? .local : .remote
+    }
+    var locationLabel: String { restoredRecord?.location ?? remoteTarget?.host ?? FileSide.local.title }
+    var path: String { restoredRecord?.target.path ?? localTarget?.url.path ?? remoteTarget?.path ?? "" }
+    var name: String { restoredRecord?.name ?? localTarget?.url.lastPathComponent ?? remoteTarget?.name ?? "" }
     var paneID: UUID {
         switch source {
+        case .restored(let record): record.paneID
         case .local(let target): target.paneID
         case .remote(let target, _): target.paneID
         }
     }
     var originTitle: String {
         switch source {
+        case .restored(let record): record.originTitle
         case .local(let target): target.originTitle
         case .remote(let target, _): target.originTitle
         }
@@ -146,10 +169,36 @@ final class RemoteDraftModel: Identifiable {
                   onClose: onClose, onLocalSave: onLocalSave, onStateChange: onStateChange)
     }
 
+    convenience init(restored record: FileDraftRecord, decoded: String, encoding: RemoteTextEncoding,
+                     onClose: @escaping (UUID) -> Void, onLocalSave: @escaping @MainActor (URL) -> Void,
+                     onStateChange: @escaping @MainActor () -> Void) {
+        self.init(source: .restored(record), originAlive: { false }, onClose: onClose,
+                  onLocalSave: onLocalSave, onStateChange: onStateChange)
+        self.text = decoded
+        self.encoding = encoding
+        self.currentByteCount = record.bytes.count
+        self.baselineSHA256 = record.baselineSHA256
+        self.baselineSize = record.baselineSize
+        self.baselineModifiedUnix = record.baselineModifiedUnix
+        self.recoveryAttempt = record.attemptedSHA256
+        self.recoveryWritten = true
+        self.loaded = true
+        self.isDirty = true
+        self.recoveryNotice = record.attemptedSHA256 == nil ? L("恢复的草稿以只读方式打开。核对原文件后可继续编辑。")
+            : L("上次保存结果待确认。可只读核对原文件、复制草稿或另存为。")
+    }
+
     private init(source: Source, originAlive: @escaping @MainActor () -> Bool,
                  onClose: @escaping (UUID) -> Void,
                  onLocalSave: @escaping @MainActor (URL) -> Void = { _ in },
                  onStateChange: @escaping @MainActor () -> Void) {
+        if case .restored(let record) = source {
+            id = record.id
+            openedFromRecovery = true
+        } else {
+            id = UUID()
+            openedFromRecovery = false
+        }
         self.source = source
         self.onLocalSave = onLocalSave
         self.originAlive = originAlive
@@ -160,7 +209,7 @@ final class RemoteDraftModel: Identifiable {
     // MARK: Derived state
 
     var isSaving: Bool { savePhase == .saving }
-    var isReadOnly: Bool { fileSide == .local && !localWritable }
+    var isReadOnly: Bool { restoredRecord != nil || (fileSide == .local && !localWritable) }
     var isTextEditable: Bool { loaded && !diffPresented && !isReadOnly }
     var sourcePaneAlive: Bool { originAlive() }
     var instanceCurrent: Bool {
@@ -179,6 +228,8 @@ final class RemoteDraftModel: Identifiable {
 
     private func readFile() async throws -> RemoteEditorReadPage {
         switch source {
+        case .restored:
+            throw FileDraftRecoveryError.unavailable
         case .local(let target):
             return try await LocalEditorFile.read(target.url)
         case .remote(let target, let transport):
@@ -214,6 +265,9 @@ final class RemoteDraftModel: Identifiable {
     }
 
     var statusLabel: String {
+        if let record = restoredRecord {
+            return record.attemptedSHA256 == nil ? L("已恢复") : L("结果待确认")
+        }
         if loading { return L("正在读取…") }
         if !loaded { return L("不可编辑") }
         switch savePhase {
@@ -223,7 +277,6 @@ final class RemoteDraftModel: Identifiable {
         case .failed: return L("保存失败")
         case .idle:
             if isDirty { return L("有未保存修改") }
-            if isReadOnly { return L("只读") }
             return lastSavedAt == nil ? L("未修改") : L("已保存")
         }
     }
@@ -237,7 +290,7 @@ final class RemoteDraftModel: Identifiable {
     }
 
     private func load(allowReplaceText: Bool) {
-        guard !closed else { return }
+        guard !closed, restoredRecord == nil else { return }
         loadTask?.cancel()
         let gen = UUID()
         loadGeneration = gen
@@ -332,6 +385,8 @@ final class RemoteDraftModel: Identifiable {
                 : L("已加载完整原始字节并建立 SHA-256 版本基线")
             statusDetail = nil
             statusTone = .neutral
+            recoveryAttempt = nil
+            checkpoint(durable: true)
         case .failure(let failure):
             loading = false
             if !loaded {
@@ -417,6 +472,7 @@ final class RemoteDraftModel: Identifiable {
         closeAfterSave = false
         isDirty = !newText.utf8.elementsEqual(baselineText.utf8)
         refreshUndoState()
+        checkpoint()
     }
 
     func refreshUndoState() {
@@ -478,6 +534,13 @@ final class RemoteDraftModel: Identifiable {
 
         let expected = baselineSHA256
         let digest = RemoteTextEncoding.sha256Hex(bytes)
+        let previousAttempt = recoveryAttempt
+        recoveryAttempt = digest
+        if !checkpoint(durable: true) {
+            recoveryAttempt = previousAttempt
+            failWithoutSending(L("无法写入草稿恢复副本，本次保存尚未发出。"))
+            return
+        }
         let textSnapshot = text
         let capturedEncoding = encoding
         let gen = UUID()
@@ -546,12 +609,14 @@ final class RemoteDraftModel: Identifiable {
                 let kind = RemoteEditorErrorClassifier.classifyWriteError(error, cancelled: Task.isCancelled)
                 switch kind {
                 case .conflict(let detail):
+                    self.recoveryAttempt = nil
                     self.savePhase = .conflict
                     self.statusMessage = L("远端文件已被其他修改改变，本次未覆盖。草稿已保留。")
                     self.statusDetail = detail
                     self.statusTone = .warning
                     self.unconfirmedText = nil
                 case .missing(let detail):
+                    self.recoveryAttempt = nil
                     self.savePhase = .conflict
                     self.remoteMissing = true
                     self.statusMessage = L("远端原文件已消失，未自动新建。草稿已保留。")
@@ -559,6 +624,7 @@ final class RemoteDraftModel: Identifiable {
                     self.statusTone = .error
                     self.unconfirmedText = nil
                 case .refused(let detail):
+                    self.recoveryAttempt = nil
                     self.savePhase = .failed
                     self.statusMessage = self.refusalHeadline(error as? DaemonError)
                     self.statusDetail = detail
@@ -569,6 +635,7 @@ final class RemoteDraftModel: Identifiable {
                                           encoding: capturedEncoding, sha256: digest, detail: detail)
                 }
             }
+            self.checkpoint(durable: true)
             self.onStateChange()
         }
     }
@@ -596,6 +663,8 @@ final class RemoteDraftModel: Identifiable {
         unconfirmedEncoding = nil
         unconfirmedLocalFile = nil
         lastSavedAt = Date()
+        recoveryAttempt = nil
+        checkpoint(durable: true)
         statusMessage = isDirty
             ? L("上次提交已写入并核对一致；保存期间的新修改尚未保存")
             : L("已保存并核对一致")
@@ -603,7 +672,7 @@ final class RemoteDraftModel: Identifiable {
         statusTone = .info
         if !isDirty {
             closeConfirmationPending = false
-            if closeAfterSave {
+            if closeAfterSave && recoveryIssue == nil {
                 closeAfterSave = false
                 closeImmediately()
                 return
@@ -619,18 +688,22 @@ final class RemoteDraftModel: Identifiable {
         statusDetail = error.localizedDescription
         switch error as? LocalEditorFileError {
         case .missing:
+            recoveryAttempt = nil
             savePhase = .conflict
             statusMessage = L("本机原文件已消失，未自动新建。草稿已保留。")
             statusTone = .warning
         case .specialFile:
+            recoveryAttempt = nil
             savePhase = .conflict
             statusMessage = L("本机目标已变为目录、符号链接或特殊文件。草稿已保留。")
             statusTone = .warning
         case .changed, .tooLarge:
+            recoveryAttempt = nil
             savePhase = .conflict
             statusMessage = L("本机原文件或所在目录已被修改或替换。草稿已保留。")
             statusTone = .warning
         case .noPermission:
+            recoveryAttempt = nil
             savePhase = .failed
             statusMessage = L("没有权限保存本机文件。草稿已保留。")
             statusTone = .error
@@ -639,10 +712,12 @@ final class RemoteDraftModel: Identifiable {
             enterUnconfirmed(textSnapshot: textSnapshot, bytes: bytes,
                              encoding: encoding, sha256: digest, detail: error.localizedDescription)
         default:
+            recoveryAttempt = nil
             savePhase = .failed
             statusMessage = L("本机文件保存失败。草稿已保留。")
             statusTone = .error
         }
+        checkpoint(durable: true)
         onStateChange()
     }
 
@@ -684,7 +759,7 @@ final class RemoteDraftModel: Identifiable {
     // MARK: Read-only reconcile / keep draft / reload
 
     func reconcileReadOnly() {
-        guard loaded, !closed, !isSaving, !checkingRead else { return }
+        guard loaded, !closed, !isSaving, !checkingRead, restoredRecord == nil else { return }
         let gen = UUID()
         checkGeneration = gen
         checkingRead = true
@@ -732,6 +807,8 @@ final class RemoteDraftModel: Identifiable {
                     self.unconfirmedEncoding = nil
                     self.unconfirmedLocalFile = nil
                     self.lastSavedAt = Date()
+                    self.recoveryAttempt = nil
+                    self.checkpoint(durable: true)
                     self.statusMessage = self.isDirty
                         ? L("只读核对确认：上次写入已落盘；之后的新修改尚未保存")
                         : (self.fileSide == .local
@@ -834,7 +911,7 @@ final class RemoteDraftModel: Identifiable {
     // MARK: Diff & merge onto current remote
 
     func showDiff() {
-        guard loaded, !isSaving, !closed else { return }
+        guard loaded, !isSaving, !closed, restoredRecord == nil else { return }
         diffTask?.cancel()
         let gen = UUID()
         diffGeneration = gen
@@ -916,6 +993,7 @@ final class RemoteDraftModel: Identifiable {
             : L("已采用刚读取的远端版本为新基线，本地草稿原样保留。需要保存时请手动确认 ⌘S。")
         statusDetail = nil
         statusTone = .info
+        checkpoint(durable: true)
         onStateChange()
     }
 
@@ -931,7 +1009,8 @@ final class RemoteDraftModel: Identifiable {
     func requestClose() -> Bool {
         if closed { return true }
         if closeConfirmationPending { return false }
-        if !isDirty && !isSaving {
+        if !needsRecoveryDecision && !isSaving {
+            guard discardRecovery() else { return false }
             closeImmediately()
             return true
         }
@@ -939,7 +1018,8 @@ final class RemoteDraftModel: Identifiable {
             ? (fileSide == .local
                ? L("正在保存本机文件。关闭草稿后写入仍可能完成。确定放弃草稿并关闭？")
                : L("正在保存到远端。立即关闭草稿不会撤回已发出的写入，远端可能稍后完成写入。确定放弃草稿并关闭？"))
-            : L("当前草稿有未保存的修改，关闭后将丢失。确定放弃草稿并关闭？")
+            : (canKeepForLater ? L("此草稿尚未保存到原文件。可以保留草稿供稍后恢复，或明确放弃。")
+               : L("当前草稿有未保存的修改，关闭后将丢失。确定放弃草稿并关闭？"))
         closeConfirmationPending = true
         reloadConfirmationPending = false
         return false
@@ -950,6 +1030,12 @@ final class RemoteDraftModel: Identifiable {
     }
 
     func confirmDiscardAndClose() {
+        guard discardRecovery() else { return }
+        closeImmediately()
+    }
+
+    func keepAndClose() {
+        guard checkpoint(durable: true, list: true) else { return }
         closeImmediately()
     }
 
@@ -980,6 +1066,113 @@ final class RemoteDraftModel: Identifiable {
         writeTask = nil
         checkTask = nil
         diffTask = nil
+    }
+
+    // MARK: File draft recovery
+
+    func attachRecovery(_ recovery: FileDraftRecovery?) { self.recovery = recovery }
+
+    private func recoveryRecord() -> FileDraftRecord? {
+        if let restoredRecord { return restoredRecord }
+        guard loaded, needsRecoveryDecision else { return nil }
+        let target: FileDraftRecord.Target
+        if let localTarget, let localBaseline {
+            target = .local(path: localTarget.url.path, version: localBaseline)
+        } else if let remoteTarget {
+            target = .remote(path: remoteTarget.path, host: remoteTarget.host, revision: remoteTarget.revision,
+                             instanceID: remoteTarget.daemonInstanceID,
+                             routeSHA256: FileDraftRecord.routeSHA256(remoteTarget.route))
+        } else { return nil }
+        return FileDraftRecord(id: id, target: target, paneID: paneID, originTitle: originTitle,
+                               baselineSHA256: baselineSHA256, baselineSize: baselineSize,
+                               baselineModifiedUnix: baselineModifiedUnix, attemptedSHA256: recoveryAttempt,
+                               bytes: encoding.encode(text), updatedAt: Date())
+    }
+
+    @discardableResult
+    func checkpoint(durable: Bool = false, list: Bool = false) -> Bool {
+        guard let recovery else { return true }
+        let token = UUID()
+        checkpointGeneration = token
+        guard let record = recoveryRecord() else { return discardRecovery() }
+        // Reject an oversized draft before retaining it on the writer queue.
+        guard record.bytes.count <= RemoteEditorLimits.maxBytes else {
+            recoveryIssue = FileDraftRecoveryError.tooLarge.localizedDescription
+            return false
+        }
+        recoveryWritten = true
+        if durable {
+            recoveryIssue = recovery.keep(record, list: list)
+            return recoveryIssue == nil
+        }
+        recovery.checkpoint(record) { [weak self] issue in
+            Task { @MainActor [weak self] in
+                guard let self, self.checkpointGeneration == token else { return }
+                self.recoveryIssue = issue
+            }
+        }
+        return true
+    }
+
+    @discardableResult
+    func discardRecovery() -> Bool {
+        checkpointGeneration = UUID()
+        guard let recovery, recoveryWritten else {
+            recoveryIssue = nil
+            return true
+        }
+        recoveryIssue = recovery.remove(id)
+        if recoveryIssue == nil { recoveryWritten = false }
+        return recoveryIssue == nil
+    }
+
+    func verifyRestoredFile(_ read: @MainActor (FileDraftRecord) async throws -> (Source, RemoteEditorReadPage)) async {
+        guard let record = restoredRecord, !recoveryChecking, !closed else { return }
+        recoveryChecking = true
+        defer { recoveryChecking = false }
+        do {
+            let (source, page) = try await read(record)
+            guard !closed else { return }
+            if let attempted = record.attemptedSHA256 {
+                recoveryNotice = page.isComplete && page.sha256 == attempted
+                    ? L("原文件当前内容与上次提交相同。恢复的草稿仍为只读。")
+                    : L("原文件当前内容与上次提交不一致。恢复的草稿仍为只读。")
+                return
+            }
+            guard record.matches(page), case .success(let baseline) = RemoteTextEncoding.decode(page.bytes) else {
+                recoveryNotice = L("原文件已变化。可以复制草稿或另存为新文件。")
+                return
+            }
+            if record.target.host == nil, !page.localWritable {
+                recoveryNotice = L("原文件是只读的。可以复制草稿或另存为新文件。")
+                return
+            }
+            self.source = source
+            baselineText = baseline.0
+            captureLocalVersion(page)
+            recoveryNotice = L("已核对原文件。按 ⌘S 可保存草稿。")
+            isDirty = !text.utf8.elementsEqual(baselineText.utf8)
+            checkpoint(durable: true)
+        } catch let failure as FileDraftVerificationError {
+            recoveryNotice = failure.localizedDescription
+        } catch {
+            recoveryNotice = L("无法只读核对原文件。已保留恢复的草稿。")
+        }
+    }
+
+    func saveRecoveredCopy(to url: URL) async {
+        guard let record = restoredRecord, !recoveryChecking, !closed else { return }
+        recoveryChecking = true
+        defer { recoveryChecking = false }
+        do {
+            try await LocalEditorFile.saveRecoveryCopy(record, to: url)
+            guard !closed else { return }
+            recoveryNotice = L("已另存草稿。")
+            if discardRecovery() { closeImmediately() }
+        } catch {
+            guard !closed else { return }
+            recoveryNotice = L("无法另存草稿。请选择一条尚不存在的本机路径。")
+        }
     }
 
     // MARK: Test synchronization seams
@@ -1017,6 +1210,7 @@ final class RemoteEditorStore {
     private(set) var isShuttingDown = false
 
     @ObservationIgnored private weak var workspace: Workspace?
+    private(set) var recovery: FileDraftRecovery?
     @ObservationIgnored private let transportFactory: (@MainActor () -> any RemoteEditorTransport)?
     @ObservationIgnored private let layoutSetter: @MainActor (LayoutRegion, Bool) -> Void
 
@@ -1042,12 +1236,13 @@ final class RemoteEditorStore {
     func visibleDraft(in layout: LayoutPreferences) -> RemoteDraftModel? {
         guard let workspace, workspace.tabs.displayed, let draft = activeDraft else { return nil }
         if workspace.tabs.currentTab == nil { return draft }
-        return layout.visible(.files) && (draft.fileSide == .local || workspace.supportsTerminalFiles) ? draft : nil
+        return layout.visible(.files)
+            && (draft.openedFromRecovery || draft.fileSide == .local || workspace.supportsTerminalFiles) ? draft : nil
     }
 
     /// Dirty drafts not currently in flight; `savingDraftCount` holds the in-flight
     /// ones so close/quit messaging never counts the same draft twice.
-    var dirtyDraftCount: Int { drafts.values.filter { $0.isDirty && !$0.isSaving }.count }
+    var dirtyDraftCount: Int { drafts.values.filter { $0.needsRecoveryDecision && !$0.isSaving }.count }
     var savingDraftCount: Int { drafts.values.filter(\.isSaving).count }
     var unconfirmedDraftCount: Int { drafts.values.filter { $0.savePhase == .unconfirmed }.count }
 
@@ -1082,7 +1277,8 @@ final class RemoteEditorStore {
         let target = RemoteEditorTarget(
             paneID: session.id, attachmentID: session.files.sessionID,
             originTitle: session.title, host: session.host, path: path,
-            name: entry.name, revision: revision, route: route)
+            name: entry.name, revision: revision, route: route,
+            daemonInstanceID: workspace.daemonHealth?.instanceId)
         let transport = transportFactory?() ?? WorkspaceRemoteEditorTransport(workspace: workspace)
         let paneID = target.paneID
         let attachmentID = target.attachmentID
@@ -1116,12 +1312,7 @@ final class RemoteEditorStore {
                 return workspace.tabs.containing(session) != nil
             },
             onClose: { [weak self] closedID in self?.removeDraft(closedID) },
-            onLocalSave: { [weak workspace] directory in
-                guard let workspace else { return }
-                for session in workspace.tabs.sessions where session.files.local.isSettled(at: directory.path) {
-                    session.files.navigate(.local, directory.path)
-                }
-            },
+            onLocalSave: { [weak self] directory in self?.refreshLocalDirectories(directory) },
             onStateChange: { [weak self] in self?.notifyChanged() })
         return register(model)
     }
@@ -1145,11 +1336,12 @@ final class RemoteEditorStore {
         return register(model)
     }
 
-    private func register(_ model: RemoteDraftModel) -> RemoteDraftModel {
+    private func register(_ model: RemoteDraftModel, readTarget: Bool = true) -> RemoteDraftModel {
+        model.attachRecovery(recovery)
         drafts[model.id] = model
         order.append(model.id)
         activeDraftID = model.id
-        model.startLoad()
+        if readTarget { model.startLoad() }
         notifyChanged()
         return model
     }
@@ -1189,6 +1381,86 @@ final class RemoteEditorStore {
 
     func revealActive() {
         if let activeDraftID { reveal(draftID: activeDraftID) }
+    }
+
+    func configureRecovery(directory: URL?) {
+        guard recovery == nil else { return }
+        recovery = FileDraftRecovery(profile: directory)
+        for draft in drafts.values {
+            draft.attachRecovery(recovery)
+            draft.checkpoint()
+        }
+    }
+
+    var restorableRecords: [FileDraftRecord] {
+        recovery?.records.filter { drafts[$0.id] == nil } ?? []
+    }
+
+    func openRecoveryList() { recovery?.presented = true }
+
+    func restore(_ record: FileDraftRecord) {
+        guard !isShuttingDown, recovery?.records.contains(where: { $0.id == record.id }) == true else { return }
+        if drafts[record.id] == nil {
+            guard case .success(let (text, encoding)) = RemoteTextEncoding.decode(record.bytes) else { return }
+            let model = RemoteDraftModel(
+                restored: record, decoded: text, encoding: encoding,
+                onClose: { [weak self] id in self?.removeDraft(id) },
+                onLocalSave: { [weak self] directory in self?.refreshLocalDirectories(directory) },
+                onStateChange: { [weak self] in self?.notifyChanged() })
+            _ = register(model, readTarget: false)
+        }
+        recovery?.presented = false
+        reveal(draftID: record.id)
+    }
+
+    private func refreshLocalDirectories(_ directory: URL) {
+        guard let workspace else { return }
+        for session in workspace.tabs.sessions where session.files.local.isSettled(at: directory.path) {
+            session.files.navigate(.local, directory.path)
+        }
+    }
+
+    func verifyRestored(_ draft: RemoteDraftModel) async {
+        await draft.verifyRestoredFile { record in
+            switch record.target {
+            case .local(let path, _):
+                let url = URL(fileURLWithPath: path)
+                let target = LocalEditorTarget(paneID: record.paneID, originTitle: record.originTitle, url: url)
+                return (.local(target), try await LocalEditorFile.read(url))
+            case .remote(let path, let host, _, let instanceID, let expectedRoute):
+                guard let workspace, workspace.available else { throw FileDraftVerificationError.offline }
+                guard supportsBoundEditing(workspace) else { throw FileDraftVerificationError.unsupported }
+                guard let revision = workspace.hostRevision, let instanceID,
+                      let health = workspace.daemonHealth, health.instanceId == instanceID,
+                      recovery?.matchesProfile(health.configDir) == true,
+                      let route = workspace.sharedHostRoute(host),
+                      FileDraftRecord.routeSHA256(route) == expectedRoute else {
+                    throw FileDraftVerificationError.routeChanged
+                }
+                let target = RemoteEditorTarget(
+                    paneID: record.paneID, attachmentID: nil, originTitle: record.originTitle,
+                    host: host, path: path, name: record.name, revision: revision, route: route,
+                    daemonInstanceID: instanceID)
+                let transport = transportFactory?() ?? WorkspaceRemoteEditorTransport(workspace: workspace)
+                guard transport.hasBoundRouteCapability(), transport.isInstanceCurrent(revision),
+                      transport.isRouteCurrent(route) else { throw FileDraftVerificationError.routeChanged }
+                let page = try await transport.readFile(target)
+                guard workspace.daemonHealth?.instanceId == instanceID,
+                      transport.isInstanceCurrent(revision), transport.isRouteCurrent(route) else {
+                    throw FileDraftVerificationError.routeChanged
+                }
+                return (.remote(target, transport), page)
+            }
+        }
+    }
+
+    func prepareFileDraftExit(keep: Bool) -> Bool {
+        var accepted = true
+        for model in drafts.values where model.needsRecoveryDecision || model.isSaving {
+            let done = keep ? model.checkpoint(durable: true) : model.discardRecovery()
+            accepted = done && accepted
+        }
+        return accepted
     }
 
     func shutdown() {

@@ -301,6 +301,7 @@ enum McpPaletteCondition: Equatable, Sendable {
     case activeTerminal
     case remoteRead
     case remoteTextEdit
+    case remoteFileOperations
     case all([McpPaletteCondition])
 
     @MainActor
@@ -333,6 +334,11 @@ enum McpPaletteCondition: Equatable, Sendable {
             }
             return workspace.hostCapabilities.contains("sftp.terminal.read")
                 ? .enabled : .disabled(L("当前 daemon 不支持 sftp.terminal.read 能力"))
+        case .remoteFileOperations:
+            if workspace.supportsShared("sftp.terminal.advanced") {
+                return Self.activeTerminal.availability(in: workspace)
+            }
+            return Self.all([.daemonCapability("sftp.batch"), .activeTerminal]).availability(in: workspace)
         case .remoteTextEdit:
             guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
             guard workspace.remoteEditors.supportsBoundEditing(workspace) else {
@@ -513,9 +519,8 @@ enum McpPaletteDirectory {
             host("ssh_sftp_file", L("远端文件附加操作"),
                  L("主目录、路径解析、chmod、软链读取、校验和或 glob 搜索"),
                  .openFiles,
-                 L("在文件面板选中远端文件，打开远程文件批处理并选择校验 SHA-256。chmod 和 glob 请使用 CLI 或 MCP。"),
-                 ["sftp", "file", "chmod", "checksum", "glob", "文件"],
-                 .all([.daemonCapability("sftp.batch"), .activeTerminal])),
+                 L("在远端文件操作菜单查看权限、按通配符搜索或解析路径。旧服务仍可通过远程文件批处理校验 SHA-256。"),
+                 ["sftp", "file", "chmod", "checksum", "glob", "文件", "权限", "通配符"], .remoteFileOperations),
             host("ssh_sftp_batch", L("远程文件批处理"),
                  L("一次提交最多 32 项有序 SFTP 操作；需先在文件面板选中文件"),
                  .openFiles,

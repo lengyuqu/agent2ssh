@@ -42,12 +42,34 @@ def ui(app, root, env):
     return subprocess.run([fixture / "Contents/MacOS/Agent2SSHNative"], env=env).returncode
 
 
+def stop_replacement(cli, env):
+    """Reconcile a local daemon restarted by the fixture UI."""
+    args = [cli, "daemon", "lifecycle"]
+    query = subprocess.run([*args, "status"], env=env, capture_output=True, check=True)
+    status = json.loads(query.stdout)
+    assert Path(status["config_dir"]).resolve() == Path(env["AGENT2SSH_CONFIG_DIR"]).resolve()
+    if status["binding"] is None:
+        if status["state"] != "not_running":
+            raise RuntimeError("Could not verify the fixture's replacement daemon")
+        return
+    result = subprocess.run(
+        [*args, "stop"], input=json.dumps(status["binding"]).encode(),
+        env=env, capture_output=True, check=True,
+    )
+    if json.loads(result.stdout)["outcome"] != "stopped":
+        raise RuntimeError("Could not verify exit of the fixture's replacement daemon")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, default=REPO / "src-tauri/target/debug/agent2ssh")
     parser.add_argument("--daemon", type=Path, default=REPO / "src-tauri/target/debug/agent2ssh-daemon")
     parser.add_argument("--app", type=Path, help="Launch an isolated copy for manual UI verification")
+    parser.add_argument("--lifecycle", action="store_true",
+                        help="Print fixture identities and reconcile UI restarts; requires --app")
     opts = parser.parse_args()
+    if opts.lifecycle and not opts.app:
+        parser.error("--lifecycle requires --app")
     cli = (opts.app / "Contents/Helpers/agent2ssh" if opts.app else opts.cli).resolve()
     daemon = (opts.app / "Contents/Helpers/agent2ssh-daemon" if opts.app else opts.daemon).resolve()
     if not all(path.is_file() for path in (cli, daemon)):
@@ -112,7 +134,19 @@ denied_commands = ["echo A2S_SCOPE_CLIENT*"]
             processes.append(start_daemon(daemon, remote_env, root / "remote-daemon.log"))
             processes.append(start_daemon(daemon, local_env, root / "local-daemon.log"))
             if opts.app:
-                return ui(opts.app, root, local_env)
+                if not opts.lifecycle:
+                    return ui(opts.app, root, local_env)
+                print(f"Local fixture {local_profile} · {local_addr} · PID {processes[-1].pid}", flush=True)
+                print(f"Remote fixture http://{remote_addr} · PID {processes[0].pid}", flush=True)
+                print("Add entries with environment variable A2S_FIXTURE_REMOTE_TOKEN.", flush=True)
+                try:
+                    return ui(opts.app, root, local_env | {"A2S_FIXTURE_REMOTE_TOKEN": scoped})
+                finally:
+                    # The first app-originated restart can replace our Popen
+                    # child. A current binding from the isolated profile is
+                    # required before the fixture attempts to stop the new one.
+                    if processes[-1].poll() is not None:
+                        stop_replacement(cli, local_env)
             env = local_env | {
                 "AGENT2SSH_NATIVE_CLI": str(cli),
                 "AGENT2SSH_F49_REMOTE_ADDR": remote_addr,

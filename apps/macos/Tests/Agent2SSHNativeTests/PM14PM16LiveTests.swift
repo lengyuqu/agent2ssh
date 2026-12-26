@@ -890,6 +890,10 @@ struct PM16LiveTests {
         try await wait("catalog") { workspace.localEnvironmentsLoaded }
 
         let catalog = workspace.localEnvironments
+        let lateWorkbench = ExecutionModel(workspace: workspace)
+        #expect(lateWorkbench.localEnvironmentsLoaded)
+        #expect(lateWorkbench.localEnvironments == catalog)
+        #expect(lateWorkbench.localEnvironments.isUsable(id: "local:probe"))
         #expect(catalog.failure == nil, "读取失败：\(catalog.failure ?? "")")
         let ids = catalog.rows.map(\.id)
         #expect(ids.contains("local"))

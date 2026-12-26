@@ -400,6 +400,13 @@ struct PM25PaletteTests {
         #expect(rows["ssh_snippet_run"]?.detail.contains("一台主机") == true)
         #expect(rows["ssh_sftp_file"]?.availability.reason?.contains("终端窗格") == true)
         #expect(McpPaletteDirectory.entry(named: "ssh_sftp_file")?.note.contains("SHA-256") == true)
+        let advanced = Workspace()
+        advanced.seedForTest(capabilities: ["sftp.terminal", "sftp.terminal.advanced"])
+        let fileTool = McpPaletteDirectory.entry(named: "ssh_sftp_file")
+        #expect(fileTool?.condition.availability(in: advanced).reason?.contains("终端窗格") == true)
+        #expect(fileTool?.note.contains("通配符") == true)
+        #expect(fileTool?.note.contains("请使用 CLI") == false)
+
 
         let richer = Workspace()
         richer.seedForTest(

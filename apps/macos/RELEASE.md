@@ -1,0 +1,58 @@
+# Agent2SSH Native 发行与验收
+
+日常开发仍用 `scripts/build-app.sh release` 生成更新源留空的本地包。它默认使用 ad hoc 签名。`scripts/verify-release.sh` 仍能离线验签、往返解包和运行本机夹具。需要配置正式更新源时，使用独立的发行入口。
+
+## 正式发行输入
+
+- 发布者管理的 HTTPS `native-update.json` 地址。原生 ZIP 和清单位于同一目录。不会复用 Tauri 的更新清单。
+- 与已发布原生客户端内置公钥匹配的 Ed25519 私钥。公钥文件包含一行 base64，私钥文件由发布者单独提供，属主可读且不能被其他用户读取。工具核对配对关系，不输出私钥。首次配置可由发布者用 `NativeUpdateFeed key <new-private-file>` 生成一对，保存其输出的公钥。请勿在日常测试、临时夹具或单次更新中替换生产密钥。
+- Apple Developer Team ID、已安装的 Developer ID Application 证书指纹和已配置的 notarytool Keychain profile。身份须为证书的 40 位十六进制指纹。使用其他 Keychain 时通过 `--keychain` 明确指定。预检只查本机签名身份和工具，Apple 在提交时验证公证 profile。[Apple 的 Developer ID 指南](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/) · [公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/)
+- 大于已发行构建的正整数构建号、上一发行构建号和 UTF-8 发布说明。首次正式发行的上一构建号填 0。工具从干净的 Git 工作树构建，保留源码版本与对应侧车版本。
+
+以下命令从仓库根目录执行。变量由发行人员本地提供，输出目录须为尚未创建的路径。
+
+```sh
+python3 -B apps/macos/scripts/official-release.py dry-run
+python3 -B apps/macos/scripts/official-release.py preflight \
+  --feed-url "$A2S_NATIVE_FEED_URL" --public-key-file "$A2S_NATIVE_PUBLIC_KEY_FILE" \
+  --build "$A2S_NATIVE_BUILD" --previous-build "$A2S_NATIVE_PREVIOUS_BUILD" \
+  --team-id "$A2S_APPLE_TEAM_ID" --identity "$A2S_DEVELOPER_ID_FINGERPRINT" \
+  --notary-profile "$A2S_NOTARY_PROFILE" --update-private-key "$A2S_NATIVE_PRIVATE_KEY_FILE" \
+  --notes "$A2S_NATIVE_RELEASE_NOTES" --output "$A2S_NATIVE_OUTPUT"
+```
+
+dry run 可在没有凭据时运行并显示缺项。准备好正式输入后，发行人员把上面命令的 `preflight` 换成 `release`，并追加 `--confirm-notary-submission`。仅此模式执行带安全时间戳的 Hardened Runtime 签名并提交给 Apple，先签四个 helper，再签主应用。工具核对 Apple 证书种类、Team、arm64、主应用与侧车版本。收到 `Accepted` 后装订票据，并对装订后的应用重新生成 ZIP。它重新解包，核对严格签名、票据、Gatekeeper 发行检查及最终 ZIP 对应的签名清单。脚本保存 Apple 公证日志，供发行人员检查警告与提交状态。[Apple 签名和公证要求](https://developer.apple.com/documentation/security/resolving-common-notarization-issues) · [Apple 发行打包指南](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+
+本地产物包含 `Agent2SSH-Native-arm64-<build>.zip`、`native-update.json`、`SHA256SUMS`、`build-info.json` 和 `notary-log.json`。下载或拷贝这些产物到另一台符合最低版本的 Mac 后，可使用以下命令独立复验。该步骤不需要签名或公证凭据，系统的票据与 Gatekeeper 复核可能访问 Apple 服务。
+
+```sh
+python3 -B apps/macos/scripts/official-release.py verify \
+  --feed-url "$A2S_NATIVE_FEED_URL" --public-key-file "$A2S_NATIVE_PUBLIC_KEY_FILE" \
+  --build "$A2S_NATIVE_BUILD" --team-id "$A2S_APPLE_TEAM_ID" \
+  --update-tool "$A2S_NATIVE_UPDATE_TOOL" --output "$A2S_NATIVE_OUTPUT"
+```
+
+发行人员单独完成上传。先部署版本化 ZIP 并核对公开下载字节，再替换更新清单。正式验收使用测试发行通道和一次性安装位置验证首次启动、N→N+1、原生更新退出保护及备份回退。若 Apple 拒绝或超时，使用已输出的 submission ID 查询状态和日志，再决定是否提交新的构建。代码签名和清单验证均以最终交付 ZIP 为准。
+
+## 无生产凭据的验收
+
+```sh
+python3 -B apps/macos/scripts/test-official-release.py
+swift test --package-path apps/macos --disable-automatic-resolution --jobs 3 --filter 'NativeUpdate|F43ContainerTerminal|SystemNotifier|ApprovalNotification'
+python3 -B apps/macos/scripts/official-release-smoke.py \
+  --app "$A2S_TEST_APP" --tool "$A2S_NATIVE_UPDATE_TOOL"
+```
+
+离线 smoke 使用一次性本机密钥构造两个回环夹具，验证签名清单和 ZIP，拒绝 ad hoc 正式分发包、错误清单及篡改包，并核对完整 App 交换回退。运行现有 `native-update-fixture.py --app ... --tool ... --out ... --lock-root ... --ui --quit-guard` 才能验证真实 GUI 的安装、取消、回退和侧车存活。夹具须使用 INT 的共享 UI 锁。
+
+## 系统终端和通知验收
+
+| 项目 | 验收条件 | 检查内容 |
+| --- | --- | --- |
+| Docker | 已由测试人员启动的独立 Docker 引擎和临时容器 | 运行 INT 的 Docker 夹具。从容器页点「在终端中打开」，在 Terminal.app 内核对临时容器标记；同名重建后旧行被拒绝；关闭窗口不修改引擎设置。 |
+| Kubernetes | 独立的临时测试集群和测试 macOS 账号 | 用一次性 kubeconfig，仅包含该测试 context。GUI 与实际 Terminal.app 中的 `kubectl config current-context` 都应返回此 context，因为终端窗口不会继承所有 GUI 环境。创建非 default 的独立 namespace 和一个双容器 Pod，为两容器分别设置不同的 `A2S_PROBE_MARKER`。 |
+| 系统通知 | 隔离的签名包和 macOS 测试账号，已准备回环 SSH 审批夹具 | 从「设置 → 诊断」通过 `settings-notifications-toggle` 请求通知权限。分别验证系统拒绝、允许、点击只定位、锁屏需要解锁、解锁后出现人工核对，以及取消、过期或 daemon 变化时没有执行。 |
+
+Kubernetes 在「活动 → 容器」选择 Kubernetes，确认显示 context、namespace、Pod 和具体容器。分别打开两个容器，在真实 Terminal.app 中执行 `printf '%s\n' "$A2S_PROBE_MARKER"`，核对命中各自的标记。刷新前将测试 Pod 同名重建，再尝试打开旧结果，应提示目标变化。试验结束由测试人员清理此次自行创建的 namespace 和测试账号中的一次性 kubeconfig。不要依赖现有系统默认 context。
+
+通知测试使用唯一合成命令和输出标记。在系统横幅点击批准或拒绝后，应用的 `approval-notification-review` 必须先显示原始请求，且无论从横幅正文、按钮或通知中心点击，都只在应用内按 `approval-notification-confirm` 后才提交决定。核对回环 SSH 输出和审计条数，避免把应用内模拟入口当作已验证操作系统投递。

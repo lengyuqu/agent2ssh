@@ -68,7 +68,7 @@ enum TerminalClosePrompt {
             lines.append(L("\n有 \(summary.editorSaving) 个文件正在保存，关闭或退出可能中断写入并导致结果待确认。"))
         }
         if summary.editorDirtyDrafts > 0 {
-            lines.append(L("\n文件编辑器中有 \(summary.editorDirtyDrafts) 份未保存草稿，关闭后将丢失。"))
+            lines.append(L("\n文件编辑器中有 \(summary.editorDirtyDrafts) 份未保存草稿。"))
         }
         return (title, lines.joined())
     }
@@ -82,12 +82,37 @@ enum TerminalClosePrompt {
         alert.informativeText = content.detail
         let cancel = alert.addButton(withTitle: L("取消"))
         cancel.keyEquivalent = "\r"
+        if workspace.remoteEditors.recovery != nil && (summary.editorDirtyDrafts > 0 || summary.editorSaving > 0) {
+            let keep = alert.addButton(withTitle: L("保留文件草稿并退出"))
+            keep.keyEquivalent = ""
+            keep.setAccessibilityIdentifier("editor-quit-keep")
+            let discard = alert.addButton(withTitle: L("放弃文件草稿并退出"))
+            discard.keyEquivalent = ""
+            discard.setAccessibilityIdentifier("editor-quit-discard")
+            switch alert.runModal() {
+            case .alertSecondButtonReturn:
+                return confirmFileDraftExit(workspace, keep: true)
+            case .alertThirdButtonReturn:
+                return confirmFileDraftExit(workspace, keep: false)
+            default: return false
+            }
+        }
         let defaultClose = summary.sessionTitles.isEmpty
             ? (quitting ? L("仍要退出") : L("仍要关闭"))
             : (quitting ? L("关闭并退出") : L("关闭窗口"))
         let close = alert.addButton(withTitle: closeLabel ?? defaultClose)
         close.keyEquivalent = ""
         return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private static func confirmFileDraftExit(_ workspace: Workspace, keep: Bool) -> Bool {
+        guard !workspace.remoteEditors.prepareFileDraftExit(keep: keep) else { return true }
+        let failure = NSAlert()
+        failure.messageText = L("草稿恢复副本未更新。")
+        failure.informativeText = L("应用仍在运行。请检查磁盘或复制草稿，再重试退出。")
+        failure.addButton(withTitle: L("确定"))
+        failure.runModal()
+        return false
     }
 
     static func confirm(_ sessions: [TerminalSession], quitting: Bool, closeLabel: String? = nil) -> Bool {

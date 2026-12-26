@@ -39,7 +39,7 @@ enum DiagnosticTail {
 /// A support snapshot contains only an explicit set of fields. Arbitrary log
 /// messages are omitted because a command may have no credential-shaped text.
 struct DiagnosticBundle: Encodable, Sendable {
-    struct Runtime: Codable, Sendable {
+    struct Runtime: Encodable, Sendable {
         let appVersion: String?
         let appBuild: String?
         let osVersion: String
@@ -52,10 +52,12 @@ struct DiagnosticBundle: Encodable, Sendable {
         let hostCount: Int?
         let pendingApprovals: Int?
         let recovery: NativeRecovery.Incident?
+        let fault: NativeFaultSummary?
 
         init(appVersion: String, appBuild: String, os: OperatingSystemVersion, daemonVersion: String?,
              daemonPID: Int?, revision: UUID?, loopbackPort: Int?, healthVerified: Bool,
-             streamOnline: Bool, hostCount: Int?, pendingApprovals: Int?, recovery: NativeRecovery.Incident?) {
+             streamOnline: Bool, hostCount: Int?, pendingApprovals: Int?, recovery: NativeRecovery.Incident?,
+             fault: NativeFaultSummary? = nil) {
             self.appVersion = Self.safeVersion(appVersion)
             self.appBuild = Self.safeVersion(appBuild)
             osVersion = "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
@@ -68,6 +70,7 @@ struct DiagnosticBundle: Encodable, Sendable {
             self.hostCount = healthVerified ? hostCount : nil
             self.pendingApprovals = healthVerified ? pendingApprovals : nil
             self.recovery = recovery
+            self.fault = fault?.hasEvidence == true ? fault : nil
         }
 
         private static func safeVersion(_ value: String) -> String? {
@@ -119,13 +122,17 @@ struct DiagnosticBundle: Encodable, Sendable {
     let capturedAt: Date
     let runtime: Runtime
     let files: [FileReport]
+    let telemetry: LocalTelemetryStore.Summary?
 
-    private enum CodingKeys: String, CodingKey { case schemaVersion, capturedAt, runtime, files }
+    private enum CodingKeys: String, CodingKey { case schemaVersion, capturedAt, runtime, files, telemetry }
 
     static func collect(directory: URL, runtime: Runtime) -> DiagnosticBundle {
         let started = Date.now
+        let store = LocalTelemetryStore(directory: directory)
+        let telemetry = store.enabled() ? store.statistics() : nil
         return DiagnosticBundle(capturedAt: started, runtime: runtime,
-                                files: File.allCases.map { inspect($0, in: directory) })
+                                files: File.allCases.map { inspect($0, in: directory) },
+                                telemetry: telemetry?.enabled == true ? telemetry : nil)
     }
 
     func data() throws -> Data {

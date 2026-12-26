@@ -296,6 +296,28 @@ fn normalize_playbook(mut playbook: Playbook) -> Result<Playbook> {
     Ok(playbook)
 }
 
+/// A typed read can add defaults to a sparse TOML step or parameter. Only
+/// compare fields actually stored, but require every one of them (including
+/// explicit nulls) to survive the projection. Array order and length matter.
+fn represented_by_projection(raw: &serde_json::Value, projected: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (raw, projected) {
+        (Value::Object(fields), Value::Object(known)) => fields.iter().all(|(key, value)| {
+            known
+                .get(key)
+                .is_some_and(|field| represented_by_projection(value, field))
+        }),
+        (Value::Array(items), Value::Array(known)) => {
+            items.len() == known.len()
+                && items
+                    .iter()
+                    .zip(known)
+                    .all(|(item, field)| represented_by_projection(item, field))
+        }
+        _ => raw == projected,
+    }
+}
+
 /// Create or update one playbook in ~/.agent2ssh/playbooks.toml.
 pub fn save_playbook_core(playbook: Playbook) -> Result<Playbook> {
     let requested = playbook.clone();
@@ -312,8 +334,11 @@ pub fn save_playbook_core(playbook: Playbook) -> Result<Playbook> {
         // unknown fields, explicit null and absent fields elsewhere intact.
         let old: Playbook = serde_json::from_value(existing.clone())?;
         if old.advanced_steps != requested.advanced_steps {
-            let canonical = serde_json::to_value(&old)?;
-            if existing.get("advanced_steps") != canonical.get("advanced_steps") {
+            let projected = serde_json::to_value(&old.advanced_steps)?;
+            if existing
+                .get("advanced_steps")
+                .is_some_and(|raw| !represented_by_projection(raw, &projected))
+            {
                 return Err(anyhow!(
                     "advanced steps contain fields requiring a raw-aware editor"
                 ));

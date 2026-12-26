@@ -23,13 +23,17 @@ struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
     let valid: Bool
     /// Why the definition was rejected, when `valid` is false.
     let problem: String?
+    let available: Bool?
+    let program: String?
+    let availabilityProblem: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, base, description, envCount, source, valid, problem
+        case id, base, description, envCount, source, valid, problem, available, program, availabilityProblem
     }
 
     init(id: String, base: String, description: String, envCount: Int,
-         source: String, valid: Bool, problem: String? = nil) {
+         source: String, valid: Bool, problem: String? = nil, available: Bool? = nil,
+         program: String? = nil, availabilityProblem: String? = nil) {
         self.id = id
         self.base = base
         self.description = description
@@ -37,6 +41,9 @@ struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
         self.source = source
         self.valid = valid
         self.problem = problem
+        self.available = available
+        self.program = program
+        self.availabilityProblem = availabilityProblem
     }
 
     init(from decoder: any Decoder) throws {
@@ -48,6 +55,9 @@ struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
         source = try values.decodeIfPresent(String.self, forKey: .source) ?? "builtin"
         valid = try values.decodeIfPresent(Bool.self, forKey: .valid) ?? true
         problem = try values.decodeIfPresent(String.self, forKey: .problem)
+        available = try values.decodeIfPresent(Bool.self, forKey: .available)
+        program = try values.decodeIfPresent(String.self, forKey: .program)
+        availabilityProblem = try values.decodeIfPresent(String.self, forKey: .availabilityProblem)
     }
 
     /// The default shell of the daemon's machine. Submitting it is `local`.
@@ -67,7 +77,9 @@ struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
     }
 
     /// Whether this row can be chosen as an execution target.
-    var isSelectable: Bool { valid && !isDiagnostic && id.hasPrefix("local") }
+    var isSelectable: Bool {
+        valid && available != false && !isDiagnostic && (isDefault || id.hasPrefix("local:"))
+    }
 
     /// The environment's name without the `local:` prefix, for display.
     var shortID: String {
@@ -81,6 +93,7 @@ struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
         if isDefault { parts.append(L("daemon 的默认 Shell")) } else { parts.append("base \(base)") }
         parts.append(sourceTitle)
         if envCount > 0 { parts.append(L("\(envCount) 个环境变量")) }
+        if let program { parts.append(program) }
         if !description.isEmpty { parts.append(description) }
         return parts.joined(separator: " · ")
     }
@@ -93,21 +106,46 @@ struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
         if !valid {
             return problem ?? L("这个环境定义无效。")
         }
+        if available == false {
+            return L("当前无法启动此执行环境。")
+        }
         return nil
     }
 }
 
-/// `GET /local-environments`.
+struct DiscoveredLocalShell: Decodable, Identifiable, Equatable, Sendable {
+    let name: String
+    let path: String
+    let family: String
+
+    var id: Data { Data(path.utf8) }
+}
+
+/// Older daemons omit the Shell inventory and executable availability.
 struct LocalEnvironmentsResponse: Decodable, Equatable, Sendable {
     let environments: [LocalEnvironment]
+    let shells: [DiscoveredLocalShell]?
+    let loginShell: String?
+    let defaultExecutionShell: String?
 
-    init(environments: [LocalEnvironment]) { self.environments = environments }
+    init(environments: [LocalEnvironment], shells: [DiscoveredLocalShell]? = nil,
+         loginShell: String? = nil, defaultExecutionShell: String? = nil) {
+        self.environments = environments
+        self.shells = shells
+        self.loginShell = loginShell
+        self.defaultExecutionShell = defaultExecutionShell
+    }
 
-    private enum CodingKeys: String, CodingKey { case environments }
+    private enum CodingKeys: String, CodingKey {
+        case environments, shells, loginShell, defaultExecutionShell
+    }
 
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         environments = try values.decodeIfPresent([LocalEnvironment].self, forKey: .environments) ?? []
+        shells = try values.decodeIfPresent([DiscoveredLocalShell].self, forKey: .shells)
+        loginShell = try values.decodeIfPresent(String.self, forKey: .loginShell)
+        defaultExecutionShell = try values.decodeIfPresent(String.self, forKey: .defaultExecutionShell)
     }
 }
 
@@ -118,12 +156,14 @@ struct LocalEnvironmentCatalog: Equatable, Sendable {
     /// Set when the list itself could not be read. The default `local` target is
     /// still usable in that case; named environments are not.
     let failure: String?
+    let inventory: LocalEnvironmentsResponse?
 
     static let unavailable = LocalEnvironmentCatalog(rows: [], failure: nil)
 
-    init(rows: [LocalEnvironment], failure: String? = nil) {
+    init(rows: [LocalEnvironment], failure: String? = nil, inventory: LocalEnvironmentsResponse? = nil) {
         self.rows = rows
         self.failure = failure
+        self.inventory = inventory
     }
 
     /// Selectable rows, in the daemon's order: the default first, then built-ins,
@@ -162,6 +202,9 @@ struct LocalEnvironmentCatalog: Equatable, Sendable {
             }
             if !row.valid {
                 return L("本机环境「\(id)」的定义无效：\(row.problem ?? L("未说明原因"))。请重新选择目标，未执行任何命令。")
+            }
+            if !row.isSelectable {
+                return L("当前无法启动此执行环境。")
             }
             return nil
         }
