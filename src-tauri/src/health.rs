@@ -34,17 +34,32 @@ pub async fn collect_health_snapshot(
     hosts: Vec<String>,
     timeout_secs: Option<u64>,
 ) -> HealthSnapshot {
+    collect_health_snapshot_bound(hosts, timeout_secs, None).await
+}
+
+/// Explicit desktop probes use the reviewed configuration even when a jump
+/// host or proxy is changed during collection. CLI callers retain legacy lookup.
+pub async fn collect_health_snapshot_bound(
+    hosts: Vec<String>,
+    timeout_secs: Option<u64>,
+    config: Option<crate::types::AppConfig>,
+) -> HealthSnapshot {
+    let config = config.map(std::sync::Arc::new);
     let timeout = timeout_secs.unwrap_or(10);
     let started = Instant::now();
     let mut set = JoinSet::new();
 
     for name in hosts {
+        let config = config.clone();
         set.spawn(async move {
             let collected_at = Utc::now();
-            let host_profile = match load_config()
-                .ok()
-                .and_then(|c| c.hosts.into_iter().find(|h| h.name == name))
-            {
+            let profile = match config.as_deref() {
+                Some(c) => c.hosts.iter().find(|h| h.name == name).cloned(),
+                None => load_config()
+                    .ok()
+                    .and_then(|c| c.hosts.into_iter().find(|h| h.name == name)),
+            };
+            let host_profile = match profile {
                 Some(h) => h,
                 None => {
                     return HostHealthSnapshot {
@@ -63,8 +78,10 @@ pub async fn collect_health_snapshot(
 
             let conn_start = Instant::now();
             let result = tokio::time::timeout(
-                Duration::from_secs(timeout + 5),
-                tokio::task::spawn_blocking(move || run_health_command(&host_profile, timeout)),
+                Duration::from_secs(timeout.saturating_add(5)),
+                tokio::task::spawn_blocking(move || {
+                    run_health_command(&host_profile, timeout, config.as_deref())
+                }),
             )
             .await;
             match result {
@@ -173,6 +190,7 @@ const HEALTH_OUTPUT_LIMIT: usize = 64 * 1024;
 fn run_health_command(
     host: &crate::types::HostProfile,
     timeout: u64,
+    config: Option<&crate::types::AppConfig>,
 ) -> Result<(String, String, Option<i32>)> {
     // Shared with the exec path. The previous body read stdout to EOF before
     // touching stderr and capped neither, which is the same shared-channel-window
@@ -186,6 +204,7 @@ fn run_health_command(
         timeout,
         HEALTH_OUTPUT_LIMIT,
         None,
+        config,
     )?;
     Ok((
         String::from_utf8_lossy(&captured.stdout).into_owned(),

@@ -586,6 +586,45 @@ fn monitor_path(operation: &str, query: Option<&str>) -> Result<&'static str, Fa
     }
 }
 
+// A missing or empty selection means "all" for legacy HTTP callers. Never
+// permit that implicit expansion through a registered workflow.
+async fn collect_snapshot(
+    registration: Registration,
+    instance: Uuid,
+    body: &[u8],
+) -> Result<Response, Failure> {
+    let target = registration.target()?;
+    non_file::require_unrestricted(&target.scope)?;
+    let request: super::HealthSnapshotBody = serde_json::from_slice(body)
+        .map_err(|_| err(StatusCode::BAD_REQUEST, "Invalid health selection"))?;
+    if request.expected_instance != Some(instance) {
+        return Err(binding_changed());
+    }
+    let timeout = request.timeout_secs.unwrap_or(10);
+    let hosts = request.hosts.unwrap_or_default();
+    let routes = request.expected_routes.unwrap_or_default();
+    if hosts.is_empty() || hosts.len() != routes.len() || !(1..=120).contains(&timeout) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Missing hosts, routes or invalid timeout",
+        ));
+    }
+    let health = target.read("/health", instance).await?;
+    if !has_capability(&health, "health.collect.bound_routes") {
+        return Err(err(
+            StatusCode::NOT_IMPLEMENTED,
+            "Bound health collection unavailable",
+        ));
+    }
+    registration.still_selects(&target)?;
+    let response=target.bound_request(Method::POST,"/health-snapshot",instance)?
+        .timeout(Duration::from_secs(timeout+15))
+        .json(&json!({"hosts":hosts,"timeout_secs":timeout,"expected_instance":instance,"expected_routes":routes}))
+        .send().await.map_err(|_|transport_failed())?;
+    registration.still_selects(&target)?;
+    http_response(response).await
+}
+
 pub(super) async fn dispatch(
     Extension(auth): Extension<AuthContext>,
     Path((alias, registry, instance, operation)): Path<(String, String, Uuid, String)>,
@@ -597,6 +636,12 @@ pub(super) async fn dispatch(
     require_admin(&auth)?;
     if instance == *APPROVAL_INSTANCE {
         return Err(binding_changed());
+    }
+    if method == Method::POST && operation == "health-snapshot" {
+        if uri.query().is_some() {
+            return Err(err(StatusCode::BAD_REQUEST, "Unexpected health query"));
+        }
+        return collect_snapshot(Registration { alias, registry }, instance, &body).await;
     }
     let original = uri.path().splitn(6, '/').nth(5).unwrap_or_default();
     if let Some(workflow) = non_file::Operation::parse(&method, original) {

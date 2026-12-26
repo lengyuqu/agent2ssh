@@ -1731,6 +1731,8 @@ struct ExecPreviewBody {
 }
 #[derive(Deserialize, Default)]
 struct HealthSnapshotBody {
+    expected_instance: Option<Uuid>,
+    expected_routes: Option<Vec<agent2ssh::route_binding::ExpectedRoute>>,
     #[serde(default)]
     hosts: Option<Vec<String>>,
     timeout_secs: Option<u64>,
@@ -1791,7 +1793,7 @@ async fn health() -> Json<serde_json::Value> {
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
-                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file"],
+                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file"],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -9335,10 +9337,46 @@ async fn post_health_snapshot(
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
 
-    let (hosts, timeout_secs) = match body {
-        Some(Json(b)) => (b.hosts, b.timeout_secs),
-        None => (None, None),
-    };
+    let HealthSnapshotBody {
+        hosts,
+        timeout_secs,
+        expected_instance,
+        expected_routes,
+    } = body.map(|Json(value)| value).unwrap_or_default();
+    if expected_instance.is_some() || expected_routes.is_some() {
+        let hosts = hosts.unwrap_or_default();
+        let routes = expected_routes.unwrap_or_default();
+        if hosts.is_empty()
+            || hosts.len() != routes.len()
+            || hosts.iter().any(|host| host.trim().is_empty())
+            || !(1..=120).contains(&timeout_secs.unwrap_or(10))
+        {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Select explicit hosts, routes and timeout in 1..120 seconds",
+            ));
+        }
+        if expected_instance != Some(*APPROVAL_INSTANCE) {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded(
+                    "instance_changed",
+                    "Health service changed",
+                )),
+            ));
+        }
+        let config = load_config().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        agent2ssh::route_binding::validate_routes(&config, &hosts, &routes).map_err(|_| {
+            (
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded("route_changed", "Health target changed")),
+            )
+        })?;
+        return Ok(Json(
+            agent2ssh::health::collect_health_snapshot_bound(hosts, timeout_secs, Some(config))
+                .await,
+        ));
+    }
 
     let target_hosts = match hosts {
         Some(h) if !h.is_empty() => h,
