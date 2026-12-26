@@ -64,6 +64,7 @@ public sealed partial class MainWindow : Window
         BindPalette();
         BindRemote();
         BindCommandPanels();
+        BindManagedBatchExitBridge();
         Root.SizeChanged += (_, _) => OnShellResized();
         reviewClock.Tick += (_, _) => TickReview();
         // The stored mode decides the first layout, so it is read before the first terminal pass.

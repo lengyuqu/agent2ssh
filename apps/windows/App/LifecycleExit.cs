@@ -59,16 +59,22 @@ public sealed partial class MainWindow
             }
         }
 
+        // Integration (Agent A): A's queue snapshot carries the frozen transfer_id; deduplicate
+        // against WA04's daemon-wide transfer cache so an accepted transfer is reported once.
+        var bridgeTransferIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (ManagedBatchExitBridge.Provider is { } provider)
         {
             try
             {
-                foreach (var entry in provider() ?? Enumerable.Empty<ManagedQueueExitEntry>())
+                foreach (var entry in (provider() ?? Enumerable.Empty<ManagedQueueExitEntry>()).DistinctBy(e => e.Id))
+                {
+                    if (!entry.Id.Contains(":dir:", StringComparison.Ordinal)) bridgeTransferIds.Add(entry.Id);
                     items.Add(entry.ToExitItem(instance));
+                }
             }
             catch { }
         }
-        foreach (var transfer in sharedTransfers.Where(t => t.Status == "running"))
+        foreach (var transfer in sharedTransfers.Where(t => t.Status == "running" && !bridgeTransferIds.Contains(t.TransferId.ToString("D"))))
         {
             Add(ExitSubject.ManagedParallelTransfer, $"managed:{transfer.TransferId:D}", transfer.Summary, 1,
                 ExitImpact.DaemonManagedContinues, "已被 daemon 接收的传输继续运行，可在「活动 → 文件传输」查询。");
@@ -219,6 +225,7 @@ public sealed partial class MainWindow
         args.Cancel = true;
         if (closeFlowRunning) return;
 
+        bool overlayWasOpen = CommandPanelOverlay.Visibility == Visibility.Visible;
         closeFlowRunning = true;
         try
         {
@@ -254,7 +261,11 @@ public sealed partial class MainWindow
             while (exitConfirmations < ExitConfirmationPolicy.MaxConfirmations)
             {
                 exitConfirmations++;
-                if (!await ShowExitConfirmDialogAsync(confirmedSnapshot)) return;
+                if (!await ShowExitConfirmDialogAsync(confirmedSnapshot))
+                {
+                    RestoreExitCancelFocus(overlayWasOpen);
+                    return;
+                }
                 confirmed = true;
 
                 // Preserve Playbook's own draft / unknown-run confirmation. If the operator chooses
@@ -311,6 +322,45 @@ public sealed partial class MainWindow
         });
         try { await Task.WhenAll(tasks, transfers).WaitAsync(TimeSpan.FromSeconds(3)); }
         catch { }
+    }
+
+    private void BindManagedBatchExitBridge()
+    {
+        ManagedBatchExitBridge.Provider = BuildManagedQueueExitEntries;
+    }
+
+    internal IEnumerable<ManagedQueueExitEntry> BuildManagedQueueExitEntries()
+    {
+        var snapshot = GetManagedBatchExitState();
+        var list = new List<ManagedQueueExitEntry>(snapshot.Items.Length);
+        foreach (var item in snapshot.Items)
+        {
+            var stage = item.State switch
+            {
+                ManagedBatchExitState.Queued => ManagedQueueStage.Queued,
+                ManagedBatchExitState.Dispatching => ManagedQueueStage.Dispatching,
+                ManagedBatchExitState.Accepted => ManagedQueueStage.Accepted,
+                _ => ManagedQueueStage.Unknown
+            };
+            bool isDir = item.TaskId.Contains(":dir:", StringComparison.Ordinal);
+            string shortId = item.TaskId.Length > 8 ? item.TaskId.Substring(0, 8) : item.TaskId;
+            string label = isDir ? $"目录准备 {shortId}" : $"托管传输 {shortId}";
+            list.Add(new ManagedQueueExitEntry(item.TaskId, label, stage, 1, item.DaemonInstance));
+        }
+        return list;
+    }
+
+    private void RestoreExitCancelFocus(bool overlayWasOpen)
+    {
+        if (closed || exiting) return;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (closed || exiting) return;
+            if (overlayWasOpen && CommandPanelOverlay.Visibility == Visibility.Visible && commandSearchBox != null)
+                commandSearchBox.Focus(FocusState.Programmatic);
+            else if (!remotePage)
+                FocusTerminal();
+        });
     }
 
     private void SetExitStatusText(string text)
@@ -375,6 +425,12 @@ public sealed partial class MainWindow
         configRefreshTimer?.Stop();
         currentPane = null;
         frame = null;
+
+        // Stop Agent A's local queue from dispatching further Queued items, and release Agent B's
+        // history/blocks overlay (and any pane-bound redacted copy) without refocusing the terminal.
+        try { managedBatches.StopScheduling(); } catch { }
+        try { CloseCommandPanels(restoreFocus: false); } catch { }
+        try { commandCopyCenter?.CancelAll(); } catch { }
 
         try { stopActiveManagementDialog?.Invoke(); } catch { }
         PlaybooksWindow.ForceCloseForExit();

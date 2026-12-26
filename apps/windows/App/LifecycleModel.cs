@@ -92,22 +92,24 @@ internal enum ManagedQueueStage { Queued, Dispatching, Accepted, Unknown }
 /// without A's types; at three-way integration the adapter reads GetManagedBatchExitState() into
 /// these records and assigns it to <see cref="ManagedBatchExitBridge.Provider"/>.
 /// </summary>
-internal sealed record ManagedQueueExitEntry(string Id, string Label, ManagedQueueStage Stage, int Count = 1)
+internal sealed record ManagedQueueExitEntry(string Id, string Label, ManagedQueueStage Stage, int Count = 1,
+    string? Instance = null)
 {
     internal ExitStateItem ToExitItem(string daemonInstance)
     {
         int count = Math.Max(1, Count);
         string label = string.IsNullOrWhiteSpace(Label) ? Id : Label;
+        string itemInstance = Instance ?? daemonInstance;
         return Stage switch
         {
             ManagedQueueStage.Queued => new ExitStateItem(ExitSubject.ManagedParallelTransfer, Id, label, count,
-                ExitImpact.StopsLocalQueue, "本地队列等待派发；退出后不再向 daemon 派发剩余队列项。", daemonInstance),
+                ExitImpact.StopsLocalQueue, "本地队列等待派发；退出后不再向 daemon 派发剩余队列项。", itemInstance),
             ManagedQueueStage.Dispatching => new ExitStateItem(ExitSubject.ManagedParallelTransfer, Id, label, count,
-                ExitImpact.InterruptsLocal, "正在派发中；退出会中断本地派发循环，已发出的部分不会自动重发。", daemonInstance),
+                ExitImpact.InterruptsLocal, "正在派发中；退出会中断本地派发循环，已发出的部分不会自动重发。", itemInstance),
             ManagedQueueStage.Accepted => new ExitStateItem(ExitSubject.ManagedParallelTransfer, Id, label, count,
-                ExitImpact.DaemonManagedContinues, "已被 daemon 接收的托管传输继续运行，重开客户端后可按任务 ID 查询。", daemonInstance),
+                ExitImpact.DaemonManagedContinues, "已被 daemon 接收的托管传输继续运行，重开客户端后可按任务 ID 查询。", itemInstance),
             _ => new ExitStateItem(ExitSubject.ManagedParallelTransfer, Id, label, count,
-                ExitImpact.ResultUnknown, "提交结果未知；不会自动重发，请在重开后按任务/批次 ID 只读核对。", daemonInstance)
+                ExitImpact.ResultUnknown, "提交结果未知；不会自动重发，请在重开后按任务/批次 ID 只读核对。", itemInstance)
         };
     }
 }

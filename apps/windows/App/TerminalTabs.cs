@@ -477,6 +477,7 @@ public sealed partial class MainWindow
     {
         try
         {
+            try { NotifyPaneClosing(tab.Session, false); } catch { }
             tab.Files.Close();
             TerminalLayoutHost.Children.Remove(tab.View);
             tab.View.Dispose();
