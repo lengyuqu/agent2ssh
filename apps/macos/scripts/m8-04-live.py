@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import plistlib
+import shlex
 import runpy
 import shutil
 import subprocess
@@ -32,6 +33,14 @@ def foreground(parent, wait):
         AX["release_lock"](lock)
 
 
+def isolate_ssh_shells(fixture, home):
+    # sshd initializes the interactive shell's home from the local account.
+    # Start its fixture command in the disposable home before it reads input.
+    for shell in fixture.root.glob("*/shell"):
+        shebang, commands = shell.read_text().split("\n", 1)
+        shell.write_text(f'{shebang}\nexport HOME={shlex.quote(str(home))}\ncd "$HOME" || exit 1\n{commands}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
@@ -50,6 +59,9 @@ def main():
     fixture = FIXTURE["Fixture"](app, evidence=evidence / "fixture", sftp=True)
     try:
         fixture.__enter__()
+        home = fixture.root / "home"
+        isolate_ssh_shells(fixture, home)
+        (home / "m804-preview.txt").write_text("m804 original\nline for search\n")
         with foreground(args.lock_root, args.wait_lock):
             copy = fixture.root / "M8-04 Fixture.app"
             shutil.copytree(app, copy, symlinks=True)
@@ -59,8 +71,6 @@ def main():
             info.write_bytes(plistlib.dumps(plist))
             subprocess.run(["codesign", "--force", "--sign", "-", copy], check=True)
             (fixture.profile / "native-lifecycle.json").write_text('{"keepRunning":true,"showStatusItem":false}')
-            home = fixture.root / "home"
-            (home / "m804-preview.txt").write_text("m804 original\nline for search\n")
             env = fixture.env | {
                 "CFFIXED_USER_HOME": str(home),
                 "AGENT2SSH_NATIVE_CLI": str(copy / "Contents/Helpers/agent2ssh"),
