@@ -210,6 +210,13 @@ struct RemoteWorkflowView: View {
                 .accessibilityIdentifier("remote-workflow-advanced-files")
                 .disabled(!workspace.available || workspace.hosts.isEmpty)
             }
+            if workspace.hasSharedCapability("sftp.managed_transfers") {
+                Button(L("文件传输"), systemImage: "arrow.up.arrow.down") {
+                    workspace.sharedFiles.openTransferHistory(workspace: workspace)
+                }
+                .accessibilityIdentifier("remote-workflow-managed-transfers")
+                .disabled(!workspace.available)
+            }
             Spacer()
             Button(L("刷新"), systemImage: "arrow.clockwise") {
                 Task { await workflow.refreshActive() }

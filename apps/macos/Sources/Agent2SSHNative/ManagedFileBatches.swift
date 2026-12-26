@@ -224,9 +224,20 @@ final class ManagedFileBatchRun {
                         "/transfers/\(unit.id.uuidString)/resume", capability: "sftp.managed_transfers",
                         revision: plan.revision, timeout: 600)
                 }
-                return try await workspace.sharedPost(ManagedTransfer.self, "/transfers",
+                let transfer = try await workspace.sharedPost(ManagedTransfer.self, "/transfers",
                     capability: "sftp.managed_transfers", revision: plan.revision, body: unit.request, timeout: 600)
-            } catch let failure as DaemonError {
+                if workspace.remoteServiceName != nil && (transfer.id != unit.id || transfer.host != unit.request.host
+                    || transfer.operation.path != unit.request.path
+                    || transfer.operation.destinationHost != unit.request.destinationHost
+                    || transfer.operation.destinationPath != unit.request.destinationPath) {
+                    throw DaemonError(message: L("无法核对服务返回的传输回执。"), kind: .resultUnknown)
+                }
+                return transfer
+            } catch var failure as DaemonError {
+                if failure.code == "remote_unavailable" {
+                    failure.kind = .resultUnknown
+                    throw failure
+                }
                 // A marked 429 is emitted only before the server reserves a
                 // transfer. It is the only start error we may retry.
                 guard failure.kind == .response, failure.status == 429, waits < 3,

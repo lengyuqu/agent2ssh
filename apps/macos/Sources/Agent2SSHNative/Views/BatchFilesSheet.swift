@@ -106,9 +106,9 @@ final class SharedFileWindows: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
-    func openTransferHistory(workspace: Workspace) {
+    func openTransferHistory(workspace: Workspace, remoteSource: ManagedFileBatchSource? = nil) {
         let window = makeWindow(title: L("文件传输"), width: 680, height: 620)
-        window.contentView = NSHostingView(rootView: ManagedTransfersView(workspace: workspace).nativeAppTheme())
+        window.contentView = NSHostingView(rootView: ManagedTransfersView(workspace: workspace, remoteSource: remoteSource).nativeAppTheme())
         transfers.insert(window)
         window.makeKeyAndOrderFront(nil)
     }

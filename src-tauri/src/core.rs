@@ -2692,6 +2692,52 @@ pub async fn open_managed_sftp(
     Ok((profile, session, sftp))
 }
 
+/// Resolve a managed transfer route from the same configuration that was approved.
+pub fn managed_sftp_identity(host: &str, config: &crate::types::AppConfig) -> Result<[u8; 32]> {
+    let profile = config
+        .hosts
+        .iter()
+        .find(|profile| profile.name == host)
+        .with_context(|| format!("unknown host profile: {host}"))?;
+    crate::connection::connection_key_for_config(profile, config)
+}
+
+/// Open an SFTP channel using the exact source or destination route from a job.
+pub async fn open_bound_managed_sftp(
+    host: &str,
+    timeout: u64,
+    expected: [u8; 32],
+) -> Result<(
+    HostProfile,
+    crate::transport::Session,
+    crate::transport::Sftp,
+)> {
+    let snapshot = Arc::new(load_config()?);
+    anyhow::ensure!(
+        managed_sftp_identity(host, &snapshot)? == expected,
+        "managed SFTP route changed"
+    );
+    let profile = snapshot
+        .hosts
+        .iter()
+        .find(|profile| profile.name == host)
+        .cloned()
+        .with_context(|| format!("unknown host profile: {host}"))?;
+    let (session, sftp) = crate::connection::open_operation(
+        &profile,
+        timeout,
+        Some(snapshot),
+        crate::transport::Session::open_transfer_sftp,
+    )
+    .await?;
+    crate::connection::check_route(&session, &profile)?;
+    anyhow::ensure!(
+        crate::connection::connection_identity(&profile)? == expected,
+        "managed SFTP route changed"
+    );
+    Ok((profile, session, sftp))
+}
+
 async fn open_operation_sftp(
     host: &HostProfile,
     timeout: u64,

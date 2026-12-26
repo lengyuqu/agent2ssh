@@ -367,13 +367,6 @@ final class Workspace {
             capabilities.insert("sftp.terminal")
             capabilities.formUnion(binding.fileExtensions ?? [])
         }
-        if binding.advanced == true, binding.health.supports("remote.workflow.advanced") {
-            capabilities.formUnion(Set(binding.health.capabilities ?? []).intersection([
-                "remote.workflow.advanced", "sftp.content", "sftp.content.bound_route", "sftp.batch",
-                "sftp.batch.bound_route", "sftp.batch.stop_on_error", "local-environments.list",
-                "local-environments.shells",
-            ]))
-        }
         try adoptRemoteInventory(RemoteWorkflowInventory(hosts: binding.hosts, routes: binding.routes))
         hostCapabilities = capabilities
         hostRevision = binding.health.revision
@@ -385,6 +378,24 @@ final class Workspace {
         remoteOperationsUpgradeRequired = binding.nonFile == nil ||
             binding.health.capabilities?.contains("remote.workflow.non_file") != true
         configureRemoteOperations(binding.nonFile == true)
+        configureAdvancedWorkflow(binding.advanced == true)
+    }
+
+    private func configureAdvancedWorkflow(_ permitted: Bool) {
+        let capabilities = Set(daemonHealth?.capabilities ?? [])
+        let filesAndExecution: Set<String> = [
+            "remote.workflow.advanced", "sftp.content", "sftp.content.bound_route",
+            "sftp.batch", "sftp.batch.bound_route", "sftp.batch.stop_on_error",
+        ]
+        let transfers: Set<String> = ["sftp.managed_transfers", "sftp.managed_exchange"]
+        var refreshed = hostCapabilities.subtracting(filesAndExecution.union(transfers))
+        if permitted, capabilities.contains("remote.workflow.advanced") {
+            refreshed.formUnion(capabilities.intersection(filesAndExecution))
+            if capabilities.contains("remote.workflow.managed_transfers") {
+                refreshed.formUnion(capabilities.intersection(transfers))
+            }
+        }
+        if refreshed != hostCapabilities { hostCapabilities = refreshed }
     }
 
     var canUseIndependentFileTools: Bool {
@@ -438,6 +449,7 @@ final class Workspace {
         try adoptRemoteInventory(inventory)
         available = true
         configureRemoteOperations(inventory.nonFile == true)
+        configureAdvancedWorkflow(inventory.advanced == true)
         syncedAt = .now
         lastOnlineAt = .now
     }
@@ -2831,16 +2843,12 @@ extension Workspace: ExecutionService {
 
     func pingHosts(_ request: PingRequest, timeout: TimeInterval) async throws -> [PingResult] {
         let (daemon, revision) = try executionService()
-        var request = request
         if remoteServiceName != nil {
             guard supportsShared("remote.workflow.advanced") else {
                 throw DaemonError(message: L("当前远程服务不支持高级文件与执行操作。"))
             }
-            request.expectedRoutes = try request.hosts.map { host in
-                guard let route = sharedHostRoute(host) else {
-                    throw DaemonError(message: L("远程主机路由不可用。请刷新服务并重新选择主机。"))
-                }
-                return RemoteEditorRoutePayload(route: route)
+            guard let routes = request.expectedRoutes, routes.count == request.hosts.count else {
+                throw DaemonError(message: L("远程主机路由不可用。请刷新服务并重新选择主机。"))
             }
         }
         return try await daemon.post([PingResult].self, "/ping", body: request,

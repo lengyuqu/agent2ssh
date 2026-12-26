@@ -757,6 +757,7 @@ pub(super) async fn dispatch(
             "hosts": hosts, "routes": access["routes"],
             "non_file": target.scope.is_none() && access["non_file"] == true,
             "management": target.scope.is_none() && access["management"] == true,
+            "advanced": target.scope.is_none() && access["advanced"] == true,
         }))
         .into_response());
     }
