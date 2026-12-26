@@ -37,7 +37,7 @@ struct RemoteManagementTests {
         let revision = try #require(peer.hostRevision)
         #expect(peer.remoteManagementSupported && peer.canWriteHosts)
         #expect(peer.credentials.status == nil)
-        #expect(!peer.canManageKeys)
+        #expect(peer.canManageKeys && peer.canEditCredentials && peer.canDeleteKeys)
         #expect(peer.canImportNetcatty == peer.remoteServiceManagementSupported)
 
         let original = try #require(peer.hosts.first(where: { $0.name == "poc" }))
