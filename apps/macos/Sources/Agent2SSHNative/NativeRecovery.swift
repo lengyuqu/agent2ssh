@@ -66,11 +66,19 @@ final class NativeRecovery {
         }
     }
 
+    let runs = NativeRunStatus()
+    let telemetry = LocalTelemetry()
+
+    var faultSummary: NativeFaultSummary {
+        NativeFaultSummary(interruption: runs.interruption, issue: latest)
+    }
+
     private(set) var current: [Kind: Incident] = [:]
     private(set) var previous: [Kind: Incident] = [:]
     private(set) var storageUnavailable = false
     @ObservationIgnored private var marker: URL?
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var diagnosticsStarted = false
 
     var latest: Incident? {
         Kind.allCases.lazy.compactMap { self.current[$0] ?? self.previous[$0] }.first
@@ -89,10 +97,23 @@ final class NativeRecovery {
         }
     }
 
+    /// Called only for the owning application instance after launch.
+    func beginApplicationDiagnostics(directory: URL, bundleID: String?) {
+        guard !diagnosticsStarted else { return }
+        diagnosticsStarted = true
+        let interrupted = runs.begin(directory: directory, reportsDirectory: NativeCrashEvidenceReader.systemDirectory,
+                                     bundleID: bundleID)
+        telemetry.bind(directory: directory)
+        if interrupted { telemetry.record(.interrupted) }
+        telemetry.record(.runStarted)
+        Task { await runs.refreshCrashEvidence() }
+    }
+
     func capture(_ kind: Kind, status: Int? = nil, at date: Date = .now) {
         guard started, current[kind] == nil else { return }
         current[kind] = Incident(kind: kind, date: date, httpStatus: status)
         persist()
+        telemetry.record(.recoverable, issue: kind)
     }
 
     func resolved(_ kind: Kind) {
@@ -109,6 +130,11 @@ final class NativeRecovery {
 
     func finish() {
         guard started else { return }
+        if diagnosticsStarted {
+            runs.finish()
+            telemetry.record(.normalExit)
+            diagnosticsStarted = false
+        }
         current.removeAll()
         previous.removeAll()
         persist()
