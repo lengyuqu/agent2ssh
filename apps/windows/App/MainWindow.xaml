@@ -1670,6 +1670,8 @@
                                         Click="RediscoverDiagnostics" AutomationProperties.AutomationId="DiagnosticsRediscover"/>
                             </Grid>
                             <StackPanel Grid.Row="1" Spacing="2">
+                                <Button Content="服务监控…" Click="ShowServiceMonitor" Margin="0,0,0,4"
+                                        AutomationProperties.AutomationId="DiagnosticsServiceMonitor"/>
                                 <TextBlock x:Name="DiagnosticsEndpoint" FontSize="12" Foreground="#B9C7D9"
                                            TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsEndpoint"/>
                                 <TextBlock x:Name="DiagnosticsConfig" FontSize="12" Foreground="#B9C7D9"

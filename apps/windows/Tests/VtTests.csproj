@@ -35,6 +35,7 @@
     <!-- The asciicast parser and the broadcast verdicts are pure logic worth pinning. -->
     <Compile Include="../App/AuditCharts.cs" LinkBase="App" />
     <Compile Include="../App/OverviewModel.cs" LinkBase="App" />
+    <Compile Include="../App/ServiceMonitorModel.cs" LinkBase="App" />
     <!-- PW18 / PW25 pure logic: import read-back wording and palette filtering. -->
     <Compile Include="../App/ConfigSyncModel.cs" LinkBase="App" />
     <Compile Include="../App/CommandPaletteModel.cs" LinkBase="App" />
