@@ -71,7 +71,18 @@ struct ApprovalPolicyTarget: Equatable, Sendable {
     let generation: UUID
     let directory: String
     let editorSupported: Bool
-    var recoveryOrigin: String? = nil
+    let recoveryOrigin: String?
+
+    init(generation: UUID, directory: String, editorSupported: Bool) {
+        self.init(generation: generation, directory: directory, editorSupported: editorSupported, recoveryOrigin: nil)
+    }
+
+    init(generation: UUID, directory: String, editorSupported: Bool, recoveryOrigin: String?) {
+        self.generation = generation
+        self.directory = directory
+        self.editorSupported = editorSupported
+        self.recoveryOrigin = recoveryOrigin
+    }
 }
 
 struct ApprovalPolicyClient {
