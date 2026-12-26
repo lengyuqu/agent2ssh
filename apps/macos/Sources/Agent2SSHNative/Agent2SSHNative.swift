@@ -143,6 +143,7 @@ struct MainWindow: View {
     @State private var commandPaletteOpen = false
     @State private var commandPaletteMCPDirectory = false
     @State private var binaryFileWindow = BinaryFileWindowCoordinator()
+    @State private var orderedSFTPBatch = OrderedSFTPBatchWindowCoordinator()
     @State private var palettePreviousResponder: NSResponder?
     @State private var overlays = ChromeOverlayState()
     @State private var windowWidth: CGFloat = 1190
@@ -535,6 +536,9 @@ struct MainWindow: View {
             openPlaybooks: { workspace.playbooks.launch() },
             openPalette: { openCommandPalette() },
             openBinaryFile: { showBinaryFile(.read, host: workspace.selected ?? workspace.terminal?.host) },
+            openOrderedSFTPBatch: {
+                orderedSFTPBatch.open(workspace: workspace, host: workspace.selected ?? workspace.terminal?.host)
+            },
             openBroadcast: { workspace.openBroadcast() },
             canBroadcast: workspace.broadcastCandidates().count >= 2
         )
@@ -652,6 +656,8 @@ struct MainWindow: View {
             workspace.openTunnelEditor = TunnelEditorDraft(host: host ?? workspace.selected ?? "")
         case .binaryFile(let entry, let host, let path):
             showBinaryFile(entry, host: host, path: path)
+        case .orderedSFTPBatch(let host, let checksumPath):
+            orderedSFTPBatch.open(workspace: workspace, host: host, checksumPath: checksumPath)
         case .executionForm(let mode, let host):
             workspace.execution.launchForm(mode: mode, host: host)
         case .jobs(let section, let taskID):

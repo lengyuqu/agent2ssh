@@ -61,6 +61,10 @@ struct RemoteSFTPReadRequest: Encodable, Sendable {
     let maxBytes: Int
     let timeoutSecs: Int
     let expectedRoute: RemoteEditorRoutePayload
+    var tailBytes: UInt64? = nil
+    var tailLines: Int? = nil
+    var startLine: UInt64? = nil
+    var lineCount: Int? = nil
 }
 
 struct RemoteSFTPWriteRequest: Encodable, Sendable {

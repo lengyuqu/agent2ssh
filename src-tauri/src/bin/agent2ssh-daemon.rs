@@ -771,7 +771,7 @@ async fn preflight_guarded_request(
     reason: Option<String>,
     change_id: Option<String>,
 ) -> Result<PreflightResult, (StatusCode, Json<ErrorBody>)> {
-    preflight_guarded_request_inner(
+    let preflight = preflight_guarded_request_inner(
         state,
         auth,
         host,
@@ -784,7 +784,20 @@ async fn preflight_guarded_request(
         change_id,
         AuthorizationUse::Exec { rewritable: false },
     )
-    .await
+    .await?;
+    if let Err(error) = sftp_batch::recheck_authorized_route(host) {
+        append_operation_audit(
+            &preflight.source,
+            host,
+            command,
+            preflight.risk,
+            None,
+            0,
+            Some(&error.1 .0.error),
+        );
+        return Err(error);
+    }
+    Ok(preflight)
 }
 
 /// [`preflight_guarded_request`] for a handler that runs whatever command the
@@ -1765,7 +1778,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.batch.stop_on_error", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.batch.stop_on_error", "sftp.batch.bound_route", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",

@@ -85,7 +85,8 @@ enum BinaryFileWrite: Sendable {
 @MainActor
 enum BinaryFileIO {
     static func target(workspace: Workspace, host: String, path: String) throws -> RemoteEditorTarget {
-        guard let revision = workspace.hostRevision, let route = workspace.sharedHostRoute(host),
+        guard workspace.remoteServiceName == nil, workspace.remoteWorkflow.active == nil, let revision = workspace.hostRevision,
+              let route = workspace.sharedHostRoute(host),
               let name = path.components(separatedBy: "/").last, FilePath.validName(name),
               FilePath.shellQuoted(path) != nil else {
             throw DaemonError(message: L("请核对 SSH 主机和包含文件名的远端绝对路径。"))
@@ -96,10 +97,11 @@ enum BinaryFileIO {
     }
 
     static func isCurrent(_ target: RemoteEditorTarget, workspace: Workspace) -> Bool {
-        workspace.available && workspace.hostRevision == target.revision
+        workspace.available && workspace.remoteServiceName == nil && workspace.remoteWorkflow.active == nil
+            && workspace.hostRevision == target.revision
             && target.daemonInstanceID == workspace.daemonHealth?.instanceId
             && workspace.supportsShared("sftp.content") && workspace.supportsShared("sftp.content.bound_route")
-            && target.route.matches(hosts: workspace.hosts, proxies: workspace.proxies)
+            && workspace.sharedHostRoute(target.host).map(RemoteEditorRoutePayload.init(route:)) == target.routePayload
     }
 
     private static func check(_ target: RemoteEditorTarget, workspace: Workspace) throws {
@@ -114,6 +116,17 @@ enum BinaryFileIO {
         try check(target, workspace: workspace)
         guard page.isComplete else { throw BinaryFileContent.tooLarge }
         return try BinaryFileSnapshot(target: target, content: BinaryFileContent(bytes: page.bytes))
+    }
+
+    static func readPage(_ target: RemoteEditorTarget, selection: BinaryFileRange,
+                         workspace: Workspace) async throws -> BinaryFileReadPage {
+        try check(target, workspace: workspace)
+        let request = selection.request(for: target)
+        let wire = try await workspace.sharedPost(
+            RemoteSFTPReadWire.self, "/sftp/read", capability: "sftp.content.bound_route",
+            revision: target.revision, body: request, timeout: RemoteEditorLimits.requestTimeout)
+        try check(target, workspace: workspace)
+        return try BinaryFileReadPage(wire: wire, requested: request)
     }
 
     static func isAmbiguousSFTPFailure(_ error: DaemonError) -> Bool {

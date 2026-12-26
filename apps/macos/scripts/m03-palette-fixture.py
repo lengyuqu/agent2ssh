@@ -41,7 +41,7 @@ TOOLS = [
 
 class CountingRelay(threading.Thread):
     """Transparent TCP relay that logs HTTP request lines without buffering SSE."""
-    def __init__(self, target_host, target_port, *, drop_binary_reply=False):
+    def __init__(self, target_host, target_port, *, drop_binary_reply=False, drop_batch_reply=False):
         super().__init__(daemon=True)
         self.sock = socket.socket()
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -54,6 +54,8 @@ class CountingRelay(threading.Thread):
         self.lock = threading.Lock()
         self.drop_binary_reply = drop_binary_reply
         self.dropped_binary_replies = 0
+        self.drop_batch_reply = drop_batch_reply
+        self.dropped_batch_replies = 0
 
     def run(self):
         while not self.stop:
@@ -106,6 +108,10 @@ class CountingRelay(threading.Thread):
                                     and method == "POST" and path == "/sftp/write"
                                     and json.loads(body[:length])["path"].endswith("/lost-reply.bin")):
                                 self.dropped_binary_replies += 1
+                                drop_reply.set()
+                            if (self.drop_batch_reply and self.dropped_batch_replies == 0
+                                    and method == "POST" and path == "/sftp/batch"):
+                                self.dropped_batch_replies += 1
                                 drop_reply.set()
                         upgraded = "upgrade" in fields
                         buf = body[length:] if not upgraded else b""

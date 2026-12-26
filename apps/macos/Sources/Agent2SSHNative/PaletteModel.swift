@@ -50,6 +50,7 @@ enum PaletteDestination: Equatable {
     case newTunnel(host: String?)
     case openFiles
     case binaryFile(BinaryFileEntry, host: String?, path: String? = nil)
+    case orderedSFTPBatch(host: String?, checksumPath: String? = nil)
     case executionForm(ExecutionMode, host: String?)
     case jobs(SharedJobsSection, taskID: String? = nil)
     case session(SessionNavigation)
@@ -287,6 +288,8 @@ enum McpPaletteDestination: Equatable, Sendable {
     case newTunnel
     case openFiles
     case binaryFile(BinaryFileEntry)
+    case orderedSFTPBatch
+    case fileOperations
     case openTunnels
     case jobs(SharedJobsSection)
     case session(SessionNavigation)
@@ -312,6 +315,7 @@ enum McpPaletteCondition: Equatable, Sendable {
     case activeTerminal
     case binaryFiles
     case remoteFileOperations
+    case orderedSFTP
     case localService
     case all([McpPaletteCondition])
 
@@ -338,10 +342,19 @@ enum McpPaletteCondition: Equatable, Sendable {
             return workspace.terminal?.canUseFiles == true
                 ? .enabled : .disabled(L("需要已连接的终端窗格"))
         case .binaryFiles:
+            guard workspace.remoteServiceName == nil, workspace.remoteWorkflow.active == nil else {
+                return .disabled(L("请在当前远程服务的终端文件面板操作。"))
+            }
             guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
             return Self.all([.hostCount(1), .daemonCapability("sftp.content"),
                              .daemonCapability("sftp.content.bound_route")]).availability(in: workspace)
+        case .orderedSFTP:
+            guard workspace.remoteServiceName == nil, workspace.remoteWorkflow.active == nil else {
+                return .disabled(L("请在当前远程服务的终端文件面板操作。"))
+            }
+            return Self.all([.daemonCapability("sftp.batch.bound_route"), .hostCount(1)]).availability(in: workspace)
         case .remoteFileOperations:
+            if Self.orderedSFTP.availability(in: workspace).isEnabled { return .enabled }
             if workspace.supportsShared("sftp.terminal.advanced") {
                 return Self.activeTerminal.availability(in: workspace)
             }
@@ -506,7 +519,7 @@ enum McpPaletteDirectory {
                  ["task", "result", "结果", "任务"],
                  .daemonCapability("exec.tasks")),
             host("ssh_sftp_read", L("读取远端文件内容"),
-                 L("完整读取远端文件并复制 Base64，最大 5 MiB"),
+                 L("按字节、行或尾部读取，也可完整读取并复制 Base64"),
                  .binaryFile(.read), "",
                  ["base64", "sftp", "file", "read", "文件", "读取", "预览"],
                  .binaryFiles),
@@ -517,15 +530,14 @@ enum McpPaletteDirectory {
                  .binaryFiles),
             host("ssh_sftp_file", L("远端文件附加操作"),
                  L("主目录、路径解析、chmod、软链读取、校验和或 glob 搜索"),
-                 .openFiles,
-                 L("在远端文件操作菜单查看权限、按通配符搜索或解析路径。旧服务仍可通过远程文件批处理校验 SHA-256。"),
+                 .fileOperations,
+                 L("在文件面板或有序批次中查看路径和权限、按通配符搜索或校验 SHA-256。"),
                  ["sftp", "file", "chmod", "checksum", "glob", "文件", "权限", "通配符"], .remoteFileOperations),
             host("ssh_sftp_batch", L("远程文件批处理"),
-                 L("一次提交最多 32 项有序 SFTP 操作；需先在文件面板选中文件"),
-                 .openFiles,
-                 L("仅打开文件面板，不会读取或写入文件。"),
+                 L("按顺序预览、执行和查询最多 32 项 SFTP 操作"),
+                 .orderedSFTPBatch, "",
                  ["sftp", "batch", "批处理", "文件"],
-                 .all([.daemonCapability("sftp.batch"), .activeTerminal])),
+                 .orderedSFTP),
             host("ssh_transfer", L("托管文件传输"),
                  L("启动、查询、暂停或继续可校验可续传的 SFTP 传输"),
                  .jobs(.transfer),
@@ -935,6 +947,14 @@ enum PaletteModel {
         case .newHost: return .newHost
         case .newTunnel: return .newTunnel(host: nil)
         case .openFiles: return .openFiles
+        case .orderedSFTPBatch:
+            return .orderedSFTPBatch(host: host)
+        case .fileOperations:
+            if McpPaletteCondition.orderedSFTP.availability(in: workspace).isEnabled,
+               argument != nil || workspace?.terminal?.canUseFiles != true {
+                return .orderedSFTPBatch(host: host, checksumPath: argument)
+            }
+            return .openFiles
         case .binaryFile(let entry):
             return .binaryFile(entry, host: host, path: argument)
         case .openTunnels: return .activity(.tunnels)
@@ -972,7 +992,7 @@ private struct McpDestinationRequest {
             return nil
         }
         switch entry.destination {
-        case .binaryFile, .jobs(.exec), .session(.persistent), .session(.resident),
+        case .binaryFile, .fileOperations, .jobs(.exec), .session(.persistent), .session(.resident),
              .session(.createPersistent), .session(.createResident):
             break
         default: return nil
