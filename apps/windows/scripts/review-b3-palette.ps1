@@ -265,6 +265,15 @@ function Complete-Exec($pending) {
     finally { $response.Dispose() }
 }
 
+function Stop-FixtureDaemon {
+    $termination = Start-Isolated $cli @('daemon', 'stop') @{ AGENT2SSH_DAEMON_ADDR = $daemonAddr } (Split-Path $cli) -redirect
+    if (!$termination.WaitForExit(10000)) {
+        $termination.Kill()
+        throw 'Isolated daemon stop timed out'
+    }
+    if ($termination.ExitCode -ne 0) { throw "Could not stop isolated daemon: $($termination.StandardError.ReadToEnd())" }
+}
+
 $sshPort = Get-Port
 $daemonPort = Get-Port
 $listenPort = Get-Port
@@ -333,6 +342,9 @@ default_tag_max_sessions = 16
     } 'Candidate WinUI window did not open'
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
     Wait-Until { (Ui-Text PreviewStatus) -like '*回读成功*' } 'Candidate WinUI did not initialize'
+    Open-Palette
+    $initialPid = (Invoke-RestMethod "$daemonUrl/health" -NoProxy -TimeoutSec 3).pid
+    Wait-Until { (Ui-Text Service) -match "\b$initialPid\b" } 'Candidate WinUI did not discover the fixture daemon' 30
 
     # Fixture probes use the direct daemon URL so the relay evidences only candidate requests.
     $before = Get-NavigationFixtureState
@@ -480,6 +492,45 @@ default_tag_max_sessions = 16
         $actions[0].path -eq '/connections/reuse-a/connect' -and $actions[1].method -eq 'POST' -and
         $actions[1].path -eq '/connections/reuse-a/disconnect') 'Hold and disconnect did not each send one explicit request'
     Pass 'Explicit keep promoted the transport, and explicit disconnect cleared it'
+
+    $legacyRows = @(Api '/connections' | ForEach-Object { $_ } | ForEach-Object {
+        $_.PSObject.Properties.Remove('auto_reuse')
+        $_
+    })
+    $null = Relay set @{ rules = @{ '/connections' = @{ mode = 'respond'; method = 'GET'; exact = $true
+        body = (ConvertTo-Json -InputObject $legacyRows -Depth 10 -Compress) } } }
+    Wait-Until {
+        @((Relay stats).requests | Where-Object { $_.path -eq '/connections' -and $_.mode -eq 'respond' }).Count -gt 0
+    } 'WinUI did not read the legacy-shape connection response'
+    Wait-ConnectionUi '未连接'
+    Assert-Review ((Ui-Text ConnectionDetail) -notmatch '自动复用|秒后回收') 'Legacy rows acquired automatic transport state'
+    $null = Relay clear
+    Pass 'WinUI accepted a legacy connections payload without auto_reuse'
+
+    Search-Palette 'connect reuse-a' 'connect:reuse-a'
+    $oldPid = (Invoke-RestMethod "$daemonUrl/health" -NoProxy -TimeoutSec 3).pid
+    $loginsBeforeRestart = Get-LoginCount
+    Stop-FixtureDaemon
+    $hosts[0].port = Get-Port
+    @{ schema_version = 1; hosts = $hosts } | ConvertTo-Json -Depth 8 |
+        Set-Content -LiteralPath (Join-Path $config 'hosts.json') -Encoding utf8
+    $daemon = Start-Isolated $cli @('daemon', 'start') @{ AGENT2SSH_DAEMON_ADDR = $daemonAddr } (Split-Path $cli) -redirect
+    Assert-Review ($daemon.WaitForExit(25000) -and $daemon.ExitCode -eq 0) 'Replacement daemon did not start'
+    $newPid = (Invoke-RestMethod "$daemonUrl/health" -NoProxy -TimeoutSec 3).pid
+    Assert-Review ($oldPid -and $newPid -and $oldPid -ne $newPid) 'Fixture did not change daemon instance'
+    Wait-Until {
+        (Ui-Text Service) -match "\b$newPid\b" -and
+        (Visible-Ui 'PaletteEntry-connect:reuse-a') -and
+        (Find-Ui 'PaletteEntry-connect:reuse-a').Current.Name -like "*:$($hosts[0].port)*"
+    } 'Palette did not show the refreshed same-name host on the new daemon' 45
+    $null = Relay reset
+    Send-Keys '{ENTER}'
+    Start-Sleep -Milliseconds 500
+    Assert-Review (Visible-Ui PaletteInput) 'Enter dispatched the stale row after daemon replacement'
+    Assert-Review ((Get-LoginCount) -eq $loginsBeforeRestart) 'Stale row initiated an SSH connection'
+    Assert-Review (@((Relay stats).requests | Where-Object { !(Is-ReadOnly $_) }).Count -eq 0) 'Stale row issued a request'
+    Send-Keys '{ESC}'
+    Pass 'Daemon replacement refreshed a same-name host and disarmed the old selection'
 }
 catch {
     $failure = "$($_.Exception.Message) $($_.ScriptStackTrace)"
@@ -492,8 +543,7 @@ finally {
     if ($http) { $http.Dispose() }
     if ($daemon) {
         if (!$daemon.HasExited) { $daemon.Kill() }
-        $termination = Start-Isolated $cli @('daemon', 'stop') @{ AGENT2SSH_DAEMON_ADDR = $daemonAddr } (Split-Path $cli) -redirect
-        if (!$termination.WaitForExit(10000)) { $termination.Kill() }
+        try { Stop-FixtureDaemon } catch { Write-Host $_.Exception.Message }
     }
     if ($sshd) {
         & $docker rm -f $container *> $null
