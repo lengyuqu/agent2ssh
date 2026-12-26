@@ -1125,15 +1125,22 @@ extension PM15PM17LiveTests {
             #expect((try await submit(run, store: store)) == .failure(.failed(L("审批已超时，操作未执行。"))))
             #expect(!FileManager.default.fileExists(atPath: marker.path))
 
-            let approveRequest = try await prepared(run, store: store)
+            let approvedCommand = "printf 'M5_APPR_MARKER_APPROVED\\n' >> '\(marker.path)'"
+            let approveRun = SessionOperation.execResident(row, .init(command: approvedCommand, timeoutSecs: 3,
+                                                                        reason: nil, changeId: nil))
+            let approveRequest = try await prepared(approveRun, store: store)
             try #require(store.confirmOperation(approveRequest))
             try await waitFor("fresh resident approval card") {
-                workspace.approvals.contains { $0.command == command && $0.id != card.id }
+                workspace.approvals.contains { $0.command == approvedCommand && ($0.expiresAt ?? .distantPast) > .now }
             }
-            let newCard = try #require(workspace.approvals.first { $0.command == command && $0.id != card.id })
-            workspace.respond(to: newCard.id, approve: true)
+            let newCard = try #require(workspace.approvals.first { $0.command == approvedCommand })
+            try #require(workspace.respond(to: newCard.id, approve: true))
             try await waitFor("approved resident command completed") { store.operationInFlight == nil }
-            #expect(try String(contentsOf: marker, encoding: .utf8) == "M5_APPR_MARKER\n")
+            guard case .executed(let approved)? = store.operationResults[approveRun.target], approved.exitedZero else {
+                Issue.record("The approved command must report exit code zero: \(String(describing: store.operationResults[approveRun.target]))")
+                return
+            }
+            #expect(try String(contentsOf: marker, encoding: .utf8) == "M5_APPR_MARKER_APPROVED\n")
 
             let long = SessionOperation.execResident(row, .init(command: "echo M5_RUNNING; sleep 15",
                                                                  timeoutSecs: 25, reason: nil, changeId: nil))
