@@ -61,7 +61,8 @@ struct M705SnippetLiveTests {
         let base = URL(fileURLWithPath: root, isDirectory: true)
         guard root.hasPrefix("/private/tmp/a5-"), settings.baseURL.host == "127.0.0.1",
               settings.baseURL.port != 7722,
-              settings.directory.resolvingSymlinksInPath().path == base.appending(path: "local/profile").path
+              settings.directory.resolvingSymlinksInPath().path
+                == base.appending(path: "local/profile").resolvingSymlinksInPath().path
         else { throw DaemonError(message: "M7-05 live tests require both isolated loopback services.") }
 
         let workspace = Workspace()
@@ -135,7 +136,11 @@ struct M705SnippetLiveTests {
         #expect(plan.routes.map(\.host.name) == ["poc", "poc-b"])
         #expect(plan.command.contains("\(label)-override"))
         #expect(markers(files).isEmpty && markers(other).count == existingOther)
-        await model.submit(plan)
+        try await refuseChangedRoute(model: model, plan: plan, files: files)
+        #expect(markers(files).isEmpty && model.attempted.isEmpty)
+        await model.preview()
+        let verified = try #require(model.currentPlan)
+        await model.submit(verified)
         #expect(markers(files) == ["\(label)-override", "\(label)-override"], Comment(rawValue: model.error ?? ""))
         #expect(markers(other).count == existingOther)
         #expect(model.outcomes.count == 2)
@@ -156,6 +161,25 @@ struct M705SnippetLiveTests {
         #expect(model.retryable.isEmpty)
         await model.submit(retry)
         #expect(markers(files).count == 3)
+    }
+
+    private func refuseChangedRoute(model: SnippetRunModel, plan: SnippetRunPlan, files: URL) async throws {
+        let config = files.deletingLastPathComponent().appending(path: "profile/hosts.json")
+        let original = try Data(contentsOf: config)
+        let raw = try JSONSerialization.jsonObject(with: original)
+        var document = try #require(raw as? [String: Any])
+        var hosts = try #require(document["hosts"] as? [[String: Any]])
+        let index = try #require(hosts.firstIndex { $0["name"] as? String == "poc-b" })
+        hosts[index]["port"] = 1
+        document["hosts"] = hosts
+        try JSONSerialization.data(withJSONObject: document).write(to: config, options: .atomic)
+        do {
+            await model.submit(plan)
+            try original.write(to: config, options: .atomic)
+        } catch {
+            try? original.write(to: config, options: .atomic)
+            throw error
+        }
     }
 
     private func markers(_ files: URL) -> [String] {

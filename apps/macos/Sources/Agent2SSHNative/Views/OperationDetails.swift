@@ -188,6 +188,7 @@ struct FilePropertiesSheet: View {
             if let error { Text(error).foregroundStyle(.orange) }
             HStack {
                 if busy { ProgressView().controlSize(.small) }
+                RemoteApprovalLink(workspace: workspace)
                 Spacer()
                 Button(L("关闭")) { dismiss() }
                 Button(L("读取属性")) { Task { await fetch() } }.buttonStyle(.borderedProminent)
