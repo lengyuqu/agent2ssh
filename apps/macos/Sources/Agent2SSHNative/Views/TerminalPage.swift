@@ -53,7 +53,7 @@ struct TerminalPage: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let paneHeight = workspace.tabs.currentTab?.layout.minimumSize().height ?? 0
+            let paneHeight = workspace.tabs.currentTab?.displayLayout.minimumSize().height ?? 0
             content(height: geometry.size.height,
                     fileLimit: max(150, geometry.size.height - max(190, paneHeight + 45)))
         }
@@ -65,7 +65,7 @@ struct TerminalPage: View {
                 let session = tab.active
                 TerminalTabBar(workspace: workspace, layout: layout, action: $action,
                                open: open, search: search, newTab: newTab)
-                if tab.sessions.count == 1, session.isClosed || session.error != nil {
+                if !tab.hasMultipleSlots, session.isClosed || session.error != nil {
                     sessionNotice(session)
                 }
                 TerminalSplitView(tab: tab, workspace: workspace, layout: layout)
@@ -453,6 +453,9 @@ private struct TerminalTabBar: View {
     private var tools: some View {
         HStack(spacing: 4) {
             splitMenu
+            if let tab = workspace.tabs.currentTab, !tab.hiddenSessions.isEmpty {
+                hiddenSessionsMenu(tab)
+            }
             if workspace.remoteServiceName == nil {
                 SnippetMenu(workspace: workspace, pageDisplayed: workspace.tabs.displayed)
             }
@@ -523,19 +526,38 @@ private struct TerminalTabBar: View {
     private var splitMenu: some View {
         let selected = workspace.selected.flatMap { name in workspace.hosts.first { $0.name == name } }
         return Menu {
-            ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
-                Button(L("\(direction.title)：当前格 \(workspace.terminal?.title ?? "")"), systemImage: direction.icon) {
-                    workspace.splitTerminal(direction)
+            if let tab = workspace.tabs.currentTab {
+                ForEach(TerminalLayoutPreset.allCases) { preset in
+                    Button(preset.title, systemImage: preset == tab.preset ? "checkmark" : preset.icon) {
+                        workspace.tabs.selectLayout(preset, in: tab)
+                    }
+                    .disabled(!tab.fits(preset, in: workspace.tabs.viewport))
+                    .accessibilityIdentifier("terminal-layout-\(preset.rawValue)")
                 }
-                .disabled(!workspace.canSplit(direction))
+                Button(L("自由分屏"), systemImage: tab.preset == nil ? "checkmark" : "rectangle.split.2x1") {
+                    workspace.tabs.selectLayout(nil, in: tab)
+                }
+                .accessibilityIdentifier("terminal-layout-free")
+                if TerminalLayoutPreset.allCases.contains(where: { !tab.fits($0, in: workspace.tabs.viewport) }) {
+                    Text(L("空间不足时可放大窗口或收起侧栏、文件面板"))
+                }
             }
-            if let selected, workspace.terminal?.matches(selected) != true {
+            if workspace.tabs.currentTab?.preset == nil {
                 Divider()
                 ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
-                    Button(L("\(direction.title)：\(selected.name)"), systemImage: direction.icon) {
-                        workspace.splitTerminal(direction, host: selected.name)
+                    Button(L("\(direction.title)：当前格 \(workspace.terminal?.title ?? "")"), systemImage: direction.icon) {
+                        workspace.splitTerminal(direction)
                     }
-                    .disabled(!workspace.canSplit(direction, host: selected.name))
+                    .disabled(!workspace.canSplit(direction))
+                }
+                if let selected, workspace.terminal?.matches(selected) != true {
+                    Divider()
+                    ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
+                        Button(L("\(direction.title)：\(selected.name)"), systemImage: direction.icon) {
+                            workspace.splitTerminal(direction, host: selected.name)
+                        }
+                        .disabled(!workspace.canSplit(direction, host: selected.name))
+                    }
                 }
             }
         } label: {
@@ -543,9 +565,26 @@ private struct TerminalTabBar: View {
                 .accessibilityLabel(L("终端分屏"))
         }
         .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-        .help(TerminalSplitDirection.allCases.allSatisfy(workspace.tabs.canSplit)
-              ? L("终端分屏  ⌘D / ⌘⇧D") : L("空间不足时可放大窗口或收起侧栏、文件面板"))
+        .help(L("终端布局与分屏"))
         .accessibilityIdentifier("terminal-split-menu")
+    }
+
+    private func hiddenSessionsMenu(_ tab: TerminalTab) -> some View {
+        Menu {
+            ForEach(tab.hiddenSessions) { session in
+                Button("\(session.title) · \(session.address)") { workspace.selectTerminal(session) }
+                    .accessibilityIdentifier("terminal-hidden-\(session.host)-\(session.number)")
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "rectangle.stack")
+                Text(tab.hiddenSessions.count.formatted()).monospacedDigit()
+            }
+        }
+        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+        .accessibilityLabel(L("隐藏的终端"))
+        .accessibilityIdentifier("terminal-hidden-sessions")
+        .help(L("隐藏的终端"))
     }
 
     private func tab(_ tab: TerminalTab) -> some View {

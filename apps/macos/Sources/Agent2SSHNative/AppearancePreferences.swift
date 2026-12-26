@@ -32,7 +32,7 @@ enum ResolvedLanguage: String, Sendable {
     case en
 }
 
-/// Interface theme. The terminal's own color palette is chosen separately.
+/// Interface theme, also used by the terminal when it matches the app.
 enum AppearanceTheme: String, Codable, CaseIterable, Identifiable, Sendable {
     case system, light, dark
     case midnightOps = "midnight-ops", dracula, nord, solarizedLight = "solarized-light"
@@ -58,9 +58,9 @@ enum AppearanceTheme: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Terminal color palette choice (F24). Independent from the interface theme.
+/// Terminal color palette choice, including automatic and fixed palettes.
 enum TerminalPaletteChoice: String, Codable, CaseIterable, Identifiable, Sendable {
-    case system, dark, light, highContrast = "high-contrast"
+    case system, app, dark, light, highContrast = "high-contrast"
 
     case githubDark = "github-dark", tokyoNight = "tokyo-night", dracula, nord
     case solarizedLight = "solarized-light", amber
@@ -75,6 +75,7 @@ enum TerminalPaletteChoice: String, Codable, CaseIterable, Identifiable, Sendabl
         case .solarizedLight: "Solarized Light"
         case .amber: "Amber"
         case .system: L("跟随系统")
+        case .app: L("跟随应用")
         case .dark: L("深色")
         case .light: L("浅色")
         case .highContrast: L("高对比")
@@ -105,7 +106,8 @@ struct TerminalPalette: Equatable, Sendable {
     /// background and bright text; light uses a near-white background and dark
     /// text; high contrast uses pure black/white with a strong cursor and
     /// selection.
-    static func resolve(_ choice: TerminalPaletteChoice, systemIsDark: Bool) -> TerminalPalette {
+    static func resolve(_ choice: TerminalPaletteChoice, systemIsDark: Bool,
+                        appTheme: AppearanceTheme = .system) -> TerminalPalette {
         switch choice {
         case .githubDark: return .githubDark
         case .tokyoNight: return .tokyoNight
@@ -115,6 +117,15 @@ struct TerminalPalette: Equatable, Sendable {
         case .amber: return .amber
         case .system:
             return systemIsDark ? .dark : .light
+        case .app:
+            switch appTheme {
+            case .system: return systemIsDark ? .githubDark : .solarizedLight
+            case .dark: return .githubDark
+            case .light, .solarizedLight: return .solarizedLight
+            case .midnightOps: return .midnightOps
+            case .dracula: return .dracula
+            case .nord: return .nord
+            }
         case .dark:
             return .dark
         case .light:
@@ -155,6 +166,14 @@ struct TerminalPalette: Equatable, Sendable {
         selectionBackground: 0x00288c, selectionForeground: 0xffffff)
 
     // Match the named desktop presets in src/terminalThemes.ts, in SGR order.
+    static let midnightOps = TerminalPalette(
+        background: 0x0a0f18, foreground: 0xe6edf3, cursor: 0x2dd4bf,
+        selectionBackground: 0x1a2334, selectionForeground: 0xe6edf3,
+        ansi: [
+            0x1c2637, 0xf25555, 0x34d399, 0xffb224, 0x58a6ff, 0xbc8cff, 0x2dd4bf, 0xe6edf3,
+            0x33405a, 0xff7b72, 0x6ee7b7, 0xffd37a, 0x79c0ff, 0xd2a8ff, 0x4ae0cd, 0xffffff
+        ])
+
     static let githubDark = TerminalPalette(
         background: 0x0d1117, foreground: 0xc9d1d9, cursor: 0x58a6ff,
         selectionBackground: 0x264f78, selectionForeground: 0xffffff,
@@ -205,10 +224,10 @@ struct TerminalPalette: Equatable, Sendable {
 }
 
 enum AppearanceLimits {
-    static let fontSizes = [13, 14, 15, 16]
+    static let fontSizes = 11...32
     static let defaultFontSize = 13
     static func clampFontSize(_ value: Int) -> Int {
-        min(16, max(13, value))
+        min(fontSizes.upperBound, max(fontSizes.lowerBound, value))
     }
 }
 
@@ -413,7 +432,7 @@ final class AppearancePreferences {
     }
 
     /// Out-of-range sizes are clamped; the stored document only ever holds
-    /// 13...16. Returns the value actually kept.
+    /// the supported range. Returns the value actually kept.
     @discardableResult
     func setTerminalFontSize(_ next: Int) -> Int {
         let clamped = AppearanceLimits.clampFontSize(next)
@@ -466,7 +485,8 @@ final class AppearancePreferences {
     }
 
     func handleSystemAppearanceChange() {
-        guard terminalPalette == .system || terminalPalette == .highContrast else { return }
+        guard terminalPalette == .system || terminalPalette == .highContrast
+                || (terminalPalette == .app && theme == .system) else { return }
         NotificationCenter.default.post(name: .appearancePreferencesChanged, object: self)
     }
 
@@ -480,7 +500,7 @@ final class AppearancePreferences {
             let match = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
             dark = match == .darkAqua
         }
-        return TerminalPalette.resolve(terminalPalette, systemIsDark: dark)
+        return TerminalPalette.resolve(terminalPalette, systemIsDark: dark, appTheme: theme)
     }
 
     private func commit() {

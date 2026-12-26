@@ -17,23 +17,81 @@ enum TerminalSplitDirection: String, CaseIterable {
 }
 
 @MainActor @Observable
+final class TerminalSplitRatio {
+    var fraction: CGFloat = 0.5
+}
+
+@MainActor @Observable
 final class TerminalSplit: Identifiable {
     let id = UUID()
     let direction: TerminalSplitDirection
     var first: TerminalLayout
     var second: TerminalLayout
-    var fraction: CGFloat = 0.5
+    let ratio: TerminalSplitRatio
+    var fraction: CGFloat {
+        get { ratio.fraction }
+        set { ratio.fraction = newValue }
+    }
 
-    init(_ direction: TerminalSplitDirection, _ first: TerminalLayout, _ second: TerminalLayout) {
+    init(_ direction: TerminalSplitDirection, _ first: TerminalLayout, _ second: TerminalLayout,
+         ratio: TerminalSplitRatio = TerminalSplitRatio()) {
         self.direction = direction
         self.first = first
         self.second = second
+        self.ratio = ratio
+    }
+}
+
+enum TerminalLayoutPreset: String, CaseIterable, Identifiable {
+    case single, sideBySide, stacked, grid
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .single: L("单格")
+        case .sideBySide: L("左右两格")
+        case .stacked: L("上下两格")
+        case .grid: L("四格")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .single: "rectangle"
+        case .sideBySide: TerminalSplitDirection.right.icon
+        case .stacked: TerminalSplitDirection.below.icon
+        case .grid: "square.grid.2x2"
+        }
+    }
+
+    var capacity: Int {
+        switch self {
+        case .single: 1
+        case .sideBySide, .stacked: 2
+        case .grid: 4
+        }
+    }
+
+    @MainActor func makeLayout() -> TerminalLayout {
+        switch self {
+        case .single: return .slot(0)
+        case .sideBySide: return .split(TerminalSplit(.right, .slot(0), .slot(1)))
+        case .stacked: return .split(TerminalSplit(.below, .slot(0), .slot(1)))
+        case .grid:
+            let columns = TerminalSplitRatio()
+            // Number slots in reading order. Sharing a ratio keeps the two
+            // vertical sections aligned as either divider is adjusted.
+            return .split(TerminalSplit(.below,
+                .split(TerminalSplit(.right, .slot(0), .slot(1), ratio: columns)),
+                .split(TerminalSplit(.right, .slot(2), .slot(3), ratio: columns))))
+        }
     }
 }
 
 @MainActor
 enum TerminalLayout {
     case pane(TerminalSession)
+    case slot(Int)
     case split(TerminalSplit)
 
     static let dividerWidth: CGFloat = 7
@@ -42,6 +100,7 @@ enum TerminalLayout {
     var sessions: [TerminalSession] {
         switch self {
         case .pane(let pane): [pane]
+        case .slot: []
         case .split(let split): split.first.sessions + split.second.sessions
         }
     }
@@ -53,6 +112,7 @@ enum TerminalLayout {
                 return direction.combined(Self.paneMinimum, Self.paneMinimum, gap: Self.dividerWidth)
             }
             return Self.paneMinimum
+        case .slot: return Self.paneMinimum
         case .split(let split):
             return split.direction.combined(split.first.minimumSize(splitting: pane, direction: direction),
                                             split.second.minimumSize(splitting: pane, direction: direction),
@@ -63,6 +123,7 @@ enum TerminalLayout {
     func replacing(_ pane: TerminalSession, with replacement: TerminalLayout) -> TerminalLayout {
         switch self {
         case .pane(let session): return session === pane ? replacement : self
+        case .slot: return self
         case .split(let split):
             split.first = split.first.replacing(pane, with: replacement)
             split.second = split.second.replacing(pane, with: replacement)
@@ -73,6 +134,7 @@ enum TerminalLayout {
     func removing(_ pane: TerminalSession) -> TerminalLayout? {
         switch self {
         case .pane(let session): return session === pane ? nil : self
+        case .slot: return self
         case .split(let split):
             guard let first = split.first.removing(pane) else { return split.second }
             guard let second = split.second.removing(pane) else { return first }
@@ -82,10 +144,16 @@ enum TerminalLayout {
         }
     }
 
-    func place(in bounds: CGRect, into placement: inout TerminalPlacement) {
+    func place(in bounds: CGRect, slots: [TerminalSession?] = [], into placement: inout TerminalPlacement) {
         switch self {
         case .pane(let pane):
-            placement.panes.append(.init(pane: pane, frame: bounds))
+            placement.panes.append(.init(pane: pane, frame: bounds, slot: nil))
+        case .slot(let index):
+            if slots.indices.contains(index), let pane = slots[index] {
+                placement.panes.append(.init(pane: pane, frame: bounds, slot: index))
+            } else {
+                placement.emptySlots.append(.init(id: index, frame: bounds))
+            }
         case .split(let split):
             let direction = split.direction
             let gap = min(Self.dividerWidth, direction.length(bounds.size))
@@ -114,8 +182,8 @@ enum TerminalLayout {
                 second.origin.y += firstLength + gap
                 second.size.height = secondLength
             }
-            split.first.place(in: first, into: &placement)
-            split.second.place(in: second, into: &placement)
+            split.first.place(in: first, slots: slots, into: &placement)
+            split.second.place(in: second, slots: slots, into: &placement)
             placement.dividers.append(.init(split: split, frame: divider, length: available,
                                            position: firstLength, limits: lower...upper))
         }
@@ -127,7 +195,13 @@ struct TerminalPlacement {
     struct Pane: Identifiable {
         let pane: TerminalSession
         let frame: CGRect
+        let slot: Int?
         var id: UUID { pane.id }
+    }
+
+    struct EmptySlot: Identifiable {
+        let id: Int
+        let frame: CGRect
     }
 
     struct Divider: Identifiable {
@@ -145,5 +219,6 @@ struct TerminalPlacement {
     }
 
     var panes: [Pane] = []
+    var emptySlots: [EmptySlot] = []
     var dividers: [Divider] = []
 }

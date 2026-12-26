@@ -505,7 +505,7 @@ struct MainWindow: View {
             toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
             split: { workspace.splitTerminal($0) }, canSplit: { workspace.canSplit($0) },
             cyclePane: { workspace.selectPane($0) },
-            paneCount: page == .terminal ? workspace.tabs.currentTab?.sessions.count ?? 0 : 0,
+            paneCount: page == .terminal ? workspace.tabs.currentTab?.visibleSessions.count ?? 0 : 0,
             count: workspace.tabs.tabs.count,
             setMode: { layout.select($0) }, leaveFocus: leaveFocus,
             togglePalette: { paletteOpen.toggle() }, mode: layout.mode
