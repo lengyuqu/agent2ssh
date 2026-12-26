@@ -60,11 +60,11 @@ struct RemoteWorkflowLiveTests {
                                                        localPath: target.path, transferId: UUID()))
         let bytes = try Data(contentsOf: target)
         #expect(bytes == (try Data(contentsOf: peer.appending(path: "bytes 远程.bin"))))
-        #expect(copied.bytes == bytes.count)
+        #expect(copied.bytes == UInt64(bytes.count))
         let uploaded = try await files.run(FileRequest(operation: .upload,
                                                          path: peer.appending(path: "native-upload.bin").path,
                                                          localPath: target.path, transferId: UUID()))
-        #expect(uploaded.bytes == bytes.count)
+        #expect(uploaded.bytes == UInt64(bytes.count))
         #expect(try Data(contentsOf: peer.appending(path: "native-upload.bin")) == bytes)
 
         let names = ["poc", "poc-b"]
