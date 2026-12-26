@@ -102,7 +102,10 @@ internal sealed record ManagedTransferOperation
 {
     public string Operation { get; init; } = "";
     public string Path { get; init; } = "";
-    public string LocalPath { get; init; } = "";
+    public string? LocalPath { get; init; }
+    /// <summary>Destination host of a cross-host exchange; null for upload and download.</summary>
+    public string? DestinationHost { get; init; }
+    public string? DestinationPath { get; init; }
 }
 
 internal sealed record ManagedTransfer
@@ -114,6 +117,9 @@ internal sealed record ManagedTransfer
     public Guid? TerminalId { get; init; }
     public int? Attempt { get; init; }
     public string Status { get; init; } = "";
+    /// <summary>Exchange phase reported by the daemon: "downloading" (source → private staging)
+    /// or "uploading" (staging → destination). Absent for plain upload/download.</summary>
+    public string? Phase { get; init; }
     public bool PauseRequested { get; init; }
     public ulong Bytes { get; init; }
     public ulong? Total { get; init; }
@@ -130,14 +136,33 @@ internal sealed record ManagedTransfer
     [JsonIgnore]
     public string StatusTitle => SharedCoreModel.TransferStatusTitle(Status, PauseRequested);
     [JsonIgnore]
-    public string Summary => $"{Host} · {Operation.Operation} · {StatusTitle}";
+    public string PhaseTitle => Phase switch
+    {
+        "downloading" => "源端下载",
+        "uploading" => "目标端上传",
+        _ => ""
+    };
     [JsonIgnore]
-    public string Detail => $"{Operation.Path} ⇄ {Operation.LocalPath} · {SharedCoreModel.Bytes(Bytes)} / " +
-        $"{(Total is { } total ? SharedCoreModel.Bytes(total) : "?")} · 续传偏移 {ResumedFrom}" +
-        (BytesPerSecond > 0 && Status == "running" ? $" · {SharedCoreModel.Bytes(BytesPerSecond)}/s" : "") +
-        (string.IsNullOrEmpty(Sha256) ? "" : $"\nSHA-256 {Sha256}") +
-        (string.IsNullOrEmpty(Error) ? "" : $"\n{Error}") +
-        $"\n{Source} · {TransferId:D}";
+    public string Summary => Operation.Operation == "exchange"
+        ? $"{Host} → {Operation.DestinationHost} · 跨主机复制 · {StatusTitle}"
+        : $"{Host} · {Operation.Operation} · {StatusTitle}";
+    [JsonIgnore]
+    public string Detail
+    {
+        get
+        {
+            string route = Operation.Operation == "exchange"
+                ? $"{Operation.Path} → {Operation.DestinationHost} · {Operation.DestinationPath}"
+                : $"{Operation.Path} ⇄ {Operation.LocalPath}";
+            return route + (PhaseTitle.Length > 0 ? $" · {PhaseTitle}" : "") +
+                $" · {SharedCoreModel.Bytes(Bytes)} / {(Total is { } total ? SharedCoreModel.Bytes(total) : "?")}" +
+                $" · 续传偏移 {ResumedFrom}" +
+                (BytesPerSecond > 0 && Status == "running" ? $" · {SharedCoreModel.Bytes(BytesPerSecond)}/s" : "") +
+                (string.IsNullOrEmpty(Sha256) ? "" : $"\nSHA-256 {Sha256}") +
+                (string.IsNullOrEmpty(Error) ? "" : $"\n{Error}") +
+                $"\n{Source} · {TransferId:D}";
+        }
+    }
 }
 
 internal sealed record ManagedTransferList
@@ -145,8 +170,11 @@ internal sealed record ManagedTransferList
     public ManagedTransfer[] Transfers { get; init; } = [];
 }
 
-internal sealed record ManagedTransferRequest(string Host, string Operation, string Path, string LocalPath,
-    Guid TransferId, bool Replace = false, string Source = "native");
+internal sealed record ManagedTransferRequest(string Host, string Operation, string Path,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LocalPath,
+    Guid TransferId, bool Replace = false, string Source = "native",
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DestinationHost = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DestinationPath = null);
 
 internal sealed record SftpBatchItem(string Operation, string Host, string Path,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Action = null,

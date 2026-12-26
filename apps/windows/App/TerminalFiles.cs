@@ -196,6 +196,25 @@ public sealed partial class MainWindow
         InsertRemotePath.IsEnabled = connected && files.Remote.Settled && remoteCount == 1;
         SharedFilesButton.IsEnabled = !files.Working && client != null &&
             (client.Supports("sftp.batch") || client.Supports("sftp.managed_transfers"));
+        // Parallel mode and cross-host copy are offered only while the daemon declares the
+        // matching managed capability; an older daemon leaves them disabled with a reason.
+        bool parallelCapable = client != null && client.Supports("sftp.managed_transfers");
+        FileParallelMode.IsEnabled = parallelCapable;
+        FileParallelism.IsEnabled = parallelCapable && FileParallelMode.IsChecked == true;
+        var parallelTip = parallelCapable
+            ? "开启后上传/下载使用 daemon 托管并行传输（并发 1–3）；保持关闭为串行附件传输"
+            : "当前 daemon 未声明 sftp.managed_transfers，并行传输不可用";
+        ToolTipService.SetToolTip(FileParallelMode, parallelTip);
+        AutomationProperties.SetHelpText(FileParallelMode, parallelTip);
+        bool exchangeCapable = client != null && client.Supports("sftp.managed_exchange");
+        var remoteSelected = SelectedFiles(FileRemoteList);
+        FileCrossHostCopy.IsEnabled = connected && !files.Working && files.Remote.Settled &&
+            remoteSelected.Length > 0 && remoteSelected.All(entry => entry.Transferable) && exchangeCapable;
+        var exchangeTip = exchangeCapable
+            ? "将所选远端文件或目录复制到另一台 SSH 主机"
+            : "当前 daemon 未声明 sftp.managed_exchange，无法复制到其他主机";
+        ToolTipService.SetToolTip(FileCrossHostCopy, exchangeTip);
+        AutomationProperties.SetHelpText(FileCrossHostCopy, exchangeTip);
         // PW06: preview needs one regular file and, for the remote side, the daemon capability.
         bool previewable = files.Remote.Settled && remoteCount == 1 &&
             FileRemoteList.SelectedItem is TerminalFileEntry { Regular: true } &&
@@ -207,8 +226,10 @@ public sealed partial class MainWindow
         FileStatus.Text = files.Status ?? files.Remote.Error ?? files.Local.Error ??
             (!tab.Source.Supports("sftp.terminal") ? "当前 daemon 未声明终端 SFTP 能力" :
                 !connected ? "等待 SSH 终端连接" :
-                files.Local.Reading != null || files.Remote.Reading != null ? "正在读取目录…" : "");
+                files.Local.Reading != null || files.Remote.Reading != null ? "正在读取目录…" :
+                !parallelCapable && client != null ? "当前 daemon 未声明 sftp.managed_transfers（并行传输不可用）" : "");
         ToolTipService.SetToolTip(FileStatus, FileStatus.Text);
+        PaintFileBatchStrip(tab);
         PaintFileQueue(tab);
     }
 

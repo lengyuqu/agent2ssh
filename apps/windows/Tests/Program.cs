@@ -12,6 +12,7 @@ try
     FeatureTests.Verify();
     TerminalTransferTests.Verify();
     LifecycleTests.Verify();
+    ManagedFileBatchTests.Verify();
     return 0;
 }
 catch (Exception error)
