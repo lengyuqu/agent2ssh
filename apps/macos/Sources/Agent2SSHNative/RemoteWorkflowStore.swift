@@ -1,0 +1,97 @@
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class RemoteWorkflowStore {
+    private let management: DaemonManagementCLI?
+    private(set) var registry: RemoteRegistrySnapshot?
+    private(set) var active: Workspace?
+    private var selectionError: String?
+    private var connectionError: String?
+    private var refreshing = false
+    var error: String? { selectionError ?? connectionError }
+    private(set) var busy = false
+    private(set) var needsReselection = false
+
+    init(management: DaemonManagementCLI? = DaemonManagementCLI.bundled()) {
+        self.management = management
+    }
+
+    func refreshRegistry() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            guard let management else { throw DaemonManagementIssue.missingHelper }
+            registry = try await management.registry()
+            selectionError = nil
+        } catch {
+            selectionError = (error as? DaemonManagementIssue)?.message ?? error.localizedDescription
+        }
+    }
+
+    func select(_ entry: RemoteRegistrySnapshot.Entry, from local: Workspace,
+                confirmLeaving: (Workspace) -> Bool) async {
+        guard !busy, let registry, registry.entries.contains(entry) else { return }
+        if let active, !confirmLeaving(active) { return }
+        busy = true
+        selectionError = nil
+        defer { busy = false }
+        do {
+            let workspace = try await local.remoteWorkspace(alias: entry.alias, registry: registry.revision)
+            active?.stop()
+            local.tabs.displayed = false
+            self.active = workspace
+            needsReselection = false
+            connectionError = nil
+        } catch {
+            selectionError = Self.message(error)
+        }
+    }
+
+    func refreshActive() async {
+        guard !busy, !refreshing, !needsReselection, let active else { return }
+        refreshing = true
+        defer { refreshing = false }
+        do {
+            try await active.refreshRemoteWorkflow()
+            if self.active === active { connectionError = nil }
+        } catch {
+            guard !Task.isCancelled, self.active === active else { return }
+            active.markRemoteOffline()
+            let code = (error as? DaemonError)?.code
+            needsReselection = code == "remote_registry_changed" || code == "remote_instance_changed"
+            connectionError = Self.message(error)
+        }
+    }
+
+    func returnToLocal(_ local: Workspace, confirmLeaving: (Workspace) -> Bool) {
+        guard !busy, let active, confirmLeaving(active) else { return }
+        active.stop()
+        self.active = nil
+        needsReselection = false
+        selectionError = nil
+        connectionError = nil
+        local.tabs.displayed = true
+    }
+
+    func stop() {
+        active?.stop()
+        active = nil
+    }
+
+    private static func message(_ error: any Error) -> String {
+        switch (error as? DaemonError)?.code {
+        case "remote_workflow_unsupported":
+            L("此远程 daemon 版本不支持实例绑定。可在设置中使用现有单机代执行。")
+        case "remote_registry_changed":
+            L("远程服务登记已变化。请刷新服务列表并重新选择。")
+        case "remote_instance_changed":
+            L("远程服务身份已变化。请重新选择。")
+        case "remote_unavailable":
+            L("已失去与所选远程服务的连接。已提交操作可能仍在运行，请查该服务的任务和目标。")
+        default:
+            error.localizedDescription
+        }
+    }
+}

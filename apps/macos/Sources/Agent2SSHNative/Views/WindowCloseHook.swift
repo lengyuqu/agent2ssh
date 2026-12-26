@@ -25,11 +25,11 @@ enum TerminalClosePrompt {
         let live = workspace.tabs.live
         let model = workspace.execution.model
         return CloseProtectionSummary(
-            sessionTitles: live.map(\.title),
+            sessionTitles: live.map { session in workspace.remoteServiceName.map { $0 + " / " + session.title } ?? session.title },
             sessionAddress: live.count == 1 ? live.first?.address : nil,
             activeTransfers: live.filter { $0.files.transferring }.count,
             broadcastInFlight: workspace.broadcast.phase == .submitting,
-            executionInFlight: (model?.singleBusy == true) || (model?.batchBusy == true),
+            executionInFlight: (model?.singleBusy == true) || (model?.batchBusy == true) || workspace.remoteTaskRequests > 0,
             playbookDirty: workspace.playbooks.store?.hasUnsavedChanges == true,
             editorDirtyDrafts: workspace.remoteEditors.dirtyDraftCount,
             editorSaving: workspace.remoteEditors.savingDraftCount)
@@ -79,7 +79,10 @@ enum TerminalClosePrompt {
         let content = message(for: summary, quitting: quitting)
         let alert = NSAlert()
         alert.messageText = content.title
-        alert.informativeText = content.detail
+        alert.informativeText = if let alias = workspace.remoteServiceName {
+            L("远程服务 · \(alias)") + "\n" +
+                L("已提交的任务可能继续运行。请在原服务核对任务和文件。") + "\n" + content.detail
+        } else { content.detail }
         let cancel = alert.addButton(withTitle: L("取消"))
         cancel.keyEquivalent = "\r"
         if workspace.remoteEditors.recovery != nil && (summary.editorDirtyDrafts > 0 || summary.editorSaving > 0) {
@@ -187,7 +190,7 @@ struct WindowCloseHook: NSViewRepresentable {
             if let event = NSApp.currentEvent, event.type == .keyDown,
                event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
                event.charactersIgnoringModifiers == "w",
-               WindowCloseHook.handleCommandW(workspace: lifecycle.workspace) {
+               WindowCloseHook.handleCommandW(workspace: lifecycle.workspace.remoteWorkflow.active ?? lifecycle.workspace) {
                 return false
             }
             if original?.windowShouldClose?(window) ?? true {

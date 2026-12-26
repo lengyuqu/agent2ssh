@@ -108,7 +108,10 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        exit.confirm { TerminalClosePrompt.confirm(workspace, quitting: true) }
+        exit.confirm {
+            (workspace.remoteWorkflow.active.map { TerminalClosePrompt.confirm($0, quitting: true) } ?? true)
+                && TerminalClosePrompt.confirm(workspace, quitting: true)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -116,6 +119,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
             statusItem?.remove()
             if started {
                 workspace.recovery.finish()
+                workspace.remoteWorkflow.stop()
                 workspace.stop()
             }
             started = false
@@ -350,6 +354,18 @@ struct MainWindow: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            RemoteWorkflowPicker(local: workspace)
+            if let remote = workspace.remoteWorkflow.active {
+                RemoteWorkflowView(workspace: remote, workflow: workspace.remoteWorkflow, layout: layout)
+                    .id(remote.instanceToken)
+            } else {
+                localBody
+            }
+        }
+    }
+
+    private var localBody: some View {
         observedChrome
             .modifier(FileDraftRecoveryPresentation(store: workspace.remoteEditors))
             .task(id: promptPollingRevision) {
