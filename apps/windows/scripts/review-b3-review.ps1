@@ -126,6 +126,7 @@ function Ui([string]$id) { if ($win) { Desc $win (Property id $id) } }
 function Label([string]$id) { $el = Ui $id; if ($el) { [string]$el.Current.Name } else { '' } }
 function Visible([string]$id) { $el = Ui $id; return $el -and !$el.Current.IsOffscreen }
 function Invoke-Element($el) {
+    Check ($null -ne $el) 'UI automation element remains available'
     foreach ($pattern in [System.Windows.Automation.InvokePattern]::Pattern, [System.Windows.Automation.TogglePattern]::Pattern,
         [System.Windows.Automation.SelectionItemPattern]::Pattern, [System.Windows.Automation.ExpandCollapsePattern]::Pattern) {
         $value = $null
@@ -145,14 +146,20 @@ function Click([string]$id) {
     Start-Sleep -Milliseconds 150
 }
 function Set-Text([string]$id, [string]$value) {
-    Await { Ui $id } "edit $id"
-    (Ui $id).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($value)
+    Await {
+        $edit = Ui $id
+        if (!$edit) { return $false }
+        $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($value)
+        return $true
+    } "edit $id"
 }
 function Top-Windows {
     $root.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
 }
 function Select-Combo([string]$id, [string]$name) {
+    Await { Ui $id } "combo $id"
     $combo = Ui $id
+    Check ($null -ne $combo) "combo $id stayed available"
     $expander = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
     $expander.Expand()
     $type = Property type ([System.Windows.Automation.ControlType]::ListItem)
@@ -165,8 +172,12 @@ function Select-Combo([string]$id, [string]$name) {
             if ($match) { return $match }
         }
     }
-    Await { Find-Option } "combo $id / $name"
-    Invoke-Element (Find-Option)
+    Await {
+        $option = Find-Option
+        if (!$option) { return $false }
+        Invoke-Element $option
+        return $true
+    } "combo $id / $name"
     try { $expander.Collapse() } catch {}
 }
 function Open-App {
@@ -490,6 +501,10 @@ public static class B3ReviewWin {
     Log 'PASS application notification preference persisted through restart'
     if ($RequireSystemNotification) { Check $nativeClicked 'real Windows notification and click required' }
     Log "DONE WA05 evidence $out"
+} catch {
+    Log "FAIL $($_.Exception.Message)"
+    Log $_.ScriptStackTrace
+    throw
 } finally {
     if ($app) { Close-App }
     if ($clipboardChanged) {
