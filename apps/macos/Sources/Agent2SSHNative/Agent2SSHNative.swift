@@ -599,6 +599,10 @@ struct MainWindow: View {
         case .settings(let section):
             workspace.settingsSection = section
             openSettings()
+        case .approvalReview(let tab):
+            workspace.approvalPolicies.tab = tab
+            workspace.settingsSection = .review
+            openSettings()
         case .remoteServices:
             RemoteDaemonPanelNavigation.request(for: workspace)
             openSettings()
@@ -1134,7 +1138,7 @@ struct SettingsView: View {
         case .configSync, .recordings, .connection, .security, .notifications, .terminalRules:
             return workspace.available
         case .review:
-            return workspace.supports(.approvalMode)
+            return true
         case .integrations:
             return workspace.supports(.mcp) || workspace.supports(.cliPath) || workspace.supports(.skills)
         case .keys:
@@ -1231,7 +1235,7 @@ struct SettingsView: View {
         case .terminalRules:
             TerminalRulesSettingsView(workspace: workspace)
         case .review:
-            ReviewSettingsView(workspace: workspace)
+            ApprovalReviewSettingsView(workspace: workspace)
         case .integrations:
             AgentIntegrationSettingsView(workspace: workspace)
         case .keys:

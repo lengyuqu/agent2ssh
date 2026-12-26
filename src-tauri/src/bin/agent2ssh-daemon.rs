@@ -5897,10 +5897,12 @@ async fn approval_editor_read(
 
 async fn approval_editor_write(
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<agent2ssh::approval_editor::Edit>,
 ) -> Result<Json<agent2ssh::approval_editor::Snapshot>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
+    require_approval_instance(&headers)?;
     agent2ssh::approval_editor::validate(&body.rules)
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     agent2ssh::approval_editor::save(body)
@@ -5928,10 +5930,12 @@ struct RulePreview {
 
 async fn approval_editor_preview(
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<RulePreview>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
+    require_approval_instance(&headers)?;
     ensure_command_length(&body.command)?;
     if body.host.trim().is_empty() || body.command.trim().is_empty() {
         return Err(err(

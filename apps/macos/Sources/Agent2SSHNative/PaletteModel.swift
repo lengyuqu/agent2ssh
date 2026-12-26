@@ -37,6 +37,7 @@ enum PaletteDestination: Equatable {
     case page(ConsolePage)
     case activity(TunnelSection)
     case settings(SettingsSection)
+    case approvalReview(ApprovalReviewTab)
     case remoteServices
     case hostConnect(String)
     case hostLocate(String)
@@ -278,6 +279,7 @@ enum McpPaletteDestination: Equatable, Sendable {
     case page(ConsolePage)
     case activity(TunnelSection)
     case settings(SettingsSection)
+    case approvalReview(ApprovalReviewTab)
     case remoteServices
     case topology
     case openExecution
@@ -429,8 +431,9 @@ enum McpPaletteDirectory {
             host("ssh_gate_status", L("执行开关状态"), L("查看执行是否暂停"), .overview, "", ["gate"]),
             host("ssh_approval_list", L("待审批列表"), L("列出待处理审批"), .overview, "", ["approval"]),
             host("ssh_approval_respond", L("审批处理"), L("批准或拒绝审批请求"), nil, L("原生界面仅在审批侧栏逐条人工决定；命令面板不会批准或拒绝任何审批。"), ["approval"]),
-            host("ssh_approval_policies_list", L("审批策略"), L("查看审批策略"), .settings(.review), "", ["approval", "policy"]),
-            host("ssh_approval_check", L("审批检查"), L("检查命令是否需要审批"), .openExecution, "", ["approval"]),
+            host("ssh_approval_policies_list", L("审批策略"), L("查看审批策略"), .approvalReview(.policies), "", ["approval", "policy"]),
+            host("ssh_approval_check", L("审批检查"), L("检查命令是否需要审批"), .approvalReview(.preview), "", ["approval"],
+                 .daemonCapability("approval.policy_editor")),
             host("ssh_webhook_config", L("通知 Webhook 配置"), L("查看或修改通知 Webhook"), .settingsNotifications, "", ["webhook", "notification"]),
             host("ssh_config_export", L("导出团队配置"), L("导出配置包"), .settingsConfigSync, "", ["config", "export"]),
             host("ssh_config_import", L("导入团队配置"), L("导入配置包"), .settingsConfigSync, "", ["config", "import"]),
@@ -789,7 +792,7 @@ enum PaletteModel {
             (.security, L("安全"), L("脱敏规则与剪贴板脱敏"), ["security", L("脱敏"), L("安全")], online),
             (.notifications, L("通知"), L("通知 Webhook 设置"), ["notification", "webhook", L("通知")], online),
             (.terminalRules, L("终端"), L("终端高亮规则"), ["terminal", L("高亮"), L("终端")], online),
-            (.review, L("审阅"), L("审批模式与策略"), ["review", L("审阅"), L("审批模式")], workspace.supports(.approvalMode)),
+            (.review, L("审阅"), L("审批模式与策略"), ["review", L("审阅"), L("审批模式")], true),
             (.integrations, L("Agent 集成"), L("MCP 客户端、CLI 与 Agent Skills"), ["agent", "mcp", L("集成")], workspace.supports(.mcp) || workspace.supports(.cliPath) || workspace.supports(.skills)),
             (.keys, L("SSH 密钥"), L("受管 SSH 密钥"), ["keys", L("密钥")], workspace.canManageKeys),
             (.groups, L("主机分组"), L("管理主机分组"), ["groups", L("分组")], workspace.canWriteGroups),
@@ -806,6 +809,19 @@ enum PaletteModel {
                 keywords: keywords + ["settings", L("设置")],
                 availability: available ? .enabled : .disabled(online ? L("当前 daemon 不支持该设置页") : offlineReason),
                 destination: .settings(section)))
+        }
+
+        for (tab, detail, symbol) in [
+            (ApprovalReviewTab.policies, L("查看和编辑本地审批策略"), "list.bullet.rectangle"),
+            (ApprovalReviewTab.preview, L("检查命令是否需要审批"), "checkmark.shield")
+        ] {
+            items.append(PaletteCommand(
+                id: "settings:approval-\(tab.rawValue)", group: .settings,
+                title: tab.title, detail: detail, shortcut: nil, systemImage: symbol,
+                keywords: ["approval", "policy", "review", "preview"],
+                availability: tab == .policies ? .enabled
+                    : McpPaletteCondition.daemonCapability("approval.policy_editor").availability(in: workspace),
+                destination: .approvalReview(tab)))
         }
 
         // Snippets — insertion only through the existing snippet pipeline.
@@ -926,6 +942,7 @@ enum PaletteModel {
         case .page(let page): return .page(page)
         case .activity(let section): return .activity(section)
         case .settings(let section): return .settings(section)
+        case .approvalReview(let tab): return .approvalReview(tab)
         case .remoteServices: return .remoteServices
         case .topology: return .openTopology
         case .openExecution: return .openExecution(host: nil)

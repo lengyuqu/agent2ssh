@@ -111,3 +111,31 @@ fn preview_observes_first_match_and_never_submits_or_saves() {
         fs::read(dir.join("approval_policies.toml")).unwrap()
     );
 }
+
+#[test]
+fn preview_and_save_refuse_a_confirmation_from_a_different_daemon() {
+    let daemon = TestDaemon::start("instance");
+    let doc = call(&daemon, "GET", EDITOR, Value::Null, 200);
+    let previous_instance = "fbbf5620-8761-4bf2-8a19-3f6a86e4cdde";
+    for (method, path, body) in [
+        ("PUT", EDITOR, doc),
+        (
+            "POST",
+            "/approval/policies/preview",
+            json!({"host": "local", "command": "echo fixture", "rules": []}),
+        ),
+    ] {
+        let response = daemon
+            .client()
+            .request(method.parse().unwrap(), daemon.url(path))
+            .bearer_auth(&daemon.token)
+            .header("X-Agent2SSH-Approval-Instance", previous_instance)
+            .json(&body)
+            .send()
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 409);
+        let payload: Value = response.json().unwrap();
+        assert_eq!(payload["code"], "approval_instance_changed");
+    }
+    assert!(!daemon.dir.join("approval_policies.toml").exists());
+}
