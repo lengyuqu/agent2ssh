@@ -86,10 +86,10 @@ public sealed partial class MainWindow
         FilePreview.Visibility = Visibility.Visible;
         FilePreviewTitle.Text = entry.Name;
         ToolTipService.SetToolTip(FilePreviewTitle, path);
-        SetPreviewResult("正在读取…", null, null, "只读预览。Esc 或「关闭」返回文件列表。");
-        FilePreviewClose.Focus(FocusState.Programmatic);
         try
         {
+            SetPreviewResult("正在读取…", null, null, "只读预览。Esc 或「关闭」返回文件列表。");
+            FilePreviewClose.Focus(FocusState.Programmatic);
             var result = remote ? await api!.Read(path, PreviewLimit, request.Token)
                 : await Task.Run(() => ReadLocalPreview(path, request.Token), request.Token);
             if (!Current()) return;
@@ -111,9 +111,7 @@ public sealed partial class MainWindow
                 request.Token);
             for (int offset = 0; offset < spans.Length && Current(); offset += 256)
             {
-                var editor = FilePreviewText.Document;
-                editor.BatchDisplayUpdates();
-                try
+                UpdatePreviewDocument(editor =>
                 {
                     var range = editor.GetRange(0, 0);
                     for (int index = offset; index < Math.Min(offset + 256, spans.Length); index++)
@@ -122,8 +120,7 @@ public sealed partial class MainWindow
                         range.SetRange(span.Start, span.Start + span.Length);
                         range.CharacterFormat.ForegroundColor = PreviewColor(span.Token);
                     }
-                }
-                finally { editor.ApplyDisplayUpdates(); }
+                });
                 await Task.Yield();
             }
         }
@@ -171,6 +168,21 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Renders the preview layer. A metadata-only result keeps the name and size visible.</summary>
+    // WinUI also rejects programmatic RichEdit writes while IsReadOnly is set.
+    // Only mutate synchronously on the UI thread. Never yield with editing enabled.
+    private void UpdatePreviewDocument(Action<RichEditTextDocument> update)
+    {
+        var editor = FilePreviewText.Document;
+        FilePreviewText.IsReadOnly = false;
+        try
+        {
+            editor.BatchDisplayUpdates();
+            try { update(editor); }
+            finally { editor.ApplyDisplayUpdates(); }
+        }
+        finally { FilePreviewText.IsReadOnly = true; }
+    }
+
     private void SetPreviewResult(string summary, FilePreviewDocument? document, PreviewLanguage? language, string note)
     {
         previewDocument = document;
@@ -178,11 +190,14 @@ public sealed partial class MainWindow
         FilePreviewNote.Text = note;
         AutomationProperties.SetHelpText(FilePreviewMeta, summary);
         AutomationProperties.SetHelpText(FilePreviewText, language is { } grammar ? FilePreviewSyntax.Label(grammar) : "");
-        FilePreviewText.Document.SetText(TextSetOptions.None, document?.Display ?? "");
-        var all = FilePreviewText.Document.GetRange(0, document?.Display.Length ?? 0);
-        if (FilePreviewText.Foreground is SolidColorBrush foreground)
-            all.CharacterFormat.ForegroundColor = foreground.Color;
-        FilePreviewText.Document.Selection.SetRange(0, 0);
+        UpdatePreviewDocument(editor =>
+        {
+            editor.SetText(TextSetOptions.None, document?.Display ?? "");
+            var all = editor.GetRange(0, document?.Display.Length ?? 0);
+            if (FilePreviewText.Foreground is SolidColorBrush foreground)
+                all.CharacterFormat.ForegroundColor = foreground.Color;
+            editor.Selection.SetRange(0, 0);
+        });
         FilePreviewText.Visibility = document == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -233,7 +248,7 @@ public sealed partial class MainWindow
         previewRequest?.Cancel();
         previewRequest = null;
         FilePreview.Visibility = Visibility.Collapsed;
-        FilePreviewText.Document.SetText(TextSetOptions.None, "");
+        UpdatePreviewDocument(editor => editor.SetText(TextSetOptions.None, ""));
         previewDocument = null;
         var list = previewList;
         previewList = null;

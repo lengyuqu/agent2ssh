@@ -30,7 +30,13 @@ public static class B3FileInput
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    public static void Move(int x, int y) {
+        // SetCursorPos alone can skip all PointerMoved events between press and release.
+        int dx = (int)Math.Round((x - GetSystemMetrics(76) + 0.5) * 65536 / GetSystemMetrics(78));
+        int dy = (int)Math.Round((y - GetSystemMetrics(77) + 0.5) * 65536 / GetSystemMetrics(79));
+        mouse_event(0xC001u, dx, dy, 0, UIntPtr.Zero);
+    }
     [DllImport("user32.dll")] private static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     public static void Left(bool down) => mouse_event(down ? 2u : 4u, 0, 0, 0, UIntPtr.Zero);
@@ -190,7 +196,7 @@ function Show-Foreground {
     Wait-For { [B3FileInput]::GetForegroundWindow() -eq $script:hwnd } 'Candidate window is not foreground' 5
 }
 function Move-Mouse([double]$X, [double]$Y) {
-    Assert-View ([B3FileInput]::SetCursorPos([int]$X, [int]$Y)) "Cannot move mouse to $X,$Y"
+    [B3FileInput]::Move([int]$X, [int]$Y)
     Start-Sleep -Milliseconds 90
 }
 function Drag-File([string]$From, [string]$Name, [string]$To, [scriptblock]$WhileHeld) {
