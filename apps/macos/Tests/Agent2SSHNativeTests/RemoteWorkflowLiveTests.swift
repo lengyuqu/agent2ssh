@@ -14,7 +14,7 @@ struct RemoteWorkflowLiveTests {
         let local = Daemon(settings: settings)
         let health = try await local.prepare()
         let localRevision = try #require(health.revision)
-        let localHosts = try await local.get([Host].self, "/hosts", revision: localRevision)
+        let localHosts = try await local.get([Agent2SSHNative.Host].self, "/hosts", revision: localRevision)
         let registry = try await cli.registry()
         let (remote, binding) = try await local.bindRemoteWorkflow(alias: "qa-peer",
                                                                   registry: registry.revision,
