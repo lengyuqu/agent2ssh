@@ -81,6 +81,15 @@ impl Attachment {
         );
         Ok(())
     }
+    fn stream_identity(&self) -> Result<(Vec<u8>, [u8; 32])> {
+        self.check()?;
+        let key = self
+            .session
+            .host_key_hash(agent2ssh::transport::HashType::Sha256)
+            .context("the attached SSH host key is unavailable")?;
+        Ok((key, self.route))
+    }
+
     pub(super) fn reserve(
         self: &Arc<Self>,
         id: Option<Uuid>,
