@@ -315,6 +315,7 @@ pub(super) async fn bind(
     registration.still_selects(&target)?;
     let file_extensions = [
         "sftp.terminal.client_stream",
+        "sftp.terminal.client_stream_recovery",
         "sftp.terminal.advanced",
         "sftp.terminal.editor",
     ]

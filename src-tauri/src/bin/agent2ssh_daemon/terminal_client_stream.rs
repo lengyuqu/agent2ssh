@@ -1,15 +1,20 @@
 //! Bounded client pages over the terminal's existing SSH transport.
 use super::*;
+#[path = "terminal_stream_checkpoint.rs"]
+mod checkpoint;
 use agent2ssh::route_binding::ExpectedRoute;
 use axum::extract::{Extension, Path as ExtractPath, State};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use checkpoint::{Checkpoint, Durable, PageIntent, SavedContents};
 use sha2::{Digest, Sha256};
+use std::{sync::LazyLock, time::SystemTime};
 use tokio::sync::Mutex as AsyncMutex;
 
 pub(crate) const PAGE: usize = 512 * 1024;
 pub(crate) const WIRE_LIMIT: usize = PAGE.div_ceil(3) * 4 + 64 * 1024;
 const MAX_RECORDS: usize = 128;
 const SOURCE: &str = "native-remote";
+static RECOVERY_STREAMS: LazyLock<Streams> = LazyLock::new(Streams::default);
 
 #[derive(Default)]
 pub(super) struct Streams(AsyncMutex<HashMap<Uuid, Arc<Slot>>>);
@@ -23,6 +28,8 @@ struct Slot {
 #[derive(Deserialize)]
 pub(crate) struct Request {
     transfer_id: Uuid,
+    #[serde(default)]
+    recoverable: bool,
     #[serde(flatten)]
     operation: Operation,
 }
@@ -41,6 +48,10 @@ enum Operation {
     Status,
     Pause,
     Resume,
+    Recover {
+        offset: u64,
+        sha256: String,
+    },
     UploadChunk {
         offset: u64,
         content_base64: String,
@@ -94,7 +105,9 @@ struct Started {
     canonical: String,
     expected_route: ExpectedRoute,
     command: String,
-    preflight: super::super::PreflightResult,
+    preflight: Option<super::super::PreflightResult>,
+    active_terminal: Option<Uuid>,
+    durable: Option<Durable>,
     started_at: Instant,
     total: u64,
     offset: u64,
@@ -104,7 +117,8 @@ struct Started {
     contents: Contents,
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 enum Outcome {
     #[default]
     Staged,
@@ -122,7 +136,7 @@ enum Contents {
     Download(SourceVersion),
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 struct SourceVersion {
     size: u64,
     mtime: u64,
@@ -224,12 +238,12 @@ pub(crate) fn canonical_path(sftp: &Sftp, path: &str) -> Result<(String, String)
 }
 
 impl Streams {
-    async fn acquire(&self, id: Uuid, begin: bool) -> Result<Arc<Slot>, Failure> {
+    async fn acquire(&self, id: Uuid, can_load: bool) -> Result<Arc<Slot>, Failure> {
         let mut records = self.0.lock().await;
         if let Some(record) = records.get(&id) {
             return Ok(record.clone());
         }
-        if !begin {
+        if !can_load {
             return Err(unavailable());
         }
         if records.len() >= MAX_RECORDS {
@@ -267,11 +281,18 @@ pub(crate) async fn handle(
     require_admin(&auth)?;
     let attachment = attachment(&state, &auth, terminal).await?;
     let id = request.transfer_id;
-    let slot = attachment
-        .client_streams
-        .acquire(id, matches!(request.operation, Operation::Begin { .. }))
+    let streams = if request.recoverable {
+        &*RECOVERY_STREAMS
+    } else {
+        &attachment.client_streams
+    };
+    let slot = streams
+        .acquire(
+            id,
+            request.recoverable || matches!(request.operation, Operation::Begin { .. }),
+        )
         .await?;
-    if matches!(request.operation, Operation::Pause) {
+    if !request.recoverable && matches!(request.operation, Operation::Pause) {
         slot.track.cancelled.store(true, Ordering::SeqCst);
     }
 
@@ -279,6 +300,13 @@ pub(crate) async fn handle(
     // when its HTTP client disappears after sending the request.
     tokio::spawn(async move {
         let mut record = slot.record.clone().lock_owned().await;
+        // An ID known to a previous attachment or daemon must never begin again.
+        if request.recoverable && record.started.is_none() {
+            record.completed_at = Some(Instant::now());
+            if let Some(durable) = Durable::open(id).map_err(transfer_error)? {
+                record.started = Some(Started::restore(durable));
+            }
+        }
         if let Operation::Begin {
             direction,
             path,
@@ -327,13 +355,71 @@ pub(crate) async fn handle(
                     &attachment.profile.name,
                     &command,
                 )?;
+                let binding = if request.recoverable {
+                    Some(attachment.stream_identity().map_err(transfer_error)?)
+                } else {
+                    None
+                };
                 let outcome = attachment.with_advanced_sftp(|sftp| {
                     check_cancelled(&slot.track)?;
                     let (_, canonical) = canonical_path(sftp, &path)?;
                     if let Some(expected) = expected_version {
                         expected.check(source_stat(sftp, Path::new(&canonical))?)?;
                     }
-                    begin(sftp, id, direction, &path, size, replace, &slot.track)
+                    let (canonical, total, contents) =
+                        begin(sftp, id, direction, &path, size, replace, &slot.track)?;
+                    let durable = if let Some((host_key, connection)) = binding {
+                        let saved = match &contents {
+                            Contents::Upload {
+                                stage,
+                                destination,
+                                replace,
+                                ..
+                            } => SavedContents::Upload {
+                                stage: stage.clone(),
+                                destination: destination.clone(),
+                                replace: *replace,
+                                prefix: hex::encode(Sha256::digest([])),
+                                pending: None,
+                            },
+                            Contents::Download(source) => SavedContents::Download {
+                                source: source.clone(),
+                                sha256: source_digest(
+                                    sftp,
+                                    Path::new(&canonical),
+                                    source,
+                                    total,
+                                    &slot.track,
+                                )?,
+                            },
+                        };
+                        let result = Durable::create(
+                            id,
+                            Checkpoint {
+                                version: 1,
+                                principal: auth.principal,
+                                host_key,
+                                connection,
+                                updated: SystemTime::now(),
+                                route: expected_route.clone(),
+                                requested: path.clone(),
+                                canonical: canonical.clone(),
+                                total,
+                                offset: 0,
+                                outcome: Outcome::Staged,
+                                contents: saved,
+                            },
+                        );
+                        if result.is_err() {
+                            if let Contents::Upload { stage, .. } = &contents {
+                                let _ = sftp.unlink(Path::new(stage));
+                            }
+                        }
+                        Some(result?)
+                    } else {
+                        None
+                    };
+                    Ok((canonical, total, contents, durable))
                 });
                 if let Err(error) = &outcome {
                     append_operation_audit(
@@ -346,13 +432,15 @@ pub(crate) async fn handle(
                         Some(&format!("{error:#}")),
                     );
                 }
-                let (canonical, total, contents) = outcome.map_err(transfer_error)?;
+                let (canonical, total, contents, durable) = outcome.map_err(transfer_error)?;
                 let started = Started {
                     requested: path,
                     canonical,
                     expected_route,
                     command,
-                    preflight,
+                    preflight: Some(preflight),
+                    active_terminal: Some(terminal),
+                    durable,
                     started_at,
                     total,
                     offset: 0,
@@ -371,23 +459,82 @@ pub(crate) async fn handle(
             return outcome.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         }
 
+        let started = record.started.as_mut().ok_or_else(unavailable)?;
+        check_route(&attachment, &started.expected_route)?;
+        let recovering = matches!(request.operation, Operation::Recover { .. });
+        if let Some(durable) = &started.durable {
+            let bound = &durable.checkpoint;
+            let (host_key, connection) = attachment.stream_identity().map_err(transfer_error)?;
+            if bound.principal != auth.principal
+                || bound.connection != connection
+                || bound.host_key != host_key
+            {
+                return Err(conflict(
+                    "The transfer belongs to a different SSH endpoint or source.",
+                ));
+            }
+            let read_only = matches!(request.operation, Operation::Status | Operation::Verify);
+            if !read_only && durable.expired() {
+                return Err(conflict(
+                    "The checkpoint expired; verify the original paths.",
+                ));
+            }
+            if !read_only && !recovering && started.active_terminal != Some(terminal) {
+                return Err(conflict(
+                    "Check the saved transfer and explicitly resume it on this terminal.",
+                ));
+            }
+        } else if recovering {
+            return Err(unavailable());
+        }
+        let recovered_preflight = if recovering && started.outcome == Outcome::Staged {
+            let host = &attachment.profile.name;
+            Some(
+                preflight_guarded_request(
+                    &state,
+                    &auth,
+                    host,
+                    host_tags(host),
+                    SOURCE.into(),
+                    &started.command,
+                    None,
+                    false,
+                    None,
+                    None,
+                )
+                .await
+                .map_err(managed_preflight_error)?,
+            )
+        } else {
+            None
+        };
         let drain = state.drain_registry.register().await;
         let outcome = tokio::task::spawn_blocking(move || {
             let started = record.started.as_mut().ok_or_else(unavailable)?;
-            check_route(&attachment, &started.expected_route)?;
             let was_finished = started.outcome == Outcome::Finished;
+            if recovering && recovered_preflight.is_some() {
+                started.preflight = recovered_preflight;
+            }
             let reply = started.run(&attachment, &slot.track, request.operation);
+            let rebound = recovering && reply.is_ok();
+            if rebound {
+                started.active_terminal = Some(terminal);
+            }
             if !was_finished && started.outcome == Outcome::Finished {
-                append_operation_audit(
-                    &started.preflight.source,
-                    &attachment.profile.name,
-                    &started.command,
-                    started.preflight.risk,
-                    Some(0),
-                    started.started_at.elapsed().as_millis(),
-                    None,
-                );
+                if let Some(preflight) = &started.preflight {
+                    append_operation_audit(
+                        &preflight.source,
+                        &attachment.profile.name,
+                        &started.command,
+                        preflight.risk,
+                        Some(0),
+                        started.started_at.elapsed().as_millis(),
+                        None,
+                    );
+                }
                 record.completed_at = Some(Instant::now());
+            } else if rebound {
+                record.completed_at = None;
             }
             reply.map(Json)
         })
@@ -445,6 +592,45 @@ fn begin(
 }
 
 impl Started {
+    fn restore(durable: Durable) -> Self {
+        let saved = &durable.checkpoint;
+        let (verb, contents) = match &saved.contents {
+            SavedContents::Upload {
+                stage,
+                destination,
+                replace,
+                ..
+            } => (
+                "upload",
+                Contents::Upload {
+                    stage: stage.clone(),
+                    destination: destination.clone(),
+                    replace: *replace,
+                    hash: Sha256::new(),
+                },
+            ),
+            SavedContents::Download { source, .. } => {
+                ("download", Contents::Download(source.clone()))
+            }
+        };
+        Self {
+            requested: saved.requested.clone(),
+            canonical: saved.canonical.clone(),
+            expected_route: saved.route.clone(),
+            command: format!("sftp {verb} {}", saved.requested),
+            preflight: None,
+            active_terminal: None,
+            started_at: Instant::now(),
+            total: saved.total,
+            offset: saved.offset,
+            resumed_from: 0,
+            paused: true,
+            outcome: saved.outcome,
+            contents,
+            durable: Some(durable),
+        }
+    }
+
     fn reply(&self) -> Value {
         let status = match self.outcome {
             Outcome::Finished => "finished",
@@ -452,8 +638,21 @@ impl Started {
             Outcome::Staged if self.paused => "paused",
             Outcome::Staged => "staged",
         };
+        let recoverable = self
+            .durable
+            .as_ref()
+            .is_some_and(|durable| !durable.expired());
+        let sha256 = self
+            .durable
+            .as_ref()
+            .and_then(|durable| match &durable.checkpoint.contents {
+                SavedContents::Upload { prefix, .. } => Some(prefix),
+                SavedContents::Download { sha256, .. } => Some(sha256),
+            });
         json!({
             "ok": true,
+            "recoverable": recoverable,
+            "sha256": sha256,
             "status": status,
             "bytes": self.offset,
             "total": self.total,
@@ -485,20 +684,26 @@ impl Started {
             };
         }
         if !matches!(operation, Operation::Verify) {
+            let preflight = self.preflight.as_ref().ok_or_else(unavailable)?;
             super::super::reject_if_gate_paused(
-                &self.preflight.source,
+                &preflight.source,
                 &attachment.profile.name,
                 &self.command,
             )?;
         }
-        if self.paused && !matches!(operation, Operation::Resume | Operation::Verify) {
+        if self.paused
+            && !matches!(
+                operation,
+                Operation::Resume | Operation::Recover { .. } | Operation::Verify
+            )
+        {
             return Err(coded(
                 StatusCode::GONE,
                 "sftp_stream_paused",
                 "The transfer is paused.",
             ));
         }
-        if matches!(operation, Operation::Resume) {
+        if matches!(operation, Operation::Resume | Operation::Recover { .. }) {
             track.cancelled.store(false, Ordering::SeqCst);
         }
         let result = attachment.with_advanced_sftp(|sftp| {
@@ -525,6 +730,23 @@ impl Started {
             return Err(resume_rejected("the remote parent path changed"));
         }
         let target = Path::new(&self.canonical);
+        if let Some(durable) = &self.durable {
+            if matches!(operation, Operation::Resume) {
+                return Err(resume_rejected(
+                    "persistent streams require explicit recovery",
+                ));
+            }
+            if matches!(
+                &durable.checkpoint.contents,
+                SavedContents::Upload {
+                    pending: Some(_),
+                    ..
+                }
+            ) && !matches!(operation, Operation::Recover { .. } | Operation::Verify)
+            {
+                return Err(resume_rejected("the last upload page needs verification"));
+            }
+        }
         match (&mut self.contents, operation) {
             (
                 Contents::Upload { stage, hash, .. },
@@ -554,8 +776,21 @@ impl Started {
                     next <= self.total,
                     "upload page exceeds the declared file size"
                 );
+                let mut next_hash = hash.clone();
+                next_hash.update(&payload);
                 let path = Path::new(stage);
                 check_stage(sftp, path, offset)?;
+                if let Some(durable) = &mut self.durable {
+                    let prefix = hex::encode(next_hash.clone().finalize());
+                    durable.update(|saved| {
+                        if let SavedContents::Upload { pending, .. } = &mut saved.contents {
+                            *pending = Some(PageIntent {
+                                offset: next,
+                                prefix,
+                            });
+                        }
+                    })?;
+                }
                 let mut file = sftp.open_mode(path, OpenFlags::WRITE, 0, OpenType::File)?;
                 if file.stat()?.size != Some(offset) {
                     return Err(resume_rejected("the staging file changed before upload"));
@@ -565,11 +800,17 @@ impl Started {
                 file.flush()?;
                 file.close()?;
                 check_stage(sftp, path, next)?;
-                hash.update(&payload);
+                if let Some(durable) = &mut self.durable {
+                    confirm_page(durable, next, hex::encode(next_hash.clone().finalize()))?;
+                }
+                *hash = next_hash;
                 self.offset = next;
             }
             (Contents::Download(version), Operation::DownloadChunk { offset }) => {
-                if offset > self.offset || offset >= self.total {
+                if offset > self.offset
+                    || offset >= self.total
+                    || (self.durable.is_some() && offset != self.offset)
+                {
                     return Err(resume_rejected(
                         "download offset does not match the transfer",
                     ));
@@ -584,7 +825,12 @@ impl Started {
                 file.close()?;
                 version.check(&source_stat(sftp, target)?)?;
                 let next = offset + bytes.len() as u64;
-                self.offset = self.offset.max(next);
+                if next > self.offset {
+                    if let Some(durable) = &mut self.durable {
+                        durable.update(|saved| saved.offset = next)?;
+                    }
+                    self.offset = next;
+                }
                 let mut reply = self.reply();
                 reply["offset"] = json!(offset);
                 reply["next_offset"] = json!(next);
@@ -608,6 +854,63 @@ impl Started {
                 )?;
                 self.paused = false;
                 self.resumed_from = self.offset;
+            }
+            (
+                Contents::Upload {
+                    stage,
+                    destination,
+                    replace,
+                    hash,
+                },
+                Operation::Recover { offset, sha256 },
+            ) => {
+                let durable = self
+                    .durable
+                    .as_mut()
+                    .context("transfer checkpoint is missing")?;
+                let SavedContents::Upload { prefix, .. } = &durable.checkpoint.contents else {
+                    bail!("upload checkpoint is missing");
+                };
+                if offset != self.offset || &sha256 != prefix {
+                    return Err(resume_rejected(
+                        "Mac upload source does not match the confirmed prefix",
+                    ));
+                }
+                ensure_destination(
+                    destination,
+                    remote_destination_version(sftp, target, *replace, track)?,
+                )?;
+                let (size, staged_hash) =
+                    inspect_stage(sftp, Path::new(stage), &durable.checkpoint, track)?;
+                confirm_page(durable, size, hex::encode(staged_hash.clone().finalize()))?;
+                *hash = staged_hash;
+                self.offset = size;
+                self.resumed_from = size;
+                self.paused = false;
+            }
+            (Contents::Download(version), Operation::Recover { offset, sha256 }) => {
+                let durable = self
+                    .durable
+                    .as_mut()
+                    .context("transfer checkpoint is missing")?;
+                let SavedContents::Download {
+                    sha256: expected, ..
+                } = &durable.checkpoint.contents
+                else {
+                    bail!("download checkpoint is missing");
+                };
+                if offset > self.offset
+                    || source_digest(sftp, target, version, self.total, track)? != *expected
+                    || source_digest(sftp, target, version, offset, track)? != sha256
+                {
+                    return Err(resume_rejected(
+                        "the remote source or the Mac staged prefix changed",
+                    ));
+                }
+                durable.update(|saved| saved.offset = offset)?;
+                self.offset = offset;
+                self.resumed_from = offset;
+                self.paused = false;
             }
             (Contents::Download(version), Operation::Resume) => {
                 version.check(&source_stat(sftp, target)?)?;
@@ -658,7 +961,7 @@ impl Started {
                             return Err(resume_rejected("the remote parent path changed"));
                         }
                         if super::super::reject_if_gate_paused(
-                            &self.preflight.source,
+                            SOURCE,
                             &attachment.profile.name,
                             &self.command,
                         )
@@ -669,20 +972,40 @@ impl Started {
                             ));
                         }
                         check_cancelled(track)?;
+                        if let Some(durable) = &mut self.durable {
+                            durable.update(|saved| saved.outcome = Outcome::PublicationUnknown)?;
+                        }
                         self.outcome = Outcome::PublicationUnknown;
                         if *replace {
                             sftp.replace_file(path, target)?;
                         } else {
                             sftp.rename(path, target, false)?;
                         }
+                        if let Some(durable) = &mut self.durable {
+                            durable.update(|saved| saved.outcome = Outcome::Finished)?;
+                        }
                         self.outcome = Outcome::Finished;
                         Ok(())
                     },
                 )?;
             }
-            (Contents::Download(version), Operation::Finish { .. }) => {
+            (Contents::Download(version), Operation::Finish { sha256 }) => {
                 ensure!(self.offset == self.total, "download is incomplete");
                 version.check(&source_stat(sftp, target)?)?;
+                if let Some(durable) = &mut self.durable {
+                    let SavedContents::Download {
+                        sha256: expected, ..
+                    } = &durable.checkpoint.contents
+                    else {
+                        bail!("download checkpoint is missing");
+                    };
+                    if sha256.as_ref() != Some(expected) {
+                        return Err(resume_rejected(
+                            "the download digest does not match the original source",
+                        ));
+                    }
+                    durable.update(|saved| saved.outcome = Outcome::Finished)?;
+                }
                 self.outcome = Outcome::Finished;
             }
             (Contents::Upload { stage, hash, .. }, Operation::Verify)
@@ -693,9 +1016,49 @@ impl Started {
                         kind(&stat) == EntryKind::Regular && stat.size == Some(self.total)
                     })
                     && digest_reader(sftp.open(target)?, &Transfer::default())?
-                        == hex::encode(hash.clone().finalize())
+                        == self
+                            .durable
+                            .as_ref()
+                            .and_then(|durable| match &durable.checkpoint.contents {
+                                SavedContents::Upload { prefix, .. } => Some(prefix.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| hex::encode(hash.clone().finalize()))
                 {
                     self.outcome = Outcome::Finished;
+                }
+            }
+            (
+                Contents::Upload {
+                    stage,
+                    destination,
+                    replace,
+                    ..
+                },
+                Operation::Verify,
+            ) if self.durable.is_some() => {
+                let track = Transfer::default();
+                ensure_destination(
+                    destination,
+                    remote_destination_version(sftp, target, *replace, &track)?,
+                )?;
+                let durable = self
+                    .durable
+                    .as_ref()
+                    .context("transfer checkpoint is missing")?;
+                inspect_stage(sftp, Path::new(stage), &durable.checkpoint, &track)?;
+            }
+            (Contents::Download(version), Operation::Verify) if self.durable.is_some() => {
+                let durable = self
+                    .durable
+                    .as_ref()
+                    .context("transfer checkpoint is missing")?;
+                if let SavedContents::Download { sha256, .. } = &durable.checkpoint.contents {
+                    if source_digest(sftp, target, version, self.total, &Transfer::default())?
+                        != *sha256
+                    {
+                        return Err(resume_rejected("the remote source content changed"));
+                    }
                 }
             }
             (_, Operation::Verify) => {}
@@ -703,6 +1066,84 @@ impl Started {
         }
         Ok(self.reply())
     }
+}
+
+fn inspect_stage(
+    sftp: &Sftp,
+    path: &Path,
+    checkpoint: &Checkpoint,
+    track: &Transfer,
+) -> Result<(u64, Sha256)> {
+    let SavedContents::Upload {
+        prefix, pending, ..
+    } = &checkpoint.contents
+    else {
+        bail!("upload checkpoint is missing");
+    };
+    let size = sftp
+        .lstat_optional(path)?
+        .filter(|stat| kind(stat) == EntryKind::Regular)
+        .and_then(|stat| stat.size)
+        .ok_or_else(|| resume_rejected("the staging file is missing"))?;
+    let expected = if size == checkpoint.offset {
+        prefix
+    } else if let Some(pending) = pending.as_ref().filter(|pending| pending.offset == size) {
+        &pending.prefix
+    } else {
+        return Err(resume_rejected(
+            "the last upload page has an unconfirmed size",
+        ));
+    };
+    let staged_hash = hash_prefix(sftp.open(path)?, size, track)?;
+    check_stage(sftp, path, size)?;
+    if &hex::encode(staged_hash.clone().finalize()) != expected {
+        return Err(resume_rejected("the staged prefix changed"));
+    }
+    Ok((size, staged_hash))
+}
+
+fn confirm_page(durable: &mut Durable, offset: u64, digest: String) -> Result<()> {
+    durable.update(|saved| {
+        saved.offset = offset;
+        if let SavedContents::Upload {
+            prefix, pending, ..
+        } = &mut saved.contents
+        {
+            *prefix = digest;
+            *pending = None;
+        }
+    })
+}
+
+fn hash_prefix(mut reader: impl Read, count: u64, track: &Transfer) -> Result<Sha256> {
+    let mut hash = Sha256::new();
+    let mut remaining = count;
+    let mut buffer = vec![0; PAGE];
+    while remaining > 0 {
+        check_cancelled(track)?;
+        let length = remaining.min(PAGE as u64) as usize;
+        reader.read_exact(&mut buffer[..length])?;
+        hash.update(&buffer[..length]);
+        remaining -= length as u64;
+    }
+    Ok(hash)
+}
+
+fn source_digest(
+    sftp: &Sftp,
+    path: &Path,
+    version: &SourceVersion,
+    count: u64,
+    track: &Transfer,
+) -> Result<String> {
+    version.check(&source_stat(sftp, path)?)?;
+    let mut file = sftp.open(path)?;
+    version.check(&file.stat()?)?;
+    let hash = hash_prefix(&mut file, count, track)?;
+    version.check(&file.stat()?)?;
+    file.close()?;
+    version.check(&source_stat(sftp, path)?)?;
+    Ok(hex::encode(hash.finalize()))
 }
 
 fn source_stat(sftp: &Sftp, path: &Path) -> Result<FileStat> {
