@@ -144,6 +144,9 @@ func restore() {
 }
 
 func quit(button: String, labels: [String]) {
+    // Wait for the recovered Settings sheet to finish its presentation animation.
+    Thread.sleep(forTimeInterval: 1.0)
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { fail("lost fixture focus") }
     key(12)
     var confirm: AXUIElement?
     eventually("quit confirmation \(button)") {
