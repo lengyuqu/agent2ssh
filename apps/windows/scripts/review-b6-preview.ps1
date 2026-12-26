@@ -281,7 +281,16 @@ function Fragment([string]$Text) {
 function Visible-Rect([string]$Text) {
     if ($part = Fragment $Text) {
         $bounds = (Get-ById FilePreviewText).Current.BoundingRectangle
-        $part.GetBoundingRectangles() | Where-Object { $_.IntersectsWith($bounds) } | Select-Object -First 1
+        try {
+            $part.GetBoundingRectangles() | Where-Object { $_.IntersectsWith($bounds) } | Select-Object -First 1
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -isnot [System.Windows.Automation.ElementNotAvailableException] -and
+                $cause.HResult -ne -2147418113) { throw }
+            # WinUI RichEdit can report E_UNEXPECTED for an off-screen range.
+            # A positive visibility check must still return a real rectangle.
+            return $null
+        }
     }
 }
 function Query([string]$Text, [string]$Count) {
@@ -289,12 +298,19 @@ function Query([string]$Text, [string]$Count) {
     Wait-For { (Label FilePreviewFindCount) -ceq $Count } 'Preview match count did not update'
 }
 function Copy-Selection($Range) {
-    [Windows.Forms.Clipboard]::SetText('b6-preview clipboard sentinel')
-    Start-Sleep -Milliseconds 1400
-    Assert-View ([Windows.Forms.Clipboard]::GetText() -ceq 'b6-preview clipboard sentinel') 'Clipboard sentinel changed before copy'
     (Get-ById FilePreviewText).SetFocus()
     if ($Range) { $Range.Select() }
     Start-Sleep -Milliseconds 150
+    # Establish the sentinel after the previous asynchronous copy settled. A
+    # clipboard change after Ctrl+C must never be masked by writing it again.
+    Wait-For { (Label FilePreviewNote) -notlike '正在按复制脱敏*' } 'Previous copy not finished'
+    # Windows clipboard synchronization can change the sequence after SetText.
+    # Hold the sentinel for a full synchronization interval before pressing Ctrl+C.
+    Wait-For {
+        [Windows.Forms.Clipboard]::SetText('b6-preview clipboard sentinel')
+        Start-Sleep -Milliseconds 1550
+        [Windows.Forms.Clipboard]::GetText() -ceq 'b6-preview clipboard sentinel'
+    } 'Clipboard sentinel changed before copy' 8
     Key 0x43 0x11
 }
 function Expect-Clipboard([string]$Expected) {
@@ -399,7 +415,7 @@ try {
         $null -ne $keyword -and $null -ne $comment -and $keyword -ne $comment
     } 'Python syntax colors did not render'
     Toggle FilePreviewWrap Off
-    Assert-View ((Visible-Rect WRAP_BEGIN) -and !(Visible-Rect WRAP_END)) 'Long line starts already wrapped or horizontally scrolled'
+    Wait-For { (Visible-Rect WRAP_BEGIN) -and !(Visible-Rect WRAP_END) } 'Long line starts already wrapped or horizontally scrolled'
     (Get-ById FilePreviewText).SetFocus()
     (Fragment WRAP_BEGIN).Select()
     Toggle FilePreviewWrap On

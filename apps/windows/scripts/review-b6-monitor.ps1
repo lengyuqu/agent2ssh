@@ -160,8 +160,18 @@ function Toggle([string]$id) {
     (Ui $monitor $id).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
 }
 function Choose([string]$id, [string]$name) {
-    $combo = Ui $monitor $id
-    $expand = $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $picker = @{ element = $null; expand = $null }
+    Wait-Until {
+        $node = Ui $monitor $id
+        $pattern = $null
+        if (!$node -or !$node.Current.IsEnabled -or $node.Current.IsOffscreen -or
+            !$node.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) { return $false }
+        $picker.element = $node
+        $picker.expand = $pattern
+        return $true
+    } "Unavailable selector $id"
+    $combo = $picker.element
+    $expand = $picker.expand
     $expand.Expand()
     $prop = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name)
     $choice = @{ item = $null }
@@ -177,19 +187,78 @@ function Top-Windows {
     [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,
         [Windows.Automation.Condition]::TrueCondition)
 }
+# A native file picker hosted by WinUI can expose the filename as a Pane
+# instead of an Edit peer. Only operate on the monitor's matching Save As.
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+public static class B6MonitorPicker {
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")]
+    static extern IntPtr Send(IntPtr h, uint m, IntPtr w, StringBuilder l, uint f, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")]
+    static extern IntPtr SendText(IntPtr h, uint m, IntPtr w, string l, uint f, uint timeout, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    static string Class(IntPtr h) {
+        var s=new StringBuilder(128); GetClassName(h,s,s.Capacity); return s.ToString();
+    }
+    static string Read(IntPtr h) {
+        var s=new StringBuilder(1024);
+        return Send(h,0xD,(IntPtr)s.Capacity,s,2,1500,out _) == IntPtr.Zero ? "" : s.ToString();
+    }
+    public static bool Submit(IntPtr field, uint owner, string path) {
+        var dialog=GetAncestor(field,2);
+        GetWindowThreadProcessId(dialog,out uint pid);
+        var button=GetDlgItem(dialog,1);
+        if(pid!=owner || Class(field)!="Edit" || Class(dialog)!="#32770" || Class(button)!="Button" ||
+           !IsWindowEnabled(dialog) || !IsWindowEnabled(field) ||
+           !Regex.IsMatch(Read(field),@"^agent2ssh-monitor-\d{8}-\d{6}(\.json)?$"))return false;
+        if(SendText(field,0xC,IntPtr.Zero,path,2,1500,out _) == IntPtr.Zero || Read(field)!=path)
+            throw new InvalidOperationException("Could not verify the fixture save destination");
+        if(!IsWindowEnabled(button) || !PostMessage(button,0xF5,IntPtr.Zero,IntPtr.Zero))
+            throw new InvalidOperationException("Could not invoke Save");
+        return true;
+    }
+}
+'@
 function Save-Summary([string]$destination) {
     $result = @{ field = $null; dialog = $null }
     $edit = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
         [Windows.Automation.ControlType]::Edit)
     Wait-Until {
-        foreach ($candidate in @($monitor) + @(Top-Windows | Where-Object {
+        # The last directory may belong to a completed disposable test. Only
+        # dismiss a location warning nested in this monitor's own dialog.
+        foreach ($name in '位置不可用','Location is not available') {
+            $warning = $monitor.FindFirst([Windows.Automation.TreeScope]::Descendants,
+                [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name))
+            if ($warning -and $warning.Current.ClassName -eq '#32770' -and $warning.Current.IsEnabled) {
+                $warning.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+                Write-Host 'Dismissed location warning owned by test monitor'
+                return $false
+            }
+        }
+        $fileId = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, '1001')
+        foreach ($control in $monitor.FindAll([Windows.Automation.TreeScope]::Descendants, $fileId)) {
+            if ($control.Current.ClassName -eq 'Edit' -and $control.Current.IsEnabled -and
+                [B6MonitorPicker]::Submit([IntPtr]$control.Current.NativeWindowHandle, $app.Id, $destination)) {
+                $result.submitted = $true
+                return $true
+            }
+        }
+        foreach ($candidate in @($monitor, $main) + @(Top-Windows | Where-Object {
             $_.Current.ClassName -eq '#32770' -or $_.Current.ProcessId -eq $app.Id -or $_.Current.Name -in 'Save As', '另存为', '保存文件'
         })) {
             foreach ($field in $candidate.FindAll([Windows.Automation.TreeScope]::Descendants, $edit)) {
                 $value = $null
                 if (!$field.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value) -or
-                    $value.Current.IsReadOnly -or !$field.Current.IsEnabled -or
-                    $value.Current.Value -notmatch '^agent2ssh-monitor-\d{8}-\d{6}(\.json)?$') { continue }
+                    $value.Current.IsReadOnly -or !$field.Current.IsEnabled) { continue }
+                if ($value.Current.Value -notmatch '^agent2ssh-monitor-\d{8}-\d{6}(\.json)?$') { continue }
                 $parent = $field
                 while ($parent -and $parent.Current.ClassName -ne '#32770') {
                     $parent = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($parent)
@@ -203,7 +272,12 @@ function Save-Summary([string]$destination) {
         }
         $false
     } 'Monitor Save As dialog did not expose the expected JSON filename'
-    if (Ui $result.dialog '1') { Invoke-Ui $result.dialog '1' }
+    if ($result.submitted) { return }
+    $save = $result.dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.AndCondition]::new(
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button),
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, '1')))
+    if ($save) { $save.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
     else { $result.field.SetFocus(); [Windows.Forms.SendKeys]::SendWait('{ENTER}') }
 }
 function Monitor-Reads {
@@ -404,6 +478,9 @@ token = "$($peer.token)"
 } catch {
     $failure = $_
     Write-Host "FAIL $($_.Exception.Message)"
+    if ($monitor -and !$app.HasExited) {
+        try { Write-Host "Last operation: $(Label ServiceMonitorOperation)" } catch {}
+    }
 } finally {
     try {
         if ($savedClipboard -and [Windows.Forms.Clipboard]::GetText() -ceq $savedClipboard) {

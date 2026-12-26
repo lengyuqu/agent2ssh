@@ -41,10 +41,10 @@ $previewRoute = 'approval/policies/preview'
 
 function Check($test, [string]$message) { if (!$test) { throw $message } }
 function Pass([string]$message) { $checks.Add($message); Write-Host "PASS $message" }
-function Wait-Until([scriptblock]$condition, [string]$message, [int]$seconds = 20) {
+function Wait-Until([scriptblock]$predicate, [string]$message, [int]$seconds = 20) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     do {
-        try { if (& $condition) { return } }
+        try { if (& $predicate) { return } }
         catch [Windows.Automation.ElementNotAvailableException], [Net.Http.HttpRequestException] {}
         Start-Sleep -Milliseconds 150
     } while ($watch.Elapsed.TotalSeconds -lt $seconds)
@@ -261,9 +261,11 @@ command_pattern = "*A2S_B6_OBSOLETE*"
     Invoke-Ui $window ApprovalPoliciesAdd
     Set-Text ApprovalPoliciesName 'cancelled draft'
     Confirm-Save -cancel -expect '新增'
+    Wait-Until { Enabled $window ApprovalPoliciesSave } 'Save dialog did not release the editor'
     Check ((Writes) -eq 0 -and (Api $editorRoute).revision -eq $initial.revision) 'Cancelled review wrote to the daemon'
     [void][PoliciesReviewWindow]::PostMessage([IntPtr]$window.Current.NativeWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
     Invoke-Ui $window CloseButton '继续编辑'
+    Wait-Until { Enabled $window ApprovalPoliciesDelete } 'Close dialog did not release the editor'
     Check ((Text-Value ApprovalPoliciesName) -eq 'cancelled draft') 'Cancelling close discarded the draft'
     Invoke-Ui $window ApprovalPoliciesDelete
     Check (!(Enabled $window ApprovalPoliciesSave) -and (Writes) -eq 0) 'Deleting a new draft failed to restore clean state'
@@ -330,7 +332,9 @@ command_pattern = "*A2S_B6_OBSOLETE*"
     Select-Row 1
     (Find $window ApprovalPoliciesEnabled).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     Confirm-Save -expect '启用'
-    Wait-Until { (Label ApprovalPoliciesStatus) -like '策略已保存*' } 'Enabling a disabled rule did not save'
+    # A modal can disappear before the save continuation replaces the previous success label.
+    Wait-Until { (Writes) -eq 2 -and (Enabled $window ApprovalPoliciesAdd) -and
+        (Label ApprovalPoliciesStatus) -like '策略已保存*' } 'Enabling a disabled rule did not save'
     $enabled = Api $editorRoute
     Check ($enabled.rules[1].enabled -and (Writes) -eq 2) 'Enabled state did not persist'
 
@@ -392,8 +396,13 @@ command_pattern = "*A2S_B6_OBSOLETE*"
     Wait-Until { ($summary = Find $main ExitSummaryText) -and $summary.Current.Name -like '*审批策略未保存草稿*' } 'Main exit omitted the policy draft'
     Invoke-Ui $main CloseButton '取消'
     Wait-Until { !(Find $main ExitSummaryText) } 'Could not cancel main-window close'
+    # WinUI hides the content peer before ShowAsync finishes the close animation.
+    # Let the pending close return before sending a second independent WM_CLOSE.
+    Start-Sleep -Milliseconds 550
+    Wait-Until { Enabled $window ApprovalPoliciesSave } 'Editor stayed disabled after cancelling main exit'
     Check ((Text-Value ApprovalPoliciesName) -eq 'keep until exit confirmation' -and (Writes) -eq 3) 'Main exit cancellation lost or saved the draft'
     [void][PoliciesReviewWindow]::PostMessage([IntPtr]$main.Current.NativeWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+    Wait-Until { (Find $main ExitSummaryText).Current.Name -like '*审批策略未保存草稿*' } 'Second close did not preserve the policy draft'
     Invoke-Ui $main PrimaryButton '退出'
     Check ($app.WaitForExit(20000)) 'Confirmed main exit left the policy window process running'
     Pass 'Main exit summarizes the policy draft, keeps it on cancellation, and closes the child on confirmation'
