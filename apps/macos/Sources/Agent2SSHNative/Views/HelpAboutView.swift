@@ -3,8 +3,10 @@ import SwiftUI
 
 /// Settings → 关于与帮助 (PM23 B).
 struct HelpAboutView: View {
+    @Environment(\.openWindow) private var openWindow
     let workspace: Workspace
     @State private var documentMessage: String?
+    @State private var copyMessage: String?
 
     private var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
@@ -26,6 +28,7 @@ struct HelpAboutView: View {
                 checklistSection
                 shortcutsSection
                 documentsSection
+                examplesSection
                 securitySection
             }
             .padding(16)
@@ -70,28 +73,15 @@ struct HelpAboutView: View {
 
     private var checklistSection: some View {
         GroupBox {
-            VStack(alignment: .leading, spacing: 6) {
-                Label(L("首次使用清单"), systemImage: "checklist").font(.callout.weight(.medium))
-                checklistRow(L("在主机栏新增一台主机，或导入 ~/.ssh/config / Netcatty 备份"), done: !workspace.hosts.isEmpty)
-                checklistRow(L("在「设置 → SSH 密钥」生成或管理受管密钥，按需引用到主机"), done: workspace.canManageKeys)
-                checklistRow(L("双击主机打开终端；⌘T 新标签页，⌘D / ⌘⇧D 分屏"), done: workspace.tabs.tabs.isEmpty == false)
-                checklistRow(L("在审批侧栏逐条决定 Agent 请求；⌥⌘A 打开审批"), done: workspace.approvals.isEmpty)
-                Text(L("空主机时主机栏也会显示这份引导；它只在主机列表成功读取且为空时出现。"))
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("help-checklist-note")
+            HStack {
+                Label(L("首次使用向导"), systemImage: "map")
+                    .font(.callout.weight(.medium))
+                Spacer()
+                Button(L("打开向导…")) { openWindow(id: FirstRunWizard.windowID) }
+                    .accessibilityIdentifier("help-open-wizard")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("help-checklist")
-        }
-    }
-
-    private func checklistRow(_ text: String, done: Bool) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(done ? Color.green : Color.secondary)
-                .font(.caption)
-            Text(text).font(.caption).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -131,20 +121,16 @@ struct HelpAboutView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 6) {
                 Label(L("文档入口"), systemImage: "book").font(.callout.weight(.medium))
-                HStack(spacing: 8) {
-                    Button(L("打开项目文档（GitHub）")) {
-                        openURL("https://github.com/lengyuqu/agent2ssh#readme")
+                ForEach(HelpCatalog.topics) { topic in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Label(topic.title, systemImage: topic.icon)
+                            .frame(width: 134, alignment: .leading)
+                        ForEach(topic.documents) { document in
+                            Button(document.title) { openURL(document.address) }
+                                .buttonStyle(.link)
+                        }
                     }
-                    .accessibilityIdentifier("help-open-docs")
-                    Button(L("中文 README")) {
-                        openURL("https://github.com/lengyuqu/agent2ssh/blob/main/README-zh_CN.md")
-                    }
-                    .accessibilityIdentifier("help-open-readme-zh")
-                    Spacer()
                 }
-                Text(L("完整说明见仓库 README、docs/architecture.md 与 docs/api.yaml；界面内各设置页也带有对应契约说明。"))
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 if let documentMessage {
                     Text(documentMessage).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -153,6 +139,39 @@ struct HelpAboutView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private var examplesSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(L("CLI 示例"), systemImage: "terminal").font(.callout.weight(.medium))
+                Text(L("使用前请将 example-host 和 example-remote 替换为自己的别名。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(HelpCatalog.examples) { example in
+                    HStack(alignment: .center) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(example.action).font(.caption)
+                            Text(verbatim: example.command)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                        Spacer()
+                        Button(L("复制命令")) { copy(example) }
+                            .accessibilityIdentifier("help-copy-\(example.id)")
+                    }
+                }
+                if let copyMessage {
+                    Text(copyMessage).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("help-copy-status")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func copy(_ example: HelpCatalog.Example) {
+        let copied = example.copy(to: .general)
+        copyMessage = copied ? L("命令已复制。") : L("无法复制命令。")
     }
 
     private func openURL(_ string: String) {

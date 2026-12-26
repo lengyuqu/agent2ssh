@@ -15,6 +15,10 @@ struct Agent2SSHNativeApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands { ConsoleCommands(lifecycle: app) }
         Settings { SettingsView(workspace: app.workspace, preferences: app.preferences) }
+        Window(L("首次使用向导"), id: FirstRunWizard.windowID) {
+            FirstRunWizard(workspace: app.workspace)
+        }
+        .defaultSize(width: 540, height: 380)
     }
 }
 
@@ -555,6 +559,9 @@ struct MainWindow: View {
             page = .activity
         case .settings(let section):
             workspace.settingsSection = section
+            openSettings()
+        case .remoteServices:
+            RemoteDaemonPanelNavigation.request(for: workspace)
             openSettings()
         case .hostConnect(let host):
             guard workspace.hosts.contains(where: { $0.name == host }) else {
