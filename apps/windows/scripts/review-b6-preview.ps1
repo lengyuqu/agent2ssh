@@ -328,7 +328,8 @@ try {
     $lf = [string][char]10
     $combining = [char]0x301
     $localText = "def LOCAL_ONLY():$crlf    return '甲🔧 cafe$combining'$lf"
-    $remoteA = '# WRAP_BEGIN ' + ('abcdefghij ' * 88) + "WRAP_END$crlf" +
+    # The first literal "def" must be the Python keyword, not part of the comment filler.
+    $remoteA = '# WRAP_BEGIN ' + ('0123456789 ' * 88) + "WRAP_END$crlf" +
         "def start_find():  # [CAFÉ.*] TOP$crlf" + ("# middle$crlf" * 82) +
         "def end_find():  # [cafe$combining.*] BOTTOM$lf    return 'A2SPREVIEW-12345'$lf"
     $remoteB = "def REMOTE_B_ONLY():$crlf    return 'different pane'$crlf"
