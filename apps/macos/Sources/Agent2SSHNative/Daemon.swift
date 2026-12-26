@@ -150,6 +150,7 @@ struct Health: Decodable {
     let configDir: String
     let capabilities: [String]?
     var revision: UUID?
+    var instanceId: String? = nil
 
     func supports(_ capability: String) -> Bool { capabilities?.contains(capability) == true }
     var supportsCredentials: Bool { supports("secrets.unlock") }
@@ -242,7 +243,8 @@ actor Daemon {
                 var (health, token) = try await find(allowStart: allowStart)
                 try Task.checkCancellation()
                 if let old = lastCredentials, old.health.pid == health.pid,
-                   old.health.configDir == health.configDir, old.token == token {
+                   old.health.configDir == health.configDir, old.health.instanceId == health.instanceId,
+                   old.token == token {
                     health.revision = old.health.revision
                 } else {
                     health.revision = UUID()
@@ -328,16 +330,19 @@ actor Daemon {
     }
 
     @discardableResult
-    private func runCLI(_ arguments: [String]) async throws -> Data {
+    private func runCLI(_ arguments: [String], confirmedConfig: String? = nil) async throws -> Data {
         let settings = settings
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result { try Self.runCLI(arguments, settings: settings) })
+                continuation.resume(with: Result {
+                    try Self.runCLI(arguments, settings: settings, confirmedConfig: confirmedConfig)
+                })
             }
         }
     }
 
-    private static func runCLI(_ arguments: [String], settings: DaemonSettings) throws -> Data {
+    private static func runCLI(_ arguments: [String], settings: DaemonSettings,
+                               confirmedConfig: String?) throws -> Data {
         guard FileManager.default.isExecutableFile(atPath: settings.cli.path) else {
             throw DaemonError(message: "The Agent2SSH CLI helper is missing. Build the app bundle or set AGENT2SSH_NATIVE_CLI.")
         }
@@ -345,7 +350,7 @@ actor Daemon {
         process.executableURL = settings.cli
         process.arguments = arguments
         var environment = ProcessInfo.processInfo.environment
-        environment["AGENT2SSH_CONFIG_DIR"] = settings.directory.path
+        environment["AGENT2SSH_CONFIG_DIR"] = confirmedConfig ?? settings.directory.path
         environment["AGENT2SSH_DAEMON_ADDR"] = settings.address
         process.environment = environment
         let output = Pipe()
@@ -371,6 +376,55 @@ actor Daemon {
             throw DaemonError(message: diagnostic.isEmpty ? "The daemon CLI failed." : diagnostic)
         }
         return bytes
+    }
+
+    /// Read the listener's current identity before preparing an actionable review.
+    /// The existing authenticated binding is retained, and the profile is checked
+    /// against both the connected daemon and the app's local configuration.
+    func verifyReviewBinding(revision: UUID) async throws -> Health {
+        try requireRevision(revision)
+        guard let existing = credentials?.health else { throw Self.bindingChanged }
+        var request = request("/health")
+        request.timeoutInterval = 3
+        let (data, response) = try await http.data(for: request)
+        try requireRevision(revision)
+        try Self.check(response, data: data)
+        let current = try Self.decode(Health.self, from: data)
+        let profile = Self.canonicalPath(settings.directory.path)
+        guard current.ok, current.pid == existing.pid, current.instanceId == existing.instanceId,
+              Self.canonicalPath(current.configDir) == profile,
+              Self.canonicalPath(existing.configDir) == profile else { throw Self.bindingChanged }
+        return current
+    }
+
+    func maintainAudit(_ plan: AuditMaintenancePlan) async throws -> AuditMaintenanceReply {
+        let health = try await verifyReviewBinding(revision: plan.revision)
+        guard Self.canonicalPath(health.configDir) == plan.configDirectory else { throw Self.bindingChanged }
+        guard FileManager.default.isExecutableFile(atPath: settings.cli.path) else {
+            throw DaemonError(message: L("随包 CLI 不可用。"), kind: .diagnostic)
+        }
+        try Task.checkCancellation()
+        do {
+            let output = try await runCLI(
+                plan.arguments, confirmedConfig: plan.configDirectory)
+            let reply = try Self.decode(AuditMaintenanceReply.self, from: output)
+            guard reply.ok else {
+                throw DaemonError(message: L("随包 CLI 未确认审计操作。"))
+            }
+            return reply
+        } catch {
+            // The helper may have changed files before returning a diagnostic.
+            throw Self.uncertainMutation(error, trace: nil)
+        }
+    }
+
+    func submitApproval(_ id: String, approve: Bool, revision: UUID,
+                        expectedInstance: String?) async throws -> Acknowledgment {
+        try await mutateInternal(
+            Acknowledgment.self,
+            "/approvals/\(DaemonSettings.pathSegment(id))/\(approve ? "approve" : "reject")",
+            method: "POST", body: nil, query: [], revision: revision, timeout: 8,
+            preserveHTTPError: false, approvalInstance: expectedInstance)
     }
 
     private func request(_ path: String, token: String? = nil) -> URLRequest {
@@ -665,7 +719,7 @@ actor Daemon {
     private func mutateInternal<T: Decodable & Sendable>(
         _ type: T.Type, _ path: String, method: String, body: (any Encodable & Sendable)? = nil,
         query: [URLQueryItem] = [], revision: UUID? = nil, timeout: TimeInterval = 8,
-        preserveHTTPError: Bool
+        preserveHTTPError: Bool, approvalInstance: String? = nil
     ) async throws -> T {
         let expected = revision ?? credentials?.health.revision
         try requireRevision(expected)
@@ -681,6 +735,9 @@ actor Daemon {
         request.httpMethod = method
         request.timeoutInterval = timeout
         request.setValue("close", forHTTPHeaderField: "Connection")
+        if let approvalInstance {
+            request.setValue(approvalInstance, forHTTPHeaderField: "X-Agent2SSH-Approval-Instance")
+        }
         if let body {
             let encoder = JSONEncoder()
             encoder.keyEncodingStrategy = .convertToSnakeCase

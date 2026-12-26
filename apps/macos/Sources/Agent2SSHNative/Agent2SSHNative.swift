@@ -126,6 +126,7 @@ struct MainWindow: View {
     @State private var windowWidth: CGFloat = 1190
     @State private var peek = PeekController()
     @State private var auditPrefill: AuditPrefill?
+    @State private var approvalNotifications = ApprovalNotificationReview()
     /// The live sidebar width during a drag. `nil` means "use the stored
     /// width"; the value is only written to the store on drop.
     @GestureState private var sidebarDrag: Double?
@@ -286,7 +287,10 @@ struct MainWindow: View {
 
     private var observedChrome: some View {
         confirmationsChrome
-            .onChange(of: workspace.hostRevision) { _, _ in hostAction = nil }
+            .onChange(of: workspace.hostRevision) { previous, current in
+                hostAction = nil
+                if let current, previous != current { approvalNotifications.reset() }
+            }
             // A per-pane header exception belongs to that pane's lifetime. Pruning
             // from the live pane set covers every path that destroys a pane —
             // closing one pane, closing a whole tab, or ending everything on quit —
@@ -311,15 +315,21 @@ struct MainWindow: View {
             .onChange(of: canDockApproval) { _, allowed in
                 overlays.handleDockThresholdChange(canDockApproval: allowed)
             }
-            // A tapped notification is navigation and nothing else. The route is
-            // consumed once, and the record it names is re-read from the *current*
-            // daemon instance before the window points at it: a banner from a
-            // previous instance names an id that now belongs to something else.
             .onChange(of: workspace.notifier.pendingRoute, initial: true) { _, route in
-                guard let route else { return }
+                guard route != nil, let route = workspace.notifier.takeRoute() else { return }
                 lifecycle?.showMainWindow()
-                _ = workspace.notifier.takeRoute()
-                locate(route)
+                handleApprovalNotificationRoute(route)
+            }
+            .onChange(of: workspace.instanceToken) { _, _ in approvalNotifications.cancel() }
+            .sheet(item: Binding(get: { approvalNotifications.plan },
+                                 set: { if $0 == nil { approvalNotifications.cancel() } })) { plan in
+                ApprovalNotificationConfirmation(plan: plan, confirm: {
+                    Task {
+                        do {
+                            try await approvalNotifications.confirm(plan.id, submit: workspace.confirmApprovalNotification)
+                        } catch { workspace.noteError(error.localizedDescription) }
+                    }
+                }, cancel: approvalNotifications.cancel)
             }
     }
 
@@ -345,10 +355,45 @@ struct MainWindow: View {
                       toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
                       leaveFocus: leaveFocus)
             content
+                .overlay(alignment: .topTrailing) { approvalNotificationBanner }
             FootChrome(workspace: workspace, layout: layout, retry: retry,
                        openTerminal: returnToTerminal, locate: locate)
         }
         .overlay(alignment: .topLeading) { peeks }
+    }
+
+    @ViewBuilder private var approvalNotificationBanner: some View {
+        if workspace.available, let revision = workspace.hostRevision, !workspace.approvals.isEmpty {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                if let request = approvalNotifications.visible(in: workspace.approvals, now: context.date) {
+                    ApprovalNotificationBanner(request: request,
+                                               shortcutsAvailable: workspace.canReviewApprovalNotifications,
+                                               busy: approvalNotifications.loading || approvalNotifications.submitting,
+                                               open: { decision in
+                        let route = SystemNotifier.Route(kind: .approval, id: request.id, host: request.host,
+                                                         revision: revision, decision: decision)
+                        handleApprovalNotificationRoute(route)
+                    }, dismiss: { approvalNotifications.dismiss(request.id) })
+                    .padding(8)
+                }
+            }
+        }
+    }
+
+    private func handleApprovalNotificationRoute(_ route: SystemNotifier.Route) {
+        guard route.kind == .approval else { locate(route); return }
+        Task {
+            do {
+                if route.decision != nil {
+                    try await approvalNotifications.open { try await workspace.prepareApprovalNotification(route) }
+                } else {
+                    try await workspace.refreshNotificationApproval(id: route.id, revision: route.revision)
+                    locate(route)
+                }
+            } catch {
+                workspace.noteError(error.localizedDescription)
+            }
+        }
     }
 
     /// The four edge handles plus the floating panel. A peek is never written

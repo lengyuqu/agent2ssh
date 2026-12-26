@@ -93,6 +93,7 @@ final class Workspace {
     /// menu). The window consumes it immediately; nothing new is navigated to.
     var mainPageRequest: ConsolePage?
     let review = ReviewStore()
+    let auditMaintenance = AuditMaintenanceController()
     let credentials = CredentialStore()
     let snippets = SnippetStore()
     let tunnels = TunnelStore()
@@ -670,7 +671,10 @@ final class Workspace {
         case "approval_requested", "approval_responded", "anomaly_detected",
              "event_bus_lagged", "gate_changed":
             let revision = hostRevision
-            Task { [notifier] in await notifier.notifyActivity(event, revision: revision) }
+            let actions = canReviewApprovalNotifications
+            Task { [notifier] in
+                await notifier.notifyActivity(event, revision: revision, supportsActions: actions)
+            }
         default:
             break
         }
@@ -831,6 +835,39 @@ final class Workspace {
         }
     }
 
+    var canMaintainAudit: Bool {
+        available && daemonConfigDir != nil &&
+            ((try? DaemonSettings()).map { FileManager.default.isExecutableFile(atPath: $0.cli.path) } ?? false)
+    }
+
+    func auditMaintenancePlan(_ action: AuditMaintenanceAction) -> AuditMaintenancePlan? {
+        guard canMaintainAudit, let revision, let directory = daemonConfigDir else { return nil }
+        let path = URL(fileURLWithPath: directory, isDirectory: true)
+            .resolvingSymlinksInPath().standardizedFileURL.path
+        return AuditMaintenancePlan(action: action, configDirectory: path, revision: revision,
+                                    workspaceInstance: instanceToken)
+    }
+
+    func confirmAuditMaintenance(_ plan: AuditMaintenancePlan) async throws -> AuditMaintenanceReply {
+        guard available, let daemon, revision == plan.revision,
+              instanceToken == plan.workspaceInstance else {
+            throw DaemonError(message: L("审计配置已变化，请重新核对。"))
+        }
+        do {
+            let result = try await daemon.maintainAudit(plan)
+            auditMaintenanceChanged(plan)
+            return result
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            auditMaintenanceChanged(plan)
+            throw error
+        }
+    }
+
+    private func auditMaintenanceChanged(_ plan: AuditMaintenancePlan) {
+        if instanceToken == plan.workspaceInstance { queryAudit(review.auditQuery) }
+        NotificationCenter.default.post(name: .auditMaintenanceDidChange, object: self)
+    }
+
     func queryAudit(_ query: AuditQuery) {
         guard query.valid else { return }
         auditRequested = true
@@ -941,15 +978,21 @@ final class Workspace {
         return result.ok
     }
 
-    func respond(to id: String, approve: Bool) {
+    @discardableResult
+    func respond(to id: String, approve: Bool) -> Bool {
+        respond(to: id, approve: approve, confirmed: nil)
+    }
+
+    @discardableResult
+    private func respond(to id: String, approve: Bool, confirmed: ApprovalNotificationPlan?) -> Bool {
         guard available, let daemon, let revision, !uncertainApprovals.contains(id), !checkingApprovals.contains(id),
-              let request = review.pending.first(where: { $0.id == id }),
+              confirmed == nil || confirmed?.revision == revision,
+              let request = confirmed?.request ?? review.pending.first(where: { $0.id == id }),
               let expiresAt = request.expiresAt, expiresAt > .now,
-              decisions.insert(id).inserted else { return }
+              decisions.insert(id).inserted else { return false }
         perform {
-            let id = DaemonSettings.pathSegment(id)
-            let result = try await daemon.post(Acknowledgment.self, "/approvals/\(id)/\(approve ? "approve" : "reject")",
-                                               revision: revision)
+            let result = try await daemon.submitApproval(id, approve: approve, revision: revision,
+                                                        expectedInstance: confirmed?.daemonInstance)
             try Self.acknowledge(result)
         } finished: { error in
             self.decisions.remove(id)
@@ -964,6 +1007,67 @@ final class Workspace {
             self.refresh([.approvals])
             if self.auditRequested { self.queryAudit(self.review.auditQuery) }
         }
+        return true
+    }
+
+    var canReviewApprovalNotifications: Bool {
+        available && hostCapabilities.contains("approval.notification_instance") && daemonHealth?.instanceId != nil
+    }
+
+    /// A click on the banner itself refreshes and reveals the exact record.
+    /// It can locate recent history as well as the current pending cards.
+    func refreshNotificationApproval(id: String, revision frozen: UUID?) async throws {
+        let (_, rows) = try await notificationApprovalSnapshot(revision: frozen)
+        guard rows.contains(where: { $0.id == id }) else {
+            throw DaemonError(message: L("这条通知对应的审批已不在待办中（可能已被处理或过期）。"))
+        }
+        review.replaceApprovals(rows)
+    }
+
+    func prepareApprovalNotification(_ route: SystemNotifier.Route) async throws -> ApprovalNotificationPlan {
+        guard let decision = route.decision, let revision = route.revision else {
+            throw DaemonError(message: L("无法确认通知对应的 daemon 实例。"))
+        }
+        let (request, instance) = try await verifyNotificationApproval(id: route.id, revision: revision)
+        return ApprovalNotificationPlan(request: request, revision: revision,
+                                        daemonInstance: instance, decision: decision)
+    }
+
+    func confirmApprovalNotification(_ confirmed: ApprovalNotificationPlan) async throws {
+        let (fresh, instance) = try await verifyNotificationApproval(id: confirmed.request.id,
+                                                                    revision: confirmed.revision)
+        guard confirmed.matches(fresh, revision: confirmed.revision, daemonInstance: instance),
+              respond(to: fresh.id, approve: confirmed.decision.approve, confirmed: confirmed) else {
+            throw DaemonError(message: L("审批内容或状态已变化，请重新核对。"))
+        }
+    }
+
+    private func notificationApprovalSnapshot(revision frozen: UUID?) async throws -> (Health, [Approval]) {
+        guard available, let daemon, let revision, revision == frozen else {
+            throw DaemonError(message: L("无法确认通知对应的 daemon 实例。"))
+        }
+        let token = instanceToken
+        let health = try await daemon.verifyReviewBinding(revision: revision)
+        let rows = try await daemon.get([Approval].self, "/approvals", revision: revision)
+        guard available, revision == self.revision, token == instanceToken else {
+            throw DaemonError(message: L("无法确认通知对应的 daemon 实例。"))
+        }
+        return (health, rows)
+    }
+
+    private func verifyNotificationApproval(id: String, revision: UUID) async throws -> (Approval, String) {
+        let (health, rows) = try await notificationApprovalSnapshot(revision: revision)
+        guard canReviewApprovalNotifications, let instance = health.instanceId else {
+            throw DaemonError(message: L("当前 daemon 支持在审批栏处理请求。"))
+        }
+        let fresh = rows.map { row in row.withStatus(review.status(of: row)) }
+        let eligibility = ApprovalEligibility.of(id: id, in: fresh,
+                                                  busy: decisions.union(checkingApprovals),
+                                                  uncertain: uncertainApprovals)
+        guard eligibility.isReady, let request = fresh.first(where: { $0.id == id }) else {
+            throw DaemonError(message: eligibility.message)
+        }
+        return (request, instance)
     }
 
     func refreshApprovals() { refresh([.approvals]) }

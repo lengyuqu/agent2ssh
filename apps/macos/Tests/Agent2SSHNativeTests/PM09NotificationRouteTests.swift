@@ -120,17 +120,59 @@ import UserNotifications
 
     // MARK: - Navigation only
 
-    /// The banner carries no category, no action and no payload: there is
-    /// nothing to tap but "open", so it cannot decide anything.
-    @Test func aBannerCannotCarryADecision() async throws {
+    @Test func aBannerCarriesOnlyItsIdentityAndForegroundReviewIntent() async throws {
         let (notifier, capture) = await ready()
+        let revision = UUID()
+        await notifier.notifyActivity(approvalEvent(host: "private-fixture"), revision: revision)
+        let request = try #require(capture.requests.first)
+        #expect(request.content.categoryIdentifier == SystemNotifier.approvalCategory)
+        #expect(request.content.userInfo as? [String: String] == ["agent2ssh.delivery-revision": revision.uuidString])
+        #expect(!request.content.body.contains("private-fixture"))
+        #expect(!request.content.body.contains("echo hi"))
+        let actions = SystemNotifier.approvalNotificationCategory().actions
+        #expect(actions.map(\.identifier) == [SystemNotifier.approveAction, SystemNotifier.rejectAction])
+        #expect(actions.allSatisfy { $0.options.contains([.foreground, .authenticationRequired]) })
+
+        notifier.route(tapped: request.identifier, action: UNNotificationDefaultActionIdentifier,
+                       deliveryRevision: revision, category: request.content.categoryIdentifier)
+        #expect(notifier.takeRoute()?.decision == nil)
+
+        notifier.route(tapped: request.identifier, action: SystemNotifier.rejectAction,
+                       deliveryRevision: revision, category: request.content.categoryIdentifier)
+        let intent = try #require(notifier.takeRoute())
+        #expect(intent.id == "request42")
+        #expect(intent.revision == revision)
+        #expect(intent.decision == .reject)
+
+        notifier.route(tapped: request.identifier, action: SystemNotifier.rejectAction,
+                       deliveryRevision: revision, category: request.content.categoryIdentifier)
+        #expect(notifier.takeRoute() == nil)
+    }
+
+    @Test func aStaleCallbackKeepsItsDeliveryRevisionEvenAfterTheIDIsReused() async throws {
+        let (notifier, capture) = await ready()
+        let old = UUID()
+        await notifier.notifyActivity(approvalEvent(), revision: old)
+        let request = try #require(capture.requests.first)
+        notifier.resetDelivery()
         await notifier.notifyActivity(approvalEvent(), revision: UUID())
+        notifier.route(tapped: request.identifier, action: SystemNotifier.approveAction,
+                       deliveryRevision: old, category: request.content.categoryIdentifier)
+        let intent = try #require(notifier.takeRoute())
+        #expect(intent.revision == old)
+        #expect(intent.host == nil)
+        #expect(intent.decision == .approve)
+    }
+
+    @Test func anOlderDaemonDeliversNavigationWithoutShortcuts() async throws {
+        let (notifier, capture) = await ready()
+        let revision = UUID()
+        await notifier.notifyActivity(approvalEvent(), revision: revision, supportsActions: false)
         let request = try #require(capture.requests.first)
         #expect(request.content.categoryIdentifier.isEmpty)
-        #expect(request.content.userInfo.isEmpty)
-        #expect(request.content.body.contains("poc"))
-        // The command is not in the banner: a lock screen is not a place for it.
-        #expect(!request.content.body.contains("echo hi"))
+        notifier.route(tapped: request.identifier, action: SystemNotifier.approveAction,
+                       deliveryRevision: revision, category: request.content.categoryIdentifier)
+        #expect(notifier.takeRoute() == nil)
     }
 
     /// Only events the attention rule flags are eligible, and an approval
