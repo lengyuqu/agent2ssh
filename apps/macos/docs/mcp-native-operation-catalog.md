@@ -6,7 +6,7 @@
 
 在 `ssh_sftp_read` 或 `ssh_sftp_write` 后可用一个空格跟远端绝对路径，保留路径的大小写与内含空格。后台任务查询及停止入口可附完整 ID 进行只读定位。会话工具可按入口附会话 ID 或创建目标。常规搜索支持工具名和中英文关键词。
 
-Base64 走本地注册 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sftp.content.bound_route`，上限 5 MiB。目标不存在时可独占创建。替换和追加从同目标的完整读取获取摘要。写入确认展示主机、原路径、变更类型、输入与预期文件的字节数和摘要。结果未知时可以只读核对原目标。M5-05 的远程来源工作流使用独立服务上下文。
+Base64 走当前服务 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sftp.content.bound_route`，上限 5 MiB。目标不存在时可独占创建。替换和追加从同目标的完整读取获取摘要。写入确认展示主机、原路径、变更类型、输入与预期文件的字节数和摘要。结果未知时可以只读核对原目标。远程工作流使用独立服务上下文，需额外支持 remote.workflow.advanced。
 
 | MCP 工具 | 工具组 | 原生覆盖 | 可达操作或边界 |
 | --- | --- | --- | --- |
@@ -22,12 +22,12 @@ Base64 走本地注册 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_task_result` | `core` | 专用 | 任务 → 后台执行 → 任务详情，查看完成结果。 |
 | `ssh_exec_multi` | `core` | 专用 | 执行窗口直达批量执行。 |
 | `ssh_ping` | `core` | 专用 | 执行窗口直达连通性检查。 |
-| `ssh_risk_check` | `core` | 仅导航 | 执行窗口显示草稿风险与策略；独立请求参数在协议层。 |
+| `ssh_risk_check` | `core` | 专用 | 独立命令风险检查窗口，可指定主机，检查不会运行命令。 |
 | `ssh_audit` | `core` | 专用 | 审计页查询与筛选。 |
 | `ssh_sftp_read` | `core` | 专用 | Base64 窗口完整读取、分段、翻页及尾部刷新。 |
 | `ssh_sftp_write` | `core` | 专用 | Base64 窗口独占新建、替换和追加，预览后确认。 |
 | `ssh_sftp_ls` | `core` | 专用 | 终端文件面板远端列表。 |
-| `ssh_sftp_stat` | `core` | 仅导航 | 终端文件行显示类型、大小和时间，高级文件菜单按能力显示其他字段。 |
+| `ssh_sftp_stat` | `core` | 专用 | 远端文件属性，可定位路径并显式读取。 |
 | `ssh_sftp_mkdir` | `core` | 专用 | 终端文件面板新建文件夹。 |
 | `ssh_sftp_rename` | `core` | 专用 | 终端文件行重命名。 |
 | `ssh_sftp_rm` | `core` | 专用 | 终端文件行删除确认。 |
@@ -38,17 +38,17 @@ Base64 走本地注册 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_session_read` | `core` | 专用 | M5-04 持久终端详情确认消费读取，面板只选中会话。 |
 | `ssh_session_close` | `core` | 专用 | M5-04 持久终端详情确认关闭。 |
 | `ssh_session_list` | `core` | 专用 | 活动 → 会话 → 持久终端。 |
-| `ssh_connect` | `core` | 仅导航 | 主机栏或拓扑的交互连接，MCP 保持连接生命周期由协议层控制。 |
-| `ssh_disconnect` | `core` | 仅导航 | 主机栏或拓扑的连接操作，MCP 保持连接按其协议关闭。 |
+| `ssh_connect` | `core` | 仅导航 | 按别名定位主机栏，手动保持连接。 |
+| `ssh_disconnect` | `core` | 仅导航 | 按别名定位主机栏，手动断开保持连接。 |
 | `ssh_connection_status` | `core` | 专用 | 拓扑详情和连接诊断显示实际状态。 |
-| `local_exec` | `core` | 专用 | 执行窗口本机或命名环境的单机执行。 |
+| `local_exec` | `core` | 专用 | 执行窗口单次运行，支持本机环境和可捕获的容器目标。 |
 | `resident_session_open` | `core` | 专用 | M5-04 新建常驻 Shell 表单，面板只预填环境。 |
 | `resident_session_exec` | `core` | 专用 | M5-04 常驻 Shell 详情确认命令后执行。 |
 | `resident_session_close` | `core` | 专用 | M5-04 常驻 Shell 详情确认关闭。 |
 | `ssh_exec_compare` | `ops` | 专用 | 批量执行的结果对比。 |
 | `ssh_preview_exec` | `ops` | 专用 | 执行窗口的风险与策略视图预演当前草稿。 |
 | `ssh_task_start_multi` | `ops` | 专用 | 批量执行 → 后台执行 → 确认启动。 |
-| `ssh_transfer` | `ops` | 专用 | 任务的文件传输分段查看状态、取消和续传，从终端文件面板发起。 |
+| `ssh_transfer` | `ops` | 专用 | 查看状态、暂停和继续。远程服务窗口提供跨 SSH 主机的托管任务。 |
 | `ssh_session_usage` | `ops` | 专用 | M5-04 活动 → 会话 → 占用。 |
 | `ssh_sftp_batch` | `ops` | 专用 | 有序混合批次的预览、执行、遇错停止与回执查询。 |
 | `ssh_sftp_file` | `ops` | 专用 | 文件面板和有序批次提供权限、路径、链接、搜索及 SHA-256 校验。 |
@@ -60,7 +60,7 @@ Base64 走本地注册 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_forward_remove` | `ops` | 专用 | 隧道规则菜单手动删除。 |
 | `ssh_playbook_save` | `ops` | 专用 | Playbooks 编辑定义并保存。 |
 | `ssh_playbook_delete` | `ops` | 专用 | Playbooks 选定定义并确认删除。 |
-| `ssh_snippet_run` | `ops` | 专用 | 命令片段设置 → 参数执行 → 单主机预览和执行。 |
+| `ssh_snippet_run` | `ops` | 专用 | 按完整名称打开片段，选择多台主机、预览、逐项查看结果及重新预览失败项。 |
 | `ssh_playbook_list` | `ops` | 专用 | Playbooks 窗口定义列表。 |
 | `ssh_playbook_run` | `ops` | 专用 | Playbooks 选择剧本与主机后执行。 |
 | `ssh_playbook_status` | `ops` | 专用 | 任务 → 剧本运行，选中运行显示结果与事件。 |
@@ -71,10 +71,10 @@ Base64 走本地注册 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `containers_start_service` | `ops` | 专用 | 活动 → 容器，手动启动有对应能力的运行时。 |
 | `ssh_list_daemons` | `admin` | 专用 | 设置 → 远程服务，列出本地和已登记服务。 |
 | `ssh_import_config` | `admin` | 专用 | 导入窗口预览 OpenSSH 配置后导入。 |
-| `ssh_remove_host` | `admin` | 仅导航 | 面板列出说明，主机栏右键进入独立确认。 |
+| `ssh_remove_host` | `admin` | 仅导航 | 输入完整别名定位主机，另行确认删除。 |
 | `ssh_gate_status` | `admin` | 专用 | 概览和顶部执行门禁状态。 |
 | `ssh_approval_list` | `admin` | 专用 | 概览与审批侧栏。 |
-| `ssh_approval_respond` | `admin` | 仅导航 | 面板列出说明，审批侧栏逐条人工处理。 |
+| `ssh_approval_respond` | `admin` | 仅导航 | 定位审批栏或指定请求，人工核对后决定。 |
 | `ssh_approval_policies_list` | `admin` | 专用 | 设置 → 审阅 → 审批策略，可编辑和确认保存。 |
 | `ssh_approval_check` | `admin` | 专用 | 设置 → 审阅，用当前草稿进行匹配测试。 |
 | `ssh_webhook_config` | `admin` | 专用 | 设置 → 通知，编辑和保存。 |
@@ -97,11 +97,11 @@ Base64 走本地注册 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_algo_prefs_set` | `rules` | 专用 | 设置 → 连接，保存算法偏好。 |
 | `ssh_algo_prefs_clear` | `rules` | 专用 | 设置 → 连接，清除算法偏好。 |
 | `ssh_audit_export` | `diagnostics` | 专用 | 审计 → 导出，保留范围及保存确认。 |
-| `ssh_doctor` | `diagnostics` | 仅导航 | 服务监控的诊断页及诊断报告提供产品状态；CLI 诊断结果保持文本形式。 |
+| `ssh_doctor` | `diagnostics` | 专用 | 服务监控 → 诊断，运行 CLI Doctor，查看完整结果或复制状态摘要。 |
 | `ssh_metrics` | `diagnostics` | 专用 | 服务监控 → 运行指标，可比较已登记服务。 |
 | `ssh_metrics_trend` | `diagnostics` | 专用 | 服务监控 → 指标趋势，选择窗口与粒度。 |
-| `ssh_health_snapshot` | `diagnostics` | 专用 | 服务监控 → 健康快照，读取最近一次采集结果。 |
-| `ssh_daemon_diagnose` | `diagnostics` | 仅导航 | 设置远程服务可按服务刷新，结构化诊断由协议返回。 |
+| `ssh_health_snapshot` | `diagnostics` | 专用 | 服务监控 → 健康快照，可读缓存或指定主机与超时后确认采集。 |
+| `ssh_daemon_diagnose` | `diagnostics` | 专用 | 服务监控 → 诊断或设置 → 远程服务，对所选服务运行检查。 |
 | `ssh_daemon_version_check` | `diagnostics` | 仅导航 | 设置远程服务展示本地及对端版本，结构化兼容性结果由协议返回。 |
 | `ssh_daemons_view` | `diagnostics` | 专用 | 设置 → 远程服务，查看本地和远程服务摘要。 |
 | `ssh_events_subscribe` | `diagnostics` | 协议 | 活动 → 事件显示实时流，协议游标按客户端会话维护。 |

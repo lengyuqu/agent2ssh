@@ -14,6 +14,7 @@ struct ApprovalReviewSettingsView: View {
                 }
             }
             .padding(10)
+            .disabled(workspace.approvalPolicies.editor != nil)
             switch workspace.approvalPolicies.tab {
             case .mode:
                 if workspace.supports(.approvalMode) || !workspace.available {
@@ -51,7 +52,27 @@ private struct ApprovalPolicyListView: View {
     private var target: ApprovalPolicyTarget? { workspace.approvalPolicyTarget }
     private var canEdit: Bool { store.canEdit(target) }
 
+    // Keep incomplete forms in the settings window so AppKit can still
+    // offer the normal Quit / Keep / Discard choices while editing.
     var body: some View {
+        if let original = store.editor {
+            let draft = Binding(get: { store.editor ?? original }, set: { value in
+                if store.editor?.id == original.id { store.editor = value }
+            })
+            ApprovalPolicyRuleEditor(draft: draft, status: store.status, canApply: { !store.busy }) { rule in
+                guard store.editor?.id == original.id else { return }
+                store.update(rule, id: original.rowID)
+                store.editor = nil
+            } cancel: {
+                store.editor = nil
+            }
+            .id(original.id)
+        } else {
+            listContent
+        }
+    }
+
+    private var listContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
             if let snapshot = store.snapshot {
@@ -92,19 +113,6 @@ private struct ApprovalPolicyListView: View {
             }
         }
         .padding(16)
-        .sheet(item: Binding(get: { store.editor }, set: { _ in })) { original in
-            let draft = Binding(get: { store.editor ?? original }, set: { value in
-                if store.editor?.id == original.id { store.editor = value }
-            })
-            ApprovalPolicyRuleEditor(draft: draft, status: store.status, canApply: { !store.busy }) { rule in
-                guard store.editor?.id == original.id else { return }
-                store.update(rule, id: original.rowID)
-                store.editor = nil
-            } cancel: {
-                store.editor = nil
-            }
-            .interactiveDismissDisabled()
-        }
         .sheet(isPresented: Binding(get: { store.pending != nil },
                                     set: { if !$0 { store.cancelPlan() } })) {
             if let plan = store.pending { saveReview(plan) }
@@ -335,39 +343,7 @@ private struct ApprovalPolicyRuleEditor: View {
             }
             .padding(16)
         }
-        .frame(width: 515, height: 560)
-        .background(ApprovalDraftQuitHook())
-    }
-}
-
-/// AppKit disables the app menu's Quit item while a sheet is open. A rule
-/// draft can be incomplete (even invalid), so asking the user to apply it
-/// or cancel before quitting would lose the form the recovery store protects.
-private struct ApprovalDraftQuitHook: NSViewRepresentable {
-    func makeNSView(context: Context) -> Hook { Hook() }
-    func updateNSView(_ view: Hook, context: Context) {}
-    static func dismantleNSView(_ view: Hook, coordinator: ()) { view.stop() }
-
-    final class Hook: NSView {
-        private var monitor: Any?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            stop()
-            guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let window = self?.window, window.isKeyWindow, event.window === window,
-                      event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
-                      event.charactersIgnoringModifiers?.lowercased() == "q" else { return event }
-                if !event.isARepeat { NSApp.terminate(nil) }
-                return nil
-            }
-        }
-
-        func stop() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
