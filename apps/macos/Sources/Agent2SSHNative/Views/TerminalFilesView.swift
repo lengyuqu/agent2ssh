@@ -178,7 +178,10 @@ struct TerminalFilesView: View {
                         .onTapGesture { closePreview() }
                     FilePreviewView(request: request, content: files.preview.content,
                                     loading: files.preview.loading, detail: files.preview.detail,
-                                    close: { _ = closePreview() })
+                                    clipboard: workspace.clipboard, reportCopy: { message, isError in
+                                        if isError { workspace.noteError(message) }
+                                        else { workspace.noteAction(message) }
+                                    }, close: { _ = closePreview() })
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(.background)
                         .padding(6)
