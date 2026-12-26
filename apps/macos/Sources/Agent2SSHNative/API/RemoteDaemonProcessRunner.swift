@@ -8,11 +8,29 @@ struct RemoteDaemonProcessResult: Sendable {
 }
 
 struct RemoteDaemonProcessRunner: Sendable {
-    let run: @Sendable (URL, [String], [String: String], TimeInterval) throws -> RemoteDaemonProcessResult
+    private let perform: @Sendable (URL, [String], [String: String], TimeInterval, Data?) throws
+        -> RemoteDaemonProcessResult
+
+    init(_ run: @escaping @Sendable (URL, [String], [String: String], TimeInterval) throws
+         -> RemoteDaemonProcessResult) {
+        perform = { executable, arguments, environment, timeout, _ in
+            try run(executable, arguments, environment, timeout)
+        }
+    }
+
+    init(withInput: @escaping @Sendable (URL, [String], [String: String], TimeInterval, Data?) throws
+         -> RemoteDaemonProcessResult) {
+        perform = withInput
+    }
+
+    func run(_ executable: URL, _ arguments: [String], _ environment: [String: String],
+             _ timeout: TimeInterval, input: Data? = nil) throws -> RemoteDaemonProcessResult {
+        try perform(executable, arguments, environment, timeout, input)
+    }
 
     // Use separate bounded drains so either stream can be noisy without
     // blocking the helper or writing its diagnostics to a named file.
-    static let live = Self { executable, arguments, environment, timeout in
+    static let live = Self(withInput: { executable, arguments, environment, timeout, input in
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw RemoteDaemonIssue.missingHelper
         }
@@ -20,7 +38,16 @@ struct RemoteDaemonProcessRunner: Sendable {
         process.executableURL = executable
         process.arguments = arguments
         process.environment = environment
-        process.standardInput = FileHandle.nullDevice
+        let inputPipe = input.map { _ in Pipe() }
+        if let inputPipe {
+            let writer = inputPipe.fileHandleForWriting
+            guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                throw RemoteDaemonIssue.missingHelper
+            }
+            process.standardInput = inputPipe
+        } else {
+            process.standardInput = FileHandle.nullDevice
+        }
         let stdout = Pipe()
         let stderr = Pipe()
         process.standardOutput = stdout
@@ -34,6 +61,13 @@ struct RemoteDaemonProcessRunner: Sendable {
             throw RemoteDaemonIssue.missingHelper
         }
 
+        if let inputPipe, let input {
+            let writer = inputPipe.fileHandleForWriting
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { try? writer.close() }
+                try? writer.write(contentsOf: input)
+            }
+        }
         let output = RemoteDaemonPipeCapture(stdout, limit: 8 * 1024 * 1024)
         let errors = RemoteDaemonPipeCapture(stderr, limit: 1024 * 1024)
         if termination.wait(timeout: .now() + timeout) == .timedOut {
@@ -48,7 +82,7 @@ struct RemoteDaemonProcessRunner: Sendable {
             throw RemoteDaemonIssue.unavailable
         }
         return RemoteDaemonProcessResult(exitStatus: process.terminationStatus, stdout: out, stderr: err)
-    }
+    })
 }
 
 private final class RemoteDaemonPipeCapture: @unchecked Sendable {

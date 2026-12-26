@@ -59,6 +59,7 @@ private struct RemoteDaemonPanel: View {
 
     @Environment(\.dismiss) private var dismiss
     @Bindable var store: RemoteDaemonPanelStore
+    @State private var registry = RemoteRegistryStore()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -69,20 +70,22 @@ private struct RemoteDaemonPanel: View {
                 Button(L("刷新服务"), systemImage: "arrow.clockwise") {
                     Task { await store.read(.catalog) }
                 }
-                .disabled(store.reading != nil)
+                .disabled(store.reading != nil || registry.busy)
                 .accessibilityIdentifier("remote-daemon-refresh")
                 Button(L("关闭")) { dismiss() }
-                    .disabled(store.busy)
+                    .disabled(store.busy || registry.busy)
             }
             .padding(16)
             Divider()
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        services
+                        services.disabled(registry.busy)
+                        RemoteRegistryManagementView(registry: registry, onChange: { store.invalidateRegistry() })
+                            .disabled(store.busy)
                         if let service = store.service {
-                            remoteDetails(service)
-                            execution(service)
+                            remoteDetails(service).disabled(registry.busy)
+                            execution(service).disabled(registry.busy)
                         }
                         if store.busy { executionProgress.id(Section.progress) }
                         if let receipt = store.receipt { result(receipt).id(Section.receipt) }
@@ -111,7 +114,7 @@ private struct RemoteDaemonPanel: View {
             }
         }
         .frame(minWidth: 620, idealWidth: 680, minHeight: 500, idealHeight: 620)
-        .interactiveDismissDisabled(store.busy)
+        .interactiveDismissDisabled(store.busy || registry.busy)
         .task(id: store.pending?.id) {
             guard let id = store.pending?.id else { return }
             while !Task.isCancelled, store.pending?.id == id {

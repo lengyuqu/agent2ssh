@@ -197,6 +197,12 @@ final class RemoteDaemonPanelStore {
         }
     }
 
+    func invalidateRegistry() {
+        catalog = nil
+        clearServiceData()
+        error = nil
+    }
+
     private func invalidatePreview() {
         selectionEpoch = UUID()
         pending = nil

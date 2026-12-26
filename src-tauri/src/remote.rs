@@ -197,6 +197,243 @@ fn validate_remotes(remotes: &[RemoteDaemon]) -> Result<()> {
     Ok(())
 }
 
+/// A redacted, offline view used by local registry editors. The endpoint is
+/// intentionally an origin: existing URLs may carry credentials in their path,
+/// query, or user info. An untouched URL is preserved by the apply operation.
+#[derive(Serialize)]
+pub struct RemoteRegistryEntry {
+    alias: String,
+    origin: Option<String>,
+    credential: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct RemoteRegistrySnapshot {
+    revision: String,
+    entries: Vec<RemoteRegistryEntry>,
+}
+
+#[derive(Deserialize)]
+pub struct RemoteRegistryEdit {
+    expected_revision: String,
+    #[serde(flatten)]
+    change: RemoteRegistryChange,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+enum RemoteRegistryChange {
+    Add {
+        alias: String,
+        url: String,
+        credential: RemoteRegistryCredential,
+    },
+    Edit {
+        original_alias: String,
+        alias: String,
+        url: Option<String>,
+        credential: RemoteRegistryCredential,
+    },
+    Delete {
+        alias: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+enum RemoteRegistryCredential {
+    Keep,
+    Token { token: String },
+    Environment { variable: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteRegistryError {
+    Unreadable,
+    Changed,
+    Duplicate,
+    Invalid,
+    WriteFailed,
+}
+
+fn registry_data(path: &std::path::Path) -> Result<Option<Vec<u8>>, RemoteRegistryError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => std::fs::read(path)
+            .map(Some)
+            .map_err(|_| RemoteRegistryError::Unreadable),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err(RemoteRegistryError::Unreadable),
+    }
+}
+
+fn registry_revision(path: &std::path::Path, data: Option<&[u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    let directory = path.parent().expect("registry path has a parent");
+    let directory = directory
+        .canonicalize()
+        .unwrap_or_else(|_| directory.to_path_buf());
+    let mut hash = Sha256::new();
+    hash.update(directory.as_os_str().as_encoded_bytes());
+    hash.update([0, u8::from(data.is_some())]);
+    hash.update(data.unwrap_or_default());
+    hex::encode(hash.finalize())
+}
+
+fn parse_registry(data: Option<&[u8]>) -> Result<toml::Table, RemoteRegistryError> {
+    let raw = std::str::from_utf8(data.unwrap_or_default())
+        .map_err(|_| RemoteRegistryError::Unreadable)?;
+    let document: toml::Table = toml::from_str(raw).map_err(|_| RemoteRegistryError::Unreadable)?;
+    let known: RemotesFile = document
+        .clone()
+        .try_into()
+        .map_err(|_| RemoteRegistryError::Unreadable)?;
+    validate_remotes(&known.remotes).map_err(|_| RemoteRegistryError::Unreadable)?;
+    Ok(document)
+}
+
+pub fn remote_registry_snapshot() -> Result<RemoteRegistrySnapshot, RemoteRegistryError> {
+    let path = config_dir()
+        .map_err(|_| RemoteRegistryError::Unreadable)?
+        .join("remotes.toml");
+    let data = registry_data(&path)?;
+    let document = parse_registry(data.as_deref())?;
+    let known: RemotesFile = document
+        .try_into()
+        .map_err(|_| RemoteRegistryError::Unreadable)?;
+    let entries = known
+        .remotes
+        .into_iter()
+        .map(|remote| RemoteRegistryEntry {
+            alias: remote.alias,
+            origin: reqwest::Url::parse(&remote.url)
+                .ok()
+                .map(|url| url.origin().ascii_serialization()),
+            credential: if remote.token_env.is_some() {
+                "environment"
+            } else {
+                "token"
+            },
+        })
+        .collect();
+    Ok(RemoteRegistrySnapshot {
+        revision: registry_revision(&path, data.as_deref()),
+        entries,
+    })
+}
+
+pub fn edit_remote_registry(edit: RemoteRegistryEdit) -> Result<(), RemoteRegistryError> {
+    let path = config_dir()
+        .map_err(|_| RemoteRegistryError::Unreadable)?
+        .join("remotes.toml");
+    let _lock = crate::store::lock_config_file(".remotes.lock")
+        .map_err(|_| RemoteRegistryError::WriteFailed)?;
+    let data = registry_data(&path)?;
+    if registry_revision(&path, data.as_deref()) != edit.expected_revision {
+        return Err(RemoteRegistryError::Changed);
+    }
+    let mut document = parse_registry(data.as_deref())?;
+    let entries = document
+        .entry("remotes")
+        .or_insert_with(|| toml::Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or(RemoteRegistryError::Unreadable)?;
+    let find = |alias: &str| {
+        entries
+            .iter()
+            .position(|entry| entry.get("alias").and_then(toml::Value::as_str) == Some(alias))
+    };
+    match edit.change {
+        RemoteRegistryChange::Add {
+            alias,
+            url,
+            credential,
+        } => {
+            if find(&alias).is_some() {
+                return Err(RemoteRegistryError::Duplicate);
+            }
+            let mut entry = toml::Table::new();
+            update_registry_entry(&mut entry, alias, Some(url), credential)?;
+            entries.push(toml::Value::Table(entry));
+        }
+        RemoteRegistryChange::Edit {
+            original_alias,
+            alias,
+            url,
+            credential,
+        } => {
+            let index = find(&original_alias).ok_or(RemoteRegistryError::Changed)?;
+            if alias != original_alias && find(&alias).is_some() {
+                return Err(RemoteRegistryError::Duplicate);
+            }
+            let entry = entries[index]
+                .as_table_mut()
+                .ok_or(RemoteRegistryError::Unreadable)?;
+            update_registry_entry(entry, alias, url, credential)?;
+        }
+        RemoteRegistryChange::Delete { alias } => {
+            let index = find(&alias).ok_or(RemoteRegistryError::Changed)?;
+            entries.remove(index);
+        }
+    }
+    let known: RemotesFile = document
+        .clone()
+        .try_into()
+        .map_err(|_| RemoteRegistryError::Invalid)?;
+    validate_remotes(&known.remotes).map_err(|_| RemoteRegistryError::Invalid)?;
+    let encoded = toml::to_string_pretty(&document).map_err(|_| RemoteRegistryError::Invalid)?;
+    let latest = registry_data(&path)?;
+    if registry_revision(&path, latest.as_deref()) != edit.expected_revision {
+        return Err(RemoteRegistryError::Changed);
+    }
+    crate::store::write_private_text(&path, &encoded).map_err(|_| RemoteRegistryError::WriteFailed)
+}
+
+fn update_registry_entry(
+    entry: &mut toml::Table,
+    alias: String,
+    url: Option<String>,
+    credential: RemoteRegistryCredential,
+) -> Result<(), RemoteRegistryError> {
+    if alias.trim().is_empty() || alias == "localhost" || alias.chars().any(char::is_control) {
+        return Err(RemoteRegistryError::Invalid);
+    }
+    entry.insert("alias".into(), alias.into());
+    if let Some(url) = url {
+        let parsed = reqwest::Url::parse(&url).map_err(|_| RemoteRegistryError::Invalid)?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || parsed.host().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(RemoteRegistryError::Invalid);
+        }
+        entry.insert("url".into(), url.into());
+    }
+    match credential {
+        RemoteRegistryCredential::Keep => {}
+        RemoteRegistryCredential::Token { token } => {
+            if token.trim().is_empty() || token.chars().any(char::is_control) {
+                return Err(RemoteRegistryError::Invalid);
+            }
+            entry.remove("token_env");
+            entry.insert("token".into(), token.into());
+        }
+        RemoteRegistryCredential::Environment { variable } => {
+            if variable.is_empty()
+                || variable.contains('=')
+                || variable.chars().any(char::is_control)
+            {
+                return Err(RemoteRegistryError::Invalid);
+            }
+            entry.insert("token_env".into(), variable.into());
+        }
+    }
+    Ok(())
+}
+
 static SCOPED_TOKENS_CACHE: crate::config_cache::ConfigCache<Vec<ScopedDaemonToken>> =
     crate::config_cache::ConfigCache::new();
 

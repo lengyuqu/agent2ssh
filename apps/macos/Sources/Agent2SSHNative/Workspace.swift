@@ -395,8 +395,7 @@ final class Workspace {
     }
 
     /// Diagnostics → 启动本地服务: explicitly ask the daemon CLI to start a
-    /// local daemon if none is running. There is intentionally no stop or
-    /// restart control: this app does not own the shared daemon's lifecycle.
+    /// local daemon if none is running.
     func startLocalDaemon() async {
         guard !lifecycleBusy else { return }
         if available {
@@ -424,6 +423,27 @@ final class Workspace {
         } catch {
             recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
             lifecycleError = L("启动本地服务失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// Reconcile the observed result without starting a second process.
+    func reconcileLocalDaemonLifecycle(previousPID: Int, receipt: LocalDaemonReceipt) async {
+        switch receipt.outcome {
+        case .refused, .unknown: return
+        case .stopped, .stoppedStartFailed, .restarted: break
+        }
+        if daemonPID == previousPID {
+            available = false
+            daemonHealth = nil
+            eventStreamOnline = false
+            hostsLoaded = false
+            invalidateInFlight()
+            tabs.endAll()
+        }
+        if receipt.status?.binding != nil, !available {
+            await rediscoverDaemon()
+        } else if !available {
+            status = receipt.outcome.message
         }
     }
 
