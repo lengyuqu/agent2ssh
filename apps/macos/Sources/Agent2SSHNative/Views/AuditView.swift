@@ -249,10 +249,11 @@ struct AuditView: View {
     private func actionsBar(rows: [AuditEntry], matches: [AuditEntry], width contentWidth: CGFloat) -> some View {
         let selected = AuditSelection.selectedRows(matches, resultFilter: "", ids: selection)
         let allSelected = AuditSelection.allSelected(rows, resultFilter: "", ids: selection)
+        let hiddenCount = selected.count - rows.lazy.filter { selection.contains($0.id) }.count
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
                 columnsMenu
-                Button(allSelected ? L("取消全选") : L("全选当前可见")) {
+                Button(allSelected ? L("取消选择当前可见") : L("全选当前可见")) {
                     AuditSelection.toggleAll(&selection, rows: rows, resultFilter: "")
                     if selection.isEmpty {
                         detailID = nil
@@ -277,11 +278,20 @@ struct AuditView: View {
                         .accessibilityIdentifier("audit-export-busy")
                 }
                 Spacer(minLength: 4)
+                if !selected.isEmpty {
+                    Button(L("清除全部选择")) { resetSelection() }
+                        .accessibilityIdentifier("audit-clear-selection")
+                }
                 Text(L("已选 \(selected.count) 条"))
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("audit-selection-summary")
             }
             .buttonStyle(.borderless).font(.caption)
+            if hiddenCount > 0 {
+                Text(L("另有 \(hiddenCount) 条已选记录未显示，复制或导出所选时也会包含。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("audit-selection-hidden")
+            }
             let query = workspace.review.auditSampleQuery ?? workspace.review.auditQuery
             Text(L("已应用的服务端条件：\(AuditAppliedScope.summary(query))"))
                 .font(.caption2).foregroundStyle(.secondary)

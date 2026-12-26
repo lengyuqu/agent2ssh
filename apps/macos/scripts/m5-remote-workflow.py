@@ -10,9 +10,13 @@ import hashlib
 import json
 from pathlib import Path
 import secrets
+import selectors
 import shlex
+import socket
+import socketserver
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from urllib.error import HTTPError
@@ -276,15 +280,106 @@ def workflow(local, peer):
     print("PASS replaced instance and removed registration, no stale or fallback execution")
 
 
+@contextmanager
+def loopback_connect_proxy(peer):
+    expected = f"127.0.0.1:{peer.ssh_port}".encode()
+    requests = []
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            method, target, _ = self.rfile.readline(4096).rstrip().split(b" ", 2)
+            if method != b"CONNECT" or target != expected:
+                return
+            while self.rfile.readline(4096) not in (b"\r\n", b"", b"\n"):
+                pass
+            requests.append(target)
+            with socket.create_connection(("127.0.0.1", peer.ssh_port), timeout=4) as remote:
+                remote.settimeout(None)
+                self.connection.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                with selectors.DefaultSelector() as ready:
+                    ready.register(remote, selectors.EVENT_READ, self.connection)
+                    ready.register(self.connection, selectors.EVENT_READ, remote)
+                    while True:
+                        for event, _ in ready.select():
+                            content = event.fileobj.recv(65536)
+                            if not content:
+                                return
+                            event.data.sendall(content)
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            path = peer.profile / "hosts.json"
+            config = json.loads(path.read_text())
+            host = next(host for host in config["hosts"] if host["name"] == "poc-b")
+            host["proxy_id"] = "fixture-connect"
+            config["proxies"] = [{
+                "id": "fixture-connect", "name": "Loopback test proxy",
+                "protocol": "http", "host": "127.0.0.1", "port": server.server_address[1],
+            }]
+            path.write_text(json.dumps(config))
+            yield requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def refuse_stale_proxy_route(local, peer):
+    registry = subprocess.run(
+        [local.helpers / "agent2ssh", "daemon", "registry", "list"],
+        env=local.env, check=True, capture_output=True,
+    )
+    revision = json.loads(registry.stdout)["snapshot"]["revision"]
+    binding = local.request("/remote-workflow/bind", {"alias": "qa-peer", "registry": revision})
+    instance = binding["health"]["instance_id"]
+    prefix = f"/remote-workflow/qa-peer/{revision}/{instance}"
+    route = next(route for route in binding["routes"] if route["host"] == "poc-b")
+    assert route["proxies"][0]["name"] == "Loopback test proxy"
+
+    path = peer.profile / "hosts.json"
+    current = path.read_text()
+    updated = json.loads(current)
+    updated["proxies"][0]["port"] += 1
+    path.write_text(json.dumps(updated))
+    try:
+        local.request(prefix + "/tasks/multi", {
+            "hosts": ["poc-b"], "command": "echo wrong-route >> events",
+            "expected_routes": [{"profiles": route["profiles"], "proxies": route["proxies"]}],
+        }, status=409)
+        assert not peer.markers(), "A mismatched route reached SSH"
+    finally:
+        path.write_text(current)
+    print("PASS changed remote proxy rejected a stale expectation before SSH dispatch")
+
+
+def swift_live(helpers):
+    with isolated_pair(helpers) as (local, peer), loopback_connect_proxy(peer) as proxied:
+        refuse_stale_proxy_route(local, peer)
+        env = local.env | {"AGENT2SSH_M5_05_FIXTURE": str(local.root.parent)}
+        subprocess.run([
+            "swift", "test", "--package-path", str(Path(__file__).resolve().parents[1]),
+            "--disable-automatic-resolution", "--jobs", "3",
+            "--filter", "RemoteWorkflowLiveTests",
+        ], env=env, timeout=600, check=True)
+        assert proxied, "Expected the Swift batch to use the registered HTTP proxy"
+        print(f"PASS peer SSH via HTTP CONNECT ({len(proxied)} connections)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, default=DEFAULT_APP)
     parser.add_argument("--helpers", type=Path, help="Directory containing matching daemon and CLI")
+    parser.add_argument("--swift-live", action="store_true",
+                        help="Also run the Swift client integration against a second isolated pair")
     args = parser.parse_args()
     helpers = (args.helpers or args.app / "Contents/Helpers").resolve()
     with isolated_pair(helpers) as (local, peer):
         verify_pair(local, peer)
         workflow(local, peer)
+    if args.swift_live:
+        swift_live(helpers)
 
 
 if __name__ == "__main__":

@@ -777,15 +777,12 @@ screenshot("08-audit-select-all-visible")
 choosePicker(id: "audit-result-filter", option: "全部")
 waitTextGone("audit-result-filter-note", contains: "本地样本筛选")
 _ = waitText("audit-status", contains: "显示 \(defaultShown)", timeout: 10)
-// Current selection still contains the visible error rows; click "全选当前可见"
-// until the summary says none selected, then select exactly three rows.
+// Some selected IDs can now be below the first page. Clearing the entire
+// selection must also clear them without changing the active filters.
 report["selectionAfterClearFilter"] = textByID("audit-selection-summary")
-for _ in 0..<3 {
-    if textByID("audit-selection-summary").contains("已选 0 条") { break }
-    press(byID("audit-select-all"))
-    Thread.sleep(forTimeInterval: 0.3)
-}
-report["selectionCleared"] = textByID("audit-selection-summary")
+_ = byID("audit-selection-hidden")
+press(byID("audit-clear-selection"))
+report["selectionCleared"] = waitText("audit-selection-summary", contains: "已选 0 条", timeout: 8)
 selectRows([redactedID, sameTSID, multilineID])
 let selectionThree = waitText("audit-selection-summary", contains: "已选 3 条", timeout: 8)
 report["selectionThree"] = selectionThree

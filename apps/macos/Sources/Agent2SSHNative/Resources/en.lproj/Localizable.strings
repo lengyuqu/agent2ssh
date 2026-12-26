@@ -4171,3 +4171,6 @@
 "本机源文件已变化。请重新选择上传。" = "The local source file changed. Select it again to upload.";
 "请在所选远程服务核对并处理审批。" = "Review and handle the approval on the selected remote service.";
 "「%@」的远程 SSH 路由或访问范围已变化，请重新连接。" = "The remote SSH route or access scope for %@ changed. Reconnect to continue.";
+"清除全部选择" = "Clear selection";
+"取消选择当前可见" = "Deselect visible";
+"另有 %@ 条已选记录未显示，复制或导出所选时也会包含。" = "%@ selected records are off this page. Copy and export include them.";

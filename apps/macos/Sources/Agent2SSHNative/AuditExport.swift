@@ -255,8 +255,8 @@ enum AuditSelection {
         }
     }
 
-    /// Drop IDs that are no longer on screen (new query, local result filter or
-    /// a refreshed result set). Selection never carries hidden records.
+    /// Prune against the whole matching sample. Sorting or resizing the visible
+    /// page can hide a selection, but changing the query never carries it over.
     static func prune(_ ids: Set<String>, rows: [AuditEntry], resultFilter: String) -> Set<String> {
         let visibleIDs = Set(visibleRows(rows, resultFilter: resultFilter).map(\.id))
         return ids.intersection(visibleIDs)
