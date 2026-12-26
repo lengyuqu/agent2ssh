@@ -199,6 +199,80 @@ pub fn edit(expected_config: &Path, request: Request) -> Result<Snapshot, EditEr
     if !expected_config.is_absolute() || config != expected_config {
         return Err(EditError::ProfileChanged);
     }
+    edit_file(&config, request, None, false)
+}
+
+/// The peer can supply new values or refer to existing fields by name. Values
+/// already on the service are only read under the same edit/revision lock.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteEdit {
+    pub request: Request,
+    #[serde(default)]
+    retain_env: Vec<String>,
+    #[serde(default)]
+    retain_prelude: bool,
+}
+
+#[derive(Serialize)]
+pub struct RemoteSnapshot {
+    revision: String,
+    definitions: Vec<RemoteDefinition>,
+    diagnostic: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct RemoteDefinition {
+    #[serde(flatten)]
+    definition: RawEnvironment,
+    env_names: Vec<String>,
+    has_prelude: bool,
+}
+
+impl From<Snapshot> for RemoteSnapshot {
+    fn from(snapshot: Snapshot) -> Self {
+        Self {
+            revision: snapshot.revision,
+            diagnostic: snapshot.diagnostic,
+            definitions: snapshot
+                .definitions
+                .into_iter()
+                .map(|mut definition| {
+                    let env_names = definition.env.keys().cloned().collect();
+                    definition.env.clear();
+                    let has_prelude = definition.prelude.take().is_some();
+                    RemoteDefinition {
+                        definition,
+                        env_names,
+                        has_prelude,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+pub fn edit_remote(edit: Option<RemoteEdit>, preview: bool) -> Result<RemoteSnapshot, EditError> {
+    let config = store::config_dir()?
+        .canonicalize()
+        .context("could not resolve the configuration directory")?;
+    let (request, protected) = match edit {
+        Some(RemoteEdit {
+            request,
+            retain_env,
+            retain_prelude,
+        }) => (request, Some((retain_env, retain_prelude))),
+        None => (Request::Snapshot, None),
+    };
+    edit_file(&config, request, protected, preview).map(RemoteSnapshot::from)
+}
+
+fn edit_file(
+    config: &Path,
+    request: Request,
+    protected: Option<(Vec<String>, bool)>,
+    preview: bool,
+) -> Result<Snapshot, EditError> {
     let path = config.join(ENVIRONMENTS_FILE);
     if matches!(request, Request::Snapshot) {
         let text = read(&path)?;
@@ -223,19 +297,49 @@ pub fn edit(expected_config: &Path, request: Request) -> Result<Snapshot, EditEr
     match request {
         Request::Save {
             original_id,
-            definition,
+            mut definition,
             ..
         } => {
             // Use the execution registry's validator on the proposed fields.
             // Future metadata is left untouched and the runtime's existing
             // unknown-field diagnostic is preserved.
             let edited_id = definition.id.clone();
-            validate(definition.clone()).map_err(EditError::Invalid)?;
             let destination = find(&rows, &edited_id)?;
             let origin = match original_id {
                 Some(id) => Some(find(&rows, &id)?.ok_or(EditError::Conflict)?),
                 None => None,
             };
+            if let Some((names, retain_prelude)) = protected {
+                let original = origin.and_then(|index| rows.get(index));
+                for name in names {
+                    let existing = original
+                        .and_then(|table| table.get("env"))
+                        .and_then(Item::as_table_like)
+                        .and_then(|env| env.get(&name))
+                        .and_then(Item::as_str)
+                        .ok_or(EditError::Conflict)?;
+                    if definition.env.insert(name, existing.to_owned()).is_some() {
+                        return Err(EditError::Invalid(
+                            "Cannot set and retain the same variable".into(),
+                        ));
+                    }
+                }
+                if retain_prelude {
+                    if definition.prelude.is_some() {
+                        return Err(EditError::Invalid(
+                            "Cannot set and retain the prelude".into(),
+                        ));
+                    }
+                    definition.prelude = Some(
+                        original
+                            .and_then(|table| table.get("prelude"))
+                            .and_then(Item::as_str)
+                            .ok_or(EditError::Conflict)?
+                            .to_owned(),
+                    );
+                }
+            }
+            validate(definition.clone()).map_err(EditError::Invalid)?;
             if destination.is_some() && destination != origin {
                 return Err(EditError::Invalid(format!(
                     "environment '{edited_id}' already exists"
@@ -268,7 +372,7 @@ pub fn edit(expected_config: &Path, request: Request) -> Result<Snapshot, EditEr
     if read(&path)? != before {
         return Err(EditError::Conflict);
     }
-    if before.as_deref() != Some(after.as_str()) {
+    if !preview && before.as_deref() != Some(after.as_str()) {
         store::write_private_text(&path, &after)?;
     }
     Ok(result)
