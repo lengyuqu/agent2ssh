@@ -39,6 +39,9 @@ struct LocalDaemonLifecycleControls: View {
                 Text(L("\(status.state.label) · PID \(pid) · \(status.configDir)"))
                     .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     .accessibilityIdentifier("daemon-lifecycle-readback")
+                if status.state == .notRunning && !workspace.available {
+                    OfflineTokenRotationView().disabled(service.busy || workspace.lifecycleBusy)
+                }
                 if status.state == .stale {
                     Text(L("请核对进程状态，再使用 CLI 的 daemon clear-stale 处理旧记录。"))
                         .font(.caption).foregroundStyle(.orange)

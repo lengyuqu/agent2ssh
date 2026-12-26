@@ -9743,7 +9743,9 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    // Token
+    // Do not allow an offline rotation between token selection and PID
+    // publication. Release before any normal service traffic.
+    let token_guard = agent2ssh::store::lock_config_file(".daemon-token.lock")?;
     let token = load_or_create_daemon_token(&config_dir)?;
 
     // Claim the listening address before publishing a PID. A competing daemon
@@ -9768,6 +9770,7 @@ async fn main() -> anyhow::Result<()> {
         agent2ssh::daemon_control::publish_daemon_identity(std::process::id())?;
     #[cfg(all(not(windows), not(target_os = "macos")))]
     agent2ssh::daemon_control::write_daemon_pid(std::process::id())?;
+    drop(token_guard);
 
     let limits = load_execution_limits()?;
     // T2-16: Initialize the global prompt waiter for 2FA/OTP keyboard-interactive prompts
