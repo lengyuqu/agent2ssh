@@ -19,6 +19,7 @@ try
     CommandTests.Verify();
     B3ReviewTests.Verify();
     SnippetEditorTests.Verify();
+    OverviewTests.Verify();
     return 0;
 }
 catch (Exception error)

@@ -27,6 +27,8 @@ public sealed partial class MainWindow
         internal ReviewSnapshot? Snapshot;
         internal bool GateReadFailed;
         internal string? SnapshotError;
+        internal bool Unreachable;
+        internal DateTimeOffset? LastReadAt;
         internal bool Live, Gap, Reading;
         internal long Requested;
         internal DateTimeOffset NextRead;
@@ -107,6 +109,7 @@ public sealed partial class MainWindow
         configRefreshTimer?.Stop();
         review?.Dispose();
         review = null;
+        ResetOverview();
         ResetAttention();
         locatedApprovalId = pendingApprovalLocation = null;
         // The tool windows hold the old daemon client and previews bound to it.
@@ -334,6 +337,7 @@ public sealed partial class MainWindow
 
     private void TickReview()
     {
+        UpdateOverview();
         if (review is not { } connection)
         {
             if (DaemonDiscoveryPolicy.ShouldAutoRediscover(closed, everConnectedDaemon, client != null && review != null,
@@ -373,6 +377,8 @@ public sealed partial class MainWindow
                     connection.Snapshot = snapshot;
                     connection.GateReadFailed = false;
                     connection.SnapshotError = null;
+                    connection.Unreachable = false;
+                    connection.LastReadAt = DateTimeOffset.UtcNow;
                     ReconcileWrites(connection, snapshot);
                     if (changed)
                     {
@@ -390,7 +396,26 @@ public sealed partial class MainWindow
                 {
                     if (!IsCurrentReview(connection)) return;
                     if (request != connection.Requested) continue;
+                    bool unreachable = false;
+                    if (ex is OperationCanceledException or HttpRequestException
+                        {
+                            StatusCode: null or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout
+                        })
+                    {
+                        // A failed approvals/gate route can coexist with a healthy daemon.
+                        // Confirm transport failures separately using the same identity check.
+                        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        budget.CancelAfter(TimeSpan.FromSeconds(3));
+                        try { await connection.Client.Verify(budget.Token); }
+                        catch (Exception) when (ct.IsCancellationRequested) { return; }
+                        catch (Exception identity) when (IdentityFailure(identity)) { RediscoverReview(connection); return; }
+                        catch (Exception) { unreachable = true; }
+                    }
+                    if (!IsCurrentReview(connection)) return;
+                    if (request != connection.Requested) continue;
                     connection.SnapshotError = ex.Message;
+                    connection.Unreachable = unreachable;
+                    if (!unreachable) connection.LastReadAt = DateTimeOffset.UtcNow;
                     if (pendingApprovalLocation != null)
                     {
                         pendingApprovalLocation = null;
@@ -423,6 +448,7 @@ public sealed partial class MainWindow
 
     private void RenderReview()
     {
+        UpdateOverview();
         var connection = review;
         var gate = connection?.GateReadFailed == true ? null : connection?.Snapshot?.Gate;
         bool ready = gate != null && connection?.SnapshotError == null;
@@ -744,7 +770,9 @@ public sealed partial class MainWindow
     {
         // A Pivot reports the changed item as the event source, not the Pivot itself, so
         // comparing against ReviewTabs would drop every selection change and no page would load.
-        if (review is not { } connection || sender is not Pivot) return;
+        if (sender is not Pivot) return;
+        UpdateOverview();
+        if (review is not { } connection) return;
         if (ReviewTabs.SelectedIndex == ActivityPaneIndex) RenderEvents(connection);
         if (ReviewTabs.SelectedIndex == AuditPaneIndex) _ = ReadAudit(connection);
         if (ReviewTabs.SelectedIndex == TunnelPaneIndex && client is { } source) _ = LoadTunnels(source);

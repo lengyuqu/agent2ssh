@@ -88,6 +88,7 @@ internal sealed partial class DaemonClient : IDisposable
     private readonly HttpClient managementHttp;
     private readonly HttpClient filesHttp;
     internal int Pid { get; }
+    internal string? DaemonVersion { get; private set; }
     internal Uri Endpoint => http.BaseAddress!;
     private readonly string config;
     private readonly string version;
@@ -248,6 +249,7 @@ internal sealed partial class DaemonClient : IDisposable
             ? v.GetString() : null;
         if (!DaemonVersionPolicy.IsCompatibleVersion(daemonVersion))
             throw new DaemonVersionMismatchException(daemonVersion ?? "(缺失)", version);
+        DaemonVersion = daemonVersion;
         capabilities = health.TryGetProperty("capabilities", out var supported) && supported.ValueKind == JsonValueKind.Array
             ? supported.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
                 .Select(item => item.GetString()!).ToHashSet(StringComparer.Ordinal)

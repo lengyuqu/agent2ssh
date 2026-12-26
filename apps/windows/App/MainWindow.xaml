@@ -698,11 +698,19 @@
                         <Grid Margin="12,4,12,12" RowSpacing="8">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <RadioButton x:Name="OverviewEvents" GroupName="ActivitySection" Content="事件" IsChecked="True" MinWidth="0"
+                                             Click="OpenActivityEventsClick" AutomationProperties.AutomationId="OverviewEvents"/>
+                                <RadioButton x:Name="OverviewOpen" GroupName="ActivitySection" Content="概览" MinWidth="0"
+                                             Click="OpenOverviewClick" AutomationProperties.AutomationId="OverviewOpen"/>
+                            </StackPanel>
+                            <Border Grid.Row="1" Grid.RowSpan="2" x:Name="OverviewHost" Visibility="Collapsed"/>
                             <!-- PW09: filtering the event list never hides the attention badge:
                                  a filtered-out request is still counted in the rail. -->
-                            <Grid ColumnSpacing="8">
+                            <Grid Grid.Row="1" x:Name="ActivityEventsFilter" ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
@@ -726,7 +734,7 @@
                                           AutomationProperties.AutomationId="ActivityAttentionOnly"
                                           AutomationProperties.Name="仅显示需关注事件"/>
                             </Grid>
-                            <ScrollViewer Grid.Row="1">
+                            <ScrollViewer Grid.Row="2" x:Name="ActivityEventsScroll">
                                 <StackPanel Margin="0,4,0,8" Spacing="12">
                                 <TextBlock Text="当前终端" FontSize="19" FontWeight="SemiBold"/>
                                 <TextBlock x:Name="SessionInfo" FontFamily="Cascadia Mono" IsTextSelectionEnabled="True" TextWrapping="Wrap"/>

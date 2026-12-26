@@ -51,6 +51,7 @@ public sealed partial class MainWindow
             MarkTabRead();
         }
         UpdateFocus();
+        UpdateOverview();
     }
 
     private void ShowActivity(object sender, RoutedEventArgs e)
@@ -58,6 +59,7 @@ public sealed partial class MainWindow
         PopulateActivityFilters();
         PopulateAuditFilters();
         ReviewTabs.SelectedIndex = ActivityPaneIndex;
+        SelectOverview(false);
         Page(ActivityPage);
         UpdateActivity();
         if (review is { } connection) RenderEvents(connection);
@@ -173,6 +175,7 @@ public sealed partial class MainWindow
                 ReviewDiscover.Content = "重新发现";
                 UpdateHostEmpty();
                 PaintWorkspaceOnboarding();
+                UpdateOverview();
             }
         }
     }
