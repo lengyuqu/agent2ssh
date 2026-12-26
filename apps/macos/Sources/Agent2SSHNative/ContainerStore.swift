@@ -9,10 +9,8 @@ struct ContainerStartPlan: Identifiable, Equatable, Sendable {
 
 /// PM21: read-only container discovery for the activity page's 容器 segment.
 ///
-/// Nothing here starts a runtime automatically, starts/stops/deletes a
-/// container, or executes a container command. The only write is the explicit,
-/// confirmed `POST /containers/start-service` the user asks for from a runtime
-/// that reports its service as not running.
+/// Runtime discovery is shared by the activity page and the execution window.
+/// The captured execution itself is submitted by the execution workbench.
 @MainActor @Observable
 final class ContainerStore {
     enum Busy: Equatable, Sendable {
@@ -27,6 +25,11 @@ final class ContainerStore {
 
     var bound: Bool { service != nil }
     var supported: Bool { bound && capabilities.contains("containers.discover") }
+
+    var supportsCapture: Bool { supported && capabilities.contains("containers.capture-target") }
+    private(set) var captureChoices: [ContainerDiscoveryTarget] = []
+    private(set) var captureLoading = false
+    private(set) var captureFailure: String?
 
     private(set) var state: P3SectionState = .unknown
 
@@ -147,6 +150,9 @@ final class ContainerStore {
 
     private func clearInstanceState() {
         epoch = UUID()
+        captureChoices = []
+        captureLoading = false
+        captureFailure = nil
         state = .unknown
         runtimes = []
         selectedRuntime = nil
@@ -172,6 +178,41 @@ final class ContainerStore {
         listTask?.cancel()
         listTask = nil
         listGeneration = UUID()
+    }
+
+    func captureIssue(for target: ContainerDiscoveryTarget) -> String? {
+        guard ["docker", "apple", "wslc"].contains(target.platform) else {
+            return L("此运行时仅支持交互终端。")
+        }
+        guard supportsCapture else { return L("当前 daemon 不支持核对容器身份后执行。") }
+        let status = target.status.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let running = status == "running" || (target.platform != "apple"
+            && (status == "up" || status.hasPrefix("up ") || status.hasPrefix("up\t"))
+            && !status.contains("paused"))
+        guard running else { return L("容器当前未在运行。") }
+        guard !(target.platform == "apple" && (target.instanceId ?? "").isEmpty) else {
+            return L("Apple container 未报告实例身份，请刷新后重新选择。")
+        }
+        if let issue = ContainerTerminalRequest(target: target).validationIssue { return issue }
+        return nil
+    }
+
+    /// Independent of the Containers page's runtime, search and stopped filters.
+    func refreshCaptureChoices() async {
+        guard supportsCapture, !captureLoading, let service else { return }
+        let current = epoch
+        captureLoading = true
+        defer { if current == epoch { captureLoading = false } }
+        do {
+            let response = try await service.containers(includeStopped: false, runtime: nil)
+            guard current == epoch, !Task.isCancelled else { return }
+            captureChoices = response.containers
+            captureFailure = response.reason
+        } catch {
+            guard current == epoch, !Task.isCancelled else { return }
+            captureChoices = []
+            captureFailure = Self.listFailureMessage(P3RequestFailure.classify(error))
+        }
     }
 
     // MARK: Loading

@@ -332,6 +332,17 @@ struct ContainersView: View {
         .accessibilityIdentifier(identifier)
     }
 
+    private func captureButton(_ target: ContainerDiscoveryTarget, identifier: String) -> some View {
+        let issue = store.captureIssue(for: target)
+        return Button(L("执行命令…"), systemImage: "play.rectangle") {
+            workspace.execution.launch(target: .container(ContainerCaptureTarget(target)))
+        }
+        .disabled(issue != nil || store.busy != nil)
+        .help(issue ?? L("在执行窗口运行单条命令并捕获输出。"))
+        .accessibilityHint(issue ?? "")
+        .accessibilityIdentifier(identifier)
+    }
+
     private func detailCard(_ target: ContainerDiscoveryTarget) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
@@ -349,7 +360,12 @@ struct ContainersView: View {
                 }
                 .help(L("复制 exec 命令到剪贴板；仅复制文本，不会执行"))
                 .accessibilityIdentifier("containers-detail-copy-\(target.id)")
+                captureButton(target, identifier: "containers-detail-capture-\(target.id)")
                 openInTerminalButton(target, identifier: "containers-detail-open-\(target.id)")
+            }
+            if let issue = store.captureIssue(for: target) {
+                Text(issue).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("containers-capture-unavailable-\(target.id)")
             }
             Text(L("ID：\(target.containerId) · 镜像：\(target.image)"))
                 .font(.caption).foregroundStyle(.secondary)
@@ -393,6 +409,7 @@ struct ContainersView: View {
                 }
                 .help(L("复制 exec 命令到剪贴板；仅复制文本，不会执行"))
                 .accessibilityIdentifier("containers-copy-\(target.id)")
+                captureButton(target, identifier: "containers-capture-\(target.id)")
                 openInTerminalButton(target, identifier: "containers-open-\(target.id)")
             }
             Text(L("ID：\(target.containerId) · 镜像：\(target.image)"))

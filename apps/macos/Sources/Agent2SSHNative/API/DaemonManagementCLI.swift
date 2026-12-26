@@ -166,6 +166,24 @@ struct DaemonManagementCLI: Sendable {
         return result
     }
 
+    func doctor(alias: String?, registryRevision: String?) async throws -> ServiceDoctorReport {
+        if let alias { try await checkDoctorRegistration(alias, revision: registryRevision) }
+        let arguments = ["doctor", "--json"] + (alias.map { ["--daemon=\($0)"] } ?? [])
+        let process = try await Task.detached(priority: .userInitiated) {
+            try runner.run(settings.cli, arguments, environment, 25)
+        }.value
+        try Task.checkCancellation()
+        if let alias { try await checkDoctorRegistration(alias, revision: registryRevision) }
+        return ServiceDoctorReport(process: process, alias: alias)
+    }
+
+    private func checkDoctorRegistration(_ alias: String, revision: String?) async throws {
+        let current = try await registry()
+        guard current.revision == revision, current.entries.contains(where: { $0.alias == alias }) else {
+            throw DaemonManagementIssue.changed
+        }
+    }
+
     func registry() async throws -> RemoteRegistrySnapshot {
         let reply: RegistryReply = try await invoke(["daemon", "registry", "list"])
         guard reply.ok, let snapshot = reply.snapshot else { throw reply.error ?? .unavailable }
@@ -175,6 +193,18 @@ struct DaemonManagementCLI: Sendable {
     func apply(_ edit: RemoteRegistryEdit) async throws {
         let reply: RegistryReply = try await invoke(["daemon", "registry", "apply"], input: try encode(edit))
         if !reply.ok { throw reply.error ?? DaemonManagementIssue.unavailable }
+    }
+
+    func editLocalEnvironment(_ request: LocalEnvironmentEditorRequest,
+                              configDir: String) async throws -> LocalEnvironmentEditorSnapshot {
+        guard matchesProfile(configDir) else { throw LocalEnvironmentEditorError.profileChanged }
+        let result: LocalEnvironmentEditorReply = try await invoke(
+            ["local-environments", "edit", "--expected-config-dir", configDir, "--json"],
+            input: try encode(request))
+        guard result.ok, let snapshot = result.snapshot else {
+            throw LocalEnvironmentEditorError.refused(code: result.code, message: result.message)
+        }
+        return snapshot
     }
 
     private func matchesProfile(_ path: String) -> Bool {

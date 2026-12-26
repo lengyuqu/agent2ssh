@@ -42,8 +42,7 @@ enum BatchResultTab: String, CaseIterable, Identifiable {
 
 /// Where a single command runs.
 ///
-/// Three cases, and the difference between the last two is the whole of PM16: a
-/// named local environment is **not** `local`. It is a different shell, a
+/// A named local environment is a different shell, a
 /// different working directory, different variables and possibly a prelude, so
 /// collapsing it into `local` would run the command somewhere the user did not
 /// choose. The associated value is the daemon's own id — `local:probe` — kept
@@ -54,6 +53,7 @@ enum SingleTarget: Hashable, Sendable {
     case host(String)
     case local
     case namedEnvironment(String)
+    case container(ContainerCaptureTarget)
 
     /// The `host` field to submit, or nil when the target is not executable.
     ///
@@ -65,6 +65,7 @@ enum SingleTarget: Hashable, Sendable {
         case .unselected: nil
         case .local: "local"
         case .namedEnvironment(let id): id
+        case .container(let target): target.host
         }
     }
 
@@ -81,14 +82,20 @@ enum SingleTarget: Hashable, Sendable {
         case .unselected: L("请重新选择目标")
         case .local: L("本机（local）")
         case .namedEnvironment(let id): L("本机环境（\(id)）")
+        case .container(let target): L("容器（\(target.name) · \(target.platform)）")
         }
+    }
+
+    var containerTarget: ContainerCaptureTarget? {
+        if case .container(let target) = self { return target }
+        return nil
     }
 
     /// Whether this target runs on the daemon's own machine.
     var isLocal: Bool {
         switch self {
         case .host, .unselected: false
-        case .local, .namedEnvironment: true
+        case .local, .namedEnvironment, .container: true
         }
     }
 }
@@ -304,6 +311,9 @@ final class ExecutionModel {
     // Single target and draft.
     private(set) var singleTarget: SingleTarget = .local
     private(set) var sshOnly = false
+    @ObservationIgnored private var remoteAdvancedAvailable: (() -> Bool)?
+    var allowsLocalTarget: Bool { !sshOnly || remoteAdvancedAvailable?() == true }
+    var allowsPing: Bool { !sshOnly || remoteAdvancedAvailable?() == true }
     @ObservationIgnored private var sshRoute: ((String) -> RemoteEditorRoutePayload?)?
     /// The daemon's local environments, as last read. PM16.
     ///
@@ -454,6 +464,9 @@ final class ExecutionModel {
         self.init(service: workspace, hosts: workspace.hosts, groups: workspace.hostGroups)
         sshOnly = workspace.remoteServiceName != nil
         if sshOnly {
+            remoteAdvancedAvailable = { [weak workspace] in
+                workspace?.supportsShared("remote.workflow.advanced") == true
+            }
             sshRoute = { [weak workspace] host in
                 workspace?.sharedHostRoute(host).map(RemoteEditorRoutePayload.init)
             }
@@ -509,7 +522,7 @@ final class ExecutionModel {
     }
 
     var singleValidationError: String? {
-        if sshOnly && singleTarget.isLocal { return L("请选择远程主机") }
+        if !allowsLocalTarget && singleTarget.isLocal { return L("请选择远程主机") }
         if singleCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return L("请输入要执行的命令。")
         }
@@ -521,6 +534,8 @@ final class ExecutionModel {
             if localEnvironments.environment(id: "local")?.available == false {
                 return L("当前无法启动此执行环境。")
             }
+        case .container:
+            if !stdinText.isEmpty { return L("容器捕获执行不接收标准输入，请清空 stdin。") }
         case .namedEnvironment(let id):
             // The environment is the daemon's, so the client cannot vouch for it
             // from memory: a deleted, renamed or invalid definition has to stop
@@ -589,7 +604,7 @@ final class ExecutionModel {
     }
 
     func setMode(_ next: ExecutionMode) {
-        guard mode != next, !(sshOnly && next == .ping) else { return }
+        guard mode != next, !(next == .ping && !allowsPing) else { return }
         mode = next
         singleFormError = nil
         batchFormError = nil
@@ -602,8 +617,9 @@ final class ExecutionModel {
     func setTagFilter(_ value: String?) { tagFilter = value }
 
     func setSingleTarget(_ target: SingleTarget) {
-        guard singleTarget != target, !(sshOnly && target.isLocal) else { return }
+        guard singleTarget != target, !(target.isLocal && !allowsLocalTarget) else { return }
         singleTarget = target
+        if sshOnly && target.isLocal { force = false }
         previousSingleTarget = nil
         if singleRun?.phase.isActive != true { singleRun = nil }
         singleFormError = nil
@@ -1017,7 +1033,7 @@ final class ExecutionModel {
         do {
             switch target {
             case .unselected: return
-            case .local, .namedEnvironment:
+            case .local, .namedEnvironment, .container:
                 // A local target is classified by /risk/check, never by the
                 // SSH-only /exec/preview. A named environment passes its id so
                 // the daemon applies that host's scope and risk override — the
@@ -1142,13 +1158,13 @@ final class ExecutionModel {
             throw ValidationError(L("所选目标无法映射为可执行的主机 id。"))
         }
         let route = sshRoute?(host)
-        if sshOnly && route == nil {
+        if sshOnly && !singleTarget.isLocal && route == nil {
             throw ValidationError(L("远程主机路由不可用。请刷新服务并重新选择主机。"))
         }
         return ExecutionRequest(
             host: host,
             command: singleCommand,
-            force: force,
+            force: force && !(sshOnly && singleTarget.isLocal),
             timeoutSecs: try Self.parseTimeout(singleTimeoutText),
             stdin: stdinText.isEmpty ? nil : stdinText,
             maxOutputBytes: try Self.parseMaxOutputBytes(maxOutputMiBText),
@@ -1156,7 +1172,8 @@ final class ExecutionModel {
             changeId: Self.parsedOptional(changeIdText),
             sideEffect: Self.parsedOptional(sideEffectText),
             source: "native",
-            expectedRoute: route
+            expectedRoute: route,
+            containerTarget: singleTarget.containerTarget
         )
     }
 
@@ -1237,10 +1254,10 @@ final class ExecutionModel {
             singleRun?.phase = result.exitCode.map { $0 == 0 ? .success : .nonZeroExit($0) } ?? .noExitCode
         } catch {
             guard !Task.isCancelled, singleRun?.id == id else { return }
-            let phase = Self.classifyFailure(error)
-            singleRun?.phase = phase
+            let refusal = request.containerTarget.flatMap { _ in ContainerCaptureTarget.refusalMessage(error) }
+            singleRun?.phase = refusal.map(ExecutionPhase.failed) ?? Self.classifyFailure(error)
             singleRun?.failureEvidence = (error as? DaemonError)?.executionFailure
-            singleRun?.error = error.localizedDescription
+            singleRun?.error = refusal ?? error.localizedDescription
             singleRun?.finishedAt = Date()
         }
     }
@@ -1297,7 +1314,7 @@ final class ExecutionModel {
 
     @discardableResult
     func runPing(hosts requested: [String]? = nil) -> Bool {
-        guard !pingBusy else { return false }
+        guard allowsPing, !pingBusy else { return false }
         let names: [String]
         if let requested {
             var seen = Set<String>()
@@ -1315,13 +1332,18 @@ final class ExecutionModel {
             pingFormError = (error as? ValidationError)?.message ?? error.localizedDescription
             return false
         }
+        let routes = sshOnly ? names.compactMap { sshRoute?($0) } : nil
+        if let routes, routes.count != names.count {
+            pingFormError = L("远程主机路由不可用。请刷新服务并重新选择主机。")
+            return false
+        }
         pingFormError = nil
         pingError = nil
         pingLastHosts = names
         pingResults = [:]
         pingPhase = .running
         pingTask?.cancel()
-        let request = PingRequest(hosts: names, timeoutSecs: timeout)
+        let request = PingRequest(hosts: names, timeoutSecs: timeout, expectedRoutes: routes)
         pingTask = Task { [weak self] in
             await self?.performPing(request: request, names: names)
         }

@@ -535,6 +535,8 @@ struct ManagedTransfersView: View {
     let workspace: Workspace
     var submission: ManagedTransferSubmission? = nil
     var batchSubmission: ManagedFileBatchPlan? = nil
+    var remoteSource: ManagedFileBatchSource? = nil
+    @State private var remotePlan: ManagedFileBatchPlan?
     @State private var submitted = false
     @State private var batchSubmitted = false
     @State private var parallelism = 3
@@ -555,7 +557,7 @@ struct ManagedTransfersView: View {
                     Text(L("等待服务确认…")).font(.caption).foregroundStyle(.secondary)
                 }
                 Button(L("新建后台传输…")) { creating = true }
-                    .disabled(workspace.hosts.isEmpty)
+                    .disabled(workspace.remoteServiceName == nil ? workspace.hosts.isEmpty : workspace.hosts.count < 2)
                     .accessibilityIdentifier("managed-transfer-new")
             }
             if let submission, !submitted {
@@ -574,8 +576,14 @@ struct ManagedTransfersView: View {
                         !submission.route.matches(hosts: workspace.hosts, proxies: workspace.proxies))
                 }
             }
-            if let batchSubmission, !batchSubmitted {
-                batchPreview(batchSubmission)
+            if let service = workspace.remoteServiceName {
+                Text(L("远程服务 · \(service)")).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("managed-transfer-service")
+                Text(L("传输在两个 SSH 主机之间进行。重新打开此服务可查看或继续已提交的传输。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let plan = remotePlan ?? (batchSubmitted ? nil : batchSubmission) {
+                batchPreview(plan)
             }
             if let error { Text(error).font(.caption).foregroundStyle(.orange) }
             if let readError { Text(readError).font(.caption).foregroundStyle(.orange) }
@@ -598,11 +606,19 @@ struct ManagedTransfersView: View {
         }
         .padding(12)
         .sheet(isPresented: $creating) {
-            ManagedTransferForm(workspace: workspace) { submission in
-                creating = false
-                start(submission)
+            if workspace.remoteServiceName != nil {
+                RemoteManagedTransferForm(workspace: workspace, source: remoteSource) { plan in
+                    creating = false
+                    remotePlan = plan
+                }
+            } else {
+                ManagedTransferForm(workspace: workspace) { submission in
+                    creating = false
+                    start(submission)
+                }
             }
         }
+        .onAppear { if remoteSource != nil { creating = true } }
         .task(id: workspace.hostRevision) {
             rows = []
             let revision = workspace.hostRevision
@@ -624,6 +640,17 @@ struct ManagedTransfersView: View {
             Text("→ " + plan.destination.title + " · " + plan.destinationDirectory)
                 .font(.caption.monospaced()).textSelection(.enabled)
             Text(L("\(plan.files.count) 个文件，\(plan.directories.count) 个目录")).font(.caption)
+            if workspace.remoteServiceName != nil {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(plan.files) { file in
+                            Text(file.request.path + " → " + (file.request.destinationPath ?? ""))
+                                .font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 80)
+                Button(L("取消")) { remotePlan = nil }
+            }
             if !plan.replacements.isEmpty {
                 Text(L("将覆盖 \(plan.replacements.count) 个目标文件"))
                     .font(.caption.weight(.semibold)).foregroundStyle(.orange)
@@ -638,11 +665,15 @@ struct ManagedTransfersView: View {
             }.pickerStyle(.segmented)
             Button(plan.replacements.isEmpty ? L("开始批次") : L("确认覆盖并开始")) {
                 batchSubmitted = true
+                remotePlan = nil
                 workspace.managedFileBatches.start(plan, concurrency: parallelism, workspace: workspace)
             }
             .buttonStyle(.borderedProminent)
             .disabled(plan.revision != workspace.hostRevision || !workspace.available ||
-                !plan.routes.allSatisfy { $0.matches(hosts: workspace.hosts, proxies: workspace.proxies) })
+                !plan.routes.allSatisfy { route in
+                    workspace.sharedHostRoute(route.host.name).map(RemoteEditorRoutePayload.init)
+                        == RemoteEditorRoutePayload(route: route)
+                })
             .accessibilityIdentifier("managed-batch-start")
             Divider()
         }
@@ -659,9 +690,11 @@ struct ManagedTransfersView: View {
                 Text(row.statusTitle).foregroundStyle(row.status == "unknown" ? .orange : .secondary)
                 if row.canPause {
                     Button(L("暂停")) { control(row, action: "pause") }
+                        .accessibilityIdentifier("managed-transfer-pause-" + row.id.uuidString)
                         .disabled(busy.contains(row.id) || snapshotRevision != workspace.hostRevision || !workspace.available)
                 } else if row.canResume {
                     Button(L("继续")) { control(row, action: "resume") }
+                        .accessibilityIdentifier("managed-transfer-resume-" + row.id.uuidString)
                         .disabled(busy.contains(row.id) || snapshotRevision != workspace.hostRevision || !workspace.available)
                 }
             }
@@ -693,6 +726,7 @@ struct ManagedTransfersView: View {
             if let hash = row.sha256 { Text("SHA-256 " + hash).font(.caption2.monospaced()).textSelection(.enabled) }
             if let error = row.error { Text(error).font(.caption).foregroundStyle(.orange) }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("managed-transfer-" + row.id.uuidString)
     }
 
@@ -701,7 +735,10 @@ struct ManagedTransfersView: View {
             let report = try await workspace.sharedGet(ManagedTransferList.self, "/transfers",
                 capability: "sftp.managed_transfers", revision: revision)
             guard !Task.isCancelled, workspace.hostRevision == revision else { return }
-            rows = report.transfers
+            rows = workspace.remoteServiceName == nil ? report.transfers : report.transfers.sorted {
+                if $0.canResume != $1.canResume { return $0.canResume }
+                return $0.id.uuidString < $1.id.uuidString
+            }
             readError = nil
         } catch {
             guard !Task.isCancelled, workspace.hostRevision == revision else { return }

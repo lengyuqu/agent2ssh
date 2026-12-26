@@ -38,12 +38,12 @@ final class OrderedSFTPBatchModel {
 
     var supportsStop: Bool { workspace.supportsShared("sftp.batch.stop_on_error") }
     var canStart: Bool {
-        workspace.remoteServiceName == nil && workspace.remoteWorkflow.active == nil
+        workspace.canUseIndependentFileTools
             && workspace.supportsShared(Self.boundRoute) && !busy && batchID == nil && !drafts.isEmpty
     }
 
     var canQuery: Bool {
-        guard !busy, workspace.remoteServiceName == nil, workspace.remoteWorkflow.active == nil, workspace.supportsShared("sftp.batch") else { return false }
+        guard !busy, workspace.canUseIndependentFileTools, workspace.supportsShared("sftp.batch") else { return false }
         if batchID != nil { return receiptService == workspace.remoteServiceName }
         return UUID(uuidString: receiptQuery) != nil
     }
@@ -88,7 +88,7 @@ final class OrderedSFTPBatchModel {
 
     func isCurrent(_ plan: OrderedSFTPBatchPreview) -> Bool {
         workspace.hostRevision == plan.revision && workspace.daemonHealth?.instanceId == plan.instance
-            && workspace.remoteServiceName == plan.service && workspace.remoteWorkflow.active == nil
+            && workspace.remoteServiceName == plan.service && workspace.canUseIndependentFileTools
             && workspace.supportsShared(Self.boundRoute)
             && (plan.stopOnError == nil || supportsStop)
             && plan.routes.allSatisfy { alias, route in

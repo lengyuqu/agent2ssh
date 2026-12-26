@@ -239,7 +239,10 @@ fn host(name: &str, extra: Value) -> Value {
 /// The refusal must happen **before** the configuration is written: the host has
 /// to still be on disk afterwards, and so must its credential. Answering 404
 /// after removing it is the bug this file exists for.
+// These fixtures restart their daemons on the same port and some also
+// bind the process-global credential store to their private config directory.
 #[test]
+#[serial_test::serial]
 fn a_locked_store_refuses_before_the_host_is_removed() {
     let mut daemon = EncryptedDaemon::start("locked-with-credential");
     daemon.seed_host(host(
@@ -295,6 +298,7 @@ fn a_locked_store_refuses_before_the_host_is_removed() {
 /// reporting a partial success would be worse still, because the client cannot
 /// undo it. So the only honest answer is 409 with a code that names the reason.
 #[test]
+#[serial_test::serial]
 fn a_locked_orphan_credential_refuses_instead_of_removing_the_host() {
     let mut daemon = EncryptedDaemon::start("orphan-cleanup-failure");
     // No password field: a profile-only pre-check does not stop it.
@@ -338,6 +342,7 @@ fn a_locked_orphan_credential_refuses_instead_of_removing_the_host() {
 
 /// The same host, unlocked: the orphan is removed and the deletion completes.
 #[test]
+#[serial_test::serial]
 fn unlocking_lets_the_orphaned_credential_be_cleared_and_the_host_deleted() {
     let mut daemon = EncryptedDaemon::start("orphan-then-unlock");
     daemon.seed_host(host("no-secret-field", json!({})));
@@ -393,6 +398,7 @@ fn seed_secret(dir: &Path, account: &str, value: &str) -> bool {
 /// A host with no credential at all deletes cleanly, and deleting it again is a
 /// 404 — the only case where 404 is the right answer.
 #[test]
+#[serial_test::serial]
 fn a_plain_host_deletes_then_answers_404() {
     let mut daemon = EncryptedDaemon::start("plain-delete");
     daemon.seed_host(host("plain", json!({})));
@@ -424,6 +430,7 @@ fn a_plain_host_deletes_then_answers_404() {
 /// A jump reference still answers 409, and a missing host 404 — the two must not
 /// collapse into one code.
 #[test]
+#[serial_test::serial]
 fn a_jump_reference_and_a_missing_host_answer_differently() {
     let mut daemon = EncryptedDaemon::start("jump-vs-missing");
     daemon.seed_host(host("jump", json!({})));
@@ -458,6 +465,7 @@ fn a_jump_reference_and_a_missing_host_answer_differently() {
 /// The failure is produced for real by making the config directory unwritable,
 /// which is the same shape a full disk takes.
 #[test]
+#[serial_test::serial]
 fn an_unwritable_config_is_a_server_error_not_a_missing_host() {
     let mut daemon = EncryptedDaemon::start("readonly-config");
     daemon.seed_host(host("stuck", json!({})));
@@ -497,6 +505,7 @@ fn an_unwritable_config_is_a_server_error_not_a_missing_host() {
 
 /// Authorisation is unchanged: no token is 401, not 404.
 #[test]
+#[serial_test::serial]
 fn an_unauthenticated_delete_is_refused_before_any_lookup() {
     let daemon = EncryptedDaemon::start("auth");
     let response = daemon

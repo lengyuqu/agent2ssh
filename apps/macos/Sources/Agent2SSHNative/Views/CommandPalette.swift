@@ -105,7 +105,7 @@ struct CommandPalette: View {
         HStack(spacing: 8) {
             Image(systemName: mcpQuery != nil ? "puzzlepiece.extension" : "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField(mcpDirectory ? L("按名称搜索 MCP 工具") :
+            TextField(mcpDirectory ? L("按名称搜索 MCP 工具，可附加定位参数") :
                       L("搜索页面、主机、动作、设置或片段，输入 > 查找 MCP 工具"), text: $state.query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))

@@ -36,7 +36,7 @@
 //! * **Linux** — the first terminal emulator found, each with its own
 //!   "run this argv" convention.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
 use std::io::Write;
@@ -147,7 +147,7 @@ pub fn validate_target(exec_binary: &str, exec_args: &[String]) -> Result<PathBu
 /// Everything the macOS client captured when the user clicked "Open in
 /// Terminal": the platform, context, stable target id and the exec argv that
 /// discovery produced. Nothing here is derived from a display name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ContainerOpenRequest {
     pub platform: ContainerPlatform,
     pub context: String,
@@ -189,7 +189,8 @@ impl ContainerOpenErrorCode {
 
 /// Why a container target was not handed to the terminal. `code` is the stable
 /// machine contract the macOS client switches on; `message` is a diagnostic.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
 pub struct ContainerOpenError {
     pub code: ContainerOpenErrorCode,
     pub message: String,
@@ -390,6 +391,58 @@ pub fn verify_open_request(
             request.target_id
         ),
     ))
+}
+
+/// Require the captured container to be the same target covered by the
+/// execution policy and the approval card.
+pub fn validate_capture_host(
+    request: &ContainerOpenRequest,
+    host: &str,
+) -> Result<(), ContainerOpenError> {
+    request.validate_fields()?;
+    let runtime = request.platform.runtime().ok_or_else(|| {
+        ContainerOpenError::new(
+            ContainerOpenErrorCode::InvalidTarget,
+            "this runtime supports only interactive container execution",
+        )
+    })?;
+    if host != format!("local:{}:{}", runtime.id(), request.container_id) {
+        return Err(ContainerOpenError::new(
+            ContainerOpenErrorCode::InvalidTarget,
+            "the selected container does not match the requested execution target",
+        ));
+    }
+    if request.platform == ContainerPlatform::Apple && request.instance_id.is_none() {
+        return Err(ContainerOpenError::new(
+            ContainerOpenErrorCode::InvalidTarget,
+            "Apple container discovery did not report a creation identity; refresh to select a verifiable container",
+        ));
+    }
+    Ok(())
+}
+
+/// Check the current container immediately before starting a non-interactive
+/// command. The process uses the same binary as the fresh discovery result.
+pub(crate) fn verify_capture_target(
+    request: &ContainerOpenRequest,
+    program: &Path,
+) -> Result<(), ContainerOpenError> {
+    let targets =
+        crate::container_discovery::discover_containers(true, Some(request.platform.id()))
+            .map_err(|error| {
+                ContainerOpenError::new(
+                    ContainerOpenErrorCode::RuntimeUnavailable,
+                    format!("container runtime is unavailable: {error:#}"),
+                )
+            })?;
+    let target = verify_open_request(request, &targets)?;
+    if program != Path::new(&target.exec_binary) {
+        return Err(ContainerOpenError::new(
+            ContainerOpenErrorCode::TargetChanged,
+            "the container runtime executable changed; refresh and select the target again",
+        ));
+    }
+    Ok(())
 }
 
 /// Re-discover the requested platform's targets and open the verified one.

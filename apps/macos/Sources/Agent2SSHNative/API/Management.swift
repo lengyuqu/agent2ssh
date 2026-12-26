@@ -5,7 +5,7 @@ struct RemovedResponse: Decodable, Sendable {
 }
 
 struct TrustImport: Encodable, Sendable {
-    let path: String
+    let path: String?
     let preview: Bool
 }
 

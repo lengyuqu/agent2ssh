@@ -85,7 +85,7 @@ enum BinaryFileWrite: Sendable {
 @MainActor
 enum BinaryFileIO {
     static func target(workspace: Workspace, host: String, path: String) throws -> RemoteEditorTarget {
-        guard workspace.remoteServiceName == nil, workspace.remoteWorkflow.active == nil, let revision = workspace.hostRevision,
+        guard workspace.canUseIndependentFileTools, let revision = workspace.hostRevision,
               let route = workspace.sharedHostRoute(host),
               let name = path.components(separatedBy: "/").last, FilePath.validName(name),
               FilePath.shellQuoted(path) != nil else {
@@ -93,11 +93,13 @@ enum BinaryFileIO {
         }
         return RemoteEditorTarget(paneID: UUID(), attachmentID: nil, originTitle: host,
                                   host: host, path: path, name: name, revision: revision, route: route,
-                                  daemonInstanceID: workspace.daemonHealth?.instanceId)
+                                  daemonInstanceID: workspace.daemonHealth?.instanceId,
+                                  serviceBinding: workspace.remoteFileServiceBinding)
     }
 
     static func isCurrent(_ target: RemoteEditorTarget, workspace: Workspace) -> Bool {
-        workspace.available && workspace.remoteServiceName == nil && workspace.remoteWorkflow.active == nil
+        workspace.available && workspace.canUseIndependentFileTools
+            && workspace.remoteFileServiceBinding == target.serviceBinding
             && workspace.hostRevision == target.revision
             && target.daemonInstanceID == workspace.daemonHealth?.instanceId
             && workspace.supportsShared("sftp.content") && workspace.supportsShared("sftp.content.bound_route")
@@ -111,10 +113,10 @@ enum BinaryFileIO {
     }
 
     static func read(_ target: RemoteEditorTarget, workspace: Workspace) async throws -> BinaryFileSnapshot {
-        try check(target, workspace: workspace)
-        let page = try await WorkspaceRemoteEditorTransport(workspace: workspace).readFile(target)
-        try check(target, workspace: workspace)
-        guard page.isComplete else { throw BinaryFileContent.tooLarge }
+        let selection = BinaryFileRange(kind: .bytes, start: 0, count: RemoteEditorLimits.maxBytes,
+                                        budget: RemoteEditorLimits.maxBytes)
+        let page = try await readPage(target, selection: selection, workspace: workspace)
+        guard !page.truncated, page.size == UInt64(page.bytes.count) else { throw BinaryFileContent.tooLarge }
         return try BinaryFileSnapshot(target: target, content: BinaryFileContent(bytes: page.bytes))
     }
 
@@ -150,7 +152,7 @@ enum BinaryFileIO {
             receipt = try await workspace.sharedPost(
                 RemoteSFTPWriteWire.self, "/sftp/write", capability: "sftp.content.bound_route",
                 revision: target.revision, body: operation.request(content), timeout: RemoteEditorLimits.requestTimeout)
-        } catch let error as DaemonError where Self.isAmbiguousSFTPFailure(error) {
+        } catch let error as DaemonError where Self.isAmbiguousSFTPFailure(error) || error.code == "remote_unavailable" {
             throw Daemon.uncertainMutation(error, trace: error.traceId)
         }
         guard isCurrent(target, workspace: workspace), operation.accepts(receipt, expected: expected) else {

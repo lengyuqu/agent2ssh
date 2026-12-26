@@ -5,9 +5,11 @@ import SwiftUI
 final class BinaryFileWindowCoordinator {
     private var controller: NSWindowController?
     private var model: BinaryFileModel?
+    private weak var workspace: Workspace?
 
     func open(_ entry: BinaryFileEntry, host: String?, path: String?, workspace: Workspace) {
-        if let controller, let model, controller.window?.isVisible == true || model.busy || model.uncertain != nil {
+        if let controller, let model, self.workspace === workspace,
+           controller.window?.isVisible == true || model.busy || model.uncertain != nil {
             if !model.busy, model.uncertain == nil, model.preview == nil, model.input.isEmpty {
                 model.entry = entry
                 if let host { model.host = host }
@@ -23,7 +25,7 @@ final class BinaryFileWindowCoordinator {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 770, height: 670),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = L("Base64 文件")
+        window.title = workspace.remoteServiceName.map { L("Base64 文件 · \($0)") } ?? L("Base64 文件")
         window.identifier = NSUserInterfaceItemIdentifier("binary-file-window")
         window.setAccessibilityIdentifier("binary-file-window")
         window.contentMinSize = NSSize(width: 640, height: 480)
@@ -33,6 +35,7 @@ final class BinaryFileWindowCoordinator {
         let controller = NSWindowController(window: window)
         self.controller = controller
         self.model = model
+        self.workspace = workspace
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
     }
@@ -52,6 +55,10 @@ struct BinaryFileWindow: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 13) {
                 Text(L("Base64 文件")).font(.title2.weight(.semibold))
+                if let service = workspace.remoteServiceName {
+                    Text(L("远程服务 · \(service)")).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("binary-file-service")
+                }
                 Text(L("浏览 SSH 文件的字节、行与日志。读写完整文件的上限为 5 MiB。"))
                     .font(.subheadline).foregroundStyle(.secondary)
                 targetFields

@@ -44,6 +44,10 @@ enum PaletteDestination: Equatable {
     case hostLocate(String)
     case selectSession(UUID)
     case approval(String)
+    case approvalQueue
+    case riskCheck(command: String?, host: String?)
+    case fileProperties(host: String?, path: String?)
+    case snippetRun(Snippet)
     case openExecution(host: String?)
     case openPlaybooks
     case openTopology
@@ -294,6 +298,12 @@ enum McpPaletteDestination: Equatable, Sendable {
     case binaryFile(BinaryFileEntry)
     case orderedSFTPBatch
     case fileOperations
+    case fileProperties
+    case riskCheck
+    case retainedHost
+    case removeHost
+    case approvalRequest
+    case snippetRun
     case openTunnels
     case jobs(SharedJobsSection)
     case session(SessionNavigation)
@@ -320,6 +330,8 @@ enum McpPaletteCondition: Equatable, Sendable {
     case binaryFiles
     case remoteFileOperations
     case orderedSFTP
+    case fileProperties
+    case hostManagement
     case localService
     case all([McpPaletteCondition])
 
@@ -346,14 +358,14 @@ enum McpPaletteCondition: Equatable, Sendable {
             return workspace.terminal?.canUseFiles == true
                 ? .enabled : .disabled(L("需要已连接的终端窗格"))
         case .binaryFiles:
-            guard workspace.remoteServiceName == nil, workspace.remoteWorkflow.active == nil else {
+            guard workspace.canUseIndependentFileTools else {
                 return .disabled(L("请在当前远程服务的终端文件面板操作。"))
             }
             guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
             return Self.all([.hostCount(1), .daemonCapability("sftp.content"),
                              .daemonCapability("sftp.content.bound_route")]).availability(in: workspace)
         case .orderedSFTP:
-            guard workspace.remoteServiceName == nil, workspace.remoteWorkflow.active == nil else {
+            guard workspace.canUseIndependentFileTools else {
                 return .disabled(L("请在当前远程服务的终端文件面板操作。"))
             }
             return Self.all([.daemonCapability("sftp.batch.bound_route"), .hostCount(1)]).availability(in: workspace)
@@ -363,6 +375,14 @@ enum McpPaletteCondition: Equatable, Sendable {
                 return Self.activeTerminal.availability(in: workspace)
             }
             return Self.all([.daemonCapability("sftp.batch"), .activeTerminal]).availability(in: workspace)
+        case .fileProperties:
+            if workspace.remoteServiceName != nil {
+                return Self.all([.daemonCapability("sftp.terminal.advanced"), .activeTerminal]).availability(in: workspace)
+            }
+            return Self.all([.daemonCapability("sftp.metadata"), .hostCount(1)]).availability(in: workspace)
+        case .hostManagement:
+            return workspace.canWriteHosts ? Self.hostCount(1).availability(in: workspace)
+                : .disabled(L("当前 daemon 不支持写入主机"))
         case .localService:
             return workspace.available ? .enabled : .disabled(L("本地 daemon 离线或尚未就绪"))
         case .all(let conditions):
@@ -401,10 +421,10 @@ enum McpPaletteDirectory {
             host("ssh_exec", L("执行命令"), L("在单个主机上非交互执行命令"), .openExecution, "", ["exec", "command"]),
             host("ssh_exec_multi", L("批量执行命令"), L("在多个主机上并发执行同一命令"), .executionForm(.batch), "", ["batch", "multi"], .hostCount(2)),
             host("ssh_ping", L("主机连通性检查"), L("检查主机 SSH 连通性"), .executionForm(.ping), "", ["ping"], .hostCount(1)),
-            host("ssh_risk_check", L("命令风险检查"), L("检查命令的风险等级"), .openExecution, "", ["risk"]),
+            host("ssh_risk_check", L("命令风险检查"), L("检查命令的风险等级"), .riskCheck, "", ["risk"], .localService),
             host("ssh_audit", L("审计记录"), L("查询执行与审批审计"), .page(.audit), "", ["audit"]),
             host("ssh_sftp_ls", L("列出远端目录"), L("通过 SFTP 列出远端目录内容"), .openFiles, "", ["sftp", "files"], .activeTerminal),
-            host("ssh_sftp_stat", L("查看远端文件信息"), L("查询远端文件状态"), .openFiles, "", ["sftp", "stat"], .activeTerminal),
+            host("ssh_sftp_stat", L("查看远端文件信息"), L("查询远端文件状态"), .fileProperties, "", ["sftp", "stat"], .fileProperties),
             host("ssh_sftp_mkdir", L("新建远端目录"), L("在远端创建目录"), .openFiles, "", ["sftp"], .activeTerminal),
             host("ssh_sftp_rename", L("重命名远端文件"), L("重命名远端文件或目录"), .openFiles, "", ["sftp"], .activeTerminal),
             host("ssh_sftp_rm", L("删除远端文件"), L("删除远端文件"), .openFiles, "", ["sftp"], .activeTerminal),
@@ -415,8 +435,8 @@ enum McpPaletteDirectory {
             host("ssh_session_read", L("读取持久会话"), L("读取持久会话输出"), .session(.persistent(id: nil)), "", ["session"], .localService),
             host("ssh_session_close", L("关闭持久会话"), L("关闭持久 PTY 会话"), .session(.persistent(id: nil)), "", ["session"], .localService),
             host("ssh_session_list", L("持久会话列表"), L("列出 daemon 持久会话"), .session(.persistent(id: nil)), "", ["session"], .localService),
-            host("ssh_connect", L("保持 SSH 连接"), L("建立并保持一条 SSH 连接"), .topology, L("原生界面中请在主机栏或拓扑详情里手动操作连接。"), ["connection"]),
-            host("ssh_disconnect", L("断开保持连接"), L("断开已保持的 SSH 连接"), .topology, L("原生界面中请在主机栏或拓扑详情里手动断开。"), ["connection"]),
+            host("ssh_connect", L("保持 SSH 连接"), L("建立并保持一条 SSH 连接"), .retainedHost, L("定位主机栏的保持连接操作。"), ["connection"], .all([.localService, .hostCount(1)])),
+            host("ssh_disconnect", L("断开保持连接"), L("断开已保持的 SSH 连接"), .retainedHost, L("定位主机栏的断开保持连接操作。"), ["connection"], .all([.localService, .hostCount(1)])),
             host("ssh_connection_status", L("连接状态"), L("查看主机的实际连接状态"), .topology, "", ["connections", "status"]),
             host("local_exec", L("本机执行命令"), L("在本机或本机环境中执行命令"), .executionForm(.single), "", ["local"], .localService),
             host("resident_session_open", L("打开常驻会话"), L("打开常驻 Shell 会话"), .session(.createResident(environment: nil)), "", ["resident"], .localService),
@@ -442,10 +462,10 @@ enum McpPaletteDirectory {
             // Admin
             host("ssh_list_daemons", L("本地与远程服务"), L("列出本地及已配置的远程服务"), .remoteServices, "", ["daemon", "remote"]),
             host("ssh_import_config", L("导入 SSH 配置"), L("从 OpenSSH 配置导入主机"), .importConfig, "", ["import"]),
-            host("ssh_remove_host", L("删除主机"), L("删除一条 SSH 主机"), nil, L("命令面板不提供删除主机；请在主机栏选择主机后通过右键菜单确认删除。"), ["host", "remove"]),
+            host("ssh_remove_host", L("删除主机"), L("删除一条 SSH 主机"), .removeHost, L("定位主机。请在主机栏核对主机后确认删除。"), ["host", "remove"], .hostManagement),
             host("ssh_gate_status", L("执行开关状态"), L("查看执行是否暂停"), .overview, "", ["gate"]),
             host("ssh_approval_list", L("待审批列表"), L("列出待处理审批"), .overview, "", ["approval"]),
-            host("ssh_approval_respond", L("审批处理"), L("批准或拒绝审批请求"), nil, L("原生界面仅在审批侧栏逐条人工决定；命令面板不会批准或拒绝任何审批。"), ["approval"]),
+            host("ssh_approval_respond", L("审批处理"), L("批准或拒绝审批请求"), .approvalRequest, L("定位审批侧栏，可输入完整请求 ID，审批决定由人工提交。"), ["approval"], .localService),
             host("ssh_approval_policies_list", L("审批策略"), L("查看审批策略"), .approvalReview(.policies), "", ["approval", "policy"]),
             host("ssh_approval_check", L("审批检查"), L("检查命令是否需要审批"), .approvalReview(.preview), "", ["approval"],
                  .daemonCapability("approval.policy_editor")),
@@ -562,9 +582,9 @@ enum McpPaletteDirectory {
                  ["session", "usage", "occupancy", "占用", "会话"],
                  .daemonCapability("sessions.usage")),
             host("ssh_snippet_run", L("执行参数化片段"),
-                 L("预览或在单台主机执行带参数的命令片段"),
-                 .settingsSnippets,
-                 L("在命令片段设置中选择参数执行，可在一台主机上预览和运行。打开设置不会执行命令。"),
+                 L("预览参数化片段并选择执行主机"),
+                 .snippetRun,
+                 L("可输入完整片段名称打开预览表单。"),
                  ["snippet", "run", "参数", "片段", "执行"],
                  .all([.daemonCapability("snippets.params"), .hostCount(1)])),
             host("ssh_playbook_save", L("保存 Playbook"),
@@ -923,11 +943,22 @@ enum PaletteModel {
         let request = McpDestinationRequest(query: query, entries: entries)
         let matches = request.map { [$0.entry] } ?? PaletteSearch.mcpResults(entries, query: query)
         return matches.map { entry in
-            let availability: PaletteAvailability
+            var availability: PaletteAvailability
             let destination: PaletteDestination
             if let target = entry.destination {
                 availability = entry.condition.availability(in: workspace)
                 destination = map(target, tool: entry.tool, argument: request?.argument, workspace: workspace)
+                if workspace != nil, request?.argument != nil, availability.isEnabled {
+                    switch (target, destination) {
+                    case (.retainedHost, .searchHosts), (.removeHost, .searchHosts):
+                        availability = .disabled(L("该主机已不在当前主机列表中。"))
+                    case (.snippetRun, .settings(.snippets)):
+                        availability = .disabled(L("该命令片段已不存在。"))
+                    case (.approvalRequest, .approvalQueue):
+                        availability = .disabled(L("该待审批事项已不在当前待办中，未定位。"))
+                    default: break
+                    }
+                }
             } else {
                 availability = .disabled(entry.note.isEmpty ? L("原生客户端没有对应界面") : entry.note)
                 destination = .page(.activity)
@@ -967,6 +998,26 @@ enum PaletteModel {
         case .newHost: return .newHost
         case .newTunnel: return .newTunnel(host: nil)
         case .openFiles: return .openFiles
+        case .riskCheck:
+            return .riskCheck(command: argument, host: host)
+        case .fileProperties:
+            return .fileProperties(host: host, path: argument)
+        case .retainedHost, .removeHost:
+            let target = argument ?? host
+            if let target, workspace?.hosts.contains(where: { $0.name == target }) == true {
+                return .hostLocate(target)
+            }
+            return .searchHosts
+        case .approvalRequest:
+            if let argument, workspace?.approvals.contains(where: { $0.id == argument }) == true {
+                return .approval(argument)
+            }
+            return .approvalQueue
+        case .snippetRun:
+            if let argument, let snippet = workspace?.snippets.snippets.first(where: { $0.name == argument }) {
+                return .snippetRun(snippet)
+            }
+            return .settings(.snippets)
         case .orderedSFTPBatch:
             return .orderedSFTPBatch(host: host)
         case .fileOperations:
@@ -998,26 +1049,29 @@ enum PaletteModel {
 }
 
 
-// Optional navigation arguments are opaque names or paths, never commands.
+// Navigation arguments are prefilled as text and require an action in the destination.
 // Only an exact tool name enables the argument syntax, preserving fuzzy search.
 private struct McpDestinationRequest {
     let entry: McpPaletteEntry
     let argument: String
 
     init?(query: String, entries: [McpPaletteEntry]) {
-        let raw = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = query.drop(while: \.isWhitespace)
         guard raw.hasPrefix(">") else { return nil }
-        let fields = raw.dropFirst().split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard fields.count == 2, let entry = entries.first(where: { $0.tool == fields[0].lowercased() }) else {
-            return nil
-        }
+        let fields = raw.dropFirst().drop(while: \.isWhitespace)
+        guard let separator = fields.firstIndex(where: \.isWhitespace),
+              let entry = entries.first(where: { $0.tool == fields[..<separator].lowercased() })
+        else { return nil }
+        let argument = fields[separator...].drop(while: \.isWhitespace)
+        guard !argument.isEmpty else { return nil }
         switch entry.destination {
-        case .binaryFile, .fileOperations, .jobs(.exec), .session(.persistent), .session(.resident),
+        case .binaryFile, .fileOperations, .fileProperties, .riskCheck, .retainedHost, .removeHost,
+             .approvalRequest, .snippetRun, .jobs(.exec), .session(.persistent), .session(.resident),
              .session(.createPersistent), .session(.createResident):
             break
         default: return nil
         }
         self.entry = entry
-        argument = String(fields[1])
+        self.argument = String(argument)
     }
 }

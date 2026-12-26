@@ -149,6 +149,7 @@ struct MainWindow: View {
     @State private var layout = LayoutPreferences.shared
     @State private var page = ConsolePage.terminal
     @State private var hostAction: HostAction?
+    @State private var operationDetails: OperationDetailsDestination?
     @State private var paletteOpen = false
     /// PM25 command palette. A separate boolean from the layout palette: the
     /// two overlays have different shortcuts and different lifetimes.
@@ -256,6 +257,7 @@ struct MainWindow: View {
 
     private var sheetsChrome: some View {
         windowChrome
+            .sheet(item: $operationDetails) { $0.view(in: workspace) }
             .sheet(item: $hostAction) { item in
                 switch item {
                 case .create: HostEditor(workspace: workspace, original: nil)
@@ -663,6 +665,20 @@ struct MainWindow: View {
                                                          canDockApproval: canDockApproval,
                                                          forceOverlay: false)
             workspace.locateRequest = LocateRequest(target: .approval(id), revision: workspace.hostRevision)
+        case .approvalQueue:
+            overlays.revealApprovalsOverlayForNavigation(layout: layout,
+                                                         canDockApproval: canDockApproval,
+                                                         forceOverlay: false)
+        case .riskCheck(let command, let host):
+            operationDetails = .risk(command: command, host: host)
+        case .fileProperties(let host, let path):
+            operationDetails = .file(host: host, path: path)
+        case .snippetRun(let snippet):
+            guard workspace.snippets.snippets.contains(snippet), workspace.supportsShared("snippets.params") else {
+                workspace.noteAction(L("该命令片段已不存在。"))
+                return
+            }
+            operationDetails = .snippet(snippet)
         case .openExecution(let host):
             workspace.execution.launch(host: host)
         case .openPlaybooks:
@@ -1138,7 +1154,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable, Sendable {
         case .generalAppearance: [.lifecycle, .appearance, .terminalRules, .notifications]
         case .connectionSecurity: [.connection, .security, .review, .keys, .groups, .proxies, .trust]
         case .automationSync: [.snippets, .integrations, .configSync, .recordings, .netcatty]
-        case .diagnosticsAbout: [.diagnostics, .about]
+        case .diagnosticsAbout: [.diagnostics, .maintenance, .about]
         }
     }
 }
@@ -1156,7 +1172,7 @@ struct SettingsView: View {
 
     static func isSectionAvailable(_ section: SettingsSection, for workspace: Workspace) -> Bool {
         switch section {
-        case .lifecycle, .appearance, .diagnostics, .snippets, .about:
+        case .lifecycle, .appearance, .diagnostics, .maintenance, .snippets, .about:
             return true
         case .configSync, .recordings, .connection, .security, .notifications, .terminalRules:
             return workspace.available
@@ -1196,6 +1212,7 @@ struct SettingsView: View {
         case .recordings: (L("录制"), "record.circle")
         case .netcatty: (L("导入"), "square.and.arrow.down.on.square")
         case .diagnostics: (L("诊断"), "info.circle")
+        case .maintenance: (L("维护"), "wrench.and.screwdriver")
         case .about: (L("关于与帮助"), "questionmark.circle")
         }
     }
@@ -1243,6 +1260,8 @@ struct SettingsView: View {
             AppearanceSettingsView(workspace: workspace)
         case .diagnostics:
             DiagnosticsSettingsView(workspace: workspace)
+        case .maintenance:
+            LocalMaintenanceView()
         case .snippets:
             SnippetsSettingsView(workspace: workspace)
         case .configSync:

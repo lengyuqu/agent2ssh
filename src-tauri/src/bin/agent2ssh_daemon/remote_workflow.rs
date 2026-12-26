@@ -20,8 +20,15 @@ use agent2ssh::remote::{
 
 use super::{err, require_admin, AppState, AuthContext, ErrorBody, APPROVAL_INSTANCE};
 
+#[path = "remote_workflow/advanced.rs"]
+mod advanced;
+pub(super) const ADVANCED_CAPABILITY: &str = "remote.workflow.advanced";
+
 #[path = "remote_workflow/non_file.rs"]
 mod non_file;
+
+#[path = "remote_workflow/management.rs"]
+pub(super) mod management;
 
 pub(super) const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
 const HOST_HEADER: &str = "x-agent2ssh-workflow-host";
@@ -246,6 +253,8 @@ pub(super) async fn access(
         "files": auth.scope.is_none(),
         "routes": routes,
         "non_file": auth.scope.is_none(),
+        "management": auth.scope.is_none(),
+        "advanced": auth.scope.is_none(),
     })))
 }
 
@@ -298,12 +307,16 @@ pub(super) async fn bind(
     .collect::<Vec<_>>();
     Ok(Json(json!({
         "file_extensions": file_extensions,
+        "management": target.scope.is_none() && permissions["management"] == true
+            && has_capability(&health, management::CAPABILITY),
         "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
         "health": health,
         "hosts": hosts,
         "routes": permissions["routes"],
         "terminal": !command_limited(&target.scope) && permissions["terminal"] == true,
         "files": permissions["files"] == true && has_capability(&health, "sftp.terminal"),
+        "advanced": target.scope.is_none() && permissions["advanced"] == true
+            && has_capability(&health, ADVANCED_CAPABILITY),
         "non_file": target.scope.is_none() && permissions["non_file"] == true
             && has_capability(&health, "remote.workflow.non_file"),
     })))
@@ -328,6 +341,25 @@ pub(super) async fn require_binding(
             .and_then(|raw| Uuid::parse_str(raw).ok());
         if expected != Some(*APPROVAL_INSTANCE) {
             return binding_changed().into_response();
+        }
+        if let Some(auth) = request.extensions().get::<AuthContext>() {
+            if let Err(error) =
+                management::require_management_admin(auth, request.method(), request.uri().path())
+            {
+                return error.into_response();
+            }
+        }
+        if advanced::Operation::parse(
+            request.method(),
+            request.uri().path().trim_start_matches('/'),
+        )
+        .is_some()
+        {
+            if let Some(auth) = request.extensions().get::<AuthContext>() {
+                if let Err(error) = advanced::check_scope(&auth.scope) {
+                    return error.into_response();
+                }
+            }
         }
         if non_file::Operation::parse(
             request.method(),
@@ -586,6 +618,45 @@ fn monitor_path(operation: &str, query: Option<&str>) -> Result<&'static str, Fa
     }
 }
 
+// A missing or empty selection means "all" for legacy HTTP callers. Never
+// permit that implicit expansion through a registered workflow.
+async fn collect_snapshot(
+    registration: Registration,
+    instance: Uuid,
+    body: &[u8],
+) -> Result<Response, Failure> {
+    let target = registration.target()?;
+    non_file::require_unrestricted(&target.scope)?;
+    let request: super::HealthSnapshotBody = serde_json::from_slice(body)
+        .map_err(|_| err(StatusCode::BAD_REQUEST, "Invalid health selection"))?;
+    if request.expected_instance != Some(instance) {
+        return Err(binding_changed());
+    }
+    let timeout = request.timeout_secs.unwrap_or(10);
+    let hosts = request.hosts.unwrap_or_default();
+    let routes = request.expected_routes.unwrap_or_default();
+    if hosts.is_empty() || hosts.len() != routes.len() || !(1..=120).contains(&timeout) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Missing hosts, routes or invalid timeout",
+        ));
+    }
+    let health = target.read("/health", instance).await?;
+    if !has_capability(&health, "health.collect.bound_routes") {
+        return Err(err(
+            StatusCode::NOT_IMPLEMENTED,
+            "Bound health collection unavailable",
+        ));
+    }
+    registration.still_selects(&target)?;
+    let response=target.bound_request(Method::POST,"/health-snapshot",instance)?
+        .timeout(Duration::from_secs(timeout+15))
+        .json(&json!({"hosts":hosts,"timeout_secs":timeout,"expected_instance":instance,"expected_routes":routes}))
+        .send().await.map_err(|_|transport_failed())?;
+    registration.still_selects(&target)?;
+    http_response(response).await
+}
+
 pub(super) async fn dispatch(
     Extension(auth): Extension<AuthContext>,
     Path((alias, registry, instance, operation)): Path<(String, String, Uuid, String)>,
@@ -598,7 +669,42 @@ pub(super) async fn dispatch(
     if instance == *APPROVAL_INSTANCE {
         return Err(binding_changed());
     }
+    if method == Method::POST && operation == "health-snapshot" {
+        if uri.query().is_some() {
+            return Err(err(StatusCode::BAD_REQUEST, "Unexpected health query"));
+        }
+        return collect_snapshot(Registration { alias, registry }, instance, &body).await;
+    }
     let original = uri.path().splitn(6, '/').nth(5).unwrap_or_default();
+    if let Some(operation) = management::Operation::parse(&method, original) {
+        return management::dispatch(
+            operation,
+            Registration { alias, registry },
+            instance,
+            method,
+            original,
+            &uri,
+            &headers,
+            &body,
+        )
+        .await;
+    }
+    if let Some(workflow) = advanced::Operation::parse(&method, original) {
+        let registration = Registration { alias, registry };
+        let target = registration.target()?;
+        return advanced::dispatch(
+            workflow,
+            registration,
+            target,
+            instance,
+            method,
+            original,
+            &uri,
+            &headers,
+            &body,
+        )
+        .await;
+    }
     if let Some(workflow) = non_file::Operation::parse(&method, original) {
         let registration = Registration { alias, registry };
         let target = registration.target()?;
@@ -650,6 +756,8 @@ pub(super) async fn dispatch(
         return Ok(Json(json!({
             "hosts": hosts, "routes": access["routes"],
             "non_file": target.scope.is_none() && access["non_file"] == true,
+            "management": target.scope.is_none() && access["management"] == true,
+            "advanced": target.scope.is_none() && access["advanced"] == true,
         }))
         .into_response());
     }

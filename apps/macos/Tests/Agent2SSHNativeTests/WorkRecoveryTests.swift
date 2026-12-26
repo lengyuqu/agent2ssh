@@ -141,6 +141,64 @@ struct WorkRecoveryTests {
         #expect(try disk(for: profile).scan().records.isEmpty)
     }
 
+
+    @Test func approvalPolicyRecoveryPreservesOrderAndUnappliedFieldsWithoutReplayingSave() async throws {
+        let profile = try makeProfile()
+        defer { try? FileManager.default.removeItem(at: profile) }
+        let original = ApprovalPolicySnapshot(source: "policy.toml", revision: "v1", rules: [
+            ApprovalPolicyRule(origin: 0, policy: ApprovalPolicy(name: "first")),
+            ApprovalPolicyRule(origin: 1, policy: ApprovalPolicy(name: "second")),
+        ])
+        var current = original
+        let target = ApprovalPolicyTarget(generation: UUID(), directory: profile.path, editorSupported: true)
+        let client = ApprovalPolicyClient(target: target, isCurrent: { true }, read: { current }, write: { _ in
+            Issue.record("Recovery must not write to the approval policy file.")
+            return current
+        }, preview: { _ in throw CocoaError(.featureUnsupported) })
+
+        let writer = Workspace()
+        writer.configureWorkRecovery(profile: profile)
+        let store = writer.approvalPolicies
+        await store.reload(client)
+        store.moveSelected(1)
+        store.makePlan(target)
+        #expect(store.pending != nil)
+        let edited = try #require(store.rows.last)
+        var editor = ApprovalPolicyEditorDraft(rule: edited.rule, rowID: edited.id, source: original.source)
+        editor.rule.policy.name = "unapplied-synthetic"
+        editor.ttlText = "invalid lifetime"
+        store.editor = editor
+        #expect(writer.workRecovery.prepareExit(keep: true))
+
+        let firstRead = try #require(try disk(for: profile).scan().records.first)
+        let envelope = profile.appending(path: "native-work-recovery-local")
+            .appending(path: firstRead.id.uuidString + ".draft-v1")
+        let sealed = try Data(contentsOf: envelope)
+        #expect(sealed.range(of: Data("unapplied-synthetic".utf8)) == nil)
+        #expect(sealed.range(of: Data("invalid lifetime".utf8)) == nil)
+
+        let reader = Workspace()
+        reader.configureWorkRecovery(profile: profile)
+        let record = try #require(try await waitForRecords(reader.workRecovery, count: 1).first)
+        #expect(reader.restoreWorkDraft(record, showWindows: false))
+        let restored = reader.approvalPolicies
+        #expect(restored.rules.map(\.origin) == [1, 0])
+        #expect(restored.editor == editor)
+        #expect(restored.pending == nil && !restored.canSave(target))
+        #expect(reader.settingsSection == .review && restored.tab == .policies)
+        let summary = TerminalClosePrompt.summarize(reader)
+        #expect(summary.approvalPolicyDraft && summary.workDrafts == 1)
+        await restored.reload(client)
+        #expect(restored.canSave(target))
+        #expect(restored.pending == nil)
+        current = ApprovalPolicySnapshot(source: "policy.json", revision: "v2", rules: original.rules)
+        await restored.reload(client)
+        #expect(restored.status == .conflict && restored.external == current)
+        #expect(restored.editor == editor && !restored.canSave(target))
+        #expect(reader.workRecovery.prepareExit(keep: false))
+        #expect(try disk(for: profile).scan().records.isEmpty)
+    }
+
     private func makeProfile() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appending(path: "m606-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
@@ -194,6 +252,11 @@ struct WorkRecoveryProcessTests {
             playbooks.setYAMLText("name: [bad\n")
             #expect(!playbooks.applyYAML())
             workspace.workRecovery.checkpoint(.snippet(snippet), kind: .snippet)
+            let client = try #require(workspace.approvalPolicyClient)
+            await workspace.approvalPolicies.reload(client)
+            let rule = ApprovalPolicyRule(policy: ApprovalPolicy(name: "unsubmitted-recovery-rule"))
+            workspace.approvalPolicies.editor = ApprovalPolicyEditorDraft(
+                rule: rule, rowID: nil, source: workspace.approvalPolicies.snapshot?.source)
             let execution = ExecutionModel(workspace: workspace)
             execution.attachWorkRecovery(workspace.workRecovery)
             execution.setMode(.ping) // Avoid risk preview during fixture preparation.
@@ -207,17 +270,19 @@ struct WorkRecoveryProcessTests {
             workspace.tabs.currentTab?.nickname = "离线检查"
             // Wait for the normal asynchronous checkpoints, without a quit or
             // explicit flush. The runner sends SIGKILL to this process afterward.
-            _ = try await waitForRecordsOnDisk(profile: settings.directory, count: 5)
+            _ = try await waitForRecordsOnDisk(profile: settings.directory, count: WorkRecoveryRecord.Kind.allCases.count)
             try String(getpid()).write(to: ready, atomically: true, encoding: .utf8)
             try await Task.sleep(for: .seconds(55))
             Issue.record("The process was expected to be killed by the fixture.")
         case "restore":
-            let records = try await waitForRecords(workspace.workRecovery, count: 5)
+            let records = try await waitForRecords(workspace.workRecovery, count: WorkRecoveryRecord.Kind.allCases.count)
             #expect(workspace.tabs.sessions.isEmpty && workspace.execution.model == nil)
             #expect(Set(records.map(\.payload.kind)) == Set(WorkRecoveryRecord.Kind.allCases))
             #expect(records.allSatisfy { !$0.payload.reviewText.isEmpty })
             for record in records { #expect(workspace.restoreWorkDraft(record, showWindows: false)) }
             #expect(workspace.recoveredSnippet == snippet)
+            #expect(workspace.approvalPolicies.editor?.rule.policy.name == "unsubmitted-recovery-rule")
+            #expect(workspace.approvalPolicies.pending == nil)
             #expect(workspace.playbooks.store?.yamlText == "name: [bad\n")
             #expect(workspace.playbooks.store?.yamlError != nil)
             #expect(workspace.execution.model?.singleCommand == command)

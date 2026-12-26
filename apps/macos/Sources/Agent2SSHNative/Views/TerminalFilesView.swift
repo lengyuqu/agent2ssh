@@ -240,7 +240,7 @@ struct TerminalFilesView: View {
     }
 
     private func prepareManaged(_ plan: FileTransferPlan) {
-        guard canUseSharedFiles, workspace.supportsShared("sftp.managed_transfers"),
+        guard workspace.remoteServiceName == nil, canUseSharedFiles, workspace.supportsShared("sftp.managed_transfers"),
               let revision = workspace.hostRevision, let route = workspace.sharedHostRoute(session.host) else { return }
         let side = plan.direction
         let sourceEndpoint: ManagedFileEndpoint = side == .local ? .local : .remote(route)
@@ -267,9 +267,14 @@ struct TerminalFilesView: View {
               workspace.supportsShared("sftp.managed_exchange") else { return }
         let chosen = entries ?? files.remote.selected
         guard !chosen.isEmpty, chosen.allSatisfy(\.transferable) else { return }
-        workspace.sharedFiles.openExchange(workspace: workspace,
-            source: ManagedFileBatchSource(endpoint: .remote(route), directory: files.remote.path,
-                entries: chosen, revision: revision))
+        let source = ManagedFileBatchSource(endpoint: .remote(route), directory: files.remote.path,
+                                            entries: chosen, revision: revision)
+        if workspace.remoteServiceName != nil {
+            guard chosen.allSatisfy({ $0.kind == .regular }) else { return }
+            workspace.sharedFiles.openTransferHistory(workspace: workspace, remoteSource: source)
+        } else {
+            workspace.sharedFiles.openExchange(workspace: workspace, source: source)
+        }
     }
 
     private var hasPrompt: Bool { naming != nil || deleting != nil || replacing != nil || restarting != nil }
@@ -289,11 +294,11 @@ struct TerminalFilesView: View {
             }
             if workspace.supportsShared("sftp.batch") || workspace.supportsShared("sftp.managed_transfers") {
                 Menu {
-                    if workspace.supportsShared("sftp.batch") {
+                    if workspace.remoteServiceName == nil && workspace.supportsShared("sftp.batch") {
                         Button(L("所选远程文件批处理…")) { prepareBatch() }
                             .disabled(!canUseSharedFiles || !files.remote.settled || files.remote.selected.isEmpty || files.remote.selected.count > 32)
                     }
-                    if workspace.supportsShared("sftp.managed_transfers") {
+                    if workspace.remoteServiceName == nil && workspace.supportsShared("sftp.managed_transfers") {
                         Toggle(L("并行传输"), isOn: $parallelTransfers)
                             .accessibilityIdentifier("file-parallel-toggle")
                         Button(L("后台上传所选文件…")) { prepareTransfer(.local, managed: true) }
@@ -304,7 +309,9 @@ struct TerminalFilesView: View {
                     if workspace.supportsShared("sftp.managed_exchange") {
                         Button(L("复制到其他主机…")) { prepareExchange() }
                             .disabled(!canUseSharedFiles || files.remote.selected.isEmpty ||
-                                !files.remote.selected.allSatisfy(\.transferable))
+                                !files.remote.selected.allSatisfy {
+                                    workspace.remoteServiceName == nil ? $0.transferable : $0.kind == .regular
+                                })
                             .accessibilityIdentifier("file-cross-host-copy")
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
@@ -1127,7 +1134,7 @@ struct TerminalFilesView: View {
     /// column must never be used as the source of a second plan.
     private func dispatchTransfer(_ plan: FileTransferPlan, managed: Bool = false) {
         guard !preparingManagedBatch else { return }
-        if managed || (parallelTransfers && workspace.supportsShared("sftp.managed_transfers")) {
+        if workspace.remoteServiceName == nil && (managed || (parallelTransfers && workspace.supportsShared("sftp.managed_transfers"))) {
             prepareManaged(plan)
         } else if plan.replacing.isEmpty {
             files.transfer(plan, host: session.host)

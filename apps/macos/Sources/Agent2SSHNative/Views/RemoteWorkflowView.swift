@@ -94,9 +94,12 @@ struct RemoteWorkflowView: View {
     let workflow: RemoteWorkflowStore
     @Bindable var layout: LayoutPreferences
     @State private var page: Page = .terminal
+    @State private var operationDetails: OperationDetailsDestination?
     @State private var auditPrefill: AuditPrefill?
+    @State private var binaryFiles = BinaryFileWindowCoordinator()
+    @State private var orderedSFTP = OrderedSFTPBatchWindowCoordinator()
 
-    private enum Page { case terminal, tasks, sessions, tunnels, audit, approvals }
+    private enum Page { case terminal, tasks, sessions, tunnels, audit, approvals, management }
     @State private var hostQuery = ""
     @FocusState private var searching: Bool
 
@@ -134,6 +137,7 @@ struct RemoteWorkflowView: View {
         }
         .background(NativeAppColors.canvas)
         .modifier(FileDraftRecoveryPresentation(store: workspace.remoteEditors))
+        .sheet(item: $operationDetails) { $0.view(in: workspace) }
         .confirmationDialog(L("插入多行片段「\(workspace.pendingSnippet?.snippet.name ?? "")」？"),
                             isPresented: Binding(get: { workspace.pendingSnippet != nil },
                                                  set: { if !$0 { workspace.cancelSnippet() } }),
@@ -183,11 +187,64 @@ struct RemoteWorkflowView: View {
                 workspace.execution.launch(host: workspace.selected ?? workspace.hosts.first?.name)
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
-            .disabled(!workspace.available || workspace.hosts.isEmpty)
+            .disabled(!workspace.available || (workspace.hosts.isEmpty && !workspace.supportsShared("remote.workflow.advanced")))
             .accessibilityIdentifier("remote-workflow-execution")
             Button(L("后台执行"), systemImage: "list.bullet.rectangle") { page = .tasks }
                 .disabled(!workspace.hasSharedCapability("exec.tasks"))
                 .accessibilityIdentifier("remote-workflow-tasks")
+            if workspace.hasSharedCapability("remote.workflow.advanced") {
+                Menu(L("高级文件"), systemImage: "doc.badge.gearshape") {
+                    Button(L("读取 Base64 文件")) {
+                        binaryFiles.open(.read, host: workspace.selected ?? workspace.hosts.first?.name,
+                                         path: nil, workspace: workspace)
+                    }
+                    .accessibilityIdentifier("remote-workflow-binary-files")
+                    Button(L("写入 Base64 文件")) {
+                        binaryFiles.open(.write, host: workspace.selected ?? workspace.hosts.first?.name,
+                                         path: nil, workspace: workspace)
+                    }
+                    .accessibilityIdentifier("remote-workflow-binary-write")
+                    Button(L("有序文件批处理")) {
+                        orderedSFTP.open(workspace: workspace, host: workspace.selected)
+                    }
+                    .accessibilityIdentifier("remote-workflow-ordered-sftp")
+                }
+                .fixedSize()
+                .accessibilityIdentifier("remote-workflow-advanced-files")
+                .disabled(!workspace.available || workspace.hosts.isEmpty)
+            }
+            if workspace.hasSharedCapability("sftp.managed_transfers") {
+                Button(L("文件传输"), systemImage: "arrow.up.arrow.down") {
+                    workspace.sharedFiles.openTransferHistory(workspace: workspace)
+                }
+                .accessibilityIdentifier("remote-workflow-managed-transfers")
+                .disabled(!workspace.available)
+            }
+            if workspace.remoteManagementSupported {
+                Button(L("管理"), systemImage: "gearshape") { page = .management }
+                    .accessibilityIdentifier("remote-workflow-management")
+                    .disabled(!workspace.available || workflow.needsReselection)
+            } else {
+                Text(L("远程管理不可用")).font(.caption).foregroundStyle(.secondary)
+                    .help(workspace.remoteManagementUnavailableMessage)
+                    .accessibilityIdentifier("remote-workflow-management-unavailable")
+            }
+            Menu {
+                Button(L("命令风险检查")) {
+                    operationDetails = .risk(command: nil, host: workspace.selected)
+                }
+                .disabled(!workspace.available)
+                .accessibilityIdentifier("remote-workflow-risk-check")
+                Button(L("远端文件属性")) {
+                    operationDetails = .file(host: nil, path: nil)
+                }
+                .disabled(!McpPaletteCondition.fileProperties.availability(in: workspace).isEnabled)
+                .accessibilityIdentifier("remote-workflow-file-properties")
+            } label: {
+                Label(L("更多操作"), systemImage: "ellipsis.circle")
+            }
+            .fixedSize()
+            .accessibilityIdentifier("remote-workflow-inspections")
             Spacer()
             Button(L("刷新"), systemImage: "arrow.clockwise") {
                 Task { await workflow.refreshActive() }
@@ -212,6 +269,8 @@ struct RemoteWorkflowView: View {
         case .audit where workspace.remoteOperationsSupported:
             AuditView(workspace: workspace, layout: layout, prefill: auditPrefill,
                       consumePrefill: { auditPrefill = nil })
+        case .management where workspace.remoteManagementSupported:
+            RemoteManagementView(workspace: workspace) { page = .audit }
         case .approvals where workspace.remoteOperationsSupported:
             ApprovalPanel(workspace: workspace, layout: layout, openAudit: { host, source in
                 auditPrefill = AuditPrefill(host: host, source: source)

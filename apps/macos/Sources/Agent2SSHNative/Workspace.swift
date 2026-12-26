@@ -9,6 +9,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     case appearance
     case lifecycle
     case diagnostics
+    case maintenance
     case snippets
     case configSync
     case recordings
@@ -66,6 +67,12 @@ final class Workspace {
     private(set) var localEnvironments = LocalEnvironmentCatalog.unavailable
     private(set) var localEnvironmentsLoaded = false
     var supportsTerminalFiles: Bool { available && hostCapabilities.contains("sftp.terminal") }
+    var canRemoveByName: Bool {
+        canWriteHosts && hostCapabilities.contains("hosts.remove_by_name") && daemonHealth?.instanceId != nil
+    }
+
+    func canAddressForRemoval(_ host: Host) -> Bool { (remoteServiceName == nil && host.canDeleteOverHTTP) || canRemoveByName }
+
     var canWriteHosts: Bool { available && hostCapabilities.contains("hosts.write") }
     var canImportHosts: Bool { available && hostCapabilities.contains("hosts.import_path") }
     var canCheckFingerprint: Bool { available && hostCapabilities.contains("hosts.fingerprint") }
@@ -372,6 +379,51 @@ final class Workspace {
         remoteOperationsUpgradeRequired = binding.nonFile == nil ||
             binding.health.capabilities?.contains("remote.workflow.non_file") != true
         configureRemoteOperations(binding.nonFile == true)
+        configureRemoteManagement(binding.management == true, health: binding.health)
+        configureAdvancedWorkflow(binding.advanced == true)
+    }
+
+    private func configureAdvancedWorkflow(_ permitted: Bool) {
+        let capabilities = Set(daemonHealth?.capabilities ?? [])
+        let filesAndExecution: Set<String> = [
+            "remote.workflow.advanced", "sftp.content", "sftp.content.bound_route",
+            "sftp.batch", "sftp.batch.bound_route", "sftp.batch.stop_on_error",
+        ]
+        let transfers: Set<String> = ["sftp.managed_transfers", "sftp.managed_exchange"]
+        var refreshed = hostCapabilities.subtracting(filesAndExecution.union(transfers))
+        if permitted, capabilities.contains("remote.workflow.advanced") {
+            refreshed.formUnion(capabilities.intersection(filesAndExecution))
+            if capabilities.contains("remote.workflow.managed_transfers") {
+                refreshed.formUnion(capabilities.intersection(transfers))
+            }
+        }
+        if refreshed != hostCapabilities { hostCapabilities = refreshed }
+    }
+
+    var canUseIndependentFileTools: Bool {
+        remoteServiceName == nil ? remoteWorkflow.active == nil : supportsShared("remote.workflow.advanced")
+
+    }
+
+    var remoteManagementSupported: Bool { hostCapabilities.contains("remote.workflow.management") }
+
+    var remoteManagementUnavailableMessage: String {
+        if daemonHealth?.supports("remote.workflow.management") != true {
+            return L("请更新远程服务后使用远程管理。")
+        }
+        return L("远程管理需要完整登记和管理员令牌，并要求两端 daemon 支持远程管理。")
+    }
+
+    private func configureRemoteManagement(_ allowed: Bool, health: Health) {
+        let capabilities: Set<String> = [
+            "remote.workflow.management", "hosts.write", "hosts.remove_by_name", "hosts.import_path",
+            "hosts.fingerprint", "host-groups.write", "proxies.write", "known-hosts.import",
+            "approval.mode", "approval.policy_editor",
+        ]
+        hostCapabilities.subtract(capabilities)
+        guard allowed else { return }
+        hostCapabilities.formUnion(Set(health.capabilities ?? []).intersection(capabilities))
+        refresh([.groups, .proxies, .connections])
     }
 
     var remoteOperationsSupported: Bool { hostCapabilities.contains("remote.workflow.non_file") }
@@ -421,6 +473,8 @@ final class Workspace {
         try adoptRemoteInventory(inventory)
         available = true
         configureRemoteOperations(inventory.nonFile == true)
+        configureAdvancedWorkflow(inventory.advanced == true)
+        configureRemoteManagement(inventory.management == true, health: current)
         syncedAt = .now
         lastOnlineAt = .now
     }
@@ -975,6 +1029,10 @@ final class Workspace {
                 do {
                     switch section {
                     case .hosts:
+                        if remoteServiceName != nil {
+                            _ = try await readHosts(from: daemon, revision: revision)
+                            break
+                        }
                         let result = try await daemon.get([Host].self, "/hosts", revision: revision)
                         guard generation == self.generation else { return }
                         if !pendingRefresh.contains(section) {
@@ -1054,20 +1112,29 @@ final class Workspace {
     }
 
     var canMaintainAudit: Bool {
-        available && daemonConfigDir != nil &&
-            ((try? DaemonSettings()).map { FileManager.default.isExecutableFile(atPath: $0.cli.path) } ?? false)
+        guard available, daemonConfigDir != nil else { return false }
+        if remoteServiceName != nil { return remoteManagementSupported }
+        return (try? DaemonSettings()).map { FileManager.default.isExecutableFile(atPath: $0.cli.path) } ?? false
     }
 
     func auditMaintenancePlan(_ action: AuditMaintenanceAction) -> AuditMaintenancePlan? {
         guard canMaintainAudit, let revision, let directory = daemonConfigDir else { return nil }
-        guard let path = AuditMaintenancePlan.canonicalDirectory(directory) else { return nil }
+        let path: String
+        if remoteServiceName != nil {
+            guard !directory.isEmpty else { return nil }
+            path = directory
+        } else {
+            guard let canonical = AuditMaintenancePlan.canonicalDirectory(directory) else { return nil }
+            path = canonical
+        }
         return AuditMaintenancePlan(action: action, configDirectory: path, revision: revision,
-                                    workspaceInstance: instanceToken)
+                                    workspaceInstance: instanceToken, remoteService: remoteServiceName)
     }
 
     func confirmAuditMaintenance(_ plan: AuditMaintenancePlan) async throws -> AuditMaintenanceReply {
         guard available, let daemon, revision == plan.revision,
-              instanceToken == plan.workspaceInstance else {
+              instanceToken == plan.workspaceInstance, plan.remoteService == remoteServiceName,
+              canMaintainAudit else {
             throw DaemonError(message: L("审计配置已变化，请重新核对。"))
         }
         do {
@@ -1395,7 +1462,8 @@ final class Workspace {
     /// left alone. An unknown mode string is kept verbatim so the UI can say
     /// "unknown" instead of showing a mode the daemon did not send.
     var approvalPolicyTarget: ApprovalPolicyTarget? {
-        guard available, remoteServiceName == nil, let health = daemonHealth else { return nil }
+        guard available, remoteServiceName == nil || remoteManagementSupported,
+              let health = daemonHealth else { return nil }
         return ApprovalPolicyTarget(generation: instanceToken, directory: health.configDir,
                                     editorSupported: health.supports("approval.policy_editor"))
     }
@@ -1822,7 +1890,8 @@ final class Workspace {
     }
 
     func setGate(paused: Bool, reason: String?) {
-        guard available, let daemon, let revision, let gate, gate.paused != paused, !gateChanging else { return }
+        guard available, remoteServiceName == nil || remoteManagementSupported,
+              let daemon, let revision, let gate, gate.paused != paused, !gateChanging else { return }
         gateChanging = true
         perform {
             _ = try await daemon.post(Gate.self, "/gate/\(paused ? "pause" : "resume")",
@@ -1835,6 +1904,11 @@ final class Workspace {
 
     func configureWorkRecovery(profile: URL?, remoteKey: String? = nil) {
         workRecovery.configure(profile: profile, remoteKey: remoteKey)
+        if remoteKey == nil, remoteServiceName == nil {
+            workRecovery.observe(.approvalPolicy) { [weak self] in
+                self?.approvalPolicies.workDraft.map(WorkRecoveryRecord.Payload.approvalPolicy)
+            }
+        }
         workRecovery.observe(.terminal) { [weak self] in
             guard let self else { return nil }
             return tabs.workDraft()
@@ -1851,6 +1925,15 @@ final class Workspace {
             recoveredSnippet = state
             return true
         case .single, .batch: return execution.restore(record, show: showWindows)
+        case .approvalPolicy(let draft):
+            guard remoteServiceName == nil, approvalPolicies.canRestoreWorkDraft,
+                  (try? draft.validate()) != nil, workRecovery.activate(record) else { return false }
+            approvalPolicies.restore(draft)
+            settingsSection = .review
+            if let client = approvalPolicyClient {
+                Task { await approvalPolicies.reload(client) }
+            }
+            return true
         case .terminal(let state):
             guard tabs.tabs.isEmpty, (try? state.validate()) != nil,
                   workRecovery.activate(record), tabs.restoreWorkDraft(state) else { return false }
@@ -2157,6 +2240,7 @@ final class Workspace {
     }
 
     func importTrust(_ file: URL?, preview: Bool, revision: UUID?) async throws -> TrustImportSummary {
+        guard remoteServiceName == nil else { throw DaemonError(message: L("请选择远程服务上的导入路径。")) }
         let (daemon, revision) = try managementService(canImportTrust, revision: revision)
         let scoped = file?.startAccessingSecurityScopedResource() == true
         defer { if scoped { file?.stopAccessingSecurityScopedResource() } }
@@ -2172,6 +2256,12 @@ final class Workspace {
     }
 
     private func readHosts(from daemon: Daemon, revision: UUID) async throws -> [Host] {
+        if remoteServiceName != nil {
+            let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
+            guard revision == self.revision else { throw DaemonError(message: L("服务已变化，请刷新。")) }
+            try adoptRemoteInventory(inventory)
+            return hosts
+        }
         let result = try await daemon.get([Host].self, "/hosts", revision: revision)
         guard revision == self.revision else { throw DaemonError(message: L("服务已变化，请刷新。")) }
         hosts = result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -2222,7 +2312,7 @@ final class Workspace {
                          changed: Set<String> = []) -> HostBatchPlan {
         HostBatchPlanner.plan(selected: selected, hosts: hosts, visible: visible,
                               retained: retainedHosts, connecting: connectionRequests,
-                              canWrite: canWriteHosts, changed: changed)
+                              canWrite: canWriteHosts, changed: changed, canRemoveByName: canRemoveByName)
     }
 
     /// The facts a deletion decision depends on, read fresh from the daemon.
@@ -2241,7 +2331,7 @@ final class Workspace {
             hosts: readHosts.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },
             retained: Set(readConnections.filter { $0.connected || $0.reconnecting }.map(\.host)),
             connecting: connectionRequests,
-            canWrite: canWriteHosts)
+            canWrite: canWriteHosts, canRemoveByName: canRemoveByName)
     }
 
     private static var bindingChangedForDeletion: DaemonError {
@@ -2300,7 +2390,7 @@ final class Workspace {
         // The confirmation's own snapshot. Everything below is compared to it.
         let confirmed = HostBatchSnapshot(
             revision: revision, hosts: hosts, retained: retainedHosts,
-            connecting: connectionRequests, canWrite: canWriteHosts)
+            connecting: connectionRequests, canWrite: canWriteHosts, canRemoveByName: canRemoveByName)
 
         for (index, target) in plan.targets.enumerated() {
             // A daemon restart or re-bind mid-run invalidates the plan: the
@@ -2338,7 +2428,7 @@ final class Workspace {
             }
 
             // The confirmed host definition is the thing the user saw.
-            let expected = confirmed.host(target.host.name) ?? target.host
+            let expected = remoteServiceName == nil ? confirmed.host(target.host.name) ?? target.host : target.host
             if let reason = current.revalidation(for: expected) {
                 outcomes.append(HostBatchOutcome(host: target.host, result: .skipped(reason)))
                 progress?(index + 1, total)
@@ -2394,13 +2484,28 @@ final class Workspace {
         }
     }
 
-    /// One host, one DELETE. Never retried.
+    /// Keep legacy DELETE for ordinary aliases. A path-normalized or reserved
+    /// name must travel in the body, bound to the reviewed service and profile.
+    private func submitHostRemoval(_ host: Host, daemon: Daemon, revision: UUID) async throws {
+        if remoteServiceName != nil || !host.canDeleteOverHTTP {
+            guard canRemoveByName, let instance = daemonHealth?.instanceId else {
+                throw DaemonError(message: L("远程服务不支持确认后删除主机。"))
+            }
+            let reply = try await daemon.post(Acknowledgment.self, "/host-removals",
+                                              body: ConfirmedHostRemoval(expected: host, expectedInstance: instance),
+                                              revision: revision)
+            try Self.acknowledge(reply)
+        } else {
+            _ = try await daemon.mutate(EmptyResponse.self, "/hosts/\(DaemonSettings.pathSegment(host.name))",
+                                        method: "DELETE", revision: revision)
+        }
+    }
+
+    /// One host, one mutation. Never retried.
     private func deleteOne(_ host: Host, daemon: Daemon, revision: UUID) async
         -> HostBatchOutcome.Result {
         do {
-            _ = try await daemon.mutate(EmptyResponse.self,
-                                        "/hosts/\(DaemonSettings.pathSegment(host.name))",
-                                        method: "DELETE", revision: revision)
+            try await submitHostRemoval(host, daemon: daemon, revision: revision)
             // A 2xx is a success, but the sheet's own list is only corrected
             // once the configuration agrees — a 200 with the host still listed
             // would otherwise be reported as deleted.
@@ -2502,12 +2607,11 @@ final class Workspace {
     }
 
     func deleteHost(_ host: Host, revision: UUID?) async throws {
-        guard host.canDeleteOverHTTP else { throw DaemonError(message: L("该别名不能通过此窗口删除，请使用 CLI 或现有桌面版。")) }
+        guard canAddressForRemoval(host) else { throw DaemonError(message: L("该别名不能通过此窗口删除，请使用 CLI 或现有桌面版。")) }
         let (daemon, revision) = try managementService(canWriteHosts, revision: revision)
         defer { refresh([.hosts, .connections]) }
         do {
-            _ = try await daemon.mutate(EmptyResponse.self, "/hosts/\(DaemonSettings.pathSegment(host.name))",
-                                        method: "DELETE", revision: revision)
+            try await submitHostRemoval(host, daemon: daemon, revision: revision)
             if self.revision == revision {
                 hosts.removeAll { $0.name == host.name }
                 if selected == host.name { selected = nil }
@@ -2520,6 +2624,7 @@ final class Workspace {
     }
 
     func importHosts(_ url: URL?, revision: UUID?) async throws -> [Host] {
+        guard remoteServiceName == nil else { throw DaemonError(message: L("请选择远程服务上的导入路径。")) }
         let (daemon, revision) = try managementService(canImportHosts, revision: revision)
         defer { refresh([.hosts]) }
         let scoped = url?.startAccessingSecurityScopedResource() == true
@@ -2533,6 +2638,22 @@ final class Workspace {
             _ = try? await readHosts(from: daemon, revision: revision)
             throw error
         }
+    }
+
+    func importPeerHosts(path: String?, revision: UUID?) async throws -> [Host] {
+        let (daemon, revision) = try managementService(
+            remoteManagementSupported && canImportHosts, revision: revision)
+        defer { refresh([.hosts, .groups]) }
+        return try await daemon.post([Host].self, "/hosts/import",
+                                     body: path.map { HostImport(path: $0) }, revision: revision, timeout: 45)
+    }
+
+    func importPeerTrust(path: String?, preview: Bool, revision: UUID?) async throws -> TrustImportSummary {
+        let (daemon, revision) = try managementService(
+            remoteManagementSupported && canImportTrust, revision: revision)
+        return try await daemon.post(TrustImportSummary.self, "/known-hosts/import",
+                                     body: TrustImport(path: path, preview: preview),
+                                     revision: revision, timeout: 45)
     }
 
     /// Whether this daemon can import a Netcatty backup.
@@ -2563,14 +2684,18 @@ final class Workspace {
 
     /// Recheck the actual configuration before using a host chosen in a
     /// confirmation window. A changed jump or proxy also invalidates it.
-    func verifySharedHostRoutes(_ routes: [SharedHostRoute], revision: UUID?) async throws {
+    func verifySharedHostRoutes(_ routes: [SharedHostRoute], revision: UUID?,
+                                strict: Bool = false) async throws {
         let (daemon, revision) = try managementService(available, revision: revision)
+        if strict { _ = try await daemon.verifyReviewBinding(revision: revision) }
         if remoteServiceName != nil {
             let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
             let latest = try inventory.hostRoutes()
             guard revision == self.revision, available,
                   routes.allSatisfy({ route in
-                      latest[route.host.name].map { RemoteEditorRoutePayload(route: $0) } == RemoteEditorRoutePayload(route: route)
+                      guard let actual = latest[route.host.name] else { return false }
+                      return strict ? actual.profiles == route.profiles && actual.proxies == route.proxies
+                          : RemoteEditorRoutePayload(route: actual) == RemoteEditorRoutePayload(route: route)
                   }) else {
                 throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
             }
@@ -2580,7 +2705,14 @@ final class Workspace {
         let currentProxies = routes.contains { !$0.proxies.isEmpty }
             ? try await daemon.get([HostProxy].self, "/proxies", revision: revision) : []
         guard revision == self.revision,
-              routes.allSatisfy({ $0.matches(hosts: currentHosts, proxies: currentProxies) }) else {
+              routes.allSatisfy({ route in
+                  if strict {
+                      guard let current = SharedHostRoute(alias: route.host.name, hosts: currentHosts, proxies: currentProxies)
+                      else { return false }
+                      return current.profiles == route.profiles && current.proxies == route.proxies
+                  }
+                  return route.matches(hosts: currentHosts, proxies: currentProxies)
+              }) else {
             throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
         }
     }
@@ -2598,12 +2730,14 @@ final class Workspace {
     func sharedPost<T: Decodable & Sendable>(_ type: T.Type, _ path: String,
                                               capability: String, revision: UUID?,
                                               body: (any Encodable & Sendable)? = nil,
-                                              timeout: TimeInterval = 60) async throws -> T {
+                                              timeout: TimeInterval = 60,
+                                              bindLocalInstance: Bool = false) async throws -> T {
         let (daemon, revision) = try managementService(supportsShared(capability), revision: revision)
         let remoteSubmission = remoteServiceName != nil && path.hasPrefix("/tasks") && !path.hasSuffix("/output")
         if remoteSubmission { remoteTaskRequests += 1 }
         defer { if remoteSubmission { remoteTaskRequests -= 1 } }
-        return try await daemon.post(type, path, body: body, revision: revision, timeout: timeout)
+        return try await daemon.post(type, path, body: body, revision: revision, timeout: timeout,
+                                     bindLocalInstance: bindLocalInstance)
     }
 
     var canImportNetcatty: Bool { available && hostCapabilities.contains("netcatty.import") }
@@ -2772,8 +2906,11 @@ extension Workspace: ExecutionService {
     func executeSingle(_ request: ExecutionRequest, timeout: TimeInterval) async throws -> ExecResult {
         let (daemon, revision) = try executionService()
         let local = request.host == "local" || request.host.hasPrefix("local:")
-        if remoteServiceName != nil, local || request.expectedRoute == nil {
+        if remoteServiceName != nil, local ? !supportsShared("remote.workflow.advanced") : request.expectedRoute == nil {
             throw DaemonError(message: L("远程主机路由不可用。请刷新服务并重新选择主机。"))
+        }
+        if request.containerTarget != nil && !containers.supportsCapture {
+            throw DaemonError(message: L("当前 daemon 不支持核对容器身份后执行。"))
         }
         return try await daemon.post(ExecResult.self, local ? "/local-exec" : "/exec",
                                      body: request, revision: revision, timeout: timeout)
@@ -2795,6 +2932,14 @@ extension Workspace: ExecutionService {
 
     func pingHosts(_ request: PingRequest, timeout: TimeInterval) async throws -> [PingResult] {
         let (daemon, revision) = try executionService()
+        if remoteServiceName != nil {
+            guard supportsShared("remote.workflow.advanced") else {
+                throw DaemonError(message: L("当前远程服务不支持高级文件与执行操作。"))
+            }
+            guard let routes = request.expectedRoutes, routes.count == request.hosts.count else {
+                throw DaemonError(message: L("远程主机路由不可用。请刷新服务并重新选择主机。"))
+            }
+        }
         return try await daemon.post([PingResult].self, "/ping", body: request,
                                      revision: revision, timeout: timeout)
     }
@@ -2862,7 +3007,7 @@ extension Workspace: ExecutionService {
     }
 
     func localEnvironments() async throws -> LocalEnvironmentCatalog {
-        if remoteServiceName != nil { return .unavailable }
+        if remoteServiceName != nil, !supportsShared("remote.workflow.advanced") { return .unavailable }
         let (daemon, revision) = try executionService()
         guard hostCapabilities.contains("local-environments.list") else {
             // An older daemon: the plain `local` target still works, and named

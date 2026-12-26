@@ -31,7 +31,7 @@ fn audit(action: &str, applied: bool, fields: Value) {
     );
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PairSummary {
     pub index: usize,
     pub created_at: u64,
@@ -120,9 +120,12 @@ fn orphan_accounts() -> Vec<String> {
     orphans
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct DiscardPreview {
     pub has_pending: bool,
+    pub can_discard: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_sha256: Option<String>,
     pub commit_path: String,
     pub tmp_name: Option<String>,
     pub tmp_exists: bool,
@@ -150,6 +153,8 @@ pub fn discard_preview() -> Result<DiscardPreview> {
 
     let mut preview = DiscardPreview {
         has_pending: false,
+        can_discard: false,
+        commit_sha256: None,
         commit_path: path.display().to_string(),
         tmp_name: None,
         tmp_exists: false,
@@ -170,11 +175,21 @@ pub fn discard_preview() -> Result<DiscardPreview> {
         Err(error) => return Err(error).context("failed to read pending config commit"),
     };
     preview.has_pending = true;
+    preview.commit_sha256 = Some(store_commit::sha256_bytes(raw.as_bytes()));
     if let Ok(log) = serde_json::from_str::<store_commit::CommitLog>(&raw) {
+        // Mirror the recovery decision without touching either file. In
+        // particular a valid staged rename must survive an accidental discard.
+        if log.version == 1 && store_commit::is_bare_file_name(&log.tmp_name) {
+            let dir = store::config_dir()?;
+            let prepared = store_commit::sha256_file(&dir.join(&log.tmp_name))?;
+            preview.tmp_exists = prepared.is_some();
+            preview.can_discard = store_commit::sha256_file(&dir.join("hosts.json"))?.as_ref()
+                != Some(&log.hosts_sha256)
+                && store_commit::sha256_file(&store_commit::secrets_file_path()?)?.as_ref()
+                    == Some(&log.secrets_sha256)
+                && prepared.as_ref() != Some(&log.hosts_sha256);
+        }
         preview.tmp_name = Some(log.tmp_name.clone());
-        preview.tmp_exists = store::config_dir()
-            .map(|dir| dir.join(&log.tmp_name).exists())
-            .unwrap_or(false);
         preview.logged_hosts_sha256 = Some(log.hosts_sha256);
         preview.logged_secrets_sha256 = Some(log.secrets_sha256);
         preview.logged_generation = Some(log.secrets_generation);
@@ -205,13 +220,13 @@ pub fn apply_discard(expected: &DiscardPreview) -> Result<String> {
     if !current.has_pending {
         bail!("pending config commit disappeared; nothing was changed");
     }
-    if current.tmp_name != expected.tmp_name
-        || current.logged_hosts_sha256 != expected.logged_hosts_sha256
-        || current.logged_secrets_sha256 != expected.logged_secrets_sha256
-    {
+    if &current != expected {
         bail!(
             "pending config commit changed since the preview; re-run the preview before applying"
         );
+    }
+    if !current.can_discard {
+        bail!("pending config commit is recoverable or cannot be classified; refusing discard");
     }
     store_commit::finish()?;
     audit(
@@ -230,7 +245,7 @@ pub fn apply_discard(expected: &DiscardPreview) -> Result<String> {
     ))
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct RestorePreview {
     pub index: usize,
     pub pair: PairSummary,
@@ -302,10 +317,7 @@ pub fn apply_restore(expected: &RestorePreview) -> Result<String> {
     let _hosts_guard = store::lock_config_file(".hosts.lock")?;
     let _secrets_guard = store::lock_config_file(".secrets.lock")?;
     let current = restore_preview(expected.index)?;
-    if !current.hashes_match
-        || current.has_pending_commit
-        || current.pair.hosts_sha256 != expected.pair.hosts_sha256
-    {
+    if &current != expected {
         bail!("configuration changed since the preview; re-run the preview before applying");
     }
 
@@ -361,6 +373,9 @@ pub fn describe_discard(p: &DiscardPreview) -> String {
     if !p.has_pending {
         out.push_str("  No pending .commit.json found. Nothing to do.\n");
         return out;
+    }
+    if !p.can_discard {
+        out.push_str("  Refusing discard: recoverable or unclassified pending commit.\n");
     }
     out.push_str(&format!("  commit log: {}\n", p.commit_path));
     out.push_str(&format!(

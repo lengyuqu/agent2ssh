@@ -98,7 +98,7 @@ pub fn finish() -> Result<()> {
     }
 }
 
-fn is_bare_file_name(name: &str) -> bool {
+pub(crate) fn is_bare_file_name(name: &str) -> bool {
     !name.is_empty()
         && !name.contains('/')
         && !name.contains('\\')

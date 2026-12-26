@@ -68,7 +68,7 @@ struct ConnectionSettingsView: View {
             }
         }
         .sheet(item: $proxyEditor) { draft in
-            ProxySettingsSheet(draft: draft) { proxy in
+            ProxySettingsSheet(draft: draft, canChangePassword: workspace.remoteServiceName == nil) { proxy in
                 run {
                     let result = try await workspace.saveProxy(proxy, revision: revision)
                     return L("已保存代理「\(result.name)」。")
@@ -230,9 +230,11 @@ private struct ProxySettingsSheet: View {
     @State private var portText: String
     @State private var passwordIntent: PasswordIntent = .preserve
     @State private var password = ""
+    let canChangePassword: Bool
     let submit: (ProxyWrite) -> Void
 
-    init(draft: ProxyDraft, submit: @escaping (ProxyWrite) -> Void) {
+    init(draft: ProxyDraft, canChangePassword: Bool, submit: @escaping (ProxyWrite) -> Void) {
+        self.canChangePassword = canChangePassword
         _draft = State(initialValue: draft)
         _portText = State(initialValue: String(draft.profile.port))
         self.submit = submit
@@ -257,13 +259,15 @@ private struct ProxySettingsSheet: View {
             TextField(L("用户名（可选）"), text: Binding(get: { draft.profile.username ?? "" },
                                                       set: { draft.profile.username = $0 }))
                 .accessibilityIdentifier("proxy-user")
-            Picker(L("密码"), selection: $passwordIntent) {
-                Text(draft.isNew ? L("不设置密码") : PasswordIntent.preserve.title).tag(PasswordIntent.preserve)
-                Text(PasswordIntent.replace.title).tag(PasswordIntent.replace)
-                if !draft.isNew { Text(PasswordIntent.clear.title).tag(PasswordIntent.clear) }
-            }.accessibilityIdentifier("proxy-password-intent")
-            if passwordIntent == .replace {
-                SecureField(L("代理密码"), text: $password).accessibilityIdentifier("proxy-password")
+            if canChangePassword {
+                Picker(L("密码"), selection: $passwordIntent) {
+                    Text(draft.isNew ? L("不设置密码") : PasswordIntent.preserve.title).tag(PasswordIntent.preserve)
+                    Text(PasswordIntent.replace.title).tag(PasswordIntent.replace)
+                    if !draft.isNew { Text(PasswordIntent.clear.title).tag(PasswordIntent.clear) }
+                }.accessibilityIdentifier("proxy-password-intent")
+                if passwordIntent == .replace {
+                    SecureField(L("代理密码"), text: $password).accessibilityIdentifier("proxy-password")
+                }
             }
             HStack {
                 Spacer()

@@ -49,7 +49,6 @@ struct SnippetsSettingsView: View {
             deletionRevision = nil
             workspace.workRecovery.park(.snippet)
             draft = nil
-            running = nil
         }
         .sheet(item: $running) { snippet in
             SnippetRunSheet(workspace: workspace, snippet: snippet)

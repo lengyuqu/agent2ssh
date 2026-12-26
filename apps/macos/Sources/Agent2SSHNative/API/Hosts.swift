@@ -125,6 +125,11 @@ struct HostWrite: Encodable, Sendable {
     }
 }
 
+struct ConfirmedHostRemoval: Encodable, Sendable {
+    let expected: Host
+    let expectedInstance: String
+}
+
 struct HostImport: Encodable, Sendable {
     let path: String
 }

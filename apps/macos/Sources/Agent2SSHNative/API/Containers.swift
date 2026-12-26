@@ -69,6 +69,51 @@ struct ContainerDiscoveryTarget: Decodable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// Identity and argv observed in discovery, sent as evidence rather than used
+/// as a client-supplied command. The daemon derives its own capture argv.
+struct ContainerCaptureTarget: Encodable, Hashable, Sendable {
+    let platform: String
+    let context: String
+    let targetId: String
+    let containerId: String
+    let name: String
+    let namespace: String?
+    let instanceId: String?
+    let execBinary: String
+    let execArgs: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case platform, context, targetId, containerId, namespace, instanceId, execBinary, execArgs
+    }
+
+    init(_ target: ContainerDiscoveryTarget) {
+        platform = target.platform
+        context = target.context
+        targetId = target.id
+        containerId = target.containerId
+        name = target.containerName
+        namespace = target.namespace
+        instanceId = target.instanceId
+        execBinary = target.execBinary
+        execArgs = target.execArgs
+    }
+
+    var host: String { "local:\(platform):\(containerId)" }
+
+    static func refusalMessage(_ error: any Error) -> String? {
+        switch (error as? DaemonError)?.code {
+        case "container_target_missing", "container_target_recreated", "container_target_changed",
+             "container_target_not_running":
+            return L("容器已停止、移除或更换。请刷新并重新选择。")
+        case "container_runtime_unavailable":
+            return L("容器运行时不可用，请检查服务并刷新。\(error.localizedDescription)")
+        default:
+            return nil
+        }
+    }
+
+}
+
 struct ContainersResponse: Decodable, Equatable, Sendable {
     let containers: [ContainerDiscoveryTarget]
     let reason: String?

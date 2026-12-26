@@ -86,7 +86,7 @@ struct M03PaletteCatalogLiveTests {
         #expect(rows["ssh_task_start_multi"]?.isEnabled == true)
         #expect(rows["ssh_sftp_read"]?.isEnabled == canAccessBinaryFiles)
         #expect(rows["ssh_sftp_write"]?.isEnabled == canAccessBinaryFiles)
-        #expect(rows["ssh_snippet_run"]?.detail.contains("一台主机") == true)
+        #expect(rows["ssh_snippet_run"]?.detail.contains("选择执行主机") == true)
         #expect(rows["ssh_load_tools"]?.detail.contains("MCP 会话") == true)
         #expect(rows["ssh_audit_export"]?.destination == .page(.audit))
         #expect(rows["containers_start_service"]?.destination == .activity(.containers))

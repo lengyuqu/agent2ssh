@@ -1537,6 +1537,7 @@ async fn register_limited_session_for_command(
 struct PingBody {
     hosts: Vec<String>,
     timeout_secs: Option<u64>,
+    expected_routes: Option<Vec<agent2ssh::route_binding::ExpectedRoute>>,
 }
 #[derive(Deserialize)]
 struct ExecBody {
@@ -1731,6 +1732,8 @@ struct ExecPreviewBody {
 }
 #[derive(Deserialize, Default)]
 struct HealthSnapshotBody {
+    expected_instance: Option<Uuid>,
+    expected_routes: Option<Vec<agent2ssh::route_binding::ExpectedRoute>>,
     #[serde(default)]
     hosts: Option<Vec<String>>,
     timeout_secs: Option<u64>,
@@ -1788,10 +1791,11 @@ async fn health() -> Json<serde_json::Value> {
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
-                         "containers.discover", "integrations.mcp",
+                         "containers.discover", "containers.capture-target", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
-                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file"],
+                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file",
+                         remote_workflow::management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers"],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -2121,30 +2125,34 @@ async fn remove_host(
     require_admin(&auth)?;
     remove_unreferenced_host_core(&name)
         .map(|_| Json(OkBody { ok: true }))
-        .map_err(|error| match error.downcast_ref::<HostWriteError>() {
-            Some(HostWriteError::Missing(_)) => (
-                StatusCode::NOT_FOUND,
-                Json(ErrorBody::coded("host_missing", error)),
-            ),
-            Some(HostWriteError::Conflict(message)) => {
-                // Two conflicts are worth distinguishing without prose: a jump
-                // reference, and a locked credential store. The message is the
-                // only place that difference exists today, so it is classified
-                // here once rather than by every client.
-                let code = if message.contains("jump host") {
-                    "host_referenced"
-                } else if message.contains("credential store") || message.contains("credentials") {
-                    "host_credentials_locked"
-                } else {
-                    "host_conflict"
-                };
-                (StatusCode::CONFLICT, Json(ErrorBody::coded(code, error)))
-            }
-            None => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorBody::coded("host_removal_failed", error)),
-            ),
-        })
+        .map_err(host_removal_error)
+}
+
+fn host_removal_error(error: anyhow::Error) -> (StatusCode, Json<ErrorBody>) {
+    match error.downcast_ref::<HostWriteError>() {
+        Some(HostWriteError::Missing(_)) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody::coded("host_missing", error)),
+        ),
+        Some(HostWriteError::Conflict(message)) => {
+            // Two conflicts are worth distinguishing without prose: a jump
+            // reference, and a locked credential store. The message is the
+            // only place that difference exists today, so it is classified
+            // here once rather than by every client.
+            let code = if message.contains("jump host") {
+                "host_referenced"
+            } else if message.contains("credential store") || message.contains("credentials") {
+                "host_credentials_locked"
+            } else {
+                "host_conflict"
+            };
+            (StatusCode::CONFLICT, Json(ErrorBody::coded(code, error)))
+        }
+        None => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody::coded("host_removal_failed", error)),
+        ),
+    }
 }
 
 async fn host_policy(
@@ -2174,6 +2182,7 @@ struct HostImportBody {
 async fn import_config(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     bytes: Bytes,
 ) -> Result<Json<Vec<HostProfile>>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -2192,6 +2201,25 @@ async fn import_config(
                 )
             })?
             .path
+    };
+    let path = if path.is_none() && headers.contains_key(remote_workflow::INSTANCE_HEADER) {
+        let file = dirs::home_dir()
+            .ok_or_else(|| {
+                err(
+                    StatusCode::BAD_REQUEST,
+                    "Peer home directory is unavailable",
+                )
+            })?
+            .join(".ssh")
+            .join("config");
+        Some(file.into_os_string().into_string().map_err(|_| {
+            err(
+                StatusCode::BAD_REQUEST,
+                "Peer default SSH config path is not representable",
+            )
+        })?)
+    } else {
+        path
     };
     if let Some(path) = path.as_deref() {
         if path.trim().is_empty() || !std::path::Path::new(path).is_absolute() {
@@ -3071,6 +3099,30 @@ async fn ping(
         check_daemon_scope(&auth.scope, host, &host_tags(host), "ping")
             .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
     }
+    if let Some(expected) = body.expected_routes {
+        let config = agent2ssh::store::load_config().map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorBody::coded("route_unavailable", error)),
+            )
+        })?;
+        agent2ssh::route_binding::validate_routes(&config, &body.hosts, &expected).map_err(
+            |error| {
+                (
+                    StatusCode::CONFLICT,
+                    Json(ErrorBody::coded("route_changed", error)),
+                )
+            },
+        )?;
+        return Ok(Json(
+            agent2ssh::core::ping_hosts_with_snapshot(
+                body.hosts,
+                body.timeout_secs,
+                Some(Arc::new(config)),
+            )
+            .await,
+        ));
+    }
     Ok(Json(ping_hosts_core(body.hosts, body.timeout_secs).await))
 }
 
@@ -3435,6 +3487,31 @@ async fn task_stop(
     exec_tasks::stop_task(State(s), Extension(auth), Path(id)).await
 }
 
+#[derive(Deserialize)]
+struct LocalExecBody {
+    #[serde(flatten)]
+    request: ExecRequest,
+    container_target: Option<agent2ssh::container_terminal::ContainerOpenRequest>,
+}
+
+fn container_capture_error(
+    error: &agent2ssh::container_terminal::ContainerOpenError,
+) -> (StatusCode, Json<ErrorBody>) {
+    use agent2ssh::container_terminal::ContainerOpenErrorCode::*;
+    let status = match error.code {
+        InvalidTarget | InvalidArgv => StatusCode::BAD_REQUEST,
+        RuntimeUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::CONFLICT,
+    };
+    (
+        status,
+        Json(ErrorBody::coded(
+            &format!("container_{}", error.code.as_str()),
+            &error.message,
+        )),
+    )
+}
+
 /// Run a command on the machine the daemon itself is running on.
 ///
 /// `host` selects the terminal environment: `local` for the shell the app would
@@ -3461,7 +3538,10 @@ async fn task_stop(
 async fn local_exec(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(mut req): Json<ExecRequest>,
+    Json(LocalExecBody {
+        request: mut req,
+        container_target,
+    }): Json<LocalExecBody>,
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
 
@@ -3479,6 +3559,11 @@ async fn local_exec(
                 req.host
             ),
         ));
+    }
+
+    if let Some(target) = &container_target {
+        agent2ssh::container_terminal::validate_capture_host(target, &req.host)
+            .map_err(|error| container_capture_error(&error))?;
     }
 
     let source = source_or_env_for_request(req.source.clone(), "daemon")?;
@@ -3504,7 +3589,13 @@ async fn local_exec(
     }
 
     let cmd_clone = req.command.clone();
-    let result = exec_local_core_with_shutdown(req, s.shutdown.clone()).await;
+    let result = match container_target {
+        Some(target) => {
+            agent2ssh::core::exec_local_core_with_container_target(req, s.shutdown.clone(), target)
+                .await
+        }
+        None => exec_local_core_with_shutdown(req, s.shutdown.clone()).await,
+    };
     EXEC_COUNT.fetch_add(1, Ordering::Relaxed);
     EXEC_TOTAL_DURATION_MS.fetch_add(exec_start.elapsed().as_millis() as u64, Ordering::Relaxed);
     let exit_code = result.as_ref().ok().and_then(|r| r.exit_code);
@@ -3522,9 +3613,14 @@ async fn local_exec(
             tracing::error!(error = %e, "webhook fire error");
         }
     });
-    result
-        .map(Json)
-        .map_err(|e| exec_err(StatusCode::BAD_REQUEST, e))
+    result.map(Json).map_err(|error| {
+        if let Some(error) =
+            error.downcast_ref::<agent2ssh::container_terminal::ContainerOpenError>()
+        {
+            return container_capture_error(error);
+        }
+        exec_err(StatusCode::BAD_REQUEST, error)
+    })
 }
 
 async fn exec_multi(
@@ -3875,36 +3971,68 @@ async fn terminal_sftp_operation(
 async fn managed_transfer_start(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<terminal_sftp::ManagedTransferBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    terminal_sftp::start_managed(s, auth, body).await
+    terminal_sftp::start_managed(
+        s,
+        auth,
+        body,
+        headers.contains_key(remote_workflow::INSTANCE_HEADER),
+    )
+    .await
 }
 async fn managed_transfer_list(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
 ) -> Json<serde_json::Value> {
-    Json(serde_json::json!({"transfers":s.transfers.list(&auth)}))
+    Json(
+        serde_json::json!({"transfers":s.transfers.list(&auth, headers.contains_key(remote_workflow::INSTANCE_HEADER))}),
+    )
 }
 async fn managed_transfer_status(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    Ok(Json(s.transfers.get(&auth, id)?.snapshot()))
+    Ok(Json(
+        s.transfers
+            .get_managed(
+                &auth,
+                id,
+                headers.contains_key(remote_workflow::INSTANCE_HEADER),
+            )?
+            .snapshot(),
+    ))
 }
 async fn managed_transfer_pause(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    terminal_sftp::pause_managed(&s, &auth, id)
+    terminal_sftp::pause_managed(
+        &s,
+        &auth,
+        id,
+        headers.contains_key(remote_workflow::INSTANCE_HEADER),
+    )
 }
 async fn managed_transfer_resume(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    terminal_sftp::resume_managed(s, auth, id).await
+    terminal_sftp::resume_managed(
+        s,
+        auth,
+        id,
+        headers.contains_key(remote_workflow::INSTANCE_HEADER),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -9330,15 +9458,56 @@ async fn get_health_snapshot(
 async fn post_health_snapshot(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    body: Option<Json<HealthSnapshotBody>>,
+    body: axum::body::Bytes,
 ) -> Result<Json<agent2ssh::health::HealthSnapshot>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
 
-    let (hosts, timeout_secs) = match body {
-        Some(Json(b)) => (b.hosts, b.timeout_secs),
-        None => (None, None),
+    let HealthSnapshotBody {
+        hosts,
+        timeout_secs,
+        expected_instance,
+        expected_routes,
+    } = if body.is_empty() {
+        HealthSnapshotBody::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| err(StatusCode::BAD_REQUEST, "Invalid health snapshot selection"))?
     };
+    if expected_instance.is_some() || expected_routes.is_some() {
+        let hosts = hosts.unwrap_or_default();
+        let routes = expected_routes.unwrap_or_default();
+        if hosts.is_empty()
+            || hosts.len() != routes.len()
+            || hosts.iter().any(|host| host.trim().is_empty())
+            || !(1..=120).contains(&timeout_secs.unwrap_or(10))
+        {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Select explicit hosts, routes and timeout in 1..120 seconds",
+            ));
+        }
+        if expected_instance != Some(*APPROVAL_INSTANCE) {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded(
+                    "instance_changed",
+                    "Health service changed",
+                )),
+            ));
+        }
+        let config = load_config().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        agent2ssh::route_binding::validate_routes(&config, &hosts, &routes).map_err(|_| {
+            (
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded("route_changed", "Health target changed")),
+            )
+        })?;
+        return Ok(Json(
+            agent2ssh::health::collect_health_snapshot_bound(hosts, timeout_secs, Some(config))
+                .await,
+        ));
+    }
 
     let target_hosts = match hosts {
         Some(h) if !h.is_empty() => h,
@@ -9767,6 +9936,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/hosts/import", post(import_config))
         .route("/hosts/import-netcatty", post(import_netcatty))
         .route("/hosts/{name}", delete(remove_host))
+        .route(
+            "/host-removals",
+            post(remote_workflow::management::remove_host),
+        )
+        .route(
+            "/audit/maintenance",
+            post(remote_workflow::management::maintain_audit),
+        )
         .route("/hosts/{name}/policy", get(host_policy))
         .route("/snippets", get(list_snippets).post(save_snippet))
         .route("/snippets/{name}", delete(delete_snippet))
@@ -9954,6 +10131,7 @@ async fn main() -> anyhow::Result<()> {
             "/remote-workflow/{alias}/{registry}/{instance}/{*operation}",
             get(remote_workflow::dispatch)
                 .post(remote_workflow::dispatch)
+                .put(remote_workflow::dispatch)
                 .delete(remote_workflow::dispatch)
                 .layer(axum::extract::DefaultBodyLimit::max(
                     remote_workflow::WIRE_LIMIT,

@@ -172,6 +172,11 @@ struct ExecutionWindow: View {
             model.sync(hosts: workspace.hosts, groups: workspace.hostGroups)
             model.observeApprovals(workspace.approvals)
         }
+        .task(id: workspace.hostRevision) {
+            if model.sshOnly && model.allowsLocalTarget && !model.localEnvironmentsLoaded {
+                await model.loadLocalEnvironments()
+            }
+        }
         .onChange(of: workspace.hosts) { _, hosts in
             model.sync(hosts: hosts, groups: workspace.hostGroups)
         }
@@ -192,7 +197,7 @@ struct ExecutionWindow: View {
                     .accessibilityIdentifier("remote-workflow-execution-source")
             }
             Picker(L("执行模式"), selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
-                ForEach(model.sshOnly ? [.single, .batch] : ExecutionMode.allCases) { mode in
+                ForEach(model.allowsPing ? ExecutionMode.allCases : [.single, .batch]) { mode in
                     Label(mode.title, systemImage: mode.symbol).tag(mode)
                 }
             }
@@ -325,8 +330,8 @@ private struct ExecutionHostPicker: View {
             }
 
             Divider()
-            if model.mode == .single && !model.sshOnly {
-                LocalTargetSection(model: model)
+            if model.mode == .single && model.allowsLocalTarget {
+                LocalTargetSection(model: model, workspace: workspace)
                 Divider().padding(.vertical, 2)
             }
 
@@ -370,11 +375,12 @@ private struct ExecutionHostPicker: View {
 /// shell is missing" and must never become a runnable target.
 private struct LocalTargetSection: View {
     @Bindable var model: ExecutionModel
+    let workspace: Workspace
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
-                Text(L("本机环境")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(model.sshOnly ? L("服务环境") : L("本机环境")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 if model.localEnvironmentsLoading {
                     ProgressView().controlSize(.mini)
                 }
@@ -391,6 +397,14 @@ private struct LocalTargetSection: View {
             }
             .padding(.horizontal, 12).padding(.top, 4)
 
+            if !model.sshOnly {
+                VStack(alignment: .leading, spacing: 4) {
+                    LocalEnvironmentEditorButton(workspace: workspace)
+                    ContainerCapturePicker(store: workspace.containers, model: model)
+                }
+                .padding(.horizontal, 12)
+            }
+
             if let error = model.localEnvironmentsError {
                 Text(error)
                     .font(.caption2).foregroundStyle(.orange)
@@ -403,7 +417,8 @@ private struct LocalTargetSection: View {
             // daemon without the list route still offers it.
             let defaultEnvironment = model.localEnvironments.environment(id: "local")
             row(id: "local", title: L("本机（local）"),
-                detail: defaultEnvironment?.disabledReason ?? L("在 daemon 所在机器执行，走 /local-exec"),
+                detail: defaultEnvironment?.disabledReason ?? (model.sshOnly
+                    ? L("在所选远程服务的机器上执行") : L("在 daemon 所在机器执行，走 /local-exec")),
                 symbol: "desktopcomputer", enabled: defaultEnvironment?.isSelectable ?? true)
             if let inventory = model.localEnvironments.inventory, let shells = inventory.shells {
                 LocalShellInventoryView(inventory: inventory, shells: shells)
@@ -862,7 +877,7 @@ private struct ExecutionSinglePane: View {
 
     private var advancedFields: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForceField(model: model)
+            if !model.sshOnly || !model.singleTarget.isLocal { ForceField(model: model) }
             HStack(spacing: 12) {
                 LabeledField(L("超时（秒）")) {
                     TextField(L("默认 60"), text: Binding(get: { model.singleTimeoutText },

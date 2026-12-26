@@ -8,7 +8,7 @@ enum ApprovalReviewTab: String, CaseIterable {
         switch self {
         case .mode: L("模式")
         case .policies: L("审批策略")
-        case .preview: L("审批检查")
+        case .preview: L("审批草稿试算")
         }
     }
 }
@@ -33,7 +33,7 @@ struct ApprovalPolicyRule: Codable, Equatable, Sendable {
     }
 }
 
-struct ApprovalPolicySnapshot: Decodable, Equatable, Sendable {
+struct ApprovalPolicySnapshot: Codable, Equatable, Sendable {
     let source: String?
     let revision: String?
     let rules: [ApprovalPolicyRule]
@@ -81,9 +81,14 @@ struct ApprovalPolicyClient {
     let preview: @MainActor (ApprovalPolicyPreviewRequest) async throws -> ApprovalPolicyPreview
 }
 
-struct ApprovalPolicyRow: Identifiable, Equatable {
-    let id = UUID()
+struct ApprovalPolicyRow: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
     var rule: ApprovalPolicyRule
+
+    init(rule: ApprovalPolicyRule) {
+        id = UUID()
+        self.rule = rule
+    }
 }
 
 struct ApprovalPolicySavePlan: Identifiable, Equatable {
@@ -96,8 +101,8 @@ struct ApprovalPolicySavePlan: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
 
-struct ApprovalPolicyEditorDraft: Identifiable {
-    let id = UUID()
+struct ApprovalPolicyEditorDraft: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
     var rule: ApprovalPolicyRule
     let rowID: UUID?
     let source: String?
@@ -107,6 +112,7 @@ struct ApprovalPolicyEditorDraft: Identifiable {
     var ttlText: String
 
     init(rule: ApprovalPolicyRule, rowID: UUID?, source: String?) {
+        id = UUID()
         self.rule = rule
         self.rowID = rowID
         self.source = source
@@ -142,7 +148,7 @@ struct ApprovalPolicyEditorDraft: Identifiable {
 @Observable
 final class ApprovalPolicyStore {
     enum Status: Equatable {
-        case saved, currentMatches, unchanged, conflict, changedTarget, unknown, error(String)
+        case saved, currentMatches, unchanged, conflict, changedTarget, awaitingRecoverySource, unknown, error(String)
 
         var message: String {
             switch self {
@@ -151,6 +157,7 @@ final class ApprovalPolicyStore {
             case .unchanged: L("服务仍返回保存前的版本。检查草稿后可再次确认保存。")
             case .conflict: L("服务端策略已改变。草稿仍保留。请核对服务端版本后重新编辑。")
             case .changedTarget: L("服务已变化。草稿仍保留。请刷新并核对当前服务。")
+            case .awaitingRecoverySource: L("已恢复本机草稿。读取原策略文件的当前版本后才可保存。")
             case .unknown: L("策略写入结果待确认。刷新只会读取当前策略。")
             case .error(let detail): detail
             }
@@ -169,13 +176,36 @@ final class ApprovalPolicyStore {
     private(set) var boundTarget: ApprovalPolicyTarget?
     private(set) var pending: ApprovalPolicySavePlan?
     private var conflicted = false
+    private var recoveredDirectory: String?
     private var unconfirmed: ApprovalPolicySavePlan?
 
     var rules: [ApprovalPolicyRule] { rows.map(\.rule) }
     var dirty: Bool { snapshot.map { $0.rules != rules } ?? false }
     var isDirtyOrWriting: Bool { dirty || editor != nil || writing || unconfirmed != nil }
-    var canDiscardInMemory: Bool { !busy && !conflicted && unconfirmed == nil && snapshot != nil }
+    var canDiscardInMemory: Bool { !busy && unconfirmed == nil && snapshot != nil }
     var selectedIndex: Int? { rows.firstIndex { $0.id == selected } }
+    var canRestoreWorkDraft: Bool { !busy && !isDirtyOrWriting }
+
+    var workDraft: ApprovalPolicyWorkDraft? {
+        guard isDirtyOrWriting, let snapshot, snapshot.revision != nil,
+              let directory = boundTarget?.directory ?? recoveredDirectory else { return nil }
+        return ApprovalPolicyWorkDraft(directory: directory, snapshot: snapshot, rows: rows,
+                                       selected: selected, editor: editor)
+    }
+
+    func restore(_ draft: ApprovalPolicyWorkDraft) {
+        snapshot = draft.snapshot
+        rows = draft.rows
+        selected = draft.selected
+        editor = draft.editor
+        boundTarget = nil
+        recoveredDirectory = draft.directory
+        pending = nil
+        external = nil
+        conflicted = false
+        status = .awaitingRecoverySource
+        tab = .policies
+    }
 
     func canEdit(_ target: ApprovalPolicyTarget?) -> Bool {
         target != nil && target == boundTarget && target?.editorSupported == true
@@ -189,7 +219,7 @@ final class ApprovalPolicyStore {
     func connectionChanged(_ target: ApprovalPolicyTarget?) {
         guard target != boundTarget else { return }
         pending = nil
-        if isDirtyOrWriting { status = .changedTarget }
+        if isDirtyOrWriting, recoveredDirectory == nil { status = .changedTarget }
     }
 
     /// Explicit fresh reads are also the only recovery path for an ambiguous write.
@@ -239,8 +269,20 @@ final class ApprovalPolicyStore {
     }
 
     func discardInMemory() {
-        guard canDiscardInMemory, let snapshot, let boundTarget else { return }
-        adopt(snapshot, target: boundTarget)
+        guard canDiscardInMemory, let snapshot else { return }
+        if let boundTarget, !conflicted {
+            adopt(snapshot, target: boundTarget)
+        } else {
+            self.snapshot = nil
+            rows = []
+            selected = nil
+            editor = nil
+            boundTarget = nil
+            conflicted = false
+            recoveredDirectory = nil
+            external = nil
+            pending = nil
+        }
         status = nil
     }
 
@@ -311,7 +353,7 @@ final class ApprovalPolicyStore {
     }
 
     private func reconcile(_ fresh: ApprovalPolicySnapshot, on target: ApprovalPolicyTarget) {
-        guard target.directory == boundTarget?.directory else {
+        guard target.directory == (boundTarget?.directory ?? recoveredDirectory) else {
             conflicted = true
             external = fresh
             status = .changedTarget
@@ -334,6 +376,7 @@ final class ApprovalPolicyStore {
             conflicted = false
             external = nil
             boundTarget = target
+            recoveredDirectory = nil
         } else {
             conflicted = true
             external = fresh
@@ -347,6 +390,7 @@ final class ApprovalPolicyStore {
         selected = rows.first?.id
         editor = nil
         boundTarget = target
+        recoveredDirectory = nil
         conflicted = false
         external = nil
         unconfirmed = nil

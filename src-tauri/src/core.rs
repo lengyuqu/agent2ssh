@@ -418,8 +418,29 @@ fn require_host_credentials_unlocked(
 }
 
 pub fn remove_unreferenced_host_core(name: &str) -> Result<()> {
+    remove_unreferenced_host(name, None)
+}
+
+pub fn remove_unreferenced_host_checked_core(name: &str, expected: &HostProfile) -> Result<()> {
+    remove_unreferenced_host(name, Some(expected))
+}
+
+fn remove_unreferenced_host(name: &str, expected: Option<&HostProfile>) -> Result<()> {
     let _guard = store_write_lock()?;
     let config = load_config()?;
+    if let Some(expected) = expected {
+        let current = config
+            .hosts
+            .iter()
+            .find(|host| host.name == name)
+            .ok_or_else(|| HostWriteError::Missing(name.into()))?;
+        if current.clone().redacted_for_transport() != *expected {
+            return Err(HostWriteError::Conflict(format!(
+                "host '{name}' changed after confirmation"
+            ))
+            .into());
+        }
+    }
     check_jump_references(&config, name)?;
     if config
         .hosts
@@ -1730,7 +1751,17 @@ pub async fn exec_local_core_with_shutdown(
     request: ExecRequest,
     shutdown: crate::ws_drain::ShutdownToken,
 ) -> Result<ExecResult> {
-    exec_local_core_impl(request, None, Some(shutdown)).await
+    exec_local_core_impl(request, None, Some(shutdown), None).await
+}
+
+/// Daemon variant for a target selected from a real discovery result.
+pub async fn exec_local_core_with_container_target(
+    request: ExecRequest,
+    shutdown: crate::ws_drain::ShutdownToken,
+    target: crate::container_terminal::ContainerOpenRequest,
+) -> Result<ExecResult> {
+    crate::container_terminal::validate_capture_host(&target, &request.host)?;
+    exec_local_core_impl(request, None, Some(shutdown), Some(target)).await
 }
 
 /// [`exec_local_core`] with a risk override for trusted callers (a playbook, or
@@ -1740,13 +1771,14 @@ pub(crate) async fn exec_local_core_with_risk_override(
     request: ExecRequest,
     request_risk_override: Option<RiskLevel>,
 ) -> Result<ExecResult> {
-    exec_local_core_impl(request, request_risk_override, None).await
+    exec_local_core_impl(request, request_risk_override, None, None).await
 }
 
 async fn exec_local_core_impl(
     request: ExecRequest,
     request_risk_override: Option<RiskLevel>,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
+    target: Option<crate::container_terminal::ContainerOpenRequest>,
 ) -> Result<ExecResult> {
     validate_command_length(&request.command)?;
 
@@ -1830,6 +1862,9 @@ async fn exec_local_core_impl(
     let local_command = request.command.clone();
     let local_stdin = request.stdin.clone();
     let captured = tokio::task::spawn_blocking(move || {
+        if let Some(target) = target {
+            crate::container_terminal::verify_capture_target(&target, &plan.program)?;
+        }
         run_local_command_capture(
             &plan,
             &local_command,
@@ -1842,6 +1877,10 @@ async fn exec_local_core_impl(
     .await
     .context("local exec task failed")?
     .map_err(|error| {
+        if error.is::<crate::container_terminal::ContainerOpenError>() {
+            append_rejected_exec_audit(&request, risk, &source, &error.to_string());
+            return error;
+        }
         // The runner owns its deadline and reaps the child — and its process
         // group — before returning, so unlike the SSH path there is no command
         // still running behind this error.
@@ -2650,6 +2689,52 @@ pub async fn open_managed_sftp(
     )
     .await?;
     crate::connection::check_route(&session, &profile)?;
+    Ok((profile, session, sftp))
+}
+
+/// Resolve a managed transfer route from the same configuration that was approved.
+pub fn managed_sftp_identity(host: &str, config: &crate::types::AppConfig) -> Result<[u8; 32]> {
+    let profile = config
+        .hosts
+        .iter()
+        .find(|profile| profile.name == host)
+        .with_context(|| format!("unknown host profile: {host}"))?;
+    crate::connection::connection_key_for_config(profile, config)
+}
+
+/// Open an SFTP channel using the exact source or destination route from a job.
+pub async fn open_bound_managed_sftp(
+    host: &str,
+    timeout: u64,
+    expected: [u8; 32],
+) -> Result<(
+    HostProfile,
+    crate::transport::Session,
+    crate::transport::Sftp,
+)> {
+    let snapshot = Arc::new(load_config()?);
+    anyhow::ensure!(
+        managed_sftp_identity(host, &snapshot)? == expected,
+        "managed SFTP route changed"
+    );
+    let profile = snapshot
+        .hosts
+        .iter()
+        .find(|profile| profile.name == host)
+        .cloned()
+        .with_context(|| format!("unknown host profile: {host}"))?;
+    let (session, sftp) = crate::connection::open_operation(
+        &profile,
+        timeout,
+        Some(snapshot),
+        crate::transport::Session::open_transfer_sftp,
+    )
+    .await?;
+    crate::connection::check_route(&session, &profile)?;
+    anyhow::ensure!(
+        crate::connection::connection_identity(&profile)? == expected,
+        "managed SFTP route changed"
+    );
     Ok((profile, session, sftp))
 }
 
@@ -5557,15 +5642,27 @@ pub async fn ping_hosts_core(
     host_names: Vec<String>,
     timeout_secs: Option<u64>,
 ) -> Vec<PingResult> {
+    ping_hosts_with_snapshot(host_names, timeout_secs, None).await
+}
+
+pub async fn ping_hosts_with_snapshot(
+    host_names: Vec<String>,
+    timeout_secs: Option<u64>,
+    snapshot: Option<Arc<crate::types::AppConfig>>,
+) -> Vec<PingResult> {
     let timeout = timeout_secs.unwrap_or(5);
     let mut set = JoinSet::new();
 
     for name in host_names {
+        let snapshot = snapshot.clone();
         set.spawn(async move {
-            match load_config()
-                .ok()
-                .and_then(|c| c.hosts.into_iter().find(|h| h.name == name))
-            {
+            let host = match &snapshot {
+                Some(config) => config.hosts.iter().find(|host| host.name == name).cloned(),
+                None => load_config()
+                    .ok()
+                    .and_then(|config| config.hosts.into_iter().find(|host| host.name == name)),
+            };
+            match host {
                 None => PingResult {
                     host: name,
                     reachable: false,
@@ -5574,11 +5671,18 @@ pub async fn ping_hosts_core(
                 },
                 Some(host) => {
                     let started = Instant::now();
-                    let embedded_host = host.clone();
                     let result = tokio::time::timeout(
                         Duration::from_secs(timeout + 2),
                         tokio::task::spawn_blocking(move || {
-                            connect_embedded_ssh(&embedded_host, timeout).map(|_| ())
+                            match snapshot {
+                                Some(config) => {
+                                    crate::embedded_ssh::connect_embedded_ssh_with_config(
+                                        &host, timeout, &config,
+                                    )
+                                }
+                                None => connect_embedded_ssh(&host, timeout),
+                            }
+                            .map(|_| ())
                         }),
                     )
                     .await;
