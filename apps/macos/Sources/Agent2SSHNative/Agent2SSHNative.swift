@@ -53,6 +53,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
         started = true
         statusItem = LifecycleStatusItem(lifecycle: self)
         workspace.recovery.begin(directory: workspace.diagnostics.directory)
+        workspace.remoteEditors.configureRecovery(directory: preferences.directory)
         workspace.start()
         NativeUpdater.shared.start { [weak self] completion in
             guard let self else { completion(false); return }
@@ -343,6 +344,7 @@ struct MainWindow: View {
 
     var body: some View {
         observedChrome
+            .modifier(FileDraftRecoveryPresentation(store: workspace.remoteEditors))
             .task(id: promptPollingRevision) {
                 if promptPollingRevision != nil { await workspace.credentials.pollPrompts() }
             }
@@ -362,6 +364,7 @@ struct MainWindow: View {
             TopChrome(workspace: workspace, layout: layout, page: $page, paletteOpen: $paletteOpen,
                       toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
                       leaveFocus: leaveFocus)
+            FileDraftRecoveryBanner(store: workspace.remoteEditors)
             content
                 .overlay(alignment: .topTrailing) { approvalNotificationBanner }
             FootChrome(workspace: workspace, layout: layout, retry: retry,

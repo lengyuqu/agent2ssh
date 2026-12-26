@@ -103,7 +103,8 @@ struct TerminalFilesView: View {
                 RemoteEditorView(model: draft,
                                  previewAllowed: editorPreviewAllowed(for: draft),
                                  onPreview: editorPreviewAction(for: draft),
-                                 onDownload: editorDownloadAction(for: draft))
+                                 onDownload: editorDownloadAction(for: draft),
+                                 recoveryStore: workspace.remoteEditors)
                     .id(draft.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(.background)

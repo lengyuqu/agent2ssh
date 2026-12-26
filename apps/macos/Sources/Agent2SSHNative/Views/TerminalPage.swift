@@ -71,8 +71,9 @@ struct TerminalPage: View {
                 TerminalSplitView(tab: tab, workspace: workspace, layout: layout)
                     .id(tab.id)
                     .frame(minHeight: 138, maxHeight: .infinity)
-                if filesShown && (workspace.supportsTerminalFiles
-                                  || workspace.remoteEditors.visibleDraft(in: layout)?.fileSide == .local) {
+                let draft = workspace.remoteEditors.visibleDraft(in: layout)
+                if filesShown && (workspace.supportsTerminalFiles || draft?.fileSide == .local
+                                  || draft?.openedFromRecovery == true) {
                     divider(mainHeight: height, limit: fileLimit)
                     TerminalFilesView(session: session, workspace: workspace, layout: layout,
                                       enabled: workspace.supportsTerminalFiles) {
@@ -87,7 +88,8 @@ struct TerminalPage: View {
                 }
             } else if let draft = workspace.remoteEditors.visibleDraft(in: layout) {
                 // Keep the original text and bound route accessible without opening another SSH session.
-                RemoteEditorView(model: draft, previewAllowed: false, onPreview: nil, onDownload: nil)
+                RemoteEditorView(model: draft, previewAllowed: false, onPreview: nil, onDownload: nil,
+                                 recoveryStore: workspace.remoteEditors)
                     .id(draft.id)
                     .padding(6)
                     .accessibilityIdentifier("remote-editor-standalone")
@@ -499,7 +501,8 @@ private struct TerminalTabBar: View {
 
     private var filesButton: some View {
         let open = layout.visible(.files)
-        let canOpen = workspace.remoteEditors.activeDraft?.fileSide == .local
+        let canOpen = workspace.remoteEditors.activeDraft?.openedFromRecovery == true
+            || workspace.remoteEditors.activeDraft?.fileSide == .local
             || (workspace.supportsTerminalFiles && workspace.terminal?.canUseFiles == true)
         return Button(open ? L("收起文件") : L("打开文件"), systemImage: open ? "folder.fill" : "folder") {
             layout.set(.files, shown: !layout.shown(.files))

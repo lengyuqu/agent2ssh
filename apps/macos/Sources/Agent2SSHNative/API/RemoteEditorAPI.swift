@@ -49,6 +49,7 @@ struct RemoteEditorTarget: Sendable {
     let name: String
     let revision: UUID
     let route: SharedHostRoute
+    var daemonInstanceID: String? = nil
 
     var routePayload: RemoteEditorRoutePayload { RemoteEditorRoutePayload(route: route) }
 }
