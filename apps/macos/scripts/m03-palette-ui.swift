@@ -334,9 +334,12 @@ for opening in openings {
     // Close the secondary window/sheet opened by this destination before the next one.
     guard extra, !exists("palette-search") else { exit(1) }
     if opening.category == "remote_services" {
-        let close = waitFor("remote services close button") {
-            string($0, kAXRoleAttribute) == kAXButtonRole as String
-                && string($0, kAXTitleAttribute) == "关闭"
+        // SwiftUI can expose the label as AXDescription instead of AXTitle.
+        let close = waitFor("remote services close button") { button in
+            guard string(button, kAXRoleAttribute) == kAXButtonRole as String else { return false }
+            return [kAXTitleAttribute, kAXDescriptionAttribute].contains {
+                ["关闭", "Close"].contains(string(button, $0))
+            }
         }
         guard AXUIElementPerformAction(close, kAXPressAction as CFString) == .success else { exit(1) }
         Thread.sleep(forTimeInterval: 0.3)

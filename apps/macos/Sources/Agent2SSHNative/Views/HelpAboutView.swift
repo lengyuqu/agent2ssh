@@ -81,6 +81,7 @@ struct HelpAboutView: View {
                     .accessibilityIdentifier("help-open-wizard")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("help-checklist")
         }
     }
