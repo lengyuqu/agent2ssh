@@ -127,7 +127,7 @@ struct TerminalPage: View {
             Image(systemName: session.error == nil ? "terminal" : "exclamationmark.triangle.fill")
                 .foregroundStyle(session.error == nil ? Color.secondary : .orange)
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.error ?? L("SSH 连接已结束，仍可查看输出。"))
+                Text(workspace.restoredPaneNotice(session) ?? session.error ?? L("SSH 连接已结束，仍可查看输出。"))
                     .textSelection(.enabled)
                     .accessibilityIdentifier("terminal-error")
                 if !session.isClosed {

@@ -93,7 +93,7 @@ private struct TerminalSplitPane: View {
                         .accessibilityIdentifier("work-recovery-reconnect")
                         .help(L("重新连接将打开一个新终端。"))
                     } else {
-                        Text(L("原主机或服务已变化，无法重新连接恢复的窗格。"))
+                        Text(workspace.restoredPaneNotice(session) ?? "")
                             .font(.caption).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                     }
@@ -234,7 +234,7 @@ private struct TerminalSplitPane: View {
     private var status: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(session.title).font(.headline)
-            Text(session.error ?? L("SSH 连接已结束，仍可查看输出。"))
+            Text(workspace.restoredPaneNotice(session) ?? session.error ?? L("SSH 连接已结束，仍可查看输出。"))
                 .textSelection(.enabled)
             if !session.isClosed {
                 Text(L("请核对远端输入行。如需清除残留输入，可按 Control-C。"))

@@ -8394,7 +8394,7 @@ const TERMINAL_ROUTE_HEADER: &str = "x-agent2ssh-terminal-route";
 
 fn terminal_target(
     name: &str,
-    headers: &HeaderMap,
+    headers: &axum::http::HeaderMap,
 ) -> Result<
     (agent2ssh::HostProfile, Option<agent2ssh::types::AppConfig>),
     (StatusCode, Json<ErrorBody>),
@@ -8412,7 +8412,7 @@ fn terminal_target(
             serde_json::from_slice::<agent2ssh::route_binding::ExpectedRoute>(&data).ok()
         })
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Invalid terminal route"))?;
-    let config = agent2ssh::load_config().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let config = load_config().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let changed = || {
         (
             StatusCode::CONFLICT,
@@ -8441,7 +8441,7 @@ async fn terminal_attach(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Query(params): Query<TerminalParams>,
-    headers: HeaderMap,
+    headers: axum::http::HeaderMap,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
     let tags = host_tags(&params.host);

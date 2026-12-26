@@ -822,10 +822,17 @@ actor Daemon {
         return bytes
     }
 
-    func terminalRequest(host: String, revision: UUID? = nil) throws -> URLRequest {
+    func terminalRequest(host: String, revision: UUID? = nil,
+                         restoredRoute: RemoteEditorRoutePayload? = nil) throws -> URLRequest {
         try requireRevision(revision ?? credentials?.health.revision)
         let encodedHost = DaemonSettings.pathSegment(host)
         var request = try authenticated("/terminal?host=\(encodedHost)")
+        if let restoredRoute {
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            request.setValue(try encoder.encode(restoredRoute).base64EncodedString(),
+                             forHTTPHeaderField: "X-Agent2SSH-Terminal-Route")
+        }
         var url = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
         url.scheme = "ws"
         request.url = url.url

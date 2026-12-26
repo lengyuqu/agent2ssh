@@ -356,6 +356,7 @@ final class Workspace {
             "exec.tasks.batch_lookup",
         ])
         var capabilities = Set(binding.health.capabilities ?? []).intersection(safeCapabilities)
+        if binding.terminalBoundRoute == true { capabilities.insert("terminal.bound_route") }
         if binding.files {
             capabilities.insert("sftp.terminal")
             capabilities.formUnion(binding.fileExtensions ?? [])
@@ -1859,13 +1860,23 @@ final class Workspace {
     }
 
     func canReconnectRestoredPane(_ pane: TerminalSession) -> Bool {
-        guard remoteAllowsTerminal, available, hostsLoaded, let intent = pane.recoveryIntent,
+        guard remoteAllowsTerminal, available, hostsLoaded, hostCapabilities.contains("terminal.bound_route"),
+              let intent = pane.recoveryIntent,
               let digest = intent.route, let route = sharedHostRoute(pane.host),
               FileDraftRecord.routeSHA256(route) == digest else { return false }
         if remoteServiceName != nil {
             guard let instance = daemonHealth?.instanceId, instance == intent.remoteInstance else { return false }
         }
         return true
+    }
+
+    func restoredPaneNotice(_ pane: TerminalSession) -> String? {
+        guard pane.recoveryIntent != nil, !canReconnectRestoredPane(pane) else { return nil }
+        if !available { return L("daemon 未连接。") }
+        if !hostCapabilities.contains("terminal.bound_route") {
+            return L("当前 daemon 不支持这项功能。更新 daemon 后可用，其他功能不受影响。")
+        }
+        return L("原主机或服务已变化，无法重新连接恢复的窗格。")
     }
 
     private func reconnectRestoredPane(_ pane: TerminalSession) {
@@ -1879,7 +1890,7 @@ final class Workspace {
             guard self.revision == revision, self.canReconnectRestoredPane(pane),
                   let fresh = self.tabs.replaceRecoveredPane(pane, with: route.host) else { return }
             self.selected = fresh.host
-            self.startTerminal(fresh, on: daemon, revision: revision)
+            self.startTerminal(fresh, on: daemon, revision: revision, restoredRoute: RemoteEditorRoutePayload(route: route))
         } finished: { _ in }
     }
 
@@ -1916,7 +1927,8 @@ final class Workspace {
         startTerminal(session, on: daemon, revision: revision)
     }
 
-    private func startTerminal(_ session: TerminalSession, on daemon: Daemon, revision: UUID) {
+    private func startTerminal(_ session: TerminalSession, on daemon: Daemon, revision: UUID,
+                               restoredRoute: RemoteEditorRoutePayload? = nil) {
         session.recoveryRouteDigest = sharedHostRoute(session.host).map(FileDraftRecord.routeSHA256)
         session.recoveryRemoteInstance = remoteServiceName == nil ? nil : daemonHealth?.instanceId
         session.view.activatePane = { [weak self, weak session] in
@@ -1936,7 +1948,8 @@ final class Workspace {
             self.execution.launch(host: session.host, command: text)
         }
         let expectedFileRoute = remoteServiceName == nil ? nil : sharedHostRoute(session.host).map(RemoteEditorRoutePayload.init)
-        session.start(on: daemon, revision: revision, capabilities: hostCapabilities, expectedFileRoute: expectedFileRoute)
+        session.start(on: daemon, revision: revision, capabilities: hostCapabilities,
+                      expectedFileRoute: expectedFileRoute, restoredRoute: restoredRoute)
     }
 
     /// The panes a broadcast may target: every live terminal this client opened,

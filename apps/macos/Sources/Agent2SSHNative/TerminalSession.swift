@@ -171,11 +171,11 @@ final class TerminalSession: Identifiable {
     }
 
     func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = [],
-               expectedFileRoute: RemoteEditorRoutePayload? = nil) {
+               expectedFileRoute: RemoteEditorRoutePayload? = nil, restoredRoute: RemoteEditorRoutePayload? = nil) {
         receiveTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let request = try await daemon.terminalRequest(host: self.host, revision: revision)
+                let request = try await daemon.terminalRequest(host: self.host, revision: revision, restoredRoute: restoredRoute)
                 guard !Task.isCancelled else { return }
                 let network = Daemon.session(requestTimeout: 30)
                 let socket = network.webSocketTask(with: request)

@@ -12,6 +12,8 @@ import subprocess
 import time
 import uuid
 
+import websocket
+
 from smoke import DEFAULT_APP, release
 
 PAGE = 512 * 1024
@@ -31,7 +33,7 @@ def bind(local, peer):
     )
     registry = json.loads(reply.stdout)["snapshot"]["revision"]
     binding = local.request("/remote-workflow/bind", {"alias": "qa-peer", "registry": registry})
-    assert binding["files"] and binding["terminal"]
+    assert binding["files"] and binding["terminal"] and binding["terminal_bound_route"]
     assert set(binding["file_extensions"]) >= {
         "sftp.terminal.client_stream", "sftp.terminal.advanced", "sftp.terminal.editor",
     }
@@ -271,11 +273,33 @@ ttl_secs = 20
     print("PASS rejected and approved upload on peer; no SFTP staging before its decision")
 
 
+def restored_terminal(local, prefix, expected):
+    def connect(route, target=prefix):
+        value = base64.b64encode(json.dumps(route).encode()).decode()
+        return websocket.create_connection(
+            f"ws://{local.addr}{target}/terminal?host=poc", timeout=12, suppress_origin=True,
+            header={"Authorization": f"Bearer {local._token}", "X-Agent2SSH-Terminal-Route": value},
+        )
+
+    changed = json.loads(json.dumps(expected))
+    changed["profiles"][0]["port"] = local.ssh_port
+    for target, stale in [("", expected), (prefix, changed)]:
+        try:
+            unexpected = connect(stale, target)
+        except websocket.WebSocketBadStatusException as exc:
+            assert exc.status_code == 409 and b"route_changed" in exc.resp_body
+        else:
+            unexpected.close()
+            raise AssertionError("A stale alias opened a terminal")
+    print("PASS changed route rejected before local and relayed terminal upgrades")
+    return connect(expected)
+
+
 def run(helpers):
     with FIXTURE["isolated_pair"](helpers) as (local, peer):
         FIXTURE["verify_pair"](local, peer)
         prefix, expected = bind(local, peer)
-        terminal = local.terminal(prefix)
+        terminal = restored_terminal(local, prefix, expected)
         try:
             hello = json.loads(terminal.recv())
             assert hello["type"] == "connected", hello

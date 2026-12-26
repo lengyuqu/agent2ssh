@@ -4647,7 +4647,7 @@ paths:
           description: Remote health, allowed hosts and terminal and file availability.
           content:
             application/json:
-              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { terminal_bound_route: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "400":
           description: Invalid input or an unsupported operation for this target.
           content:
@@ -4702,6 +4702,14 @@ paths:
         The remote instance must still match the selected service. Keep terminal_id
         from the connected frame for file requests against that same service.
       parameters:
+        - name: X-Agent2SSH-Terminal-Route
+          in: header
+          required: false
+          description: >
+            Base64 of the JSON ExpectedExecRoute. Requires terminal.bound_route
+            or terminal_bound_route on the selected remote binding. A mismatch
+            returns 409 before upgrade. The shell uses the checked configuration.
+          schema: { type: string, format: byte }
         - name: alias
           in: path
           required: true
@@ -5418,6 +5426,14 @@ paths:
         and no status, so a client reading this route learns which refusal it
         was from the text rather than from a code.
       parameters:
+        - name: X-Agent2SSH-Terminal-Route
+          in: header
+          required: false
+          description: >
+            Base64 of the JSON ExpectedExecRoute. Requires terminal.bound_route
+            or terminal_bound_route on the selected remote binding. A mismatch
+            returns 409 before upgrade. The shell uses the checked configuration.
+          schema: { type: string, format: byte }
         - name: host
           in: query
           required: true
