@@ -277,6 +277,11 @@ class Handler(BaseHTTPRequestHandler):
                 semantic = value if value in ("list", "read") else "mutation"
             except (ValueError, AttributeError):
                 semantic = "mutation"
+        if STATE.semantic_trace and method == "POST" and self.path.split("?")[0] == "/snippets/run":
+            try:
+                semantic = "snippet-preview" if json.loads(body).get("preview") is True else "snippet-execute"
+            except (ValueError, AttributeError):
+                semantic = "snippet-invalid"
         if mode == "pass" and self.path.split("?")[0] == "/events/stream":
             STATE.record(method, self.path, len(body), digest, action, semantic)
             try:
@@ -355,7 +360,7 @@ def main():
     parser.add_argument("--upstream", required=True, help="host:port of the real daemon")
     parser.add_argument("--control", type=int, required=True)
     parser.add_argument("--semantic-trace", action="store_true",
-                        help="identify file reads and WebSocket opens without retaining request bodies")
+                        help="identify file reads, snippet previews and WebSocket opens without retaining request bodies")
     args = parser.parse_args()
     STATE.semantic_trace = args.semantic_trace
     host, port = args.upstream.rsplit(":", 1)
