@@ -589,6 +589,9 @@ final class Workspace {
         auditTask?.cancel()
         auditTask = nil
         overviewAudit.cancel()
+        localEnvironments = .unavailable
+        localEnvironmentsLoaded = false
+        execution.model?.adopt(.unavailable)
         review.auditLoading = false
         pendingRefresh.removeAll()
         readErrors.removeAll()
@@ -2556,6 +2559,7 @@ extension Workspace: ExecutionService {
                 rows: [],
                 failure: L("当前 daemon 没有 local-environments.list 能力，只能使用默认本机（local）。"))
             localEnvironmentsLoaded = true
+            execution.model?.adopt(localEnvironments)
             return
         }
         do {
@@ -2599,6 +2603,9 @@ extension Workspace: ExecutionService {
         }
         let response = try await daemon.get(LocalEnvironmentsResponse.self, "/local-environments",
                                             revision: revision)
+        guard available, self.revision == revision else {
+            throw DaemonError(message: L("服务已变化，请刷新。"))
+        }
         let catalog = LocalEnvironmentCatalog(rows: response.environments, inventory: response)
         // Keep the workspace copy in step: the audit prefill reads it before the
         // workbench window exists.

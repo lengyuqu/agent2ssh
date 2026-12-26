@@ -378,6 +378,13 @@ final class ExecutionModel {
         }
     }
 
+    /// Initial discovery can finish before the workbench is opened.
+    /// Later refreshes arrive through Workspace.refreshLocalEnvironments().
+    convenience init(workspace: Workspace) {
+        self.init(service: workspace, hosts: workspace.hosts, groups: workspace.hostGroups)
+        if workspace.localEnvironmentsLoaded { adopt(workspace.localEnvironments) }
+    }
+
     // MARK: Presentation helpers
 
     var filteredHosts: [Host] {
@@ -1467,8 +1474,7 @@ final class ExecutionCoordinator {
                 refusal: String? = nil, command: String? = nil, named: Bool = true) {
         guard let workspace else { return }
         if model == nil {
-            let created = ExecutionModel(service: workspace, hosts: workspace.hosts,
-                                         groups: workspace.hostGroups)
+            let created = ExecutionModel(workspace: workspace)
             // The first-open path used to guess: the selected host, else the first
             // host, else local. A guessed target is exactly what put a local audit
             // command on an SSH host, so the target now comes only from what the
