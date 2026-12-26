@@ -72,7 +72,8 @@ function Wait-Review([scriptblock]$Condition, [string]$Case, [int]$Seconds = 20)
         Wait-Ui 90
     } while ($watch.Elapsed.TotalSeconds -lt $Seconds)
     $status = try { Get-Label FileStatus } catch { '<no status>' }
-    throw "$Case / status=[$status]"
+    $chooser = try { Get-Label CrossHostStatus } catch { '' }
+    throw "$Case / status=[$status] / chooser=[$chooser]"
 }
 function Invoke-Button([string]$id) {
     $button = Get-Control $id
