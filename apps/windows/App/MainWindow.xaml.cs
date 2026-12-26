@@ -63,6 +63,7 @@ public sealed partial class MainWindow : Window
         BindInput();
         BindPalette();
         BindRemote();
+        BindCommandPanels();
         Root.SizeChanged += (_, _) => OnShellResized();
         reviewClock.Tick += (_, _) => TickReview();
         // The stored mode decides the first layout, so it is read before the first terminal pass.
@@ -197,6 +198,7 @@ public sealed partial class MainWindow : Window
         updatingHistory = false;
         CanvasInfo.Text = $"{(frame.Alternate ? "副屏" : "主屏")}   ·   {columns} × {rows}   ·   " +
             $"{scale:P0}   ·   UTF-8   ·   {(frame.Offset == frame.History ? $"行 {frame.Y + 1}  列 {frame.X + 1}" : $"历史 ↑{frame.History - frame.Offset}")}";
+        UpdateCommandMarkers(activeSurface, currentPane, frame);
         PositionInput();
         Preview.Invalidate();
     }

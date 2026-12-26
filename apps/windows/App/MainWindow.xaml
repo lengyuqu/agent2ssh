@@ -351,6 +351,18 @@
                         AutomationProperties.Name="粘贴">
                     <FontIcon Glyph="&#xE77F;" FontSize="16" AutomationProperties.Name="粘贴"/>
                 </Button>
+                <Button x:Name="CommandBlocksButton" Click="ShowCommandBlocksPanel" Padding="8,6"
+                        ToolTipService.ToolTip="命令块浏览与搜索（详情、定位高亮、原位折叠、脱敏复制）"
+                        AutomationProperties.AutomationId="CommandBlocksButton"
+                        AutomationProperties.Name="命令块">
+                    <FontIcon Glyph="&#xE8FD;" FontSize="15" AutomationProperties.Name="命令块图标"/>
+                </Button>
+                <Button x:Name="HistorySearchButton" Click="ShowCommandHistoryPanel" Padding="8,6"
+                        ToolTipService.ToolTip="搜索当前会话历史并回填到输入行（Ctrl+R，不自动执行）"
+                        AutomationProperties.AutomationId="HistorySearchButton"
+                        AutomationProperties.Name="历史搜索">
+                    <FontIcon Glyph="&#xE81C;" FontSize="15" AutomationProperties.Name="历史搜索图标"/>
+                </Button>
                 <Button x:Name="SnippetButton" Click="OpenSnippetMenu" Content="片段"
                         ToolTipService.ToolTip="插入命令片段（不回车）"
                         AutomationProperties.Name="命令片段"/>
@@ -592,6 +604,11 @@
                                    TextWrapping="Wrap" AutomationProperties.AutomationId="FilePreviewNote"/>
                     </Grid>
                 </Grid>
+                <!-- F20/F21 command block and history overlay: covers the terminal area without
+                     participating in layout, so opening it never resizes the remote PTY. -->
+                <Grid x:Name="CommandPanelOverlay" Grid.Row="0" Grid.RowSpan="2"
+                      Margin="28,16,28,20" Visibility="Collapsed" Background="#00FFFFFF"
+                      AutomationProperties.AutomationId="CommandPanelOverlay"/>
             </Grid>
 
             <Grid Background="#101620" x:Name="ActivityPage" Visibility="Collapsed">

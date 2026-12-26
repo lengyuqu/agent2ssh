@@ -297,6 +297,12 @@ public sealed partial class MainWindow
     private void SetCurrentPane(TerminalPane? tab)
     {
         if (currentPane == tab) return;
+        CloseCommandPanels(false);
+        if (currentPane?.Session.Vt is { } leavingVt)
+        {
+            leavingVt.SetCommandHighlight(null);
+            commandCopyCenter.Cancel(CopySourceIdFor(leavingVt));
+        }
         if (currentPane == null) demoBytes = Bytes.Text;
         LeaveTerminalInput();
         EndPointerGesture();

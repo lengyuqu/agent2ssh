@@ -17,6 +17,11 @@ internal sealed class TerminalSurface : Grid, IDisposable
     internal readonly Grid Surface = new() { Margin = SingleMargin, Background = new SolidColorBrush(Colors.Transparent) };
     internal readonly CanvasControl Preview = new();
     internal readonly Canvas InputLayer = new() { IsHitTestVisible = false };
+    internal readonly Canvas Gutter = new()
+    {
+        Width = 20, HorizontalAlignment = HorizontalAlignment.Left, IsHitTestVisible = true,
+        Background = new SolidColorBrush(Colors.Transparent), Visibility = Visibility.Collapsed
+    };
     internal readonly ScrollBar History = new()
     {
         HorizontalAlignment = HorizontalAlignment.Right,
@@ -54,10 +59,12 @@ internal sealed class TerminalSurface : Grid, IDisposable
         Surface.Children.Add(Preview);
         Surface.Children.Add(InputLayer);
         SetRow(Surface, 1);
+        SetRow(Gutter, 1);
         SetRow(History, 1);
         SetRow(Error, 1);
         Children.Add(Header);
         Children.Add(Surface);
+        Children.Add(Gutter);
         Children.Add(History);
         Children.Add(Error);
     }

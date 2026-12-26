@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 using static Agent2SSHNative.Ghostty;
 
@@ -38,18 +39,52 @@ internal sealed unsafe partial class VtSession : IDisposable
         }
     }
 
+    private sealed class Context(Output output, TerminalCommandJournal journal)
+    {
+        internal readonly Output Output = output;
+        internal readonly TerminalCommandJournal Journal = journal;
+    }
+
     [UnmanagedCallersOnly]
     private static void WritePty(nint terminal, nint user, byte* data, nuint length)
     {
-        var sink = (Output)GCHandle.FromIntPtr(user).Target!;
+        var context = (Context)GCHandle.FromIntPtr(user).Target!;
         try
         {
-            sink.Buffer.Write(new ReadOnlySpan<byte>(data, checked((int)length)));
+            context.Output.Buffer.Write(new ReadOnlySpan<byte>(data, checked((int)length)));
         }
         catch (Exception error)
         {
-            sink.Error = error;
+            context.Output.Error = error;
         }
+    }
+
+    // Callbacks must never reenter Ghostty terminal APIs. Only copy borrowed strings
+    // into the managed journal queue; anchors are sampled in AfterWrite outside the callback.
+    [UnmanagedCallersOnly]
+    private static void SemanticPromptCallback(nint terminal, nint user, SemanticPrompt* evt)
+    {
+        if (evt == null) return;
+        try
+        {
+            var context = (Context)GCHandle.FromIntPtr(user).Target!;
+            string? command = evt->CommandPtr != 0 && evt->CommandLen is > 0 and <= 65_536
+                ? Encoding.UTF8.GetString((byte*)evt->CommandPtr, (int)evt->CommandLen) : null;
+            context.Journal.Capture(evt->Kind, evt->PromptKind, command,
+                evt->HasExitCode != 0 ? evt->ExitCode : null);
+        }
+        catch { /* Never throw across an unmanaged callback. */ }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void ResetCallback(nint terminal, nint user)
+    {
+        try
+        {
+            var context = (Context)GCHandle.FromIntPtr(user).Target!;
+            context.Journal.CaptureReset();
+        }
+        catch { /* Never throw across an unmanaged callback. */ }
     }
 
     private sealed class TerminalHandle : SafeHandleZeroOrMinusOneIsInvalid
@@ -57,15 +92,18 @@ internal sealed unsafe partial class VtSession : IDisposable
         private GCHandle user;
         internal nint RenderState, Iterator;
 
-        internal TerminalHandle(ushort cols, ushort rows, Output sink) : base(true)
+        internal TerminalHandle(ushort cols, ushort rows, Context context) : base(true)
         {
             Check(Create(0, out nint vt, cols, rows), "创建终端");
             SetHandle(vt);
             try
             {
-                user = GCHandle.Alloc(sink);
-                Check(ghostty_terminal_set(vt, 1, (void*)GCHandle.ToIntPtr(user)), "USERDATA");
-                Check(ghostty_terminal_set(vt, 2, (delegate* unmanaged<nint, nint, byte*, nuint, void>)&WritePty), "WRITE_PTY");
+                user = GCHandle.Alloc(context);
+                nint data = GCHandle.ToIntPtr(user);
+                Check(ghostty_terminal_set(vt, 1, (void*)data), "USERDATA");
+                Check(ghostty_terminal_set(vt, 2, (void*)(delegate* unmanaged<nint, nint, byte*, nuint, void>)&WritePty), "WRITE_PTY");
+                Check(ghostty_terminal_set(vt, 43, (void*)(delegate* unmanaged<nint, nint, SemanticPrompt*, void>)&SemanticPromptCallback), "SEMANTIC_PROMPT");
+                Check(ghostty_terminal_set(vt, 44, (void*)(delegate* unmanaged<nint, nint, void>)&ResetCallback), "RESET");
             }
             catch
             {
@@ -76,6 +114,10 @@ internal sealed unsafe partial class VtSession : IDisposable
 
         protected override bool ReleaseHandle()
         {
+            ghostty_terminal_set(handle, 43, null);
+            ghostty_terminal_set(handle, 44, null);
+            ghostty_terminal_set(handle, 2, null);
+            ghostty_terminal_set(handle, 1, null);
             if (Iterator != 0) ghostty_render_state_row_iterator_free(Iterator);
             if (RenderState != 0) ghostty_render_state_free(RenderState);
             Free(handle);
@@ -87,7 +129,11 @@ internal sealed unsafe partial class VtSession : IDisposable
     private readonly Output output = new();
     private readonly TerminalHandle handle;
 
-    internal VtSession(ushort cols, ushort rows) => handle = new(cols, rows, output);
+    internal VtSession(ushort cols, ushort rows)
+    {
+        Commands = new TerminalCommandJournal();
+        handle = new TerminalHandle(cols, rows, new Context(output, Commands));
+    }
 
     // The private handle is also the monitor, keeping it live and excluding
     // Dispose for the entire lifetime of every borrowed pointer.
@@ -104,8 +150,32 @@ internal sealed unsafe partial class VtSession : IDisposable
     {
         lock (handle)
         {
-            fixed (byte* p = data)
-                Write(Terminal, p, (nuint)data.Length);
+            if (!data.IsEmpty)
+            {
+                nint vt = Terminal;
+                int offset = 0;
+                fixed (byte* start = data)
+                {
+                    while (offset < data.Length)
+                    {
+                        var stop = new WriteStop { Size = (nuint)sizeof(WriteStop) };
+                        int result = ghostty_terminal_vt_write_until(vt, start + offset,
+                            (nuint)(data.Length - offset), OscEndBoundary, out stop);
+                        if ((result != 0 && result != -4) || stop.Consumed == 0)
+                        {
+                            Write(vt, start + offset, (nuint)(data.Length - offset));
+                            Commands.AfterWrite(this);
+                            break;
+                        }
+                        offset += checked((int)stop.Consumed);
+                        // Stop after OSC_END and sample tracked anchors before later bytes
+                        // move the cursor or redraw the prompt row.
+                        Commands.AfterWrite(this);
+                    }
+                }
+            }
+            Commands.AfterFeed(this);
+            RemoveInvalidatedFolds(false);
             return output.Take();
         }
     }
@@ -114,15 +184,28 @@ internal sealed unsafe partial class VtSession : IDisposable
     {
         lock (handle)
         {
+            bool sizeChanged = Get<ushort>(Data.Columns) != cols || Get<ushort>(Data.Rows) != rows;
+            if (sizeChanged) RemoveInvalidatedFolds(true);
             int result = ghostty_terminal_resize(Terminal, cols, rows, cellWidth, cellHeight);
             byte[] reply = output.Take();
             Check(result, "resize");
+            if (sizeChanged)
+            {
+                Commands.AnchorsChanged(this);
+                Commands.RefreshFoldWatches(this);
+                RemoveInvalidatedFolds(false);
+                Commands.AfterFeed(this);
+            }
             return reply;
         }
     }
 
     public void Dispose()
     {
-        lock (handle) handle.Dispose();
+        lock (handle)
+        {
+            Commands.ReleaseAnchors();
+            handle.Dispose();
+        }
     }
 }

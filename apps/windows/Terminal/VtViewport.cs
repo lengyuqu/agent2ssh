@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using static Agent2SSHNative.Ghostty;
 
@@ -28,24 +29,52 @@ internal static unsafe partial class Ghostty
 internal sealed record VtFrame(VtCell[][] Rows, int Offset, int History, int X, int Y, bool Visible, bool Alternate)
 {
     internal int Columns => Rows[0].Length;
+    // Raw SCREEN row backing each displayed row (identity when nothing is folded).
+    internal int[]? RawRows { get; init; }
+    internal IReadOnlyList<TerminalCommandRange>? CommandRanges { get; init; }
+    internal IReadOnlyDictionary<Guid, TerminalCommandFoldState>? FoldStates { get; init; }
+    internal Guid? HighlightedCommandId { get; init; }
 }
 
 internal sealed unsafe partial class VtSession
 {
     private VtFrame? previous;
 
-    internal void ScrollTo(int row)
+    internal void ScrollTo(int row) => ScrollToVisible(row);
+
+    internal void ScrollLines(int deltaLines)
     {
         lock (handle)
         {
-            Check(ghostty_terminal_scroll_viewport(Terminal, new Scroll { Tag = 3, Value = Math.Max(row, 0) }), "scroll");
+            var layout = ScrollbackLayoutLocked();
+            ScrollVisibleRaw(layout, layout.Top + deltaLines);
         }
+    }
+
+    internal void ScrollToVisible(int row)
+    {
+        lock (handle)
+        {
+            var layout = ScrollbackLayoutLocked();
+            ScrollVisibleRaw(layout, row);
+        }
+    }
+
+    private void ScrollRawLocked(int row)
+    {
+        int maxRaw = Math.Max(0, checked((int)Get<Scrollbar>(Data.Scrollbar).Total) - Math.Max(1, (int)Get<Scrollbar>(Data.Scrollbar).Length));
+        Check(ghostty_terminal_scroll_viewport(Terminal, new Scroll { Tag = 3, Value = Math.Clamp(row, 0, maxRaw) }), "scroll");
     }
 
     internal string SelectScreen(ushort x1, uint y1, ushort x2, uint y2)
     {
         lock (handle)
-            return FormatText(new Selection { Start = At(x1, y1, true), End = At(x2, y2, true) });
+        {
+            var layout = ScrollbackLayoutLocked();
+            if (layout.Hidden.Count == 0)
+                return FormatText(new Selection { Start = At(x1, y1, true), End = At(x2, y2, true) });
+            return FormatScreenSelectionSkippingFolds(x1, y1, x2, y2);
+        }
     }
 
     internal VtFrame Frame(bool force = false)
@@ -60,24 +89,37 @@ internal sealed unsafe partial class VtSession
             nint state = handle.RenderState;
             Check(ghostty_render_state_update(state, vt), "render update");
             var bar = Get<Scrollbar>(Data.Scrollbar);
-            int offset = checked((int)bar.Offset);
-            int history = checked((int)(bar.Total - bar.Length));
+            int rawOffset = checked((int)bar.Offset);
+            int rawHistory = checked((int)(bar.Total - bar.Length));
             ushort height = Get<ushort>(Data.Rows), width = Get<ushort>(Data.Columns);
             bool alternate = Get<int>(Data.Screen) == 1;
-            VtCell[] ReadRow(ushort y)
+
+            var layout = ScrollbackLayoutLocked();
+            bool hasHidden = layout.Hidden.Count > 0;
+            bool hadHidden = previous?.RawRows != null && previous.FoldStates != null &&
+                HasAnyFold(previous.FoldStates);
+            int offset = hasHidden ? layout.Top : rawOffset;
+            int history = hasHidden ? layout.Bottom : rawHistory;
+
+            int[] rawRows = new int[height];
+            for (int y = 0; y < height; y++)
+                rawRows[y] = Math.Clamp(layout.RawRowFor(offset + y), 0, Math.Max(0, layout.Total - 1));
+
+            VtCell[] ReadRow(int rawY)
             {
                 var cells = new VtCell[width];
                 for (ushort x = 0; x < width; x++)
-                    cells[x] = ReadCell(At(x, (uint)(offset + y), true));
+                    cells[x] = ReadCell(At(x, (uint)rawY, true));
                 return cells;
             }
 
             VtCell[][] rows;
-            if (force || previous == null || previous.Columns != width || previous.Rows.Length != height ||
-                previous.Offset != offset || previous.Alternate != alternate)
+            if (force || hasHidden || hadHidden || previous == null || previous.Columns != width ||
+                previous.Rows.Length != height || previous.Offset != offset || previous.History != history ||
+                previous.Alternate != alternate)
             {
                 rows = new VtCell[height][];
-                for (ushort y = 0; y < height; y++) rows[y] = ReadRow(y);
+                for (ushort y = 0; y < height; y++) rows[y] = ReadRow(rawRows[y]);
             }
             else
             {
@@ -85,14 +127,29 @@ internal sealed unsafe partial class VtSession
                 nint iterator = handle.Iterator;
                 Check(ghostty_render_state_get(state, 4, &iterator), "render rows");
                 while (ghostty_render_state_row_iterator_next_dirty(iterator, out ushort y) != 0)
-                    rows[y] = ReadRow(y);
+                    if (y < height) rows[y] = ReadRow(rawRows[y]);
             }
             int x = Get<ushort>(Data.X);
-            int cursorY = history + Get<ushort>(Data.Y) - offset;
+            int rawCursorY = (alternate ? 0 : rawHistory) + Get<ushort>(Data.Y);
+            int cursorY = hasHidden ? layout.VisibleRowFor(rawCursorY) - offset : rawCursorY - offset;
             bool visible = Get<byte>(Data.Visible) != 0 && cursorY >= 0 && cursorY < height;
-            var frame = new VtFrame(rows, offset, history, x, cursorY, visible, alternate);
+            var ranges = layout.CommandRanges(rawRows);
+            var foldStates = new Dictionary<Guid, TerminalCommandFoldState>(layout.FoldStates);
+            var frame = new VtFrame(rows, offset, history, x, cursorY, visible, alternate)
+            {
+                RawRows = rawRows,
+                CommandRanges = ranges,
+                FoldStates = foldStates,
+                HighlightedCommandId = highlightedCommand
+            };
             Check(ghostty_render_state_clean(state), "render clean");
             return previous = frame;
         }
+    }
+
+    private static bool HasAnyFold(IReadOnlyDictionary<Guid, TerminalCommandFoldState> states)
+    {
+        foreach (var state in states.Values) if (state.IsFolded) return true;
+        return false;
     }
 }

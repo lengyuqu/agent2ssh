@@ -192,6 +192,28 @@ public sealed partial class MainWindow
         // into the terminal or trigger layout shortcuts underneath.
         if (paletteOpen) return;
         if (SettingsKey(e.Key, ctrl, shift, alt)) { e.Handled = true; return; }
+        if (commandPanelMode != null)
+        {
+            // While the command/history overlay owns the screen, no chord or keystroke falls
+            // through to layout shortcuts or the PTY. CommandPanelPreviewKey decides what it uses.
+            if (CommandPanelPreviewKey(e, ctrl, shift, alt)) e.Handled = true;
+            return;
+        }
+        if (ctrl && !alt && !shift && e.Key == VirtualKey.R)
+        {
+            bool alternate = terminal == null || frame?.Alternate == true || terminal.GetData<int>(6) == 1;
+            var route = CommandShortcutPolicy.RouteCtrlR(composing, !alternate,
+                terminal?.CanSearchCommandHistory == true, terminal?.MouseTracking == true,
+                focused || commandPanelMode == TerminalCommandPanelMode.History, active, AcceptInput);
+            if (route == CommandKeyRoute.OpenHistory)
+            {
+                e.Handled = true;
+                CommitText();
+                OpenCommandPanel(TerminalCommandPanelMode.History);
+                return;
+            }
+            // Otherwise fall through to the normal key encoder so vim/less/top receive 0x12.
+        }
         // Layout keys run before the terminal sees the key, but never while an IME owns
         // the composition or a modal dialog is open.
         if (LayoutKey(e.Key, ctrl, shift, alt))
@@ -341,7 +363,9 @@ public sealed partial class MainWindow
         if (bytes.Length == 0) return;
         if (remote != null)
         {
-            if (!remote.Send(bytes)) Warn("输入未发送，连接已关闭或队列已满。请核对远端当前行。");
+            bool queued = source is "按键" or "文本" or "粘贴" or "片段"
+                ? remote.SendUserInput(bytes) : remote.Send(bytes);
+            if (!queued) Warn("输入未发送，连接已关闭或队列已满。请核对远端当前行。");
             else if (frame != null && frame.History != frame.Offset && source is "按键" or "文本" or "粘贴")
                 ScrollTo(frame.History);
             return;
