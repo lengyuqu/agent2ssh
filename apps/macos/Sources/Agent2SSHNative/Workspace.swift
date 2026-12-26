@@ -1842,6 +1842,11 @@ final class Workspace {
 
     func configureWorkRecovery(profile: URL?, remoteKey: String? = nil) {
         workRecovery.configure(profile: profile, remoteKey: remoteKey)
+        if remoteKey == nil, remoteServiceName == nil {
+            workRecovery.observe(.approvalPolicy) { [weak self] in
+                self?.approvalPolicies.workDraft.map(WorkRecoveryRecord.Payload.approvalPolicy)
+            }
+        }
         workRecovery.observe(.terminal) { [weak self] in
             guard let self else { return nil }
             return tabs.workDraft()
@@ -1858,6 +1863,15 @@ final class Workspace {
             recoveredSnippet = state
             return true
         case .single, .batch: return execution.restore(record, show: showWindows)
+        case .approvalPolicy(let draft):
+            guard remoteServiceName == nil, approvalPolicies.canRestoreWorkDraft,
+                  (try? draft.validate()) != nil, workRecovery.activate(record) else { return false }
+            approvalPolicies.restore(draft)
+            settingsSection = .review
+            if let client = approvalPolicyClient {
+                Task { await approvalPolicies.reload(client) }
+            }
+            return true
         case .terminal(let state):
             guard tabs.tabs.isEmpty, (try? state.validate()) != nil,
                   workRecovery.activate(record), tabs.restoreWorkDraft(state) else { return false }

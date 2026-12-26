@@ -4573,3 +4573,12 @@
 "保留 %@ 个未引用的凭据账户。" = "Keep %@ unreferenced credential accounts.";
 "已准备的临时文件会保留。" = "The prepared temporary file will be kept.";
 "删除 %@ 条过期记录，保留 %@ 条记录。" = "Remove %@ expired records and keep %@ records.";
+
+"审批草稿试算" = "Approval Draft Simulation";
+"已恢复本机草稿。读取原策略文件的当前版本后才可保存。" = "Local draft recovered. Read the current version of its policy file before saving.";
+"审批策略草稿" = "Approval Policy Draft";
+"审批策略有未保存的草稿或待确认的写入。" = "The approval policy has unsaved edits or an unconfirmed write.";
+"关闭设置时保留草稿。退出时可选择保留或放弃。" = "Closing Settings keeps the draft. When you quit, you can keep or discard it.";
+"草稿中的策略列表为空。" = "The draft policy list is empty.";
+"未应用的表单编辑：%@" = "Unapplied form edit for %@";
+"恢复后，核对原策略文件，再确认保存。" = "After recovery, review the original policy file before confirming a save.";
