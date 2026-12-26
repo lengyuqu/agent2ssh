@@ -25,9 +25,8 @@ ef = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ef)
 
 PROJECT = HERE.parent.parent.parent
-HANDOFF = Path("/Users/yuqu/Vbercodeing/agent2ssh-mac78-handoff")
-LOCK = HANDOFF / "ui.lock"
-DEFAULT_APP = PROJECT / ".build" / "Agent2SSH Native.app"
+DEFAULT_LOCK_ROOT = Path("/Users/yuqu/Vbercodeing/agent2ssh-mac78-handoff")
+DEFAULT_APP = PROJECT / "apps/macos/.build/Agent2SSH Native.app"
 
 TOOLS = [
     "ssh_task_start", "ssh_task_start_multi", "ssh_task_poll", "ssh_task_status",
@@ -35,6 +34,7 @@ TOOLS = [
     "ssh_sftp_read", "ssh_sftp_write", "ssh_sftp_file", "ssh_sftp_batch", "ssh_transfer",
     "ssh_forward_control", "ssh_session_usage", "ssh_snippet_run",
     "ssh_playbook_save", "ssh_playbook_delete", "ssh_playbook_status", "ssh_load_tools",
+    "containers_start_service", "ssh_daemons_view",
 ]
 
 
@@ -165,33 +165,33 @@ def screen_locked():
         "<key>CGSSessionScreenIsLocked</key>\n\t\t\t<true/>" in out
 
 
-def acquire_lock(wait_seconds=0.0):
+def acquire_lock(lock, wait_seconds=0.0):
     deadline = time.time() + wait_seconds
     while True:
         try:
-            os.mkdir(LOCK)
+            lock.mkdir()
         except FileExistsError:
             if time.time() >= deadline:
                 return False
             time.sleep(2.0)
             continue
-        (LOCK / "owner.json").write_text(json.dumps({
+        (lock / "owner.json").write_text(json.dumps({
             "role": "M03", "pid": os.getpid(), "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")
         }, indent=2))
         return True
 
 
-def release_lock():
-    if not LOCK.exists():
+def release_lock(lock):
+    if not lock.exists():
         return False
     try:
-        owner = json.loads((LOCK / "owner.json").read_text())
+        owner = json.loads((lock / "owner.json").read_text())
         if owner.get("pid") != os.getpid():
             return False
     except (OSError, ValueError):
         return False
-    (LOCK / "owner.json").unlink(missing_ok=True)
-    LOCK.rmdir()
+    (lock / "owner.json").unlink(missing_ok=True)
+    lock.rmdir()
     return True
 
 
@@ -211,6 +211,8 @@ def main():
     parser.add_argument("--evidence", required=True)
     parser.add_argument("--live", action="store_true", help="run real-daemon Swift catalog suite")
     parser.add_argument("--ui", action="store_true", help="drive the real window (requires ui.lock)")
+    parser.add_argument("--lock-root", type=Path, default=DEFAULT_LOCK_ROOT,
+                        help="Directory containing the shared ui.lock")
     parser.add_argument("--wait-lock", type=float, default=0.0,
                         help="Queue for the shared ui.lock directory up to N seconds")
     args = parser.parse_args()
@@ -219,9 +221,9 @@ def main():
     if not app.exists():
         sys.exit(f"App not found: {app}")
     evidence.mkdir(parents=True, exist_ok=True)
-    HANDOFF.mkdir(parents=True, exist_ok=True)
-
     if args.ui:
+        lock = args.lock_root.resolve() / "ui.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
         locked = screen_locked()
         (evidence / "ui-blocked.json").write_text(json.dumps({
             "screen_locked": locked,
@@ -231,12 +233,12 @@ def main():
             print("UI BLOCKED: macOS screen is locked; real foreground interaction skipped", flush=True)
             if not args.live:
                 return
-        elif not acquire_lock(args.wait_lock):
-            sys.exit(f"UI lock busy: {LOCK} (M03 will not contend for foreground focus)")
+        elif not acquire_lock(lock, args.wait_lock):
+            sys.exit(f"UI lock busy: {lock} (M03 will not contend for foreground focus)")
         try:
             run_fixture(app, evidence, live=args.live, ui=not locked)
         finally:
-            release_lock()
+            release_lock(lock)
     else:
         run_fixture(app, evidence, live=args.live, ui=False)
 
@@ -276,7 +278,7 @@ def run_fixture(app, evidence, live, ui):
                 env["AGENT2SSH_M03_MANIFEST"] = str(manifest_path)
                 env["AGENT2SSH_DAEMON_ADDR"] = f"127.0.0.1:{relay.port}"
                 cmd = ["swift", "test", "--package-path", str(PROJECT / "apps/macos"),
-                       "--disable-automatic-resolution", "--filter", "M03PaletteCatalogLiveTests"]
+                       "--disable-automatic-resolution", "--jobs", "3", "--filter", "M03PaletteCatalogLiveTests"]
                 process = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=240)
                 (evidence / "swift-live.log").write_text(process.stdout + process.stderr)
                 after_state = state_snapshot(fx)

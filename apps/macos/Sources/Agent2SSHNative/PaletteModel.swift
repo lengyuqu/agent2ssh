@@ -37,6 +37,7 @@ enum PaletteDestination: Equatable {
     case page(ConsolePage)
     case activity(TunnelSection)
     case settings(SettingsSection)
+    case remoteServices
     case hostConnect(String)
     case hostLocate(String)
     case selectSession(UUID)
@@ -268,6 +269,7 @@ enum McpPaletteDestination: Equatable, Sendable {
     case page(ConsolePage)
     case activity(TunnelSection)
     case settings(SettingsSection)
+    case remoteServices
     case topology
     case openExecution
     case openExecutionForSelectedHost
@@ -298,6 +300,7 @@ enum McpPaletteCondition: Equatable, Sendable {
     case hostCount(Int)
     case activeTerminal
     case remoteRead
+    case remoteTextEdit
     case all([McpPaletteCondition])
 
     @MainActor
@@ -330,6 +333,15 @@ enum McpPaletteCondition: Equatable, Sendable {
             }
             return workspace.hostCapabilities.contains("sftp.terminal.read")
                 ? .enabled : .disabled(L("当前 daemon 不支持 sftp.terminal.read 能力"))
+        case .remoteTextEdit:
+            guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
+            guard workspace.remoteEditors.supportsBoundEditing(workspace) else {
+                return .disabled(L("当前 daemon 缺少远端文本编辑能力。可在文件面板上传本地文件。"))
+            }
+            guard workspace.supportsTerminalFiles, workspace.terminal?.canUseFiles == true else {
+                return .disabled(L("需要已连接的终端窗格才能编辑远端文本"))
+            }
+            return .enabled
         case .all(let conditions):
             for condition in conditions {
                 let result = condition.availability(in: workspace)
@@ -401,9 +413,11 @@ enum McpPaletteDirectory {
             host("ssh_snippet_list", L("命令片段列表"), L("列出已保存的命令片段"), .settingsSnippets, "", ["snippet"]),
             host("ssh_snippet_save", L("保存命令片段"), L("新建或替换命令片段"), .settingsSnippets, "", ["snippet"]),
             host("ssh_snippet_delete", L("删除命令片段"), L("删除命令片段"), .settingsSnippets, "", ["snippet"]),
-            host("containers_start_service", L("启动容器服务"), L("启动本机容器运行时服务"), nil, L("原生界面只读展示容器，不提供启动运行时服务；请使用 CLI 或手动启动。"), ["container", "docker"]),
+            host("containers_start_service", L("启动容器服务"), L("在活动 → 容器查看运行时及启动选项"),
+                 .activity(.containers), L("在支持启动且已停止的运行时旁手动发起并确认。"),
+                 ["container", "docker", "apple"], .daemonCapability("containers.discover")),
             // Admin
-            host("ssh_list_daemons", L("本地服务与 daemon"), L("查看 daemon 状态与诊断"), .settingsDiagnostics, "", ["daemon"]),
+            host("ssh_list_daemons", L("本地与远程服务"), L("列出本地及已配置的远程服务"), .remoteServices, "", ["daemon", "remote"]),
             host("ssh_import_config", L("导入 SSH 配置"), L("从 OpenSSH 配置导入主机"), .importConfig, "", ["import"]),
             host("ssh_remove_host", L("删除主机"), L("删除一条 SSH 主机"), nil, L("命令面板不提供删除主机；请在主机栏选择主机后通过右键菜单确认删除。"), ["host", "remove"]),
             host("ssh_gate_status", L("执行开关状态"), L("查看执行是否暂停"), .overview, "", ["gate"]),
@@ -437,9 +451,10 @@ enum McpPaletteDirectory {
             host("ssh_metrics", L("运行指标"), L("查看 daemon 指标"), .settingsDiagnostics, "", ["metrics"]),
             host("ssh_metrics_trend", L("指标趋势"), L("查看指标趋势"), .settingsDiagnostics, "", ["metrics"]),
             host("ssh_health_snapshot", L("健康快照"), L("查看 daemon 健康状态"), .overview, "", ["health"]),
-            host("ssh_daemon_diagnose", L("daemon 诊断"), L("诊断本地 daemon"), .settingsDiagnostics, "", ["daemon"]),
-            host("ssh_daemon_version_check", L("daemon 版本检查"), L("检查 daemon 版本兼容性"), .settingsDiagnostics, "", ["version"]),
-            host("ssh_daemons_view", L("远端 daemon 视图"), L("查看已配置的远端 daemon"), .settingsDiagnostics, L("原生界面未提供远端 daemon 视图，可查看本地服务诊断。"), ["daemon"]),
+            host("ssh_daemon_diagnose", L("daemon 诊断"), L("诊断指定的远程 daemon"), .remoteServices, "", ["daemon", "remote"]),
+            host("ssh_daemon_version_check", L("daemon 版本检查"), L("检查 CLI 与远程服务的版本兼容性"), .remoteServices, "", ["version", "remote"]),
+            host("ssh_daemons_view", L("远程服务"), L("查看本地与远程服务的健康摘要"),
+                 .remoteServices, L("打开远程服务面板，随后可手动刷新。"), ["daemon", "remote"]),
             host("ssh_events_subscribe", L("活动事件流"), L("查看实时活动事件"), .activity(.events), L("原生界面自动订阅事件流，无需手动调用。"), ["events"]),
             // M03 · remaining 19 catalog tools (full 95, not the 35-tool core default)
             host("ssh_task_start", L("启动后台 SSH 任务"),
@@ -493,9 +508,8 @@ enum McpPaletteDirectory {
             host("ssh_sftp_write", L("写入远端文件"),
                  L("以 Base64 写入远端文件，可独占创建或按 SHA-256 替换"),
                  .openFiles,
-                 L("原生文件面板不支持直接写入远端文件内容；可上传本地文件，或使用 CLI / MCP。"),
-                 ["sftp", "file", "write", "写入", "文件"],
-                 .disabled("原生文件面板不支持直接写入远端文件内容；可上传本地文件，或使用 CLI / MCP。")),
+                 L("在文件面板选择现有文本并编辑，或上传本地文件。通用 Base64 写入请使用 CLI 或 MCP。"),
+                 ["sftp", "file", "write", "写入", "文件", "编辑", "上传"], .remoteTextEdit),
             host("ssh_sftp_file", L("远端文件附加操作"),
                  L("主目录、路径解析、chmod、软链读取、校验和或 glob 搜索"),
                  .openFiles,
@@ -617,7 +631,7 @@ enum PaletteModel {
                                     destination: .activity(.sessions)))
         items.append(PaletteCommand(
             id: "activity:containers", group: .tools, title: L("容器"),
-            detail: L("活动 → 容器：本机容器运行时（只读）"), shortcut: nil, systemImage: "shippingbox",
+            detail: L("活动 → 容器：查看本机容器及运行时"), shortcut: nil, systemImage: "shippingbox",
             keywords: ["containers", "docker", L("容器")],
             availability: workspace.supports(.containersDiscover) ? .enabled : .disabled(L("此 daemon 不提供容器发现能力")),
             destination: .activity(.containers)))
@@ -743,11 +757,16 @@ enum PaletteModel {
             destination: .settings(.recordings)))
         items.append(PaletteCommand(
             id: "tool:containers", group: .tools, title: L("容器管理"),
-            detail: L("活动 → 容器：查看本机容器运行时（只读）"), shortcut: nil,
+            detail: L("活动 → 容器：查看运行时及启动选项"), shortcut: nil,
             systemImage: "shippingbox",
             keywords: ["containers", L("容器")],
             availability: workspace.supports(.containersDiscover) ? .enabled : .disabled(L("此 daemon 不提供容器发现能力")),
             destination: .activity(.containers)))
+        items.append(PaletteCommand(
+            id: "tool:remote-services", group: .tools, title: L("远程服务"),
+            detail: L("打开设置 → 诊断 → 远程服务"), shortcut: nil,
+            systemImage: "server.rack", keywords: ["daemon", "remote", L("远程服务")],
+            availability: .enabled, destination: .remoteServices))
         items.append(PaletteCommand(
             id: "tool:broadcast", group: .tools, title: L("广播到已连接终端…"),
             detail: L("向多个已连接终端广播输入（需确认且经过审批）"), shortcut: nil,
@@ -895,6 +914,7 @@ enum PaletteModel {
         case .page(let page): .page(page)
         case .activity(let section): .activity(section)
         case .settings(let section): .settings(section)
+        case .remoteServices: .remoteServices
         case .topology: .openTopology
         case .openExecution: .openExecution(host: nil)
         case .openExecutionForSelectedHost:
