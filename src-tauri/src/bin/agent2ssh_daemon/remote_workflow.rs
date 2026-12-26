@@ -137,6 +137,21 @@ fn command_limited(scope: &Option<DaemonScope>) -> bool {
 }
 
 impl Target {
+    /// Plain HTTP is only accepted for a literal loopback service. Do not
+    /// resolve arbitrary host names to decide whether credentials may be sent.
+    fn private_management_allowed(&self) -> bool {
+        self.url.scheme() == "https"
+            || self
+                .url
+                .host_str()
+                .and_then(|host| {
+                    host.trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .ok()
+                })
+                .is_some_and(|ip| ip.is_loopback())
+    }
+
     fn request(&self, method: Method, path: &str) -> Result<reqwest::RequestBuilder, Failure> {
         let endpoint = format!("{}{}", self.url.as_str().trim_end_matches('/'), path);
         Ok(client()?.request(method, endpoint).bearer_auth(&self.token))
@@ -254,6 +269,7 @@ pub(super) async fn access(
         "routes": routes,
         "non_file": auth.scope.is_none(),
         "management": auth.scope.is_none(),
+        "private_management":auth.scope.is_none(),
         "advanced": auth.scope.is_none(),
     })))
 }
@@ -307,6 +323,8 @@ pub(super) async fn bind(
     .collect::<Vec<_>>();
     Ok(Json(json!({
         "file_extensions": file_extensions,
+        "private_management": target.scope.is_none() && target.private_management_allowed()
+           && permissions["private_management"] == true && has_capability(&health,management::PRIVATE_CAPABILITY),
         "management": target.scope.is_none() && permissions["management"] == true
             && has_capability(&health, management::CAPABILITY),
         "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
@@ -756,6 +774,7 @@ pub(super) async fn dispatch(
         return Ok(Json(json!({
             "hosts": hosts, "routes": access["routes"],
             "non_file": target.scope.is_none() && access["non_file"] == true,
+            "private_management":target.scope.is_none() && target.private_management_allowed() && access["private_management"] == true,
             "management": target.scope.is_none() && access["management"] == true,
             "advanced": target.scope.is_none() && access["advanced"] == true,
         }))

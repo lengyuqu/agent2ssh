@@ -99,11 +99,14 @@ struct HostEditor: View {
                         }
                     }.accessibilityIdentifier("editor-group")
                 }
-                if workspace.remoteServiceName == nil {
+                if workspace.canEditCredentials {
                     Section(L("认证")) {
                         credential(L("密码"), key: "password", change: $draft.passwordChange, value: $draft.password)
                         credential(L("持久私钥口令"), key: "passphrase", change: $draft.passphraseChange, value: $draft.passphrase)
-                        if workspace.credentials.status?.ready != true {
+                        if workspace.remoteServiceName != nil {
+                            Text(L("凭据只写入所选服务。若凭据库已锁定，请先在服务设备上解锁。"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else if workspace.credentials.status?.ready != true {
                             if let status = workspace.credentials.status, status.keyMissing == true {
                                 Text(status.label).foregroundStyle(.secondary)
                             } else if let intent = workspace.credentials.status?.intent {

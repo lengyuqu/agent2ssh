@@ -10,6 +10,7 @@ struct RemoteManagementView: View {
     @State private var selected: Set<String> = []
     @State private var query = ""
     @State private var gateMenu = false
+    @State private var showingKeys = false
 
     private enum Page: Hashable { case hosts, groups, proxies, review }
     private struct Batch: Identifiable {
@@ -30,6 +31,10 @@ struct RemoteManagementView: View {
                 if workspace.canMaintainAudit {
                     Button(L("审计管理"), systemImage: "archivebox", action: openAudit)
                         .accessibilityIdentifier("remote-management-audit")
+                }
+                if workspace.canManageKeys {
+                    Button(L("受管 SSH 密钥"), systemImage: "key") { showingKeys = true }
+                        .accessibilityIdentifier("remote-management-keys")
                 }
                 gateButton
             }
@@ -56,6 +61,10 @@ struct RemoteManagementView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("remote-management-panel")
+        .sheet(isPresented: $showingKeys) {
+            ManagedKeysView(workspace: workspace)
+                .frame(width: 620, height: 490)
+        }
         .sheet(item: $hostAction) { action in
             switch action {
             case .create: HostEditor(workspace: workspace, original: nil)
@@ -120,7 +129,9 @@ struct RemoteManagementView: View {
                 .disabled(selected.isEmpty || !workspace.canWriteHosts)
                 .accessibilityIdentifier("remote-management-batch-delete")
             }
-            Text(L("主机和代理密码、受管密钥、Netcatty 备份导入请在远程服务所在设备管理。"))
+            Text(workspace.canEditCredentials
+                 ? L("密钥和导入文件的路径属于所选服务。凭据不会回传到 Mac。")
+                 : L("凭据和密钥管理需要新版服务、完整管理权限及 HTTPS 或本机回环地址。"))
                 .font(.caption).foregroundStyle(.secondary)
             List(shownHosts) { host in
                 HStack {

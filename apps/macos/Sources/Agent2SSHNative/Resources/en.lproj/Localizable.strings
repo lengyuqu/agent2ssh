@@ -4713,3 +4713,8 @@
 "值" = "Value";
 "服务已重启。请核对两端主机和路径，点击继续后重新验证。" = "Service restarted. Review both hosts and paths. Continue to revalidate.";
 "发布结果待核对。请先检查目标文件，不能直接重试。" = "Publication is uncertain. Inspect the destination before starting a new transfer.";
+"凭据只写入所选服务。若凭据库已锁定，请先在服务设备上解锁。" = "Credentials are stored only on the selected service. Unlock its store there if necessary.";
+"密钥和导入文件的路径属于所选服务。凭据不会回传到 Mac。" = "Keys and import paths belong to the selected service. Credentials are never returned to this Mac.";
+"凭据和密钥管理需要新版服务、完整管理权限及 HTTPS 或本机回环地址。" = "Credentials and keys require an updated service, full administration rights and HTTPS or loopback.";
+"生成、复制和删除在所选服务上进行。只返回密钥信息和公钥。" = "Generation, copying and deletion run on the selected service. Only metadata and public keys are returned.";
+"远程服务上的私钥绝对路径" = "Absolute path of the private key on the service machine";
