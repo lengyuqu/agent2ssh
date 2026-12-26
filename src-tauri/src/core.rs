@@ -2641,7 +2641,13 @@ pub async fn open_managed_sftp(
     crate::transport::Sftp,
 )> {
     let profile = resolve_host(host)?;
-    let (session, sftp) = open_operation_sftp(&profile, timeout).await?;
+    let (session, sftp) = crate::connection::open_operation(
+        &profile,
+        timeout,
+        None,
+        crate::transport::Session::open_transfer_sftp,
+    )
+    .await?;
     crate::connection::check_route(&session, &profile)?;
     Ok((profile, session, sftp))
 }

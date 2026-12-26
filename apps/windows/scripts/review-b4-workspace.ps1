@@ -471,6 +471,8 @@ ttl_secs = 45
 
     $serialFile = "$tag-serial.bin"
     $managedFile = "$tag-managed.bin"
+    # At 192 KiB/s this takes longer than the metadata timeout. Verify both transfer
+    # channels can read the staged file back after resuming under the same throttle.
     foreach ($name in $serialFile,$managedFile) {
         $payload = [byte[]]::new(4MB)
         [Random]::new(2026).NextBytes($payload)
@@ -536,7 +538,11 @@ ttl_secs = 45
     Click "BatchPause_$managedBatch"
     Wait-For { (Api "transfers/$managedId").status -eq 'paused' } 'managed paused' 35
     Click "BatchContinue_$managedBatch"
-    Wait-For { (Api "transfers/$managedId").status -eq 'succeeded' } 'managed original transfer succeeded' 90
+    Wait-For {
+        $receipt = Api "transfers/$managedId"
+        if ($receipt.status -eq 'failed') { throw "Managed transfer failed at $($receipt.bytes) bytes: $($receipt.error)" }
+        $receipt.status -eq 'succeeded'
+    } 'managed original transfer succeeded' 90
     $managedStatus = Api "transfers/$managedId"
     $managedSha = Sha (Join-Path $data $managedFile)
     Verify-Copy $managedFile $managedSha
