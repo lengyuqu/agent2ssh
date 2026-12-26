@@ -75,6 +75,7 @@ public sealed partial class ExecutionWindow : Window
         window.RefreshHosts(hosts, proxies);
         window.routeProxiesLoaded = true;
         window.ModeTabs.SelectedIndex = 0;
+        window.captureTarget = null;
         window.LocalMode.IsChecked = false;
         window.SingleTarget.SelectedItem = alias;
         window.UpdateMode();
@@ -220,12 +221,12 @@ public sealed partial class ExecutionWindow : Window
     private async Task LoadLocalEnvironments()
     {
         if (!client.Supports("local-environments.list")) return;
-        string? keep = LocalId();
+        string? keep = LocalEnvironmentId();
         int generation = ++catalogGeneration;
         try
         {
             var environments = await client.ExecutionEnvironments(CancellationToken.None);
-            if (closed || generation != catalogGeneration || LocalId() != keep) return;
+            if (closed || generation != catalogGeneration || LocalEnvironmentId() != keep) return;
             // Preserve the selected identity; never replace it with another environment.
             var selected = environments.FirstOrDefault(item => item.Id == keep && item.Valid);
             loadingCatalog = true;
@@ -242,7 +243,7 @@ public sealed partial class ExecutionWindow : Window
         }
         catch (Exception ex)
         {
-            if (closed || generation != catalogGeneration || LocalId() != keep) return;
+            if (closed || generation != catalogGeneration || LocalEnvironmentId() != keep) return;
             loadingCatalog = true;
             LocalTarget.ItemsSource = Array.Empty<LocalEnvironment>();
             loadingCatalog = false;
@@ -252,7 +253,10 @@ public sealed partial class ExecutionWindow : Window
         if (ready) UpdateMode();
     }
 
-    private string? LocalId() => LocalTarget.SelectedItem switch
+    private string? LocalId() => captureTarget is { } container
+        ? $"local:{container.Platform}:{container.ContainerId}" : LocalEnvironmentId();
+
+    private string? LocalEnvironmentId() => LocalTarget.SelectedItem switch
     {
         LocalEnvironment { Valid: true } env => env.Id,
         string id when id == "local" => id,
@@ -266,6 +270,7 @@ public sealed partial class ExecutionWindow : Window
         ModeTabs.SelectedIndex = 0;
         pendingPrefillText = command;
         CommandInput.Text = command;
+        captureTarget = null;
         SingleTarget.SelectedItem = null;
         LocalTarget.SelectedItem = null;
         string id = target?.Trim() ?? "";
@@ -303,6 +308,7 @@ public sealed partial class ExecutionWindow : Window
     {
         if (host != null && hosts.Any(item => item.Name == host))
         {
+            captureTarget = null;
             LocalMode.IsChecked = false;
             SingleTarget.SelectedItem = host;
             BatchGroup.SelectedIndex = 0;
@@ -329,11 +335,12 @@ public sealed partial class ExecutionWindow : Window
 
     internal bool NavigateFromPalette(string destination)
     {
-        if (closed || running != null) return false;
+        if (closed || running != null || choosingCapture) return false;
         switch (destination)
         {
             case "open-execution-single":
                 ModeTabs.SelectedIndex = 0;
+                captureTarget = null;
                 LocalMode.IsChecked = false;
                 break;
             case "open-execution-local":
@@ -360,8 +367,13 @@ public sealed partial class ExecutionWindow : Window
     private void TargetChanged(object sender, SelectionChangedEventArgs e)
     {
         if (refreshingHosts) return;
-        if (ReferenceEquals(sender, LocalTarget) && LocalTarget.SelectedItem is LocalEnvironment { Valid: false } invalid)
-            LocalEnvironmentNote.Text = $"环境 {invalid.Id} 无效：{invalid.Unusable}。请重新选择。";
+        if (ReferenceEquals(sender, LocalTarget) && !loadingCatalog && LocalTarget.SelectedItem != null)
+        {
+            captureTarget = null;
+            captureNotice = "";
+            if (LocalTarget.SelectedItem is LocalEnvironment { Valid: false } invalid)
+                LocalEnvironmentNote.Text = $"环境 {invalid.Id} 无效：{invalid.Unusable}。请重新选择。";
+        }
         if (ReferenceEquals(sender, BatchTargets) && !filteringBatch)
         {
             foreach (string item in e.RemovedItems.OfType<string>()) batchSelection.Remove(item);
@@ -443,6 +455,7 @@ public sealed partial class ExecutionWindow : Window
         if (closed || checkingTargets || running != null || ModeTabs.SelectedIndex == 2) return;
         bool batch = ModeTabs.SelectedIndex == 1;
         bool local = !batch && LocalMode.IsChecked == true;
+        if (local && captureTarget != null) return; // Capture validates fresh discovery immediately before submission.
         string[] selected = batch ? SelectedBatchHosts()
             : local ? (LocalId() is { } id ? [id] : [])
             : SingleTarget.SelectedItem is string host ? [host] : [];
@@ -510,7 +523,11 @@ public sealed partial class ExecutionWindow : Window
         }
         InvalidatePreview();
     }
-    private void ToggleLocal(object sender, RoutedEventArgs e) => InvalidatePreview();
+    private void ToggleLocal(object sender, RoutedEventArgs e)
+    {
+        if (ReferenceEquals(sender, LocalMode) && LocalMode.IsChecked != true) captureTarget = null;
+        InvalidatePreview();
+    }
     private void ModeChanged(object sender, SelectionChangedEventArgs e)
     {
         // SelectionChanged also bubbles from controls inside the Pivot. Only an actual change
@@ -532,12 +549,13 @@ public sealed partial class ExecutionWindow : Window
         SingleTarget.IsEnabled = !local && !batch && !ping;
         LocalTarget.IsEnabled = local && !batch && !ping;
         SinglePane.IsEnabled = !batch && !ping;
+        PaintCaptureControls(local);
         CommandInput.IsEnabled = !ping;
         bool targetValid = local ? LocalId() != null :
             SingleTarget.SelectedItem is string selectedHost && SelectedRoute(selectedHost) != null;
         bool commandValid = CommandInput.Text.Trim().Length > 0;
         bool boundRoutes = client.Supports("exec.bound_routes");
-        RunSingleButton.IsEnabled = !batch && !ping && running == null && targetValid && commandValid && (local || boundRoutes);
+        RunSingleButton.IsEnabled = !batch && !ping && running == null && !choosingCapture && targetValid && commandValid && (local || boundRoutes);
         bool batchRoutesValid = batchSelection.Count > 0 && batchSelection.All(name => SelectedRoute(name) != null);
         if (running == null && routeProxiesLoaded && !ping &&
             (batch ? batchSelection.Count > 0 && !batchRoutesValid : !local && SingleTarget.SelectedItem is string && !targetValid))
@@ -645,7 +663,7 @@ public sealed partial class ExecutionWindow : Window
     /// <summary>Runs one command. The only place this window posts a single-target execution.</summary>
     private async void RunSingle(object sender, RoutedEventArgs e)
     {
-        if (closed || running != null || ModeTabs.SelectedIndex != 0) return;
+        if (closed || running != null || choosingCapture || ModeTabs.SelectedIndex != 0) return;
         string command = CommandInput.Text;
         if (command.Trim().Length == 0) { ResultStatus.Text = "请输入命令"; return; }
         bool local = LocalMode.IsChecked == true;
@@ -654,10 +672,17 @@ public sealed partial class ExecutionWindow : Window
         string host = local ? LocalId() ?? ""
             : (SingleTarget.SelectedItem as string ?? "");
         if (host.Length == 0) { ResultStatus.Text = "请选择目标"; return; }
+        var capture = local ? captureTarget : null;
+        if (capture != null && StdinBox.Text.Length != 0)
+        {
+            ResultStatus.Text = "容器命令捕获不支持标准输入。请清空高级选项中的标准输入。";
+            return;
+        }
         int generation = previewGeneration;
         var request = new ExecRequest(host, command, ForceToggle.IsChecked == true,
             TimeoutSeconds(), StdinBox.Text.Length == 0 ? null : StdinBox.Text, MaxOutputBytes());
         using var cancel = running = new CancellationTokenSource();
+        bool dispatched = false;
         activeRunKind = "single";
         ResultStatus.Text = local ? "正在本机执行…" : "正在执行…";
         UpdateMode();
@@ -665,7 +690,24 @@ public sealed partial class ExecutionWindow : Window
         {
             // Re-read immediately before dispatch: a selected definition may have changed while
             // the window was open. A failed catalog read must never become the default local.
-            if (local && client.Supports("local-environments.list"))
+            if (capture != null)
+            {
+                if (!await ConfirmCapture(capture, command))
+                {
+                    if (!closed) ResultStatus.Text = "已取消容器运行。";
+                    return;
+                }
+                if (!IsCurrentSingle(generation, local, host)) { ReportStalePreflight(); return; }
+                string? refusal;
+                try { refusal = await CheckCapture(capture, cancel.Token); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                { refusal = $"无法核对容器 · {SharedCoreModel.ErrorText(ex)}"; }
+                if (!IsCurrentSingle(generation, local, host)) { ReportStalePreflight(); return; }
+                if (refusal != null) { RefuseCapture(refusal); return; }
+                request = request with { ContainerTarget = ContainerCaptureTarget.From(capture) };
+                OutputBox.Text = ErrorBox.Text = "";
+            }
+            else if (local && client.Supports("local-environments.list"))
             {
                 LocalEnvironment[] current;
                 try { current = host.StartsWith("local:wsl:", StringComparison.Ordinal)
@@ -714,10 +756,24 @@ public sealed partial class ExecutionWindow : Window
             if (!IsCurrentSingle(generation, local, host))
             { ResultStatus.Text = "目标已变化，未执行命令"; return; }
             ExecutionModel.RecordExecution();
+            dispatched = true;
             var result = local ? await client.LocalExec(request, cancel.Token)
                 : await client.Exec(request, cancel.Token);
             if (closed) return;
             RenderResult(result);
+        }
+        catch (DaemonApiException ex) when (capture != null && ContainerModel.CaptureRefusal(ex.Code) != null)
+        {
+            if (!closed)
+            {
+                string reason = ContainerModel.CaptureRefusal(ex.Code)!;
+                if (IsCurrentSingle(generation, local, host)) RefuseCapture(reason);
+                else ResultStatus.Text = $"{reason} daemon 未执行命令。";
+            }
+        }
+        catch (ManagementResultUnknownException ex) when (capture != null)
+        {
+            if (!closed) ResultStatus.Text = $"容器运行结果未确认 · {SharedCoreModel.ErrorText(ex)} 请先核对容器与审计记录。";
         }
         catch (DaemonApiException ex) when (ex.Code is "route_changed" or "route_unavailable")
         {
@@ -729,7 +785,10 @@ public sealed partial class ExecutionWindow : Window
                     : $"主机 {host} 的连接配置已变化，请刷新并重新选择；daemon 未执行命令。";
             }
         }
-        catch (OperationCanceledException) { if (!closed) ResultStatus.Text = "已取消请求；结果未确认"; }
+        catch (OperationCanceledException)
+        {
+            if (!closed) ResultStatus.Text = !dispatched && capture != null ? "已取消容器请求，未执行命令。" : "已取消请求；结果未确认";
+        }
         catch (Exception ex) { if (!closed) ResultStatus.Text = $"执行失败 · {SharedCoreModel.ErrorText(ex)}"; }
         finally
         {

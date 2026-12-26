@@ -187,6 +187,16 @@ public sealed partial class MainWindow
                     ExitImpact.ResultUnknown, "可重新打开策略窗口读取服务端结果。");
         }
 
+        if (localEnvironmentEditor is { } environmentEditor)
+        {
+            if (environmentEditor.HasDraft)
+                Add(ExitSubject.LocalEnvironmentDraft, "local-environment-draft", "本机执行环境", 1,
+                    ExitImpact.UnsavedDraft, "退出会放弃未保存的本机环境草稿。");
+            if (environmentEditor.HasUnconfirmedWrite)
+                Add(ExitSubject.InflightOrUnknownOperation, "local-environment-write", "本机环境写入", 1,
+                    ExitImpact.ResultUnknown, "可重新打开编辑器读取本机配置。");
+        }
+
         if (review is { } connection)
         {
             int sending = connection.Decisions.Count(pair => pair.Value == WriteStage.Sending);

@@ -11,6 +11,26 @@ namespace Agent2SSHNative;
 /// </summary>
 public sealed partial class MainWindow
 {
+    private LocalEnvironmentEditorWindow? localEnvironmentEditor;
+    internal DaemonClient? LocalEnvironmentSource => !closed && !exiting && !closeDialog ? client : null;
+
+    public void OpenLocalEnvironmentEditor()
+    {
+        if (closed || exiting || closeDialog) return;
+        if (localEnvironmentEditor == null)
+        {
+            var window = new LocalEnvironmentEditorWindow(this);
+            window.Closed += (_, _) => { if (localEnvironmentEditor == window) localEnvironmentEditor = null; };
+            localEnvironmentEditor = window;
+        }
+        localEnvironmentEditor.Activate();
+    }
+
+    internal void RefreshExecutionEnvironments()
+    {
+        if (LocalEnvironmentSource is { } source) ExecutionWindow.Open?.RefreshEnvironments(source);
+    }
+
     private bool ExecutionCapable => client != null && inventory != null;
 
     private void ShowExecution(object sender, RoutedEventArgs e) => ShowExecutionForHost(null);

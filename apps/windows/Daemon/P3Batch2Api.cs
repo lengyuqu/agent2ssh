@@ -132,9 +132,23 @@ internal sealed record ContainerDiscoveryTarget(
     [property: JsonPropertyName("exec_binary")] string ExecBinary,
     string? Namespace)
 {
+    [JsonPropertyName("instance_id")]
+    public string? InstanceId { get; init; }
+
     internal string ShortId => ContainerId.Length <= 12 ? ContainerId : ContainerId[..12];
-    internal string Display => $"{ContainerName} · {Platform}{(string.IsNullOrEmpty(Namespace) ? "" : " / " + Namespace)} · {Status} · {Image} · {ShortId}";
+    public string Display => $"{ContainerName} · {Platform}{(string.IsNullOrEmpty(Namespace) ? "" : " / " + Namespace)} · {Status} · {Image} · {ShortId}";
     public override string ToString() => Display;
+}
+
+internal sealed record ContainerCaptureTarget(string Platform, string Context, string TargetId,
+    string ContainerId, string? Namespace, string? InstanceId, string ExecBinary, string[] ExecArgs)
+{
+    [JsonIgnore]
+    internal string Host => $"local:{Platform}:{ContainerId}";
+
+    internal static ContainerCaptureTarget From(ContainerDiscoveryTarget target) =>
+        new(target.Platform, target.Context, target.Id, target.ContainerId, target.Namespace,
+            target.InstanceId, target.ExecBinary, (string[])target.ExecArgs.Clone());
 }
 
 internal sealed record ContainersResponse(ContainerDiscoveryTarget[] Containers, string? Reason);

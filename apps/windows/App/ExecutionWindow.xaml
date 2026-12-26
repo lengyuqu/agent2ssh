@@ -55,8 +55,8 @@
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <CheckBox x:Name="LocalMode" Content="本机执行" Click="ToggleLocal"
-                                  AutomationProperties.Name="本机执行"/>
+                        <CheckBox x:Name="LocalMode" Content="本机执行" Checked="ToggleLocal" Unchecked="ToggleLocal"
+                                  AutomationProperties.Name="本机执行" AutomationProperties.AutomationId="ExecutionLocalMode"/>
                         <ComboBox x:Name="SingleTarget" Grid.Column="1" Header="SSH 主机" MinWidth="240"
                                   SelectionChanged="TargetChanged" AutomationProperties.Name="单机目标主机"/>
                         <ComboBox x:Name="LocalTarget" Grid.Column="2" Header="本机环境" MinWidth="150"
@@ -65,9 +65,20 @@
                         <Button Grid.Column="3" Content="读取策略" Click="LoadPolicy" VerticalAlignment="Bottom"
                                 AutomationProperties.AutomationId="LoadPolicy"/>
                     </Grid>
-                    <TextBlock Grid.Row="1" x:Name="LocalEnvironmentNote" FontSize="11" Foreground="#8A99B0"
-                               TextWrapping="Wrap" Margin="0,2,0,0"
-                               AutomationProperties.AutomationId="LocalEnvironmentNote"/>
+                    <StackPanel Grid.Row="1" Spacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="ManageLocalEnvironments" Content="管理本机环境…" Click="OpenLocalEnvironmentEditorClick"
+                                    AutomationProperties.AutomationId="LocalEnvironmentsManage"/>
+                            <Button x:Name="ChooseCaptureTarget" Content="选择容器…" Click="ChooseCaptureTargetClick"
+                                    AutomationProperties.AutomationId="ExecContainerTargets"/>
+                            <Button x:Name="ClearCaptureTarget" Content="清除容器" Click="ClearCaptureTargetClick"
+                                    Visibility="Collapsed" AutomationProperties.AutomationId="ExecContainerClear"/>
+                        </StackPanel>
+                        <TextBlock x:Name="ContainerCaptureNote" FontSize="11" Foreground="#8A99B0" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="ExecContainerNotice"/>
+                        <TextBlock x:Name="LocalEnvironmentNote" FontSize="11" Foreground="#8A99B0"
+                                   TextWrapping="Wrap" AutomationProperties.AutomationId="LocalEnvironmentNote"/>
+                    </StackPanel>
                     <TextBlock Grid.Row="2" x:Name="PolicyText" FontSize="12" Foreground="#8A99B0"
                                AutomationProperties.AutomationId="PolicyText"/>
                     <Expander Grid.Row="3" Header="高级（标准输入、超时、输出上限、force）">
@@ -166,6 +177,7 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBox x:Name="CommandInput" Header="命令" AcceptsReturn="True" TextWrapping="Wrap" Height="72"
+                     AutomationProperties.AutomationId="ExecutionCommand"
                      FontFamily="Cascadia Mono" AutomationProperties.Name="命令"/>
             <StackPanel Grid.Column="1" Spacing="8" Margin="10,0,0,0" VerticalAlignment="Bottom">
                 <StackPanel Orientation="Horizontal" Spacing="10">

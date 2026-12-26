@@ -120,6 +120,7 @@ public sealed partial class MainWindow : Window
             ExecutionWindow.CloseIfOpen();
             topologyWindow?.Close();
             approvalPolicyWindow?.ForceClose();
+            localEnvironmentEditor?.ForceClose();
             SharedFileBatchWindow.ForceCloseForExit();
             SnippetRunWindow.ForceCloseForExit();
             StopReview();
