@@ -3655,3 +3655,37 @@
 "更新签名或应用包验证失败。" = "Update signature or app verification failed.";
 "安装位置不可写。请将应用移到可写目录再试。" = "The installation location is read-only. Move the app to a writable folder and try again.";
 "无法启动安装器，请稍后重试。" = "Cannot start the installer. Try again later.";
+
+// Redacted diagnostic bundle and native recovery
+"脱敏诊断包" = "Redacted Diagnostic Bundle";
+"包含应用和服务版本、连接状态、实例、文件元数据与日志尾部摘要。日志仅保留结构化事件字段。" = "Includes app and service versions, connection state, instance identity, file metadata, and log tail summaries. Logs contain structured event fields only.";
+"生成诊断包预览" = "Preview Diagnostic Bundle";
+"保存诊断包…" = "Save Diagnostic Bundle…";
+"采集于 %@" = "Collected %@";
+"应用 %@ · 构建 %@ · macOS %@" = "App %@ · Build %@ · macOS %@";
+"daemon %@ · PID %@ · %@" = "Daemon %@ · PID %@ · %@";
+"客户端实例 %@ · 事件流 %@" = "Client instance %@ · Event stream %@";
+"日志尾部达到字节或行数上限。" = "The log tail reached the byte or line limit.";
+"已省略 %@ 条无法识别的日志行。" = "Omitted %@ unrecognized log lines.";
+"只包含文件大小和修改时间。" = "Includes only file size and modification time.";
+"不可读取" = "Unreadable";
+"%@ 条结构化事件" = "%@ structured events";
+"保存脱敏诊断包" = "Save Redacted Diagnostic Bundle";
+"已保存脱敏诊断包。" = "Redacted diagnostic bundle saved.";
+"无法保存诊断包，请重新选择保存位置。" = "Could not save the diagnostic bundle. Choose a different location and try again.";
+"操作结果待确认" = "Operation Outcome Unknown";
+"本地服务连接失败" = "Could Not Connect to the Local Service";
+"事件订阅已中断" = "Event Subscription Interrupted";
+"读取服务状态失败" = "Could Not Read Service State";
+"请重新读取服务状态，并核对原操作是否已生效。" = "Refresh service state and verify whether the original operation took effect.";
+"可重新发现已运行的本地服务。" = "Check again for a running local service.";
+"可重新订阅事件并刷新待办与连接状态。" = "Subscribe to events again and refresh pending requests and connections.";
+"可重新读取服务的当前状态。" = "Retry reading the current service state.";
+"重新读取状态" = "Refresh Service State";
+"Agent2SSH 恢复诊断" = "Agent2SSH Recovery Diagnostics";
+"上次启动留下了这条恢复提示。请核对服务和相关操作的当前状态。" = "This recovery notice is from the previous run. Check current service state and any affected operations.";
+"复制脱敏诊断" = "Copy Redacted Diagnostics";
+"关闭恢复提示" = "Dismiss Recovery Notice";
+"已复制脱敏恢复诊断。" = "Redacted recovery diagnostics copied.";
+"本次无法保存恢复提示。" = "Could not save this recovery notice.";
+"恢复诊断" = "Recovery Diagnostics";

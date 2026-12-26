@@ -3,6 +3,7 @@ import SwiftUI
 /// The always-visible bottom status strip naming the active input target,
 /// transfers, service health and execution gate state.
 struct FootChrome: View {
+    @Environment(\.openSettings) private var openSettings
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
     let retry: () -> Void
@@ -35,6 +36,18 @@ struct FootChrome: View {
                 Spacer(minLength: 5)
                 if let (session, task) = transfers.first { transferCount(session, task) }
                 service
+                if let incident = workspace.recovery.latest {
+                    Button {
+                        workspace.settingsSection = .diagnostics
+                        openSettings()
+                    } label: {
+                        Label(L("恢复诊断"), systemImage: "exclamationmark.circle")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.orange)
+                    .help(incident.kind.title)
+                    .accessibilityIdentifier("open-recovery-diagnostics")
+                }
                 if let gate = workspace.gate {
                     Label(gate.paused ? L("执行已暂停") : L("允许执行"),
                           systemImage: gate.paused ? "pause.fill" : "play.fill")
