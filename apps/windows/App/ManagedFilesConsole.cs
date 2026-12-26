@@ -407,6 +407,9 @@ public sealed partial class MainWindow
         string chosenPath = "";
         string? listingPath = null;
         bool busy = false;
+        // A "go" click while the initial "." listing is still in flight must not be dropped;
+        // remember the newest request and run it once the current read settles.
+        string? pendingRequest = null;
         void UpdateInfo()
         {
             string? alias = hostBox.SelectedItem as string;
@@ -424,7 +427,12 @@ public sealed partial class MainWindow
         }
         async Task LoadAsync(string requested)
         {
-            if (busy || closed) return;
+            if (closed) return;
+            if (busy)
+            {
+                pendingRequest = requested;
+                return;
+            }
             if (hostBox.SelectedItem is not string alias) return;
             var route = SharedHostRoute.Create(alias, hosts, proxies);
             listingPath = null;
@@ -480,6 +488,11 @@ public sealed partial class MainWindow
             {
                 busy = false;
                 UpdatePrimary();
+                if (pendingRequest is { } next)
+                {
+                    pendingRequest = null;
+                    await LoadAsync(next);
+                }
             }
         }
         hostBox.SelectionChanged += async (_, _) =>
