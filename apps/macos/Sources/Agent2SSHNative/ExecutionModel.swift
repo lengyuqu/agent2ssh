@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import SwiftUI
 
-enum ExecutionMode: String, CaseIterable, Identifiable {
+enum ExecutionMode: String, CaseIterable, Identifiable, Sendable {
     case single
     case batch
     case ping
@@ -1520,6 +1520,11 @@ final class ExecutionCoordinator {
             }
         }
         showWindow()
+    }
+
+    func launchForm(mode: ExecutionMode, host: String?) {
+        launch(host: host)
+        model?.setMode(mode)
     }
 
     func showWindow() {

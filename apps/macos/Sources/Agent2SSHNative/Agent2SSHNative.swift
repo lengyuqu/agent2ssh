@@ -141,7 +141,7 @@ struct MainWindow: View {
     /// PM25 command palette. A separate boolean from the layout palette: the
     /// two overlays have different shortcuts and different lifetimes.
     @State private var commandPaletteOpen = false
-    @State private var commandPaletteQuery = ""
+    @State private var commandPaletteMCPDirectory = false
     @State private var binaryFileWindow = BinaryFileWindowCoordinator()
     @State private var palettePreviousResponder: NSResponder?
     @State private var overlays = ChromeOverlayState()
@@ -224,7 +224,7 @@ struct MainWindow: View {
             }
             .overlay {
                 if commandPaletteOpen {
-                    CommandPalette(workspace: workspace, initialQuery: commandPaletteQuery,
+                    CommandPalette(workspace: workspace, mcpDirectory: commandPaletteMCPDirectory,
                                    onChoose: runPaletteCommand,
                                    onClose: { closeCommandPalette() })
                         .transition(.opacity)
@@ -389,7 +389,7 @@ struct MainWindow: View {
         VStack(spacing: 0) {
             TopChrome(workspace: workspace, layout: layout, page: $page, paletteOpen: $paletteOpen,
                       toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
-                      leaveFocus: leaveFocus, openMcpOperations: { openCommandPalette(query: ">") })
+                      leaveFocus: leaveFocus, openMcpOperations: { openCommandPalette(mcpDirectory: true) })
             FileDraftRecoveryBanner(store: workspace.remoteEditors)
             content
                 .overlay(alignment: .topTrailing) { approvalNotificationBanner }
@@ -545,10 +545,10 @@ struct MainWindow: View {
     /// Opens the single palette instance and records the first responder so
     /// closing restores focus where the user was. Re-triggering while open
     /// never creates a second panel; it just keeps focus in the search field.
-    private func openCommandPalette(query: String = "") {
+    private func openCommandPalette(mcpDirectory: Bool = false) {
         guard !commandPaletteOpen else { return }
         palettePreviousResponder = NSApp.keyWindow?.firstResponder
-        commandPaletteQuery = query
+        commandPaletteMCPDirectory = mcpDirectory
         commandPaletteOpen = true
     }
 
@@ -575,8 +575,8 @@ struct MainWindow: View {
         }
     }
 
-    private func showBinaryFile(_ entry: BinaryFileEntry, host: String?) {
-        binaryFileWindow.open(entry, host: host, workspace: workspace)
+    private func showBinaryFile(_ entry: BinaryFileEntry, host: String?, path: String? = nil) {
+        binaryFileWindow.open(entry, host: host, path: path, workspace: workspace)
     }
 
     /// Runs a palette destination after the palette has closed and focus has
@@ -650,8 +650,18 @@ struct MainWindow: View {
             hostAction = .importConfig
         case .newTunnel(let host):
             workspace.openTunnelEditor = TunnelEditorDraft(host: host ?? workspace.selected ?? "")
-        case .binaryFile(let entry, let host):
-            showBinaryFile(entry, host: host)
+        case .binaryFile(let entry, let host, let path):
+            showBinaryFile(entry, host: host, path: path)
+        case .executionForm(let mode, let host):
+            workspace.execution.launchForm(mode: mode, host: host)
+        case .jobs(let section, let taskID):
+            workspace.sharedJobsSection = section
+            workspace.mcpTaskLocation = taskID.map { McpTaskLocation(id: $0, revision: workspace.hostRevision) }
+            workspace.activitySection = .jobs
+            page = .activity
+        case .session:
+            workspace.activitySection = .sessions
+            page = .activity
         case .openFiles:
             page = .terminal
             workspace.tabs.displayed = true

@@ -6,14 +6,20 @@ final class BinaryFileWindowCoordinator {
     private var controller: NSWindowController?
     private var model: BinaryFileModel?
 
-    func open(_ entry: BinaryFileEntry, host: String?, workspace: Workspace) {
+    func open(_ entry: BinaryFileEntry, host: String?, path: String?, workspace: Workspace) {
         if let controller, let model, controller.window?.isVisible == true || model.busy || model.uncertain != nil {
+            if !model.busy, model.uncertain == nil, model.preview == nil, model.input.isEmpty {
+                model.entry = entry
+                if let host { model.host = host }
+                if let path { model.path = path }
+            }
             controller.showWindow(nil)
             controller.window?.makeKeyAndOrderFront(nil)
             return
         }
         let model = BinaryFileModel(entry: entry, host: host ?? "",
                                     transport: WorkspaceBinaryFileTransport(workspace: workspace))
+        if let path { model.path = path }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 770, height: 670),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
@@ -218,7 +224,7 @@ struct BinaryFileWindow: View {
             ScrollView {
                 // A bounded visual preview keeps multi-megabyte reads responsive.
                 // Copy Base64 uses the entire verified byte sequence.
-                Text(String(snapshot.content.base64.prefix(4096)))
+                Text(snapshot.content.bytes.prefix(3072).base64EncodedString())
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -89,7 +89,7 @@ struct PM25PaletteTests {
         for command in commands {
             switch command.destination {
             case .approval, .hostLocate, .hostConnect, .selectSession, .openExecution, .openPlaybooks,
-                 .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .binaryFile, .openBroadcast,
+                 .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .binaryFile, .executionForm, .jobs, .session, .openBroadcast,
                  .insertSnippet, .searchHosts, .toggleSidebar, .toggleApprovals, .layoutPalette,
                  .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .remoteServices:
                 break
@@ -288,7 +288,7 @@ struct PM25PaletteTests {
         #expect(source.contains("onChoose(command.destination)"))
         #expect(!source.contains("callTool"))
         #expect(!source.contains("URLSession"))
-        #expect(source.contains("mcpCommands(query: state.query, workspace: workspace)"))
+        #expect(source.contains("mcpCommands(query: mcpQuery, workspace: workspace)"))
     }
 
     @Test func mcpNewNineteenEntriesHaveBilingualMetadataConditionsAndRoutes() throws {
@@ -313,24 +313,24 @@ struct PM25PaletteTests {
         let commands = PaletteModel.mcpCommands(query: ">", workspace: ws)
         let byTool = Dictionary(uniqueKeysWithValues: commands.map { ($0.title, $0) })
         let routes: [String: PaletteDestination] = [
-            "ssh_task_start": .openExecution(host: "api-prod"),
-            "ssh_task_start_multi": .openExecution(host: "api-prod"),
-            "ssh_task_poll": .activity(.jobs),
-            "ssh_task_status": .activity(.jobs),
-            "ssh_task_stop": .activity(.jobs),
-            "ssh_task_list": .activity(.jobs),
-            "ssh_task_result": .activity(.jobs),
+            "ssh_task_start": .executionForm(.single, host: "api-prod"),
+            "ssh_task_start_multi": .executionForm(.batch, host: nil),
+            "ssh_task_poll": .jobs(.exec),
+            "ssh_task_status": .jobs(.exec),
+            "ssh_task_stop": .jobs(.exec),
+            "ssh_task_list": .jobs(.exec),
+            "ssh_task_result": .jobs(.exec),
             "ssh_sftp_read": .binaryFile(.read, host: "api-prod"),
             "ssh_sftp_write": .binaryFile(.write, host: "api-prod"),
             "ssh_sftp_file": .openFiles,
             "ssh_sftp_batch": .openFiles,
-            "ssh_transfer": .activity(.jobs),
+            "ssh_transfer": .jobs(.transfer),
             "ssh_forward_control": .activity(.tunnels),
-            "ssh_session_usage": .activity(.sessions),
+            "ssh_session_usage": .session(.occupancy),
             "ssh_snippet_run": .settings(.snippets),
             "ssh_playbook_save": .openPlaybooks,
             "ssh_playbook_delete": .openPlaybooks,
-            "ssh_playbook_status": .activity(.jobs),
+            "ssh_playbook_status": .jobs(.playbook),
             "ssh_load_tools": .settings(.integrations)
         ]
         for tool in expectedNew {
@@ -439,6 +439,18 @@ struct PM25PaletteTests {
         for forbidden in ["call", "invoke", "execute", "stop", "delete", "write", "approve"] {
             #expect(!enumText.contains(forbidden), "MCP 目标不得包含执行语义 \(forbidden)")
         }
+    }
+
+    @Test func dedicatedMcpDirectoryKeepsModeWhileTypingAndClearing() throws {
+        let query = try #require(PaletteSearch.mcpQuery("ssh_sftp_write", directory: true))
+        #expect(PaletteModel.mcpCommands(query: query).first?.id == "mcp:ssh_sftp_write")
+        #expect(PaletteSearch.mcpQuery("", directory: true) == ">")
+        #expect(PaletteSearch.mcpQuery("ssh_sftp_write", directory: false) == nil)
+        #expect(PaletteSearch.mcpQuery(">ssh_sftp_write", directory: false) == query)
+        #expect(PaletteKeyPolicy.decide(.escape, isComposing: false, query: "ssh_sftp_write",
+                                       hasSelection: true, resultCount: 1) == .clearQuery)
+        #expect(PaletteKeyPolicy.decide(.escape, isComposing: false, query: "",
+                                       hasSelection: true, resultCount: 95) == .close)
     }
 
     @Test func imeAndLayeredKeyboardPolicy() throws {
