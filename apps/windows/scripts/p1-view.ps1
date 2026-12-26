@@ -632,7 +632,12 @@ function Test-P1FileCards {
                 Wait-Review { $null -ne (Get-Control FilePreviewTitle) } 'Preview layer did not open'
                 $textBox = Get-Control FilePreviewText
                 $previewText = if ($textBox) {
-                    $textBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+                    $textPattern = $null
+                    if ($textBox.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$textPattern)) {
+                        $textPattern.DocumentRange.GetText(-1)
+                    } else {
+                        $textBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+                    }
                 } else { '' }
                 Assert-View ($previewText -like '*preview text*' -and $previewText -like '*line two*') "Preview text: $previewText"
                 $metaBox = Get-Control FilePreviewMeta
@@ -651,10 +656,7 @@ function Test-P1FileCards {
                 $binaryMeta = if ($metaBox2) { "$($metaBox2.Current.HelpText)$($metaBox2.Current.Name)" } else { '' }
                 Assert-View ($binaryMeta -like '*二进制*') "Binary meta: $binaryMeta"
                 $binaryBox = Get-Control FilePreviewText
-                $binaryText = if ($binaryBox) {
-                    $binaryBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
-                } else { '' }
-                Assert-View ([string]::IsNullOrEmpty($binaryText)) 'Binary file rendered as text'
+                Assert-View (!$binaryBox -or $binaryBox.Current.IsOffscreen) 'Binary file rendered as text'
                 Invoke-Button FilePreviewClose
                 Write-Host 'PASS PW06 read preview: text content, binary metadata only and Esc to close'
             }
