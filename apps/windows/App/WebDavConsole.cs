@@ -379,8 +379,8 @@ public sealed partial class MainWindow
                     "：请求可能已发送并生效，结果未知。请刷新核对实际状态，不会自动重试。";
                 if (!upload)
                 {
-                    if (stopped) _ = DiscoverHosts();
-                    await LoadSnapshots(source);
+                    if (stopped) await RefreshRuntimeAfterConfigChangeAsync(source, "WebDAV 恢复已停止等待");
+                    else await LoadSnapshots(source);
                 }
             }
         }

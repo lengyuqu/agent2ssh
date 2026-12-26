@@ -66,13 +66,34 @@ function Test-PlaybooksWindow {
                 [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id))
     }
     function Pb-SetText([object]$root, [string]$id, [string]$text) {
-        $box = Pb-Control $root $id
-        if (!$box) { throw "PB: text control $id missing" }
-        Write-Host "PB edit $id"
-        $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text)
+        # Paint() rebuilds editor controls on state changes; resolve and write with retry.
+        $deadline = (Get-Date).AddSeconds(12)
+        while ($true) {
+            try {
+                $box = Pb-Control $root $id
+                if ($box) {
+                    $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text)
+                    Write-Host "PB edit $id"
+                    return
+                }
+            } catch [System.Windows.Automation.ElementNotAvailableException] { }
+            if ((Get-Date) -gt $deadline) { throw "PB: text control $id missing" }
+            Start-Sleep -Milliseconds 120
+        }
     }
     function Pb-Invoke([object]$root, [string]$id) {
-        (Pb-Control $root $id).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $deadline = (Get-Date).AddSeconds(12)
+        while ($true) {
+            try {
+                $ctl = Pb-Control $root $id
+                if ($ctl) {
+                    $ctl.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    return
+                }
+            } catch [System.Windows.Automation.ElementNotAvailableException] { }
+            if ((Get-Date) -gt $deadline) { throw "PB: button control $id missing" }
+            Start-Sleep -Milliseconds 120
+        }
     }
 
     $yamlToggle = Pb-Control $pb 'PlaybookYamlToggle'

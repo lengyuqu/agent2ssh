@@ -25,6 +25,10 @@ public sealed partial class ExecutionWindow : Window
     private bool routeProxiesLoaded, refreshingHosts;
     private readonly List<ExecutionBatch> batches = [];
     private CancellationTokenSource? running;
+    private string? activeRunKind, activeRequestId, unconfirmedRequestId, lastRequestId;
+    private static string? recoverableRequestId, recoverableRequestInstance;
+    internal static string? RecoverableRequestFor(string identityKey) =>
+        identityKey.Length > 0 && recoverableRequestInstance == identityKey ? recoverableRequestId : null;
     private bool closed, previewing, ready;
     private int previewGeneration, catalogGeneration, proxyGeneration, displayedMode = -1;
     private string? pendingPrefillText;
@@ -34,16 +38,21 @@ public sealed partial class ExecutionWindow : Window
 
     internal static ExecutionWindow? Open { get; private set; }
 
-    /// <summary>Closes the window if open; the main window calls this so the process can exit.</summary>
+    /// <summary>Closes the window if open; the main window calls this so the process can exit.
+    /// Closing a window only stops local waits — it never cancels daemon-managed background tasks.</summary>
     internal static void CloseIfOpen() => Open?.Close();
 
-    /// <summary>Opens the singleton, or brings the existing one forward and points it at a host.</summary>
+    internal ExecutionWindowLifecycle LifecycleSnapshot =>
+        new(running != null, activeRunKind, activeRequestId, unconfirmedRequestId, lastRequestId);
+
+    /// <summary>Opens the singleton, or brings the existing one forward. An existing selection
+    /// or an in-flight run is never overwritten by a reopen.</summary>
     internal static ExecutionWindow Show(DaemonClient client, HostEntry[] hosts, string? host)
     {
         if (Open is { } existing)
         {
             existing.RefreshHosts(hosts);
-            existing.Preselect(host);
+            if (existing.running == null) existing.Preselect(host);
             _ = existing.LoadRouteProxies();
             existing.Activate();
             return existing;
@@ -84,12 +93,18 @@ public sealed partial class ExecutionWindow : Window
         targetClock.Tick += (_, _) => _ = CheckSelectedTargets();
         targetClock.Start();
         _ = LoadRouteProxies();
+        if (recoverableRequestId is { } savedId && recoverableRequestInstance == client.IdentityKey)
+        {
+            unconfirmedRequestId = savedId;
+            ResultStatus.Text = $"上次后台提交结果未确认 · 请求 ID {savedId}；可到「活动 → 任务」核对，不会自动重发。";
+            AutomationProperties.SetHelpText(ResultStatus, ResultStatus.Text);
+        }
         Closed += (_, _) =>
         {
             closed = true;
             targetClock.Stop();
             running?.Cancel();
-            Open = null;
+            if (ReferenceEquals(Open, this)) Open = null;
         };
         Root.Loaded += (_, _) => CommandInput.Focus(FocusState.Programmatic);
     }
@@ -134,6 +149,8 @@ public sealed partial class ExecutionWindow : Window
 
     /// <summary>Update the singleton's inventory without silently retargeting an existing
     /// selection. A changed route is cleared and must be explicitly selected again.</summary>
+    internal void RefreshOpenHosts(HostEntry[] updated, HostProxy[] proxies) => RefreshHosts(updated, proxies);
+
     private void RefreshHosts(HostEntry[] updated, HostProxy[]? updatedProxies = null)
     {
         if (closed) return;
@@ -173,7 +190,7 @@ public sealed partial class ExecutionWindow : Window
             PingTargets.SelectedItems.Add(name);
         refreshingHosts = filteringBatch = false;
         InvalidatePreview();
-        if (changed) ResultStatus.Text = "主机连接配置已变化，请重新选择目标；未执行命令。";
+        if (changed && running == null) ResultStatus.Text = "主机连接配置已变化，请重新选择目标；未执行命令。";
     }
 
     /// <summary>
@@ -598,6 +615,7 @@ public sealed partial class ExecutionWindow : Window
         var request = new ExecRequest(host, command, ForceToggle.IsChecked == true,
             TimeoutSeconds(), StdinBox.Text.Length == 0 ? null : StdinBox.Text, MaxOutputBytes());
         using var cancel = running = new CancellationTokenSource();
+        activeRunKind = "single";
         ResultStatus.Text = local ? "正在本机执行…" : "正在执行…";
         UpdateMode();
         try
@@ -673,6 +691,8 @@ public sealed partial class ExecutionWindow : Window
         finally
         {
             running = null;
+            activeRunKind = null;
+            activeRequestId = null;
             if (!closed) UpdateMode();
         }
     }
@@ -707,6 +727,7 @@ public sealed partial class ExecutionWindow : Window
         if (command.Trim().Length == 0) { ResultStatus.Text = "请输入命令"; return; }
         int generation = previewGeneration;
         using var cancel = running = new CancellationTokenSource();
+        activeRunKind = "batch";
         ResultStatus.Text = $"正在向 {targets.Length} 台主机执行…";
         UpdateMode();
         try
@@ -762,6 +783,8 @@ public sealed partial class ExecutionWindow : Window
         finally
         {
             running = null;
+            activeRunKind = null;
+            activeRequestId = null;
             if (!closed) UpdateMode();
         }
     }
@@ -834,6 +857,7 @@ public sealed partial class ExecutionWindow : Window
         var targets = PingTargets.SelectedItems.OfType<string>().ToArray();
         if (targets.Length == 0) { PingStatus.Text = "请选择至少一台主机"; return; }
         using var cancel = running = new CancellationTokenSource();
+        activeRunKind = "ping";
         PingStatus.Text = "正在探测…";
         UpdateMode();
         try
@@ -853,6 +877,8 @@ public sealed partial class ExecutionWindow : Window
         finally
         {
             running = null;
+            activeRunKind = null;
+            activeRequestId = null;
             if (!closed) UpdateMode();
         }
     }
@@ -930,6 +956,8 @@ public sealed partial class ExecutionWindow : Window
         if (!IsCurrentSingle(generation, false, host)) { ReportStalePreflight(); return; }
         var id = Guid.NewGuid().ToString("D");
         using var cancel = running = new CancellationTokenSource();
+        activeRunKind = "bg-single";
+        activeRequestId = id;
         RiskNotice.Text = "";
         ResultStatus.Text = "正在提交后台任务…";
         UpdateMode();
@@ -944,6 +972,9 @@ public sealed partial class ExecutionWindow : Window
                 ExpectedRoute = route.Expectation
             };
             var task = await client.StartTask(request, cancel.Token);
+            lastRequestId = id;
+            unconfirmedRequestId = null;
+            if (recoverableRequestId == id) { recoverableRequestId = null; recoverableRequestInstance = null; }
             if (closed) return;
             ResultStatus.Text = $"已提交后台任务 · {task.Host} · {task.StatusTitle} · {task.TaskId}" +
                 (task.Created == false ? "（按请求 ID 返回已有任务）" : "");
@@ -953,12 +984,23 @@ public sealed partial class ExecutionWindow : Window
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
+            lastRequestId = id;
+            unconfirmedRequestId = id;
+            recoverableRequestId = id;
+            recoverableRequestInstance = client.IdentityKey;
             if (!closed) ResultStatus.Text = $"后台任务提交已停止等待；结果可能已生效，请到「活动 → 任务」核对请求 ID {id}";
         }
         catch (ManagementResultUnknownException error)
         {
-            if (!closed) ResultStatus.Text = $"{SharedCoreModel.ErrorText(error)} 请求 ID {id}；不会自动重发，请到「活动 → 任务」核对。";
-            MainWindow.Active?.OpenSharedJobs();
+            lastRequestId = id;
+            unconfirmedRequestId = id;
+            recoverableRequestId = id;
+            recoverableRequestInstance = client.IdentityKey;
+            if (!closed)
+            {
+                ResultStatus.Text = $"{SharedCoreModel.ErrorText(error)} 请求 ID {id}；不会自动重发，请到「活动 → 任务」核对。";
+                MainWindow.Active?.OpenSharedJobs(id);
+            }
         }
         catch (Exception ex)
         {
@@ -967,6 +1009,8 @@ public sealed partial class ExecutionWindow : Window
         finally
         {
             running = null;
+            activeRunKind = null;
+            activeRequestId = null;
             if (!closed) UpdateMode();
         }
     }
@@ -993,6 +1037,8 @@ public sealed partial class ExecutionWindow : Window
         if (!IsCurrentBatch(generation)) { ReportStalePreflight(); return; }
         var id = Guid.NewGuid().ToString("D");
         using var cancel = running = new CancellationTokenSource();
+        activeRunKind = "bg-batch";
+        activeRequestId = id;
         RiskNotice.Text = "";
         ResultStatus.Text = "正在提交后台批量任务…";
         UpdateMode();
@@ -1009,6 +1055,9 @@ public sealed partial class ExecutionWindow : Window
                 ExpectedRoutes = frozen.Select(route => route.Expectation).ToArray()
             };
             var report = await client.StartTaskMulti(request, cancel.Token);
+            lastRequestId = id;
+            unconfirmedRequestId = null;
+            if (recoverableRequestId == id) { recoverableRequestId = null; recoverableRequestInstance = null; }
             if (closed) return;
             int started = report.Results.Count(row => row.Task != null);
             var failures = report.Results.Where(row => row.Error != null)
@@ -1019,13 +1068,27 @@ public sealed partial class ExecutionWindow : Window
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
-            if (!closed) ResultStatus.Text = $"后台批量提交已停止等待；结果可能已生效，请到「活动 → 任务」核对请求 ID {id}";
-            MainWindow.Active?.OpenSharedJobs(id);
+            lastRequestId = id;
+            unconfirmedRequestId = id;
+            recoverableRequestId = id;
+            recoverableRequestInstance = client.IdentityKey;
+            if (!closed)
+            {
+                ResultStatus.Text = $"后台批量提交已停止等待；结果可能已生效，请到「活动 → 任务」核对请求 ID {id}";
+                MainWindow.Active?.OpenSharedJobs(id);
+            }
         }
         catch (ManagementResultUnknownException error)
         {
-            if (!closed) ResultStatus.Text = $"{SharedCoreModel.ErrorText(error)} 请求 ID {id}；不会自动重发，请到「活动 → 任务」核对。";
-            MainWindow.Active?.OpenSharedJobs(id);
+            lastRequestId = id;
+            unconfirmedRequestId = id;
+            recoverableRequestId = id;
+            recoverableRequestInstance = client.IdentityKey;
+            if (!closed)
+            {
+                ResultStatus.Text = $"{SharedCoreModel.ErrorText(error)} 请求 ID {id}；不会自动重发，请到「活动 → 任务」核对。";
+                MainWindow.Active?.OpenSharedJobs(id);
+            }
         }
         catch (Exception ex)
         {
@@ -1034,6 +1097,8 @@ public sealed partial class ExecutionWindow : Window
         finally
         {
             running = null;
+            activeRunKind = null;
+            activeRequestId = null;
             if (!closed) UpdateMode();
         }
     }

@@ -434,32 +434,9 @@ public sealed partial class MainWindow
     private async Task AfterConfigDataChanged(DaemonClient source)
     {
         if (closed || client != source) return;
-        algoState = null;
-        redactRules = [];
-        webhookConfig = null;
-        webhookSecretKept = null;
-        highlightRules = [];
-        algoNotice = redactNotice = webhookNotice = highlightNotice = null;
-        configBundle = null;
-        configPreview = null;
-        configPreviewPath = null;
-        configPreviewHash = null;
-        configNotice = "配置已由快照/模板/WebDAV 操作更改，已清除旧导入预览；请重新读取各页数据核对。";
-        configReadback = null;
-        _ = DiscoverHosts();
-        await LoadSnapshots(source);
-        // Reset all per-feature caches; the current category is reloaded with fresh daemon data.
-        switch (settingsCategory)
-        {
-            case "algo": await LoadAlgo(source); break;
-            case "redact": await LoadRedact(source); break;
-            case "webhook": await LoadWebhook(source); break;
-            case "highlight": await LoadHighlight(source); break;
-            case "webdav": await LoadWebDav(source); break;
-            default: break;
-        }
-        PaintConfig();
-        PaintRules();
-        PaintWebDav();
+        // WA04 C6: one shared runtime refresh covers inventory, groups, proxies, rules,
+        // recordings, Gate, approval posture and jobs while clearing the stale import preview.
+        await RefreshRuntimeAfterConfigChangeAsync(source,
+            "配置已由快照/模板/WebDAV 操作更改", reloadSnapshots: true, clearImportPreview: true);
     }
 }

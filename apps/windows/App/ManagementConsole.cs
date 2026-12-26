@@ -28,7 +28,8 @@ public sealed partial class MainWindow
     private HostGroup[] hostGroups = [];
     private AuthPrompt[] authPrompts = [];
     private CredentialStatus? credentials;
-    private bool managementBusy, readingPrompts, editDialogOpen;
+    private bool managementBusy, readingPrompts, editDialogOpen, managementDialogSubmitting;
+    private Action? stopActiveManagementDialog;
     private int managementRead;
     private string? promptNotice;
 
@@ -368,7 +369,7 @@ public sealed partial class MainWindow
         // Two ContentDialogs on one XamlRoot crash the window inside combase (E_UNEXPECTED), so a
         // second request is refused rather than allowed to race the first. The flag is released
         // only after ShowAsync has returned, which is when the dialog is really gone.
-        if (editDialogOpen || closeDialog) return false;
+        if (editDialogOpen || closeDialog || exiting || gateDialog != null) return false;
         editDialogOpen = true;
         string targetText = string.IsNullOrWhiteSpace(target) ? title : target!;
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
@@ -423,6 +424,7 @@ public sealed partial class MainWindow
             });
         }
         stopWait.Click += (_, _) => RequestStop(close: true);
+        stopActiveManagementDialog = () => RequestStop(close: true);
         dialog.Closing += (_, args) =>
         {
             if (!submitting) return;
@@ -442,6 +444,7 @@ public sealed partial class MainWindow
             args.Cancel = true;
             succeeded = false;
             submitting = true;
+            managementDialogSubmitting = true;
             needsRefresh = false;
             stopRequested = false;
             closeAfterStop = false;
@@ -551,6 +554,7 @@ public sealed partial class MainWindow
             finally
             {
                 submitting = false;
+                managementDialogSubmitting = false;
                 fields.IsHitTestVisible = true;
                 stopWait.Visibility = Visibility.Collapsed;
                 stopWait.IsEnabled = false;
@@ -581,7 +585,12 @@ public sealed partial class MainWindow
             bool accepted = await dialog.ShowAsync() == ContentDialogResult.Primary;
             return succeeded && accepted;
         }
-        finally { editDialogOpen = false; }
+        finally
+        {
+            managementDialogSubmitting = false;
+            stopActiveManagementDialog = null;
+            editDialogOpen = false;
+        }
     }
 
     private Task<bool> ConfirmManagement(string title, string primary, string text, Func<Task> apply, CancellationToken ct,

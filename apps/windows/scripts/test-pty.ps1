@@ -4,7 +4,7 @@ param([Parameter(Mandatory)][string]$Package, [switch]$Window, [switch]$ViewOnly
       [switch]$Review, [switch]$Container, [switch]$Lifecycle, [string]$TauriExecutable,
       [ValidateRange(1,20)][int]$LifecycleRounds=20, [switch]$Management, [string]$ManagementPython='python.exe',
       [switch]$Tabs, [switch]$SftpTabs, [switch]$Splits, [switch]$Workspace, [switch]$Switch,
-      [switch]$P1, [switch]$Resume, [switch]$ResumeFault, [switch]$Large, [switch]$Broadcast, [switch]$BroadcastUi, [switch]$Session, [switch]$Recording, [switch]$Diagnostics, [switch]$Posture, [switch]$Playbook, [switch]$LocalEnv, [switch]$Agent, [switch]$Speed, [switch]$ApprovalPath, [string]$SwitchOutput, [string]$P1Output)
+      [switch]$P1, [switch]$Resume, [switch]$ResumeFault, [switch]$Large, [switch]$Broadcast, [switch]$BroadcastUi, [switch]$Session, [switch]$Recording, [switch]$Diagnostics, [switch]$Posture, [switch]$Playbook, [switch]$LocalEnv, [switch]$Agent, [switch]$Speed, [switch]$ApprovalPath, [switch]$ReviewFaultsOnly, [string]$SwitchOutput, [string]$P1Output)
 
 $ErrorActionPreference = 'Stop'
 $pkg = (Resolve-Path -LiteralPath $Package).Path
@@ -126,7 +126,7 @@ command_pattern = "*W3CHECK*"
 requires_approval = true
 ttl_secs = 5
 '@ | Set-Content "$test/approval_policies.toml"
-    if ($Review -or $Workspace) {
+    if ($Review -or $ReviewFaultsOnly -or $Workspace) {
         @'
 
 [[policies]]
@@ -204,7 +204,7 @@ default_tag_per_minute = 120
         if ((Invoke-RestMethod $healthUrl -NoProxy -TimeoutSec 3).pid -ne $expectedPid) {
             throw 'Tauri handoff did not preserve the shared daemon'
         }
-    } elseif ($Review) {
+    } elseif ($Review -or $ReviewFaultsOnly) {
         # WR07: this suite drives approvals against a daemon on a non-default port. The app only
         # starts a daemon it can reach through its own discovery, which does not cover a pinned
         # AGENT2SSH_DAEMON_ADDR, so the fixture has to start one first — without it the window
@@ -215,7 +215,9 @@ default_tag_per_minute = 120
             try { if ((Invoke-RestMethod "http://$addr/health" -NoProxy -TimeoutSec 2).ok) { break } } catch { }
             Start-Sleep -Milliseconds 250
         }
-        $result = Invoke-FixtureProcess 'pwsh' @('-NoProfile','-File',"$PSScriptRoot/test-view.ps1",'-Package',$pkg,'-ReviewFixture')
+        $reviewViewArgs = @('-NoProfile','-File',"$PSScriptRoot/test-view.ps1",'-Package',$pkg,'-ReviewFixture')
+        if ($ReviewFaultsOnly) { $reviewViewArgs += '-ReviewFaultsOnly' }
+        $result = Invoke-FixtureProcess 'pwsh' $reviewViewArgs
         if ($result -eq 0 -and !(Invoke-RestMethod "http://$addr/health" -NoProxy -TimeoutSec 3).ok) {
             throw 'Shared daemon stopped when the console closed'
         }

@@ -108,10 +108,12 @@ public sealed partial class MainWindow : Window
             redraw.Stop();
             // Child windows are independent top-level windows, so they have to be closed here or
             // the process outlives the window that launched them.
-            PlaybooksWindow.CloseIfOpen();
+            configRefreshTimer?.Stop();
+            RecordingWindow.CloseAll();
+            PlaybooksWindow.ForceCloseForExit();
             ExecutionWindow.CloseIfOpen();
-            SharedFileBatchWindow.CloseIfOpen();
-            SnippetRunWindow.CloseIfOpen();
+            SharedFileBatchWindow.ForceCloseForExit();
+            SnippetRunWindow.ForceCloseForExit();
             StopReview();
             if (ReferenceEquals(Active, this)) Active = null;
             foreach (var tab in Panes.ToArray()) _ = ReleasePane(tab);
