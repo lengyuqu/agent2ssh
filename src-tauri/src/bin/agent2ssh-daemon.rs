@@ -3726,6 +3726,17 @@ async fn terminal_sftp_cancel(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+async fn terminal_file_advanced(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(terminal): Path<Uuid>,
+    Json(request): Json<terminal_sftp_advanced::AdvancedRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    terminal_sftp_advanced::handle(state, auth, terminal, request).await
+}
+
 async fn terminal_sftp_operation(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -9610,7 +9621,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/sftp/terminal/{id}", post(terminal_sftp_operation))
         .route(
             "/sftp/terminal/{id}/advanced",
-            post(terminal_sftp_advanced::handle),
+            post(terminal_file_advanced),
         )
         .route(
             "/sftp/terminal/{id}/transfers/{transfer_id}",

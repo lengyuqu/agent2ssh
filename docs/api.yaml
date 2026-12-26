@@ -5374,18 +5374,64 @@ paths:
               schema: { type: object }
         "400":
           description: Invalid request or a refused file lookup.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "401":
           description: Invalid or missing bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "403":
           description: Unrestricted admin or policy authorization was denied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "404":
           description: The terminal attachment is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: Approval timed out.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "409":
           description: Chmod target changed, or grant expired or consumed. No mode was changed by this request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "410":
           description: The terminal closed or its SSH route changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: Request body does not use application/json.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON body does not match the selected operation.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution gate is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "429":
           description: Execution limits were reached during authorization.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Internal error. Verify the target state before any further action.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /sftp/terminal/{id}/transfers/{transfer_id}:
     parameters:

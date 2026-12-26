@@ -3,25 +3,19 @@
 //! the pane and selection the user confirmed.
 use super::{
     append_operation_audit, err, host_tags, preflight_guarded_request, reject_if_gate_paused,
-    require_admin, source_from_transport, terminal_sftp, AppState, AuthContext, ErrorBody,
-    PreflightResult, REQUEST_COUNT,
+    source_from_transport, terminal_sftp, AppState, AuthContext, ErrorBody, PreflightResult,
 };
 use agent2ssh::{
     core::{check_sftp_chmod_target, sftp_file_read_on, sftp_file_stat_on, SftpChmodTarget},
     types::{SftpFileAction, SftpFileRequest},
 };
 use anyhow::{anyhow, ensure, Result};
-use axum::{
-    extract::{Path as RoutePath, State},
-    http::StatusCode,
-    Extension, Json,
-};
+use axum::{http::StatusCode, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
     path::Path,
-    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -63,13 +57,11 @@ pub(super) struct ChmodGrant {
 }
 
 pub(super) async fn handle(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthContext>,
-    RoutePath(terminal): RoutePath<Uuid>,
-    Json(request): Json<AdvancedRequest>,
+    state: AppState,
+    auth: AuthContext,
+    terminal: Uuid,
+    request: AdvancedRequest,
 ) -> Result<Json<Value>, Failure> {
-    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    require_admin(&auth)?;
     let attachment = terminal_sftp::attachment(&state, &auth, terminal).await?;
     attachment.check().map_err(gone)?;
     let host = attachment.profile.name.clone();
