@@ -979,6 +979,16 @@ pub enum ApprovalPosture {
 }
 
 impl ApprovalPosture {
+    /// Agent card decision after scope, blocked commands and the human path
+    /// have been handled. The editor calls the same decision without dispatch.
+    pub fn requires_card(self, risk: RiskLevel, by_policy: bool, force: bool) -> bool {
+        match self {
+            Self::Full => false,
+            Self::Auto => risk == RiskLevel::High,
+            Self::Ask => by_policy || (risk == RiskLevel::High && !force),
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             ApprovalPosture::Ask => "ask",
@@ -1013,16 +1023,11 @@ pub fn save_approval_posture(posture: ApprovalPosture) -> Result<()> {
     let path = approval_policies_path();
     let _guard = crate::store::lock_config_file(".approval_policies.lock")?;
     let mut file = if path.exists() {
-        toml::from_str::<ApprovalPolicyFile>(&std::fs::read_to_string(&path)?).unwrap_or_default()
+        toml::from_str::<toml::Table>(&std::fs::read_to_string(&path)?)?
     } else {
-        ApprovalPolicyFile::default()
+        toml::Table::new()
     };
-    file.mode = posture;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    // Atomic replacement: a failed or partial write leaves the previous file
-    // in place, so the mode on disk is always one the daemon actually served.
+    file.insert("mode".into(), toml::Value::String(posture.as_str().into()));
     crate::store::write_private_text(&path, &toml::to_string_pretty(&file)?)?;
     Ok(())
 }
@@ -1052,24 +1057,7 @@ pub fn load_approval_policies() -> Result<Vec<ApprovalPolicy>> {
 
 /// Save approval policies to `~/.agent2ssh/approval_policies.toml`.
 pub fn save_approval_policies(policies: &[ApprovalPolicy]) -> Result<()> {
-    if crate::policy::save_policy_approval_policies(policies)? {
-        return Ok(());
-    }
-    let path = approval_policies_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    // Preserve the mode: policy edits from the workbench must not silently
-    // reset the user's approval posture.
-    let mut file = if path.exists() {
-        toml::from_str::<ApprovalPolicyFile>(&std::fs::read_to_string(&path)?).unwrap_or_default()
-    } else {
-        ApprovalPolicyFile::default()
-    };
-    file.policies = policies.to_vec();
-    let raw = toml::to_string_pretty(&file)?;
-    std::fs::write(&path, raw)?;
-    Ok(())
+    crate::approval_editor::replace_active(policies, false).map(|_| ())
 }
 
 /// Check if a command on a host requires approval based on configured policies.
@@ -1106,9 +1094,26 @@ fn check_approval_required_with(
     command: &str,
     risk_level: RiskLevel,
 ) -> Result<Option<ApprovalPolicy>> {
+    Ok(
+        first_matching_policy(policies, host, host_tags, command, risk_level)
+            .map(|index| &policies[index])
+            .filter(|policy| policy.requires_approval)
+            .cloned(),
+    )
+}
+
+/// Used by both the live authorization path and a side-effect-free editor preview.
+/// A matching auto-approval also stops the search.
+pub fn first_matching_policy(
+    policies: &[ApprovalPolicy],
+    host: &str,
+    host_tags: &[String],
+    command: &str,
+    risk_level: RiskLevel,
+) -> Option<usize> {
     let host_lower = host.to_lowercase();
 
-    for policy in policies {
+    for (index, policy) in policies.iter().enumerate() {
         // Check hosts constraint
         if !policy.hosts.is_empty() && !policy.hosts.iter().any(|h| h.to_lowercase() == host_lower)
         {
@@ -1141,17 +1146,9 @@ fn check_approval_required_with(
             }
         }
 
-        // Policy matches
-        if policy.requires_approval {
-            return Ok(Some(policy.clone()));
-        } else {
-            // Explicitly auto-approves; stop evaluating
-            return Ok(None);
-        }
+        return Some(index);
     }
-
-    // No policy matched -> no approval required
-    Ok(None)
+    None
 }
 
 /// Whether a command at some risk level needs a human on a host, as far as the

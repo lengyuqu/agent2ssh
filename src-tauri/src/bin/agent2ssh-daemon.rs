@@ -1772,7 +1772,7 @@ async fn health() -> Json<serde_json::Value> {
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
-                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics"],
+                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "approval.policy_editor"],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -5878,6 +5878,105 @@ async fn put_policies(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
+// The editor projects public fields only. A client must identify each
+// previously-read row by its original index and send the reviewed revision.
+async fn approval_editor_read(
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<agent2ssh::approval_editor::Snapshot>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::approval_editor::snapshot()
+        .map(Json)
+        .map_err(|_| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot read the current approval policy document",
+            )
+        })
+}
+
+async fn approval_editor_write(
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<agent2ssh::approval_editor::Edit>,
+) -> Result<Json<agent2ssh::approval_editor::Snapshot>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    agent2ssh::approval_editor::validate(&body.rules)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    agent2ssh::approval_editor::save(body)
+        .map_err(|_| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot confirm the saved policy document; read it again",
+            )
+        })?
+        .map(Json)
+        .ok_or_else(|| {
+            err(
+                StatusCode::CONFLICT,
+                "Approval rules changed; reload before saving",
+            )
+        })
+}
+
+#[derive(Deserialize)]
+struct RulePreview {
+    host: String,
+    command: String,
+    rules: Vec<agent2ssh::approval_editor::Rule>,
+}
+
+async fn approval_editor_preview(
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<RulePreview>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    ensure_command_length(&body.command)?;
+    if body.host.trim().is_empty() || body.command.trim().is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Host and command are required",
+        ));
+    }
+    agent2ssh::approval_editor::validate(&body.rules)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let target = command_authorization_target(&body.host);
+    let risk = apply_risk_override(
+        effective_command_risk(&body.command).await,
+        target.risk_override,
+    );
+    let (positions, active): (Vec<_>, Vec<_>) = body
+        .rules
+        .into_iter()
+        .enumerate()
+        .filter(|(_, row)| row.enabled)
+        .map(|(index, row)| (index, row.policy))
+        .unzip();
+    let found = agent2ssh::approval::first_matching_policy(
+        &active,
+        &body.host,
+        &target.tags,
+        &body.command,
+        risk,
+    );
+    let mode = load_approval_posture();
+    let matched = found.map(|i| &active[i]);
+    let by_policy = matched.is_some_and(|p| p.requires_approval);
+    let blocked = risk == agent2ssh::types::RiskLevel::Blocked;
+    Ok(Json(serde_json::json!({
+        "matched_index": found.map(|i| positions[i]),
+        "matched_policy": matched.map(|p| &p.name),
+        "policy_requires_approval": by_policy,
+        "requires_approval": !blocked && mode.requires_card(risk, by_policy, false),
+        "risk_level": risk,
+        "blocked": blocked,
+        "tags": target.tags,
+        "mode": mode,
+        "ttl_secs": matched.filter(|p|p.requires_approval).and_then(|p| p.ttl_secs)
+    })))
+}
+
 async fn approval_check(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -9684,6 +9783,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/approvals/{id}/reject", post(approval_reject))
         .route("/approval/{id}/respond", post(approval_respond_generic))
         .route("/approval/policies", get(list_policies).put(put_policies))
+        .route(
+            "/approval/policies/editor",
+            get(approval_editor_read).put(approval_editor_write),
+        )
+        .route("/approval/policies/preview", post(approval_editor_preview))
         .route(
             "/approval/mode",
             get(approval_mode_get).put(approval_mode_put),
