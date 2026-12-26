@@ -36,7 +36,7 @@ struct M506BinaryFileLiveTests {
 
         model.prepare()
         await model.confirm()
-        try #require(model.snapshot != nil, "(model.message ?? "")")
+        try #require(model.snapshot != nil, "\(model.message ?? "")")
         #expect(try Data(contentsOf: alpha) == start)
 
         model.input = "Cg=="
@@ -48,11 +48,11 @@ struct M506BinaryFileLiveTests {
 
         model.mode = .append
         await model.read()
-        try #require(model.snapshot?.content.bytes == start, "(model.message ?? "")")
+        try #require(model.snapshot?.content.bytes == start, "\(model.message ?? "")")
         model.input = "gIA="
         model.prepare()
         await model.confirm()
-        try #require(model.snapshot != nil, "(model.message ?? "")")
+        try #require(model.snapshot != nil, "\(model.message ?? "")")
         #expect(try Data(contentsOf: alpha) == start + Data([128, 128]))
 
         model.mode = .replace
@@ -68,7 +68,7 @@ struct M506BinaryFileLiveTests {
         await model.read()
         model.prepare()
         await model.confirm()
-        try #require(model.snapshot != nil, "(model.message ?? "")")
+        try #require(model.snapshot != nil, "\(model.message ?? "")")
         #expect(try Data(contentsOf: alpha) == Data([0, 1, 2]))
 
         model.host = "beta"
@@ -81,7 +81,7 @@ struct M506BinaryFileLiveTests {
         model.mode = .create
         model.prepare()
         await model.confirm()
-        try #require(model.snapshot != nil, "(model.message ?? "")")
+        try #require(model.snapshot != nil, "\(model.message ?? "")")
         await model.read()
         #expect(try Data(contentsOf: beta) == Data([0]))
         #expect(model.snapshot?.content.bytes == Data([0]))
