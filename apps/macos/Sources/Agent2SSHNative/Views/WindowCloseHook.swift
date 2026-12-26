@@ -83,10 +83,10 @@ enum TerminalClosePrompt {
         let cancel = alert.addButton(withTitle: L("取消"))
         cancel.keyEquivalent = "\r"
         if workspace.remoteEditors.recovery != nil && (summary.editorDirtyDrafts > 0 || summary.editorSaving > 0) {
-            let keep = alert.addButton(withTitle: L("保留草稿并退出"))
+            let keep = alert.addButton(withTitle: L("保留文件草稿并退出"))
             keep.keyEquivalent = ""
             keep.setAccessibilityIdentifier("editor-quit-keep")
-            let discard = alert.addButton(withTitle: L("放弃草稿并退出"))
+            let discard = alert.addButton(withTitle: L("放弃文件草稿并退出"))
             discard.keyEquivalent = ""
             discard.setAccessibilityIdentifier("editor-quit-discard")
             switch alert.runModal() {

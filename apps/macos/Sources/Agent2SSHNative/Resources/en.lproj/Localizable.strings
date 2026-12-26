@@ -3909,7 +3909,7 @@
 "上次保存结果待确认" = "Previous save unconfirmed";
 "上次保存结果待确认。可只读核对原文件、复制草稿或另存为。" = "The previous save was unconfirmed. Verify the original, copy the draft, or save it as a new file.";
 "保留草稿并关闭" = "Keep Draft and Close";
-"保留草稿并退出" = "Keep Drafts and Quit";
+"保留文件草稿并退出" = "Keep File Drafts and Quit";
 "原 daemon 实例或主机连接配置已变化。可以复制草稿或另存为。" = "The original daemon instance or host route has changed. Copy the draft or save it as a new file.";
 "原文件已变化。可以复制草稿或另存为新文件。" = "The original file has changed. Copy the draft or save it as a new file.";
 "原文件当前内容与上次提交不一致。恢复的草稿仍为只读。" = "The original file differs from the previous submission. The recovered draft is read-only.";
@@ -3927,7 +3927,7 @@
 "恢复的草稿以只读方式打开。核对原文件后可继续编辑。" = "The recovered draft is read-only. Verify the original file to continue editing.";
 "恢复草稿" = "Recover Draft";
 "放弃草稿" = "Discard Draft";
-"放弃草稿并退出" = "Discard Drafts and Quit";
+"放弃文件草稿并退出" = "Discard File Drafts and Quit";
 "文件草稿恢复" = "File Draft Recovery";
 "文件草稿恢复…" = "File Draft Recovery…";
 "无法写入草稿恢复副本，本次保存尚未发出。" = "Could not write the recovery copy. The save has not been sent.";
