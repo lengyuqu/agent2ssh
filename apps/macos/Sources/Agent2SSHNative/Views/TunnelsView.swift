@@ -10,6 +10,8 @@ struct TunnelsView: View {
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
     @State private var editor: TunnelEditorDraft?
+    @State private var creationBatch: TunnelBatch?
+    @State private var showingCreationBatch = false
     @State private var deletion: Tunnel?
     @State private var selectedRules: Set<UUID> = []
     @State private var batchOperation: UUID?
@@ -47,6 +49,13 @@ struct TunnelsView: View {
         }
         .sheet(item: $editor) { draft in
             TunnelEditor(workspace: workspace, draft: draft) { editor = nil }
+        }
+        .sheet(isPresented: $showingCreationBatch) {
+            if let creationBatch {
+                TunnelBatchEditor(workspace: workspace, model: creationBatch,
+                    finish: { showingCreationBatch = false }, startNew: { openCreationBatch(fresh: true) })
+                .nativeAppTheme()
+            }
         }
         .confirmationDialog(L("删除隧道「\(deletion?.rule.label ?? "")」？"),
                             isPresented: Binding(get: { deletion != nil },
@@ -88,6 +97,9 @@ struct TunnelsView: View {
             Button(L("新建隧道…")) { editor = TunnelEditorDraft(host: workspace.selected ?? workspace.hosts.first?.name ?? "") }
                 .disabled(!canManage || workspace.hosts.isEmpty)
                 .accessibilityIdentifier("tunnel-new")
+            Button(L("批量创建…")) { openCreationBatch() }
+                .disabled(!canManage || workspace.hosts.isEmpty || workspace.hostRevision == nil)
+                .accessibilityIdentifier("tunnels-add-batch")
             if workspace.supportsShared("forwards.control") {
                 Menu(L("批量")) {
                     Button(L("全选")) { selectedRules = Set(store.rules.map(\.id)) }
@@ -115,6 +127,15 @@ struct TunnelsView: View {
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12).padding(.bottom, 4)
+    }
+
+    private func openCreationBatch(fresh: Bool = false) {
+        guard let revision = workspace.hostRevision,
+              let host = workspace.selected ?? workspace.hosts.first?.name else { return }
+        if fresh || creationBatch?.revision != revision || creationBatch?.service != workspace.remoteServiceName {
+            creationBatch = TunnelBatch(host: host, revision: revision, service: workspace.remoteServiceName)
+        }
+        showingCreationBatch = true
     }
 
     private var canManage: Bool { store.capability != .unsupported && workspace.available }
