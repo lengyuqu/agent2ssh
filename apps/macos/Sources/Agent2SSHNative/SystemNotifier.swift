@@ -4,17 +4,9 @@ import UserNotifications
 
 /// macOS system notifications for approvals and anomalies.
 ///
-/// Three rules this type exists to keep:
-///
-/// 1. **A notification never decides anything.** There is no approve, reject or
-///    run action anywhere in it; tapping only brings the app forward and points
-///    at the record. Nothing here can write to the daemon.
-/// 2. **It never takes focus.** Delivery is a system notification, not an
-///    activation, so a terminal keeps the keyboard and a Chinese input method
-///    keeps its composition.
-/// 3. **It says as little as possible.** The body names the host and the kind;
-///    it never carries the command text, a credential or command output, because
-///    a notification is visible on a locked screen.
+/// Delivery leaves the current window and keyboard focus alone. Notification
+/// content is safe for the lock screen, and action callbacks carry only intent
+/// to the app's foreground confirmation.
 @MainActor @Observable
 final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// Whether the user has turned notifications on. Off by default: asking for
@@ -44,6 +36,14 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         enum Kind: Equatable, Sendable {
             case approval, activity
 
+            init?(prefix: String) {
+                switch prefix {
+                case "approval": self = .approval
+                case "activity": self = .activity
+                default: return nil
+                }
+            }
+
             /// One spelling, shared by `Route.identifier` and the tap handler.
             var identifierPrefix: String {
                 switch self {
@@ -63,6 +63,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         /// The daemon instance the notification was made for. A notification
         /// from a previous instance must not resolve against the current one.
         let revision: UUID?
+        var decision: ApprovalNotificationDecision? = nil
         /// The notification's own identifier, derived from the object id so a
         /// repeat delivery for the same object is recognisable — and so the tap
         /// handler can rebuild the route without trusting the banner's payload.
@@ -85,6 +86,21 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// still navigates, but only with what the identifier carries.
     private static let routeCapacity = 64
     @ObservationIgnored private var center: UNUserNotificationCenter?
+    @ObservationIgnored private var openedShortcuts = Set<String>()
+
+    static let approvalCategory = "agent2ssh.approval"
+    static let approveAction = "agent2ssh.approval.approve"
+    static let rejectAction = "agent2ssh.approval.reject"
+    private static let revisionKey = "agent2ssh.delivery-revision"
+
+    static func approvalNotificationCategory() -> UNNotificationCategory {
+        UNNotificationCategory(identifier: approvalCategory, actions: [
+            UNNotificationAction(identifier: approveAction, title: ApprovalNotificationDecision.approve.reviewTitle,
+                                 options: [.foreground, .authenticationRequired]),
+            UNNotificationAction(identifier: rejectAction, title: ApprovalNotificationDecision.reject.reviewTitle,
+                                 options: [.foreground, .authenticationRequired, .destructive]),
+        ], intentIdentifiers: [], options: [])
+    }
     /// Injectable for tests: the real centre cannot be driven from a unit test.
     @ObservationIgnored private var poster: (@MainActor (UNNotificationRequest) async -> Void)?
 
@@ -111,6 +127,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        center.setNotificationCategories([Self.approvalNotificationCategory()])
         self.center = center
     }
 
@@ -205,15 +222,13 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// Offer an approval for notification. Silently does nothing when disabled,
     /// denied, or already delivered for this request.
-    func notifyApproval(_ request: Approval, revision: UUID?) async {
+    func notifyApproval(_ request: Approval, revision: UUID?, supportsActions: Bool = true) async {
         let route = Route(kind: .approval, id: request.id, host: request.host,
                           revision: revision)
         guard enabled, authorization == .granted,
               delivered.insert(deliveryKey(route)).inserted else { return }
-        // Body carries the host and the risk only: a command in a lock-screen
-        // banner is a leak, and the user can open the window to read it.
         await post(route, title: L("新的审批请求"),
-                   body: "\(request.host) · \(ReviewLabels.risk(request.riskLevel))")
+                   supportsActions: supportsActions)
     }
 
     /// Offer an activity event. Only the "needs attention" rule qualifies, so a
@@ -223,11 +238,11 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// request, and its banner must point at that request. `data.id` carries the
     /// approval id; `event.id` identifies the frame. They are different objects,
     /// so the approval path is taken here rather than a generic activity route.
-    func notifyActivity(_ event: DaemonEvent, revision: UUID?) async {
+    func notifyActivity(_ event: DaemonEvent, revision: UUID?, supportsActions: Bool = true) async {
         guard enabled, authorization == .granted else { return }
         guard ActivityAttention.needsAttention(event) else { return }
         if event.eventType == "approval_requested" {
-            await notifyApprovalRequested(event, revision: revision)
+            await notifyApprovalRequested(event, revision: revision, supportsActions: supportsActions)
             return
         }
         let route = Route(kind: .activity, id: event.id, host: event.data?.host,
@@ -241,9 +256,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         case "approval_responded": title = L("审批已被拒绝")
         default: title = ReviewLabels.event(event.eventType)
         }
-        await post(route, title: title,
-                   body: [event.data?.host, event.data?.reason]
-                       .compactMap { $0 }.joined(separator: " · "))
+        await post(route, title: title)
     }
 
     /// The approval-arrival path: route on `data.id`, the request's own id.
@@ -252,32 +265,23 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// posted at all. Guessing the approval id from the event id would produce a
     /// banner that points at nothing — the exact failure the acceptance probe
     /// recorded.
-    private func notifyApprovalRequested(_ event: DaemonEvent, revision: UUID?) async {
+    private func notifyApprovalRequested(_ event: DaemonEvent, revision: UUID?,
+                                         supportsActions: Bool) async {
         guard let requestId = event.data?.id, !requestId.isEmpty else { return }
-        let host = event.data?.host
-        let route = Route(kind: .approval, id: requestId, host: host, revision: revision)
+        let route = Route(kind: .approval, id: requestId, host: event.data?.host, revision: revision)
         guard delivered.insert(deliveryKey(route)).inserted else { return }
-        let risk = event.data?.riskLevel ?? ""
-        await post(route, title: L("新的审批请求"),
-                   body: [host, risk.isEmpty ? nil : ReviewLabels.risk(risk)]
-                       .compactMap { $0 }.joined(separator: " · "))
+        await post(route, title: L("新的审批请求"), supportsActions: supportsActions)
     }
 
-    /// The dedup key. The instance is part of it: ids are only unique within one
-    /// daemon, so a restart makes the same id a different object.
-    ///
-    /// Kept apart from `Route.identifier` on purpose. The identifier is what the
-    /// system shows and what a tap carries, and it must stay `approval-<id>` so a
-    /// banner is recognisable; folding the instance into it would put a hex
-    /// prefix in front of the object id.
     private func deliveryKey(_ route: Route) -> String {
-        "\(route.revision?.uuidString.prefix(8) ?? "noinst")|\(route.identifier)"
+        "\(route.revision?.uuidString ?? "noinst")|\(route.identifier)"
     }
 
-    private func post(_ route: Route, title: String, body: String) async {
+    private func post(_ route: Route, title: String, supportsActions: Bool = false) async {
         remember(route)
         let request = UNNotificationRequest(identifier: route.identifier,
-                                           content: content(title, body), trigger: nil)
+                                           content: content(route, title, supportsActions: supportsActions),
+                                           trigger: nil)
         if let poster {
             await poster(request)
             return
@@ -295,15 +299,18 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    private func content(_ title: String, _ body: String) -> UNNotificationContent {
+    private func content(_ route: Route, _ title: String,
+                         supportsActions: Bool) -> UNNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = title
-        content.body = body.isEmpty ? L("打开窗口查看详情") : body
+        content.body = L("打开窗口查看详情")
         content.sound = .default
-        // No category, no actions: there is nothing to tap but "open", so a
-        // notification cannot carry a decision.
-        content.categoryIdentifier = ""
-        content.userInfo = [:]
+        if let revision = route.revision {
+            content.userInfo = [Self.revisionKey: revision.uuidString]
+            if route.kind == .approval && supportsActions {
+                content.categoryIdentifier = Self.approvalCategory
+            }
+        }
         return content
     }
 
@@ -325,33 +332,44 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         [.banner, .list]
     }
 
-    /// Tapping is navigation and nothing else.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let identifier = response.notification.request.identifier
-        await MainActor.run { self.route(tapped: identifier) }
+        let request = response.notification.request
+        let action = response.actionIdentifier
+        let revision = (request.content.userInfo["agent2ssh.delivery-revision"] as? String)
+            .flatMap(UUID.init(uuidString:))
+        let identifier = request.identifier
+        let category = request.content.categoryIdentifier
+        await self.route(tapped: identifier, action: action, deliveryRevision: revision,
+                         category: category)
     }
 
-    /// Rebuild the route for a tapped notification identifier.
-    ///
-    /// The identifier is `approval-<id>` / `activity-<id>`; the remembered table
-    /// supplies the host and the daemon instance it was posted for. A tap on a
-    /// banner whose entry has been evicted still resolves — but with no
-    /// revision, which the window treats as "verify before locating" rather than
-    /// as permission to open whatever now carries that id.
-    func route(tapped identifier: String) {
-        if let remembered = routes[identifier] {
-            pendingRoute = remembered
+    func route(tapped identifier: String, action: String = UNNotificationDefaultActionIdentifier,
+               deliveryRevision: UUID? = nil, category: String? = nil) {
+        guard let split = identifier.firstIndex(of: "-") else { return }
+        let prefix = String(identifier[..<split])
+        let id = String(identifier[identifier.index(after: split)...])
+        guard !id.isEmpty, let kind = Route.Kind(prefix: prefix) else { return }
+
+        // A live callback uses its own provenance, never the remembered route
+        // of a newer notification that may have reused the same identifier.
+        let remembered = routes[identifier]
+        let revision = category == nil ? remembered?.revision : deliveryRevision
+        let host = remembered?.revision == revision ? remembered?.host : nil
+        var route = Route(kind: kind, id: id, host: host, revision: revision)
+        switch action {
+        case UNNotificationDefaultActionIdentifier:
+            break
+        case Self.approveAction, Self.rejectAction:
+            guard kind == .approval, category == Self.approvalCategory, revision != nil,
+                  openedShortcuts.insert(deliveryKey(route)).inserted else { return }
+            route.decision = action == Self.approveAction ? .approve : .reject
+        default:
             return
         }
-        guard let split = identifier.firstIndex(of: "-") else { return }
-        let prefix = String(identifier[identifier.startIndex..<split])
-        let object = String(identifier[identifier.index(after: split)...])
-        guard !object.isEmpty else { return }
-        pendingRoute = Route(kind: prefix == "approval" ? .approval : .activity,
-                             id: object, host: nil, revision: nil)
+        pendingRoute = route
     }
 
     /// Clears the de-duplication memory, for a new daemon instance: its ids are
@@ -361,7 +379,10 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// be tapped into the new one — `takeRoute` after a restart must find
     /// nothing, and the window's own revision check then refuses the stale tap.
     func resetDelivery() {
+        center?.removeDeliveredNotifications(withIdentifiers: order)
+        center?.removePendingNotificationRequests(withIdentifiers: order)
         delivered.removeAll()
+        openedShortcuts.removeAll()
         routes.removeAll()
         order.removeAll()
         pendingRoute = nil
