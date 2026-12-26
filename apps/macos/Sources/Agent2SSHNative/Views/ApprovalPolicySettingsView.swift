@@ -45,7 +45,6 @@ struct ApprovalReviewSettingsView: View {
 
 private struct ApprovalPolicyListView: View {
     let workspace: Workspace
-    @State private var editor: ApprovalPolicyEditorDraft?
     @State private var discarding = false
 
     private var store: ApprovalPolicyStore { workspace.approvalPolicies }
@@ -93,13 +92,16 @@ private struct ApprovalPolicyListView: View {
             }
         }
         .padding(16)
-        .sheet(item: $editor) { draft in
-            ApprovalPolicyRuleEditor(draft: draft, canApply: { canEdit && target == draft.target }) { rule in
-                guard canEdit, target == draft.target else { return }
-                store.update(rule, id: draft.rowID)
-                editor = nil
+        .sheet(item: Binding(get: { store.editor }, set: { _ in })) { original in
+            let draft = Binding(get: { store.editor ?? original }, set: { value in
+                if store.editor?.id == original.id { store.editor = value }
+            })
+            ApprovalPolicyRuleEditor(draft: draft, canApply: { !store.busy }) { rule in
+                guard store.editor?.id == original.id else { return }
+                store.update(rule, id: original.rowID)
+                store.editor = nil
             } cancel: {
-                editor = nil
+                store.editor = nil
             }
             .interactiveDismissDisabled()
         }
@@ -189,16 +191,16 @@ private struct ApprovalPolicyListView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button(L("新增")) {
-                    guard let target else { return }
-                    editor = ApprovalPolicyEditorDraft(rule: ApprovalPolicyRule(policy: ApprovalPolicy(name: "")),
-                                                       rowID: nil, target: target)
+                    store.editor = ApprovalPolicyEditorDraft(
+                        rule: ApprovalPolicyRule(policy: ApprovalPolicy(name: "")),
+                        rowID: nil, source: store.snapshot?.source)
                 }
                 .disabled(!canEdit)
                 .accessibilityIdentifier("approval-policy-add")
                 Button(L("编辑")) {
-                    guard let target, let index = store.selectedIndex else { return }
+                    guard let index = store.selectedIndex else { return }
                     let row = store.rows[index]
-                    editor = ApprovalPolicyEditorDraft(rule: row.rule, rowID: row.id, target: target)
+                    store.editor = ApprovalPolicyEditorDraft(rule: row.rule, rowID: row.id, source: store.snapshot?.source)
                 }
                 .disabled(!canEdit || store.selectedIndex == nil)
                 .accessibilityIdentifier("approval-policy-edit")
@@ -216,8 +218,7 @@ private struct ApprovalPolicyListView: View {
                 }
                 Spacer()
                 Button(L("放弃草稿")) { discarding = true }
-                    .disabled(store.busy || !store.isDirtyOrWriting
-                              || (target == nil && (store.external != nil || store.status == .unknown)))
+                    .disabled(store.busy || !store.isDirtyOrWriting || (target == nil && !store.canDiscardInMemory))
                     .accessibilityIdentifier("approval-policy-discard")
                 Button(L("保存策略…")) { store.makePlan(target) }
                     .buttonStyle(.borderedProminent)
@@ -270,49 +271,8 @@ private struct ApprovalPolicyListView: View {
     }
 }
 
-struct ApprovalPolicyEditorDraft: Identifiable {
-    let id = UUID()
-    var rule: ApprovalPolicyRule
-    let rowID: UUID?
-    let target: ApprovalPolicyTarget
-
-    var hostText: String
-    var tagText: String
-    var ttlText: String
-
-    init(rule: ApprovalPolicyRule, rowID: UUID?, target: ApprovalPolicyTarget) {
-        self.rule = rule
-        self.rowID = rowID
-        self.target = target
-        hostText = rule.policy.hosts.joined(separator: "\n")
-        tagText = rule.policy.tags.joined(separator: "\n")
-        ttlText = rule.policy.ttlSecs.map(String.init) ?? ""
-    }
-
-    func validated() -> ApprovalPolicyRule? {
-        guard !rule.policy.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        var candidate = rule
-        let ttl = ttlText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if ttl.isEmpty {
-            candidate.policy.ttlSecs = nil
-        } else {
-            guard let seconds = UInt64(ttl), seconds > 0 else { return nil }
-            candidate.policy.ttlSecs = seconds
-        }
-        if hostText != rule.policy.hosts.joined(separator: "\n") { candidate.policy.hosts = Self.items(hostText) }
-        if tagText != rule.policy.tags.joined(separator: "\n") { candidate.policy.tags = Self.items(tagText) }
-        return candidate
-    }
-
-    private static func items(_ text: String) -> [String] {
-        text.split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-    }
-}
-
 private struct ApprovalPolicyRuleEditor: View {
-    @State var draft: ApprovalPolicyEditorDraft
+    @Binding var draft: ApprovalPolicyEditorDraft
     let canApply: () -> Bool
     let apply: (ApprovalPolicyRule) -> Void
     let cancel: () -> Void
@@ -478,24 +438,4 @@ private struct ApprovalPolicyPreviewView: View {
         }
         .accessibilityIdentifier("approval-policy-preview-result")
     }
-}
-
-private func approvalPolicyRisk(_ risk: String) -> String {
-    switch risk {
-    case "low": L("低风险")
-    case "medium": L("中风险")
-    case "high": L("高风险")
-    case "blocked": L("阻止")
-    default: risk
-    }
-}
-
-private func approvalPolicyConditions(_ rule: ApprovalPolicy) -> String {
-    var details: [String] = [rule.requiresApproval ? L("需要审批") : L("自动通过审批")]
-    if !rule.hosts.isEmpty { details.append(L("主机：\(rule.hosts.joined(separator: ", "))")) }
-    if !rule.tags.isEmpty { details.append(L("标签：\(rule.tags.joined(separator: ", "))")) }
-    if let risk = rule.minRisk { details.append(L("最低风险：\(approvalPolicyRisk(risk))")) }
-    if let pattern = rule.commandPattern { details.append(L("命令：\(pattern)")) }
-    if let ttl = rule.ttlSecs { details.append(L("有效期：\(ttl) 秒")) }
-    return details.joined(separator: " · ")
 }

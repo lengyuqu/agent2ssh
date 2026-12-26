@@ -4347,8 +4347,6 @@
 "策略已保存，并已从服务重新读取。" = "Policies saved and verified with a fresh server read.";
 "已重新读取策略，当前内容与提交的草稿一致。" = "The current server policies match the submitted draft.";
 "服务仍返回保存前的版本。检查草稿后可再次确认保存。" = "The server still shows the previous version. Review the draft before confirming another save.";
-"服务端策略已改变。草稿仍保留；请核对服务端版本后重新编辑。" = "The server policies changed. Your draft is still available. Review the server version before editing again.";
-"服务已变化。草稿仍保留；请刷新并核对当前服务。" = "The service changed. Your draft is still available. Refresh and review the current service.";
 "策略写入结果待确认。刷新只会读取当前策略。" = "The save outcome is unknown. Refresh to read the current policies.";
 "删除第 %@ 条：%@" = "Delete rule %@: %@";
 "新增第 %@ 条：%@" = "Add rule %@: %@";
@@ -4362,7 +4360,6 @@
 "已启用" = "Enabled";
 "上移" = "Move Up";
 "下移" = "Move Down";
-"修改条件：%@" = "Change conditions: %@";
 "修改权限" = "Change Permissions";
 "列出目录" = "List Directory";
 "删除文件" = "Delete File";
@@ -4445,3 +4442,8 @@
 "按字节、行或尾部读取，也可完整读取并复制 Base64" = "Read byte ranges, line ranges, or tails. Read the whole file to copy all bytes as Base64.";
 "按顺序预览、执行和查询最多 32 项 SFTP 操作" = "Preview, run, and follow up on up to 32 ordered SFTP operations.";
 "请在当前远程服务的终端文件面板操作。" = "Use the terminal file panel for the selected remote service.";
+"服务端策略已改变。草稿仍保留。请核对服务端版本后重新编辑。" = "The server policies changed. Your draft is still available. Review the server version before editing again.";
+"服务已变化。草稿仍保留。请刷新并核对当前服务。" = "The service changed. Your draft is still available. Refresh and review the current service.";
+"原条件：%@" = "Previous conditions: %@";
+"新条件：%@" = "New conditions: %@";
+"%@ 秒" = "%@ seconds";
