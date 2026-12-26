@@ -89,7 +89,7 @@ struct PM25PaletteTests {
         for command in commands {
             switch command.destination {
             case .approval, .hostLocate, .hostConnect, .selectSession, .openExecution, .openPlaybooks,
-                 .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .openBroadcast,
+                 .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .binaryFile, .openBroadcast,
                  .insertSnippet, .searchHosts, .toggleSidebar, .toggleApprovals, .layoutPalette,
                  .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .remoteServices:
                 break
@@ -320,8 +320,8 @@ struct PM25PaletteTests {
             "ssh_task_stop": .activity(.jobs),
             "ssh_task_list": .activity(.jobs),
             "ssh_task_result": .activity(.jobs),
-            "ssh_sftp_read": .openFiles,
-            "ssh_sftp_write": .openFiles,
+            "ssh_sftp_read": .binaryFile(.read, host: "api-prod"),
+            "ssh_sftp_write": .binaryFile(.write, host: "api-prod"),
             "ssh_sftp_file": .openFiles,
             "ssh_sftp_batch": .openFiles,
             "ssh_transfer": .activity(.jobs),
@@ -348,7 +348,7 @@ struct PM25PaletteTests {
                 .contains { $0.tool == tool }, "中文关键词未命中 \(tool)")
         }
         // Explicit unavailable reasons where no native capability exists.
-        for (tool, fragment) in [("ssh_sftp_write", "缺少远端文本编辑能力"),
+        for (tool, fragment) in [("ssh_sftp_write", "sftp.content"),
                                  ("ssh_sftp_file", "sftp.batch"),
                                  ("ssh_snippet_run", "snippets.params")] {
             let row = try #require(byTool[tool])
@@ -394,7 +394,7 @@ struct PM25PaletteTests {
         #expect(rows["ssh_session_usage"]?.isEnabled == true)
         #expect(rows["ssh_transfer"]?.isEnabled == true)
         #expect(rows["ssh_sftp_batch"]?.availability.reason?.contains("终端窗格") == true)
-        #expect(rows["ssh_sftp_read"]?.availability.reason?.contains("终端窗格") == true)
+        #expect(rows["ssh_sftp_read"]?.availability.reason?.contains("sftp.content") == true)
         #expect(rows["ssh_snippet_run"]?.isEnabled == true)
         #expect(rows["ssh_snippet_run"]?.destination == .settings(.snippets))
         #expect(rows["ssh_snippet_run"]?.detail.contains("一台主机") == true)
@@ -414,12 +414,11 @@ struct PM25PaletteTests {
                     paletteHost("db-staging", address: "10.0.0.9")],
             online: true, hostsLoaded: true, version: "0.6.0",
             capabilities: ["exec.tasks", "exec.multi_tasks", "sftp.terminal",
-                           "sftp.terminal.read", "sftp.batch"])
+                           "sftp.terminal.read", "sftp.batch", "sftp.content", "sftp.content.bound_route"])
         let richerRows = Dictionary(uniqueKeysWithValues:
             PaletteModel.mcpCommands(query: ">", workspace: richer).map { ($0.title, $0) })
         #expect(richerRows["ssh_task_start_multi"]?.isEnabled == true)
-        #expect(richerRows["ssh_sftp_read"]?.isEnabled == false, "无终端窗格时不可跳转读取远端文件")
-        #expect(richerRows["ssh_sftp_read"]?.availability.reason?.contains("浏览远端文件") == true)
+        #expect(richerRows["ssh_sftp_read"]?.isEnabled == true, "完整 Base64 读取无需终端窗格")
     }
 
     @Test func mcpPaletteHasNoSideEffectDestinations() throws {
