@@ -71,7 +71,8 @@ struct TerminalPage: View {
                 TerminalSplitView(tab: tab, workspace: workspace, layout: layout)
                     .id(tab.id)
                     .frame(minHeight: 138, maxHeight: .infinity)
-                if filesShown && workspace.supportsTerminalFiles {
+                if filesShown && (workspace.supportsTerminalFiles
+                                  || workspace.remoteEditors.visibleDraft(in: layout)?.fileSide == .local) {
                     divider(mainHeight: height, limit: fileLimit)
                     TerminalFilesView(session: session, workspace: workspace, layout: layout,
                                       enabled: workspace.supportsTerminalFiles) {
@@ -498,12 +499,14 @@ private struct TerminalTabBar: View {
 
     private var filesButton: some View {
         let open = layout.visible(.files)
+        let canOpen = workspace.remoteEditors.activeDraft?.fileSide == .local
+            || (workspace.supportsTerminalFiles && workspace.terminal?.canUseFiles == true)
         return Button(open ? L("收起文件") : L("打开文件"), systemImage: open ? "folder.fill" : "folder") {
             layout.set(.files, shown: !layout.shown(.files))
             if !layout.shown(.files) { workspace.terminal?.focus() }
         }
-        .disabled(!layout.shown(.files) && !(workspace.supportsTerminalFiles && workspace.terminal?.canUseFiles == true))
-        .help(workspace.supportsTerminalFiles ? L("当前终端的文件  ⌘⇧F") : L("当前 daemon 不提供终端文件管理"))
+        .disabled(!layout.shown(.files) && !canOpen)
+        .help(canOpen ? L("当前终端的文件  ⌘⇧F") : L("当前 daemon 不提供终端文件管理"))
         .keyboardShortcut("f", modifiers: [.command, .shift])
         .accessibilityIdentifier("toggle-terminal-files")
     }
