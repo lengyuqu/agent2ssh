@@ -49,6 +49,7 @@ final class Workspace {
     var hosts: [Host] = []
     private(set) var remoteServiceName: String?
     private(set) var remoteAllowsTerminal = true
+    private var remoteOperationsUpgradeRequired = false
     private(set) var remoteTaskRequests = 0
     let remoteWorkflow = RemoteWorkflowStore()
     @ObservationIgnored private var remoteRoutes: [String: SharedHostRoute] = [:]
@@ -346,10 +347,19 @@ final class Workspace {
         available = true
         syncedAt = .now
         lastOnlineAt = .now
+        remoteOperationsUpgradeRequired = binding.nonFile == nil ||
+            binding.health.capabilities?.contains("remote.workflow.non_file") != true
         configureRemoteOperations(binding.nonFile == true)
     }
 
     var remoteOperationsSupported: Bool { hostCapabilities.contains("remote.workflow.non_file") }
+
+    var remoteOperationsUnavailableMessage: String {
+        if remoteOperationsUpgradeRequired {
+            return L("请更新连接两端的 daemon 后使用远程自动化、会话和审阅。")
+        }
+        return L("当前远程登记或令牌的访问范围受限；自动化、会话和审阅需要完整服务访问权限。")
+    }
 
     private func configureRemoteOperations(_ allowed: Bool) {
         let optionalCapabilities: Set<String> = [

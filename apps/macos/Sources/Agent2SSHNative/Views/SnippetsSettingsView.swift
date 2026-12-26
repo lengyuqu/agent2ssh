@@ -58,7 +58,12 @@ struct SnippetsSettingsView: View {
             Button(L("删除"), role: .destructive) { delete(snippet) }
             Button(L("取消"), role: .cancel) { deletion = nil }
         } message: { snippet in
-            Text(L("此操作只删除本机 daemon 中的片段，不影响任何终端。\n\(SnippetInsertion.summary(snippet.command, limit: 90))"))
+            if let service = workspace.remoteServiceName {
+                Text(L("从远程服务「\(service)」删除片段。") + "\n" +
+                     SnippetInsertion.summary(snippet.command, limit: 90))
+            } else {
+                Text(L("此操作只删除本机 daemon 中的片段，不影响任何终端。\n\(SnippetInsertion.summary(snippet.command, limit: 90))"))
+            }
         }
     }
 
@@ -139,6 +144,7 @@ struct SnippetsSettingsView: View {
             Spacer(minLength: 8)
             if workspace.supportsShared("snippets.params") {
                 Button(L("参数执行…")) { running = snippet }
+                    .accessibilityIdentifier("snippet-run-\(snippet.name)")
             }
             Button(L("编辑")) { message = nil; draft = SnippetDraft(snippet: snippet) }
                 .accessibilityIdentifier("snippet-edit-\(snippet.name)")

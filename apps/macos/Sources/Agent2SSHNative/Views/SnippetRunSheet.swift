@@ -49,6 +49,7 @@ struct SnippetRunSheet: View {
                 ForEach(workspace.hosts, id: \.name) { Text($0.name).tag($0.name) }
             }
             .disabled(busy || submitted)
+            .accessibilityIdentifier("snippet-run-host")
             if let route = workspace.sharedHostRoute(host) {
                 Text(route.host.address).font(.caption.monospaced()).foregroundStyle(.secondary)
             }
@@ -64,6 +65,7 @@ struct SnippetRunSheet: View {
             }
             if let command {
                 Text(command).font(.caption.monospaced()).textSelection(.enabled)
+                    .accessibilityIdentifier("snippet-run-resolved-command")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let result {
@@ -90,7 +92,9 @@ struct SnippetRunSheet: View {
                 Spacer()
                 Button(L("关闭")) { dismiss() }.disabled(busy)
                 Button(L("预览")) { preview() }.disabled(busy || !valid || submitted)
+                    .accessibilityIdentifier("snippet-run-preview")
                 Button(L("执行")) { run() }
+                    .accessibilityIdentifier("snippet-run-submit")
                     .buttonStyle(.borderedProminent)
                     .disabled(busy || !valid || !previewIsCurrent || submitted)
             }
@@ -113,7 +117,12 @@ struct SnippetRunSheet: View {
 
     private var previewIsCurrent: Bool {
         expected != nil && previewRequest == currentPreviewRequest &&
-            previewRoute?.matches(hosts: workspace.hosts, proxies: workspace.proxies) == true
+            previewRoute.map(routeIsCurrent) == true
+    }
+
+    private func routeIsCurrent(_ route: SharedHostRoute) -> Bool {
+        workspace.sharedHostRoute(host).map(RemoteEditorRoutePayload.init)
+            == RemoteEditorRoutePayload(route: route)
     }
 
     private var valid: Bool {
@@ -144,8 +153,7 @@ struct SnippetRunSheet: View {
                 let preview = try await workspace.sharedPost(SnippetResolution.self, "/snippets/run",
                     capability: "snippets.params", revision: revision, body: request)
                 guard revision == workspace.hostRevision, request == currentPreviewRequest,
-                      workspace.sharedHostRoute(host).map(RemoteEditorRoutePayload.init)
-                          == RemoteEditorRoutePayload(route: route) else {
+                      routeIsCurrent(route) else {
                     error = L("主机连接配置已变化，请重新选择目标。")
                     return
                 }
