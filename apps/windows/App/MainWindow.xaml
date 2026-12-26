@@ -1943,6 +1943,8 @@
                                             AutomationProperties.AutomationId="HostFingerprint"/>
                             <MenuFlyoutItem x:Name="HostRetain" Text="保持连接" Click="ToggleRetained" IsEnabled="False"
                                             AutomationProperties.AutomationId="HostRetain"/>
+                            <MenuFlyoutItem Text="连接拓扑…" Click="ShowTopology"
+                                            AutomationProperties.AutomationId="HostTopology"/>
                             <MenuFlyoutSeparator/>
                             <MenuFlyoutItem x:Name="HostImport" Text="导入 OpenSSH 配置" Click="ImportHosts" IsEnabled="False"
                                             AutomationProperties.AutomationId="HostImport"/>

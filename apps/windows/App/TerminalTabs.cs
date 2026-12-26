@@ -31,6 +31,7 @@ public sealed partial class MainWindow
         internal TerminalSurface View { get; } = new();
         internal int ViewId { get; } = id;
         internal DaemonClient Source { get; } = source;
+        internal TopologyHostBinding? TopologyRoute { get; init; }
         internal TerminalFileWorkspace Files { get; } = new();
         internal string Label => $"{Host.Name} · {Number}";
         internal bool CanReturn => Session.State is PtyState.Connecting or PtyState.Connected or PtyState.Streaming;
@@ -192,7 +193,8 @@ public sealed partial class MainWindow
         CreatePane(profile);
     }
 
-    private void CreatePane(HostEntry profile, TerminalPane? split = null, bool right = false)
+    private void CreatePane(HostEntry profile, TerminalPane? split = null, bool right = false,
+        TopologyHostBinding? topologyRoute = null)
     {
         if (closed || exiting || closeDialog) return;
         if (client is not { } source || !CanOpenNewTerminal())
@@ -213,7 +215,8 @@ public sealed partial class MainWindow
             int number = Panes.Where(tab => tab.Host.Name == profile.Name).Select(tab => tab.Number).DefaultIfEmpty().Max() + 1;
             var created = new TerminalPane(profile, number, ++nextPaneId, session, group, source)
             {
-                Size = (columns, rows, px, py)
+                Size = (columns, rows, px, py),
+                TopologyRoute = topologyRoute
             };
             created.View.Visibility = Visibility.Collapsed;
             BindSurface(created.View, created);
@@ -247,7 +250,7 @@ public sealed partial class MainWindow
                 if (!closed && Panes.Contains(created))
                     WarnTab(created, $"请核对远端当前行，勿直接重发 · {message}");
             });
-            created.Pump = ObserveTab(created, source);
+            created.Pump = ObserveTab(created, source, topologyRoute);
             redraw.Start();
             SelectTerminalTab(created);
             PresentTabs();
@@ -260,9 +263,19 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task ObserveTab(TerminalPane tab, DaemonClient source)
+    private async Task ObserveTab(TerminalPane tab, DaemonClient source, TopologyHostBinding? topologyRoute)
     {
-        try { await Task.Run(() => tab.Session.Run(source)); }
+        try
+        {
+            await Task.Run(() => tab.Session.Run(source, topologyRoute == null ? null : async ct =>
+            {
+                var hosts = source.Hosts(ct);
+                var proxies = source.Proxies(ct);
+                await Task.WhenAll(hosts, proxies);
+                if (!topologyRoute.Matches(TopologyHostBinding.Capture(tab.Host.Name, await hosts, await proxies)))
+                    throw new System.IO.IOException("连接配置已变化，请在拓扑中刷新并重新选择主机。");
+            }));
+        }
         catch (Exception ex)
         {
             if (closed || !Panes.Contains(tab)) return;

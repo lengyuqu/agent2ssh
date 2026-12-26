@@ -117,6 +117,7 @@ public sealed partial class MainWindow : Window
             RecordingWindow.CloseAll();
             PlaybooksWindow.ForceCloseForExit();
             ExecutionWindow.CloseIfOpen();
+            topologyWindow?.Close();
             SharedFileBatchWindow.ForceCloseForExit();
             SnippetRunWindow.ForceCloseForExit();
             StopReview();
