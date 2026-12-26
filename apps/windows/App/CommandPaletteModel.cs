@@ -12,6 +12,23 @@ internal sealed record PaletteEntry(string Id, string Title, string Detail, stri
     public override string ToString() => AccessibleName;
 }
 
+internal sealed record PaletteToolRoute(string Id, string Label, string? Capability = null,
+    int MinimumHosts = 0, bool NeedsFilePane = false, string? Note = null)
+{
+    internal string? UnavailableReason(Func<string, bool>? supports, int hostCount, bool filePaneReady)
+    {
+        if (Id.Length == 0) return Note;
+        if (Capability is { } capability)
+        {
+            if (supports == null) return "本地 daemon 尚未就绪。";
+            if (!supports(capability)) return $"当前 daemon 未声明 {capability} 能力。";
+        }
+        if (MinimumHosts > hostCount) return $"需要至少 {MinimumHosts} 台已配置主机。";
+        if (NeedsFilePane && !filePaneReady) return "请先打开当前 daemon 下已连接的 SSH 文件窗格。";
+        return null;
+    }
+}
+
 /// <summary>
 /// PW25 / F72, F47. Filtering and the static command catalog. The palette only navigates,
 /// pre-fills, copies a tool name or inserts a snippet — it never approves, deletes or executes.
@@ -25,30 +42,32 @@ internal static class CommandPaletteModel
     internal const string SettingsPrefix = "settings-";
     internal const string ToolPrefix = "tool-";
 
-    /// <summary>All 76 tools in the shared Rust MCP registry (tools.rs), including the five that
-    /// are not prefixed with ssh_ (local_exec, three resident_session tools, containers).</summary>
+    /// <summary>The complete shared Rust MCP catalog, independent of the current MCP profile.</summary>
     internal static readonly string[] ToolNames =
     [
         "containers_start_service", "local_exec", "resident_session_close", "resident_session_exec",
         "resident_session_open", "ssh_add_host", "ssh_algo_prefs_clear", "ssh_algo_prefs_get",
         "ssh_algo_prefs_set", "ssh_approval_check", "ssh_approval_list", "ssh_approval_policies_list",
-        "ssh_approval_respond", "ssh_audit", "ssh_audit_export", "ssh_config_export", "ssh_config_import",
-        "ssh_config_import_preview", "ssh_connect", "ssh_connection_status", "ssh_daemon_diagnose",
-        "ssh_daemon_version_check", "ssh_daemons_view", "ssh_disconnect", "ssh_doctor",
-        "ssh_events_subscribe", "ssh_exec", "ssh_exec_compare", "ssh_exec_multi",
-        "ssh_forward_add", "ssh_forward_list", "ssh_forward_remove", "ssh_gate_status",
-        "ssh_health_snapshot", "ssh_highlight_rule_add", "ssh_highlight_rule_list",
+        "ssh_approval_respond", "ssh_audit", "ssh_audit_export", "ssh_config_export",
+        "ssh_config_import", "ssh_config_import_preview", "ssh_connect", "ssh_connection_status",
+        "ssh_daemon_diagnose", "ssh_daemon_version_check", "ssh_daemons_view", "ssh_disconnect",
+        "ssh_doctor", "ssh_events_subscribe", "ssh_exec", "ssh_exec_compare", "ssh_exec_multi",
+        "ssh_forward_add", "ssh_forward_control", "ssh_forward_list", "ssh_forward_remove",
+        "ssh_gate_status", "ssh_health_snapshot", "ssh_highlight_rule_add", "ssh_highlight_rule_list",
         "ssh_highlight_rule_remove", "ssh_highlight_rule_reset", "ssh_highlight_rule_update",
-        "ssh_import_config", "ssh_list_daemons", "ssh_list_hosts", "ssh_metrics",
-        "ssh_metrics_trend", "ssh_ping", "ssh_playbook_dry_run", "ssh_playbook_list",
-        "ssh_playbook_run", "ssh_preview_exec", "ssh_redact_rule_add", "ssh_redact_rule_list",
-        "ssh_redact_rule_remove", "ssh_redact_rule_reset", "ssh_redact_rule_update",
-        "ssh_remove_host", "ssh_risk_check", "ssh_session_close", "ssh_session_list",
-        "ssh_session_open", "ssh_session_read", "ssh_session_write", "ssh_sftp_download",
-        "ssh_sftp_ls", "ssh_sftp_mkdir", "ssh_sftp_rename", "ssh_sftp_rm",
-        "ssh_sftp_rm_rf", "ssh_sftp_rmdir", "ssh_sftp_stat", "ssh_sftp_upload",
-        "ssh_snippet_delete", "ssh_snippet_list", "ssh_snippet_save", "ssh_sync_diff",
-        "ssh_sync_export", "ssh_webhook_config"
+        "ssh_import_config", "ssh_list_daemons", "ssh_list_hosts", "ssh_load_tools", "ssh_metrics",
+        "ssh_metrics_trend", "ssh_ping", "ssh_playbook_delete", "ssh_playbook_dry_run",
+        "ssh_playbook_list", "ssh_playbook_run", "ssh_playbook_save", "ssh_playbook_status",
+        "ssh_preview_exec", "ssh_redact_rule_add", "ssh_redact_rule_list", "ssh_redact_rule_remove",
+        "ssh_redact_rule_reset", "ssh_redact_rule_update", "ssh_remove_host", "ssh_risk_check",
+        "ssh_session_close", "ssh_session_list", "ssh_session_open", "ssh_session_read",
+        "ssh_session_usage", "ssh_session_write", "ssh_sftp_batch", "ssh_sftp_download",
+        "ssh_sftp_file", "ssh_sftp_ls", "ssh_sftp_mkdir", "ssh_sftp_read", "ssh_sftp_rename",
+        "ssh_sftp_rm", "ssh_sftp_rm_rf", "ssh_sftp_rmdir", "ssh_sftp_stat", "ssh_sftp_upload",
+        "ssh_sftp_write", "ssh_snippet_delete", "ssh_snippet_list", "ssh_snippet_run",
+        "ssh_snippet_save", "ssh_sync_diff", "ssh_sync_export", "ssh_task_list", "ssh_task_poll",
+        "ssh_task_result", "ssh_task_start", "ssh_task_start_multi", "ssh_task_status",
+        "ssh_task_stop", "ssh_transfer", "ssh_webhook_config"
     ];
 
     internal static readonly PaletteEntry[] Static =
@@ -60,6 +79,12 @@ internal static class CommandPaletteModel
         new("nav-audit", "审计", "活动 → 审计记录", "页面", "audit 审计 记录"),
         new("nav-tunnels", "隧道", "活动 → 隧道（端口转发）", "页面", "tunnel forward 隧道 端口转发"),
         new("nav-sessions", "会话", "活动 → 会话（持久 PTY 与常驻会话）", "页面", "session 会话 pty 常驻 resident"),
+        new("nav-occupancy", "会话占用", "活动 → 会话 → 会话占用", "页面", "session usage occupancy 会话 占用 限额"),
+        new("nav-connections", "SSH 连接诊断", "活动 → 会话 → 连接状态", "页面", "ssh connection diagnostic 连接 自动 复用 保持 重连"),
+        new("nav-jobs", "后台任务", "活动 → 任务 → SSH 任务", "页面", "jobs task 后台 任务 输出"),
+        new("nav-transfers", "文件传输", "活动 → 任务 → 文件传输", "页面", "transfer sftp jobs 文件 后台 传输 续传"),
+        new("nav-playbook-runs", "剧本运行记录", "活动 → 任务 → 剧本运行", "页面", "playbook runs jobs 剧本 后台 任务 状态"),
+        new("nav-file-batch", "远程文件批处理", "打开文件面板，选中远端文件后使用「共享…」菜单", "工具", "sftp batch 文件 批处理 远程 共享"),
         new("nav-containers", "容器", "活动 → 容器发现与管理（docker、wslc、k8s）", "页面", "container containers 容器 docker wslc k8s 运行时"),
         new("nav-snippets", "命令片段", "管理 → 命令片段", "页面", "snippet 片段 命令"),
         new("nav-recording", "终端录制", "管理 → 终端录制与回放", "页面", "recording 录制 回放"),
@@ -73,6 +98,7 @@ internal static class CommandPaletteModel
         new("settings-highlight", "设置：终端高亮", "管理终端高亮规则（启用、编辑、恢复默认）", "设置", "settings highlight 高亮 终端 规则 颜色"),
         new("settings-webdav", "设置：WebDAV 备份", "配置 WebDAV 加密备份、测试连接、上传、下载校验与恢复", "设置", "settings webdav 备份 云 恢复 同步 上传 下载"),
         new("open-execution", "打开执行工作台", "单机 / 批量 / 对比 / Ping", "工具", "execution exec 执行 工作台 批量 对比 ping"),
+        new("open-execution-batch", "打开批量执行", "执行工作台 → 批量", "工具", "execution exec multi batch 工作台 执行 批量 对比"),
         new("open-playbooks", "打开 Playbooks", "管理与运行 Playbook（预演绑定剧本定义）", "工具", "playbook 剧本 管理 运行 预演"),
         new("layout-standard", "切换标准布局", "显示完整面板与工具栏", "布局", "layout standard 标准 布局 模式"),
         new("layout-compact", "切换紧凑布局", "收起侧栏与整行工具栏", "布局", "layout compact 紧凑 布局 模式"),
@@ -84,22 +110,50 @@ internal static class CommandPaletteModel
     [
         "nav-terminal", "nav-activity", "nav-approvals", "nav-management", "nav-audit", "nav-tunnels",
         "nav-sessions", "nav-containers", "nav-snippets", "nav-recording", "nav-diagnostics", "nav-help",
-        "nav-agent", "open-execution", "open-playbooks", "layout-standard", "layout-compact", "layout-focus"
+        "nav-agent", "open-execution", "open-playbooks", "layout-standard", "layout-compact", "layout-focus",
+        "nav-occupancy", "nav-connections", "nav-jobs", "nav-transfers", "nav-playbook-runs", "nav-files",
+        "nav-file-batch", "open-execution-single", "open-execution-batch", "open-execution-ping", "open-execution-local"
     ];
 
     private static readonly Lazy<PaletteEntry[]> staticWithTools = new(() =>
         Static.Concat(ToolNames.Select(name =>
         {
             var route = RouteForTool(name);
-            return new PaletteEntry(ToolPrefix + name, name,
-                $"{DescribeTool(name)} · MCP 工具（回车复制名称并打开：{route.Label}）", ToolsGroup,
-                $"{DescribeTool(name)} mcp tool 工具 {route.Label}");
+            string destination = route.Id.Length == 0 ? "复制名称" : $"复制名称并定位至{route.Label}";
+            string detail = $"{DescribeTool(name)} · {destination}";
+            if (route.Note != null) detail += $" · {route.Note}";
+            return new PaletteEntry(ToolPrefix + name, name, detail, ToolsGroup,
+                $"mcp tool 工具 {route.Label}");
         })).ToArray());
 
     internal static PaletteEntry[] BuiltIn => staticWithTools.Value;
 
     internal static string DescribeTool(string name)
     {
+        string? description = name switch
+        {
+            "ssh_task_start" => "启动后台 SSH 任务",
+            "ssh_task_start_multi" => "批量启动后台 SSH 任务",
+            "ssh_task_poll" => "读取后台任务增量输出",
+            "ssh_task_status" => "查看后台任务状态",
+            "ssh_task_stop" => "停止后台任务",
+            "ssh_task_list" => "列出后台任务",
+            "ssh_task_result" => "读取后台任务最终结果",
+            "ssh_sftp_read" => "只读预览远端文件",
+            "ssh_sftp_write" => "直接写入远端文件内容",
+            "ssh_sftp_file" => "远端文件附加操作（路径、权限、校验和、搜索）",
+            "ssh_sftp_batch" => "有序远程文件批处理",
+            "ssh_transfer" => "托管文件传输与断点续传",
+            "ssh_forward_control" => "查看、启停、重启及探测端口转发",
+            "ssh_session_usage" => "查看会话占用与限额",
+            "ssh_snippet_run" => "预览或执行参数化命令片段",
+            "ssh_playbook_save" => "新建或保存 Playbook 剧本",
+            "ssh_playbook_delete" => "删除 Playbook 剧本",
+            "ssh_playbook_status" => "查看 Playbook 剧本运行状态和结果",
+            "ssh_load_tools" => "在当前 MCP 会话动态加载工具组",
+            _ => null
+        };
+        if (description != null) return description;
         if (name == "containers_start_service") return "启动本地容器运行时服务（需要明确确认）";
         if (name == "local_exec") return "在本机执行命令";
         if (name == "resident_session_open" || name == "resident_session_exec" || name == "resident_session_close")
@@ -143,35 +197,59 @@ internal static class CommandPaletteModel
 
     /// <summary>Where a tool name sends the user. This only navigates to the module that owns the
     /// tool; it never calls, configures or approves anything.</summary>
-    internal static (string Id, string Label) RouteForTool(string name)
+    internal static PaletteToolRoute RouteForTool(string name)
     {
-        if (name == "containers_start_service") return ("nav-containers", "容器");
-        if (name == "local_exec" || name.StartsWith("resident_session_", StringComparison.Ordinal))
-            return ("nav-sessions", "会话");
-        if (name.Contains("algo_prefs", StringComparison.Ordinal)) return ("settings-algo", "SSH 算法");
-        if (name.Contains("redact_rule", StringComparison.Ordinal)) return ("settings-redact", "脱敏规则");
-        if (name.Contains("highlight_rule", StringComparison.Ordinal)) return ("settings-highlight", "终端高亮");
-        if (name.Contains("webhook", StringComparison.Ordinal)) return ("settings-webhook", "Webhook 通知");
+        PaletteToolRoute? direct = name switch
+        {
+            "local_exec" => new("open-execution-local", "本机执行工作台"),
+            "ssh_exec_multi" or "ssh_exec_compare" => new("open-execution-batch", "批量执行工作台"),
+            "ssh_ping" => new("open-execution-ping", "连通性探测工作台"),
+            "ssh_task_start" => new("open-execution-single", "单机执行工作台", "exec.tasks", MinimumHosts: 1),
+            "ssh_task_start_multi" => new("open-execution-batch", "批量执行工作台", "exec.multi_tasks", MinimumHosts: 2),
+            "ssh_task_poll" or "ssh_task_status" or "ssh_task_stop" or "ssh_task_list" or "ssh_task_result"
+                => new("nav-jobs", "后台任务", "exec.tasks"),
+            "ssh_sftp_read" => new("nav-files", "文件面板", "sftp.terminal.read", NeedsFilePane: true),
+            "ssh_sftp_write" => new("", "直接写入", Note: "Windows 文件面板支持上传本地文件。直接写入内容请使用 CLI 或 MCP。"),
+            "ssh_sftp_batch" => new("nav-file-batch", "文件面板", "sftp.batch", NeedsFilePane: true,
+                Note: "选择远端文件后，从「共享…」打开批处理。"),
+            "ssh_sftp_file" => new("nav-file-batch", "文件面板", "sftp.batch", NeedsFilePane: true,
+                Note: "可从共享批处理选择校验 SHA-256。权限、软链和 glob 操作请使用 CLI 或 MCP。"),
+            "ssh_transfer" => new("nav-transfers", "文件传输", "sftp.managed_transfers"),
+            "ssh_forward_control" => new("nav-tunnels", "隧道", "forwards.control"),
+            "ssh_session_usage" => new("nav-occupancy", "会话占用", "sessions.usage"),
+            "ssh_snippet_run" => new("nav-snippets", "命令片段", "snippets.params", MinimumHosts: 1),
+            "ssh_playbook_save" or "ssh_playbook_delete" => new("open-playbooks", "Playbooks", "playbooks.write"),
+            "ssh_playbook_status" => new("nav-playbook-runs", "剧本运行记录", "playbooks.runs"),
+            "ssh_load_tools" => new("nav-agent", "Agent 集成",
+                Note: "默认列出 core 组 35 项，可在 MCP 会话调用此工具加载其他组，或以 AGENT2SSH_MCP_TOOLS=all 启动 MCP。"),
+            "ssh_connect" or "ssh_disconnect" or "ssh_connection_status" => new("nav-connections", "SSH 连接诊断"),
+            "ssh_daemons_view" => new("nav-diagnostics", "本地诊断", Note: "Windows 提供本地 daemon 诊断。远端 daemon 视图可使用 MCP。"),
+            "ssh_approval_respond" => new("nav-approvals", "审批侧栏", Note: "请在侧栏逐条核对后明确决定。"),
+            "containers_start_service" => new("nav-containers", "容器", "containers.discover"),
+            _ => null
+        };
+        if (direct != null) return direct;
+        if (name.StartsWith("resident_session_", StringComparison.Ordinal)) return new("nav-sessions", "会话");
+        if (name.Contains("algo_prefs", StringComparison.Ordinal)) return new("settings-algo", "SSH 算法");
+        if (name.Contains("redact_rule", StringComparison.Ordinal)) return new("settings-redact", "脱敏规则");
+        if (name.Contains("highlight_rule", StringComparison.Ordinal)) return new("settings-highlight", "终端高亮");
+        if (name.Contains("webhook", StringComparison.Ordinal)) return new("settings-webhook", "Webhook 通知");
         if (name.Contains("config_export", StringComparison.Ordinal) || name.Contains("config_import", StringComparison.Ordinal) ||
-            name.Contains("sync_", StringComparison.Ordinal)) return ("settings-config", "配置与同步");
-        if (name.Contains("playbook", StringComparison.Ordinal)) return ("open-playbooks", "Playbooks");
+            name.Contains("sync_", StringComparison.Ordinal)) return new("settings-config", "配置与同步");
+        if (name.Contains("playbook", StringComparison.Ordinal)) return new("open-playbooks", "Playbooks");
         if (name.Contains("approval", StringComparison.Ordinal) || name.Contains("gate_status", StringComparison.Ordinal) ||
-            name.Contains("risk_check", StringComparison.Ordinal)) return ("nav-approvals", "审批");
-        if (name.Contains("audit", StringComparison.Ordinal)) return ("nav-audit", "审计");
-        if (name.Contains("forward", StringComparison.Ordinal)) return ("nav-tunnels", "隧道");
-        if (name.Contains("sftp_", StringComparison.Ordinal)) return ("nav-terminal", "终端 / SFTP");
-        if (name.Contains("snippet", StringComparison.Ordinal)) return ("nav-snippets", "命令片段");
-        if (name.Contains("events_subscribe", StringComparison.Ordinal)) return ("nav-activity", "活动");
+            name.Contains("risk_check", StringComparison.Ordinal)) return new("nav-approvals", "审批");
+        if (name.Contains("audit", StringComparison.Ordinal)) return new("nav-audit", "审计");
+        if (name.Contains("forward", StringComparison.Ordinal)) return new("nav-tunnels", "隧道");
+        if (name.Contains("sftp_", StringComparison.Ordinal)) return new("nav-files", "文件面板", "sftp.terminal", NeedsFilePane: true);
+        if (name.Contains("snippet", StringComparison.Ordinal)) return new("nav-snippets", "命令片段");
+        if (name.Contains("events_subscribe", StringComparison.Ordinal)) return new("nav-activity", "活动");
         if (name.Contains("daemon", StringComparison.Ordinal) || name.Contains("doctor", StringComparison.Ordinal) ||
             name.Contains("metrics", StringComparison.Ordinal) || name.Contains("health_snapshot", StringComparison.Ordinal))
-            return ("nav-diagnostics", "诊断");
-        if (name == "ssh_exec" || name.Contains("exec_multi", StringComparison.Ordinal) ||
-            name.Contains("exec_compare", StringComparison.Ordinal) || name.Contains("preview_exec", StringComparison.Ordinal) ||
-            name.Contains("ping", StringComparison.Ordinal)) return ("open-execution", "执行工作台");
-        if (name.Contains("connect", StringComparison.Ordinal) || name.Contains("session", StringComparison.Ordinal))
-            return ("nav-sessions", "会话");
-        if (name.Contains("host", StringComparison.Ordinal)) return ("nav-management", "管理");
-        return ("nav-management", "管理");
+            return new("nav-diagnostics", "诊断");
+        if (name is "ssh_exec" or "ssh_preview_exec") return new("open-execution-single", "执行工作台");
+        if (name.Contains("session", StringComparison.Ordinal)) return new("nav-sessions", "会话");
+        return new("nav-management", "主机管理");
     }
 
     /// <summary>

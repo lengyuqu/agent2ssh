@@ -23,6 +23,10 @@ public sealed partial class MainWindow
     private bool paletteOpen, paletteComposing;
     private FrameworkElement? paletteReturnFocus;
     private PaletteEntry[] paletteVisible = [];
+    private DaemonClient? paletteSource, paletteSnippetSource;
+    private HostEntry[] paletteHosts = [];
+    private Snippet[] paletteSnippets = [];
+    private int paletteLoad;
 
     private const string PaletteComposingHint = "输入法组合中：Enter 只提交候选项，不执行动作。";
 
@@ -46,29 +50,27 @@ public sealed partial class MainWindow
     internal void OpenPalette()
     {
         if (closed || closeDialog) return;
+        if (paletteOpen) { PaletteInput.Focus(FocusState.Programmatic); return; }
         if (settingsOpen) CloseSettings();
-        if (!paletteOpen)
-        {
-            paletteReturnFocus = FocusManager.GetFocusedElement(Root.XamlRoot) as FrameworkElement;
-            paletteOpen = true;
-            CommandPaletteOverlay.Visibility = Visibility.Visible;
-        }
+        paletteReturnFocus = FocusManager.GetFocusedElement(Root.XamlRoot) as FrameworkElement;
+        paletteOpen = true;
+        CommandPaletteOverlay.Visibility = Visibility.Visible;
         PaletteInput.Text = "";
         RefreshPaletteEntries(resetSelection: true);
         PaletteInput.Focus(FocusState.Programmatic);
-        if (paletteVisible.Length > 0) PaletteResults.SelectedIndex = 0;
-        if (client is { } source) _ = LoadPaletteAsync(source);
-        else if (finding == null) _ = DiscoverHosts();
+        if (client == null && finding == null) _ = DiscoverHosts();
     }
 
     private async Task LoadPaletteAsync(DaemonClient source)
     {
+        int generation = ++paletteLoad;
         try
         {
             using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await LoadSnippets(source, cancel.Token);
-            // A background load must not reset the user's current selection.
-            if (!closed && paletteOpen && client == source) RefreshPaletteEntries(resetSelection: false);
+            var rows = await source.Snippets(cancel.Token);
+            if (closed || !paletteOpen || client != source || paletteLoad != generation) return;
+            paletteSnippets = rows;
+            RefreshPaletteEntries();
         }
         catch (Exception) { }
     }
@@ -78,12 +80,17 @@ public sealed partial class MainWindow
         if (!paletteOpen) return;
         paletteOpen = false;
         paletteComposing = false;
+        paletteLoad++;
+        paletteSource = paletteSnippetSource = null;
+        paletteHosts = [];
+        paletteSnippets = [];
         CommandPaletteOverlay.Visibility = Visibility.Collapsed;
         var previous = paletteReturnFocus;
         paletteReturnFocus = null;
-        if (previous != null && !ReferenceEquals(previous, Input) && previous.IsLoaded &&
+        if (previous != null && previous.IsLoaded &&
             previous.Visibility == Visibility.Visible && previous.Focus(FocusState.Programmatic)) return;
-        FocusTerminal();
+        if (!remotePage && AcceptInput) FocusTerminal();
+        else HostsTab.Focus(FocusState.Programmatic);
     }
 
     /// <summary>
@@ -128,14 +135,15 @@ public sealed partial class MainWindow
     /// instead of the record's internal dump.</summary>
     private void PaletteContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
-        if (args.Item is PaletteEntry entry)
-            AutomationProperties.SetName(args.ItemContainer, entry.AccessibleName);
+        if (args.InRecycleQueue || args.Item is not PaletteEntry entry) return;
+        AutomationProperties.SetName(args.ItemContainer, entry.AccessibleName);
+        AutomationProperties.SetAutomationId(args.ItemContainer, "PaletteEntry-" + entry.Id);
     }
 
     private void PaletteSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!paletteOpen || PaletteResults.SelectedItem is not PaletteEntry entry) return;
-        AutomationProperties.SetHelpText(PaletteResults, $"{entry.Title} · {entry.Detail}");
+        AutomationProperties.SetHelpText(PaletteResults,
+            (PaletteResults.SelectedItem as PaletteEntry)?.AccessibleName ?? "");
     }
 
     private void PaletteItemClick(object sender, ItemClickEventArgs e)
@@ -154,14 +162,30 @@ public sealed partial class MainWindow
     private void ExecutePaletteSelection()
     {
         if (PaletteResults.SelectedItem is PaletteEntry entry) DispatchPalette(entry);
-        else if (paletteVisible.Length > 0) DispatchPalette(paletteVisible[0]);
     }
 
     private void RefreshPaletteEntries(bool resetSelection = false)
     {
         if (!paletteOpen) return;
         string? selectedId = (PaletteResults.SelectedItem as PaletteEntry)?.Id;
-        int oldIndex = PaletteResults.SelectedIndex;
+        bool instanceChanged = paletteSource != client;
+        bool preserveHost = true;
+        if (selectedId is { } key && (key.StartsWith("host:", StringComparison.Ordinal) ||
+            key.StartsWith("connect:", StringComparison.Ordinal)))
+        {
+            string name = key[(key.IndexOf(':') + 1)..];
+            var oldHost = paletteHosts.FirstOrDefault(host => host.Name == name);
+            preserveHost = oldHost != null &&
+                inventory?.Hosts.Any(host => !host.ChangesConnection(oldHost)) == true;
+        }
+        if (paletteSnippetSource != client)
+        {
+            paletteSnippetSource = client;
+            paletteSnippets = [];
+            if (client is { } source) _ = LoadPaletteAsync(source);
+        }
+        paletteSource = client;
+        paletteHosts = inventory?.Hosts ?? [];
         var all = PaletteCatalog();
         paletteVisible = CommandPaletteModel.Filter(all, PaletteInput.Text).ToArray();
         PaletteResults.ItemsSource = paletteVisible;
@@ -169,20 +193,20 @@ public sealed partial class MainWindow
         {
             PaletteResults.SelectedIndex = -1;
         }
-        else if (resetSelection || string.IsNullOrEmpty(selectedId))
+        else if (resetSelection)
         {
             PaletteResults.SelectedIndex = 0;
         }
-        else
+        else if (!instanceChanged && preserveHost && selectedId != null)
         {
             int index = Array.FindIndex(paletteVisible, entry => entry.Id == selectedId);
-            if (index < 0) index = Math.Clamp(oldIndex, 0, paletteVisible.Length - 1);
             PaletteResults.SelectedIndex = index;
-            PaletteResults.ScrollIntoView(paletteVisible[index]);
+            if (index >= 0) PaletteResults.ScrollIntoView(paletteVisible[index]);
         }
+        else PaletteResults.SelectedIndex = -1;
         PaletteStatus.Text = paletteVisible.Length == 0
             ? (PaletteInput.Text.TrimStart().StartsWith('>') ? "没有匹配的 MCP 工具" : "没有匹配的命令或项目")
-            : $"{paletteVisible.Length} 项 · ↑↓ 选择 · Enter 执行 · Esc 关闭 · 输入 > 仅搜索 MCP 工具";
+            : $"{paletteVisible.Length} 项 · ↑↓ 选择 · Enter 打开或复制 · Esc 关闭 · > 搜索 MCP 工具";
         if (paletteComposing) PaletteStatus.Text = PaletteComposingHint;
         AutomationProperties.SetHelpText(PaletteStatus, PaletteStatus.Text);
     }
@@ -190,19 +214,29 @@ public sealed partial class MainWindow
     /// <summary>Static commands plus the live hosts, tabs/panes, snippets and pending approvals.</summary>
     private List<PaletteEntry> PaletteCatalog()
     {
-        var list = new List<PaletteEntry>(CommandPaletteModel.BuiltIn);
-        if (inventory is { } snapshot)
+        var list = new List<PaletteEntry>();
+        foreach (var entry in CommandPaletteModel.BuiltIn)
         {
-            foreach (var host in snapshot.Hosts.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
+            if (!entry.Id.StartsWith(CommandPaletteModel.ToolPrefix, StringComparison.Ordinal))
+                list.Add(entry);
+            else
             {
-                list.Add(new PaletteEntry("host:" + host.Name, host.Name,
-                    $"打开主机终端 · {host.Address}{(string.IsNullOrEmpty(host.Group) ? "" : " · " + host.Group)}",
-                    "主机", $"{host.Name} {host.Address} {host.Group} {host.Env} {host.Role} {host.Owner} 主机 ssh host"));
+                var route = CommandPaletteModel.RouteForTool(entry.Title);
+                string? reason = PaletteToolUnavailable(entry.Title, route);
+                list.Add(reason == null || reason == route.Note ? entry : entry with { Detail = $"{entry.Detail} · {reason}" });
             }
+        }
+        foreach (var host in paletteHosts.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            string keywords = $"{host.Name} {host.Address} {host.Group} {host.Env} {host.Role} {host.Owner} 主机 ssh";
+            list.Add(new PaletteEntry("host:" + host.Name, $"定位主机：{host.Name}",
+                $"在主机侧栏选中 · {host.Address}", "主机", $"{keywords} locate 定位"));
+            list.Add(new PaletteEntry("connect:" + host.Name, $"打开 SSH 终端：{host.Name}",
+                $"打开或切换到该主机的终端 · {host.Address}", "连接", $"{keywords} connect 连接 终端"));
         }
         foreach (var group in tabs)
         {
-            foreach (var pane in group.Layout.Panes)
+            foreach (var pane in group.Layout.Panes.Where(pane => client == pane.Source))
             {
                 string tabTitle = group.Item.Header as string ?? pane.Label;
                 list.Add(new PaletteEntry("pane:" + pane.ViewId, $"切换窗格：{pane.Label}",
@@ -210,7 +244,7 @@ public sealed partial class MainWindow
                     "终端窗格", $"{pane.Label} {tabTitle} {pane.Host.Address} 终端 窗格 标签 切换 terminal pane tab"));
             }
         }
-        foreach (var snippet in snippets.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
+        foreach (var snippet in paletteSnippets.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
         {
             list.Add(new PaletteEntry("snippet:" + snippet.Name, $"插入片段：{snippet.Name}",
                 $"{snippet.SingleLine}（插入当前窗格，不回车）",
@@ -229,18 +263,38 @@ public sealed partial class MainWindow
 
     private void DispatchPalette(PaletteEntry entry)
     {
+        if (!paletteOpen || !paletteVisible.Any(row => ReferenceEquals(row, entry))) return;
+        if (!ReferenceEquals(paletteSource, client))
+        {
+            RefreshPaletteEntries();
+            ShowPaletteMessage("daemon 实例已变化，请重新选择目标。");
+            return;
+        }
         string id = entry.Id;
         if (id.StartsWith(CommandPaletteModel.ToolPrefix, StringComparison.Ordinal))
         {
             string tool = id[CommandPaletteModel.ToolPrefix.Length..];
             var route = CommandPaletteModel.RouteForTool(tool);
+            string? reason = PaletteToolUnavailable(tool, route);
+            try
+            {
+                var package = new DataPackage();
+                package.SetText(tool);
+                Clipboard.SetContent(package);
+            }
+            catch (Exception error)
+            {
+                ShowPaletteMessage($"无法复制 MCP 工具名 · {error.Message}");
+                return;
+            }
+            if (reason != null)
+            {
+                ShowPaletteMessage($"已复制 {tool} · {reason}");
+                return;
+            }
             ClosePalette();
-            var package = new DataPackage();
-            package.SetText(tool);
-            Clipboard.SetContent(package);
-            // F47: copy the name and jump to the owning module. Navigation only — never a tool call.
-            RunPaletteCommand(route.Id);
-            SetStatusMessage($"已复制 MCP 工具名：{tool} · 已打开对应模块「{route.Label}」（未执行任何工具）");
+            string? result = RunPaletteCommand(route.Id);
+            SetStatusMessage($"已复制 MCP 工具名：{tool} · {result ?? $"已定位至{route.Label}"}");
             return;
         }
         if (id.StartsWith("snippet:", StringComparison.Ordinal))
@@ -253,23 +307,36 @@ public sealed partial class MainWindow
             if (Guid.TryParse(id["approval:".Length..], out var approvalId)) LocateApproval(approvalId);
             return;
         }
-        if (id.StartsWith("host:", StringComparison.Ordinal))
+        bool connect = id.StartsWith("connect:", StringComparison.Ordinal);
+        if (connect || id.StartsWith("host:", StringComparison.Ordinal))
         {
-            string name = id["host:".Length..];
+            string name = id[(connect ? "connect:".Length : "host:".Length)..];
+            var prior = paletteHosts.FirstOrDefault(item => item.Name == name);
             var host = inventory?.Hosts.FirstOrDefault(item => item.Name == name);
-            if (host == null)
+            if (prior == null || host == null || prior.ChangesConnection(host))
             {
-                ShowPaletteMessage($"主机「{name}」已不在当前列表中，请刷新后重试。");
+                ShowPaletteMessage($"主机「{name}」或连接配置已变化，请刷新后重新选择。");
+                return;
+            }
+            if (batchMode)
+            {
+                ShowPaletteMessage("请先退出主机多选，再定位主机或打开终端。");
+                return;
+            }
+            if (connect && FindTerminalTab(host) == null && !CanOpenNewTerminal())
+            {
+                ShowPaletteMessage("执行已暂停，请恢复执行后打开 SSH 终端。");
                 return;
             }
             ClosePalette();
-            OpenTerminal(host, alwaysNew: false);
+            if (connect) OpenTerminal(host, alwaysNew: false);
+            else LocatePaletteHost(host);
             return;
         }
         if (id.StartsWith("pane:", StringComparison.Ordinal))
         {
             if (!int.TryParse(id["pane:".Length..], out int viewId)) return;
-            var pane = Panes.FirstOrDefault(item => item.ViewId == viewId);
+            var pane = Panes.FirstOrDefault(item => item.ViewId == viewId && item.Source == client);
             if (pane == null)
             {
                 ShowPaletteMessage("该终端窗格已关闭。");
@@ -280,16 +347,44 @@ public sealed partial class MainWindow
             return;
         }
         ClosePalette();
-        RunPaletteCommand(id);
+        if (RunPaletteCommand(id) is { } failure) SetStatusMessage(failure);
+    }
+
+    private string? PaletteToolUnavailable(string name, PaletteToolRoute route)
+    {
+        bool paneReady = !route.NeedsFilePane || currentPane is { } pane && FileApi(pane) != null;
+        Func<string, bool>? supports = client is { } source ? source.Supports : null;
+        var reason = route.UnavailableReason(supports, inventory?.Hosts.Length ?? 0, paneReady);
+        if (reason != null) return reason;
+        if (name is "ssh_task_start" or "ssh_task_start_multi" && !Supports("exec.tasks.bound_routes"))
+            return "当前 daemon 未声明 exec.tasks.bound_routes 能力。";
+        if (route.Id.StartsWith("open-", StringComparison.Ordinal) && (client == null || inventory == null))
+            return "正在核对本地 daemon 与主机目录，请稍后重新选择。";
+        return null;
+    }
+
+    private void LocatePaletteHost(HostEntry host)
+    {
+        SetHostSidebar(true);
+        if (!host.Matches(Search.Text, GroupName(host.Group)))
+        {
+            Search.Text = "";
+            RebuildList();
+        }
+        var row = HostList.Items.OfType<Item>().FirstOrDefault(item => item.Host.Name == host.Name);
+        if (row == null) return;
+        HostList.SelectedItem = row;
+        HostList.ScrollIntoView(row);
+        HostList.Focus(FocusState.Programmatic);
     }
 
     /// <summary>Navigation-only dispatch shared by static commands and tool-module jumps.</summary>
-    private void RunPaletteCommand(string id)
+    private string? RunPaletteCommand(string id)
     {
         if (id.StartsWith(CommandPaletteModel.SettingsPrefix, StringComparison.Ordinal))
         {
             OpenSettings(id[CommandPaletteModel.SettingsPrefix.Length..]);
-            return;
+            return null;
         }
         switch (id)
         {
@@ -302,7 +397,23 @@ public sealed partial class MainWindow
                 ReviewTabs.SelectedIndex = AuditPaneIndex;
                 break;
             case "nav-tunnels": ShowTunnels(this, new RoutedEventArgs()); break;
-            case "nav-sessions": ShowSessions(); break;
+            case "nav-sessions": ShowSessions(SessionModeMain); break;
+            case "nav-occupancy": ShowSessions(SessionModeOccupancy); break;
+            case "nav-connections": ShowSessions(SessionModeConnections); break;
+            case "nav-jobs": OpenPaletteJobs(0); break;
+            case "nav-transfers": OpenPaletteJobs(1); break;
+            case "nav-playbook-runs": OpenPaletteJobs(2); break;
+            case "nav-files":
+            case "nav-file-batch":
+                if (currentPane is not { } pane || FileApi(pane) == null)
+                    return "请先打开当前 daemon 下已连接的 SSH 文件窗格。";
+                ModePreferences[LayoutRegion.Files] = RegionState.On;
+                Page(TerminalPage);
+                ApplyLayout();
+                SaveLayout();
+                SyncLayoutSwitches();
+                if (id == "nav-file-batch") SetStatusMessage("选择远端文件后，在「共享…」菜单打开远程文件批处理。");
+                break;
             case "nav-containers": ShowContainers(); break;
             case "nav-snippets": ShowSnippets(); break;
             case "nav-recording": OpenManagementSection(RecordingPaneIndex); break;
@@ -310,14 +421,41 @@ public sealed partial class MainWindow
             case "nav-help": OpenManagementSection(HelpPaneIndex); break;
             case "nav-agent": OpenManagementSection(AgentPaneIndex); break;
             case "open-execution":
-                ShowExecutionForHost((HostList.SelectedItem as Item)?.Host ?? currentPane?.Host);
+            case "open-execution-single":
+            case "open-execution-batch":
+            case "open-execution-ping":
+            case "open-execution-local":
+                return OpenPaletteExecution(id);
+            case "open-playbooks":
+                if (client is not { } source) return "本地 daemon 尚未就绪。";
+                try { PlaybooksWindow.Show(source, inventory?.Hosts.Select(host => host.Name).ToArray() ?? []); }
+                catch (Exception error) { return $"无法打开 Playbook 窗口 · {error.Message}"; }
                 break;
-            case "open-playbooks": OpenPlaybooks(this, new RoutedEventArgs()); break;
             case "layout-standard": SelectMode(LayoutMode.Standard); break;
             case "layout-compact": SelectMode(LayoutMode.Compact); break;
             case "layout-focus": SelectMode(LayoutMode.Focus); break;
-            default: SetStatusMessage($"未知命令：{id}"); break;
+            default: return $"未知命令：{id}";
         }
+        return null;
+    }
+
+    private void OpenPaletteJobs(int section)
+    {
+        JobsSectionPicker.SelectedIndex = section;
+        OpenSharedJobs();
+    }
+
+    private string? OpenPaletteExecution(string id)
+    {
+        if (client is not { } source || inventory is not { } snapshot)
+            return "正在核对本地 daemon 与主机目录，请稍后重新选择。";
+        var selected = (HostList.SelectedItem as Item)?.Host ??
+            (currentPane is { } pane && pane.Source == source ? pane.Host : null);
+        if (id == "open-execution-local") selected = null;
+        if (selected != null && !snapshot.Hosts.Any(host => !host.ChangesConnection(selected)))
+            return "当前主机连接配置已变化，请重新选择。";
+        var window = ExecutionWindow.Show(source, snapshot.Hosts, selected?.Name);
+        return window.NavigateFromPalette(id) ? null : "执行工作台有正在运行的任务，保留当前视图。";
     }
 
     private void OpenManagementSection(int index)
@@ -328,9 +466,10 @@ public sealed partial class MainWindow
         else if (finding == null) _ = DiscoverHosts();
     }
 
-    private void ShowSessions()
+    private void ShowSessions(RadioButton section)
     {
         Page(ActivityPage);
+        section.IsChecked = true;
         ReviewTabs.SelectedIndex = SessionPaneIndex;
         UpdateActivity();
         if (review is { } connection) RenderEvents(connection);
@@ -340,7 +479,7 @@ public sealed partial class MainWindow
 
     private void InsertPaletteSnippet(string name)
     {
-        var snippet = snippets.FirstOrDefault(item => item.Name == name);
+        var snippet = paletteSnippets.FirstOrDefault(item => item.Name == name);
         if (snippet == null)
         {
             ShowPaletteMessage($"片段「{name}」已不存在，请刷新后重试。");

@@ -966,12 +966,13 @@
                                 <ListView x:Name="ConnectionList" SelectionMode="Single"
                                           SelectionChanged="ConnectionSelectionChanged"
                                           AutomationProperties.AutomationId="ConnectionList"
-                                          AutomationProperties.Name="保留连接列表">
+                                          AutomationProperties.Name="SSH 连接列表">
                                     <ListView.ItemTemplate>
                                         <DataTemplate>
                                             <StackPanel Spacing="2" Margin="0,2">
                                                 <TextBlock Text="{Binding Host}" FontWeight="SemiBold"/>
                                                 <TextBlock Text="{Binding StateTitle}" FontSize="11" Foreground="#A4B4CD"/>
+                                                <TextBlock Text="{Binding ChannelSummary}" FontSize="11" Foreground="#A4B4CD"/>
                                             </StackPanel>
                                         </DataTemplate>
                                     </ListView.ItemTemplate>
@@ -980,9 +981,14 @@
                                          TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="11" MinHeight="110"
                                          AutomationProperties.AutomationId="ConnectionDetail"
                                          AutomationProperties.Name="连接诊断详情"/>
-                                <Button Grid.Row="2" x:Name="ConnectionReconnect" Content="连接 / 重新连接"
-                                        Click="ReconnectConnectionClick" IsEnabled="False" HorizontalAlignment="Left"
-                                        AutomationProperties.AutomationId="ConnectionReconnect"/>
+                                <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="ConnectionReconnect" Content="保持连接"
+                                            Click="ReconnectConnectionClick" IsEnabled="False"
+                                            AutomationProperties.AutomationId="ConnectionReconnect"/>
+                                    <Button x:Name="ConnectionDisconnect" Content="断开保持"
+                                            Click="DisconnectConnectionClick" IsEnabled="False"
+                                            AutomationProperties.AutomationId="ConnectionDisconnect"/>
+                                </StackPanel>
                             </Grid>
                         </Grid>
                     </PivotItem>
@@ -2387,7 +2393,8 @@
                     </Grid.RowDefinitions>
                     <TextBox x:Name="PaletteInput" PlaceholderText="搜索页面、主机、终端、片段、Playbook、审批、设置或 MCP 工具（> 仅工具）"
                              TextChanged="PaletteTextChanged" AutomationProperties.AutomationId="PaletteInput"
-                             AutomationProperties.Name="命令面板搜索"/>
+                             AutomationProperties.Name="命令面板搜索"
+                             AutomationProperties.HelpText="输入大于号以仅搜索 MCP 工具。"/>
                     <ListView Grid.Row="1" x:Name="PaletteResults" SelectionMode="Single" MinHeight="60" MaxHeight="380"
                               SelectionChanged="PaletteSelectionChanged" IsItemClickEnabled="True" ItemClick="PaletteItemClick"
                               ContainerContentChanging="PaletteContainerChanging"
@@ -2403,7 +2410,7 @@
                         </ListView.ItemTemplate>
                     </ListView>
                     <TextBlock Grid.Row="2" x:Name="PaletteStatus" FontSize="11" Foreground="#8A99B0" TextWrapping="Wrap"
-                               AutomationProperties.AutomationId="PaletteStatus"/>
+                               AutomationProperties.AutomationId="PaletteStatus" AutomationProperties.LiveSetting="Polite"/>
                 </Grid>
             </Border>
         </Grid>
