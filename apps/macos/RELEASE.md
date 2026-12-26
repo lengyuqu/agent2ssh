@@ -6,7 +6,7 @@
 
 - 发布者管理的 HTTPS `native-update.json` 地址。原生 ZIP 和清单位于同一目录。不会复用 Tauri 的更新清单。
 - 与已发布原生客户端内置公钥匹配的 Ed25519 私钥。公钥文件包含一行 base64，私钥文件由发布者单独提供，属主可读且不能被其他用户读取。工具核对配对关系，不输出私钥。首次配置可由发布者用 `NativeUpdateFeed key <new-private-file>` 生成一对，保存其输出的公钥。请勿在日常测试、临时夹具或单次更新中替换生产密钥。
-- Apple Developer Team ID、已安装的 Developer ID Application 证书指纹和已配置的 notarytool Keychain profile。身份须为证书的 40 位十六进制指纹。使用其他 Keychain 时通过 `--keychain` 明确指定。预检只查本机签名身份和工具，Apple 在提交时验证公证 profile。[Apple 的 Developer ID 指南](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/) · [公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/)
+- Apple Developer Team ID、已安装的 Developer ID Application 证书指纹和已配置的 notarytool Keychain profile。身份须为证书的 40 位十六进制指纹。使用其他 Keychain 时通过 `--keychain` 明确指定。预检核对本机签名身份、Xcode 的 notarytool 和 stapler。Apple 在提交时验证公证 profile。[Apple 的 Developer ID 指南](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/) · [公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/)
 - 大于已发行构建的正整数构建号、上一发行构建号和 UTF-8 发布说明。首次正式发行的上一构建号填 0。工具从干净的 Git 工作树构建，保留源码版本与对应侧车版本。
 
 以下命令从仓库根目录执行。变量由发行人员本地提供，输出目录须为尚未创建的路径。
@@ -21,7 +21,7 @@ python3 -B apps/macos/scripts/official-release.py preflight \
   --notes "$A2S_NATIVE_RELEASE_NOTES" --output "$A2S_NATIVE_OUTPUT"
 ```
 
-dry run 可在没有凭据时运行并显示缺项。准备好正式输入后，发行人员把上面命令的 `preflight` 换成 `release`，并追加 `--confirm-notary-submission`。仅此模式执行带安全时间戳的 Hardened Runtime 签名并提交给 Apple，先签四个 helper，再签主应用。工具核对 Apple 证书种类、Team、arm64、主应用与侧车版本。收到 `Accepted` 后装订票据，并对装订后的应用重新生成 ZIP。它重新解包，核对严格签名、票据、Gatekeeper 发行检查及最终 ZIP 对应的签名清单。脚本保存 Apple 公证日志，供发行人员检查警告与提交状态。[Apple 签名和公证要求](https://developer.apple.com/documentation/security/resolving-common-notarization-issues) · [Apple 发行打包指南](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+dry run 可在没有凭据时运行并显示缺项。如已构建同一修订版的 NativeUpdateFeed，可在预检中追加 `--update-tool "$A2S_NATIVE_UPDATE_TOOL"` 以核对公私钥配对。准备好正式输入后，发行人员把上面命令的 `preflight` 换成 `release`，并追加 `--confirm-notary-submission`。仅此模式执行带安全时间戳的 Hardened Runtime 签名并提交给 Apple，先签四个 helper，再签主应用。工具核对 Apple 证书种类、Team、arm64、主应用与侧车版本。收到 `Accepted` 后装订票据，并对装订后的应用重新生成 ZIP。它重新解包，核对严格签名、票据、Gatekeeper 发行检查及最终 ZIP 对应的签名清单。脚本保存 Apple 公证日志，供发行人员检查警告与提交状态。[Apple 签名和公证要求](https://developer.apple.com/documentation/security/resolving-common-notarization-issues) · [Apple 发行打包指南](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
 
 本地产物包含 `Agent2SSH-Native-arm64-<build>.zip`、`native-update.json`、`SHA256SUMS`、`build-info.json` 和 `notary-log.json`。下载或拷贝这些产物到另一台符合最低版本的 Mac 后，可使用以下命令独立复验。该步骤不需要签名或公证凭据，系统的票据与 Gatekeeper 复核可能访问 Apple 服务。
 
