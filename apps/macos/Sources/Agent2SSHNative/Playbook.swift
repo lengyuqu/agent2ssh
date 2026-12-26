@@ -12,7 +12,7 @@ import Foundation
 /// The typed accessors below never coerce: a `steps` entry that is not a string
 /// makes the document unrepresentable in the form editor, and that is reported
 /// as a refusal instead of being flattened into text.
-struct PlaybookDocument: Equatable, Sendable {
+struct PlaybookDocument: Codable, Equatable, Sendable {
     /// The document as received, with any edit applied in place.
     private(set) var raw: JSONValue
 
@@ -126,7 +126,7 @@ struct PlaybookDocument: Equatable, Sendable {
 /// The four values `risk_override` accepts. The daemon serialises them
 /// lowercase, and an unknown value is not invented here: it is kept verbatim in
 /// the document and shown as unrecognised.
-enum PlaybookRiskOverride: String, CaseIterable, Identifiable, Sendable {
+enum PlaybookRiskOverride: String, Codable, CaseIterable, Identifiable, Sendable {
     case low, medium, high, blocked
 
     var id: String { rawValue }
@@ -144,7 +144,7 @@ enum PlaybookRiskOverride: String, CaseIterable, Identifiable, Sendable {
 // MARK: - Editable draft
 
 /// One parameter definition of a parameterised step.
-struct PlaybookParamDraft: Identifiable, Equatable, Sendable {
+struct PlaybookParamDraft: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
     var name: String = ""
     var detail: String = ""
@@ -206,7 +206,7 @@ struct PlaybookParamDraft: Identifiable, Equatable, Sendable {
 }
 
 /// One step of a parameterised playbook.
-struct PlaybookStepDraft: Identifiable, Equatable, Sendable {
+struct PlaybookStepDraft: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
     var command: String = ""
     var detail: String = ""
@@ -262,7 +262,7 @@ struct PlaybookStepDraft: Identifiable, Equatable, Sendable {
 /// Collapsing them would turn a valid `steps: []` + `advanced_steps: […]`
 /// playbook into "no steps", which is the misreading the acceptance run called
 /// out.
-struct PlaybookDraft: Equatable, Sendable {
+struct PlaybookDraft: Codable, Equatable, Sendable {
     /// What was loaded, for conflict detection and for "did the user change
     /// anything". Nil means a new playbook.
     var original: PlaybookDocument?

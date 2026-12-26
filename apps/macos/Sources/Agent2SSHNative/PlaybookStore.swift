@@ -20,6 +20,41 @@ import Observation
 ///    never be presented as covering the current draft.
 @MainActor @Observable
 final class PlaybookStore {
+    @ObservationIgnored private weak var workRecovery: WorkRecovery?
+
+    func attachWorkRecovery(_ recovery: WorkRecovery) {
+        workRecovery = recovery
+        recovery.observe(.playbook) { [weak self] in self?.workDraft.map(WorkRecoveryRecord.Payload.playbook) }
+    }
+
+    var workDraft: PlaybookWorkDraft? {
+        guard let draft, hasUnsavedChanges else { return nil }
+        return PlaybookWorkDraft(draft: draft, loadedName: loadedName, yamlMode: editorMode == .yaml,
+                                 yamlText: yamlText, yamlBaseline: yamlBaseline,
+                                 yamlError: yamlError, yamlErrorLine: yamlErrorLine)
+    }
+
+    func restoreWorkDraft(_ restored: PlaybookWorkDraft) {
+        draft = restored.draft
+        loadedName = restored.loadedName
+        editorMode = restored.yamlMode ? .yaml : .form
+        yamlText = restored.yamlText
+        yamlBaseline = restored.yamlBaseline
+        yamlError = restored.yamlError
+        yamlErrorLine = restored.yamlErrorLine
+        pending = nil
+        pendingTargetFingerprint = nil
+        paramValues = [:]
+        runHost = nil
+        runForce = false
+        runReason = ""
+        runChangeID = ""
+        runResult = nil
+        runError = nil
+        runUncertain = false
+        invalidatePreview(clearResult: true)
+    }
+
     // MARK: - Identity
 
     @ObservationIgnored private var service: (any PlaybookService)?
@@ -226,6 +261,10 @@ final class PlaybookStore {
         self.revision = revision
         self.canWrite = canWrite
         if changed {
+            if let workDraft {
+                workRecovery?.checkpoint(.playbook(workDraft), kind: .playbook)
+                workRecovery?.park(.playbook)
+            }
             generation = UUID()
             listTask?.cancel()
             resetForNewInstance()
@@ -306,7 +345,8 @@ final class PlaybookStore {
     @discardableResult
     func select(name: String) -> Bool {
         guard let document = documents.first(where: { $0.name == name }) else { return false }
-        if hasUnsavedChanges, loadedName != name {
+        if hasUnsavedChanges {
+            if loadedName == name { return true }
             pending = .discardDraft(target: name)
             return false
         }
@@ -991,6 +1031,7 @@ final class PlaybookStore {
             documents = rows
             let normalized = rows.first { $0.name == saved.name } ?? saved
             self.draft = PlaybookDraft(document: normalized)
+            workRecovery?.clear(.playbook)
             self.loadedName = normalized.name
             busy = false
             if let previousName, previousName != normalized.name {
@@ -1030,6 +1071,7 @@ final class PlaybookStore {
                 notice = L("核对结果：daemon 上「\(name)」的内容与草稿一致，保存实际已生效。")
                 noticeIsError = false
                 self.draft = PlaybookDraft(document: stored)
+                workRecovery?.clear(.playbook)
                 loadedName = stored.name
                 refreshYAMLFromDraft()
                 invalidatePreview(clearResult: true)
@@ -1384,6 +1426,7 @@ final class PlaybookStore {
             documents = rows
             let normalized = rows.first { $0.name == saved.name } ?? saved
             self.draft = PlaybookDraft(document: normalized)
+            workRecovery?.clear(.playbook)
             loadedName = normalized.name
             busy = false
             pendingTargetFingerprint = nil
@@ -1401,6 +1444,7 @@ final class PlaybookStore {
 
     /// Throw the draft away. Used by the close prompt after the user agrees.
     func discardDraft() {
+        workRecovery?.clear(.playbook)
         draft = nil
         loadedName = nil
         yamlText = ""

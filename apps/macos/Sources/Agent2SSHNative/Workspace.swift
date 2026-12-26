@@ -186,6 +186,8 @@ final class Workspace {
     private(set) var gateChanging = false
     private(set) var gate: Gate?
     let tabs = TerminalTabs()
+    let workRecovery = WorkRecovery()
+    var recoveredSnippet: SnippetWorkDraft?
     @ObservationIgnored let execution = ExecutionCoordinator()
     @ObservationIgnored let sharedFiles = SharedFileWindows()
     /// F27: remote text editor drafts owned by Workspace, so pane switches,
@@ -326,6 +328,9 @@ final class Workspace {
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
         try workspace.adoptRemote(binding)
+        let origin = remoteWorkflow.registry?.entries.first { $0.alias == alias }?.origin ?? registry
+        let recoverySource = [alias, origin, binding.health.configDir].joined(separator: "\u{0}")
+        workspace.configureWorkRecovery(profile: workRecovery.profile, remoteKey: recoverySource)
         return workspace
     }
 
@@ -1731,7 +1736,62 @@ final class Workspace {
         }
     }
 
+    func configureWorkRecovery(profile: URL?, remoteKey: String? = nil) {
+        workRecovery.configure(profile: profile, remoteKey: remoteKey)
+        workRecovery.observe(.terminal) { [weak self] in
+            guard let self else { return nil }
+            return tabs.workDraft()
+                .map(WorkRecoveryRecord.Payload.terminal)
+        }
+    }
+
+    @discardableResult
+    func restoreWorkDraft(_ record: WorkRecoveryRecord, showWindows: Bool = true) -> Bool {
+        switch record.payload {
+        case .playbook: return playbooks.restore(record, show: showWindows)
+        case .snippet(let state):
+            guard snippets.supported, recoveredSnippet == nil, workRecovery.activate(record) else { return false }
+            recoveredSnippet = state
+            return true
+        case .single, .batch: return execution.restore(record, show: showWindows)
+        case .terminal(let state):
+            guard tabs.tabs.isEmpty, (try? state.validate()) != nil,
+                  workRecovery.activate(record), tabs.restoreWorkDraft(state) else { return false }
+            mainPageRequest = .terminal
+            return true
+        }
+    }
+
+    func canReconnectRestoredPane(_ pane: TerminalSession) -> Bool {
+        guard remoteAllowsTerminal, available, hostsLoaded, let intent = pane.recoveryIntent,
+              let digest = intent.route, let route = sharedHostRoute(pane.host),
+              FileDraftRecord.routeSHA256(route) == digest else { return false }
+        if remoteServiceName != nil {
+            guard let instance = daemonHealth?.instanceId, instance == intent.remoteInstance else { return false }
+        }
+        return true
+    }
+
+    private func reconnectRestoredPane(_ pane: TerminalSession) {
+        guard canReconnectRestoredPane(pane), let route = sharedHostRoute(pane.host),
+              let daemon, let revision else {
+            noteError(L("原主机或服务已变化，无法重新连接恢复的窗格。"))
+            return
+        }
+        perform {
+            try await self.verifySharedHostRoutes([route], revision: revision)
+            guard self.revision == revision, self.canReconnectRestoredPane(pane),
+                  let fresh = self.tabs.replaceRecoveredPane(pane, with: route.host) else { return }
+            self.selected = fresh.host
+            self.startTerminal(fresh, on: daemon, revision: revision)
+        } finished: { _ in }
+    }
+
     func openTerminal(for host: String, newTab: Bool = false, reopening: TerminalSession? = nil) {
+        if let reopening, reopening.recoveryIntent != nil {
+            reconnectRestoredPane(reopening)
+            return
+        }
         guard remoteAllowsTerminal, let profile = hosts.first(where: { $0.name == host }) else { return }
         if !newTab, reopening == nil, let existing = tabs.existing(for: profile) {
             selectTerminal(existing)
@@ -1761,6 +1821,8 @@ final class Workspace {
     }
 
     private func startTerminal(_ session: TerminalSession, on daemon: Daemon, revision: UUID) {
+        session.recoveryRouteDigest = sharedHostRoute(session.host).map(FileDraftRecord.routeSHA256)
+        session.recoveryRemoteInstance = remoteServiceName == nil ? nil : daemonHealth?.instanceId
         session.view.activatePane = { [weak self, weak session] in
             guard let self, let session, tabs.focusFromView(session) else { return }
             selected = hosts.first(where: session.matches)?.name

@@ -128,6 +128,11 @@ struct ConsoleCommands: Commands {
             .disabled(actions?.snippetNames.isEmpty != false)
         }
         CommandMenu(L("工具")) {
+            Button(L("工作草稿恢复…")) {
+                lifecycle.showMainWindow()
+                (lifecycle.workspace.remoteWorkflow.active ?? lifecycle.workspace).workRecovery.presented = true
+            }
+            .accessibilityIdentifier("work-recovery-menu")
             Button(L("文件草稿恢复…")) {
                 lifecycle.showMainWindow()
                 lifecycle.workspace.remoteEditors.openRecoveryList()

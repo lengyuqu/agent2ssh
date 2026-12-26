@@ -59,6 +59,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
         statusItem = LifecycleStatusItem(lifecycle: self)
         workspace.recovery.begin(directory: workspace.diagnostics.directory)
         workspace.remoteEditors.configureRecovery(directory: preferences.directory)
+        workspace.configureWorkRecovery(profile: preferences.directory)
         workspace.recovery.beginApplicationDiagnostics(directory: workspace.diagnostics.directory,
                                                        bundleID: Bundle.main.bundleIdentifier)
         workspace.start()
@@ -109,8 +110,13 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         exit.confirm {
-            (workspace.remoteWorkflow.active.map { TerminalClosePrompt.confirm($0, quitting: true) } ?? true)
-                && TerminalClosePrompt.confirm(workspace, quitting: true)
+            let workspaces = [workspace.remoteWorkflow.active, workspace].compactMap { $0 }
+            var decisions: [(Workspace, TerminalClosePrompt.DraftDecision)] = []
+            for source in workspaces {
+                guard let decision = TerminalClosePrompt.decide(source, quitting: true) else { return false }
+                decisions.append((source, decision))
+            }
+            return decisions.allSatisfy { TerminalClosePrompt.apply($0.1, to: $0.0) }
         }
     }
 
@@ -359,6 +365,8 @@ struct MainWindow: View {
     var body: some View {
         VStack(spacing: 0) {
             RemoteWorkflowPicker(local: workspace)
+            WorkRecoveryArea(workspace: workspace.remoteWorkflow.active ?? workspace)
+                .id(ObjectIdentifier(workspace.remoteWorkflow.active ?? workspace))
             if let remote = workspace.remoteWorkflow.active {
                 RemoteWorkflowView(workspace: remote, workflow: workspace.remoteWorkflow, layout: layout)
                     .id(remote.instanceToken)

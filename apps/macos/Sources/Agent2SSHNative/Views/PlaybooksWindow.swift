@@ -80,6 +80,7 @@ final class PlaybooksCoordinator {
             let created = PlaybookStore()
             created.bind(workspace, revision: workspace.hostRevision, canWrite: workspace.canWritePlaybooks)
             store = created
+            created.attachWorkRecovery(workspace.workRecovery)
             Task { await created.reload() }
         } else if let store {
             store.bind(workspace, revision: workspace.hostRevision, canWrite: workspace.canWritePlaybooks)
@@ -96,6 +97,24 @@ final class PlaybooksCoordinator {
             }
         }
         showWindow()
+    }
+
+    func restore(_ record: WorkRecoveryRecord, show: Bool) -> Bool {
+        guard let workspace, case .playbook(let draft) = record.payload else { return false }
+        if store == nil {
+            let created = PlaybookStore()
+            created.bind(workspace, revision: workspace.hostRevision, canWrite: workspace.canWritePlaybooks)
+            store = created
+            created.attachWorkRecovery(workspace.workRecovery)
+        }
+        guard let store, !store.hasUnsavedChanges, !store.busy, !store.running,
+              workspace.workRecovery.activate(record) else { return false }
+        store.restoreWorkDraft(draft)
+        if show {
+            showWindow()
+            Task { await store.reload() }
+        }
+        return true
     }
 
     func showWindow() {
@@ -214,6 +233,17 @@ struct PlaybooksWindow: View {
             Button(L("保留草稿"), role: .cancel) { store.cancelPending() }
             Text(L("目标：\(target)"))
         case .closeWithDraft:
+            if workspace.workRecovery.profile != nil {
+                Button(L("保留草稿并关闭")) {
+                    guard workspace.workRecovery.flush() else {
+                        store.cancelPending()
+                        return
+                    }
+                    store.cancelPending()
+                    coordinator.closeWindow()
+                }
+                .accessibilityIdentifier("work-recovery-keep-playbook")
+            }
             Button(L("放弃并关闭"), role: .destructive) {
                 confirm(prompt)
             }
