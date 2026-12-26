@@ -107,7 +107,7 @@ struct HostSidebar: View {
                 hostActions(host)
             }
         }
-        .background(.bar)
+        .nativeSidebarTheme()
         .onChange(of: workspace.searchFocus) {
             searchFocused = true
         }
@@ -629,12 +629,11 @@ struct HostSidebar: View {
         // stays readable in light mode and when the window is not key. In
         // selection mode the tick is the state, so the browse fill is dropped to
         // avoid two competing highlights.
-        .background(selecting ? (ticked ? Color.accentColor.opacity(0.14) : .clear)
-                              : (selected ? Color.accentColor.opacity(0.16) : .clear),
+        .background((selecting ? ticked : selected) ? NativeAppColors.sidebarSelection : .clear,
                     in: RoundedRectangle(cornerRadius: 6))
         .overlay(alignment: .leading) {
             if current {
-                Capsule().fill(Color.accentColor).frame(width: 2.5).padding(.vertical, 4)
+                Capsule().fill(NativeAppColors.sidebarAccent).frame(width: 2.5).padding(.vertical, 4)
             }
         }
         .help(selecting ? L("\(host.name) · 点按选择，Shift 点按连续选择")

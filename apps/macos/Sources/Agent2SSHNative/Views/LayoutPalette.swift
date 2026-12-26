@@ -41,7 +41,7 @@ struct LayoutPalette: View {
         // the last rows with no hint that anything was below them.
         .frame(width: 420)
         .frame(minHeight: 420, idealHeight: 680, maxHeight: 680)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(NativeAppColors.raised)
         // A popover's content is not exposed to assistive technology unless it
         // is declared as a container of accessible children.
         .accessibilityElement(children: .contain)

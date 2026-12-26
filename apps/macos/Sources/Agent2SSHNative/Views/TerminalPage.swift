@@ -299,7 +299,7 @@ struct TerminalPage: View {
             RegionFoldButton(region: .queue, shown: true) { layout.set(.queue, shown: false) }
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("standalone-queue-bar")
     }
@@ -346,7 +346,7 @@ private struct TerminalTabBar: View {
         }
         .padding(.horizontal, 8)
         .frame(height: rowHeight, alignment: .bottom)
-        .background(Color(red: 0.12, green: 0.135, blue: 0.155))
+        .background(NativeAppColors.color(\.sidebar, fallback: Color(red: 0.12, green: 0.135, blue: 0.155)))
         .environment(\.colorScheme, .dark)
         .sheet(item: $renaming, onDismiss: { workspace.terminal?.focus() }) { tab in
             TabTitleEditor(tab: tab)
@@ -575,7 +575,8 @@ private struct TerminalTabBar: View {
                 .frame(minWidth: 66, maxWidth: 168, minHeight: density.tabHeight - 6, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .foregroundStyle(active ? Color.white : Color.white.opacity(0.78))
+            .foregroundStyle(NativeAppColors.color(\.sidebarText,
+                                                   fallback: active ? Color.white : Color.white.opacity(0.78)))
             .accessibilityIdentifier("tab-\(tab.originHost)-\(tab.originNumber)")
             .accessibilityAddTraits(active ? [.isSelected] : [])
             Button {
@@ -590,10 +591,11 @@ private struct TerminalTabBar: View {
             .help(L("关闭 \(tab.title)"))
         }
         .padding(.leading, 10).padding(.trailing, 4)
-        .background(active ? Color(red: 0.055, green: 0.067, blue: 0.086) : Color.white.opacity(0.055),
+        .background(active ? NativeAppColors.color(\.selection, fallback: Color(red: 0.055, green: 0.067, blue: 0.086))
+                           : Color.white.opacity(0.055),
                     in: UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8))
         .overlay(alignment: .top) {
-            if active { Capsule().fill(Color.accentColor).frame(height: 2).padding(.horizontal, 10) }
+            if active { Capsule().fill(NativeAppColors.sidebarAccent).frame(height: 2).padding(.horizontal, 10) }
         }
         .help("\(tab.address) · \(tab.active.status)")
         .contextMenu {

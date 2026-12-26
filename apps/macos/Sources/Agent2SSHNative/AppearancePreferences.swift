@@ -35,6 +35,7 @@ enum ResolvedLanguage: String, Sendable {
 /// Interface theme. The terminal's own color palette is chosen separately.
 enum AppearanceTheme: String, Codable, CaseIterable, Identifiable, Sendable {
     case system, light, dark
+    case midnightOps = "midnight-ops", dracula, nord, solarizedLight = "solarized-light"
 
     var id: String { rawValue }
     var title: String {
@@ -42,13 +43,17 @@ enum AppearanceTheme: String, Codable, CaseIterable, Identifiable, Sendable {
         case .system: L("跟随系统")
         case .light: L("浅色")
         case .dark: L("深色")
+        case .midnightOps: L("午夜指挥舱")
+        case .dracula: L("Dracula")
+        case .nord: L("Nord")
+        case .solarizedLight: L("Solarized 浅色")
         }
     }
     var nsAppearance: NSAppearance? {
         switch self {
         case .system: nil
-        case .light: NSAppearance(named: .aqua)
-        case .dark: NSAppearance(named: .darkAqua)
+        case .light, .solarizedLight: NSAppearance(named: .aqua)
+        case .dark, .midnightOps, .dracula, .nord: NSAppearance(named: .darkAqua)
         }
     }
 }

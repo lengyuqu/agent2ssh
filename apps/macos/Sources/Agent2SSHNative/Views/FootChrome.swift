@@ -61,7 +61,7 @@ struct FootChrome: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 6)
         .padding(.horizontal, 10)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
         .overlay(alignment: .top) { Divider() }
         // A container, not a leaf: without this the strip's identifier is
         // inherited by every child, so `terminal-host`, `terminal-status`,

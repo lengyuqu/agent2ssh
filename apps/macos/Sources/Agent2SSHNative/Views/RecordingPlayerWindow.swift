@@ -210,7 +210,7 @@ struct RecordingPlayerView: View {
                 .accessibilityIdentifier("recording-player-readonly")
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
     }
 
     @ViewBuilder private var content: some View {
@@ -304,7 +304,7 @@ struct RecordingPlayerView: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(.bar)
+        .background(NativeAppColors.chrome)
     }
 }
 
@@ -326,7 +326,7 @@ final class RecordingPlayerWindowController: NSWindowController, NSWindowDelegat
         window.minSize = NSSize(width: 640, height: 420)
         window.isReleasedWhenClosed = false
         window.center()
-        let host = NSHostingView(rootView: RecordingPlayerView(model: model))
+        let host = NSHostingView(rootView: RecordingPlayerView(model: model).nativeAppTheme())
         host.frame = NSRect(x: 0, y: 0, width: 920, height: 600)
         window.contentView = host
         super.init(window: window)
