@@ -14,6 +14,8 @@
     <!-- The layout model is pure state: it must stay testable without a window. -->
     <Compile Include="../App/LayoutPreferences.cs" LinkBase="App" />
     <Compile Include="../App/HostDirectoryView.cs" LinkBase="App" />
+    <Compile Include="../App/WorkspaceLayout.cs" LinkBase="App" />
+    <Compile Include="../App/WorkspaceTransferModel.cs" LinkBase="App" />
     <!-- WA01 terminal SFTP batch model: per-file state, ids, directory steps and reconciliation. -->
     <Compile Include="../App/TerminalFileTransfer.cs" LinkBase="App" />
     <Compile Include="../App/TerminalFileWorkspace.cs" LinkBase="App" />

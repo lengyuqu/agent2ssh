@@ -53,13 +53,16 @@ internal sealed class WindowManagedBatchHost : IManagedFileBatchHost
     private readonly Guid revision;
     private readonly Microsoft.UI.Dispatching.DispatcherQueue dispatcher;
 
-    internal WindowManagedBatchHost(MainWindow window, DaemonClient client, Guid revision)
+    internal WindowManagedBatchHost(MainWindow window, DaemonClient client, Guid revision, FileTransferBinding? origin)
     {
         this.window = window;
         this.client = client;
         this.revision = revision;
+        Origin = origin;
         dispatcher = window.DispatcherQueue;
     }
+
+    internal FileTransferBinding? Origin { get; }
 
     public bool Available => !window.ClosedWindow && ReferenceEquals(window.HostClient, client);
 
@@ -186,6 +189,7 @@ public sealed partial class MainWindow
         PublishManagedBatchExitState();
         if (currentPane is { } tab && FilesVisible(tab)) UpdateFileActions(tab);
         PaintManagedBatches();
+        PaintWorkspaceTransfers();
     }
 
     private ManagedFileBatchRun? BatchById(Guid id) =>
@@ -656,7 +660,7 @@ public sealed partial class MainWindow
         if (replacements.Length > 0)
             AddFileReplacementChoices(fields, replacements.Select(file => (file.Id, file.RelativePath)).ToArray(),
                 approved, "Managed");
-        var host = new WindowManagedBatchHost(this, source, plan.Revision);
+        var host = new WindowManagedBatchHost(this, source, plan.Revision, CurrentFileBinding(tab));
         ManagedFileBatchRun? started = null;
         try
         {
@@ -807,16 +811,26 @@ public sealed partial class MainWindow
 
     // ── File-panel batch strip ──────────────────────────────────────────────────
 
-    /// <summary>The batch strip belongs to the host, not to a pane: switching tabs or split
-    /// panes shows the same run on whichever pane is attached to that host. It never carries
-    /// task state itself; the workspace queue does.</summary>
+    /// <summary>The batch strip shows the latest run started from this pane and PTY.</summary>
+    private static string ManagedRunState(ManagedFileBatchRun run) =>
+        run.UnconfirmedDirectory != null ? run.Error + " " + run.DirectoryCheck
+        : run.HasUnknown ? "结果未知，仅可按原记录查询"
+        : run.Running ? (run.PauseRequested ? "正在请求暂停" : "运行中")
+        : run.Host is { } host && (!host.Available || !host.IsRevisionCurrent(run.Plan.Revision))
+            ? "原 daemon 实例已变化"
+        : run.Error != null ? $"已停止 · {run.Error}"
+        : run.CancelRequested ? "已取消未开始项"
+        : run.CanContinue ? "等待继续"
+        : run.Completed >= run.Plan.ItemCount ? "已完成" : "已结束";
+
     private void PaintFileBatchStrip(TerminalPane tab)
     {
         if (FileBatchStrip == null || FileBatchProgress == null || FileBatchDetail == null) return;
         bool visible = FilesVisible(tab);
         var run = visible
             ? managedBatches.Runs.FirstOrDefault(candidate =>
-                candidate.Plan.Routes.Any(route => route.Host.Name == tab.Host.Name))
+                candidate.Host is WindowManagedBatchHost { Origin: { } origin } &&
+                WorkspaceTransferModel.Owns(origin, CurrentFileBinding(tab)))
             : null;
         if (run == null)
         {
@@ -824,16 +838,7 @@ public sealed partial class MainWindow
             return;
         }
         FileBatchStrip.Visibility = Visibility.Visible;
-        var host = run.Host as WindowManagedBatchHost;
-        bool hostUsable = host == null || (host.Available && host.IsRevisionCurrent(run.Plan.Revision));
-        string state = run.UnconfirmedDirectory != null ? run.Error + " " + run.DirectoryCheck
-            : run.HasUnknown ? "结果未知，仅可按原记录查询"
-            : run.Running ? (run.PauseRequested ? "正在请求暂停" : "运行中")
-            : !hostUsable ? "原 daemon 实例已变化，未派发项不会继续；已派发项按原 transfer_id 查询"
-            : run.Error != null ? $"已停止 · {run.Error}"
-            : run.CancelRequested ? "已取消未开始项"
-            : run.CanContinue ? "等待继续"
-            : run.Completed >= run.Plan.ItemCount ? "已完成" : "已结束";
+        string state = ManagedRunState(run);
         FileBatchProgress.Text = $"{run.Plan.Title} · 完成 {run.Completed}/{run.Plan.ItemCount} · " +
             $"并发 {run.ActiveCount}/{run.Concurrency} · {state}";
         AutomationProperties.SetHelpText(FileBatchProgress,
@@ -1071,7 +1076,9 @@ public sealed partial class MainWindow
             if (!string.IsNullOrEmpty(row.Error)) detail += $"\n{row.Error}";
         }
         else detail = row.Error ?? "等待派发";
+        detail += $"\n{WorkspaceTransferModel.Dispatch(row)} · 传输 ID {row.Id:D}";
         view.Detail.Text = detail;
+        view.Detail.IsTextSelectionEnabled = true;
         AutomationProperties.SetHelpText(view.Detail, detail);
         view.Pause.Visibility = run.Running && !run.PauseRequested && !run.PausingFiles.Contains(row.Id) &&
             row.State is ManagedFileState.Submitting or ManagedFileState.Running

@@ -230,6 +230,7 @@ public sealed partial class MainWindow
         bool ready = !managementBusy && client != null;
         bool canWrite = ready && Supports("hosts.write");
         HostCreate.IsEnabled = canWrite;
+        PaintWorkspaceOnboarding();
         HostEdit.IsEnabled = canWrite && selected != null;
         HostDelete.IsEnabled = canWrite && selected != null && selected.Name is not ("." or ".." or "import");
         HostImport.IsEnabled = ready && Supports("hosts.import_path");

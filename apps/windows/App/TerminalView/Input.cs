@@ -221,19 +221,12 @@ public sealed partial class MainWindow
             e.Handled = true;
             return;
         }
-        if (e.Key == VirtualKey.Escape)
+        if (e.Key == VirtualKey.Escape && !composing && !closeDialog && !editDialogOpen && gateDialog == null)
         {
             // Esc unwinds the file preview first, then the temporary layout preview; a bare Esc
             // still reaches the terminal.
             if (PreviewKeyEscape()) { e.Handled = true; return; }
-            if (peeking != null) { e.Handled = true; EndPeek(); return; }
-            if (sidebarOpen && SidebarOverlays &&
-                ReferenceEquals(FocusManager.GetFocusedElement(Root.XamlRoot), HostsTab))
-            {
-                e.Handled = true;
-                SetHostSidebar(false, focusSearch: true);
-                return;
-            }
+            if (DismissWorkspaceOverlay()) { e.Handled = true; return; }
         }
         if (ctrl && alt && !shift && !remotePage && currentPane?.Group.Layout is PaneBranch &&
             e.Key is VirtualKey.Left or VirtualKey.Right)

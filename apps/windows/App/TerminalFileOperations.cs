@@ -218,6 +218,7 @@ public sealed partial class MainWindow
         using var job = new FileTransferJob(task);
         files.Transfer = job;
         files.Working = true;
+        TrackWorkspaceTransfer(task);
         string action = task.Action;
         SyncFiles();
         try
@@ -398,7 +399,12 @@ public sealed partial class MainWindow
     /// </summary>
     private async void ResumeFileTransfer(object sender, RoutedEventArgs e)
     {
-        if (currentPane is not { } tab || tab.Files.Working || tab.Files.Task is not { } task) return;
+        if (currentPane is { } tab) await ResumeFileTransfer(tab);
+    }
+
+    private async Task ResumeFileTransfer(TerminalPane tab)
+    {
+        if (tab.Files.Working || tab.Files.Task is not { } task) return;
         var files = tab.Files;
         if (!BindingAlive(tab, task))
         {
@@ -452,7 +458,12 @@ public sealed partial class MainWindow
     /// destination listing) for rows whose reply was lost. Never re-sends the copy.</summary>
     private async void VerifyFileTransfer(object sender, RoutedEventArgs e)
     {
-        if (currentPane is not { } tab || tab.Files.Working || tab.Files.Task is not { } task) return;
+        if (currentPane is { } tab) await VerifyFileTransfer(tab);
+    }
+
+    private async Task VerifyFileTransfer(TerminalPane tab)
+    {
+        if (tab.Files.Working || tab.Files.Task is not { } task) return;
         if (!task.CanVerify) { ReportFileStatus(tab, "没有结果待确认的项"); return; }
         var files = tab.Files;
         files.Working = true;
@@ -460,7 +471,7 @@ public sealed partial class MainWindow
         SyncFiles();
         try
         {
-            await ReconcileUnknown(tab, task);
+            await ReconcileUnknown(task, tab.Source, BindingAlive(tab, task) ? FileApi(tab) : null);
             int pending = task.Files.Count(file => file.State == TransferFileState.Unconfirmed);
             int done = task.Files.Count(file => file.State == TransferFileState.Done);
             string message = pending > 0
@@ -484,11 +495,10 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task ReconcileUnknown(TerminalPane tab, TransferTask task)
+    private static async Task ReconcileUnknown(TransferTask task, DaemonClient source, TerminalFileApi? api)
     {
         var unknown = task.Files.Where(file => file.State == TransferFileState.Unconfirmed).ToArray();
-        var lookup = new TerminalFileApi(tab.Source, task.Binding.TerminalId);
-        var api = FileApi(tab);
+        var lookup = new TerminalFileApi(source, task.Binding.TerminalId);
         foreach (var file in unknown)
         {
             try
@@ -570,7 +580,12 @@ public sealed partial class MainWindow
 
     private void CancelFileTransfer(object sender, RoutedEventArgs e)
     {
-        if (currentPane is not { Files.Transfer: { } job } tab) return;
+        if (currentPane is { } tab) CancelFileTransfer(tab);
+    }
+
+    private void CancelFileTransfer(TerminalPane tab)
+    {
+        if (tab.Files.Transfer is not { } job || job.Stop.IsCancellationRequested) return;
         job.Stop.Cancel();
         if (job.ActiveFile is { } file && file.State is TransferFileState.Transferring or TransferFileState.Resuming)
             file.State = TransferFileState.Cancelling;
@@ -682,6 +697,7 @@ public sealed partial class MainWindow
             {
                 await Task.Delay(250, ct);
                 var progress = await api.Progress(file.Id, ct);
+                file.DaemonObserved = true;
                 file.Bytes = progress.Bytes;
                 if (progress.Total is { } total) file.Total = total;
                 if (progress.ResumedFrom is { } offset) file.ResumedFrom = offset;

@@ -12,10 +12,8 @@ public sealed partial class MainWindow
 
     private void OpenApprovalLocationSidebar()
     {
-        ModePreferences[LayoutRegion.Review] = RegionState.On;
-        ApplyLayout();
-        SaveLayout();
-        SyncLayoutSwitches();
+        SetWorkspaceSidebar(LayoutRegion.Review, true);
+        if (ReviewOverlays) ReviewCloseButton.Focus(FocusState.Programmatic);
     }
 
     private void LocateTypedApproval(object sender, RoutedEventArgs e)

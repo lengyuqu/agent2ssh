@@ -65,21 +65,15 @@ public sealed partial class MainWindow
     /// <summary>Opens the review sidebar over the current page without moving the terminal.</summary>
     private void ShowApprovals(object sender, RoutedEventArgs e)
     {
-        ModePreferences[LayoutRegion.Review] = RegionState.On;
-        ApplyLayout();
-        SaveLayout();
-        SyncLayoutSwitches();
+        SetWorkspaceSidebar(LayoutRegion.Review, true);
+        if (ReviewOverlays) ReviewCloseButton.Focus(FocusState.Programmatic);
         OpenReview();
     }
 
     private void CloseReview(object sender, RoutedEventArgs e)
     {
-        ModePreferences[LayoutRegion.Review] = RegionState.Off;
-        ApplyLayout();
-        SaveLayout();
-        SyncLayoutSwitches();
-        if (!remotePage && AcceptInput) FocusTerminal();
-        else ApprovalsTab.Focus(FocusState.Programmatic);
+        SetWorkspaceSidebar(LayoutRegion.Review, false);
+        RestoreSidebarFocus(LayoutRegion.Review);
     }
 
     private void OpenReview()

@@ -19,40 +19,16 @@ public sealed partial class MainWindow
         public override string ToString() => Label;
     }
 
-    private bool SidebarOverlays => Root.ActualWidth < 940;
-
-    /// <summary>The host panel is a layout region, so its open state is the stored preference.</summary>
-    private bool sidebarOpen
-    {
-        get => ModePreferences.Shows(LayoutRegion.Side);
-        set
-        {
-            if (value == ModePreferences.Shows(LayoutRegion.Side)) return;
-            ModePreferences[LayoutRegion.Side] = value ? RegionState.On : RegionState.Off;
-            SaveLayout();
-        }
-    }
+    private bool SidebarOverlays => Root.ActualWidth < WorkspaceLayout.HostDockWidth;
+    private bool sidebarOpen => WorkspaceLayout.Shows(overlay, LayoutRegion.Side,
+        SidebarOverlays, ModePreferences.Shows(LayoutRegion.Side));
 
     private void ToggleHostSidebar(object sender, RoutedEventArgs e) =>
         SetHostSidebar(!sidebarOpen, focusSearch: true);
 
-    private void DismissHostSidebar(object sender, TappedRoutedEventArgs e)
-    {
-        e.Handled = true;
-        // Dismissing the overlay is a temporary layout decision: it must not overwrite
-        // the stored preference, so only the docked state is written here.
-        if (peeking != null) { EndPeek(); return; }
-        SetHostSidebar(false, focusSearch: true);
-    }
-
     private void SetHostSidebar(bool open, bool focusSearch = false)
     {
-        if (open == sidebarOpen) return;
-        sidebarOpen = open;
-        ApplyLayout();
-        SyncLayoutSwitches();
-        ToolTipService.SetToolTip(HostsTab, open ? "收起主机侧栏 · Ctrl+Shift+H" : "显示主机侧栏 · Ctrl+Shift+H");
-        AutomationProperties.SetHelpText(HostsTab, open ? "主机侧栏已展开" : "主机侧栏已收起");
+        SetWorkspaceSidebar(LayoutRegion.Side, open);
         if (open)
         {
             if (focusSearch) Search.Focus(FocusState.Programmatic);
@@ -60,27 +36,24 @@ public sealed partial class MainWindow
         }
         else if (focusSearch)
         {
-            if (!remotePage && AcceptInput) FocusTerminal();
-            else HostsTab.Focus(FocusState.Programmatic);
+            RestoreSidebarFocus(LayoutRegion.Side);
         }
     }
 
     private void LayoutHostSidebar()
     {
         if (HostSidebar == null) return;
-        bool open = sidebarOpen || peeking == LayoutRegion.Side;
-        // The toggle's accessible state is set here, not only when it is clicked, so the
-        // sidebar's initial state is readable before any interaction.
+        bool open = sidebarOpen;
         ToolTipService.SetToolTip(HostsTab, open ? "收起主机侧栏 · Ctrl+Shift+H" : "显示主机侧栏 · Ctrl+Shift+H");
         AutomationProperties.SetHelpText(HostsTab, open ? "主机侧栏已展开" : "主机侧栏已收起");
-        // A docked panel takes its stored width; a narrow window overlays it instead.
-        bool docked = open && !SidebarOverlays;
+        MenuHosts.Text = open ? "收起主机侧栏" : "显示主机侧栏";
+        bool docked = open && overlay.Region != LayoutRegion.Side;
         double width = ModePreferences.SidebarWidth;
         SidebarColumn.Width = new GridLength(docked ? width : 0);
         HostSidebar.Width = width;
+        Grid.SetColumnSpan(HostSidebar, docked ? 1 : 2);
+        Canvas.SetZIndex(HostSidebar, docked ? 1 : 4);
         HostSidebar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        SidebarBackdrop.Visibility = open && !docked ? Visibility.Visible : Visibility.Collapsed;
-        Show(LayoutRegion.Side, open);
     }
 
     private readonly HostAttributeFilter hostFilter = new();
@@ -285,11 +258,7 @@ public sealed partial class MainWindow
 
     private void HostSearchKey(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Escape && Search.Text.Length == 0 && SidebarOverlays)
-        {
-            e.Handled = true;
-            SetHostSidebar(false, focusSearch: true);
-        }
+        // Esc is handled by the workspace overlay before the search box sees it.
         if (batchMode) return;
         if (e.Key is VirtualKey.Up or VirtualKey.Down)
         {
