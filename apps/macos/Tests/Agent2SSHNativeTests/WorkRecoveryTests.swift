@@ -252,6 +252,11 @@ struct WorkRecoveryProcessTests {
             playbooks.setYAMLText("name: [bad\n")
             #expect(!playbooks.applyYAML())
             workspace.workRecovery.checkpoint(.snippet(snippet), kind: .snippet)
+            let client = try #require(workspace.approvalPolicyClient)
+            await workspace.approvalPolicies.reload(client)
+            let rule = ApprovalPolicyRule(policy: ApprovalPolicy(name: "unsubmitted-recovery-rule"))
+            workspace.approvalPolicies.editor = ApprovalPolicyEditorDraft(
+                rule: rule, rowID: nil, source: workspace.approvalPolicies.snapshot?.source)
             let execution = ExecutionModel(workspace: workspace)
             execution.attachWorkRecovery(workspace.workRecovery)
             execution.setMode(.ping) // Avoid risk preview during fixture preparation.
@@ -265,17 +270,19 @@ struct WorkRecoveryProcessTests {
             workspace.tabs.currentTab?.nickname = "离线检查"
             // Wait for the normal asynchronous checkpoints, without a quit or
             // explicit flush. The runner sends SIGKILL to this process afterward.
-            _ = try await waitForRecordsOnDisk(profile: settings.directory, count: 5)
+            _ = try await waitForRecordsOnDisk(profile: settings.directory, count: WorkRecoveryRecord.Kind.allCases.count)
             try String(getpid()).write(to: ready, atomically: true, encoding: .utf8)
             try await Task.sleep(for: .seconds(55))
             Issue.record("The process was expected to be killed by the fixture.")
         case "restore":
-            let records = try await waitForRecords(workspace.workRecovery, count: 5)
+            let records = try await waitForRecords(workspace.workRecovery, count: WorkRecoveryRecord.Kind.allCases.count)
             #expect(workspace.tabs.sessions.isEmpty && workspace.execution.model == nil)
             #expect(Set(records.map(\.payload.kind)) == Set(WorkRecoveryRecord.Kind.allCases))
             #expect(records.allSatisfy { !$0.payload.reviewText.isEmpty })
             for record in records { #expect(workspace.restoreWorkDraft(record, showWindows: false)) }
             #expect(workspace.recoveredSnippet == snippet)
+            #expect(workspace.approvalPolicies.editor?.rule.policy.name == "unsubmitted-recovery-rule")
+            #expect(workspace.approvalPolicies.pending == nil)
             #expect(workspace.playbooks.store?.yamlText == "name: [bad\n")
             #expect(workspace.playbooks.store?.yamlError != nil)
             #expect(workspace.execution.model?.singleCommand == command)
