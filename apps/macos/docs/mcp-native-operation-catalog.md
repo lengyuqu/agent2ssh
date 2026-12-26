@@ -31,8 +31,8 @@ Base64 走当前服务 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_sftp_mkdir` | `core` | 专用 | 终端文件面板新建文件夹。 |
 | `ssh_sftp_rename` | `core` | 专用 | 终端文件行重命名。 |
 | `ssh_sftp_rm` | `core` | 专用 | 终端文件行删除确认。 |
-| `ssh_sftp_upload` | `core` | 专用 | 终端文件面板本机选文件上传。 |
-| `ssh_sftp_download` | `core` | 专用 | 终端文件面板远端选文件下载。 |
+| `ssh_sftp_upload` | `core` | 专用 | 终端文件面板选文件上传，支持按能力核对检查点。 |
+| `ssh_sftp_download` | `core` | 专用 | 终端文件面板选文件下载，支持按能力核对检查点。 |
 | `ssh_session_open` | `core` | 专用 | M5-04 持久终端新建表单，面板仅预填 SSH 目标。 |
 | `ssh_session_write` | `core` | 专用 | M5-04 持久终端详情启用写入并预览确认。 |
 | `ssh_session_read` | `core` | 专用 | M5-04 持久终端详情确认消费读取，面板只选中会话。 |
@@ -41,21 +41,21 @@ Base64 走当前服务 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_connect` | `core` | 仅导航 | 按别名定位主机栏，手动保持连接。 |
 | `ssh_disconnect` | `core` | 仅导航 | 按别名定位主机栏，手动断开保持连接。 |
 | `ssh_connection_status` | `core` | 专用 | 拓扑详情和连接诊断显示实际状态。 |
-| `local_exec` | `core` | 专用 | 执行窗口单次运行，支持本机环境和可捕获的容器目标。 |
+| `local_exec` | `core` | 专用 | 执行窗口单次运行，支持本机或所选服务的命名环境和可捕获的容器目标。 |
 | `resident_session_open` | `core` | 专用 | M5-04 新建常驻 Shell 表单，面板只预填环境。 |
 | `resident_session_exec` | `core` | 专用 | M5-04 常驻 Shell 详情确认命令后执行。 |
 | `resident_session_close` | `core` | 专用 | M5-04 常驻 Shell 详情确认关闭。 |
 | `ssh_exec_compare` | `ops` | 专用 | 批量执行的结果对比。 |
 | `ssh_preview_exec` | `ops` | 专用 | 执行窗口的风险与策略视图预演当前草稿。 |
 | `ssh_task_start_multi` | `ops` | 专用 | 批量执行 → 后台执行 → 确认启动。 |
-| `ssh_transfer` | `ops` | 专用 | 查看状态、暂停和继续。远程服务窗口提供跨 SSH 主机的托管任务。 |
+| `ssh_transfer` | `ops` | 专用 | 查看状态、暂停和继续。远程服务窗口支持跨 SSH 主机的托管任务和重启后手动继续。 |
 | `ssh_session_usage` | `ops` | 专用 | M5-04 活动 → 会话 → 占用。 |
 | `ssh_sftp_batch` | `ops` | 专用 | 有序混合批次的预览、执行、遇错停止与回执查询。 |
 | `ssh_sftp_file` | `ops` | 专用 | 文件面板和有序批次提供权限、路径、链接、搜索及 SHA-256 校验。 |
 | `ssh_sftp_rmdir` | `ops` | 专用 | 文件面板空目录删除确认。 |
 | `ssh_sftp_rm_rf` | `ops` | 专用 | 文件面板目录递归删除确认。 |
 | `ssh_forward_control` | `ops` | 专用 | 活动 → 隧道，选中规则手动启停和检查健康。 |
-| `ssh_forward_add` | `ops` | 专用 | 新建隧道表单。 |
+| `ssh_forward_add` | `ops` | 专用 | 新建单条或批量预览并创建多条隧道。 |
 | `ssh_forward_list` | `ops` | 专用 | 隧道规则与统计。 |
 | `ssh_forward_remove` | `ops` | 专用 | 隧道规则菜单手动删除。 |
 | `ssh_playbook_save` | `ops` | 专用 | Playbooks 编辑定义并保存。 |
