@@ -491,7 +491,26 @@ function Get-CanvasSize {
 # ---------------- Daemon HTTP helpers ----------------
 function F-Req([string]$route, [hashtable]$body) {
     $token = (Get-Content -Raw (Join-Path $script:testDir 'daemon.token')).Trim()
-    Invoke-RestMethod -Uri "http://$($script:daemonAddr)/$route" -Method Post -NoProxy -TimeoutSec 12 -Headers @{Authorization = "Bearer $token" } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Depth 8 -Compress)))
+    try {
+        Invoke-RestMethod -Uri "http://$($script:daemonAddr)/$route" -Method Post -NoProxy -TimeoutSec 12 -Headers @{Authorization = "Bearer $token" } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Depth 8 -Compress)))
+    } catch {
+        $detailMsg = $_.ErrorDetails.Message
+        if (-not $detailMsg) { $detailMsg = $_.Exception.Message }
+        throw "HTTP $route failed: $detailMsg"
+    }
+}
+function Get-RemoteMarkerCount([string]$hostAlias, [string]$path, [string]$word) {
+    $safePath = ($path -replace "[^A-Za-z0-9/_-]", '')
+    $safeWord = ($word -replace "[^A-Za-z0-9_]", '')
+    for ($i = 1; $i -le 2; $i++) {
+        try {
+            $r = F-Req 'exec' @{ host = $hostAlias; command = "grep -c $safeWord '$safePath' 2>/dev/null || true" }
+            $txt = ([string]$r.stdout).Trim()
+            if ($txt -match '^\d+$') { return [int]$txt }
+        } catch { Write-Trace "Get-RemoteMarkerCount attempt $i error: $($_.Exception.Message)" }
+        Start-Sleep -Milliseconds 800
+    }
+    return 0
 }
 function F-Get([string]$route) {
     $token = (Get-Content -Raw (Join-Path $script:testDir 'daemon.token')).Trim()
@@ -512,7 +531,16 @@ function Broadcast([string]$terminalId, [string]$alias, [string]$cmd, [int]$sett
 }
 
 # ---------------- Host navigation & PTY id lookup ----------------
+function Restore-TerminalPage {
+    # Return to terminal page if a prior step navigated away; best-effort pure UIA, never throws.
+    try {
+        $c = Get-Ctrl 'TerminalTab'
+        if ($null -ne $c) { try { $c.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { } }
+        Start-Sleep -Milliseconds 350
+    } catch { }
+}
 function Open-FixtureHost([string]$alias) {
+    Restore-TerminalPage
     try {
         $h = Get-Ctrl 'HostsTab'
         if ($h -and $h.Current.HelpText -ne '主机侧栏已展开') { [void](Invoke-Ctrl 'HostsTab') }
@@ -1404,6 +1432,12 @@ default_tag_per_minute = 1200
         # Third host session: disconnect via exit and verify read-only/disconnected handling
         Open-FixtureHost 'b2-temp'
         $ti = Get-ActivePtyId 'b2-temp'
+        if ($null -eq $ti.Id -or $ti.PhaseLine -like '*已关闭*') {
+            Write-Trace 'b2-temp first open closed immediately; waiting 3s and retrying once'
+            Start-Sleep -Seconds 3
+            Open-FixtureHost 'b2-temp'
+            $ti = Get-ActivePtyId 'b2-temp'
+        }
         Assert-Check ($null -ne $ti.Id) 'temp-session-opened-for-disconnect' $modeUi "b2-temp PTY=$($ti.Id) phase=$($ti.PhaseLine)"
         $bTemp = Open-BlocksPanel
         if ($bTemp) {
@@ -1626,19 +1660,44 @@ default_tag_per_minute = 1200
                     try { $null = F-Req 'redact/clipboard' @{ text = 'token=B2SECRET-1' }; $badRuleHttpProof = 'UNEXPECTED_200' } catch { $badRuleHttpProof = "expected-http-error=$($_.Exception.Message)" }
                     Write-Trace "B6 bad-rules direct daemon check: $badRuleHttpProof (daemon must reject rules -> App must not write clipboard)"
                     $sentinel = "CLIPBOARD_SENTINEL_$tag"
-                    Set-ClipText $sentinel
-                    [void](Invoke-Ctrl "CommandCopyText-$($hSec.Hex)")
-                    $failTxtStatus = Wait-For { (Get-Help 'CommandPanelStatus') -like '*未写入剪贴板*' -or (Get-Help 'CommandPanelStatus') -like '*脱敏*不可用*' } 15 'Fail-closed text status'
-                    Start-Sleep -Milliseconds 500
-                    $afterFailTxt = Get-ClipTextSafe
-                    Assert-Check ($failTxtStatus -and $afterFailTxt -eq $sentinel -and $badRuleHttpProof -like 'expected-http-error=*' -and $badRuleHttpProof -notlike '*UNEXPECTED_200*') 'b6-failclosed-bad-rules-text-leaves-clipboard-unchanged' $modeUi "Status='$(Get-Help 'CommandPanelStatus')' ClipboardIsSentinel=$($afterFailTxt -eq $sentinel) directDaemon=$badRuleHttpProof"
+                    $badRulesArg = $badRuleHttpProof -like 'expected-http-error=*' -and $badRuleHttpProof -notlike '*UNEXPECTED_200*'
+                    # Clipboard is shared with other non-cooperating agents; verify pre-click sentinel placement,
+                    # and retry clean observation windows if an external writer overwrote the clipboard.
+                    $okFailTxt = $false; $txtTrialLog = @()
+                    for ($ft = 1; $ft -le 5 -and -not $okFailTxt; $ft++) {
+                        Set-ClipText $sentinel
+                        Start-Sleep -Milliseconds 150
+                        $preTxt = Get-ClipTextSafe
+                        if ($preTxt -ne $sentinel) { $txtTrialLog += "trial${ft}: external writer before click"; continue }
+                        [void](Invoke-Ctrl "CommandCopyText-$($hSec.Hex)")
+                        $stTxt = ''
+                        $null = Wait-For { $stTxt = Get-Help 'CommandPanelStatus'; ($stTxt -like '*未写入剪贴板*' -and $stTxt -like '*复制脱敏规则*') } 12 'Fail-closed rule text status'
+                        $stTxt = Get-Help 'CommandPanelStatus'
+                        Start-Sleep -Milliseconds 300
+                        $afterFailTxt = Get-ClipTextSafe
+                        $okFailTxt = ($stTxt -like '*复制脱敏规则*' -and $stTxt -like '*未写入剪贴板*' -and $afterFailTxt -eq $sentinel -and $badRulesArg)
+                        $txtTrialLog += "trial${ft}: ok=$okFailTxt status='$stTxt' sentinelAfter=$($afterFailTxt -eq $sentinel)"
+                        if (-not $okFailTxt) { Start-Sleep -Milliseconds 400 }
+                    }
+                    Assert-Check $okFailTxt 'b6-failclosed-bad-rules-text-leaves-clipboard-unchanged' $modeUi ("badRulesDirectOk=$badRulesArg trials=" + ($txtTrialLog -join ' | ') + " directDaemon=$badRuleHttpProof")
 
-                    Set-ClipText $sentinel
-                    [void](Invoke-Ctrl "CommandCopyPng-$($hSec.Hex)")
-                    $failPngStatus = Wait-For { (Get-Help 'CommandPanelStatus') -like '*未写入剪贴板*' -or (Get-Help 'CommandPanelStatus') -like '*脱敏*不可用*' -or (Get-Help 'CommandPanelStatus') -like '*未生成 PNG*' } 15 'Fail-closed PNG status'
-                    Start-Sleep -Milliseconds 500
-                    $afterFailPng = Get-ClipTextSafe
-                    Assert-Check ($failPngStatus -and $afterFailPng -eq $sentinel -and $badRuleHttpProof -like 'expected-http-error=*') 'b6-failclosed-bad-rules-png-leaves-clipboard-unchanged' $modeUi "Status='$(Get-Help 'CommandPanelStatus')' ClipboardIsSentinel=$($afterFailPng -eq $sentinel) directDaemon=$badRuleHttpProof"
+                    $okFailPng = $false; $pngTrialLog = @()
+                    for ($fp = 1; $fp -le 5 -and -not $okFailPng; $fp++) {
+                        Set-ClipText $sentinel
+                        Start-Sleep -Milliseconds 150
+                        $prePng = Get-ClipTextSafe
+                        if ($prePng -ne $sentinel) { $pngTrialLog += "trial${fp}: external writer before click"; continue }
+                        [void](Invoke-Ctrl "CommandCopyPng-$($hSec.Hex)")
+                        $stPng = ''
+                        $null = Wait-For { $stPng = Get-Help 'CommandPanelStatus'; ($stPng -like '*未写入剪贴板*' -and $stPng -like '*复制脱敏规则*') } 12 'Fail-closed rule PNG status'
+                        $stPng = Get-Help 'CommandPanelStatus'
+                        Start-Sleep -Milliseconds 300
+                        $afterFailPng = Get-ClipTextSafe
+                        $okFailPng = ($stPng -like '*复制脱敏规则*' -and $stPng -like '*未写入剪贴板*' -and $afterFailPng -eq $sentinel -and $badRulesArg)
+                        $pngTrialLog += "trial${fp}: ok=$okFailPng status='$stPng' sentinelAfter=$($afterFailPng -eq $sentinel)"
+                        if (-not $okFailPng) { Start-Sleep -Milliseconds 400 }
+                    }
+                    Assert-Check $okFailPng 'b6-failclosed-bad-rules-png-leaves-clipboard-unchanged' $modeUi ("badRulesDirectOk=$badRulesArg trials=" + ($pngTrialLog -join ' | ') + " directDaemon=$badRuleHttpProof")
                 } finally {
                     $origRules | Set-Content $rulesPath -Encoding utf8
                 }
@@ -1710,20 +1769,14 @@ default_tag_per_minute = 1200
                         Assert-Check $escClosed 'physical-esc-closes-history-overlay' $pMode "Esc closed=$escClosed"
                     }
 
-                    # Per-attempt isolated counter file so guarded retries are strictly idempotent.
+                    # Per-attempt fresh counter file so guarded retries are strictly idempotent; no rm commands.
                     $pCntPath = ''
-                    $baseOk = $false; $reOpened = $false; $grepCmd = ''
+                    $baseOk = $false; $reOpened = $false
                     for ($ca = 1; $ca -le 4 -and -not $baseOk; $ca++) {
                         $pCntPath = "/tmp/b2kbd_${tag}_$ca"
-                        [void](F-Req 'exec' @{ host = 'b2-plain'; command = "rm -f '$pCntPath'; : > '$pCntPath'" })
-                        $grepCmd = "grep -c kbdline '$pCntPath' 2>/dev/null || true"
                         $null = Send-GuardedKeys { $null = Type-LineAtomic "echo kbdline >> $pCntPath" } $true
-                        $null = Wait-For {
-                            $r = F-Req 'exec' @{ host = 'b2-plain'; command = $grepCmd }
-                            return (([string]$r.stdout).Trim() -eq '1')
-                        } 6 "Initial kbd command executed once (attempt $ca)"
-                        $r0 = (F-Req 'exec' @{ host = 'b2-plain'; command = $grepCmd }).stdout
-                        $baseOk = (([string]$r0).Trim() -eq '1')
+                        $null = Wait-For { (Get-RemoteMarkerCount 'b2-plain' $pCntPath 'kbdline') -eq 1 } 6 "Initial kbd command executed once (attempt $ca)"
+                        $baseOk = ((Get-RemoteMarkerCount 'b2-plain' $pCntPath 'kbdline') -eq 1)
                     }
                     Start-Sleep -Milliseconds 800
                     for ($t = 1; $t -le 4 -and -not $reOpened; $t++) {
@@ -1741,16 +1794,11 @@ default_tag_per_minute = 1200
                         $null = Wait-For { (-not (Test-PanelVisible)) -and (Get-Help 'PreviewStatus') -like '*已回填历史*' } 6 'Backfill via physical Enter'
                         $bfNotice = Get-Help 'PreviewStatus'
                         Start-Sleep -Seconds 2
-                        $rcB = (F-Req 'exec' @{ host = 'b2-plain'; command = $grepCmd }).stdout
-                        $cntB = [int](([string]$rcB).Trim())
+                        $cntB = Get-RemoteMarkerCount 'b2-plain' $pCntPath 'kbdline'
                         Assert-Check ($targetIdx -ge 0 -and $navOk -and $cntB -eq 1 -and ($bfNotice -like '*未回车、未执行*')) 'plain-ctrlr-arrows-enter-backfill-zero-exec' $pMode "targetIdx=$targetIdx notice='$bfNotice' remoteCountAfterBackfill=$cntB (expected 1)"
                         [void](Send-GuardedKeys { Send-Vk ([uint16]0x0D) } $false 4) # Physical Enter on terminal (no Ctrl+C clean!)
-                        $null = Wait-For {
-                            $r = F-Req 'exec' @{ host = 'b2-plain'; command = $grepCmd }
-                            return (([string]$r.stdout).Trim() -eq '2')
-                        } 10 'Remote count becomes 2 after physical Enter'
-                        $rcM = (F-Req 'exec' @{ host = 'b2-plain'; command = $grepCmd }).stdout
-                        $afterManual = [int](([string]$rcM).Trim())
+                        $null = Wait-For { (Get-RemoteMarkerCount 'b2-plain' $pCntPath 'kbdline') -eq 2 } 10 'Remote count becomes 2 after physical Enter'
+                        $afterManual = Get-RemoteMarkerCount 'b2-plain' $pCntPath 'kbdline'
                         Assert-Check ($afterManual -eq 2) 'plain-manual-physical-enter-executes-once' $pMode "remoteCount after physical Enter=$afterManual (expected 2, delta=+1)"
                     } else { Add-Result 'plain-ctrlr-arrows-enter-backfill-zero-exec' 'FAIL' $pMode 'Reopen Ctrl+R failed; stale panel state check: ' + (Test-PanelVisible) }
                     Close-Panel
@@ -1766,7 +1814,7 @@ default_tag_per_minute = 1200
                     Open-FixtureHost 'b2-plain'
                     $null = Get-ActivePtyId 'b2-plain'
                     Close-Panel
-                    [void](F-Req 'exec' @{ host = 'b2-plain'; command = "rm -f '$read1OutWsl'" })
+                    # read1OutWsl uses unique run tag and never pre-exists; no rm needed.
                     # Launch raw reader via REAL keyboard so App input estimator tracks command submission (inputContext=0).
                     $startedRaw = $false
                     for ($s = 1; $s -le 3 -and -not $startedRaw; $s++) {
@@ -1809,7 +1857,7 @@ default_tag_per_minute = 1200
                     $null = Close-Panel
                     $shotBefore = Join-Path $outDir 'ime-before-ctrlr.png'
                     $cursorOracleUsed = $false
-                    $togglePlan = @(-1, 5, 3, 0, 5, 3) # -1 = try as-is, then scan-only Shift, LSHIFT, Ctrl+Space, ...
+                    $togglePlan = @(-1, 5, 3, 0, 5) # no Win+Space (opens OS switcher window and steals foreground)
                     for ($t = 1; $t -le $togglePlan.Count; $t++) {
                         $colBefore = 0
                         $null = Send-GuardedKeys {
@@ -1949,6 +1997,10 @@ default_tag_per_minute = 1200
         }
     }
     try {
+        # Fallback: if WSL stdin EOF did not terminate fixture bash read, stop ONLY this run's exact sshd ports.
+        if ($sshPort -and $oscPort) {
+            [void](wsl.exe -d $WslDistro -u root -- bash -c "pkill -f 'sshd.*-p $sshPort ' 2>/dev/null; pkill -f 'sshd.*-p $oscPort ' 2>/dev/null; true" 2>&1)
+        }
         [void](wsl.exe -d $WslDistro -u root -- rm -rf $wslTmp $wslKeyPlain $wslKeyOsc 2>&1)
         # Best-effort cleanup of the two mktemp fixture dirs for this run if trap didn't remove them
         [void](wsl.exe -d $WslDistro -u $SshUser -- bash -c 'rm -rf $HOME/agent2ssh-b2osc.* $HOME/agent2ssh-w3.* 2>/dev/null || true' 2>&1)
