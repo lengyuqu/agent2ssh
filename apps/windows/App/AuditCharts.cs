@@ -7,71 +7,23 @@ namespace Agent2SSHNative;
 /// <summary>One bucket of an audit chart: a label and how many records fell into it.</summary>
 internal sealed record AuditBucket(string Label, int Count);
 
-/// <summary>
-/// PW10 / F64: audit filtering and chart aggregation computed from the records the window already
-/// fetched. `/audit` is capped at 50 rows per query, so the charts describe that window and say so
-/// rather than implying a full history.
-/// </summary>
+/// <summary>Aggregate precisely the rows visible in the audit list.</summary>
 internal static class AuditModel
 {
-    /// <summary>How far back the audit list reaches, matching the daemon's own limit.</summary>
     internal const int QueryLimit = 50;
+    private const int MaximumTimeBuckets = 12;
 
-    /// <summary>
-    /// The filters the audit page offers. An empty field means "no constraint"; `From` is the
-    /// oldest record the window kept.
-    /// </summary>
-    internal sealed record Filter(string Host, string Source, string Decision, string Search,
-        TimeSpan? Window)
+    internal static AuditBucket[] ByTime(AuditEntry[] entries)
     {
-        internal static readonly Filter None = new("", "", "", "", null);
-    }
-
-    internal static AuditEntry[] Apply(AuditEntry[] entries, Filter filter, DateTimeOffset now)
-    {
-        IEnumerable<AuditEntry> query = entries;
-        if (filter.Host.Length > 0)
-            query = query.Where(item => item.Host.Contains(filter.Host, StringComparison.OrdinalIgnoreCase));
-        if (filter.Source.Length > 0)
-            query = query.Where(item => (item.Source ?? "").Contains(filter.Source, StringComparison.OrdinalIgnoreCase));
-        if (filter.Decision.Length > 0)
-            query = query.Where(item => (item.Decision ?? "").Contains(filter.Decision, StringComparison.OrdinalIgnoreCase));
-        if (filter.Search.Length > 0)
-            query = query.Where(item =>
-                item.Command.Contains(filter.Search, StringComparison.OrdinalIgnoreCase) ||
-                (item.OriginalCommand?.Contains(filter.Search, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (item.Reason?.Contains(filter.Search, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (item.ChangeId?.Contains(filter.Search, StringComparison.OrdinalIgnoreCase) ?? false));
-        if (filter.Window is { } window)
-        {
-            var from = now - window;
-            query = query.Where(item => item.Ts >= from);
-        }
-        return query.ToArray();
-    }
-
-    /// <summary>Records per hour over the selected window, oldest first, with empty hours kept.</summary>
-    internal static AuditBucket[] ByHour(AuditEntry[] entries, TimeSpan window, DateTimeOffset now)
-    {
-        int hours = Math.Max(1, (int)Math.Ceiling(window.TotalHours));
-        // 24 points is the widest a compact strip can show without becoming a smear.
-        if (hours > 24) hours = 24;
-        var start = now.AddHours(-hours + 1);
-        var counts = new int[hours];
-        foreach (var entry in entries)
-        {
-            var delta = entry.Ts - start;
-            if (delta < TimeSpan.Zero) continue;
-            int index = (int)delta.TotalHours;
-            if (index >= 0 && index < hours) counts[index]++;
-        }
-        return Enumerable.Range(0, hours)
-            .Select(index => new AuditBucket(start.AddHours(index).ToLocalTime().ToString("HH:00"), counts[index]))
-            .ToArray();
+        if (entries.Length == 0) return [];
+        var window = TimeBuckets(entries);
+        var counts = new int[window.Count];
+        foreach (var entry in entries) counts[window.Index(entry)]++;
+        return counts.Select((count, index) => new AuditBucket(window.Label(index), count)).ToArray();
     }
 
     internal static AuditBucket[] ByRisk(AuditEntry[] entries) =>
-        Group(entries, item => RiskLabel(item.RiskLevel), ordered: true);
+        Group(entries, item => item.RiskUnclassified ? "未经风险分类" : RiskLabel(item.RiskLevel), ordered: true);
 
     internal static AuditBucket[] BySource(AuditEntry[] entries) =>
         Group(entries, item => string.IsNullOrWhiteSpace(item.Source) ? "未标注" : item.Source!);
@@ -79,28 +31,32 @@ internal static class AuditModel
     internal static AuditBucket[] ByDecision(AuditEntry[] entries) =>
         Group(entries, item => DecisionLabel(item.Decision));
 
-    /// <summary>Host × hour heat rows: one row per host, one column per hour, empty hours kept.</summary>
-    internal static (string Host, int[] Counts)[] HostByHour(AuditEntry[] entries, TimeSpan window,
-        DateTimeOffset now)
+    internal static (string Host, int[] Counts)[] HostByTime(AuditEntry[] entries)
     {
-        int hours = Math.Max(1, Math.Min(24, (int)Math.Ceiling(window.TotalHours)));
-        var start = now.AddHours(-hours + 1);
-        return entries
-            .GroupBy(item => item.Host)
-            .OrderBy(group => group.Key, StringComparer.Ordinal)
+        if (entries.Length == 0) return [];
+        var window = TimeBuckets(entries);
+        return entries.GroupBy(item => item.Host).OrderBy(group => group.Key, StringComparer.Ordinal)
             .Select(group =>
             {
-                var counts = new int[hours];
-                foreach (var entry in group)
-                {
-                    var delta = entry.Ts - start;
-                    if (delta < TimeSpan.Zero) continue;
-                    int index = (int)delta.TotalHours;
-                    if (index >= 0 && index < hours) counts[index]++;
-                }
+                var counts = new int[window.Count];
+                foreach (var entry in group) counts[window.Index(entry)]++;
                 return (group.Key, counts);
-            })
-            .ToArray();
+            }).ToArray();
+    }
+
+    private sealed record TimeWindow(DateTimeOffset Start, long StepTicks, int Count)
+    {
+        internal int Index(AuditEntry entry) => (int)((entry.Ts - Start).Ticks / StepTicks);
+        internal string Label(int index) => Start.AddTicks(index * StepTicks).ToLocalTime().ToString("MM-dd HH:mm");
+    }
+
+    private static TimeWindow TimeBuckets(AuditEntry[] entries)
+    {
+        var start = entries.Min(item => item.Ts);
+        var end = entries.Max(item => item.Ts);
+        long ticks = (end - start).Ticks;
+        long step = Math.Max(TimeSpan.TicksPerMinute, ticks / MaximumTimeBuckets + 1);
+        return new TimeWindow(start, step, (int)(ticks / step) + 1);
     }
 
     private static AuditBucket[] Group(AuditEntry[] entries, Func<AuditEntry, string> key, bool ordered = false)
@@ -147,16 +103,10 @@ internal static class AuditModel
         return string.Join("\n", lines);
     }
 
-    /// <summary>
-    /// What the charts are actually drawn from. A trend over 24 hours that only had 50 records
-    /// to work with is not a 24-hour history, and saying so is what keeps the bars honest.
-    /// </summary>
-    internal static string ChartScope(int records, TimeSpan window) =>
-        $"{records} 条记录（单次查询上限 {QueryLimit}）· 时间窗 {(int)window.TotalHours} 小时" +
-        (records >= QueryLimit ? " · 样本已满，更早的记录不在图中" : "");
-
-    /// <summary>The truncation notice the page shows when the 50-row window is full.</summary>
-    internal static string Coverage(int shown, int limit) => shown >= limit
-        ? $"显示最近 {shown} 条（已达单次查询上限 {limit}，更早的记录需缩小时间范围）"
-        : $"显示最近 {shown} 条";
+    internal static string Coverage(int shown, int limit) => shown switch
+    {
+        0 => $"没有匹配的审计记录（单次查询上限 {limit} 条）",
+        _ when shown >= limit => $"显示最近 {shown} 条（已达单次查询上限 {limit}，可缩小条件查找更早的记录）",
+        _ => $"显示 {shown} 条 · 单次查询上限 {limit} 条"
+    };
 }

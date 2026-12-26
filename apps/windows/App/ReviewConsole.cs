@@ -34,13 +34,19 @@ public sealed partial class MainWindow
         internal string? GateMessage;
         internal readonly Queue<Guid> EventOrder = new();
         internal readonly HashSet<Guid> EventIds = new();
-        internal readonly LinkedList<string> Events = new();
+        internal readonly LinkedList<ActivityLine> Events = new();
+        internal readonly ApprovalArrivals Arrivals = new();
+        internal readonly string NotificationInstance = NotificationInstanceKey(client);
         internal int AuditRequest;
+        internal CancellationTokenSource? AuditRead;
+        internal CancellationTokenSource? AuditExport;
+        internal AuditQuery? AppliedAuditQuery;
         internal AuditEntry[]? AuditEntries;
 
         public void Dispose() { cancel.Cancel(); cancel.Dispose(); }
     }
 
+    private sealed record ActivityLine(string Text, DaemonEvent? Event);
     private sealed record ApprovalCard(Approval Approval, Border View, TextBlock Status, Button Approve, Button Reject);
     private readonly Dictionary<Guid, ApprovalCard> cards = new();
     private readonly DispatcherTimer reviewClock = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -106,7 +112,8 @@ public sealed partial class MainWindow
         configRefreshTimer?.Stop();
         review?.Dispose();
         review = null;
-        locatedApprovalId = null;
+        ResetAttention();
+        locatedApprovalId = pendingApprovalLocation = null;
         // The tool windows hold the old daemon client and previews bound to it.
         PlaybooksWindow.InvalidateForDaemonChange();
         ExecutionWindow.CloseIfOpen();
@@ -119,8 +126,12 @@ public sealed partial class MainWindow
         cards.Clear();
         PendingCards.Children.Clear();
         DecidedCards.Children.Clear();
-        AuditRows.Children.Clear();
+        ClearAuditResult();
         AuditStatus.Text = "";
+        AuditExportStatus.Text = "";
+        ApprovalLocateStatus.Text = "";
+        ActivityLocateStatus.Text = "";
+        ActivitySelected.Children.Clear();
         DaemonActivity.Text = "暂无事件";
         GateReason.Text = "";
         RenderReview();
@@ -251,12 +262,15 @@ public sealed partial class MainWindow
             _ => evt.EventType
         };
         AddActivity(connection, Join(evt.Timestamp.ToLocalTime().ToString("HH:mm:ss"), label, evt.Detail("host"),
-            evt.Detail("source"), evt.Detail("id"), evt.Detail("status") is { } status ? DecisionLabel(status.ToLowerInvariant()) : null));
+            evt.Detail("source"), evt.ApprovalId?.ToString("D"), evt.Detail("status") is { } status ?
+                DecisionLabel(status.ToLowerInvariant()) : null), evt);
+        if (evt.EventType is "approval_responded" or "approval_requested" && locatedApprovalId == evt.ApprovalId)
+            RefreshLocatedActivity(connection);
     }
 
-    private void AddActivity(ReviewConnection connection, string line)
+    private void AddActivity(ReviewConnection connection, string line, DaemonEvent? evt = null)
     {
-        connection.Events.AddFirst(line);
+        connection.Events.AddFirst(new ActivityLine(line, evt));
         if (connection.Events.Count > 200) connection.Events.RemoveLast();
         if (ActivityPage.Visibility == Visibility.Visible && ReviewTabs.SelectedIndex == ActivityPaneIndex)
             RenderEvents(connection);
@@ -272,7 +286,7 @@ public sealed partial class MainWindow
         var shown = all.Where(MatchesActivityFilter).ToArray();
         DaemonActivity.Text = all.Length == 0 ? "暂无事件"
             : shown.Length == 0 ? "没有匹配的事件"
-            : string.Join("\n", shown);
+            : string.Join("\n", shown.Select(line => line.Event is { } evt ? $"{line.Text}   ·   事件 {evt.Id:D}" : line.Text));
         if (ActivityFilterSummary == null) return;
         bool filtered = ActivityFilter.Text.Trim().Length > 0 ||
             ActivitySourceFilter.SelectedItem != null || ActivityTypeFilter.SelectedItem != null ||
@@ -282,10 +296,12 @@ public sealed partial class MainWindow
     }
 
     /// <summary>A line matches when the term appears in it and the source/type/attention filters allow it.</summary>
-    private bool MatchesActivityFilter(string line)
+    private bool MatchesActivityFilter(ActivityLine activity)
     {
+        string line = activity.Text;
         string term = ActivityFilter.Text.Trim();
-        if (term.Length > 0 && !line.Contains(term, StringComparison.OrdinalIgnoreCase)) return false;
+        if (term.Length > 0 && !line.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+            !(activity.Event?.Id.ToString("D").Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)) return false;
         if (ActivitySourceFilter.SelectedItem is string source && source.Length > 0 &&
             !line.Contains(source, StringComparison.OrdinalIgnoreCase)) return false;
         if (ActivityTypeFilter.SelectedItem is string type && type.Length > 0 &&
@@ -362,7 +378,14 @@ public sealed partial class MainWindow
                     connection.Snapshot = snapshot;
                     connection.SnapshotError = null;
                     ReconcileWrites(connection, snapshot);
-                    if (changed) RenderCards(snapshot.Approvals);
+                    if (changed)
+                    {
+                        RenderCards(snapshot.Approvals);
+                        RefreshLocatedActivity(connection);
+                    }
+                    ResolveApprovalLocation(connection);
+                    LocateSystemNotification(connection);
+                    NotifyApprovalArrived(connection, snapshot.Approvals);
                     UpdateService();
                 }
                 catch (Exception) when (ct.IsCancellationRequested) { return; }
@@ -370,7 +393,13 @@ public sealed partial class MainWindow
                 catch (Exception ex)
                 {
                     if (!IsCurrentReview(connection)) return;
+                    if (request != connection.Requested) continue;
                     connection.SnapshotError = ex.Message;
+                    if (pendingApprovalLocation != null)
+                    {
+                        pendingApprovalLocation = null;
+                        ApprovalLocateStatus.Text = $"无法核对审批 · {ex.Message}";
+                    }
                 }
                 RenderReview();
                 // An event or completed write arrived after this read started.
@@ -424,14 +453,14 @@ public sealed partial class MainWindow
     private void UpdateCardActions(ReviewConnection? connection)
     {
         var now = DateTimeOffset.UtcNow;
-        int pending = 0;
+        int pending = connection?.Snapshot?.Approvals.Where(item => item.Status == "pending" && item.ExpiresAt > now)
+            .Select(item => item.Id).Distinct().Count() ?? 0;
         foreach (var card in cards.Values)
         {
             var approval = card.Approval;
             if (approval.Status != "pending") continue;
             bool expired = approval.ExpiresAt <= now;
             WriteStage? stage = connection != null && connection.Decisions.TryGetValue(approval.Id, out var write) ? write : null;
-            if (!expired) pending++;
             card.Approve.IsEnabled = card.Reject.IsEnabled = !expired && stage == null && connection?.SnapshotError == null;
             card.Status.Text = stage switch
             {
@@ -459,10 +488,7 @@ public sealed partial class MainWindow
             ResidentPending.Visibility = pending == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         ApprovalHeading.Text = connection?.Snapshot == null ? "待审批" : pending == 0 ? "暂无待审批" : $"待审批 · {pending}";
-        ApprovalHistoryHeading.Visibility = DecidedCards.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        // PW09: raise the attention strip for a new request. It only offers to open the sidebar;
-        // nothing here decides, approves or rejects.
-        if (connection != null) NotifyApprovalArrived(connection, pending);
+
     }
 
     private void RenderCards(Approval[] approvals)
@@ -475,9 +501,18 @@ public sealed partial class MainWindow
         var pending = allPending.Where(MatchesApprovalFilter)
             .OrderBy(item => locatedApprovalId == item.Id ? 0 : 1)
             .ThenBy(item => item.ExpiresAt).ToArray();
-        if (locatedApprovalId is { } located && !allPending.Any(item => item.Id == located))
-            locatedApprovalId = null;
-        var decided = distinct.Where(item => item.Status != "pending").OrderByDescending(item => item.RequestedAt).Take(20);
+        bool today = ApprovalHistoryToday.IsChecked == true;
+        var history = ApprovalHistory.Select(distinct, today, DateTimeOffset.Now, TimeZoneInfo.Local);
+        var enforced = distinct.FirstOrDefault(item => item.Id == locatedApprovalId && item.Status != "pending");
+        var decided = history.Where(MatchesApprovalFilter).ToArray();
+        if (enforced != null && !decided.Any(item => item.Id == enforced.Id))
+            decided = [enforced, .. decided];
+        int historyShown = decided.Length - (enforced != null && !history.Contains(enforced) ? 1 : 0);
+        ApprovalHistoryScope.Text = today
+            ? $"今日收到的已处理请求 · 显示 {historyShown} / {history.Length} 条 · 按本地日期"
+            : $"当前 daemon 保留的已处理请求 · 显示 {historyShown} / {history.Length} 条 · 最新优先";
+        if (enforced != null && !history.Contains(enforced))
+            ApprovalHistoryScope.Text += " · 含一条指定的范围外记录";
         var visible = pending.Concat(decided).ToArray();
         foreach (var id in cards.Keys.Except(visible.Select(item => item.Id)).ToArray()) RemoveCard(id);
         PlaceCards(PendingCards, pending);
@@ -495,9 +530,11 @@ public sealed partial class MainWindow
             bool hit = locatedApprovalId == pair.Key;
             pair.Value.View.BorderBrush = hit ? locatedBorder : null;
             pair.Value.View.BorderThickness = hit ? new Thickness(2) : new Thickness(0);
+            if (!hit) AutomationProperties.SetHelpText(pair.Value.View, "");
         }
         if (locatedApprovalId is { } id && cards.TryGetValue(id, out var card))
         {
+            AutomationProperties.SetHelpText(card.View, "已按请求 ID 定位");
             card.View.StartBringIntoView();
             // Cards were just reordered; scroll again after the layout pass so the selected
             // request is on screen even when two cards overflow the sidebar viewport.
@@ -535,6 +572,8 @@ public sealed partial class MainWindow
     private void ApprovalFilterChanged(object sender, TextChangedEventArgs e)
     {
         locatedApprovalId = null;
+        ApprovalLocateStatus.Text = "";
+        ApprovalRelated.IsEnabled = false;
         if (review?.Snapshot is { } snapshot) RenderCards(snapshot.Approvals);
         else UpdateApprovalFilter(0, 0);
     }
@@ -549,6 +588,7 @@ public sealed partial class MainWindow
         var targets = snapshot.Approvals
             .Where(item => item.Status == "pending" && item.ExpiresAt > DateTimeOffset.UtcNow)
             .Where(MatchesApprovalFilter)
+            .DistinctBy(item => item.Id)
             .OrderBy(item => item.ExpiresAt)
             .ToArray();
         if (targets.Length == 0) return;
@@ -566,9 +606,22 @@ public sealed partial class MainWindow
         int submitted = 0, uncertain = 0, skipped = 0, failed = 0;
         foreach (var target in targets)
         {
-            var current = (await connection.Client.Review(connection.Token)).Approvals
-                .FirstOrDefault(item => item.Id == target.Id);
-            if (current is not { Status: "pending" })
+            if (!IsCurrentReview(connection)) return;
+            Approval? current;
+            try
+            {
+                current = (await connection.Client.Review(connection.Token)).Approvals
+                    .FirstOrDefault(item => item.Id == target.Id);
+            }
+            catch (Exception ex) when (IdentityFailure(ex)) { RediscoverReview(connection); return; }
+            catch (Exception)
+            {
+                if (!IsCurrentReview(connection)) return;
+                failed++;
+                continue;
+            }
+            if (!IsCurrentReview(connection)) return;
+            if (current is not { Status: "pending" } || current.ExpiresAt <= DateTimeOffset.UtcNow)
             {
                 skipped++;
                 continue;
@@ -594,7 +647,7 @@ public sealed partial class MainWindow
         if (skipped > 0) parts.Add($"跳过 {skipped} 项（已被他端决定或不可用）");
         if (failed > 0) parts.Add($"未提交 {failed} 项");
         parts.Add("正在回查");
-        GateNotice.Text = string.Join(" · ", parts);
+        connection.GateMessage = string.Join(" · ", parts);
         RenderReview();
         await ReadReview(connection);
     }
@@ -714,137 +767,6 @@ public sealed partial class MainWindow
         if (ReviewTabs.SelectedIndex == SessionPaneIndex) OnSessionPaneShown();
     }
 
-    private async void RefreshAudit(object sender, RoutedEventArgs e)
-    {
-        if (review is { } connection) await ReadAudit(connection);
-    }
-
-    private async Task ReadAudit(ReviewConnection connection)
-    {
-        int request = ++connection.AuditRequest;
-        var host = AuditHost.Text.Trim();
-        var ct = connection.Token;
-        AuditRows.Children.Clear();
-        AuditStatus.Text = "正在读取审计…";
-        try
-        {
-            var entries = await connection.Client.Audit(host, ct);
-            if (!IsCurrentReview(connection) || connection.AuditRequest != request) return;
-            connection.AuditEntries = entries;
-            RenderAudit(connection, entries, host);
-        }
-        catch (Exception) when (ct.IsCancellationRequested) { }
-        catch (Exception ex) when (IdentityFailure(ex)) { RediscoverReview(connection); }
-        catch (Exception ex)
-        {
-            if (IsCurrentReview(connection) && connection.AuditRequest == request) AuditStatus.Text = $"无法读取审计 · {ex.Message}";
-        }
-    }
-
-    /// <summary>
-    /// PW10: renders the filtered rows and the charts from the same fetched window. The host box
-    /// is a server-side filter (the daemon narrows the query); the rest are applied here.
-    /// </summary>
-    private void RenderAudit(ReviewConnection connection, AuditEntry[] entries, string host)
-    {
-        var filter = new AuditModel.Filter(host, AuditSource.SelectedItem as string ?? "",
-            AuditDecision.SelectedItem as string ?? "", AuditSearch.Text.Trim(), SelectedAuditWindow());
-        var shown = AuditModel.Apply(entries, filter, DateTimeOffset.Now);
-        AuditRows.Children.Clear();
-        foreach (var entry in shown) AuditRows.Children.Add(MakeAuditRow(entry));
-        AuditStatus.Text = Join(
-            host.Length == 0 ? "全部主机" : host,
-            AuditModel.Coverage(entries.Length, AuditModel.QueryLimit),
-            shown.Length == entries.Length ? null : $"筛选后 {shown.Length} 条",
-            $"更新于 {DateTime.Now:HH:mm:ss}");
-        RenderAuditCharts(shown, SelectedAuditWindow());
-    }
-
-    private TimeSpan? SelectedAuditWindow() => (AuditWindow.SelectedItem as string) switch
-    {
-        "24 小时" => TimeSpan.FromHours(24),
-        "7 天" => TimeSpan.FromDays(7),
-        "30 天" => TimeSpan.FromDays(30),
-        _ => null
-    };
-
-    /// <summary>Fills the audit pickers once, from the values the audit records actually carry.</summary>
-    private void PopulateAuditFilters()
-    {
-        if (AuditSource.ItemsSource != null) return;
-        AuditSource.ItemsSource = new[] { "cli", "mcp", "daemon", "native" };
-        AuditDecision.ItemsSource = new[]
-        {
-            "approved", "approved_rewritten", "rejected", "timed_out", "auto_allowed", "blocked"
-        };
-        AuditWindow.ItemsSource = new[] { "24 小时", "7 天", "30 天" };
-        AuditChartRange.ItemsSource = new[] { "24 小时", "7 天", "30 天" };
-        AuditChartRange.SelectedIndex = 0;
-    }
-
-    /// <summary>Redraws the charts for the current filter; called on every filter change.</summary>
-    private void RenderAuditCharts(AuditEntry[] entries, TimeSpan? window)
-    {
-        if (AuditChartTrend == null) return;
-        var range = ((AuditChartRange.SelectedItem as string) switch
-        {
-            "7 天" => TimeSpan.FromDays(7),
-            "30 天" => TimeSpan.FromDays(30),
-            _ => TimeSpan.FromHours(24)
-        });
-        var now = DateTimeOffset.Now;
-        // State the sample behind the bars: a 24-hour axis fed by 50 rows is not a 24-hour history.
-        AuditChartScope.Text = AuditModel.ChartScope(entries.Length, range);
-        AutomationProperties.SetHelpText(AuditChartScope, AuditChartScope.Text);
-        AuditChartTrend.Text = AuditModel.Render(AuditModel.ByHour(entries, range, now));
-        AuditChartRisk.Text = AuditModel.Render(AuditModel.ByRisk(entries), 12);
-        AuditChartSource.Text = AuditModel.Render(AuditModel.BySource(entries), 12);
-        AuditChartDecision.Text = AuditModel.Render(AuditModel.ByDecision(entries), 12);
-        var rows = AuditModel.HostByHour(entries, range, now);
-        AuditChartHostHour.Text = rows.Length == 0 ? "" :
-            "主机 × 小时\n" + string.Join("\n", rows.Select(row =>
-                $"{row.Host,-16} {string.Join(" ", row.Counts.Select(count => count == 0 ? "·" : count.ToString()))}"));
-    }
-
-    private void AuditFilterChanged(object sender, RoutedEventArgs e)
-    {
-        if (review is { AuditEntries: { } entries } connection) RenderAudit(connection, entries, AuditHost.Text.Trim());
-    }
-
-    private void AuditChartRangeChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (review is { AuditEntries: { } entries } connection) RenderAudit(connection, entries, AuditHost.Text.Trim());
-    }
-
-    private Border MakeAuditRow(AuditEntry entry)
-    {
-        var content = new StackPanel { Spacing = 5 };
-        content.Children.Add(Label(Join(entry.Ts.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"), entry.Host, entry.Source,
-            RiskLabel(entry.RiskLevel), entry.RiskUnclassified ? "命令语言未经风险分类" : null), strong: true));
-        content.Children.Add(Label(entry.Command, command: true));
-        content.Children.Add(Label(Join($"授权 · {DecisionLabel(entry.Decision)}", entry.DecidedBy, $"结果 · {ExecutionLabel(entry)}")));
-        if (entry.OriginalCommand is { } original) content.Children.Add(Label($"原始命令 · {original}", command: true));
-        string details = Join(entry.Reason, entry.ChangeId);
-        if (details.Length > 0) content.Children.Add(Label(details));
-        // PW10: the three detail actions. None of them runs anything by itself: replay types the
-        // command into a pane without Enter, and the execution action opens the workbench.
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        var copy = new Button { Content = "复制命令", Padding = new Thickness(8, 3, 8, 3) };
-        AutomationProperties.SetAutomationId(copy, $"AuditCopy-{entry.Ts.ToUnixTimeMilliseconds()}");
-        copy.Click += (_, _) => CopyAuditCommand(entry);
-        var replay = new Button { Content = "在终端重放", Padding = new Thickness(8, 3, 8, 3) };
-        AutomationProperties.SetAutomationId(replay, $"AuditReplay-{entry.Ts.ToUnixTimeMilliseconds()}");
-        replay.Click += (_, _) => ReplayAuditCommand(entry);
-        var execute = new Button { Content = "打开执行…", Padding = new Thickness(8, 3, 8, 3) };
-        AutomationProperties.SetAutomationId(execute, $"AuditExecute-{entry.Ts.ToUnixTimeMilliseconds()}");
-        execute.Click += (_, _) => OpenAuditInExecution(entry);
-        actions.Children.Add(copy);
-        actions.Children.Add(replay);
-        actions.Children.Add(execute);
-        content.Children.Add(actions);
-        return Tile(content);
-    }
-
     private void CopyAuditCommand(AuditEntry entry)
     {
         var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
@@ -924,11 +846,12 @@ public sealed partial class MainWindow
         if (entry.TerminalInput)
         {
             if (entry.Outcome is "blocked" or "error") return "未送入终端";
-            return entry.Outcome == "submitted" || entry.ExitCode == 0 ? "已送入终端" : "终端写入状态未知";
+            return entry.Outcome == "submitted" || (entry.Outcome == null && entry.ExitCode == 0)
+                ? "已送入终端" : "终端写入状态未知";
         }
         if (entry.Outcome == "blocked") return "已拦截";
         if (entry.ExitCode is not { } code) return OutcomeLabel(entry.Outcome);
-        return Join(OutcomeLabel(entry.Outcome ?? (code == 0 ? "success" : "error")), $"退出码 {code}");
+        return OutcomeLabel(entry.Outcome ?? (code == 0 ? "success" : "error"));
     }
 
     private static string OutcomeLabel(string? outcome) => outcome switch
