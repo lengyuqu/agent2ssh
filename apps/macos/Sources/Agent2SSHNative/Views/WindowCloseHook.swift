@@ -117,10 +117,7 @@ struct WindowCloseHook: NSViewRepresentable {
             workspace.dismissCommandPalette?()
             return true
         }
-        if workspace.remoteEditors.isPresented {
-            _ = workspace.remoteEditors.closeActiveFromShortcut()
-            return true
-        }
+        if workspace.remoteEditors.closeActiveFromShortcut() { return true }
         if workspace.tabs.displayed, let active = workspace.terminal {
             workspace.requestClosePane(active)
             return true

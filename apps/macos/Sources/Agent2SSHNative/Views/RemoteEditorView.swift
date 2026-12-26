@@ -45,9 +45,12 @@ struct RemoteEditorView: View {
                 Text(model.name).font(.callout.weight(.semibold)).lineLimit(1)
                 Text(model.host).font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("editor-target-host")
-                Text(L("可编辑")).font(.caption2)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+                if model.isTextEditable {
+                    Text(L("可编辑")).font(.caption2)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+                        .accessibilityIdentifier("editor-editable-badge")
+                }
                 if model.isDirty {
                     Text(L("未保存"))
                         .font(.caption2).foregroundStyle(.orange)
@@ -158,7 +161,7 @@ struct RemoteEditorView: View {
                 if let onPreview, previewAllowed {
                     Button(L("只读预览")) { onPreview() }
                         .accessibilityIdentifier("editor-open-preview")
-                } else if !previewAllowed {
+                } else if !previewAllowed && onDownload != nil {
                     Button(L("只读预览")) {}.disabled(true)
                         .help(L("文件超过 1 MiB 预览上限，只读预览也不显示正文；请下载查看。"))
                 }
@@ -473,7 +476,7 @@ struct RemoteEditorTextPane: NSViewRepresentable {
         textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
                                                        height: CGFloat.greatestFiniteMagnitude)
         applyFont(to: textView)
-        textView.isEditable = model.loaded
+        textView.isEditable = model.isTextEditable
         textView.string = model.text
         textView.setAccessibilityIdentifier("remote-editor-text")
         textView.setAccessibilityRole(.textArea)
@@ -497,7 +500,7 @@ struct RemoteEditorTextPane: NSViewRepresentable {
         textView.transformInsertion = { [weak model] inserted in
             model?.encoding.normalizeInsertedNewlines(inserted) ?? inserted
         }
-        textView.isEditable = model.loaded
+        textView.isEditable = model.isTextEditable
         applyFont(to: textView)
 
         if context.coordinator.lastDocumentRevision != model.documentRevision {

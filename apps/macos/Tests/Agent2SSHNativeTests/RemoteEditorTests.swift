@@ -538,6 +538,7 @@ private func makeDraft(initial: Data,
         model.startLoad()
         await model.waitForLoadForTest()
         #expect(model.openFailure == .capabilityMissing)
+        #expect(!model.isTextEditable)
         #expect(!model.loaded)
         #expect(transport.readCount == 0)
         #expect(transport.writeAttempts == 0)
@@ -554,6 +555,7 @@ private func makeDraft(initial: Data,
             model.startLoad()
             await model.waitForLoadForTest()
             #expect(model.openFailure == expected)
+            #expect(!model.isTextEditable)
             #expect(!model.canSave)
         }
         let missing = FakeEditorTransport(server: FakeEditorServer(bytes: Data()))
@@ -861,6 +863,73 @@ private func makeDraft(initial: Data,
         #expect(store.closeActiveFromShortcut())
         #expect(store.drafts.isEmpty)
         #expect(!store.closeActiveFromShortcut(), "no active draft returns false for F83 fallback")
+    }
+
+    @Test func hiddenEditorDoesNotInterceptCloseOrQueueInvisibleConfirmation() async {
+        let workspace = Workspace()
+        workspace.seedForTest(capabilities: ["sftp.terminal"])
+        let pane = workspace.tabs.insert(Host(name: "poc", host: "127.0.0.1"))
+        let layout = testLayoutPreferences()
+        let store = workspace.remoteEditors
+        let fake = FakeEditorTransport(server: FakeEditorServer(bytes: Data("base".utf8)))
+        let draft = store.registerForTest(target: makeTarget(paneID: pane.id), transport: fake)
+        await draft.waitForLoadForTest()
+        draft.updateText("pending")
+
+        layout.set(.files, shown: false)
+        #expect(store.visibleDraft(in: layout) == nil)
+        #expect(!store.closeActiveFromShortcut(in: layout))
+        layout.set(.files, shown: true)
+        #expect(store.visibleDraft(in: layout) === draft)
+        #expect(!draft.closeConfirmationPending)
+
+        workspace.tabs.displayed = false
+        #expect(!WindowCloseHook.handleCommandW(workspace: workspace))
+        #expect(!draft.closeConfirmationPending)
+        workspace.tabs.displayed = true
+        #expect(store.closeActiveFromShortcut(in: layout))
+        #expect(draft.closeConfirmationPending)
+        draft.cancelClose()
+        workspace.seedForTest(online: false)
+        #expect(!store.closeActiveFromShortcut(in: layout))
+        #expect(!draft.closeConfirmationPending)
+        #expect(draft.text == "pending")
+        #expect(fake.writeAttempts == 0)
+    }
+
+    @Test func lastTabClosureShowsSameDraftOfflineWithoutReopeningOrWriting() async {
+        let workspace = Workspace()
+        let pane = workspace.tabs.insert(Host(name: "poc", host: "127.0.0.1"))
+        let layout = testLayoutPreferences()
+        layout.set(.files, shown: false)
+        let store = workspace.remoteEditors
+        let fake = FakeEditorTransport(server: FakeEditorServer(bytes: Data("base".utf8)))
+        let draft = store.registerForTest(target: makeTarget(paneID: pane.id), transport: fake,
+                                          originAlive: { false })
+        await draft.waitForLoadForTest()
+        draft.updateText("未保存 📝")
+        workspace.removeTerminal(pane)
+        #expect(workspace.tabs.currentTab == nil)
+        #expect(!workspace.supportsTerminalFiles)
+        #expect(store.visibleDraft(in: layout) === draft)
+        #expect(draft.isTextEditable)
+        #expect(!layout.visible(.files))
+        #expect(WindowCloseHook.handleCommandW(workspace: workspace))
+        #expect(draft.closeConfirmationPending)
+        draft.cancelClose()
+        #expect(draft.text == "未保存 📝")
+        #expect(TerminalClosePrompt.summarize(workspace).editorDirtyDrafts == 1)
+        draft.showDiff()
+        #expect(!draft.isTextEditable)
+        #expect(WindowCloseHook.handleCommandW(workspace: workspace))
+        #expect(!draft.diffPresented)
+        #expect(draft.closeConfirmationPending)
+        draft.confirmDiscardAndClose()
+        #expect(store.visibleDraft(in: layout) == nil)
+        #expect(store.drafts.isEmpty)
+        #expect(!WindowCloseHook.handleCommandW(workspace: workspace))
+        #expect(workspace.tabs.sessions.isEmpty)
+        #expect(fake.writeAttempts == 0)
     }
 
     @Test func summarizeFeedsCloseProtectionSummaryWithDraftAndSavingCounts() async throws {

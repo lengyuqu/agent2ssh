@@ -611,7 +611,9 @@ runStep("near-limit-save-over-limit-refused") {
     let reason = try waitEditorTextContains("5 MiB")
     if !reason.contains("5 MiB") { throw StepFailure(description: "over-limit reason did not explain 5 MiB: \(reason.suffix(500))") }
     if isPresent("remote-editor-text") { throw StepFailure(description: "over-limit still exposed editable text view") }
-    if isPresent("editor-save") { throw StepFailure(description: "over-limit view still offers Save") }
+    if isPresent("editor-save") || isPresent("editor-editable-badge") {
+        throw StepFailure(description: "over-limit view still offers Save or claims to be editable")
+    }
     if !reason.contains("下载") { throw StepFailure(description: "over-limit view lost download fallback label") }
     try pressID("editor-close")
     try waitEditorClosed()
@@ -626,7 +628,7 @@ runStep("binary-and-nonutf8-not-editable") {
         if !reason.contains(expectedPart) {
             throw StepFailure(description: "\(file) reason missing '\(expectedPart)': \(reason.suffix(500))")
         }
-        if isPresent("remote-editor-text") || isPresent("editor-save") {
+        if isPresent("remote-editor-text") || isPresent("editor-save") || isPresent("editor-editable-badge") {
             throw StepFailure(description: "\(file) exposed editable surface/save button")
         }
         try pressID("editor-close")
@@ -853,8 +855,17 @@ runStep("draft-survives-collapse-and-page-switch") {
     try pressID("close-files")
     Thread.sleep(forTimeInterval: 0.5)
     if editorIsOpen() { throw StepFailure(description: "editor view still shown after collapsing files") }
+    key(13, flags: .maskCommand)
+    _ = try waitElement("close the visible terminal tab") {
+        string($0, kAXRoleAttribute) == kAXButtonRole &&
+            ["关闭标签页", "Close Tab"].contains(string($0, kAXTitleAttribute))
+    }
+    key(36) // Cancel is the default on the tab confirmation.
     try pressID("toggle-terminal-files")
     try waitEditorOpen(10)
+    if isPresent("editor-close-cancel") {
+        throw StepFailure(description: "⌘W queued a hidden editor confirmation")
+    }
     if try editorText() != "draft across collapse\n" { throw StepFailure(description: "draft lost after collapse/reopen") }
     pressIDIfPresent("page-activity")
     Thread.sleep(forTimeInterval: 0.6)

@@ -84,6 +84,12 @@ struct TerminalPage: View {
                     Divider()
                     standaloneQueueBar(session: active.session, task: active.task)
                 }
+            } else if let draft = workspace.remoteEditors.visibleDraft(in: layout) {
+                // Keep the original text and bound route accessible without opening another SSH session.
+                RemoteEditorView(model: draft, previewAllowed: false, onPreview: nil, onDownload: nil)
+                    .id(draft.id)
+                    .padding(6)
+                    .accessibilityIdentifier("remote-editor-standalone")
             } else {
                 welcome
             }

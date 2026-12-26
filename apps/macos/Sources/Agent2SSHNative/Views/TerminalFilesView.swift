@@ -85,7 +85,7 @@ struct TerminalFilesView: View {
         // The overlay sits above the lists so the selection and scroll offset
         // underneath survive an open/close cycle untouched.
         .overlay {
-            if let request = files.preview.request, !workspace.remoteEditors.isPresented {
+            if let request = files.preview.request, workspace.remoteEditors.activeDraft == nil {
                 ZStack(alignment: .top) {
                     Rectangle().fill(.black.opacity(0.06))
                         .onTapGesture { closePreview() }
@@ -99,7 +99,7 @@ struct TerminalFilesView: View {
                 .transition(.opacity)
                 .accessibilityIdentifier("file-preview-overlay")
             }
-            if let draft = workspace.remoteEditors.activeDraft {
+            if let draft = workspace.remoteEditors.visibleDraft(in: layout) {
                 RemoteEditorView(model: draft,
                                  previewAllowed: editorPreviewAllowed(for: draft),
                                  onPreview: editorPreviewAction(for: draft),
@@ -383,7 +383,7 @@ struct TerminalFilesView: View {
                 .focused($focusedSide, equals: side)
                 .onKeyPress(.space, phases: .down) { key in
                     guard key.modifiers.isEmpty, enabled, !files.preview.isPresented,
-                          !workspace.remoteEditors.isPresented,
+                          workspace.remoteEditors.activeDraft == nil,
                           (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
                     else { return .ignored }
                     openPreview(side)

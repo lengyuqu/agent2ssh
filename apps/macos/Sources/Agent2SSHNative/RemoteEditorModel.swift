@@ -115,6 +115,7 @@ final class RemoteDraftModel: Identifiable {
     // MARK: Derived state
 
     var isSaving: Bool { savePhase == .saving }
+    var isTextEditable: Bool { loaded && !diffPresented }
     var sourcePaneAlive: Bool { originAlive() }
     var instanceCurrent: Bool { transport.isInstanceCurrent(target.revision) }
     var routeCurrent: Bool { transport.isRouteCurrent(target.route) }
@@ -851,7 +852,13 @@ final class RemoteEditorStore {
         activeDraftID.flatMap { drafts[$0] }
     }
 
-    var isPresented: Bool { activeDraft != nil }
+    /// A draft can outlive its drawer, its source tab and the daemon connection.
+    /// Use the same visibility rule for rendering and for the window's ⌘W route.
+    func visibleDraft(in layout: LayoutPreferences) -> RemoteDraftModel? {
+        guard let workspace, workspace.tabs.displayed, let draft = activeDraft else { return nil }
+        if workspace.tabs.currentTab == nil { return draft }
+        return workspace.supportsTerminalFiles && layout.visible(.files) ? draft : nil
+    }
 
     /// Dirty drafts not currently in flight; `savingDraftCount` holds the in-flight
     /// ones so close/quit messaging never counts the same draft twice.
@@ -935,11 +942,10 @@ final class RemoteEditorStore {
         notifyChanged()
     }
 
-    /// ⌘W hook for F83 to call first in `WindowCloseHook.handleCommandW`.
-    /// Returns true only when an editor was presented (and handles its close
-    /// through draft protection), so the SSH pane is left untouched.
-    func closeActiveFromShortcut() -> Bool {
-        guard let active = activeDraft else { return false }
+    func closeActiveFromShortcut(in layout: LayoutPreferences = .shared) -> Bool {
+        guard let active = visibleDraft(in: layout) else { return false }
+        // The confirmation bar lives in the text view, outside the diff.
+        if active.diffPresented { active.dismissDiff() }
         _ = active.requestClose()
         return true
     }
