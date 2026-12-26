@@ -254,8 +254,7 @@ pub(crate) async fn maintain_audit(
                     "Peer audit configuration is unavailable",
                 )
             })?;
-        let confirmed = body.expected_config_dir.canonicalize().ok();
-        if confirmed.as_ref() != Some(&configured) {
+        if body.expected_config_dir != configured {
             return Err(coded(
                 StatusCode::CONFLICT,
                 "remote_audit_target_changed",

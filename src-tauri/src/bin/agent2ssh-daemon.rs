@@ -2179,6 +2179,7 @@ struct HostImportBody {
 async fn import_config(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     bytes: Bytes,
 ) -> Result<Json<Vec<HostProfile>>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -2197,6 +2198,25 @@ async fn import_config(
                 )
             })?
             .path
+    };
+    let path = if path.is_none() && headers.contains_key(remote_workflow::INSTANCE_HEADER) {
+        let file = dirs::home_dir()
+            .ok_or_else(|| {
+                err(
+                    StatusCode::BAD_REQUEST,
+                    "Peer home directory is unavailable",
+                )
+            })?
+            .join(".ssh")
+            .join("config");
+        Some(file.into_os_string().into_string().map_err(|_| {
+            err(
+                StatusCode::BAD_REQUEST,
+                "Peer default SSH config path is not representable",
+            )
+        })?)
+    } else {
+        path
     };
     if let Some(path) = path.as_deref() {
         if path.trim().is_empty() || !std::path::Path::new(path).is_absolute() {
@@ -9967,6 +9987,7 @@ async fn main() -> anyhow::Result<()> {
             "/remote-workflow/{alias}/{registry}/{instance}/{*operation}",
             get(remote_workflow::dispatch)
                 .post(remote_workflow::dispatch)
+                .put(remote_workflow::dispatch)
                 .delete(remote_workflow::dispatch)
                 .layer(axum::extract::DefaultBodyLimit::max(
                     remote_workflow::WIRE_LIMIT,
