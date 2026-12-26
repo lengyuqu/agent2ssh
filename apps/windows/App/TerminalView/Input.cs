@@ -164,6 +164,8 @@ public sealed partial class MainWindow
     private async void OnKey(object sender, KeyRoutedEventArgs e)
     {
         bool ctrl = Held(VirtualKey.Control), shift = Held(VirtualKey.Shift), alt = Held(VirtualKey.Menu);
+        bool previewFocused = PreviewOwnsKeyboard();
+        if (previewFocused && previewFindComposing) return;
         // PW25 / PW18: the command palette and the settings overlay are reachable in every
         // layout mode, including when every rail and toolbar has been collapsed.
         if (PaletteKey(e.Key, ctrl, shift, alt, e.KeyStatus.WasKeyDown)) { e.Handled = true; return; }
@@ -199,6 +201,11 @@ public sealed partial class MainWindow
             if (CommandPanelPreviewKey(e, ctrl, shift, alt)) e.Handled = true;
             return;
         }
+        if (previewFocused && HandlePreviewKey(e.Key, ctrl, shift, alt))
+        {
+            e.Handled = true;
+            return;
+        }
         if (ctrl && !alt && !shift && e.Key == VirtualKey.R)
         {
             bool alternate = terminal == null || frame?.Alternate == true || terminal.GetData<int>(6) == 1;
@@ -223,9 +230,7 @@ public sealed partial class MainWindow
         }
         if (e.Key == VirtualKey.Escape && !composing && !hostSearchComposing && !closeDialog && !editDialogOpen && gateDialog == null)
         {
-            // Esc unwinds the file preview first, then the temporary layout preview; a bare Esc
-            // still reaches the terminal.
-            if (PreviewKeyEscape()) { e.Handled = true; return; }
+            // A bare Esc still reaches the terminal after any temporary layout preview.
             if (DismissWorkspaceOverlay()) { e.Handled = true; return; }
         }
         if (ctrl && alt && !shift && !remotePage && currentPane?.Group.Layout is PaneBranch &&

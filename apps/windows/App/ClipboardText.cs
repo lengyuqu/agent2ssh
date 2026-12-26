@@ -14,11 +14,11 @@ public sealed partial class MainWindow
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern uint GetClipboardSequenceNumber();
 
-    // Used only for the command palette and local preview selections. Terminal output
+    // Used only for the command palette and file preview selections. Terminal output
     // and command blocks retain their separate redaction and clipboard checks.
-    private static async Task<uint?> PublishClipboardText(string text, Func<bool> current)
+    private static async Task<uint?> PublishClipboardText(string text, Func<bool> current, uint? expectedSequence = null)
     {
-        uint sequence = GetClipboardSequenceNumber();
+        uint sequence = expectedSequence ?? GetClipboardSequenceNumber();
         // Defer until the key or RichEdit copy event has returned. The control may still own the clipboard.
         await Task.Yield();
         if (!current()) return null;
