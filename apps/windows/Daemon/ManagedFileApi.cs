@@ -8,6 +8,14 @@ using System.Threading.Tasks;
 
 namespace Agent2SSHNative;
 
+/// <summary>File-name rules shared by the daemon API layer and the WinUI workspace, so the
+/// shared-core live harness compiles without pulling the whole App UI.</summary>
+internal static class ManagedFileNames
+{
+    internal static bool IsRemoteName(string name) =>
+        name.Length > 0 && name is not ("." or "..") && !name.Contains('/') && !name.Any(char.IsControl);
+}
+
 /// <summary>One entry of a remote directory page (`POST /sftp/entries`). `file_type` is the
 /// daemon's SFTP attribute vocabulary: directory / file / symlink / fifo / character device /
 /// block device / socket / unknown.</summary>
@@ -82,7 +90,7 @@ internal sealed partial class DaemonClient
             expectedTotal = page.Total;
             foreach (var entry in page.Entries)
             {
-                if (!WindowsTerminalFiles.IsRemoteName(entry.Name) || !seen.Add(entry.Name))
+                if (!ManagedFileNames.IsRemoteName(entry.Name) || !seen.Add(entry.Name))
                     throw new IOException("目录内容已变化，请重新预览。");
                 entries.Add(entry.ToFileEntry());
             }
