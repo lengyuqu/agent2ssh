@@ -300,6 +300,7 @@ struct AuditView: View {
                         .accessibilityIdentifier("audit-clear-local-filters")
                 }
                 .font(.caption2).foregroundStyle(.secondary)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("audit-local-scope")
             }
             Text(exportSummary(matched: matches.count, shown: rows.count, selected: selected.count))

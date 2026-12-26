@@ -444,8 +444,11 @@ class AuditProxy:
                 return
             upstream = socket.create_connection(self.upstream, timeout=10)
             upstream.sendall(self._forward_request(method, path, headers, body))
-            upstream.setblocking(False)
-            client.setblocking(False)
+            # select() indicates a readable source, not that the other socket
+            # can accept the entire next chunk. Let sendall wait for backpressure
+            # on a 5,000-row response instead of dropping a partial response.
+            upstream.settimeout(30)
+            client.settimeout(30)
             deadline = time.time() + 300
             while time.time() < deadline:
                 read, _, _ = select.select([upstream, client], [], [], 1.0)

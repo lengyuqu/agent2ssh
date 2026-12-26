@@ -146,8 +146,10 @@ struct PM13AuditLiveTests {
         #expect(!workspace.review.auditReachedLimit)
         workspace.queryAudit(AuditQuery(host: "volume", range: .month))
         try await wait("30d volume sample") {
-            workspace.review.auditSampleQuery?.range == .month && !workspace.review.auditLoading
+            !workspace.review.auditLoading
         }
+        try #require(workspace.review.auditError == nil)
+        try #require(workspace.review.auditSampleQuery?.range == .month)
         #expect(workspace.review.audit.map(\.id) == volumeIDs)
         #expect(workspace.review.audit.count == 5_000)
         #expect(workspace.review.auditReachedLimit)
