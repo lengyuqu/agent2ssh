@@ -4298,3 +4298,4 @@
 "请更新连接两端的 daemon 后使用远程自动化、会话和审阅。" = "Update both daemons to use remote automation, sessions, and review.";
 "当前远程登记或令牌的访问范围受限；自动化、会话和审阅需要完整服务访问权限。" = "The registration or token has limited access. Automation, sessions, and review require full service access.";
 "从远程服务「%@」删除片段。" = "Delete the snippet from remote service “%@”.";
+"重新连接将打开一个新终端。" = "Reconnecting opens a new terminal.";

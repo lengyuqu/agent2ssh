@@ -82,6 +82,27 @@ private struct TerminalSplitPane: View {
                 }
         }
         .overlay {
+            if grouped && session.recoveryIntent != nil {
+                VStack(spacing: 5) {
+                    Text(L("已恢复离线布局"))
+                        .font(.callout).foregroundStyle(.secondary)
+                    if workspace.canReconnectRestoredPane(session) {
+                        Button(L("重新连接")) {
+                            workspace.openTerminal(for: session.host, reopening: session)
+                        }
+                        .accessibilityIdentifier("work-recovery-reconnect")
+                        .help(L("重新连接将打开一个新终端。"))
+                    } else {
+                        Text(L("原主机或服务已变化，无法重新连接恢复的窗格。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding(8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .overlay {
             if grouped && active {
                 Rectangle().strokeBorder(Color.accentColor.opacity(0.9), lineWidth: 1)
                     .allowsHitTesting(false)

@@ -103,6 +103,7 @@ struct WorkRecoveryTests {
         #expect(restored.tabs.live.isEmpty)
         #expect(restored.tabs.sessions.allSatisfy { $0.isClosed && $0.terminalId == nil && $0.commandHistory.isEmpty })
         let pane = try #require(restored.tabs.current)
+        #expect(pane.address == L("离线"))
         #expect(restored.canReconnectRestoredPane(pane))
         restored.seedForTest(hosts: [.init(name: "target", host: "127.0.0.1", port: 29998)])
         #expect(!restored.canReconnectRestoredPane(pane))

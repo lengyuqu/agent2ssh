@@ -49,9 +49,16 @@ struct RemoteNonFileTests {
             let sent = try await remote.post(SessionWriteAck.self, path + "/write",
                                              body: SessionWriteBody(input: line + "\n"), revision: revision)
             #expect(sent.ok)
-            try await Task.sleep(for: .milliseconds(350))
-            let output = try await remote.getConsuming(SessionRead.self, path + "/read", revision: revision)
-            #expect(output.output.contains("m6-swift-peer"))
+            // Login output and command echo can arrive in earlier reads.
+            // Keep the write single-shot and accumulate split PTY frames.
+            let deadline = ContinuousClock.now + .seconds(10)
+            var text = ""
+            while !text.contains("m6-swift-peer") && ContinuousClock.now < deadline {
+                let page = try await remote.getConsuming(SessionRead.self, path + "/read", revision: revision)
+                text += page.output
+                if page.output.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+            }
+            #expect(text.components(separatedBy: "m6-swift-peer").count == 2)
             let next = try await remote.getConsuming(SessionRead.self, path + "/read", revision: revision)
             #expect(!next.output.contains("m6-swift-peer"))
 

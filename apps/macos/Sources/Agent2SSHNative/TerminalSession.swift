@@ -19,7 +19,9 @@ final class TerminalSession: Identifiable {
 
     var host: String { profile.name }
     var title: String { number == 1 ? host : "\(host) · \(number)" }
-    var address: String { profile.address }
+    // Offline layout records carry only the original alias and route digest.
+    // Never present the placeholder profile's default port as a real endpoint.
+    var address: String { recoveryIntent == nil ? profile.address : L("离线") }
     func matches(_ host: Host) -> Bool {
         recoveryIntent == nil && !host.changesConnection(from: profile)
     }
