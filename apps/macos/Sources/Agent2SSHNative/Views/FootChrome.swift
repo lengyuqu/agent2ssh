@@ -36,7 +36,7 @@ struct FootChrome: View {
                 Spacer(minLength: 5)
                 if let (session, task) = transfers.first { transferCount(session, task) }
                 service
-                if let incident = workspace.recovery.latest {
+                if workspace.recovery.latest != nil || workspace.recovery.runs.pending {
                     Button {
                         workspace.settingsSection = .diagnostics
                         openSettings()
@@ -45,7 +45,8 @@ struct FootChrome: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.orange)
-                    .help(incident.kind.title)
+                    .help(workspace.recovery.runs.pending ? L("上次运行异常中断")
+                          : workspace.recovery.latest?.kind.title ?? L("恢复诊断"))
                     .accessibilityIdentifier("open-recovery-diagnostics")
                 }
                 if let gate = workspace.gate {

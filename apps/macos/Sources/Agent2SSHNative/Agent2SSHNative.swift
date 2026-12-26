@@ -53,6 +53,8 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
         started = true
         statusItem = LifecycleStatusItem(lifecycle: self)
         workspace.recovery.begin(directory: workspace.diagnostics.directory)
+        workspace.recovery.beginApplicationDiagnostics(directory: workspace.diagnostics.directory,
+                                                       bundleID: Bundle.main.bundleIdentifier)
         workspace.start()
         NativeUpdater.shared.start { [weak self] completion in
             guard let self else { completion(false); return }

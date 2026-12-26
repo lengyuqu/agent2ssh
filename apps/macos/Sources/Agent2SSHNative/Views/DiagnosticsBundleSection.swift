@@ -60,7 +60,8 @@ struct DiagnosticsBundleSection: View {
             healthVerified: workspace.available, streamOnline: workspace.eventStreamOnline,
             hostCount: workspace.hostsLoaded ? workspace.hosts.count : nil,
             pendingApprovals: workspace.review.approvalTime == nil ? nil : workspace.approvals.count,
-            recovery: workspace.recovery.latest)
+            recovery: workspace.recovery.latest,
+            fault: NativeFaultSummary(interruption: workspace.recovery.runs.interruption, issue: nil))
     }
 
     private func preview(_ bundle: DiagnosticBundle) -> some View {
@@ -74,6 +75,15 @@ struct DiagnosticsBundleSection: View {
             Text(L("daemon \(runtime.daemonVersion ?? "—") · PID \(runtime.daemonPID.map(String.init) ?? "—") · \(health)"))
             Text(L("客户端实例 \(runtime.clientDaemonRevision?.uuidString ?? "—") · 事件流 \(stream)"))
                 .textSelection(.enabled)
+            if let fault = runtime.fault, fault.previousRun != nil {
+                Text(fault.previousRun?.systemCrashEvidence != nil
+                     ? L("附有已匹配的 macOS 崩溃证据") : L("附有上次运行中断摘要"))
+                    .accessibilityIdentifier("diag-bundle-fault-summary")
+            }
+            if bundle.telemetry != nil {
+                Text(L("附有本机统计计数"))
+                    .accessibilityIdentifier("diag-bundle-telemetry")
+            }
             ForEach(bundle.files) { report in
                 fileRow(report)
             }
