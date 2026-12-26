@@ -2079,6 +2079,7 @@
                                         AutomationProperties.AutomationId="WorkspaceDaemonJobs"/>
                             </Grid>
                             <ScrollViewer Grid.Row="1" MaxHeight="260" VerticalScrollBarVisibility="Auto"
+                                          AutomationProperties.AutomationId="WorkspaceQueueScroll"
                                           HorizontalScrollBarVisibility="Disabled">
                                 <StackPanel Spacing="6">
                                     <TextBlock x:Name="WorkspaceQueueEmpty" Text="暂无传输记录"/>

@@ -115,7 +115,8 @@ function Api([string]$Path, [string]$Method = 'Get', $Body = $null) {
         $request.ContentType = 'application/json'
         $request.Body = $Body | ConvertTo-Json -Depth 10 -Compress
     }
-    Invoke-RestMethod @request
+    $response = Invoke-RestMethod @request
+    $response
 }
 function Rule-Hosts([string]$Mode, [int]$Status = 200, [int]$Seconds = 0) {
     $body = @{ op = 'set'; rules = @{ '/hosts' = @{
@@ -297,6 +298,14 @@ function By-Prefix($Root, [string]$Prefix) {
         $Root.FindAll($scope, [Windows.Automation.Condition]::TrueCondition) |
             Where-Object { $_.Current.AutomationId -like "$Prefix*" } | Select-Object -First 1
     }
+}
+function Show-QueueAction([string]$Id) {
+    if (Visible $Id) { return }
+    $scroll = (UI WorkspaceQueueScroll).GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+    if ($scroll.Current.VerticallyScrollable) {
+        $scroll.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, 100)
+    }
+    Wait-For { Visible $Id } "visible queue action $Id"
 }
 function Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Remote-Sha([string]$Container, [string]$Path) {
@@ -508,6 +517,7 @@ ttl_secs = 45
     $managedCard = By-Prefix (UI WorkspaceTransferQueue) 'WorkspaceManagedDetail_'
     $managedBatch = $managedCard.Current.AutomationId -replace '^WorkspaceManagedDetail_', ''
     Assert-Workspace ($managedCard.Current.Name -like "*$ptyA*" -and $managedCard.Current.Name -like '*b4-alpha*') 'Managed detail lost origin or target'
+    Show-QueueAction "WorkspaceManagedLocate_$managedBatch"
     Click "WorkspaceManagedLocate_$managedBatch"
     Wait-For { Visible "BatchSummary_$managedBatch" } 'exact managed detail'
     $row = (UI "BatchRows_$managedBatch").FindAll($scope,[Windows.Automation.Condition]::TrueCondition) |
