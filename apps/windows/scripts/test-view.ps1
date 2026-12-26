@@ -551,8 +551,12 @@ function Test-Review {
             $newPid = (Review-Get 'health').pid
             if ($oldPid -eq $newPid) { throw 'Fixture daemon PID did not change' }
             Invoke-Button ReviewDiscover
-            Wait-Review { (Get-Label ReviewConnectionStatus) -like "daemon $newPid*事件流在线*" } 'Rediscovered restarted daemon' 25
+            # Switching pages dismisses the narrow review overlay. Verify the visible
+            # page first, then explicitly reopen the sidebar before exercising Gate.
+            Wait-Review { (Get-Label ActivityConnectionStatus) -like "daemon $newPid*事件流在线*" } 'Rediscovered restarted daemon' 25
             if ((Get-Label DaemonActivity) -like '*事件流已恢复*事件流中断*') { throw 'Old instance activity leaked into new instance' }
+            Invoke-Button ApprovalsTab
+            Wait-Review { (Get-Label ReviewConnectionStatus) -like "daemon $newPid*事件流在线*" } 'Review sidebar bound to restarted daemon'
             Write-Host 'PASS daemon restart and clean rediscovery'
 
             # WA04 C4: daemon applied the write, reply delayed past the 20 s client timeout. Must not
