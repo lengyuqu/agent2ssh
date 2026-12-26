@@ -94,6 +94,7 @@ struct RemoteWorkflowView: View {
     let workflow: RemoteWorkflowStore
     @Bindable var layout: LayoutPreferences
     @State private var page: Page = .terminal
+    @State private var operationDetails: OperationDetailsDestination?
     @State private var auditPrefill: AuditPrefill?
 
     private enum Page { case terminal, tasks, sessions, tunnels, audit, approvals }
@@ -134,6 +135,7 @@ struct RemoteWorkflowView: View {
         }
         .background(NativeAppColors.canvas)
         .modifier(FileDraftRecoveryPresentation(store: workspace.remoteEditors))
+        .sheet(item: $operationDetails) { $0.view(in: workspace) }
         .confirmationDialog(L("插入多行片段「\(workspace.pendingSnippet?.snippet.name ?? "")」？"),
                             isPresented: Binding(get: { workspace.pendingSnippet != nil },
                                                  set: { if !$0 { workspace.cancelSnippet() } }),
@@ -188,6 +190,21 @@ struct RemoteWorkflowView: View {
             Button(L("后台执行"), systemImage: "list.bullet.rectangle") { page = .tasks }
                 .disabled(!workspace.hasSharedCapability("exec.tasks"))
                 .accessibilityIdentifier("remote-workflow-tasks")
+            Menu {
+                Button(L("命令风险检查")) {
+                    operationDetails = .risk(command: nil, host: workspace.selected)
+                }
+                .disabled(!workspace.available)
+                .accessibilityIdentifier("remote-workflow-risk-check")
+                Button(L("远端文件属性")) {
+                    operationDetails = .file(host: nil, path: nil)
+                }
+                .disabled(!McpPaletteCondition.fileProperties.availability(in: workspace).isEnabled)
+                .accessibilityIdentifier("remote-workflow-file-properties")
+            } label: {
+                Label(L("更多操作"), systemImage: "ellipsis.circle")
+            }
+            .accessibilityIdentifier("remote-workflow-inspections")
             Spacer()
             Button(L("刷新"), systemImage: "arrow.clockwise") {
                 Task { await workflow.refreshActive() }

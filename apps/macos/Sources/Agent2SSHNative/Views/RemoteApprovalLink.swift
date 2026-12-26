@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A remote operation can be waiting while its own sheet is on screen.
+/// An operation can be waiting while its own sheet is on screen.
 struct RemoteApprovalLink: View {
     let workspace: Workspace
     @State private var presented = false
@@ -10,7 +10,7 @@ struct RemoteApprovalLink: View {
             workspace.refreshApprovals()
             presented = true
         }
-        .disabled(!workspace.available || !workspace.remoteOperationsSupported)
+        .disabled(!workspace.available || (workspace.remoteServiceName != nil && !workspace.remoteOperationsSupported))
         .accessibilityIdentifier("remote-workflow-modal-approvals")
         .sheet(isPresented: $presented) {
             VStack(spacing: 5) {

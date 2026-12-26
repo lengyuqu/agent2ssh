@@ -149,6 +149,7 @@ struct MainWindow: View {
     @State private var layout = LayoutPreferences.shared
     @State private var page = ConsolePage.terminal
     @State private var hostAction: HostAction?
+    @State private var operationDetails: OperationDetailsDestination?
     @State private var paletteOpen = false
     /// PM25 command palette. A separate boolean from the layout palette: the
     /// two overlays have different shortcuts and different lifetimes.
@@ -256,6 +257,7 @@ struct MainWindow: View {
 
     private var sheetsChrome: some View {
         windowChrome
+            .sheet(item: $operationDetails) { $0.view(in: workspace) }
             .sheet(item: $hostAction) { item in
                 switch item {
                 case .create: HostEditor(workspace: workspace, original: nil)
@@ -663,6 +665,20 @@ struct MainWindow: View {
                                                          canDockApproval: canDockApproval,
                                                          forceOverlay: false)
             workspace.locateRequest = LocateRequest(target: .approval(id), revision: workspace.hostRevision)
+        case .approvalQueue:
+            overlays.revealApprovalsOverlayForNavigation(layout: layout,
+                                                         canDockApproval: canDockApproval,
+                                                         forceOverlay: false)
+        case .riskCheck(let command, let host):
+            operationDetails = .risk(command: command, host: host)
+        case .fileProperties(let host, let path):
+            operationDetails = .file(host: host, path: path)
+        case .snippetRun(let snippet):
+            guard workspace.snippets.snippets.contains(snippet), workspace.supportsShared("snippets.params") else {
+                workspace.noteAction(L("该命令片段已不存在。"))
+                return
+            }
+            operationDetails = .snippet(snippet)
         case .openExecution(let host):
             workspace.execution.launch(host: host)
         case .openPlaybooks:

@@ -277,12 +277,8 @@ struct PM25PaletteTests {
         let command = try #require(PaletteModel.mcpCommands(query: ">ssh_exec").first { $0.id == "mcp:ssh_exec" })
         #expect(command.destination == .openExecution(host: nil))
         #expect(command.isEnabled)
-        // Tools without a native counterpart are explicitly disabled with a reason.
-        for (tool, fragment) in [("ssh_approval_respond", "审批"), ("ssh_remove_host", "删除主机")] {
-            let command = try #require(PaletteModel.mcpCommands(query: ">" + tool).first { $0.id == "mcp:\(tool)" })
-            #expect(!command.isEnabled, "\(tool) 不应伪装为已实现")
-            #expect(command.availability.reason?.contains(fragment) == true)
-        }
+        #expect(McpPaletteDirectory.entry(named: "ssh_approval_respond")?.destination == .approvalRequest)
+        #expect(McpPaletteDirectory.entry(named: "ssh_remove_host")?.destination == .removeHost)
         // Selecting an MCP command never includes invoke/call in its destination type.
         let source = try String(contentsOf: sourceURL("Views/CommandPalette.swift"), encoding: .utf8)
         #expect(source.contains("onChoose(command.destination)"))
@@ -397,7 +393,7 @@ struct PM25PaletteTests {
         #expect(rows["ssh_sftp_read"]?.availability.reason?.contains("sftp.content") == true)
         #expect(rows["ssh_snippet_run"]?.isEnabled == true)
         #expect(rows["ssh_snippet_run"]?.destination == .settings(.snippets))
-        #expect(rows["ssh_snippet_run"]?.detail.contains("一台主机") == true)
+        #expect(rows["ssh_snippet_run"]?.detail.contains("选择执行主机") == true)
         #expect(rows["ssh_sftp_file"]?.availability.reason?.contains("终端窗格") == true)
         #expect(McpPaletteDirectory.entry(named: "ssh_sftp_file")?.note.contains("SHA-256") == true)
         let advanced = Workspace()
@@ -419,6 +415,26 @@ struct PM25PaletteTests {
             PaletteModel.mcpCommands(query: ">", workspace: richer).map { ($0.title, $0) })
         #expect(richerRows["ssh_task_start_multi"]?.isEnabled == true)
         #expect(richerRows["ssh_sftp_read"]?.isEnabled == true, "完整 Base64 读取无需终端窗格")
+    }
+
+    @Test func mcpInspectionArgumentsAndDestructiveOperationsOnlyLocate() {
+        let ws = Workspace(daemon: nil)
+        let host = paletteHost("app server", address: "127.0.0.1")
+        ws.seedForTest(hosts: [host], capabilities: ["hosts.write", "sftp.metadata"])
+        ws.selected = host.name
+        func row(_ query: String) -> PaletteCommand? {
+            PaletteModel.mcpCommands(query: ">" + query, workspace: ws).first
+        }
+        #expect(row("ssh_risk_check printf '%s' test")?.destination
+                == .riskCheck(command: "printf '%s' test", host: host.name))
+        #expect(row("ssh_sftp_stat /tmp/report 01.txt")?.destination
+                == .fileProperties(host: host.name, path: "/tmp/report 01.txt"))
+        #expect(row("ssh_connect app server")?.destination == .hostLocate(host.name))
+        #expect(row("ssh_disconnect app server")?.destination == .hostLocate(host.name))
+        #expect(row("ssh_remove_host app server")?.destination == .hostLocate(host.name))
+        #expect(row("ssh_remove_host missing")?.isEnabled == false)
+        #expect(row("ssh_approval_respond")?.destination == .approvalQueue)
+        #expect(row("ssh_approval_respond missing")?.isEnabled == false)
     }
 
     @Test func mcpPaletteHasNoSideEffectDestinations() throws {
