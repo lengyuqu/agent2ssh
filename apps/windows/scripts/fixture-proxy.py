@@ -112,11 +112,12 @@ def force_reset(handler):
         sock.shutdown(socket.SHUT_RDWR)
     except OSError:
         pass
-    for stream in (handler.rfile, handler.wfile):
-        try:
-            stream.close()
-        except Exception:
-            pass
+    # BaseHTTPRequestHandler flushes its unbuffered wfile after do_POST.
+    # Closing it here raises ValueError after the intended socket failure.
+    try:
+        handler.rfile.close()
+    except OSError:
+        pass
     try:
         sock.close()
     except OSError:
@@ -126,6 +127,13 @@ def force_reset(handler):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            # A canceled read or a closed WinUI window can end a keep-alive connection.
+            self.close_connection = True
 
     def log_message(self, fmt, *args):
         pass

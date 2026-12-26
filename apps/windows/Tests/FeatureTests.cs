@@ -796,6 +796,13 @@ internal static class FeatureTests
             CommandPaletteModel.RouteForTool("containers_start_service").Id);
 
         var builtIn = CommandPaletteModel.BuiltIn;
+        foreach (var (query, route) in new[] { ("overview 概览", "nav-overview"), ("拓扑 graph", "nav-topology") })
+        {
+            var hits = CommandPaletteModel.Filter(builtIn, query);
+            Check(hits.Count > 0 && hits[0].Id == route, $"mixed-language navigation: {route}");
+            Check(CommandPaletteModel.Filter(builtIn, ">" + query).All(hit => hit.Id != route),
+                $"tools-only search must not return {route}");
+        }
         foreach (string id in new[] { "nav-terminal", "nav-approvals", "nav-tunnels", "nav-sessions",
                      "nav-containers", "nav-snippets", "nav-agent",
                      "settings-config", "settings-algo", "settings-redact", "settings-webhook", "settings-highlight",

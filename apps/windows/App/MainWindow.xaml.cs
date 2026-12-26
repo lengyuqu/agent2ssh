@@ -66,6 +66,7 @@ public sealed partial class MainWindow : Window
         Search.TextCompositionEnded += (_, _) => hostSearchComposing = false;
         Search.LostFocus += (_, _) => hostSearchComposing = false;
         BindPalette();
+        OverviewTopologyRequested = OpenTopology;
         BindRemote();
         BindOverview();
         BindCommandPanels();

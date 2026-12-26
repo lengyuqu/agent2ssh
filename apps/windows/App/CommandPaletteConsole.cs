@@ -475,6 +475,8 @@ public sealed partial class MainWindow
         {
             case "nav-terminal": Page(TerminalPage); break;
             case "nav-activity": ShowActivity(this, new RoutedEventArgs()); break;
+            case "nav-overview": ShowOverview(); break;
+            case "nav-topology": OpenTopology(); break;
             case "nav-approvals": ShowApprovals(this, new RoutedEventArgs()); break;
             case "nav-management": ShowManagement(this, new RoutedEventArgs()); break;
             case "nav-audit":

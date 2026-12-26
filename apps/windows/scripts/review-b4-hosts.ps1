@@ -5,7 +5,7 @@ Run on the interactive Windows desktop with pwsh -STA -File review-b4-hosts.ps1
 Starts two loopback-only Docker OpenSSH fixtures and one isolated daemon.
 #>
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory)
+param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory, [switch]$B5Cross)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -328,6 +328,10 @@ try {
     Start-App
     Ensure-Sidebar
     Wait-Until { (Host-Row 'prod-api') -and (Visible 'HostGroup-alpha') } 'Initial fixture inventory did not render'
+    if ($B5Cross) {
+        & "$PSScriptRoot/review-b5-cross.ps1"
+        return
+    }
     Set-Value Search '预发分组 stage-'
     Expect-Matches 2
     Wait-Until { (Host-Row 'stage-api') -and (Host-Row 'stage-worker') } 'Multiword search did not match both stage aliases'

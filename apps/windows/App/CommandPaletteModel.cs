@@ -74,6 +74,8 @@ internal static class CommandPaletteModel
     [
         new("nav-terminal", "终端", "返回终端页与当前窗格", "页面", "terminal 终端 首页 返回"),
         new("nav-activity", "活动", "活动事件页", "页面", "activity 活动 事件"),
+        new("nav-overview", "活动概览", "主机、审批、异常与最近执行", "页面", "overview dashboard 活动概览 摘要"),
+        new("nav-topology", "连接拓扑", "查看主机、跳板、代理与隧道关系", "页面", "topology graph 连接拓扑 跳板"),
         new("nav-approvals", "审批", "打开审批侧栏，定位待审批请求", "页面", "approval 审批 待审批 侧栏"),
         new("nav-management", "管理", "凭据、密钥、分组、代理、信任、片段、录制、诊断、帮助、Agent 集成", "页面", "management 管理 凭据 密钥 分组 代理"),
         new("nav-audit", "审计", "活动 → 审计记录", "页面", "audit 审计 记录"),
@@ -108,7 +110,7 @@ internal static class CommandPaletteModel
     /// <summary>Command ids that RunPaletteCommand can dispatch directly.</summary>
     internal static readonly string[] NavigableIds =
     [
-        "nav-terminal", "nav-activity", "nav-approvals", "nav-management", "nav-audit", "nav-tunnels",
+        "nav-terminal", "nav-activity", "nav-overview", "nav-topology", "nav-approvals", "nav-management", "nav-audit", "nav-tunnels",
         "nav-sessions", "nav-containers", "nav-snippets", "nav-recording", "nav-diagnostics", "nav-help",
         "nav-agent", "open-execution", "open-playbooks", "layout-standard", "layout-compact", "layout-focus",
         "nav-occupancy", "nav-connections", "nav-jobs", "nav-transfers", "nav-playbook-runs", "nav-files",
