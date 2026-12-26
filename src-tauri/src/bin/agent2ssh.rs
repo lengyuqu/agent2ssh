@@ -315,6 +315,11 @@ enum Commands {
     },
     /// Inspect and repair the two-file config transaction (explicit, audited)
     ConfigRepair {
+        /// Bind a desktop confirmation to a machine-readable preview.
+        #[arg(long, hide = true)]
+        review_json: bool,
+        #[arg(long, requires = "review_json", hide = true)]
+        expected_revision: Option<String>,
         /// List recorded paired snapshots (read-only)
         #[arg(long)]
         list: bool,
@@ -1312,6 +1317,11 @@ enum ApprovalsCommands {
     /// AGENT2SSH_APPROVAL_RETENTION_DAYS) are removed and the file is rewritten.
     /// Safe while a daemon is running — it takes the same file lock.
     Clean {
+        /// Bind a desktop confirmation to a machine-readable preview.
+        #[arg(long, hide = true)]
+        review_json: bool,
+        #[arg(long, requires = "review_json", hide = true)]
+        expected_revision: Option<String>,
         /// Report what would be dropped without rewriting the file
         #[arg(long)]
         dry_run: bool,
@@ -2118,6 +2128,29 @@ fn print_completion_registration(shell: CompletionShell) -> Result<()> {
             &mut std::io::stdout().lock(),
         )
         .context("failed to generate shell completion registration")
+}
+
+fn print_reviewed_repair<T: serde::Serialize>(
+    preview: &T,
+    expected: Option<&str>,
+    apply: fn(&T) -> Result<String>,
+) -> Result<()> {
+    let revision = agent2ssh::store_commit::sha256_bytes(&serde_json::to_vec(&(
+        agent2ssh::store::config_dir()?,
+        preview,
+    ))?);
+    if let Some(expected) = expected {
+        anyhow::ensure!(
+            revision == expected,
+            "configuration changed since preview; review again"
+        );
+        apply(preview)?;
+    }
+    println!(
+        "{}",
+        serde_json::json!({"revision": revision, "applied": expected.is_some(), "preview": preview})
+    );
+    Ok(())
 }
 
 /// Process entry. A failure prints `Error: …` on stderr and exits 1, exactly
@@ -4196,6 +4229,8 @@ async fn async_main() -> Result<()> {
             }
         }
         Commands::ConfigRepair {
+            review_json,
+            expected_revision,
             list,
             discard_pending,
             restore_pair,
@@ -4203,6 +4238,12 @@ async fn async_main() -> Result<()> {
             json,
         } => {
             agent2ssh::config_repair::validate_action(list, discard_pending, restore_pair)?;
+            if review_json {
+                anyhow::ensure!(
+                    !list && confirm == expected_revision.is_some(),
+                    "a repair confirmation requires its preview revision"
+                );
+            }
             if list {
                 let pairs = agent2ssh::config_repair::list_pairs()?;
                 if json {
@@ -4227,12 +4268,18 @@ async fn async_main() -> Result<()> {
                 }
             } else if discard_pending {
                 let preview = agent2ssh::config_repair::preview_discard()?;
-                if json {
+                if review_json {
+                    print_reviewed_repair(
+                        &preview,
+                        expected_revision.as_deref(),
+                        agent2ssh::config_repair::apply_discard,
+                    )?;
+                } else if json {
                     println!("{}", serde_json::to_string_pretty(&preview)?);
                 } else {
                     print!("{}", agent2ssh::config_repair::describe_discard(&preview));
                 }
-                if preview.has_pending {
+                if !review_json && preview.has_pending {
                     if confirm {
                         println!("{}", agent2ssh::config_repair::apply_discard(&preview)?);
                     } else if !json {
@@ -4243,14 +4290,20 @@ async fn async_main() -> Result<()> {
                 }
             } else if let Some(index) = restore_pair {
                 let preview = agent2ssh::config_repair::preview_restore(index)?;
-                if json {
+                if review_json {
+                    print_reviewed_repair(
+                        &preview,
+                        expected_revision.as_deref(),
+                        agent2ssh::config_repair::apply_restore,
+                    )?;
+                } else if json {
                     println!("{}", serde_json::to_string_pretty(&preview)?);
                 } else {
                     print!("{}", agent2ssh::config_repair::describe_restore(&preview));
                 }
-                if confirm {
+                if !review_json && confirm {
                     println!("{}", agent2ssh::config_repair::apply_restore(&preview)?);
-                } else if !json {
+                } else if !review_json && !json {
                     println!("Not applied. Re-run with --confirm to restore this paired snapshot.");
                 }
             }
@@ -4783,7 +4836,24 @@ async fn async_main() -> Result<()> {
             }
         },
         Commands::Approvals { command } => match command {
-            ApprovalsCommands::Clean { dry_run, json } => {
+            ApprovalsCommands::Clean {
+                review_json: true,
+                expected_revision,
+                dry_run,
+                ..
+            } => {
+                anyhow::ensure!(
+                    dry_run == expected_revision.is_none(),
+                    "cleanup requires a reviewed revision or --dry-run"
+                );
+                let (counts, revision) =
+                    agent2ssh::approval::reviewed_approval_cleanup(expected_revision.as_deref())?;
+                println!(
+                    "{}",
+                    serde_json::json!({"revision": revision, "applied": !dry_run, "preview":{"dropped": counts.dropped,"kept": counts.kept}})
+                );
+            }
+            ApprovalsCommands::Clean { dry_run, json, .. } => {
                 // Preview and clean share the classification, so a dry-run
                 // number is the number the real run will report.
                 let outcome = if dry_run {

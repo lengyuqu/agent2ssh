@@ -31,7 +31,7 @@ fn audit(action: &str, applied: bool, fields: Value) {
     );
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PairSummary {
     pub index: usize,
     pub created_at: u64,
@@ -120,9 +120,11 @@ fn orphan_accounts() -> Vec<String> {
     orphans
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct DiscardPreview {
     pub has_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_sha256: Option<String>,
     pub commit_path: String,
     pub tmp_name: Option<String>,
     pub tmp_exists: bool,
@@ -150,6 +152,7 @@ pub fn discard_preview() -> Result<DiscardPreview> {
 
     let mut preview = DiscardPreview {
         has_pending: false,
+        commit_sha256: None,
         commit_path: path.display().to_string(),
         tmp_name: None,
         tmp_exists: false,
@@ -170,6 +173,7 @@ pub fn discard_preview() -> Result<DiscardPreview> {
         Err(error) => return Err(error).context("failed to read pending config commit"),
     };
     preview.has_pending = true;
+    preview.commit_sha256 = Some(store_commit::sha256_bytes(raw.as_bytes()));
     if let Ok(log) = serde_json::from_str::<store_commit::CommitLog>(&raw) {
         preview.tmp_name = Some(log.tmp_name.clone());
         preview.tmp_exists = store::config_dir()
@@ -205,10 +209,7 @@ pub fn apply_discard(expected: &DiscardPreview) -> Result<String> {
     if !current.has_pending {
         bail!("pending config commit disappeared; nothing was changed");
     }
-    if current.tmp_name != expected.tmp_name
-        || current.logged_hosts_sha256 != expected.logged_hosts_sha256
-        || current.logged_secrets_sha256 != expected.logged_secrets_sha256
-    {
+    if &current != expected {
         bail!(
             "pending config commit changed since the preview; re-run the preview before applying"
         );
@@ -230,7 +231,7 @@ pub fn apply_discard(expected: &DiscardPreview) -> Result<String> {
     ))
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct RestorePreview {
     pub index: usize,
     pub pair: PairSummary,
@@ -302,10 +303,7 @@ pub fn apply_restore(expected: &RestorePreview) -> Result<String> {
     let _hosts_guard = store::lock_config_file(".hosts.lock")?;
     let _secrets_guard = store::lock_config_file(".secrets.lock")?;
     let current = restore_preview(expected.index)?;
-    if !current.hashes_match
-        || current.has_pending_commit
-        || current.pair.hosts_sha256 != expected.pair.hosts_sha256
-    {
+    if &current != expected {
         bail!("configuration changed since the preview; re-run the preview before applying");
     }
 

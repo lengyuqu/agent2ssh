@@ -410,6 +410,10 @@ pub fn cleanup_expired_approvals() -> Result<ApprovalsCleanup> {
     }
     let raw = std::fs::read_to_string(&path)?;
     let outcome = classify_approvals(&raw);
+    write_cleanup(&outcome)
+}
+
+fn write_cleanup(outcome: &ApprovalsClassification) -> Result<ApprovalsCleanup> {
     if outcome.dropped > 0 {
         compact_approvals_unlocked(&outcome.kept)?;
         let _ = crate::diagnostics::append_diagnostic_log_no_sink(
@@ -423,6 +427,47 @@ pub fn cleanup_expired_approvals() -> Result<ApprovalsCleanup> {
         dropped: outcome.dropped,
         kept: outcome.kept.len(),
     })
+}
+
+/// Bind an explicit desktop confirmation to the file and the retention
+/// decision under the same lock used for compaction. Do not export entries.
+pub fn reviewed_approval_cleanup(expected: Option<&str>) -> Result<(ApprovalsCleanup, String)> {
+    if !approval_persistence_enabled() {
+        anyhow::ensure!(expected.is_none(), "approval storage is disabled");
+        return Ok((approvals_cleanup_noop(), String::new()));
+    }
+    let _guard = if expected.is_some() {
+        approval_file_lock()?
+    } else {
+        approval_file_lock_shared()?
+    };
+    let path = approval_store_path()?;
+    let raw = match std::fs::read_to_string(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        result => result?,
+    };
+    let outcome = classify_approvals(&raw);
+    let mut kept: Vec<_> = outcome.kept.keys().collect();
+    kept.sort();
+    let revision = crate::store_commit::sha256_bytes(&serde_json::to_vec(&(
+        path,
+        crate::store_commit::sha256_bytes(raw.as_bytes()),
+        kept,
+        outcome.dropped,
+    ))?);
+    let counts = if let Some(expected) = expected {
+        anyhow::ensure!(
+            expected == revision,
+            "approvals changed since preview; review again"
+        );
+        write_cleanup(&outcome)?
+    } else {
+        ApprovalsCleanup {
+            dropped: outcome.dropped,
+            kept: outcome.kept.len(),
+        }
+    };
+    Ok((counts, revision))
 }
 
 /// Read-only counterpart of [`cleanup_expired_approvals`]: reports exactly what
