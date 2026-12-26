@@ -304,7 +304,7 @@ struct ServiceMonitorView: View {
                     case .current: current(sample, resetAt: record?.resetAt)
                     case .trend: trend(sample)
                     case .snapshot:
-                        if !hasSameCollection(service, as: sample.snapshot.value) {
+                        if showsSavedSnapshot(service, saved: sample.snapshot.value) {
                             savedSnapshot(sample, now: now)
                         }
                     case .diagnostics: diagnostics(sample)
@@ -431,9 +431,9 @@ struct ServiceMonitorView: View {
         }
     }
 
-    private func hasSameCollection(_ service: ServiceMonitorService, as snapshot: ServiceMonitorSnapshot?) -> Bool {
-        guard case .collected(let active) = store.collection[service] else { return false }
-        return active.collectedAt == snapshot?.collectedAt
+    private func showsSavedSnapshot(_ service: ServiceMonitorService, saved: ServiceMonitorSnapshot?) -> Bool {
+        guard case .collected(let active) = store.collection[service], let activeDate = active.date else { return true }
+        return (saved?.date).map { $0 > activeDate } == true
     }
 
     @ViewBuilder private func savedSnapshot(_ sample: ServiceMonitorSample, now: Date) -> some View {
