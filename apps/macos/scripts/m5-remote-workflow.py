@@ -15,9 +15,10 @@ import subprocess
 import tempfile
 import time
 import uuid
-import websocket
 from urllib.error import HTTPError
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
+
+import websocket  # websocket-client, also used by sftp-smoke.py
 
 from smoke import (
     DEFAULT_APP, fixture_daemon, fixture_environment, make_fixture, release,
@@ -228,6 +229,32 @@ def workflow(local, peer):
     assert all(item["task_id"] != task_id for item in local.request("/tasks")["tasks"])
     assert peer.markers() == ["interactive", "batch", "batch", "job"] and not local.markers()
     print("PASS peer task submitted, observed and completed independently")
+
+    def stop_task(command, checkpoint):
+        task = local.request(prefix + "/tasks", {
+            "host": "poc", "command": command, "request_id": str(uuid.uuid4()),
+        })
+        route = prefix + "/tasks/" + task["task_id"]
+        deadline = time.monotonic() + 6
+        while not checkpoint(task) and not task["finished"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+            task = local.request(route)
+        assert checkpoint(task) and not task["finished"], task["status"]
+        task = local.request(route + "/stop", {})
+        deadline = time.monotonic() + 10
+        while not task["finished"] and time.monotonic() < deadline:
+            time.sleep(0.1)
+            task = local.request(route)
+        assert task["finished"] and not local.request("/tasks")["tasks"]
+        return task
+
+    waiting = stop_task("echo A2S_POC_STOP >> events", lambda row: row["status"] == "waiting_approval")
+    assert waiting["status"] == "cancelled" and not waiting["dispatched"]
+    print("PASS stopped pending peer task before dispatch")
+    # The transport cannot assert an already-dispatched process has stopped.
+    running = stop_task("sleep 6", lambda row: row["dispatched"])
+    assert running["status"] == "unknown" and running["outcome_unknown"]
+    print("PASS stopped live channel without claiming the remote process was killed")
 
     # A real restart at the same address must invalidate the original selection.
     release(peer.process)
