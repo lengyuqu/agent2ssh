@@ -96,6 +96,48 @@ struct ApprovalPolicySavePlan: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
 
+struct ApprovalPolicyEditorDraft: Identifiable {
+    let id = UUID()
+    var rule: ApprovalPolicyRule
+    let rowID: UUID?
+    let source: String?
+
+    var hostText: String
+    var tagText: String
+    var ttlText: String
+
+    init(rule: ApprovalPolicyRule, rowID: UUID?, source: String?) {
+        self.rule = rule
+        self.rowID = rowID
+        self.source = source
+        hostText = rule.policy.hosts.joined(separator: "\n")
+        tagText = rule.policy.tags.joined(separator: "\n")
+        ttlText = rule.policy.ttlSecs.map(String.init) ?? ""
+    }
+
+    func validated() -> ApprovalPolicyRule? {
+        guard !rule.policy.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        var candidate = rule
+        let ttl = ttlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ttl.isEmpty {
+            candidate.policy.ttlSecs = nil
+        } else {
+            guard let seconds = UInt64(ttl), seconds > 0,
+                  source?.hasSuffix(".toml") != true || seconds <= UInt64(Int64.max) else { return nil }
+            candidate.policy.ttlSecs = seconds
+        }
+        if hostText != rule.policy.hosts.joined(separator: "\n") { candidate.policy.hosts = Self.items(hostText) }
+        if tagText != rule.policy.tags.joined(separator: "\n") { candidate.policy.tags = Self.items(tagText) }
+        return candidate
+    }
+
+    private static func items(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+}
+
 @MainActor
 @Observable
 final class ApprovalPolicyStore {
@@ -107,8 +149,8 @@ final class ApprovalPolicyStore {
             case .saved: L("策略已保存，并已从服务重新读取。")
             case .currentMatches: L("已重新读取策略，当前内容与提交的草稿一致。")
             case .unchanged: L("服务仍返回保存前的版本。检查草稿后可再次确认保存。")
-            case .conflict: L("服务端策略已改变。草稿仍保留；请核对服务端版本后重新编辑。")
-            case .changedTarget: L("服务已变化。草稿仍保留；请刷新并核对当前服务。")
+            case .conflict: L("服务端策略已改变。草稿仍保留。请核对服务端版本后重新编辑。")
+            case .changedTarget: L("服务已变化。草稿仍保留。请刷新并核对当前服务。")
             case .unknown: L("策略写入结果待确认。刷新只会读取当前策略。")
             case .error(let detail): detail
             }
@@ -117,6 +159,7 @@ final class ApprovalPolicyStore {
 
     var tab: ApprovalReviewTab = .mode
     var selected: UUID?
+    var editor: ApprovalPolicyEditorDraft?
     private(set) var snapshot: ApprovalPolicySnapshot?
     private(set) var rows: [ApprovalPolicyRow] = []
     private(set) var status: Status?
@@ -130,7 +173,8 @@ final class ApprovalPolicyStore {
 
     var rules: [ApprovalPolicyRule] { rows.map(\.rule) }
     var dirty: Bool { snapshot.map { $0.rules != rules } ?? false }
-    var isDirtyOrWriting: Bool { dirty || writing || unconfirmed != nil }
+    var isDirtyOrWriting: Bool { dirty || editor != nil || writing || unconfirmed != nil }
+    var canDiscardInMemory: Bool { !busy && !conflicted && unconfirmed == nil && snapshot != nil }
     var selectedIndex: Int? { rows.firstIndex { $0.id == selected } }
 
     func canEdit(_ target: ApprovalPolicyTarget?) -> Bool {
@@ -145,7 +189,7 @@ final class ApprovalPolicyStore {
     func connectionChanged(_ target: ApprovalPolicyTarget?) {
         guard target != boundTarget else { return }
         pending = nil
-        if dirty || unconfirmed != nil { status = .changedTarget }
+        if isDirtyOrWriting { status = .changedTarget }
     }
 
     /// Explicit fresh reads are also the only recovery path for an ambiguous write.
@@ -157,7 +201,7 @@ final class ApprovalPolicyStore {
         do {
             let fresh = try await client.read()
             guard client.isCurrent() else { status = .changedTarget; return }
-            if discardingDraft || (!dirty && unconfirmed == nil) {
+            if discardingDraft || !isDirtyOrWriting {
                 adopt(fresh, target: client.target)
                 status = nil
             } else {
@@ -195,7 +239,7 @@ final class ApprovalPolicyStore {
     }
 
     func discardInMemory() {
-        guard !busy, let snapshot, let boundTarget, !conflicted, unconfirmed == nil else { return }
+        guard canDiscardInMemory, let snapshot, let boundTarget else { return }
         adopt(snapshot, target: boundTarget)
         status = nil
     }
@@ -248,9 +292,12 @@ final class ApprovalPolicyStore {
                 reconcile(fresh, on: client.target)
             }
         } catch let error as DaemonError where error.status == 409 && unconfirmed == nil {
-            guard client.isCurrent() else { status = .changedTarget; return }
-            // Clear permission to save until the conflicting version has been read.
             conflicted = true
+            guard client.isCurrent(), error.code != "approval_instance_changed" else {
+                status = .changedTarget
+                return
+            }
+            // Clear permission to save until the conflicting version has been read.
             if let current = try? await client.read(), client.isCurrent() { external = current }
             status = .conflict
         } catch let error as DaemonError where error.kind == .response && unconfirmed == nil {
@@ -276,7 +323,9 @@ final class ApprovalPolicyStore {
             status = .changedTarget
             return
         }
-        if let plan = unconfirmed, fresh.matches(source: plan.source, rules: plan.edit.rules) {
+        if let plan = unconfirmed, fresh.revision != plan.edit.revision,
+           fresh.matches(source: plan.source, rules: plan.edit.rules),
+           snapshot?.matches(source: plan.source, rules: plan.edit.rules) == false {
             adopt(fresh, target: target)
             status = .currentMatches
         } else if fresh.source == snapshot?.source && fresh.revision == snapshot?.revision {
@@ -296,6 +345,7 @@ final class ApprovalPolicyStore {
         snapshot = value
         rows = value.rules.map { ApprovalPolicyRow(rule: $0) }
         selected = rows.first?.id
+        editor = nil
         boundTarget = target
         conflicted = false
         external = nil
@@ -328,6 +378,8 @@ final class ApprovalPolicyStore {
                 || before.commandPattern != after.commandPattern || before.ttlSecs != after.ttlSecs
                 || before.requiresApproval != after.requiresApproval {
                 lines.append(L("修改匹配条件或审批结果：\(after.name)"))
+                lines.append(L("原条件：\(approvalPolicyConditions(before))"))
+                lines.append(L("新条件：\(approvalPolicyConditions(after))"))
             }
             if old.enabled != row.enabled {
                 lines.append(row.enabled ? L("启用：\(row.policy.name)") : L("停用：\(row.policy.name)"))
@@ -338,4 +390,24 @@ final class ApprovalPolicyStore {
         }
         return lines
     }
+}
+
+func approvalPolicyRisk(_ risk: String) -> String {
+    switch risk {
+    case "low": L("低风险")
+    case "medium": L("中风险")
+    case "high": L("高风险")
+    case "blocked": L("阻止")
+    default: risk
+    }
+}
+
+func approvalPolicyConditions(_ rule: ApprovalPolicy) -> String {
+    var details: [String] = [rule.requiresApproval ? L("需要审批") : L("自动通过审批")]
+    if !rule.hosts.isEmpty { details.append(L("主机：\(rule.hosts.joined(separator: ", "))")) }
+    if !rule.tags.isEmpty { details.append(L("标签：\(rule.tags.joined(separator: ", "))")) }
+    if let risk = rule.minRisk { details.append(L("最低风险：\(approvalPolicyRisk(risk))")) }
+    if let pattern = rule.commandPattern { details.append(L("命令：\(pattern)")) }
+    if let ttl = rule.ttlSecs { details.append(L("有效期：\(ttl) 秒")) }
+    return details.joined(separator: " · ")
 }

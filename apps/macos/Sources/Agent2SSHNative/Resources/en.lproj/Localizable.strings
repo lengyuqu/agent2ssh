@@ -4307,8 +4307,8 @@
 "策略已保存，并已从服务重新读取。" = "Policies saved and verified with a fresh server read.";
 "已重新读取策略，当前内容与提交的草稿一致。" = "The current server policies match the submitted draft.";
 "服务仍返回保存前的版本。检查草稿后可再次确认保存。" = "The server still shows the previous version. Review the draft before confirming another save.";
-"服务端策略已改变。草稿仍保留；请核对服务端版本后重新编辑。" = "The server policies changed. Your draft is still available. Review the server version before editing again.";
-"服务已变化。草稿仍保留；请刷新并核对当前服务。" = "The service changed. Your draft is still available. Refresh and review the current service.";
+"服务端策略已改变。草稿仍保留。请核对服务端版本后重新编辑。" = "The server policies changed. Your draft is still available. Review the server version before editing again.";
+"服务已变化。草稿仍保留。请刷新并核对当前服务。" = "The service changed. Your draft is still available. Refresh and review the current service.";
 "策略写入结果待确认。刷新只会读取当前策略。" = "The save outcome is unknown. Refresh to read the current policies.";
 "删除第 %@ 条：%@" = "Delete rule %@: %@";
 "新增第 %@ 条：%@" = "Add rule %@: %@";
@@ -4322,4 +4322,6 @@
 "已启用" = "Enabled";
 "上移" = "Move Up";
 "下移" = "Move Down";
-"修改条件：%@" = "Change conditions: %@";
+"原条件：%@" = "Previous conditions: %@";
+"新条件：%@" = "New conditions: %@";
+"%@ 秒" = "%@ seconds";
