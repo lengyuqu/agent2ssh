@@ -20,12 +20,15 @@ OPERATIONS = runpy.run_path(str(HERE / "m6-remote-operations.py"))
 
 def seed(endpoint):
     # Only the two test hosts participate. They have the same aliases on both services.
+    group = endpoint.request("/host-groups", {"id": "qa", "name": "QA"})
+    assert group["id"] == "qa"
     path = endpoint.profile / "hosts.json"
     document = json.loads(path.read_text())
     for host in document["hosts"]:
         if host["name"] in ("poc", "poc-b"):
             host["group"] = "qa"
     path.write_text(json.dumps(document))
+    assert {host["name"] for host in endpoint.request("/hosts") if host["group"] == "qa"} == {"poc", "poc-b"}
     endpoint.request("/snippets", {
         "name": "M7 shared snippet",
         "command": "echo {{marker}} >> events; mkdir won",
