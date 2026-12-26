@@ -86,5 +86,21 @@ struct M506BinaryFileLiveTests {
         #expect(try Data(contentsOf: beta) == Data([0]))
         #expect(model.snapshot?.content.bytes == Data([0]))
         #expect(try Data(contentsOf: alpha) == Data([0, 1, 2]))
+
+        let lostReply = URL(fileURLWithPath: root).appending(path: "beta/remote/lost-reply.bin")
+        model.path = lostReply.path
+        model.mode = .create
+        let bytes = Data([0, 128, 255])
+        model.input = bytes.base64EncodedString()
+        model.prepare()
+        await model.confirm()
+        try #require(model.uncertain != nil)
+        #expect(try Data(contentsOf: lostReply) == bytes)
+        model.prepare()
+        await model.confirm()
+        #expect(model.uncertain != nil)
+        await model.checkWrite()
+        #expect(model.uncertain == nil)
+        #expect(model.snapshot?.content.bytes == bytes)
     }
 }

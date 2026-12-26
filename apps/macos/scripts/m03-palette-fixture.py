@@ -41,7 +41,7 @@ TOOLS = [
 
 class CountingRelay(threading.Thread):
     """Transparent TCP relay that logs HTTP request lines without buffering SSE."""
-    def __init__(self, target_host, target_port):
+    def __init__(self, target_host, target_port, *, drop_binary_reply=False):
         super().__init__(daemon=True)
         self.sock = socket.socket()
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -52,6 +52,8 @@ class CountingRelay(threading.Thread):
         self.stop = False
         self.requests = []
         self.lock = threading.Lock()
+        self.drop_binary_reply = drop_binary_reply
+        self.dropped_binary_replies = 0
 
     def run(self):
         while not self.stop:
@@ -67,6 +69,8 @@ class CountingRelay(threading.Thread):
         except OSError:
             client.close()
             return
+
+        drop_reply = threading.Event()
 
         def client_to_server():
             buf = b""
@@ -98,6 +102,11 @@ class CountingRelay(threading.Thread):
                                 pass
                         with self.lock:
                             self.requests.append(row)
+                            if (self.drop_binary_reply and self.dropped_binary_replies == 0
+                                    and method == "POST" and path == "/sftp/write"
+                                    and json.loads(body[:length])["path"].endswith("/lost-reply.bin")):
+                                self.dropped_binary_replies += 1
+                                drop_reply.set()
                         upgraded = "upgrade" in fields
                         buf = body[length:] if not upgraded else b""
                     server.sendall(chunk)
@@ -114,6 +123,9 @@ class CountingRelay(threading.Thread):
                 while True:
                     chunk = server.recv(65536)
                     if not chunk:
+                        break
+                    if drop_reply.is_set():
+                        # Wait for the real server response before hiding it.
                         break
                     client.sendall(chunk)
             except OSError:
@@ -255,7 +267,7 @@ def run_fixture(app, evidence, live, ui, binary_files=False):
         assert daemon_exe.endswith("agent2ssh-daemon"), daemon_exe
         assert int(health["pid"]) != 79970, "Must not touch the daily daemon"
 
-        relay = CountingRelay("127.0.0.1", int(fx.addr.split(":")[1]))
+        relay = CountingRelay("127.0.0.1", int(fx.addr.split(":")[1]), drop_binary_reply=binary_files)
         relay.start()
         hashes = {"app_binary": sha256(app / "Contents/MacOS/Agent2SSHNative"),
                   "cli": sha256(app / "Contents/Helpers/agent2ssh"),
@@ -312,11 +324,12 @@ def run_fixture(app, evidence, live, ui, binary_files=False):
                 (evidence / "swift-binary-files.log").write_text(process.stdout + process.stderr)
                 writes = [row for row in list(relay.requests)[before_count:]
                           if row["method"] == "POST" and row["path"] == "/sftp/write"]
-                summary["binary_files"] = {"exit": process.returncode, "write_requests": len(writes)}
+                summary["binary_files"] = {"exit": process.returncode, "write_requests": len(writes),
+                                           "dropped_replies": relay.dropped_binary_replies}
                 print("BINARY FILES exit:", process.returncode, "writes:", len(writes), flush=True)
                 if process.returncode != 0:
                     sys.exit(process.returncode)
-                assert len(writes) == 6, writes
+                assert len(writes) == 7 and relay.dropped_binary_replies == 1, writes
 
             if ui:
                 fixture_app = fx.root / "M03 Fixture.app"
