@@ -250,14 +250,16 @@ final class TunnelStore {
         guard let daemon, revision == expected else {
             throw DaemonError(message: L("服务或主机已变化。请重新打开批量编辑器。"))
         }
-        return try await Self.sendCreate(request, via: via, daemon: daemon, revision: expected)
+        // Leave time for the default five-minute manual approval and SSH
+        // establishment before classifying the write as uncertain.
+        return try await Self.sendCreate(request, via: via, daemon: daemon, revision: expected, timeout: 420)
     }
 
     private static func sendCreate(_ request: ForwardAddRequest, via: String?,
-                                   daemon: Daemon, revision: UUID) async throws -> ForwardRule {
+                                   daemon: Daemon, revision: UUID, timeout: TimeInterval = 30) async throws -> ForwardRule {
         try await daemon.post(ForwardRule.self, "/forwards", body: request,
                               query: via.map { [URLQueryItem(name: "via", value: $0)] } ?? [],
-                              revision: revision, timeout: 30)
+                              revision: revision, timeout: timeout)
     }
 
     /// Creates a tunnel. `via` travels in the query string only — the daemon

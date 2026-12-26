@@ -34,7 +34,7 @@ struct OfflineMaintenanceSections: View {
         }
         .disabled(cli == nil || busy)
 
-        Section(L("旧凭据迁移")) {
+        Section(L("旧凭据迁移预览")) {
             Button(L("检查旧凭据…")) {
                 retag = nil
                 operate { retag = try await $0.retagPreview() }

@@ -4756,7 +4756,7 @@
 "选择已下载的加密备份，用同步加密口令解密并保存一份新文件。请妥善保管解密后的文件。" = "Select a downloaded encrypted backup and use the sync passphrase to save a decrypted copy. Keep the decrypted file private.";
 "选择加密备份…" = "Choose Encrypted Backup…";
 "解密并保存新文件…" = "Decrypt and Save New File…";
-"旧凭据迁移" = "Legacy Credential Migration";
+"旧凭据迁移预览" = "Preview Legacy Credential Migration";
 "检查旧凭据…" = "Check Legacy Credentials…";
 "旧凭据条目 %@ · 可升级引用 %@ · 缺失凭据引用 %@" = "Legacy entries %@ · Upgradable references %@ · References with missing credentials %@";
 "命令补全" = "Shell Completions";

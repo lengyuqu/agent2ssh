@@ -153,7 +153,7 @@ struct TunnelBatchEditor: View {
 
     private var buttons: some View {
         HStack {
-            if model.running, workspace.remoteServiceName == model.service, model.service != nil {
+            if model.running, routeIsCurrent {
                 RemoteApprovalLink(workspace: workspace)
             }
             if model.stage == .editing {
