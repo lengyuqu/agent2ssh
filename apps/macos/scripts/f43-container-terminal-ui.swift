@@ -86,6 +86,15 @@ if mode == "terminal-windows" {
     exit(0)
 }
 
+if mode == "quit-empty-fixture-terminal" {
+    guard arguments.count == 3, let expected = Int32(arguments[2]) else { exit(2) }
+    if let (terminal, ax) = terminalAX(), terminal.processIdentifier == expected,
+       let windows = axAttribute(ax, kAXWindowsAttribute) as? [AXUIElement], windows.isEmpty {
+        _ = terminal.terminate()
+    }
+    exit(0)
+}
+
 if mode == "terminal-type" {
     guard arguments.count >= 4, let returnKey = Int(arguments[3]) else { exit(2) }
     guard let (terminal, _) = terminalAX() else {
@@ -511,6 +520,17 @@ func currentText(_ id: String) -> String {
 
 do {
     switch mode {
+    case "docker-open-row":
+        openActivityContainers()
+        _ = waitForRow(targetB)
+        _ = waitForRow(targetA)
+        let open = byID("containers-open-\(targetA)", timeout: 10)
+        press(open)
+        report.notice = waitForText(identifier: "containers-launch-notice",
+                                    containing: "已请求在 Terminal.app 中打开", timeout: 30)
+        report.error = currentText("containers-launch-error")
+        guard report.error.isEmpty else { fail("Docker target launch failed") }
+
     case "open-detail-a":
         let before = terminalWindows()
         openActivityContainers()
@@ -556,7 +576,8 @@ do {
         report.notice = currentText("containers-launch-notice")
         report.terminalWindows = terminalWindows()
         guard report.terminalWindows == before else { fail("stale click opened a Terminal window") }
-        screenshot("stale-target-error")
+        // Docker discovery may include unrelated local workloads.
+        if !targetB.hasPrefix("docker_exec:") { screenshot("stale-target-error") }
         report.steps.append("stale row action refused without terminal")
 
     case "recreated-b":
