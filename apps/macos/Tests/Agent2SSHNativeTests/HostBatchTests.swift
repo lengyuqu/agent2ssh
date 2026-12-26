@@ -70,6 +70,12 @@ struct HostBatchTests {
         #expect(plan.skips.count == 2)
         #expect(plan.skips.allSatisfy { $0.reason == .routeConflict })
 
+        let capable = HostBatchPlanner.plan(selected: ["import", "..", "ok"], hosts: hosts,
+                                             visible: ["import", "..", "ok"], retained: ["import"],
+                                             connecting: [], canWrite: true, canRemoveByName: true)
+        #expect(capable.targets.map(\.host.name) == ["..", "ok"])
+        #expect(capable.skips.first?.reason == .retained)
+
         // Without hosts.write nothing is attempted, and each host says why.
         let noWrite = HostBatchPlanner.plan(selected: ["ok"], hosts: hosts,
                                             visible: ["ok"], retained: [], connecting: [],
@@ -218,8 +224,14 @@ struct HostBatchTests {
         // The single DELETE call, with an encoded path segment.
         let one = try #require(source.range(of: "private func deleteOne("))
         let oneBody = source[one.lowerBound...].prefix(2_400)
-        #expect(oneBody.contains("DaemonSettings.pathSegment(host.name)"))
-        #expect(oneBody.contains("method: \"DELETE\""))
+        #expect(oneBody.contains("submitHostRemoval(host, daemon: daemon, revision: revision)"))
+        let submit = try #require(source.range(of: "private func submitHostRemoval("))
+        let removal = source[submit.lowerBound..<one.lowerBound]
+        #expect(removal.contains("DaemonSettings.pathSegment(host.name)"))
+        #expect(removal.contains("method: \"DELETE\""))
+        #expect(removal.contains("canRemoveByName"))
+        #expect(removal.contains("\"/host-removals\""))
+        #expect(removal.contains("expected: host, expectedInstance: instance"))
         // PM04-R2: a 404 is no longer success. It is classified by re-reading
         // the configuration, because it can mean "never there", "the write
         // failed" or "removed but the credentials were not cleared".

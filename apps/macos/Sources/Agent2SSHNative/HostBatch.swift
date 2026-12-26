@@ -100,7 +100,7 @@ enum HostBatchPlanner {
     ///   - changed: hosts whose configuration differs from what was selected.
     static func plan(selected: Set<String>, hosts: [Host], visible: Set<String>,
                      retained: Set<String>, connecting: Set<String>,
-                     canWrite: Bool, changed: Set<String> = []) -> HostBatchPlan {
+                     canWrite: Bool, changed: Set<String> = [], canRemoveByName: Bool = false) -> HostBatchPlan {
         let byName = Dictionary(uniqueKeysWithValues: hosts.map { ($0.name, $0) })
         // Every reference in the configuration, computed once. `hosts` is the
         // full list on purpose: a referrer the filter hides still counts.
@@ -122,7 +122,7 @@ enum HostBatchPlanner {
             }
             if let reason = block(host: host, referencedBy: referencedBy[name] ?? [],
                                   retained: retained, connecting: connecting,
-                                  canWrite: canWrite, changed: changed) {
+                                  canWrite: canWrite, changed: changed, canRemoveByName: canRemoveByName) {
                 skips.append(HostBatchSkip(host: host, reason: reason))
             } else {
                 targets.append(HostBatchTarget(host: host))
@@ -136,10 +136,10 @@ enum HostBatchPlanner {
     /// host sheet and the batch path cannot disagree.
     static func block(host: Host, referencedBy: [String], retained: Set<String>,
                       connecting: Set<String>, canWrite: Bool,
-                      changed: Set<String> = []) -> HostBatchSkip.Reason? {
+                      changed: Set<String> = [], canRemoveByName: Bool = false) -> HostBatchSkip.Reason? {
         if !canWrite { return .notWritable }
         // Route collisions first: `.`/`..`/`import` would address another route.
-        if !host.canDeleteOverHTTP { return .routeConflict }
+        if !host.canDeleteOverHTTP && !canRemoveByName { return .routeConflict }
         if changed.contains(host.name) { return .changed }
         // A jump host another host names cannot be removed; the daemon answers
         // 409 and the reference would dangle.
@@ -166,6 +166,7 @@ struct HostBatchSnapshot: Equatable, Sendable {
     let retained: Set<String>
     let connecting: Set<String>
     let canWrite: Bool
+    var canRemoveByName = false
 
     private var byName: [String: Host] {
         Dictionary(uniqueKeysWithValues: hosts.map { ($0.name, $0) })
@@ -188,7 +189,7 @@ struct HostBatchSnapshot: Equatable, Sendable {
         guard canWrite else { return .notWritable }
         guard let current = host(expected.name) else { return .missing }
         if current != expected { return .changed }
-        if !current.canDeleteOverHTTP { return .routeConflict }
+        if !current.canDeleteOverHTTP && !canRemoveByName { return .routeConflict }
         let references = referencedBy(current.name)
         if !references.isEmpty { return .referencedBy(references) }
         if retained.contains(current.name) { return .retained }
