@@ -71,7 +71,7 @@ enum TerminalClosePrompt {
                                                  : L("\nPlaybooks 编辑器中有未保存的草稿，关闭后将丢失。"))
         }
         if summary.approvalPolicyDraft {
-            lines.append(L("\n审批策略有未保存的草稿或待确认的写入。"))
+            lines.append("\n" + L("审批策略有未保存的草稿或待确认的写入。"))
         }
         if summary.editorSaving > 0 {
             lines.append(L("\n有 \(summary.editorSaving) 个文件正在保存，关闭或退出可能中断写入并导致结果待确认。"))
