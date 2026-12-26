@@ -132,7 +132,7 @@ function Navigate-Remote([string]$Path) {
     Await { (By-Id FileRemoteNew).Current.IsEnabled -and (Field FileRemotePath).Current.Value -ceq $Path } "Directory $Path did not settle"
 }
 function Open-Host([string]$Alias) {
-    if ((Label HostsTab) -ne '主机侧栏已展开') { Click HostsTab }
+    if (!($sidebar = By-Id HostList) -or $sidebar.Current.IsOffscreen) { Click HostsTab }
     Await { ($list = By-Id HostList) -and @($list.FindAll([System.Windows.Automation.TreeScope]::Children,
         [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -like "$Alias*" }).Count -eq 1 } "Host $Alias missing"
     $row = (By-Id HostList).FindAll([System.Windows.Automation.TreeScope]::Children,
@@ -142,7 +142,7 @@ function Open-Host([string]$Alias) {
     Await { (Label Bytes) -eq '已收到远端输出' } "Terminal $Alias did not receive SSH output" 30
     if (!($path = By-Id FileRemotePath) -or $path.Current.IsOffscreen) { Click FilesToggle }
     Await { (Label FileTarget) -like "*$Alias*" -and (By-Id FileRemotePath).Current.IsEnabled } "$Alias file panel not ready"
-    if ((Label HostsTab) -eq '主机侧栏已展开') { Click HostsTab }
+    if (($sidebar = By-Id HostList) -and !$sidebar.Current.IsOffscreen) { Click HostsTab }
 }
 function Switch-Tab([int]$Number, [string]$Alias) {
     (By-Id "TerminalSessionTab$Number").GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -181,7 +181,8 @@ function Start-Chmod([string]$Mode, [string[]]$Names) {
     Click FileAdvancedConfirm
 }
 function Pending-Chmod {
-    @(Invoke-RestMethod "http://$realAddr/approvals" -NoProxy -Headers $headers -TimeoutSec 5) |
+    $rows = Invoke-RestMethod "http://$realAddr/approvals" -NoProxy -Headers $headers -TimeoutSec 5
+    $rows |
         Where-Object { $_.status -eq 'pending' -and $_.host -eq 'b5-sftp-a' -and $_.command -like 'sftp chmod *' }
 }
 function Decide-Chmod([string]$Decision) {
