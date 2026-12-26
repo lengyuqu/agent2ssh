@@ -842,8 +842,7 @@ final class Workspace {
 
     func auditMaintenancePlan(_ action: AuditMaintenanceAction) -> AuditMaintenancePlan? {
         guard canMaintainAudit, let revision, let directory = daemonConfigDir else { return nil }
-        let path = URL(fileURLWithPath: directory, isDirectory: true)
-            .resolvingSymlinksInPath().standardizedFileURL.path
+        guard let path = AuditMaintenancePlan.canonicalDirectory(directory) else { return nil }
         return AuditMaintenancePlan(action: action, configDirectory: path, revision: revision,
                                     workspaceInstance: instanceToken)
     }

@@ -3,6 +3,13 @@ import Testing
 @testable import Agent2SSHNative
 
 @Suite @MainActor struct AuditMaintenanceTests {
+    @Test func frozenDirectoryUsesTheSamePhysicalPathAsTheCLI() {
+        #expect(AuditMaintenancePlan.canonicalDirectory("/tmp") == "/private/tmp")
+        #expect(AuditMaintenancePlan.canonicalDirectory("/private/tmp/") == "/private/tmp")
+        #expect(AuditMaintenancePlan.canonicalDirectory("relative") == nil)
+        #expect(AuditMaintenancePlan.canonicalDirectory("/tmp/absent-" + UUID().uuidString) == nil)
+    }
+
     private func plan(_ action: AuditMaintenanceAction) -> AuditMaintenancePlan {
         AuditMaintenancePlan(action: action, configDirectory: "/private/tmp/synthetic audit profile",
                              revision: UUID(), workspaceInstance: UUID())

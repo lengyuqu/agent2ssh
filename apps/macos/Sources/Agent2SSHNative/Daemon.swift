@@ -399,7 +399,10 @@ actor Daemon {
 
     func maintainAudit(_ plan: AuditMaintenancePlan) async throws -> AuditMaintenanceReply {
         let health = try await verifyReviewBinding(revision: plan.revision)
-        guard Self.canonicalPath(health.configDir) == plan.configDirectory else { throw Self.bindingChanged }
+        guard AuditMaintenancePlan.canonicalDirectory(health.configDir) == plan.configDirectory,
+              AuditMaintenancePlan.canonicalDirectory(settings.directory.path) == plan.configDirectory else {
+            throw Self.bindingChanged
+        }
         guard FileManager.default.isExecutableFile(atPath: settings.cli.path) else {
             throw DaemonError(message: L("随包 CLI 不可用。"), kind: .diagnostic)
         }

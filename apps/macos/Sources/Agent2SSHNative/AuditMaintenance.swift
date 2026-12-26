@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Observation
 
@@ -47,6 +48,15 @@ struct AuditMaintenancePlan: Identifiable, Equatable, Sendable {
     let configDirectory: String
     let revision: UUID
     let workspaceInstance: UUID
+
+    // Match the CLI's std::fs::canonicalize, including /private/tmp. Foundation
+    // standardizes it back to /tmp, which is not the literal confirmed path.
+    static func canonicalDirectory(_ path: String) -> String? {
+        guard path.hasPrefix("/"), !path.utf8.contains(0),
+              let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(validatingCString: resolved)
+    }
 
     var arguments: [String] {
         ["audit-maintenance", action.rawValue, "--expected-config-dir", configDirectory, "--confirm", "--json"]
