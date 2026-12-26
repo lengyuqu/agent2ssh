@@ -313,11 +313,18 @@ function Write-Files([string]$Path, [hashtable]$Entries) {
     }
 }
 function Seed-Remote([string]$Container, [string]$Path, [hashtable]$Entries) {
-    $seed = Join-Path $testRoot ("seed-" + [Guid]::NewGuid().ToString('N'))
-    Write-Files $seed $Entries
-    Docker-Checked @('exec', $Container, 'mkdir', '-p', $Path) | Out-Null
-    Docker-Checked @('cp', "$seed/.", ('{0}:{1}' -f $Container, $Path)) | Out-Null
-    Docker-Checked @('exec', $Container, 'chown', '-R', 'fixture:fixture', $Path) | Out-Null
+    # Create the test data as the SFTP user. Files copied by docker cp would belong to root.
+    $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Entries | ConvertTo-Json -Compress)))
+    $seed = @'
+import base64,json,pathlib,sys
+root=pathlib.Path(sys.argv[1])
+root.mkdir(parents=True,exist_ok=True)
+for name,value in json.loads(base64.b64decode(sys.argv[2])).items():
+    target=root/name
+    target.parent.mkdir(parents=True,exist_ok=True)
+    target.write_bytes(value.encode("utf-8"))
+'@
+    Docker-Checked @('exec', '-u', 'fixture', $Container, 'python3', '-c', $seed, $Path, $payload) | Out-Null
 }
 function Remote-Hash([string]$Container, [string]$Path) {
     $text = (& $docker exec -u fixture $Container sha256sum -- $Path 2>$null | Out-String).Trim()
