@@ -341,6 +341,10 @@ struct TerminalFilesView: View {
     private var savedTransfers: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L("恢复文件传输")).font(.headline)
+            if let service = workspace.remoteServiceName {
+                Text(L("远程服务 · \(service)") + " · " + session.host)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let issue = files.recoveryIssue { Text(issue).foregroundStyle(.orange) }
             if files.recoveryLoading {
                 ProgressView().controlSize(.small)
@@ -385,7 +389,7 @@ struct TerminalFilesView: View {
                         }
                     }
                 }
-                .frame(maxHeight: 360)
+                .frame(height: min(360, max(170, CGFloat(files.recoveryRows.count) * 136)))
             }
             HStack {
                 Spacer()
@@ -394,6 +398,7 @@ struct TerminalFilesView: View {
             }
         }
         .frame(width: 590)
+        .frame(minHeight: 260, alignment: .topLeading)
         .padding(20)
     }
 

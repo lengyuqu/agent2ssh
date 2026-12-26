@@ -80,7 +80,10 @@ for command in args.dropFirst(3) {
         press(find(kAXTitleAttribute, "打开终端", "Open Terminal"))
         _ = find(kAXIdentifierAttribute, "terminal-host")
     case "quit-session", "veto":
-        let close = find(kAXTitleAttribute, "关闭并退出", "Close and Quit")
+        // A live fixture terminal now has a recoverable layout. The dialog
+        // offers Keep/Discard instead of the legacy Close and Quit button.
+        let close = find(kAXTitleAttribute, "关闭并退出", "Close and Quit",
+                         "放弃草稿和布局并退出", "Discard Drafts and Layout and Quit")
         if command == "quit-session" {
             press(close, mayQuit: true)
         } else {

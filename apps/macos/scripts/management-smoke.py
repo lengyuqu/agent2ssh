@@ -229,7 +229,13 @@ allowed_commands = ["*"]
                     channel.sendall(b"fixture-ok")
                     channel.send_exit_status(0)
                     channel.shutdown_write()
-                    channel.close()
+                    try:
+                        channel.close()
+                    except EOFError:
+                        # The client may close its transport after receiving
+                        # stdout, exit status and EOF, ahead of our final close.
+                        # The client still checks the exact output and status.
+                        pass
                 worker = threading.Timer(.06, complete)
                 worker.daemon = True
                 worker.start()

@@ -682,6 +682,19 @@ final class Workspace {
         if receipt.status?.binding != nil, !available {
             await rediscoverDaemon()
         } else if !available {
+            // Only a confirmed, intentional stop ends rediscovery. Unexpected
+            // disconnections still use the normal retry loop and gap recovery.
+            if receipt.outcome == .stopped {
+                lifecycle?.cancel()
+                lifecycle = nil
+                lifecycleID = nil
+                periodicTask?.cancel()
+                periodicTask = nil
+                eventError = nil
+                lifecycleError = nil
+                recovery.resolved(.serviceUnavailable)
+                recovery.resolved(.eventStreamDisconnected)
+            }
             status = receipt.outcome.message
         }
     }
