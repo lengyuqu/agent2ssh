@@ -436,6 +436,15 @@ actor Daemon {
     }
 
     func maintainAudit(_ plan: AuditMaintenancePlan) async throws -> AuditMaintenanceReply {
+        if remoteWorkflow != nil {
+            guard plan.remoteService == remoteWorkflow?.alias else { throw Self.bindingChanged }
+            let reply = try await post(AuditMaintenanceReply.self, "/audit/maintenance",
+                                       body: RemoteAuditMaintenanceRequest(action: plan.action,
+                                                                           expectedConfigDir: plan.configDirectory),
+                                       revision: plan.revision, timeout: 60)
+            guard reply.ok else { throw DaemonError(message: L("daemon 未确认操作。"), kind: .resultUnknown) }
+            return reply
+        }
         let health = try await verifyReviewBinding(revision: plan.revision)
         guard AuditMaintenancePlan.canonicalDirectory(health.configDir) == plan.configDirectory,
               AuditMaintenancePlan.canonicalDirectory(settings.directory.path) == plan.configDirectory else {

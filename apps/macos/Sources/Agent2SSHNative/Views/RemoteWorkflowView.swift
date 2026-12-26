@@ -96,7 +96,7 @@ struct RemoteWorkflowView: View {
     @State private var page: Page = .terminal
     @State private var auditPrefill: AuditPrefill?
 
-    private enum Page { case terminal, tasks, sessions, tunnels, audit, approvals }
+    private enum Page { case terminal, tasks, sessions, tunnels, audit, approvals, management }
     @State private var hostQuery = ""
     @FocusState private var searching: Bool
 
@@ -188,6 +188,15 @@ struct RemoteWorkflowView: View {
             Button(L("后台执行"), systemImage: "list.bullet.rectangle") { page = .tasks }
                 .disabled(!workspace.hasSharedCapability("exec.tasks"))
                 .accessibilityIdentifier("remote-workflow-tasks")
+            if workspace.remoteManagementSupported {
+                Button(L("管理"), systemImage: "gearshape") { page = .management }
+                    .accessibilityIdentifier("remote-workflow-management")
+                    .disabled(!workspace.available || workflow.needsReselection)
+            } else {
+                Text(L("远程管理不可用")).font(.caption).foregroundStyle(.secondary)
+                    .help(workspace.remoteManagementUnavailableMessage)
+                    .accessibilityIdentifier("remote-workflow-management-unavailable")
+            }
             Spacer()
             Button(L("刷新"), systemImage: "arrow.clockwise") {
                 Task { await workflow.refreshActive() }
@@ -212,6 +221,8 @@ struct RemoteWorkflowView: View {
         case .audit where workspace.remoteOperationsSupported:
             AuditView(workspace: workspace, layout: layout, prefill: auditPrefill,
                       consumePrefill: { auditPrefill = nil })
+        case .management where workspace.remoteManagementSupported:
+            RemoteManagementView(workspace: workspace) { page = .audit }
         case .approvals where workspace.remoteOperationsSupported:
             ApprovalPanel(workspace: workspace, layout: layout, openAudit: { host, source in
                 auditPrefill = AuditPrefill(host: host, source: source)

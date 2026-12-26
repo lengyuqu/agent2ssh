@@ -14,7 +14,7 @@ struct AuditMaintenanceMenu: View {
         .menuStyle(.borderlessButton)
         .fixedSize()
         .disabled(!workspace.canMaintainAudit || controller.busy)
-        .help(L("管理当前本地配置的审计与归档"))
+        .help(workspace.remoteServiceName == nil ? L("管理当前本地配置的审计与归档") : L("管理所选远程服务的审计与归档"))
         .accessibilityIdentifier("audit-maintenance-menu")
     }
 
@@ -34,7 +34,8 @@ struct AuditMaintenanceConfirmation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(plan.action.title).font(.headline)
-            Text(L("本地配置：\(plan.configDirectory)"))
+            Text(plan.remoteService.map { L("远程配置 · \($0) · \(plan.configDirectory)") }
+                 ?? L("本地配置：\(plan.configDirectory)"))
                 .textSelection(.enabled)
                 .accessibilityIdentifier("audit-maintenance-scope")
             Text(plan.action.impact)

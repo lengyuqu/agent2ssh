@@ -648,7 +648,7 @@ struct ApprovalPanel: View {
                 .foregroundStyle(paused ? .orange : .secondary)
                 .accessibilityIdentifier("gate-status")
             Spacer(minLength: 0)
-            if workspace.remoteServiceName == nil {
+            if workspace.remoteServiceName == nil || workspace.remoteManagementSupported {
                 Button(paused ? L("恢复") : L("暂停")) {
                     gateMenu.toggle()
                 }

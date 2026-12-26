@@ -4534,3 +4534,17 @@
 "运行服务诊断" = "Run Service Diagnostics";
 "诊断检查于 %@" = "Diagnostics checked %@";
 "放弃" = "Discard";
+"管理" = "Manage";
+"远程管理不可用" = "Remote management unavailable";
+"请更新远程服务后使用远程管理。" = "Update the remote service to use management.";
+"远程管理需要完整登记和管理员令牌，并要求两端 daemon 支持远程管理。" = "Remote management requires an unrestricted registration, an administrator token and support on both daemons.";
+"远程服务上的私钥路径" = "Private Key Path on the Remote Service";
+"远程服务上的绝对路径" = "Absolute Path on the Remote Service";
+"管理远程服务 · %@" = "Manage Remote Service · %@";
+"管理所选远程服务的审计与归档" = "Manage audit records and archives on the selected remote service";
+"远程配置 · %@ · %@" = "Remote Configuration · %@ · %@";
+"请选择远程服务上的导入路径。" = "Choose an import path on the remote service.";
+"远程服务不支持确认后删除主机。" = "The remote service does not support confirmed host removal.";
+"文件由远程服务「%@」读取。填写该服务上的绝对路径，留空使用其 %@。" = "Service “%@” reads this file. Enter an absolute path on that service or leave it blank to use its %@.";
+"主机和代理密码、受管密钥、Netcatty 备份导入请在远程服务所在设备管理。" = "Manage host and proxy passwords, managed keys and Netcatty backup imports on the device running the remote service.";
+"主机指纹" = "Host Fingerprint";
