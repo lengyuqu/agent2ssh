@@ -83,6 +83,65 @@ internal static class ServiceMonitorTests
               DaemonClient.MonitorFailure(new HttpRequestException(null, null, HttpStatusCode.PreconditionFailed)) == MonitorIssue.Unsupported,
             "Changed, refused and old service are separate outcomes");
         Console.WriteLine("service monitor models passed");
+
+        VerifyHealthCollection(process, now);
+    }
+
+    private static void VerifyHealthCollection(MonitorHealth local, DateTimeOffset now)
+    {
+        var remote = local with { InstanceId = Guid.NewGuid(), Pid = 88, Capabilities = ["health.collect.bound_routes"] };
+        var binding = new HealthServiceBinding("peer", "revision-one", "bound/", local, remote);
+        var proxy = new HostProxy("http-id", "gateway", "http", "gateway.invalid", 3138, "user");
+        var primary = new HealthTarget("alpha",
+            [new("alpha", "first.invalid", User: "me", JumpHost: "jump", ProxyId: proxy.Id), new("jump", "gateway.invalid")], [proxy]);
+        var secondary = new HealthTarget("beta", [new("beta", "second.invalid", Port: 9001)], []);
+        var options = new HealthCollectionOptions(binding, [primary, secondary]);
+        var all = new HashSet<string>(["beta", "alpha"], StringComparer.Ordinal);
+
+        Check(options.Plan(new HashSet<string>(), "10") == null && options.Plan(new HashSet<string>(["ALPHA"]), "10") == null &&
+            options.Plan(all, "0") == null && options.Plan(all, "121") == null && options.Plan(all, "1.5") == null &&
+            options.Plan(all, "1")?.TimeoutSecs == 1 && options.Plan(all, "120")?.TimeoutSecs == 120,
+            "Only explicit known aliases and integer timeouts from one to 120 can produce a plan");
+        var plan = options.Plan(all, "120")!;
+        var payload = JsonSerializer.SerializeToElement(plan.Request(), DaemonClient.ReviewJson);
+        var routes = payload.GetProperty("expected_routes");
+        Check(payload.GetProperty("hosts")[0].GetString() == "alpha" && payload.GetProperty("hosts")[1].GetString() == "beta" &&
+            payload.GetProperty("timeout_secs").GetInt32() == 120 &&
+            payload.GetProperty("expected_instance").GetGuid() == remote.InstanceId &&
+            routes.GetArrayLength() == 2 && routes[0].GetProperty("profiles")[1].GetProperty("name").GetString() == "jump" &&
+            routes[0].GetProperty("proxies")[0].GetProperty("id").GetString() == proxy.Id,
+            "Wire body keeps stable target order, exact target daemon, full jump chain and proxy");
+        Check(plan.Matches(options) && !plan.Matches(options with { Targets = [primary] }) &&
+            !plan.Matches(options with { Binding = binding with { RegistryRevision = "revision-two" } }) &&
+            !plan.Matches(options with { Binding = binding with { Target = remote with { InstanceId = Guid.NewGuid() } } }) &&
+            !plan.Matches(options with { Binding = binding with { Local = local with { Pid = 900 } } }) &&
+            !plan.Matches(options with { Targets = [primary, secondary with { Profiles = [secondary.Profiles[0] with { Port = 9002 }] }] }) &&
+            !plan.Matches(options with { Targets = [primary with { Proxies = [proxy with { Host = "new.invalid" }] }, secondary] }),
+            "Revalidation catches removed targets, registry and instance changes, and changed ports and proxies");
+
+        var absent = new HealthSnapshot(null, null, null, "no health snapshot available");
+        var up = new HealthSnapshotHost("alpha", true, now, 58, "5 minutes", "0.04", "5%", "200 MB", null);
+        var timedOut = new HealthSnapshotHost("beta", false, now, null, null, null, null, null, "SSH command timed out after 1s");
+        var snapshot = new HealthSnapshot(now, 61, [timedOut, up], null);
+        Check(absent.IsAbsent && !absent.IsValid && snapshot.Matches(plan) &&
+            !snapshot.IsStale(now.AddMinutes(14)) && snapshot.IsStale(now.AddMinutes(15)) &&
+            timedOut.Status == "采集超时" && (timedOut with { Error = "authentication failed" }).Status == "不可达" &&
+            !(snapshot with { Hosts = [timedOut, timedOut] }).Matches(plan) && !(snapshot with { Hosts = [up] }).Matches(plan),
+            "Absent, stale, timed-out, partial and malformed replies have distinct handling");
+        Check(DaemonClient.HealthRejection(HttpStatusCode.Conflict, "route_changed") == MonitorIssue.Changed &&
+            DaemonClient.HealthRejection(HttpStatusCode.Conflict, "remote_registry_changed") == null &&
+            DaemonClient.HealthRejection(HttpStatusCode.BadGateway, "remote_unavailable") == null,
+            "Only a known pre-dispatch route conflict allows another explicit confirmation");
+
+        var doctor = HealthDoctorSummary.Parse("""
+            [{"name":"config directory","status":"pass","detail":"C:/private/config"},
+             {"name":"private-account","status":"warn","detail":"Bearer private-token"},
+             {"name":"hosts.json","status":"fail","detail":"exists but invalid JSON"}]
+            """);
+        var summary = HealthDoctorSummary.Redacted(doctor);
+        Check(doctor[2].Detail == "exists but invalid JSON" && summary.Contains("config_directory") && summary.Contains("fail") &&
+            !summary.Contains("private") && !summary.Contains("invalid JSON"), "Local doctor details stay out of copied summaries");
+        Console.WriteLine("health collection and doctor models passed");
     }
 
     private static void Check(bool condition, string message)

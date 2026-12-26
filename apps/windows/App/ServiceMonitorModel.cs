@@ -203,6 +203,7 @@ internal sealed class MonitorRecord
 internal sealed class MonitorRefreshScope
 {
     private long generation;
+    internal long Current => generation;
     internal long Advance() => ++generation;
     internal bool IsCurrent(long value) => value == generation;
 }
