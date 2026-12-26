@@ -1584,6 +1584,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock x:Name="SnippetStatus" Foreground="#B9C7D9" TextWrapping="Wrap"
                                            VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"
@@ -1592,10 +1593,13 @@
                                         Click="RunSelectedSnippet" IsEnabled="False" Visibility="Collapsed"
                                         AutomationProperties.AutomationId="SnippetRunSelected"
                                         ToolTipService.ToolTip="填写参数、预览绑定后执行；可处理审批"/>
-                                <Button Grid.Column="2" x:Name="SnippetInsertSelected" Content="插入当前窗格"
+                                <Button Grid.Column="2" x:Name="SnippetRunRegistered" Content="登记服务片段…"
+                                        Click="RunRegisteredSnippet" IsEnabled="False" Visibility="Collapsed"
+                                        AutomationProperties.AutomationId="SnippetRunRegistered"/>
+                                <Button Grid.Column="3" x:Name="SnippetInsertSelected" Content="插入当前窗格"
                                         Click="InsertSelectedSnippet" IsEnabled="False"
                                         AutomationProperties.AutomationId="SnippetInsertSelected"/>
-                                <TextBox Grid.Row="1" Grid.ColumnSpan="3" x:Name="SnippetDetails" Header="命令"
+                                <TextBox Grid.Row="1" Grid.ColumnSpan="4" x:Name="SnippetDetails" Header="命令"
                                          IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                                          MaxHeight="120" FontFamily="Cascadia Mono"/>
                             </Grid>

@@ -190,6 +190,8 @@ public sealed partial class MainWindow
         SnippetInsertSelected.IsEnabled = chosen != null && currentPane is { Session.Writable: true };
         SnippetRunSelected.Visibility = Supports("snippets.params") ? Visibility.Visible : Visibility.Collapsed;
         SnippetRunSelected.IsEnabled = ready && chosen != null && Supports("snippets.params");
+        SnippetRunRegistered.Visibility = Supports("remote.workflow") ? Visibility.Visible : Visibility.Collapsed;
+        SnippetRunRegistered.IsEnabled = ready;
         SnippetDetails.Text = chosen == null ? "" : chosen.Command;
         SnippetStatus.Text = snippetNotice ?? (snippetsUnavailable ? "当前 daemon 没有命令片段接口" :
             snippets.Length == 0 ? "暂无片段。新建一条即可在终端工具栏的「片段」中插入。" :
@@ -217,27 +219,99 @@ public sealed partial class MainWindow
     /// main window's approval sidebar while the daemon waits on a run request.</summary>
     private async void RunSelectedSnippet(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || SnippetList.SelectedItem is not Snippet chosen ||
-            !source.Supports("snippets.params")) return;
-        var hosts = inventory?.Hosts ?? [];
-        var selectedHost = (HostList.SelectedItem as Item)?.Host.Name;
-        if (hosts.Length == 0)
+        if (SnippetList.SelectedItem is not Snippet chosen) return;
+        if (await OpenLocalSnippetAsync(chosen, multi: false) is { } reason && !closed)
         {
-            snippetNotice = "还没有 SSH 主机配置，无法参数执行片段。";
-            PaintSnippets();
-            return;
+            ReportSnippet(reason);
         }
+    }
+
+    internal Task<string?> OpenMultiSnippetAsync(Snippet chosen) => OpenLocalSnippetAsync(chosen, multi: true);
+
+    private async Task<string?> OpenLocalSnippetAsync(Snippet chosen, bool multi)
+    {
+        if (client is not { } source || !source.Supports("snippets.params"))
+            return "当前 daemon 不支持片段参数执行。";
+        if (multi && !source.Supports("exec.bound_routes"))
+            return "当前 daemon 不支持绑定多主机路由。";
+        var selectedHost = (HostList.SelectedItem as Item)?.Host.Name;
         try
         {
-            var proxies = await source.Proxies(CancellationToken.None);
-            if (closed || client != source) return;
-            SnippetRunWindow.Show(source, hosts, proxies, chosen, selectedHost);
+            var service = await source.BindSnippetService(null, null, CancellationToken.None);
+            return await OpenBoundSnippet(source, service, chosen, selectedHost, multi);
         }
         catch (Exception error)
         {
-            snippetNotice = $"无法打开参数执行窗口 · {error.Message}";
-            PaintSnippets();
+            return $"无法打开参数执行窗口 · {SharedCoreModel.ErrorText(error)}";
         }
+    }
+
+    private async void RunRegisteredSnippet(object sender, RoutedEventArgs e)
+    {
+        if (client is not { } source || !source.Supports("remote.workflow") || snippetBusy || closeDialog) return;
+        snippetBusy = true;
+        PaintSnippets();
+        try
+        {
+            var registry = await DaemonClient.ReadMonitorRegistry(CancellationToken.None);
+            if (closed || client != source) return;
+            if (registry.Entries.Length == 0)
+            {
+                ReportSnippet("没有可选择的登记服务。");
+                return;
+            }
+            var alias = await PickSnippetOption("选择登记服务", "SnippetRunService",
+                registry.Entries.Select(item => item.Alias).OrderBy(name => name, StringComparer.Ordinal).ToArray());
+            if (alias == null || closed || client != source) return;
+            var service = await source.BindSnippetService(alias, registry.Revision, CancellationToken.None);
+            var definitions = await source.ReadServiceSnippets(service, CancellationToken.None);
+            if (closed || client != source) return;
+            if (definitions.Length == 0)
+            {
+                ReportSnippet($"「{alias}」没有已保存的片段。");
+                return;
+            }
+            var chosen = await PickSnippetOption($"选择片段 · {alias}", "SnippetRunRegisteredSnippet",
+                OrderSnippets(definitions).ToArray());
+            if (chosen == null || closed || client != source) return;
+            if (await OpenBoundSnippet(source, service, chosen, null, multi: true) is { } reason && !closed)
+                ReportSnippet(reason);
+        }
+        catch (Exception error)
+        {
+            if (!closed && client == source) ReportSnippet($"无法打开登记服务片段 · {SharedCoreModel.ErrorText(error)}");
+        }
+        finally
+        {
+            snippetBusy = false;
+            if (!closed) PaintSnippets();
+        }
+    }
+
+    private async Task<T?> PickSnippetOption<T>(string title, string automationId, T[] options) where T : class
+    {
+        var choice = new ComboBox { ItemsSource = options, MinWidth = 280 };
+        AutomationProperties.SetAutomationId(choice, automationId);
+        AutomationProperties.SetName(choice, title);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot, Content = choice, Title = title,
+            PrimaryButtonText = "继续", CloseButtonText = "取消", IsPrimaryButtonEnabled = false
+        };
+        choice.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = choice.SelectedItem is T;
+        return await dialog.ShowAsync() == ContentDialogResult.Primary ? choice.SelectedItem as T : null;
+    }
+
+    private async Task<string?> OpenBoundSnippet(DaemonClient source, SnippetServiceBinding service,
+        Snippet chosen, string? selectedHost, bool multi)
+    {
+        if (multi && !service.BoundRoutes) return "当前 daemon 不支持绑定多主机路由。";
+        var snapshot = await source.ReadSnippetInventory(service, CancellationToken.None);
+        var groups = await source.ReadSnippetGroups(service, CancellationToken.None);
+        if (closed || client != source) return "daemon 连接已变化，请重新选择服务。";
+        if (snapshot.Hosts.Length == 0)
+            return $"{service.Label}没有可选的 SSH 主机。";
+        return SnippetRunWindow.Show(source, service, snapshot, groups, chosen, selectedHost, multi);
     }
 
     private async Task SnippetForm(Snippet? original)

@@ -417,11 +417,11 @@ ttl_secs = 90
         Click SnippetRunExecute $run
         Await { (Ui-Text SnippetRunStatus $run) -like '*预览已失效*' } 'Daemon definition change did not invalidate the frozen preview'
         Check (!(Enabled SnippetRunExecute $run)) 'Stale preview remained executable'
-        Close-Run $run
-        Verify-Stage stale-definition 1 1 @()
+        Close-Run $run '放弃草稿'
+        Verify-Stage stale-definition 1 0 @()
         $null = Api '/snippets' POST $saved
         Click ManagementRefresh
-        Pass 'Daemon refused the stale definition and neither command took effect'
+        Pass 'Definition read-back invalidated the stale preview before dispatch'
 
         $null = Relay reset
         $run = Open-Run

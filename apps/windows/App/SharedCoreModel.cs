@@ -429,20 +429,21 @@ internal static class SnippetModel
 
 }
 
-internal sealed class SnippetRunInput(string host, IReadOnlyDictionary<string, string> parameters, bool force)
+internal sealed class SnippetRunInput(IEnumerable<string> hosts, IReadOnlyDictionary<string, string> parameters, bool force)
 {
-    internal string Host { get; } = host;
+    internal IReadOnlyList<string> Hosts { get; } = Array.AsReadOnly(hosts.ToArray());
     internal IReadOnlyDictionary<string, string> Parameters { get; } =
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
             new Dictionary<string, string>(parameters, StringComparer.Ordinal));
     internal bool Force { get; } = force;
 
     internal bool Matches(SnippetRunInput other) =>
-        Host == other.Host && Force == other.Force && Parameters.Count == other.Parameters.Count &&
+        Hosts.SequenceEqual(other.Hosts, StringComparer.Ordinal) && Force == other.Force &&
+        Parameters.Count == other.Parameters.Count &&
         Parameters.All(pair => other.Parameters.TryGetValue(pair.Key, out string? value) && value == pair.Value);
 }
 
-internal sealed record SnippetRunBinding(SnippetRunInput Input, SharedHostRoute Route, Snippet Definition);
+internal sealed record SnippetRunBinding(SnippetRunInput Input, ExpectedExecRoute[] Routes, Snippet Definition, string Command);
 
 internal sealed class SnippetPreviewState
 {
@@ -451,12 +452,82 @@ internal sealed class SnippetPreviewState
     internal void Bind(SnippetRunBinding preview) => binding = preview;
     internal void Clear() => binding = null;
     internal bool Matches(SnippetRunInput input) => binding?.Input.Matches(input) == true;
+    internal SnippetRunBinding? Current(SnippetRunInput input) => Matches(input) ? binding : null;
 
-    internal SnippetRunBinding? Take(SnippetRunInput input)
+    internal SnippetRunBinding? Take(SnippetRunInput input, SnippetRunBinding expected)
     {
-        if (!Matches(input)) return null;
+        if (!ReferenceEquals(binding, expected) || !Matches(input)) return null;
         var preview = binding;
         Clear();
         return preview;
     }
+}
+
+internal enum SnippetHostState { Succeeded, Failed, NotDispatched, Refused, Unknown }
+
+internal sealed record SnippetHostOutcome(string Host, SnippetHostState State, ExecMultiResult? Report = null,
+    string? Detail = null)
+{
+    internal bool Retryable => State == SnippetHostState.Failed && Report?.Result?.ExitCode is not null ||
+        State == SnippetHostState.NotDispatched && Report?.ErrorDetails?.Dispatched == false;
+
+    internal static SnippetHostOutcome[] FromResponse(SnippetRunBinding plan, SnippetRunResponse response)
+    {
+        var rows = (response.Result?.Results ?? []).Where(row => row != null).ToLookup(row => row.Host, StringComparer.Ordinal);
+        return plan.Input.Hosts.Select(host =>
+        {
+            var matches = rows[host].Take(2).ToArray();
+            if (matches.Length != 1 || response.RunId == Guid.Empty)
+                return new SnippetHostOutcome(host, SnippetHostState.Unknown, Detail: "服务未返回此主机的唯一执行结果。");
+            var row = matches[0];
+            var state = row switch
+            {
+                { ErrorDetails.OutcomeUnknown: true } => SnippetHostState.Unknown,
+                { Result.ExitCode: 0 } => SnippetHostState.Succeeded,
+                { Result.ExitCode: not null } => SnippetHostState.Failed,
+                { Error: not null, ErrorDetails: { Dispatched: false, OutcomeUnknown: false } } => SnippetHostState.NotDispatched,
+                { ErrorDetails: { ProcessStopped: true, OutcomeUnknown: false } } => SnippetHostState.Failed,
+                _ => SnippetHostState.Unknown
+            };
+            return new SnippetHostOutcome(host, state, row);
+        }).ToArray();
+    }
+}
+
+internal static class SnippetTargetModel
+{
+    internal static HostEntry[] Visible(IEnumerable<HostEntry> hosts, HostGroup[] groups, string query,
+        string? group, string? tag) => hosts
+        .Where(host => (group == null || host.Group == group) &&
+            (tag == null || host.Tags?.Contains(tag, StringComparer.Ordinal) == true) &&
+            host.Matches(query, groups.FirstOrDefault(item => item.Id == host.Group)?.Name))
+        .OrderBy(host => host.Name, StringComparer.Ordinal).ToArray();
+
+    internal static ExpectedExecRoute[]? Routes(SnippetInventory inventory, IReadOnlyList<string> targets)
+    {
+        if (targets.Count == 0 || targets.Distinct(StringComparer.Ordinal).Count() != targets.Count) return null;
+        var routes = inventory.Routes.ToLookup(route => route.Profiles[0].Name, StringComparer.Ordinal);
+        var ordered = targets.Select(alias => routes[alias].Take(2).ToArray()).ToArray();
+        return ordered.All(group => group.Length == 1) ? ordered.Select(group => group[0]).ToArray() : null;
+    }
+
+    internal static bool SameRoutes(ExpectedExecRoute[] left, ExpectedExecRoute[]? right) =>
+        right != null && left.Length == right.Length && left.Zip(right).All(pair =>
+            pair.First.Profiles.Length == pair.Second.Profiles.Length &&
+            pair.First.Profiles.Zip(pair.Second.Profiles).All(host => SharedHostRoute.SameConnection(host.First, host.Second)) &&
+            pair.First.Proxies.SequenceEqual(pair.Second.Proxies));
+
+    internal static bool SameDefinition(Snippet left, Snippet? right) => right != null &&
+        left.Name == right.Name && left.Command == right.Command && left.Description == right.Description &&
+        left.Favorite == right.Favorite && (left.Params == null
+            ? right.Params == null : right.Params != null && left.Params.SequenceEqual(right.Params));
+
+    internal static bool SameTargetSettings(SnippetInventory expected, SnippetInventory current, IReadOnlyList<string> targets) =>
+        targets.All(alias =>
+        {
+            var before = expected.Hosts.SingleOrDefault(host => host.Name == alias);
+            var after = current.Hosts.SingleOrDefault(host => host.Name == alias);
+            return before != null && after != null && before with { Tags = null } == after with { Tags = null } &&
+                (before.Tags ?? []).SequenceEqual(after.Tags ?? [], StringComparer.Ordinal);
+        });
 }
