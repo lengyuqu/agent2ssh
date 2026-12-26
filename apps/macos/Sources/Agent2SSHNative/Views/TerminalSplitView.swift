@@ -218,13 +218,13 @@ private struct TerminalSplitPane: View {
             if !session.isClosed {
                 Text(L("请核对远端输入行。如需清除残留输入，可按 Control-C。"))
                     .font(.caption).foregroundStyle(.secondary)
-            } else if workspace.hosts.contains(where: session.matches) {
+            } else if workspace.canReconnectRestoredPane(session) || (session.recoveryIntent == nil && workspace.hosts.contains(where: session.matches)) {
                 Button(L("重新连接")) {
                     showStatus = false
                     workspace.openTerminal(for: session.host, reopening: session)
                 }
                 .disabled(!workspace.available)
-                .accessibilityIdentifier("reopen-pane-\(session.host)-\(session.number)")
+                .accessibilityIdentifier(session.recoveryIntent == nil ? "reopen-pane-\(session.host)-\(session.number)" : "work-recovery-reconnect")
             }
         }
         .padding(14).frame(width: 290, alignment: .leading)

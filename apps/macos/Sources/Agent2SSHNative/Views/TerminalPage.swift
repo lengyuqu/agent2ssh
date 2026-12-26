@@ -137,10 +137,10 @@ struct TerminalPage: View {
             }
             Spacer()
             if session.isClosed {
-                if workspace.hosts.contains(where: session.matches) {
+                if workspace.canReconnectRestoredPane(session) || (session.recoveryIntent == nil && workspace.hosts.contains(where: session.matches)) {
                     Button(L("重新连接")) { workspace.openTerminal(for: session.host, reopening: session) }
                         .disabled(!workspace.available)
-                        .accessibilityIdentifier("reopen-terminal")
+                        .accessibilityIdentifier(session.recoveryIntent == nil ? "reopen-terminal" : "work-recovery-reconnect")
                 } else {
                     Button(L("选择主机"), action: search)
                 }
@@ -360,7 +360,7 @@ private struct TerminalTabBar: View {
     private var newTerminalMenu: some View {
         let sections = HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: "").sections
         let current = workspace.terminal.flatMap { session in
-            workspace.hosts.contains(where: session.matches) ? session : nil
+            workspace.canReconnectRestoredPane(session) || (session.recoveryIntent == nil && workspace.hosts.contains(where: session.matches)) ? session : nil
         }
         return Menu {
             if let current {

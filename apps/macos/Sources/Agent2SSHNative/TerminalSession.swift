@@ -9,6 +9,14 @@ final class TerminalSession: Identifiable {
     let id = UUID()
     private let profile: Host
     let number: Int
+    struct RecoveryIntent {
+        let route: String?
+        let remoteInstance: String?
+    }
+    private(set) var recoveryIntent: RecoveryIntent?
+    var recoveryRouteDigest: String?
+    var recoveryRemoteInstance: String?
+
     var host: String { profile.name }
     var title: String { number == 1 ? host : "\(host) · \(number)" }
     var address: String { profile.address }
@@ -146,6 +154,16 @@ final class TerminalSession: Identifiable {
         view.pasteRefused = { [weak self] in
             self?.error = L("无法粘贴此文本。多行粘贴需要远端启用括号粘贴模式。")
         }
+    }
+
+    convenience init(recovery: TerminalWorkDraft.Pane) {
+        self.init(profile: Host(name: recovery.host, host: recovery.host), number: recovery.number)
+        recoveryIntent = RecoveryIntent(route: recovery.route, remoteInstance: recovery.remoteInstance)
+        recoveryRouteDigest = recovery.route
+        recoveryRemoteInstance = recovery.remoteInstance
+        phase = .closed
+        status = L("已恢复离线布局")
+        error = L("上次的终端进程已结束。重新连接将打开一个新终端。")
     }
 
     func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = []) {

@@ -4257,3 +4257,29 @@
 "正在查找…" = "Searching…";
 "第 %@ 项，共 %@ 项" = "%@ of %@";
 "无匹配项" = "No matches";
+
+/* M6-06 work draft recovery */
+"Playbooks 草稿" = "Playbook Draft";
+"命令片段草稿" = "Snippet Draft";
+"终端标签与布局" = "Terminal Tabs and Layout";
+"无法读取工作草稿恢复副本。" = "Could not read saved work drafts.";
+"工作草稿过大或无法写入。" = "The work draft is too large or could not be written.";
+"无法清除工作草稿恢复副本。" = "Could not remove the saved work draft.";
+"已恢复离线布局" = "Offline Layout Restored";
+"上次的终端进程已结束。重新连接将打开一个新终端。" = "The previous terminal process has ended. Reconnecting opens a new terminal.";
+"原主机或服务已变化，无法重新连接恢复的窗格。" = "The original host or service has changed. This restored pane cannot reconnect.";
+"请重新选择目标" = "Select a Target Again";
+"有可复核的工作草稿" = "Work drafts are available for review";
+"查看恢复项" = "Review Recovery Items";
+"工作草稿恢复" = "Work Draft Recovery";
+"工作草稿恢复…" = "Work Draft Recovery…";
+"复核草稿、上次的目标和终端布局。执行时请重新选择目标。" = "Review drafts, previous targets, and terminal layouts. Select targets again before running commands.";
+"有 %@ 份恢复副本无法读取。" = "%@ saved drafts could not be read.";
+"当前没有可恢复的工作草稿。" = "There are no work drafts to restore.";
+"选择一项来预览。" = "Select an item to preview it.";
+"此类型已有编辑内容、终端或未完成的操作，或当前服务不支持该编辑器。" = "Close or finish the current work of this type, or select a service that supports this editor.";
+"永久放弃这份工作草稿？" = "Permanently discard this work draft?";
+"\nPlaybooks 编辑器中有未保存的草稿。" = "\nThe Playbooks editor has an unsaved draft.";
+"有 %@ 项可保留的工作草稿或终端布局。" = "%@ work drafts or terminal layouts can be kept.";
+"保留草稿和布局并退出" = "Keep Drafts and Layout and Quit";
+"放弃草稿和布局并退出" = "Discard Drafts and Layout and Quit";

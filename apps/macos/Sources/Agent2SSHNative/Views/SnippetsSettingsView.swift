@@ -38,7 +38,8 @@ struct SnippetsSettingsView: View {
         // by the CLI or another window must not need a manual refresh.
         .task { if store.supported { store.reload() } }
         .sheet(item: $draft) { item in
-            SnippetEditor(store: store, draft: item, supportsParameters: workspace.supportsShared("snippets.params")) { saved in
+            SnippetEditor(store: store, draft: item, supportsParameters: workspace.supportsShared("snippets.params"),
+                          recovery: workspace.workRecovery) { saved in
                 draft = nil
                 message = saved
             }
@@ -46,6 +47,7 @@ struct SnippetsSettingsView: View {
         .onChange(of: workspace.hostRevision) { _, _ in
             deletion = nil
             deletionRevision = nil
+            workspace.workRecovery.park(.snippet)
             draft = nil
             running = nil
         }
@@ -80,7 +82,7 @@ struct SnippetsSettingsView: View {
                 message = nil
                 draft = SnippetDraft()
             }
-            .disabled(!store.supported)
+            .disabled(!store.supported || workspace.recoveredSnippet != nil)
             .accessibilityIdentifier("snippet-new")
         }
     }
@@ -141,6 +143,7 @@ struct SnippetsSettingsView: View {
                 Button(L("参数执行…")) { running = snippet }
             }
             Button(L("编辑")) { message = nil; draft = SnippetDraft(snippet: snippet) }
+                .disabled(workspace.recoveredSnippet != nil)
                 .accessibilityIdentifier("snippet-edit-\(snippet.name)")
             Button(L("删除"), role: .destructive) {
                 deletionRevision = store.bindingRevision
@@ -185,6 +188,20 @@ struct SnippetDraft: Identifiable {
 
     var isNew: Bool { originalName == nil }
 
+    init(restored: SnippetWorkDraft) {
+        // Re-evaluate same-name collisions using the current service's inventory.
+        originalName = nil
+        name = restored.name
+        command = restored.command
+        description = restored.detail
+        favorite = restored.favorite
+        params = restored.parameters
+    }
+
+    var workDraft: SnippetWorkDraft {
+        .init(name: name, command: command, detail: description, favorite: favorite, parameters: params)
+    }
+
     init() {
         originalName = nil
         name = ""
@@ -217,6 +234,12 @@ struct SnippetEditor: View {
     let done: (String) -> Void
     let supportsParameters: Bool
     let expectedRevision: UUID?
+    var recovery: WorkRecovery?
+    let restoring: Bool
+
+    private var workDraft: SnippetWorkDraft {
+        .init(name: name, command: command, detail: description, favorite: favorite, parameters: params?.map(\.value))
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
@@ -232,11 +255,14 @@ struct SnippetEditor: View {
     @State private var saving = false
     @State private var error: String?
 
-    init(store: SnippetStore, draft: SnippetDraft, supportsParameters: Bool = false, done: @escaping (String) -> Void) {
+    init(store: SnippetStore, draft: SnippetDraft, supportsParameters: Bool = false,
+         recovery: WorkRecovery? = nil, restoring: Bool = false, done: @escaping (String) -> Void) {
         self.store = store
         self.draft = draft
         self.done = done
         self.supportsParameters = supportsParameters
+        self.recovery = recovery
+        self.restoring = restoring
         self.expectedRevision = store.bindingRevision
         _name = State(initialValue: draft.name)
         _command = State(initialValue: draft.command)
@@ -370,7 +396,16 @@ struct SnippetEditor: View {
                 .font(.caption2).foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                Button(L("取消"), role: .cancel) { dismiss() }
+                if recovery?.activeKinds.contains(.snippet) == true {
+                    Button(L("保留草稿并关闭")) {
+                        recovery?.park(.snippet)
+                        dismiss()
+                    }
+                }
+                Button(recovery?.activeKinds.contains(.snippet) == true ? L("放弃并关闭") : L("取消"), role: .cancel) {
+                    recovery?.clear(.snippet)
+                    dismiss()
+                }
                     .accessibilityIdentifier("snippet-cancel")
                 Button(collision == nil ? L("保存") : L("替换")) { attemptSave() }
                     .buttonStyle(.borderedProminent)
@@ -381,8 +416,16 @@ struct SnippetEditor: View {
         }
         .padding(18)
         .frame(width: 480)
+        .onChange(of: workDraft, initial: true) { _, snapshot in
+            guard expectedRevision == store.bindingRevision else { return }
+            if restoring || snapshot != draft.workDraft {
+                recovery?.checkpoint(.snippet(snapshot), kind: .snippet)
+            } else {
+                recovery?.clear(.snippet)
+            }
+        }
         .disabled(saving)
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(saving || recovery?.activeKinds.contains(.snippet) == true)
         .confirmationDialog(L("替换同名片段「\(name)」？"),
                             isPresented: $confirmingReplace) {
             Button(L("替换"), role: .destructive) { save() }
@@ -409,6 +452,7 @@ struct SnippetEditor: View {
             saving = false
             switch result {
             case .success:
+                recovery?.clear(.snippet)
                 dismiss()
                 done(L("已保存片段「\(frozen.name)」。"))
             case .failure(let failure):
