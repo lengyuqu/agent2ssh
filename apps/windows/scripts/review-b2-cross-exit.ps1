@@ -410,21 +410,27 @@ try {
     Log-Line 'cross-host copy batch started from b2-one -> b2-two'
 
     # 6) Open command history search overlay on main window (Agent B F21).
+    # In History mode CommandPanelSearch toolbar is intentionally Collapsed; panel visibility is
+    # asserted via CommandPanelClose and CommandPanelTitle (same convention as B's test-commands.ps1).
+    function Test-HistoryOverlayOpen {
+        $m = Get-MainWindow $app
+        $close = Find-Ctl $m 'CommandPanelClose'
+        $title = Get-UiText $m 'CommandPanelTitle'
+        return ($null -ne $close -and !$close.Current.IsOffscreen -and $title -eq '当前会话历史搜索')
+    }
     $main = Get-MainWindow $app
-    # Bring terminal pane with prompt active: close nothing, invoke HistorySearchButton via UIA.
     Invoke-Ui $main 'HistorySearchButton'
     try {
-        Wait-Cond { $c = Find-Ctl (Get-MainWindow $app) 'CommandPanelSearch'; $c -and !$c.Current.IsOffscreen } 'history search overlay visible' 8
+        Wait-Cond { Test-HistoryOverlayOpen } 'history search overlay visible' 8
     } catch {
-        # Active pane might be one of the split panes; switch SshTabs first tab item and retry once.
         $tabs = Find-Ctl (Get-MainWindow $app) 'SshTabs'
         if ($tabs) { $ti = @($tabs.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) | Select-Object -First 1; if ($ti) { try { $ti.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch {} } }
         Send-PtyLine $app 'echo B2X-HIST-RETRY'
         Start-Sleep -Seconds 1
         Invoke-Ui (Get-MainWindow $app) 'HistorySearchButton'
-        Wait-Cond { $c = Find-Ctl (Get-MainWindow $app) 'CommandPanelSearch'; $c -and !$c.Current.IsOffscreen } 'history search overlay visible after retry' 10
+        Wait-Cond { Test-HistoryOverlayOpen } 'history search overlay visible after retry' 10
     }
-    Log-Line 'history search overlay open (CommandPanelSearch visible)'
+    Log-Line 'history search overlay open (CommandPanelClose visible, title=当前会话历史搜索)'
 
     # ---- CANCEL EXIT ----
     [void](Get-MainWindow $app).GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
@@ -447,16 +453,16 @@ try {
     Assert-True (!$app.HasExited) 'app exited after cancelling exit'
     $main = Get-MainWindow $app
     Assert-True ((Get-UiText $main 'Bytes') -eq '已收到远端输出') 'PTY lost after cancelling exit'
-    Assert-True ($null -ne (Find-Ctl $main 'CommandPanelSearch') -and !(Find-Ctl $main 'CommandPanelSearch').Current.IsOffscreen) 'history search overlay closed on cancel exit'
-    Wait-Cond { $sc = Find-Ctl (Get-MainWindow $app) 'CommandPanelSearch'; $sc -and $sc.Current.HasKeyboardFocus } "search box did not regain focus after cancel exit (focusEl=$(( [System.Windows.Automation.AutomationElement]::FocusedElement ).Current.Name))" 10
+    Assert-True (Test-HistoryOverlayOpen) 'history search overlay closed on cancel exit'
+    Wait-Cond { (Get-UiText (Get-MainWindow $app) 'FocusLabel') -eq '终端已聚焦' } "terminal focus not restored after cancel with overlay open (actual=$(Get-UiText (Get-MainWindow $app) 'FocusLabel'))" 12
     $pbNow = Find-InApp $app.Id 'PlaybookDescription'
     Assert-True ($null -ne $pbNow -and (Get-UiText $pbNow.Window 'PlaybookDescription') -eq 'b2x-draft-must-survive-cancel') 'Playbook draft lost after cancel exit'
     Assert-True ([int](Test-DaemonHealth).pid -eq $daemonPid) 'daemon changed after cancel exit'
-    Log-Line 'PASS cross cancel exit: summary covers PTY splits/queue/draft/daemon note, zero state loss, search overlay kept and focused'
+    Log-Line 'PASS cross cancel exit: summary covers PTY splits/queue/draft/daemon note, zero state loss, search overlay kept and terminal focus restored'
 
     # Agent B: closing history overlay via its own close control restores terminal focus.
     Invoke-Ui (Get-MainWindow $app) 'CommandPanelClose'
-    Wait-Cond { $null -eq (Find-Ctl (Get-MainWindow $app) 'CommandPanelSearch') -or (Find-Ctl (Get-MainWindow $app) 'CommandPanelSearch').Current.IsOffscreen } 'overlay closed via CommandPanelClose' 10
+    Wait-Cond { !(Test-HistoryOverlayOpen) } 'overlay closed via CommandPanelClose' 10
     Wait-Cond { (Get-UiText (Get-MainWindow $app) 'FocusLabel') -eq '终端已聚焦' } "terminal focus restored after overlay close (actual=$(Get-UiText (Get-MainWindow $app) 'FocusLabel'))" 12
     Log-Line 'PASS closing history overlay via CommandPanelClose restores terminal focus (FocusLabel=终端已聚焦)'
 

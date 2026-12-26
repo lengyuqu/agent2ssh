@@ -225,7 +225,6 @@ public sealed partial class MainWindow
         args.Cancel = true;
         if (closeFlowRunning) return;
 
-        bool overlayWasOpen = CommandPanelOverlay.Visibility == Visibility.Visible;
         closeFlowRunning = true;
         try
         {
@@ -263,7 +262,7 @@ public sealed partial class MainWindow
                 exitConfirmations++;
                 if (!await ShowExitConfirmDialogAsync(confirmedSnapshot))
                 {
-                    RestoreExitCancelFocus(overlayWasOpen);
+                    RestoreExitCancelFocus();
                     return;
                 }
                 confirmed = true;
@@ -350,16 +349,15 @@ public sealed partial class MainWindow
         return list;
     }
 
-    private void RestoreExitCancelFocus(bool overlayWasOpen)
+    private void RestoreExitCancelFocus()
     {
         if (closed || exiting) return;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (closed || exiting) return;
-            if (overlayWasOpen && CommandPanelOverlay.Visibility == Visibility.Visible && commandSearchBox != null)
-                commandSearchBox.Focus(FocusState.Programmatic);
-            else if (!remotePage)
-                FocusTerminal();
+            // Agent B's overlay routes keys through Root.PreviewKeyDown -> CommandPanelPreviewKey
+            // while terminal input holds focus; CommandPanelSearch is collapsed in History mode.
+            if (closed || exiting || remotePage) return;
+            FocusTerminal();
         });
     }
 
