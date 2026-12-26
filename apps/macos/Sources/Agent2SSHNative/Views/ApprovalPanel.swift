@@ -37,11 +37,12 @@ struct GateControlPopover: View {
 
 struct ApprovalPanel: View {
     let workspace: Workspace
-    @Bindable var layout: LayoutPreferences
+    var layout: LayoutPreferences? = nil
     /// Opens the audit page pre-filtered to the request's host and source. The
     /// approval does not claim a result; this is how the user goes to look.
     var openAudit: ((String, String?) -> Void)? = nil
     var onFold: (() -> Void)? = nil
+    @State private var remoteDecision = ApprovalNotificationReview()
     @State private var resolvedExpanded = false
     @State private var gateMenu = false
     /// Display-only filter. It never changes the pending count the badge shows,
@@ -117,10 +118,10 @@ struct ApprovalPanel: View {
                 .accessibilityIdentifier("approval-filter-toggle")
                 RegionFoldButton(region: .review, shown: true) {
                     if let onFold { onFold() }
-                    layout.set(.review, shown: false)
+                    if workspace.remoteServiceName == nil { layout?.set(.review, shown: false) }
                 }
             }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
-            approvalModeBar
+            if workspace.remoteServiceName == nil { approvalModeBar }
             if let notice = modeConfirmation.notice {
                 Label(notice, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption2).foregroundStyle(.orange)
@@ -201,7 +202,18 @@ struct ApprovalPanel: View {
         } message: { _ in
             Text(L("之后的命令请求将不再弹出审批卡片。\n\n仍然生效：已阻止的命令规则、执行门禁暂停、执行限额、审计记录。\n\n切换不会替你处理已经存在的 \(workspace.approvals.count) 条待审批请求，它们仍然需要单独决定。"))
         }
+        .sheet(item: Binding(get: { remoteDecision.plan },
+                             set: { if $0 == nil { remoteDecision.cancel() } })) { plan in
+            ApprovalNotificationConfirmation(plan: plan, serviceName: workspace.remoteServiceName, confirm: {
+                Task {
+                    do {
+                        try await remoteDecision.confirm(plan.id, submit: workspace.confirmApprovalNotification)
+                    } catch { workspace.noteError(error.localizedDescription) }
+                }
+            }, cancel: remoteDecision.cancel)
+        }
         .onChange(of: workspace.instanceToken) { _, _ in
+            remoteDecision.cancel()
             modeConfirmation.instanceDidChange()
         }
         .onChange(of: workspace.locateRequest, initial: true) { _, request in
@@ -630,20 +642,22 @@ struct ApprovalPanel: View {
         let gate = workspace.gate
         let paused = gate?.paused == true
         return HStack(spacing: 6) {
-            Label(paused ? L("执行已暂停") : L("允许执行"),
-                  systemImage: paused ? "pause.circle.fill" : "play.circle")
+            Label(gate == nil ? L("执行状态未知") : paused ? L("执行已暂停") : L("允许执行"),
+                  systemImage: gate == nil ? "questionmark.circle" : paused ? "pause.circle.fill" : "play.circle")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(paused ? .orange : .secondary)
                 .accessibilityIdentifier("gate-status")
             Spacer(minLength: 0)
-            Button(paused ? L("恢复") : L("暂停")) {
-                gateMenu.toggle()
-            }
-            .buttonStyle(.borderless).font(.caption)
-            .disabled(!workspace.available || gate == nil || workspace.gateChanging)
-            .accessibilityIdentifier("gate-control")
-            .popover(isPresented: $gateMenu, arrowEdge: .bottom) {
-                GateControlPopover(workspace: workspace, paused: paused, isPresented: $gateMenu)
+            if workspace.remoteServiceName == nil {
+                Button(paused ? L("恢复") : L("暂停")) {
+                    gateMenu.toggle()
+                }
+                .buttonStyle(.borderless).font(.caption)
+                .disabled(!workspace.available || gate == nil || workspace.gateChanging)
+                .accessibilityIdentifier("gate-control")
+                .popover(isPresented: $gateMenu, arrowEdge: .bottom) {
+                    GateControlPopover(workspace: workspace, paused: paused, isPresented: $gateMenu)
+                }
             }
         }
         .padding(.horizontal, 12).padding(.bottom, 6)
@@ -708,6 +722,20 @@ struct ApprovalPanel: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
     }
 
+    private func decide(_ request: Approval, _ decision: ApprovalNotificationDecision) {
+        guard workspace.remoteServiceName != nil else {
+            workspace.respond(to: request.id, approve: decision.approve)
+            return
+        }
+        let route = SystemNotifier.Route(kind: .approval, id: request.id, host: request.host,
+                                        revision: workspace.hostRevision, decision: decision)
+        Task {
+            do {
+                try await remoteDecision.open { try await workspace.prepareApprovalNotification(route) }
+            } catch { workspace.noteError(error.localizedDescription) }
+        }
+    }
+
     private func decisionButtons(_ request: Approval) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             let remaining = request.expiresAt.map { max(0, Int(ceil($0.timeIntervalSince(timeline.date)))) }
@@ -724,10 +752,10 @@ struct ApprovalPanel: View {
                     .accessibilityIdentifier("recheck-approval")
             }
             HStack {
-                Button(L("拒绝"), role: .destructive) { workspace.respond(to: request.id, approve: false) }
+                Button(L("拒绝"), role: .destructive) { decide(request, .reject) }
                     .accessibilityIdentifier("reject")
                 Spacer()
-                Button(L("批准")) { workspace.respond(to: request.id, approve: true) }
+                Button(L("批准")) { decide(request, .approve) }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("approve")
             }

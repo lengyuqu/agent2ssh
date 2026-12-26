@@ -197,6 +197,7 @@ struct PlaybookRunRequest: Encodable, Equatable, Sendable {
     /// the daemon would run whatever is stored at execution time — which is how
     /// an edit after the preview turned into commands nobody previewed.
     var expectedPlaybook: JSONValue? = nil
+    var expectedRoute: RemoteEditorRoutePayload? = nil
 
     /// The request as an exact JSON tree, posted through `Daemon.postJSON`.
     ///
@@ -283,6 +284,8 @@ protocol PlaybookService: AnyObject {
     /// not protect what a preview displays, so the two must not be conflated.
     var supportsPlaybookDryRunGuard: Bool { get }
     var supportsPlaybookRuntimeVariables: Bool { get }
+    var needsBoundPlaybookRoute: Bool { get }
+    func playbookRoute(for host: String) -> RemoteEditorRoutePayload?
     func listPlaybooks() async throws -> [PlaybookDocument]
     /// Saves and returns the daemon's normalised copy, so the caller shows what
     /// was stored rather than what was sent.
@@ -304,6 +307,8 @@ extension PlaybookService {
     var supportsPlaybookRunGuard: Bool { true }
     var supportsPlaybookDryRunGuard: Bool { true }
     var supportsPlaybookRuntimeVariables: Bool { false }
+    var needsBoundPlaybookRoute: Bool { false }
+    func playbookRoute(for host: String) -> RemoteEditorRoutePayload? { nil }
 }
 
 // MARK: - Path helpers

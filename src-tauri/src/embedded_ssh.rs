@@ -2983,6 +2983,16 @@ pub fn spawn_terminal_with_attachment(
     initial_rows: u32,
     attachment: Option<tokio::sync::oneshot::Sender<Session>>,
 ) -> (mpsc::Sender<TerminalCommand>, mpsc::Receiver<TerminalEvent>) {
+    spawn_terminal_bound(host, initial_cols, initial_rows, attachment, None)
+}
+
+pub(crate) fn spawn_terminal_bound(
+    host: HostProfile,
+    initial_cols: u32,
+    initial_rows: u32,
+    attachment: Option<tokio::sync::oneshot::Sender<Session>>,
+    snapshot: Option<crate::types::AppConfig>,
+) -> (mpsc::Sender<TerminalCommand>, mpsc::Receiver<TerminalEvent>) {
     let (cmd_tx, cmd_rx) = mpsc::channel::<TerminalCommand>();
     let (event_tx, event_rx) = mpsc::channel::<TerminalEvent>();
 
@@ -2994,6 +3004,7 @@ pub fn spawn_terminal_with_attachment(
             &cmd_rx,
             &event_tx,
             attachment,
+            snapshot.as_ref(),
         ) {
             let _ = event_tx.send(TerminalEvent::Error(error.to_string()));
         }
@@ -3010,8 +3021,9 @@ fn run_terminal(
     cmd_rx: &mpsc::Receiver<TerminalCommand>,
     event_tx: &mpsc::Sender<TerminalEvent>,
     attachment: Option<tokio::sync::oneshot::Sender<Session>>,
+    snapshot: Option<&crate::types::AppConfig>,
 ) -> Result<()> {
-    let (session, auth_method) = connect_embedded_ssh_inner(&host, 60, 0, None)?;
+    let (session, auth_method) = connect_embedded_ssh_inner(&host, 60, 0, snapshot)?;
     let username = resolved_username(&host);
     let info = connection_info(&host, &session, &auth_method);
     if attachment.is_none() {

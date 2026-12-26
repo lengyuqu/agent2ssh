@@ -1201,6 +1201,9 @@ final class PlaybookStore {
             return L("预演结果未校验剧本定义（缺少 playbooks.dry_run_expected），不得据此运行。请升级 daemon 后重新预演并确认。")
         }
         guard let runHost, !runHost.isEmpty else { return L("请选择一个 SSH 主机作为运行目标。") }
+        if service.needsBoundPlaybookRoute && service.playbookRoute(for: runHost) == nil {
+            return L("主机连接配置已变化，请重新选择目标。")
+        }
         if previewIsCurrent == false { return L("请先预演，确认参数解析结果后再运行。") }
         if dryRun?.steps.contains(where: { !$0.unresolvedPlaceholders.isEmpty }) == true {
             return L("预演结果里还有未替换的占位符，运行会原样执行它们。请补全参数后重新预演。")
@@ -1228,7 +1231,8 @@ final class PlaybookStore {
             documentFingerprint: draft.document.raw.fingerprint,
             previewFingerprint: dryRunFingerprint ?? currentFingerprint,
             stepCount: dryRun.steps.count,
-            expectedDocument: draft.document)
+            expectedDocument: draft.document,
+            expectedRoute: service?.playbookRoute(for: runHost))
         runPlan = plan
         pending = .run(plan)
     }
@@ -1320,7 +1324,8 @@ final class PlaybookStore {
             reason: plan.reason,
             changeId: plan.changeID,
             source: "native",
-            expectedPlaybook: plan.expectedDocument.raw)
+            expectedPlaybook: plan.expectedDocument.raw,
+            expectedRoute: plan.expectedRoute)
         do {
             let result = try await service.runPlaybook(request, stepCount: plan.stepCount)
             guard expected == generation, self.revision == revision else { return }
@@ -1544,9 +1549,13 @@ struct PlaybookRunPlan: Equatable, Identifiable, Sendable {
     /// the daemon as `expected_playbook` so it executes this snapshot or
     /// refuses with 409 — never a newer definition read by name.
     let expectedDocument: PlaybookDocument
+    var expectedRoute: RemoteEditorRoutePayload? = nil
 
     var confirmationText: String {
         var lines = [L("剧本：\(name)"), L("目标主机：\(host)（SSH）"), L("步骤数：\(stepCount)")]
+        if let profile = expectedRoute?.profiles.first {
+            lines.append(L("地址") + " " + profile.host + (profile.port.map { ":\($0)" } ?? ""))
+        }
         if params.isEmpty {
             lines.append(L("参数：无"))
         } else {

@@ -50,7 +50,10 @@ struct BroadcastSheet: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(L("广播到已连接终端")).font(.title3.bold())
-                Text(L("向选中的终端各发送一条命令。本地服务会在末尾追加一次回车，命令可能立即执行。"))
+                if let service = workspace.remoteServiceName {
+                    Text(L("远程服务 · \(service)")).font(.caption.weight(.semibold))
+                }
+                Text(L("向选中的终端各发送一条命令。服务会在末尾追加一次回车，命令可能立即执行。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

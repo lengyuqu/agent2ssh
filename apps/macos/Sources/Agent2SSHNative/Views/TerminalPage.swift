@@ -456,7 +456,7 @@ private struct TerminalTabBar: View {
             if let tab = workspace.tabs.currentTab, !tab.hiddenSessions.isEmpty {
                 hiddenSessionsMenu(tab)
             }
-            if workspace.remoteServiceName == nil {
+            if workspace.remoteServiceName == nil || workspace.remoteOperationsSupported {
                 SnippetMenu(workspace: workspace, pageDisplayed: workspace.tabs.displayed)
             }
             filesButton
@@ -478,7 +478,7 @@ private struct TerminalTabBar: View {
                 Divider()
                 // PM17: one command to several already-connected terminals.
                 // A sheet, not a resident toolbar, and not a keyboard mode.
-                if workspace.remoteServiceName == nil {
+                if workspace.remoteServiceName == nil || workspace.remoteOperationsSupported {
                     Button(L("广播到已连接终端…"), systemImage: "antenna.radiowaves.left.and.right") {
                         workspace.openBroadcast()
                     }
