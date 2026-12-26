@@ -4,7 +4,7 @@ import Observation
 
 struct WorkRecoveryRecord: NativeRecoveryRecord, Equatable {
     enum Kind: String, CaseIterable, Hashable, Sendable {
-        case playbook, snippet, single, batch, terminal
+        case playbook, snippet, single, batch, terminal, approvalPolicy
 
         var title: String {
             switch self {
@@ -13,6 +13,7 @@ struct WorkRecoveryRecord: NativeRecoveryRecord, Equatable {
             case .single: L("单机执行")
             case .batch: L("批量执行")
             case .terminal: L("终端标签与布局")
+            case .approvalPolicy: L("审批策略草稿")
             }
         }
     }
@@ -23,6 +24,7 @@ struct WorkRecoveryRecord: NativeRecoveryRecord, Equatable {
         case single(SingleWorkDraft)
         case batch(BatchWorkDraft)
         case terminal(TerminalWorkDraft)
+        case approvalPolicy(ApprovalPolicyWorkDraft)
 
         var kind: Kind {
             switch self {
@@ -31,6 +33,7 @@ struct WorkRecoveryRecord: NativeRecoveryRecord, Equatable {
             case .single: .single
             case .batch: .batch
             case .terminal: .terminal
+            case .approvalPolicy: .approvalPolicy
             }
         }
     }
@@ -45,8 +48,31 @@ struct WorkRecoveryRecord: NativeRecoveryRecord, Equatable {
               source == "local" || source.hasPrefix("remote-") else {
             throw FileDraftRecoveryError.corrupt
         }
-        if case .terminal(let state) = payload { try state.validate() }
+        switch payload {
+        case .terminal(let state): try state.validate()
+        case .approvalPolicy(let draft):
+            guard source == "local" else { throw FileDraftRecoveryError.corrupt }
+            try draft.validate()
+        default: break
+        }
         return self
+    }
+}
+
+struct ApprovalPolicyWorkDraft: Codable, Equatable, Sendable {
+    let directory: String
+    let snapshot: ApprovalPolicySnapshot
+    let rows: [ApprovalPolicyRow]
+    let selected: UUID?
+    let editor: ApprovalPolicyEditorDraft?
+
+    func validate() throws {
+        let ids = Set(rows.map(\.id))
+        guard !directory.isEmpty, snapshot.revision?.isEmpty == false, ids.count == rows.count,
+              selected.map(ids.contains) ?? true, editor?.rowID.map(ids.contains) ?? true,
+              editor.map({ $0.source == snapshot.source }) ?? true else {
+            throw FileDraftRecoveryError.corrupt
+        }
     }
 }
 

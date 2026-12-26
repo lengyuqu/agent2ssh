@@ -96,7 +96,7 @@ private struct ApprovalPolicyListView: View {
             let draft = Binding(get: { store.editor ?? original }, set: { value in
                 if store.editor?.id == original.id { store.editor = value }
             })
-            ApprovalPolicyRuleEditor(draft: draft, canApply: { !store.busy }) { rule in
+            ApprovalPolicyRuleEditor(draft: draft, status: store.status, canApply: { !store.busy }) { rule in
                 guard store.editor?.id == original.id else { return }
                 store.update(rule, id: original.rowID)
                 store.editor = nil
@@ -184,6 +184,7 @@ private struct ApprovalPolicyListView: View {
                 .accessibilityIdentifier("approval-policy-row-\(index)")
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("approval-policy-list")
     }
 
@@ -213,7 +214,7 @@ private struct ApprovalPolicyListView: View {
             }
             HStack {
                 if store.dirty {
-                    Text(L("关闭设置时草稿会保留，直到退出应用。"))
+                    Text(L("关闭设置时保留草稿。退出时可选择保留或放弃。"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -273,6 +274,7 @@ private struct ApprovalPolicyListView: View {
 
 private struct ApprovalPolicyRuleEditor: View {
     @Binding var draft: ApprovalPolicyEditorDraft
+    let status: ApprovalPolicyStore.Status?
     let canApply: () -> Bool
     let apply: (ApprovalPolicyRule) -> Void
     let cancel: () -> Void
@@ -282,6 +284,9 @@ private struct ApprovalPolicyRuleEditor: View {
             Text(draft.rowID == nil ? L("新增审批策略") : L("编辑审批策略")).font(.title2)
                 .padding([.top, .horizontal], 16)
             Form {
+                if let status, [.conflict, .changedTarget, .awaitingRecoverySource].contains(status) {
+                    Label(status.message, systemImage: "info.circle").foregroundStyle(.orange)
+                }
                 TextField(L("名称"), text: $draft.rule.policy.name)
                     .accessibilityIdentifier("approval-policy-name")
                 Toggle(L("启用此规则"), isOn: $draft.rule.enabled)
@@ -378,7 +383,7 @@ private struct ApprovalPolicyPreviewView: View {
                     if let error { Text(error).foregroundStyle(.orange) }
                 }
             } header: {
-                Text(L("审批检查"))
+                Text(L("审批草稿试算"))
             }
             if let output { results(output) }
         }

@@ -155,7 +155,8 @@ struct LocalMaintenanceCLI: Sendable {
         _ action: LocalMaintenanceAction, reply: Reply<Payload>, expected: String?,
         preview: LocalMaintenanceReview.Preview
     ) throws -> LocalMaintenanceReview {
-        guard !reply.revision.isEmpty, reply.applied == (expected != nil) else {
+        guard reply.applied == (expected != nil),
+              expected.map({ reply.revision == $0 }) ?? (!preview.canApply || !reply.revision.isEmpty) else {
             throw expected == nil ? LocalMaintenanceIssue.unsupported : .unknown
         }
         return LocalMaintenanceReview(action: action, revision: reply.revision, preview: preview)

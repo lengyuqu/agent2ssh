@@ -1,8 +1,10 @@
 import SwiftUI
 
 struct WorkRecoveryArea: View {
+    @Environment(\.openSettings) private var openSettings
     let workspace: Workspace
     @State private var snippet: SnippetDraft?
+    @State private var showApprovalDraft = false
 
     var body: some View {
         let recovery = workspace.workRecovery
@@ -21,9 +23,11 @@ struct WorkRecoveryArea: View {
             }
         }
         .sheet(isPresented: Binding(get: { recovery.presented }, set: { recovery.presented = $0 }),
-               onDismiss: presentSnippet) {
-            WorkRecoveryReview(workspace: workspace)
-                .nativeAppTheme()
+               onDismiss: presentRestoredWork) {
+            WorkRecoveryReview(workspace: workspace) { kind in
+                showApprovalDraft = kind == .approvalPolicy
+            }
+            .nativeAppTheme()
         }
         .sheet(item: $snippet) { draft in
             SnippetEditor(store: workspace.snippets, draft: draft,
@@ -39,7 +43,11 @@ struct WorkRecoveryArea: View {
         }
     }
 
-    private func presentSnippet() {
+    private func presentRestoredWork() {
+        if showApprovalDraft {
+            showApprovalDraft = false
+            openSettings()
+        }
         guard let snapshot = workspace.recoveredSnippet else { return }
         snippet = SnippetDraft(restored: snapshot)
     }
@@ -47,6 +55,7 @@ struct WorkRecoveryArea: View {
 
 private struct WorkRecoveryReview: View {
     let workspace: Workspace
+    let restored: (WorkRecoveryRecord.Kind) -> Void
     @State private var selection: UUID?
     @State private var discarding: WorkRecoveryRecord?
     @State private var refusal: String?
@@ -73,9 +82,12 @@ private struct WorkRecoveryReview: View {
                             Text(record.payload.kind.title)
                             Text(record.updatedAt.formatted(date: .abbreviated, time: .shortened))
                                 .font(.caption).foregroundStyle(.secondary)
-                        }.tag(record.id)
+                        }
+                        .tag(record.id)
+                        .accessibilityIdentifier("work-recovery-row-\(record.payload.kind.rawValue)")
                     }
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("work-recovery-list")
                 .frame(minWidth: 220, idealWidth: 230, maxWidth: 270)
                 if let selected {
@@ -105,6 +117,7 @@ private struct WorkRecoveryReview: View {
                 Button(L("恢复")) {
                     guard let selected else { return }
                     if workspace.restoreWorkDraft(selected) {
+                        restored(selected.payload.kind)
                         recovery.presented = false
                     } else {
                         refusal = L("此类型已有编辑内容、终端或未完成的操作，或当前服务不支持该编辑器。")
@@ -140,6 +153,15 @@ extension WorkRecoveryRecord.Payload {
             return [draft.targetHint, draft.command].compactMap { $0 }.joined(separator: "\n\n")
         case .batch(let draft):
             return [draft.targetHints.joined(separator: ", "), draft.command].joined(separator: "\n\n")
+        case .approvalPolicy(let draft):
+            var lines = draft.rows.enumerated().map { index, row in
+                "\(index + 1). \(row.rule.policy.name) · \(approvalPolicyConditions(row.rule.policy))"
+            }
+            if lines.isEmpty { lines.append(L("草稿中的策略列表为空。")) }
+            if let editor = draft.editor {
+                lines.append(L("未应用的表单编辑：\(editor.rule.policy.name)"))
+            }
+            return ([L("恢复后，核对原策略文件，再确认保存。")] + lines).joined(separator: "\n")
         case .terminal(let draft):
             let tabs = draft.tabs.map { tab in
                 ([tab.nickname] + tab.panes.map(\.host)).filter { !$0.isEmpty }.joined(separator: " · ")
