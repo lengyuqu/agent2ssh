@@ -37,16 +37,48 @@ internal sealed record HostEntry(string Name, string Host, string? User = null, 
 internal sealed record ConnectionPhase(string Host, string Address, int Hop, string Phase, ulong DurationMs, string? Error);
 internal sealed record ConnectionAttempt(Guid Id, string Host, string Address, DateTimeOffset StartedAt, string Phase,
     int Hop, string HopHost, bool Finished, string? Error, ulong TotalMs, ConnectionPhase[]? Phases);
+internal sealed record AutoReuseStatus(string State, ulong ActiveChannels, ulong ReusedChannels, ulong? IdleRemainingSecs);
+
 internal sealed record Retained(string Host, bool Connected, bool Healthy)
 {
     public bool Reconnecting { get; init; }
     public string? State { get; init; }
     public string? LastError { get; init; }
-    public int? ActiveChannels { get; init; }
-    public int? ReusedChannels { get; init; }
+    public ulong? ActiveChannels { get; init; }
+    public ulong? ReusedChannels { get; init; }
     public ulong? ReuseCount { get; init; }
     public ConnectionAttempt? Attempt { get; init; }
-    public string StateTitle => Reconnecting ? "正在重连" : Healthy ? "已连接" : Connected ? "连接异常" : "未连接";
+    public AutoReuseStatus? AutoReuse { get; init; }
+
+    internal AutoReuseStatus? AutomaticTransport => Connected || Reconnecting ? null : AutoReuse;
+
+    public string StateTitle => (Reconnecting, Connected, Healthy, State, AutomaticTransport?.State) switch
+    {
+        (true, _, _, _, _) => "显式保持 · 正在重连",
+        (_, true, true, _, _) => "显式保持 · 已连接",
+        (_, true, _, _, _) => "显式保持 · 连接异常",
+        (_, _, _, "failed" or "recovery_failed" or "unhealthy", _) => "连接异常",
+        (_, _, _, _, "connecting") => "自动复用 · 正在连接",
+        (_, _, _, _, "active") => "自动复用 · 使用中",
+        (_, _, _, _, "idle") => "自动复用 · 空闲",
+        (_, _, _, _, not null) => "自动复用",
+        _ => "未连接"
+    };
+
+    public string? ChannelSummary
+    {
+        get
+        {
+            if (AutomaticTransport is { } automatic)
+            {
+                string counts = $"活动通道 {automatic.ActiveChannels} · 已复用通道 {automatic.ReusedChannels}";
+                return automatic.State == "idle" && automatic.IdleRemainingSecs is { } remaining
+                    ? $"{counts} · 约 {remaining} 秒后回收" : counts;
+            }
+            return (Connected || Reconnecting) && ActiveChannels is { } active && ReusedChannels is { } reused
+                ? $"活动通道 {active} · 已复用通道 {reused}" : null;
+        }
+    }
 }
 internal sealed record Inventory(HostEntry[] Hosts, bool Paused, Retained[] Connections);
 

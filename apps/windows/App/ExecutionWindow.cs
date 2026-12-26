@@ -308,6 +308,30 @@ public sealed partial class ExecutionWindow : Window
         CommandInput.Focus(FocusState.Programmatic);
     }
 
+    internal bool NavigateFromPalette(string destination)
+    {
+        if (closed || running != null) return false;
+        switch (destination)
+        {
+            case "open-execution-single":
+                ModeTabs.SelectedIndex = 0;
+                LocalMode.IsChecked = false;
+                break;
+            case "open-execution-local":
+                ModeTabs.SelectedIndex = 0;
+                LocalMode.IsChecked = true;
+                break;
+            case "open-execution-batch":
+                ModeTabs.SelectedIndex = 1;
+                break;
+            case "open-execution-ping":
+                ModeTabs.SelectedIndex = 2;
+                break;
+        }
+        InvalidatePreview();
+        return true;
+    }
+
     private void InvalidatePreview()
     {
         if (!ready) return;

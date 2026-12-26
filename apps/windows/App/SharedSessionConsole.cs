@@ -10,14 +10,14 @@ using Microsoft.UI.Xaml.Controls;
 namespace Agent2SSHNative;
 
 /// <summary>Activity → 会话 → 会话占用 / 连接状态. Occupancy is read-only with an explicit close
-/// for agent-owned sessions; retained connections expose bounded reconnect with no automatic
-/// replay on an uncertain reply.</summary>
+/// for agent-owned sessions. Connection diagnostics show temporary daemon reuse and explicit
+/// retention using their respective counters and lifecycle states.</summary>
 public sealed partial class MainWindow
 {
     private SessionOccupancyReport? sessionOccupancy;
     private Retained[] connectionStatuses = [];
     private bool sessionSideBusy, sessionOccupancyClosing;
-    private string? sessionSideNotice, reconnectingHost;
+    private string? sessionSideNotice, changingConnectionHost;
     private int sessionSideRead;
     private DateTimeOffset sessionSideNext;
 
@@ -32,7 +32,7 @@ public sealed partial class MainWindow
         sessionSideBusy = false;
         sessionOccupancyClosing = false;
         sessionSideNotice = null;
-        reconnectingHost = null;
+        changingConnectionHost = null;
         sessionSideNext = default;
         if (closed)
         {
@@ -48,6 +48,9 @@ public sealed partial class MainWindow
     private void SessionSectionChecked(object sender, RoutedEventArgs e)
     {
         if (closed || SessionMainView == null) return;
+        sessionSideRead++;
+        sessionSideBusy = false;
+        sessionSideNotice = null;
         PaintSessions();
         if (SessionSectionIndex >= 2) _ = LoadSessionSide();
     }
@@ -90,25 +93,25 @@ public sealed partial class MainWindow
             }
             else
             {
-                if (!source.Supports("connections.reconnect"))
-                {
-                    if (client == source && generation == sessionSideRead) sessionSideNotice = "当前 daemon 未声明 connections.reconnect 能力。";
-                    return;
-                }
                 var rows = await source.Connections(CancellationToken.None);
                 if (closed || client != source || generation != sessionSideRead) return;
-                connectionStatuses = rows;
+                connectionStatuses = rows.OrderBy(row => row.Host, StringComparer.Ordinal).ToArray();
                 sessionSideNotice = null;
             }
         }
-        catch (Exception ex) when (!closed && client == source && generation == sessionSideRead)
+        catch (Exception ex)
         {
+            if (closed || client != source || generation != sessionSideRead) return;
+            if (section == 3) connectionStatuses = [];
             sessionSideNotice = $"读取会话状态失败 · {SharedCoreModel.ErrorText(ex)}";
         }
         finally
         {
-            sessionSideBusy = false;
-            if (!closed) PaintSessionSide();
+            if (!closed && client == source && generation == sessionSideRead)
+            {
+                sessionSideBusy = false;
+                PaintSessionSide();
+            }
         }
     }
 
@@ -121,7 +124,7 @@ public sealed partial class MainWindow
         SessionConnectionView.Visibility = section == 3 ? Visibility.Visible : Visibility.Collapsed;
         string status = sessionSideNotice ?? (section == 2
             ? (Supports("sessions.usage") ? "按来源、主机与标签统计会话占用；只读，关闭需显式确认。" : "当前 daemon 未声明 sessions.usage 能力。")
-            : (Supports("connections.reconnect") ? "保留连接由 daemon 持有，可查看阶段/跳数与手动重连。" : "当前 daemon 未声明 connections.reconnect 能力。"));
+            : "查看 SSH 自动复用、显式保持、重连与诊断。");
         SessionSideStatus.Text = status;
         AutomationProperties.SetHelpText(SessionSideStatus, status);
         if (section == 2) PaintOccupancy();
@@ -167,34 +170,26 @@ public sealed partial class MainWindow
 
     private void PaintConnections()
     {
-        if (!Supports("connections.reconnect"))
-        {
-            ConnectionList.ItemsSource = null;
-            ConnectionDetail.Text = "当前 daemon 未声明 connections.reconnect 能力。";
-            ConnectionReconnect.IsEnabled = false;
-            ConnectionReconnect.Content = "连接 / 重新连接";
-            return;
-        }
         if (ConnectionList.ItemsSource is not Retained[] current || !current.SequenceEqual(connectionStatuses))
         {
             var selected = (ConnectionList.SelectedItem as Retained)?.Host;
-            var sorted = connectionStatuses.OrderBy(row => row.Host, StringComparer.Ordinal).ToArray();
-            ConnectionList.ItemsSource = sorted;
-            if (selected != null) ConnectionList.SelectedItem = sorted.FirstOrDefault(row => row.Host == selected);
+            ConnectionList.ItemsSource = connectionStatuses;
+            if (selected != null) ConnectionList.SelectedItem = connectionStatuses.FirstOrDefault(row => row.Host == selected);
         }
         var chosen = ConnectionList.SelectedItem as Retained;
         if (chosen == null)
         {
-            ConnectionDetail.Text = connectionStatuses.Length == 0 ? "暂无保留连接" : "选择一条连接查看连接阶段与跳数。";
+            ConnectionDetail.Text = connectionStatuses.Length == 0 ? "暂无连接记录" : "选择主机查看连接状态、通道和诊断。";
+            AutomationProperties.SetHelpText(ConnectionDetail, ConnectionDetail.Text);
             ConnectionReconnect.IsEnabled = false;
-            ConnectionReconnect.Content = "连接 / 重新连接";
+            ConnectionReconnect.Content = "保持连接";
+            ConnectionDisconnect.IsEnabled = false;
             return;
         }
         var lines = new List<string> { $"{chosen.Host} · {chosen.StateTitle}" };
-        if (chosen.State is { Length: > 0 } state) lines.Add($"状态：{state}");
-        if (chosen.ActiveChannels is { } active && chosen.ReusedChannels is { } reused)
-            lines.Add($"活动通道 {active} · 已复用通道 {reused}");
-        if (chosen.ReuseCount is { } reuse) lines.Add($"复用尝试 {reuse}");
+        if (chosen.AutomaticTransport == null && chosen.State is { Length: > 0 } state) lines.Add($"状态：{state}");
+        if (chosen.ChannelSummary is { } channels) lines.Add(channels);
+        if ((chosen.Connected || chosen.Reconnecting) && chosen.ReuseCount is { } reuse) lines.Add($"复用尝试 {reuse}");
         if (chosen.Attempt is { } attempt)
         {
             lines.Add($"阶段 {attempt.Phase} · 跳数 {attempt.Hop} · {attempt.TotalMs} ms · {(attempt.Finished ? "已完成" : "进行中")}");
@@ -207,9 +202,14 @@ public sealed partial class MainWindow
         string detail = string.Join("\n", lines);
         ConnectionDetail.Text = detail;
         AutomationProperties.SetHelpText(ConnectionDetail, detail);
-        bool busy = reconnectingHost == chosen.Host;
-        ConnectionReconnect.Content = chosen.Connected ? "重新连接" : "连接";
-        ConnectionReconnect.IsEnabled = !busy && reconnectingHost == null && !sessionSideBusy && client != null && client.Supports("connections.reconnect");
+        bool actionable = client != null && inventory?.Hosts.Any(host => host.Name == chosen.Host) == true &&
+            changingConnectionHost == null && !sessionSideBusy;
+        ConnectionReconnect.Content = chosen.Connected || chosen.Reconnecting ? "重新连接" : "保持连接";
+        ConnectionReconnect.IsEnabled = actionable && !chosen.Reconnecting && CanOpenNewTerminal() &&
+            (!chosen.Connected || Supports("connections.reconnect"));
+        ConnectionDisconnect.IsEnabled = actionable && (chosen.Connected || chosen.Reconnecting);
+        ToolTipService.SetToolTip(ConnectionReconnect, chosen.Connected && !Supports("connections.reconnect")
+            ? "当前 daemon 未声明 connections.reconnect 能力。" : null);
     }
 
     private void ConnectionSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintConnections();
@@ -238,31 +238,57 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void ReconnectConnectionClick(object sender, RoutedEventArgs e)
+    private async void ReconnectConnectionClick(object sender, RoutedEventArgs e) => await ChangeConnection(disconnect: false);
+
+    private async void DisconnectConnectionClick(object sender, RoutedEventArgs e) => await ChangeConnection(disconnect: true);
+
+    private async Task ChangeConnection(bool disconnect)
     {
-        if (client is not { } source || sessionSideBusy || reconnectingHost != null ||
-            ConnectionList.SelectedItem is not Retained chosen || !source.Supports("connections.reconnect")) return;
-        reconnectingHost = chosen.Host;
+        if (client is not { } source || sessionSideBusy || changingConnectionHost != null ||
+            ConnectionList.SelectedItem is not Retained chosen ||
+            inventory?.Hosts.Any(host => host.Name == chosen.Host) != true) return;
+        if (disconnect ? !ConnectionDisconnect.IsEnabled : !ConnectionReconnect.IsEnabled) return;
+        bool reconnect = !disconnect && chosen.Connected;
+        string action = disconnect ? "断开保持" : reconnect ? "重新连接" : "保持连接";
+        changingConnectionHost = chosen.Host;
         sessionSideNotice = null;
         PaintConnections();
         try
         {
-            await source.ReconnectConnection(chosen.Host, CancellationToken.None);
+            if (reconnect) await source.ReconnectConnection(chosen.Host, CancellationToken.None);
+            else await source.Retain(chosen.Host, retain: !disconnect, CancellationToken.None);
             if (closed || client != source) return;
-            sessionSideNotice = $"已请求重新连接 {chosen.Host}";
+            sessionSideNotice = $"已请求{action} · {chosen.Host}";
+            _ = RefreshHostConnectionIndicators(source);
         }
         catch (ManagementResultUnknownException)
         {
-            if (!closed) sessionSideNotice = $"重连请求结果待确认；不会自动重发，请刷新核对 {chosen.Host} 的连接状态。";
+            if (!closed && client == source) sessionSideNotice = $"{action}结果待确认；不会自动重发，请刷新核对 {chosen.Host} 的连接状态。";
         }
         catch (Exception ex)
         {
-            if (!closed) sessionSideNotice = $"重连失败 · {SharedCoreModel.ErrorText(ex)}";
+            if (!closed && client == source) sessionSideNotice = $"{action}失败 · {SharedCoreModel.ErrorText(ex)}";
         }
         finally
         {
-            reconnectingHost = null;
-            if (!closed) { _ = LoadSessionSide(); PaintConnections(); }
+            if (!closed && client == source)
+            {
+                changingConnectionHost = null;
+                _ = LoadSessionSide();
+                if (SessionSectionIndex == 3) PaintConnections();
+            }
         }
+    }
+
+    private async Task RefreshHostConnectionIndicators(DaemonClient source)
+    {
+        try
+        {
+            var rows = await source.Connections(CancellationToken.None);
+            if (closed || client != source || inventory is not { } snapshot) return;
+            inventory = snapshot with { Connections = rows };
+            RebuildList();
+        }
+        catch (Exception) { } // The visible diagnostics refresh independently and reports read errors.
     }
 }

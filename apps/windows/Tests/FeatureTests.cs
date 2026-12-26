@@ -781,18 +781,15 @@ internal static class FeatureTests
     /// <summary>PW25: palette filtering, Chinese tokens, the `>` tool filter and navigation-only actions.</summary>
     private static void CommandPaletteModelTests()
     {
-        Equal("76 MCP tools", 76, CommandPaletteModel.ToolNames.Length);
-        Equal("distinct tool names", CommandPaletteModel.ToolNames.Length, CommandPaletteModel.ToolNames.Distinct().Count());
-        foreach (string expected in new[] { "local_exec", "resident_session_open", "resident_session_exec",
-                     "resident_session_close", "containers_start_service" })
-            Check(CommandPaletteModel.ToolNames.Contains(expected), $"missing tool {expected}");
+        ThirdBatchPaletteTests.Run();
         Check(CommandPaletteModel.ToolNames.All(name => CommandPaletteModel.DescribeTool(name) != "MCP 工具"),
             "every tool has a Chinese description");
         foreach (string tool in CommandPaletteModel.ToolNames)
         {
             var route = CommandPaletteModel.RouteForTool(tool);
             Check(!string.IsNullOrEmpty(route.Label), $"{tool} has a route label");
-            Check(route.Id.StartsWith(CommandPaletteModel.SettingsPrefix, StringComparison.Ordinal) ||
+            Check((route.Id.Length == 0 && !string.IsNullOrEmpty(route.Note)) ||
+                  route.Id.StartsWith(CommandPaletteModel.SettingsPrefix, StringComparison.Ordinal) ||
                   CommandPaletteModel.NavigableIds.Contains(route.Id), $"{tool} route is dispatchable: {route.Id}");
         }
         Equal("containers tool routes to containers page", "nav-containers",
