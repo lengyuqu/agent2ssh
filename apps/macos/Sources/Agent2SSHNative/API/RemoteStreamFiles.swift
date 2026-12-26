@@ -143,7 +143,7 @@ actor RemoteStreamFiles {
             if !local.upload {
                 try checkRunning(id)
                 guard local.offset == total else { throw RemoteClientFile.invalidReply }
-                try local.verifyStaging()
+                try local.preparePublication()
                 try validity.withLockUnchecked { valid in
                     guard valid else { throw Self.closed }
                     try local.publish()
@@ -325,17 +325,16 @@ private final class LocalFile {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    func verifyStaging() throws {
+    func preparePublication() throws {
         guard try digest() == downloadHash.finalize().map({ String(format: "%02x", $0) }).joined() else {
             throw RemoteClientFile.destinationChanged
         }
+        if let version, fchmod(handle.fileDescriptor, version.permissions) != 0 { throw Self.posix }
+        try handle.synchronize()
     }
 
     func publish() throws {
         guard let staging else { throw RemoteClientFile.invalidReply }
-        try check()
-        if let version, fchmod(handle.fileDescriptor, version.permissions) != 0 { throw Self.posix }
-        try handle.synchronize()
         try check()
         if replace {
             guard rename(staging.path, path.path) == 0 else { throw Self.posix }

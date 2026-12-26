@@ -708,7 +708,7 @@ final class TerminalFiles {
         if api.supportsClientStream {
             navigate(record.direction, FilePath.parent(record.source))
             navigate(record.direction.other, FilePath.parent(record.destination))
-            note(L("已刷新传输目录。请重新选择文件并确认目标。"))
+            note(L("请重新选择文件并确认目标。"))
             return
         }
         guard record.revision == api.revision, record.terminal == api.terminal else {

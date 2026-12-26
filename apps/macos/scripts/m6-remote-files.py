@@ -296,12 +296,25 @@ def run(helpers):
             terminal.close(timeout=1)
 
 
+def swift_live(helpers):
+    with FIXTURE["isolated_pair"](helpers) as (local, _):
+        environment = local.env | {"AGENT2SSH_M6_FILES_FIXTURE": str(local.root.parent)}
+        subprocess.run([
+            "swift", "test", "--package-path", str(Path(__file__).resolve().parents[1]),
+            "--disable-automatic-resolution", "--jobs", "3", "--filter", "RemoteStreamFilesLiveTests",
+        ], env=environment, timeout=600, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, default=DEFAULT_APP)
     parser.add_argument("--helpers", type=Path, help="Directory containing the CLI and daemon sidecars")
+    parser.add_argument("--swift-live", action="store_true", help="Also exercise the native Swift client")
     args = parser.parse_args()
-    run((args.helpers or args.app / "Contents/Helpers").resolve())
+    helpers = (args.helpers or args.app / "Contents/Helpers").resolve()
+    run(helpers)
+    if args.swift_live:
+        swift_live(helpers)
 
 
 if __name__ == "__main__":

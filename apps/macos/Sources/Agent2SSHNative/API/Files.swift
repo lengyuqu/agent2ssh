@@ -151,7 +151,11 @@ struct TerminalFileAPI: TerminalFileTransport {
 
     func run(_ request: FileRequest) async throws -> FileResult {
         if remoteHost != nil, request.operation == .upload || request.operation == .download {
-            if supportsClientStream, let expectedRoute {
+            if capabilities.contains(RemoteStreamFiles.capability) {
+                guard let expectedRoute else {
+                    throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"),
+                                      status: 409, kind: .response, code: "route_changed")
+                }
                 return try await streams.run(request, route: expectedRoute, exchange: streamExchange)
             }
             return try await transferClientBytes(request)
