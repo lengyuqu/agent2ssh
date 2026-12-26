@@ -388,9 +388,12 @@ struct SnippetEditor: View {
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
-            if let error {
+            if let error = error ?? (restoring ? store.error : nil) {
                 Text(error).font(.callout).foregroundStyle(.red)
                     .accessibilityIdentifier("snippet-error")
+                if restoring && !store.loaded {
+                    Button(L("刷新")) { store.reload() }
+                }
             }
             Text(L("片段只保存文本。插入时写入当前终端的光标位置，不按回车，也不会发往其它窗格。"))
                 .font(.caption2).foregroundStyle(.secondary)
@@ -410,12 +413,14 @@ struct SnippetEditor: View {
                 Button(collision == nil ? L("保存") : L("替换")) { attemptSave() }
                     .buttonStyle(.borderedProminent)
                     .disabled(request.validate() != nil || saving || store.mutating ||
+                        (restoring && (!store.loaded || store.loading || store.uncertain)) ||
                         expectedRevision != store.bindingRevision)
                     .accessibilityIdentifier(collision == nil ? "snippet-save" : "snippet-replace")
             }
         }
         .padding(18)
         .frame(width: 480)
+        .task { if restoring { store.reload() } }
         .onChange(of: workDraft, initial: true) { _, snapshot in
             guard expectedRevision == store.bindingRevision else { return }
             if restoring || snapshot != draft.workDraft {

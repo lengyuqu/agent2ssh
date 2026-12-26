@@ -20,7 +20,9 @@ final class TerminalSession: Identifiable {
     var host: String { profile.name }
     var title: String { number == 1 ? host : "\(host) · \(number)" }
     var address: String { profile.address }
-    func matches(_ host: Host) -> Bool { !host.changesConnection(from: profile) }
+    func matches(_ host: Host) -> Bool {
+        recoveryIntent == nil && !host.changesConnection(from: profile)
+    }
     let view: TerminalInputView
     let files = TerminalFiles()
     private(set) var commandBlocks: [TerminalCommandBlockInfo] = []

@@ -133,8 +133,7 @@ extension WorkRecoveryRecord.Payload {
         switch self {
         case .playbook(let draft):
             if draft.yamlMode { return draft.yamlText }
-            return ([draft.draft.name, draft.draft.detail] + draft.draft.stepDrafts.map(\.command))
-                .filter { !$0.isEmpty }.joined(separator: "\n\n")
+            return (try? PlaybookYAML.render(draft.draft.document)) ?? draft.yamlText
         case .snippet(let draft):
             return [draft.name, draft.detail, draft.command].filter { !$0.isEmpty }.joined(separator: "\n\n")
         case .single(let draft):
