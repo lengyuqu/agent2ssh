@@ -63,6 +63,25 @@ public sealed partial class ExecutionWindow : Window
         return window;
     }
 
+    internal static string PrefillTopologyHost(DaemonClient source, HostEntry[] hosts, HostProxy[] proxies, string alias)
+    {
+        if (Open is { } existing)
+        {
+            if (existing.running != null || existing.previewing)
+                return "执行窗口有进行中的请求，请待其完成后再预填。";
+            if (existing.client != source) existing.Close();
+        }
+        var window = Open ?? Show(source, hosts, null);
+        window.RefreshHosts(hosts, proxies);
+        window.routeProxiesLoaded = true;
+        window.ModeTabs.SelectedIndex = 0;
+        window.LocalMode.IsChecked = false;
+        window.SingleTarget.SelectedItem = alias;
+        window.UpdateMode();
+        window.Activate();
+        return $"已为执行窗口预填 {alias}";
+    }
+
     private ExecutionWindow(DaemonClient client, HostEntry[] hosts, string? host)
     {
         this.client = client;
