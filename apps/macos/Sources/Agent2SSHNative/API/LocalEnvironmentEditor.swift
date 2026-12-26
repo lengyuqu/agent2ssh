@@ -1,7 +1,8 @@
 import Foundation
 
-/// The values are exchanged only with the local bundled process. They never
-/// pass through the daemon's execution environment catalog.
+/// Full definition accepted by the profile-local editor. Remote management
+/// uses it for new values that the administrator typed over a trusted route.
+/// Stored values are omitted from the remote snapshot and runtime catalog.
 struct LocalEnvironmentDefinition: Codable, Equatable, Sendable {
     var id: String
     var description: String?

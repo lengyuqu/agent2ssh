@@ -373,7 +373,7 @@ final class Workspace {
         hostRevision = binding.health.revision
         revision = binding.health.revision
         daemonHealth = binding.health
-        remoteApprovalRecoveryOrigin = binding.approvalRecoveryOrigin
+        remoteApprovalRecoveryOrigin = binding.management == true ? binding.approvalRecoveryOrigin : nil
         available = true
         syncedAt = .now
         lastOnlineAt = .now

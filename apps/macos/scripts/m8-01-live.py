@@ -7,15 +7,19 @@ container runtime on the developer machine. No GUI or global config is used.
 import argparse
 from contextlib import ExitStack
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import secrets
 import shlex
+import socket
 import subprocess
 import tempfile
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
+from types import SimpleNamespace
 import uuid
 
 from smoke import DEFAULT_APP, fixture_daemon, fixture_environment, release, reserve_port
@@ -206,6 +210,58 @@ def imported(broker, first, second, one, two):
     print("PASS daemon-device Netcatty preview, confirmation, changed source, and credential omission", flush=True)
 
 
+def dropped_receipt(stack, broker, peer, entries):
+    writes = []
+
+    class DiscardWriteReceipt(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def forward(self):
+            data = self.rfile.read(int(self.headers.get("Content-Length", 0))) or None
+            headers = {key: self.headers[key] for key in ("Authorization", "Content-Type", "X-Agent2SSH-Workflow-Instance")
+                       if key in self.headers}
+            request = Request(peer.url + self.path, data=data, method=self.command, headers=headers)
+            try:
+                response = peer.opener.open(request, timeout=10)
+            except HTTPError as error:
+                response = error
+            with response:
+                raw = response.read()
+                if self.command == "PUT" and self.path == "/local-environments/editor":
+                    assert response.status == 200
+                    writes.append(response.status)
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
+                self.send_response(response.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        do_GET = forward
+        do_PUT = forward
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), DiscardWriteReceipt)
+    stack.callback(server.server_close)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    stack.callback(server.shutdown)
+    proxy = SimpleNamespace(url=f"http://127.0.0.1:{server.server_port}", token=peer.token)
+    broker.register(entries + [("dropped-receipt", proxy, "")])
+    _, selected = broker.bind("dropped-receipt")
+    route = selected + "/local-environments/editor"
+    snapshot = broker.request(route)
+    operation = {"request": {"action": "save", "expected_revision": snapshot["revision"],
+                             "definition": {"id": "receipt-probe", "description": "saved once", "env": {}}}}
+    result = broker.request(route, operation, method="PUT", status=502)
+    assert result["code"] == "remote_service_receipt_unknown"
+    fresh = broker.request(route)
+    assert writes == [200]
+    assert [row["id"] for row in fresh["definitions"]].count("receipt-probe") == 1
+    print("PASS lost environment write receipt, no replay, and readback", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, default=DEFAULT_APP)
@@ -253,6 +309,7 @@ def main():
         same_peer, _ = broker.bind("alpha")
         assert same_peer["approval_recovery_origin"] == a["approval_recovery_origin"]
         print("PASS old service, scoped registration, instance rejection, and registry freezing", flush=True)
+        dropped_receipt(stack, broker, first, entries)
 
 
 if __name__ == "__main__":
