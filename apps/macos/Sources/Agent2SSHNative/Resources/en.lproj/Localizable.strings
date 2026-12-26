@@ -4245,3 +4245,15 @@
 "请输入完整的后台任务 ID。" = "Enter a complete background task ID.";
 "按名称搜索 MCP 工具" = "Search MCP Tools by Name";
 "↑↓ 选择 · ↵ 确认 · Esc 清空/关闭" = "↑↓ Select · ↵ Open · Esc Clear/Close";
+"在文件中查找" = "Find in File";
+"在文件中查找  ⌘F" = "Find in File  ⌘F";
+"自动换行" = "Wrap Lines";
+"上一个匹配项" = "Previous Match";
+"上一个匹配项  ⇧⌘G" = "Previous Match  ⇧⌘G";
+"下一个匹配项" = "Next Match";
+"下一个匹配项  ⌘G" = "Next Match  ⌘G";
+"关闭文件查找" = "Close Find";
+"关闭文件查找  Esc" = "Close Find  Esc";
+"正在查找…" = "Searching…";
+"第 %@ 项，共 %@ 项" = "%@ of %@";
+"无匹配项" = "No matches";

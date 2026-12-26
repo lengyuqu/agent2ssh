@@ -4,9 +4,7 @@ import Foundation
 // MARK: - Language detection
 
 /// The languages recognized in the read-only preview. Detection is by file name
-/// only — never by peeking at the content — so an unknown type stays plain
-/// text, and a `.conf` is not treated as YAML/INI/JSON merely because those
-/// are all "configuration".
+/// only. Unknown types stay plain text.
 enum PreviewLanguage: String, Sendable, CaseIterable {
     case plain
     case json
@@ -25,6 +23,28 @@ enum PreviewLanguage: String, Sendable, CaseIterable {
     case java
     case kotlin
     case swift
+    case markdown
+    case html
+    case css
+    case scss
+    case less
+    case xml
+    case sql
+    case powershell
+    case csharp
+    case php
+    case ruby
+    case lua
+    case perl
+    case r
+    case scala
+    case dart
+    case graphql
+    case protobuf
+    case dockerfile
+    case makefile
+    case cmake
+    case conf
 
     var displayName: String {
         switch self {
@@ -45,6 +65,28 @@ enum PreviewLanguage: String, Sendable, CaseIterable {
         case .java: "Java"
         case .kotlin: "Kotlin"
         case .swift: "Swift"
+        case .markdown: "Markdown"
+        case .html: "HTML"
+        case .css: "CSS"
+        case .scss: "SCSS"
+        case .less: "Less"
+        case .xml: "XML"
+        case .sql: "SQL"
+        case .powershell: "PowerShell"
+        case .csharp: "C#"
+        case .php: "PHP"
+        case .ruby: "Ruby"
+        case .lua: "Lua"
+        case .perl: "Perl"
+        case .r: "R"
+        case .scala: "Scala"
+        case .dart: "Dart"
+        case .graphql: "GraphQL"
+        case .protobuf: "Protobuf"
+        case .dockerfile: "Dockerfile"
+        case .makefile: "Makefile"
+        case .cmake: "CMake"
+        case .conf: "CONF"
         }
     }
 
@@ -64,7 +106,17 @@ enum PreviewLanguage: String, Sendable, CaseIterable {
         "cc": .cpp, "cpp": .cpp, "cxx": .cpp, "hpp": .cpp, "hh": .cpp, "hxx": .cpp,
         "java": .java,
         "kt": .kotlin, "kts": .kotlin,
-        "swift": .swift
+        "swift": .swift,
+        "md": .markdown, "markdown": .markdown,
+        "html": .html, "htm": .html,
+        "css": .css, "scss": .scss, "less": .less,
+        "xml": .xml, "xsd": .xml, "xsl": .xml, "xslt": .xml, "svg": .xml,
+        "sql": .sql,
+        "ps1": .powershell, "psm1": .powershell, "psd1": .powershell,
+        "cs": .csharp, "php": .php, "rb": .ruby, "lua": .lua,
+        "pl": .perl, "pm": .perl, "r": .r, "scala": .scala, "sc": .scala, "dart": .dart,
+        "graphql": .graphql, "gql": .graphql, "proto": .protobuf,
+        "dockerfile": .dockerfile, "mk": .makefile, "cmake": .cmake, "conf": .conf
     ]
 
     private static let fileNameLanguage: [String: PreviewLanguage] = [
@@ -72,12 +124,15 @@ enum PreviewLanguage: String, Sendable, CaseIterable {
         ".profile": .shell, ".zshrc": .shell, ".zprofile": .shell, ".zshenv": .shell,
         ".zlogin": .shell, ".zlogout": .shell, ".kshrc": .shell,
         "syslog": .log, "messages": .log,
-        ".editorconfig": .ini, ".gitconfig": .ini
+        ".editorconfig": .ini, ".gitconfig": .ini,
+        "dockerfile": .dockerfile, "makefile": .makefile, "gnumakefile": .makefile,
+        "cmakelists.txt": .cmake
     ]
 
     static func detect(fileName: String) -> PreviewLanguage {
         let lower = fileName.lowercased()
         if let fixed = fileNameLanguage[lower] { return fixed }
+        if lower.hasPrefix("dockerfile.") { return .dockerfile }
         if let dot = lower.lastIndex(of: ".") {
             let ext = String(lower[lower.index(after: dot)...])
             if let language = extensionLanguage[ext] { return language }
@@ -478,6 +533,11 @@ enum PreviewSyntax {
         guard language != .plain, !text.isEmpty else {
             return PreviewHighlightResult(language: language, spans: [])
         }
+        if cancellation.isCancelled() { throw CancellationError() }
+        if let grammar = PreviewSyntaxRules.grammars[language] {
+            return PreviewHighlightResult(language: language,
+                                          spans: try grammar.scan(text, cancellation: cancellation))
+        }
         let runes = RuneText(text)
         var sink = SpanSink()
         switch language {
@@ -498,6 +558,10 @@ enum PreviewSyntax {
         case .rust: try lexCLike(runes, &sink, cancellation, .rust)
         case .go: try lexCLike(runes, &sink, cancellation, .go)
         case .python: try lexPython(runes, &sink, cancellation)
+        case .markdown, .html, .xml, .css, .scss, .less, .sql, .powershell, .csharp,
+             .php, .ruby, .lua, .perl, .r, .scala, .dart, .graphql, .protobuf,
+             .dockerfile, .makefile, .cmake, .conf:
+            break // The rule-based grammars return above.
         }
         return PreviewHighlightResult(language: language, spans: sink.spans)
     }
