@@ -18,6 +18,7 @@ struct ExecutionRequest: Encodable, Equatable, Sendable {
     var source: String? = "native"
     var requestId: String? = nil
     var expectedRoute: RemoteEditorRoutePayload? = nil
+    var containerTarget: ContainerCaptureTarget? = nil
 }
 
 struct ExecutionStrategy: Encodable, Equatable, Sendable {

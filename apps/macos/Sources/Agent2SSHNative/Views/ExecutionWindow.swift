@@ -326,7 +326,7 @@ private struct ExecutionHostPicker: View {
 
             Divider()
             if model.mode == .single && model.allowsLocalTarget {
-                LocalTargetSection(model: model)
+                LocalTargetSection(model: model, workspace: workspace)
                 Divider().padding(.vertical, 2)
             }
 
@@ -370,11 +370,12 @@ private struct ExecutionHostPicker: View {
 /// shell is missing" and must never become a runnable target.
 private struct LocalTargetSection: View {
     @Bindable var model: ExecutionModel
+    let workspace: Workspace
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
-                Text(L("本机环境")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(model.sshOnly ? L("服务环境") : L("本机环境")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 if model.localEnvironmentsLoading {
                     ProgressView().controlSize(.mini)
                 }
@@ -390,6 +391,11 @@ private struct LocalTargetSection: View {
                 .accessibilityIdentifier("exec-local-env-refresh")
             }
             .padding(.horizontal, 12).padding(.top, 4)
+
+            if !model.sshOnly {
+                LocalEnvironmentEditorButton(workspace: workspace)
+                    .padding(.horizontal, 12)
+            }
 
             if let error = model.localEnvironmentsError {
                 Text(error)
@@ -431,6 +437,10 @@ private struct LocalTargetSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 12).padding(.bottom, 2)
                     .accessibilityIdentifier("exec-local-env-none")
+            }
+            if !model.sshOnly {
+                ContainerCapturePicker(store: workspace.containers, model: model)
+                    .padding(.horizontal, 12)
             }
         }
     }

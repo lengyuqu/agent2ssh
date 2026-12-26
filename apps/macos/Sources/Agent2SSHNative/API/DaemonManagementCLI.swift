@@ -177,6 +177,18 @@ struct DaemonManagementCLI: Sendable {
         if !reply.ok { throw reply.error ?? DaemonManagementIssue.unavailable }
     }
 
+    func editLocalEnvironment(_ request: LocalEnvironmentEditorRequest,
+                              configDir: String) async throws -> LocalEnvironmentEditorSnapshot {
+        guard matchesProfile(configDir) else { throw LocalEnvironmentEditorError.profileChanged }
+        let result: LocalEnvironmentEditorReply = try await invoke(
+            ["local-environments", "edit", "--expected-config-dir", configDir, "--json"],
+            input: try encode(request))
+        guard result.ok, let snapshot = result.snapshot else {
+            throw LocalEnvironmentEditorError.refused(code: result.code, message: result.message)
+        }
+        return snapshot
+    }
+
     private func matchesProfile(_ path: String) -> Bool {
         let actual = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
         let expected = settings.directory.resolvingSymlinksInPath().standardizedFileURL

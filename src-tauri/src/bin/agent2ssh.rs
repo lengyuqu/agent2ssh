@@ -219,6 +219,11 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Read or edit environments.toml on this machine
+    LocalEnvironments {
+        #[command(subcommand)]
+        command: LocalEnvironmentsCommands,
+    },
     /// Show recent execution audit entries, with filters
     Audit {
         #[arg(long, default_value_t = 20)]
@@ -1297,6 +1302,17 @@ enum RemoteRegistryCommands {
     Apply,
 }
 
+#[derive(Debug, Subcommand)]
+enum LocalEnvironmentsCommands {
+    /// Read one JSON editor request from stdin and return its JSON receipt
+    Edit {
+        #[arg(long)]
+        expected_config_dir: PathBuf,
+        #[arg(long, required = true)]
+        json: bool,
+    },
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum AuditMaintenanceAction {
     Rotate,
@@ -2350,6 +2366,29 @@ async fn async_main() -> Result<()> {
         return Ok(());
     }
 
+    if let Commands::LocalEnvironments {
+        command:
+            LocalEnvironmentsCommands::Edit {
+                expected_config_dir,
+                json: true,
+            },
+    } = &cli.command
+    {
+        use agent2ssh::local_environments::editor;
+        anyhow::ensure!(cli.daemon.is_none(), "environment editing is local only");
+        let request = serde_json::from_reader(std::io::Read::take(std::io::stdin(), 1024 * 1024))?;
+        let receipt = match editor::edit(expected_config_dir, request) {
+            Ok(snapshot) => serde_json::json!({"ok": true, "snapshot": snapshot}),
+            Err(error) => serde_json::json!({
+                "ok": false,
+                "code": error.code(),
+                "message": format!("{error:#}")
+            }),
+        };
+        println!("{}", receipt);
+        return Ok(());
+    }
+
     if let Commands::AuditMaintenance {
         action,
         expected_config_dir,
@@ -2442,7 +2481,9 @@ async fn async_main() -> Result<()> {
     let daemon_alias = cli.daemon.clone();
 
     match cli.command {
-        Commands::Completions { .. } | Commands::AuditMaintenance { .. } => {
+        Commands::Completions { .. }
+        | Commands::AuditMaintenance { .. }
+        | Commands::LocalEnvironments { .. } => {
             unreachable!("handled before CLI startup")
         }
         Commands::KnownHosts { command } => match command {

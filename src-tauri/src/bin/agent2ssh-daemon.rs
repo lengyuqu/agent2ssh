@@ -1791,7 +1791,7 @@ async fn health() -> Json<serde_json::Value> {
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
-                         "containers.discover", "integrations.mcp",
+                         "containers.discover", "containers.capture-target", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file",
@@ -3467,6 +3467,31 @@ async fn task_stop(
     exec_tasks::stop_task(State(s), Extension(auth), Path(id)).await
 }
 
+#[derive(Deserialize)]
+struct LocalExecBody {
+    #[serde(flatten)]
+    request: ExecRequest,
+    container_target: Option<agent2ssh::container_terminal::ContainerOpenRequest>,
+}
+
+fn container_capture_error(
+    error: &agent2ssh::container_terminal::ContainerOpenError,
+) -> (StatusCode, Json<ErrorBody>) {
+    use agent2ssh::container_terminal::ContainerOpenErrorCode::*;
+    let status = match error.code {
+        InvalidTarget | InvalidArgv => StatusCode::BAD_REQUEST,
+        RuntimeUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::CONFLICT,
+    };
+    (
+        status,
+        Json(ErrorBody::coded(
+            &format!("container_{}", error.code.as_str()),
+            &error.message,
+        )),
+    )
+}
+
 /// Run a command on the machine the daemon itself is running on.
 ///
 /// `host` selects the terminal environment: `local` for the shell the app would
@@ -3493,7 +3518,10 @@ async fn task_stop(
 async fn local_exec(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(mut req): Json<ExecRequest>,
+    Json(LocalExecBody {
+        request: mut req,
+        container_target,
+    }): Json<LocalExecBody>,
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
 
@@ -3511,6 +3539,11 @@ async fn local_exec(
                 req.host
             ),
         ));
+    }
+
+    if let Some(target) = &container_target {
+        agent2ssh::container_terminal::validate_capture_host(target, &req.host)
+            .map_err(|error| container_capture_error(&error))?;
     }
 
     let source = source_or_env_for_request(req.source.clone(), "daemon")?;
@@ -3536,7 +3569,13 @@ async fn local_exec(
     }
 
     let cmd_clone = req.command.clone();
-    let result = exec_local_core_with_shutdown(req, s.shutdown.clone()).await;
+    let result = match container_target {
+        Some(target) => {
+            agent2ssh::core::exec_local_core_with_container_target(req, s.shutdown.clone(), target)
+                .await
+        }
+        None => exec_local_core_with_shutdown(req, s.shutdown.clone()).await,
+    };
     EXEC_COUNT.fetch_add(1, Ordering::Relaxed);
     EXEC_TOTAL_DURATION_MS.fetch_add(exec_start.elapsed().as_millis() as u64, Ordering::Relaxed);
     let exit_code = result.as_ref().ok().and_then(|r| r.exit_code);
@@ -3554,9 +3593,14 @@ async fn local_exec(
             tracing::error!(error = %e, "webhook fire error");
         }
     });
-    result
-        .map(Json)
-        .map_err(|e| exec_err(StatusCode::BAD_REQUEST, e))
+    result.map(Json).map_err(|error| {
+        if let Some(error) =
+            error.downcast_ref::<agent2ssh::container_terminal::ContainerOpenError>()
+        {
+            return container_capture_error(error);
+        }
+        exec_err(StatusCode::BAD_REQUEST, error)
+    })
 }
 
 async fn exec_multi(

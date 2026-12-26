@@ -1751,7 +1751,17 @@ pub async fn exec_local_core_with_shutdown(
     request: ExecRequest,
     shutdown: crate::ws_drain::ShutdownToken,
 ) -> Result<ExecResult> {
-    exec_local_core_impl(request, None, Some(shutdown)).await
+    exec_local_core_impl(request, None, Some(shutdown), None).await
+}
+
+/// Daemon variant for a target selected from a real discovery result.
+pub async fn exec_local_core_with_container_target(
+    request: ExecRequest,
+    shutdown: crate::ws_drain::ShutdownToken,
+    target: crate::container_terminal::ContainerOpenRequest,
+) -> Result<ExecResult> {
+    crate::container_terminal::validate_capture_host(&target, &request.host)?;
+    exec_local_core_impl(request, None, Some(shutdown), Some(target)).await
 }
 
 /// [`exec_local_core`] with a risk override for trusted callers (a playbook, or
@@ -1761,13 +1771,14 @@ pub(crate) async fn exec_local_core_with_risk_override(
     request: ExecRequest,
     request_risk_override: Option<RiskLevel>,
 ) -> Result<ExecResult> {
-    exec_local_core_impl(request, request_risk_override, None).await
+    exec_local_core_impl(request, request_risk_override, None, None).await
 }
 
 async fn exec_local_core_impl(
     request: ExecRequest,
     request_risk_override: Option<RiskLevel>,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
+    target: Option<crate::container_terminal::ContainerOpenRequest>,
 ) -> Result<ExecResult> {
     validate_command_length(&request.command)?;
 
@@ -1851,6 +1862,9 @@ async fn exec_local_core_impl(
     let local_command = request.command.clone();
     let local_stdin = request.stdin.clone();
     let captured = tokio::task::spawn_blocking(move || {
+        if let Some(target) = target {
+            crate::container_terminal::verify_capture_target(&target, &plan.program)?;
+        }
         run_local_command_capture(
             &plan,
             &local_command,
@@ -1863,6 +1877,10 @@ async fn exec_local_core_impl(
     .await
     .context("local exec task failed")?
     .map_err(|error| {
+        if error.is::<crate::container_terminal::ContainerOpenError>() {
+            append_rejected_exec_audit(&request, risk, &source, &error.to_string());
+            return error;
+        }
         // The runner owns its deadline and reaps the child — and its process
         // group — before returning, so unlike the SSH path there is no command
         // still running behind this error.

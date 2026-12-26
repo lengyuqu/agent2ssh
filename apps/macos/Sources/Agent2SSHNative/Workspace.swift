@@ -2808,6 +2808,9 @@ extension Workspace: ExecutionService {
         if remoteServiceName != nil, local ? !supportsShared("remote.workflow.advanced") : request.expectedRoute == nil {
             throw DaemonError(message: L("远程主机路由不可用。请刷新服务并重新选择主机。"))
         }
+        if request.containerTarget != nil && !containers.supportsCapture {
+            throw DaemonError(message: L("当前 daemon 不支持核对容器身份后执行。"))
+        }
         return try await daemon.post(ExecResult.self, local ? "/local-exec" : "/exec",
                                      body: request, revision: revision, timeout: timeout)
     }
