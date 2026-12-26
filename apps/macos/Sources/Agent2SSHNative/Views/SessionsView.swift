@@ -738,7 +738,8 @@ extension SessionsView {
     private var creationForm: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Picker(isCreatingResident ? L("服务环境") : L("SSH 主机"), selection: $createTarget) {
+                Picker(isCreatingResident ? (workspace.remoteServiceName == nil ? L("本机环境") : L("服务环境"))
+                       : L("SSH 主机"), selection: $createTarget) {
                     Text(L("请选择目标")).tag("")
                     if !createTarget.isEmpty && !hasCreationTarget {
                         Text(createTarget).tag(createTarget)

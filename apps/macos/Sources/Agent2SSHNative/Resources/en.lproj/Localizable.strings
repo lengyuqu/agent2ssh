@@ -4285,7 +4285,6 @@
 "放弃草稿和布局并退出" = "Discard Drafts and Layout and Quit";
 "Playbooks" = "Playbooks";
 "Playbooks · %@" = "Playbooks · %@";
-"自动化、会话和审阅需要两端支持远程工作流，并使用完整服务访问权限。" = "Automation, sessions, and review require remote workflow support on both services and full service access.";
 "执行状态未知" = "Execution state unknown";
 "待审批 %@" = "%@ pending approvals";
 "服务侧目标主机" = "Service-side destination";
@@ -4296,3 +4295,6 @@
 "已刷新传输目录。请重新选择文件并确认目标。" = "Transfer folders are refreshing. Select the files again and confirm the destination.";
 "刷新目录后重新选择文件并确认目标。" = "Refresh the folders, then select the files again and confirm the destination.";
 "刷新目录" = "Refresh folders";
+"请更新连接两端的 daemon 后使用远程自动化、会话和审阅。" = "Update both daemons to use remote automation, sessions, and review.";
+"当前远程登记或令牌的访问范围受限；自动化、会话和审阅需要完整服务访问权限。" = "The registration or token has limited access. Automation, sessions, and review require full service access.";
+"从远程服务「%@」删除片段。" = "Delete the snippet from remote service “%@”.";

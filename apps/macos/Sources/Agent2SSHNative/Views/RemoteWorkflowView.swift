@@ -218,7 +218,7 @@ struct RemoteWorkflowView: View {
                 page = .audit
             }, onFold: { page = .terminal })
         default:
-            Text(L("自动化、会话和审阅需要两端支持远程工作流，并使用完整服务访问权限。"))
+            Text(workspace.remoteOperationsUnavailableMessage)
         }
     }
 
@@ -249,7 +249,7 @@ struct RemoteWorkflowView: View {
             .padding(8)
             .disabled(!workspace.available)
         } else {
-            Text(L("自动化、会话和审阅需要两端支持远程工作流，并使用完整服务访问权限。"))
+            Text(workspace.remoteOperationsUnavailableMessage)
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
