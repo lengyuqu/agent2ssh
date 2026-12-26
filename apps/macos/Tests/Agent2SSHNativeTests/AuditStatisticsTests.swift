@@ -4,8 +4,8 @@ import Testing
 
 /// PM10: audit statistics and the three detail actions.
 ///
-/// The rule the charts exist to honour: the daemon caps a query at 50 rows, so
-/// every aggregate describes **the loaded sample** and says so.
+/// Every aggregate describes the loaded sample. Small fixed caps make the
+/// truncation assertions cheap and independent of the workbench request cap.
 @Suite struct AuditStatisticsTests {
     private func entry(_ id: String, host: String = "alpha", risk: String = "low",
                        source: String? = "native", minutesAgo: Double = 5,
@@ -50,13 +50,13 @@ import Testing
         let stats = AuditStatistics.compute(rows: rows, range: .month, limit: 50)
         #expect(stats.isTruncated)
         #expect(stats.sampleNote.contains("上限"))
-        #expect(stats.sampleNote.contains("不是完整"), "达到上限时必须说明不是完整统计")
+        #expect(stats.sampleNote.contains("可能有更早的匹配项"), "达到上限时必须说明样本边界")
     }
 
     @Test func aSmallSampleIsNotCalledTruncated() {
         let stats = AuditStatistics.compute(rows: [entry("1")], range: .day, limit: 50)
         #expect(!stats.isTruncated)
-        #expect(!stats.sampleNote.contains("不是完整"))
+        #expect(!stats.sampleNote.contains("可能有更早的匹配项"))
     }
 
     /// Rows outside the selected window are not counted, so switching the range
@@ -84,9 +84,9 @@ import Testing
         #expect(stats.buckets.reduce(0) { $0 + $1.count } == 1)
     }
 
-    /// An unknown risk or source is simply absent from the slice, not bucketed
-    /// into a fake "unknown" category that would inflate a label.
-    @Test func unknownFieldsAreOmittedNotFaked() {
+    /// Empty risk has no category. A missing source has an explicit chart
+    /// facet so it can be selected and counted among older audit records.
+    @Test func missingSourceIsASelectableFacet() {
         let payload: [String: Any] = [
             "id": "u", "ts": APITime.string(.now), "host": "alpha", "command": "x",
             "duration_ms": 1.0, "risk_level": "",
@@ -95,7 +95,8 @@ import Testing
                                       from: try! JSONSerialization.data(withJSONObject: payload))
         let stats = AuditStatistics.compute(rows: [bare], range: .day, limit: 50)
         #expect(stats.risks.isEmpty, "空风险等级不得变成一个类别")
-        #expect(stats.sources.isEmpty, "缺来源不得变成 unknown 类别")
+        #expect(stats.sources == [.init(label: "", count: 1)])
+        #expect(AuditLocalFilters(source: "").matches(bare))
     }
 
     /// Hourly buckets for a day, daily for longer ranges: a 30-day chart must
@@ -104,7 +105,8 @@ import Testing
         let rows = [entry("a", minutesAgo: 30), entry("b", minutesAgo: 90)]
         let day = AuditStatistics.compute(rows: rows, range: .day, limit: 50)
         #expect(day.buckets.count >= 1)
-        #expect(day.buckets.count <= 24, "24 小时范围应按小时分桶，至多 24 个")
+        #expect(day.buckets.count <= 25, "两个边界所在的不完整小时也有自己的桶")
+        #expect(day.buckets.reduce(0) { $0 + $1.count } == 2)
     }
 }
 

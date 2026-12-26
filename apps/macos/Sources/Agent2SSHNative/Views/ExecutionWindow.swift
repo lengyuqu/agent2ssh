@@ -113,7 +113,7 @@ final class ExecutionWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = L("执行命令 — Agent2SSH")
+        window.title = workspace.remoteServiceName.map { L("执行命令 · \($0)") } ?? L("执行命令 — Agent2SSH")
         window.minSize = NSSize(width: 980, height: 640)
         window.isReleasedWhenClosed = false
         window.center()
@@ -132,7 +132,7 @@ final class ExecutionWindowController: NSWindowController, NSWindowDelegate {
     deinit { NotificationCenter.default.removeObserver(self) }
 
     @objc private func appearanceChanged() {
-        window?.title = L("执行命令 — Agent2SSH")
+        window?.title = workspace.remoteServiceName.map { L("执行命令 · \($0)") } ?? L("执行命令 — Agent2SSH")
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -187,8 +187,12 @@ struct ExecutionWindow: View {
         HStack(spacing: 12) {
             Label(L("执行命令"), systemImage: "play.rectangle")
                 .font(.headline)
+            if let service = workspace.remoteServiceName {
+                Text(L("远程服务 · \(service)")).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("remote-workflow-execution-source")
+            }
             Picker(L("执行模式"), selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
-                ForEach(ExecutionMode.allCases) { mode in
+                ForEach(model.sshOnly ? [.single, .batch] : ExecutionMode.allCases) { mode in
                     Label(mode.title, systemImage: mode.symbol).tag(mode)
                 }
             }
@@ -200,7 +204,7 @@ struct ExecutionWindow: View {
             ExecutionPhaseBadge(phase: displayPhase)
                 .accessibilityIdentifier("exec-status")
             if !workspace.available {
-                Label(L("本地服务不可用"), systemImage: "exclamationmark.triangle.fill")
+                Label(model.sshOnly ? L("远程服务不可用") : L("本地服务不可用"), systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("exec-service-unavailable")
             }
@@ -229,7 +233,9 @@ struct ExecutionWindow: View {
     private var footer: some View {
         HStack(spacing: 8) {
             Image(systemName: "info.circle").foregroundStyle(.secondary)
-            Text(L("每次点击只发送一次请求；超时、断线或关闭窗口都不会自动重试，关闭窗口只取消本地等待，不终止远端进程。执行留痕见主窗口审计。"))
+            Text(model.sshOnly
+                 ? L("审批由所选远程服务处理。断线或关闭窗口后，请到该服务核对结果。")
+                 : L("每次点击只发送一次请求；超时、断线或关闭窗口都不会自动重试，关闭窗口只取消本地等待，不终止远端进程。执行留痕见主窗口审计。"))
                 .font(.caption).foregroundStyle(.secondary)
                 .lineLimit(2)
             Spacer(minLength: 8)
@@ -319,7 +325,7 @@ private struct ExecutionHostPicker: View {
             }
 
             Divider()
-            if model.mode == .single {
+            if model.mode == .single && !model.sshOnly {
                 LocalTargetSection(model: model)
                 Divider().padding(.vertical, 2)
             }
@@ -705,6 +711,9 @@ private struct ApprovalBanner: View {
     }
 
     private var detail: String {
+        if model.sshOnly {
+            return L("请在所选远程服务核对并处理审批。")
+        }
         var lines = [String]()
         if isPredicted {
             lines.append(L("这是按风险与策略得出的预判；协议没有把审批卡与具体执行请求关联的字段，所以无法确认某一条就是本次执行的。"))
@@ -805,7 +814,7 @@ private struct ExecutionSinglePane: View {
                 if model.showAdvanced { advancedFields }
                 ApprovalBanner(model: model, targets: Set([model.singleTarget.hostName].compactMap { $0 }))
                 SingleResultView(run: model.singleRun, currentTarget: model.singleTarget,
-                                 currentCommand: model.singleCommand)
+                                 currentCommand: model.singleCommand, remote: model.sshOnly)
             }
             .padding(14)
         }
@@ -967,6 +976,7 @@ private struct SingleResultView: View {
     let run: SingleRun?
     let currentTarget: SingleTarget
     let currentCommand: String
+    let remote: Bool
     @State private var copied = false
 
     var body: some View {
@@ -1008,7 +1018,9 @@ private struct SingleResultView: View {
                     .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityIdentifier("exec-result-progress")
                 }
-                if let detail = run.phase.detail, !run.phase.isActive || run.phase == .awaitingApproval || run.phase == .running {
+                let detail = remote && run.phase == .awaitingApproval
+                    ? L("请在所选远程服务核对并处理审批。") : run.phase.detail
+                if let detail, !run.phase.isActive || run.phase == .awaitingApproval || run.phase == .running {
                     Text(detail).font(.caption).foregroundStyle(run.phase.isFailure ? .red : .secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)

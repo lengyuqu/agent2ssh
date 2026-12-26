@@ -49,6 +49,10 @@ enum PaletteDestination: Equatable {
     case importConfig
     case newTunnel(host: String?)
     case openFiles
+    case binaryFile(BinaryFileEntry, host: String?, path: String? = nil)
+    case executionForm(ExecutionMode, host: String?)
+    case jobs(SharedJobsSection, taskID: String? = nil)
+    case session(SessionNavigation)
     case openBroadcast
     case insertSnippet(Snippet)
     case searchHosts
@@ -89,6 +93,11 @@ struct PaletteCommand: Identifiable, Equatable {
 /// Pure filtering and keyboard state for the command palette, kept out of the
 /// view so IME guards, selection stability and MCP lookup are testable.
 enum PaletteSearch {
+    static func mcpQuery(_ raw: String, directory: Bool) -> String? {
+        if isMCPQuery(raw) { return raw }
+        return directory ? ">" + raw : nil
+    }
+
     static func isMCPQuery(_ raw: String) -> Bool {
         raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
     }
@@ -272,13 +281,15 @@ enum McpPaletteDestination: Equatable, Sendable {
     case remoteServices
     case topology
     case openExecution
-    case openExecutionForSelectedHost
+    case executionForm(ExecutionMode)
     case openPlaybooks
     case newHost
     case newTunnel
     case openFiles
+    case binaryFile(BinaryFileEntry)
     case openTunnels
-    case sessions
+    case jobs(SharedJobsSection)
+    case session(SessionNavigation)
     case settingsSnippets
     case settingsDiagnostics
     case settingsConfigSync
@@ -299,9 +310,9 @@ enum McpPaletteCondition: Equatable, Sendable {
     case daemonCapability(String)
     case hostCount(Int)
     case activeTerminal
-    case remoteRead
-    case remoteTextEdit
+    case binaryFiles
     case remoteFileOperations
+    case localService
     case all([McpPaletteCondition])
 
     @MainActor
@@ -324,30 +335,19 @@ enum McpPaletteCondition: Equatable, Sendable {
             guard workspace.supportsTerminalFiles else {
                 return .disabled(L("需要已连接的终端窗格才能浏览远端文件"))
             }
-            return (workspace.terminal != nil || !workspace.tabs.live.isEmpty)
+            return workspace.terminal?.canUseFiles == true
                 ? .enabled : .disabled(L("需要已连接的终端窗格"))
-        case .remoteRead:
+        case .binaryFiles:
             guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
-            guard workspace.supportsTerminalFiles,
-                  workspace.terminal != nil || !workspace.tabs.live.isEmpty else {
-                return .disabled(L("需要已连接的终端窗格才能浏览远端文件"))
-            }
-            return workspace.hostCapabilities.contains("sftp.terminal.read")
-                ? .enabled : .disabled(L("当前 daemon 不支持 sftp.terminal.read 能力"))
+            return Self.all([.hostCount(1), .daemonCapability("sftp.content"),
+                             .daemonCapability("sftp.content.bound_route")]).availability(in: workspace)
         case .remoteFileOperations:
             if workspace.supportsShared("sftp.terminal.advanced") {
                 return Self.activeTerminal.availability(in: workspace)
             }
             return Self.all([.daemonCapability("sftp.batch"), .activeTerminal]).availability(in: workspace)
-        case .remoteTextEdit:
-            guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
-            guard workspace.remoteEditors.supportsBoundEditing(workspace) else {
-                return .disabled(L("当前 daemon 缺少远端文本编辑能力。可在文件面板上传本地文件。"))
-            }
-            guard workspace.supportsTerminalFiles, workspace.terminal?.canUseFiles == true else {
-                return .disabled(L("需要已连接的终端窗格才能编辑远端文本"))
-            }
-            return .enabled
+        case .localService:
+            return workspace.available ? .enabled : .disabled(L("本地 daemon 离线或尚未就绪"))
         case .all(let conditions):
             for condition in conditions {
                 let result = condition.availability(in: workspace)
@@ -382,34 +382,34 @@ enum McpPaletteDirectory {
             host("ssh_list_hosts", L("查看主机列表"), L("列出已配置的 SSH 主机"), .overview, "", ["hosts"]),
             host("ssh_add_host", L("新增主机"), L("添加一条 SSH 主机配置"), .newHost, "", ["host"]),
             host("ssh_exec", L("执行命令"), L("在单个主机上非交互执行命令"), .openExecution, "", ["exec", "command"]),
-            host("ssh_exec_multi", L("批量执行命令"), L("在多个主机上并发执行同一命令"), .openExecution, "", ["batch", "multi"]),
-            host("ssh_ping", L("主机连通性检查"), L("检查主机 SSH 连通性"), .openExecution, "", ["ping"]),
+            host("ssh_exec_multi", L("批量执行命令"), L("在多个主机上并发执行同一命令"), .executionForm(.batch), "", ["batch", "multi"], .hostCount(2)),
+            host("ssh_ping", L("主机连通性检查"), L("检查主机 SSH 连通性"), .executionForm(.ping), "", ["ping"], .hostCount(1)),
             host("ssh_risk_check", L("命令风险检查"), L("检查命令的风险等级"), .openExecution, "", ["risk"]),
             host("ssh_audit", L("审计记录"), L("查询执行与审批审计"), .page(.audit), "", ["audit"]),
-            host("ssh_sftp_ls", L("列出远端目录"), L("通过 SFTP 列出远端目录内容"), .openFiles, "", ["sftp", "files"]),
-            host("ssh_sftp_stat", L("查看远端文件信息"), L("查询远端文件状态"), .openFiles, "", ["sftp", "stat"]),
-            host("ssh_sftp_mkdir", L("新建远端目录"), L("在远端创建目录"), .openFiles, "", ["sftp"]),
-            host("ssh_sftp_rename", L("重命名远端文件"), L("重命名远端文件或目录"), .openFiles, "", ["sftp"]),
-            host("ssh_sftp_rm", L("删除远端文件"), L("删除远端文件"), .openFiles, "", ["sftp"]),
-            host("ssh_sftp_upload", L("上传文件"), L("上传本地文件到远端"), .openFiles, "", ["sftp", "upload"]),
-            host("ssh_sftp_download", L("下载文件"), L("从远端下载文件到本机"), .openFiles, "", ["sftp", "download"]),
-            host("ssh_session_open", L("打开持久终端会话"), L("打开 daemon 持久 PTY 会话"), .sessions, "", ["session", "pty"]),
-            host("ssh_session_write", L("写入持久会话"), L("向持久会话写入输入"), .sessions, "", ["session"]),
-            host("ssh_session_read", L("读取持久会话"), L("读取持久会话输出"), .sessions, "", ["session"]),
-            host("ssh_session_close", L("关闭持久会话"), L("关闭持久 PTY 会话"), .sessions, "", ["session"]),
-            host("ssh_session_list", L("持久会话列表"), L("列出 daemon 持久会话"), .sessions, "", ["session"]),
+            host("ssh_sftp_ls", L("列出远端目录"), L("通过 SFTP 列出远端目录内容"), .openFiles, "", ["sftp", "files"], .activeTerminal),
+            host("ssh_sftp_stat", L("查看远端文件信息"), L("查询远端文件状态"), .openFiles, "", ["sftp", "stat"], .activeTerminal),
+            host("ssh_sftp_mkdir", L("新建远端目录"), L("在远端创建目录"), .openFiles, "", ["sftp"], .activeTerminal),
+            host("ssh_sftp_rename", L("重命名远端文件"), L("重命名远端文件或目录"), .openFiles, "", ["sftp"], .activeTerminal),
+            host("ssh_sftp_rm", L("删除远端文件"), L("删除远端文件"), .openFiles, "", ["sftp"], .activeTerminal),
+            host("ssh_sftp_upload", L("上传文件"), L("上传本地文件到远端"), .openFiles, "", ["sftp", "upload"], .activeTerminal),
+            host("ssh_sftp_download", L("下载文件"), L("从远端下载文件到本机"), .openFiles, "", ["sftp", "download"], .activeTerminal),
+            host("ssh_session_open", L("打开持久终端会话"), L("打开 daemon 持久 PTY 会话"), .session(.createPersistent(host: nil)), "", ["session", "pty"], .all([.localService, .hostCount(1)])),
+            host("ssh_session_write", L("写入持久会话"), L("向持久会话写入输入"), .session(.persistent(id: nil)), "", ["session"], .localService),
+            host("ssh_session_read", L("读取持久会话"), L("读取持久会话输出"), .session(.persistent(id: nil)), "", ["session"], .localService),
+            host("ssh_session_close", L("关闭持久会话"), L("关闭持久 PTY 会话"), .session(.persistent(id: nil)), "", ["session"], .localService),
+            host("ssh_session_list", L("持久会话列表"), L("列出 daemon 持久会话"), .session(.persistent(id: nil)), "", ["session"], .localService),
             host("ssh_connect", L("保持 SSH 连接"), L("建立并保持一条 SSH 连接"), .topology, L("原生界面中请在主机栏或拓扑详情里手动操作连接。"), ["connection"]),
             host("ssh_disconnect", L("断开保持连接"), L("断开已保持的 SSH 连接"), .topology, L("原生界面中请在主机栏或拓扑详情里手动断开。"), ["connection"]),
             host("ssh_connection_status", L("连接状态"), L("查看主机的实际连接状态"), .topology, "", ["connections", "status"]),
-            host("local_exec", L("本机执行命令"), L("在本机或本机环境中执行命令"), .openExecution, "", ["local"]),
-            host("resident_session_open", L("打开常驻会话"), L("打开常驻 Shell 会话"), .sessions, "", ["resident"]),
-            host("resident_session_exec", L("常驻会话执行"), L("在常驻会话中执行命令"), .sessions, "", ["resident"]),
-            host("resident_session_close", L("关闭常驻会话"), L("关闭常驻 Shell 会话"), .sessions, "", ["resident"]),
+            host("local_exec", L("本机执行命令"), L("在本机或本机环境中执行命令"), .executionForm(.single), "", ["local"], .localService),
+            host("resident_session_open", L("打开常驻会话"), L("打开常驻 Shell 会话"), .session(.createResident(environment: nil)), "", ["resident"], .localService),
+            host("resident_session_exec", L("常驻会话执行"), L("在常驻会话中执行命令"), .session(.resident(id: nil)), "", ["resident"], .localService),
+            host("resident_session_close", L("关闭常驻会话"), L("关闭常驻 Shell 会话"), .session(.resident(id: nil)), "", ["resident"], .localService),
             // Ops
-            host("ssh_exec_compare", L("执行结果对比"), L("对比多台主机的执行结果"), .openExecution, "", ["compare"]),
+            host("ssh_exec_compare", L("执行结果对比"), L("对比多台主机的执行结果"), .executionForm(.batch), "", ["compare"], .hostCount(2)),
             host("ssh_preview_exec", L("执行预演"), L("预览执行风险与审批需求"), .openExecution, "", ["preview"]),
-            host("ssh_sftp_rmdir", L("删除远端目录"), L("删除远端空目录"), .openFiles, "", ["sftp"]),
-            host("ssh_sftp_rm_rf", L("递归删除远端目录"), L("递归删除远端目录"), .openFiles, "", ["sftp"]),
+            host("ssh_sftp_rmdir", L("删除远端目录"), L("删除远端空目录"), .openFiles, "", ["sftp"], .activeTerminal),
+            host("ssh_sftp_rm_rf", L("递归删除远端目录"), L("递归删除远端目录"), .openFiles, "", ["sftp"], .activeTerminal),
             host("ssh_forward_add", L("新建隧道"), L("添加端口转发规则"), .newTunnel, "", ["forward", "tunnel"]),
             host("ssh_forward_list", L("隧道列表"), L("列出端口转发规则与统计"), .openTunnels, "", ["forward", "tunnel"]),
             host("ssh_forward_remove", L("删除隧道"), L("删除端口转发规则"), .openTunnels, "", ["forward", "tunnel"]),
@@ -465,57 +465,56 @@ enum McpPaletteDirectory {
             // M03 · remaining 19 catalog tools (full 95, not the 35-tool core default)
             host("ssh_task_start", L("启动后台 SSH 任务"),
                  L("在 daemon 中启动可轮询的 SSH 任务并立即返回 task_id；需至少一台已配置主机"),
-                 .openExecutionForSelectedHost,
-                 L("任务启动会预填当前主机，不会自动运行命令。"),
+                 .executionForm(.single),
+                 L("在单机执行中确认主机与命令，再选择后台执行。"),
                  ["task", "后台", "任务", "daemon", "start"],
                  .all([.daemonCapability("exec.tasks"), .hostCount(1)])),
             host("ssh_task_start_multi", L("批量启动后台 SSH 任务"),
                  L("预检多台主机并启动各自独立的后台任务；需至少两台已配置主机"),
-                 .openExecutionForSelectedHost,
-                 L("任务启动会预填当前主机，不会自动运行命令。"),
+                 .executionForm(.batch),
+                 L("在批量执行中选择主机与命令，再选择后台执行。"),
                  ["task", "multi", "批量", "后台", "任务"],
                  .all([.daemonCapability("exec.multi_tasks"), .hostCount(2)])),
             host("ssh_task_poll", L("读取任务增量输出"),
                  L("按字节偏移分页读取后台任务的 stdout/stderr"),
-                 .activity(.jobs),
-                 L("仅打开活动 → 任务，不会启动、停止或读取任何任务。"),
+                 .jobs(.exec),
+                 L("打开活动 → 任务 → 后台执行，可在工具名后输入完整任务 ID。"),
                  ["task", "poll", "stdout", "stderr", "输出", "任务"],
                  .daemonCapability("exec.tasks")),
             host("ssh_task_status", L("查看后台任务状态"),
                  L("读取后台任务状态而不消费输出"),
-                 .activity(.jobs),
-                 L("仅打开活动 → 任务，不会启动、停止或读取任何任务。"),
+                 .jobs(.exec),
+                 L("打开活动 → 任务 → 后台执行，可在工具名后输入完整任务 ID。"),
                  ["task", "status", "状态", "任务"],
                  .daemonCapability("exec.tasks")),
             host("ssh_task_stop", L("停止后台任务"),
                  L("请求按通道终止后台任务（仅定位任务视图，不执行停止）"),
-                 .activity(.jobs),
-                 L("仅打开活动 → 任务，不会启动、停止或读取任何任务。"),
+                 .jobs(.exec),
+                 L("打开活动 → 任务 → 后台执行，可在工具名后输入完整任务 ID。"),
                  ["task", "stop", "停止", "取消", "任务"],
                  .daemonCapability("exec.tasks")),
             host("ssh_task_list", L("后台任务列表"),
                  L("列出当前令牌可见的 daemon 后台任务"),
-                 .activity(.jobs),
-                 L("仅打开活动 → 任务，不会启动、停止或读取任何任务。"),
+                 .jobs(.exec),
+                 L("打开活动 → 任务 → 后台执行，可在工具名后输入完整任务 ID。"),
                  ["task", "list", "列表", "任务"],
                  .daemonCapability("exec.tasks")),
             host("ssh_task_result", L("读取任务最终结果"),
                  L("读取已结束任务的受限最终结果或错误"),
-                 .activity(.jobs),
-                 L("仅打开活动 → 任务，不会启动、停止或读取任何任务。"),
+                 .jobs(.exec),
+                 L("打开活动 → 任务 → 后台执行，可在工具名后输入完整任务 ID。"),
                  ["task", "result", "结果", "任务"],
                  .daemonCapability("exec.tasks")),
             host("ssh_sftp_read", L("读取远端文件内容"),
-                 L("按字节或行范围只读远端文件；需已连接的终端窗格"),
-                 .openFiles,
-                 L("仅打开文件面板，不会读取或写入文件。"),
-                 ["sftp", "file", "read", "文件", "读取", "预览"],
-                 .remoteRead),
+                 L("完整读取远端文件并复制 Base64，最大 5 MiB"),
+                 .binaryFile(.read), "",
+                 ["base64", "sftp", "file", "read", "文件", "读取", "预览"],
+                 .binaryFiles),
             host("ssh_sftp_write", L("写入远端文件"),
-                 L("以 Base64 写入远端文件，可独占创建或按 SHA-256 替换"),
-                 .openFiles,
-                 L("在文件面板选择现有文本并编辑，或上传本地文件。通用 Base64 写入请使用 CLI 或 MCP。"),
-                 ["sftp", "file", "write", "写入", "文件", "编辑", "上传"], .remoteTextEdit),
+                 L("用 Base64 新建、替换或追加远端文件"),
+                 .binaryFile(.write), "",
+                 ["base64", "sftp", "file", "write", "写入", "文件", "编辑", "上传"],
+                 .binaryFiles),
             host("ssh_sftp_file", L("远端文件附加操作"),
                  L("主目录、路径解析、chmod、软链读取、校验和或 glob 搜索"),
                  .openFiles,
@@ -529,7 +528,7 @@ enum McpPaletteDirectory {
                  .all([.daemonCapability("sftp.batch"), .activeTerminal])),
             host("ssh_transfer", L("托管文件传输"),
                  L("启动、查询、暂停或继续可校验可续传的 SFTP 传输"),
-                 .activity(.jobs),
+                 .jobs(.transfer),
                  L("仅打开活动 → 任务 → 文件传输，不会发起或取消传输。"),
                  ["sftp", "transfer", "传输", "续传"],
                  .all([.daemonCapability("sftp.managed_transfers"), .hostCount(1)])),
@@ -541,7 +540,7 @@ enum McpPaletteDirectory {
                  .all([.daemonCapability("forwards.control"), .hostCount(1)])),
             host("ssh_session_usage", L("会话占用情况"),
                  L("查看 daemon 会话限额及按来源、主机、标签的实时占用"),
-                 .activity(.sessions),
+                 .session(.occupancy),
                  L("仅打开活动 → 会话 → 占用，不会关闭或写入会话。"),
                  ["session", "usage", "occupancy", "占用", "会话"],
                  .daemonCapability("sessions.usage")),
@@ -565,7 +564,7 @@ enum McpPaletteDirectory {
                  .daemonCapability("playbooks.write")),
             host("ssh_playbook_status", L("Playbook 运行状态"),
                  L("读取剧本运行的增量审计与结果，或列出最近运行"),
-                 .activity(.jobs),
+                 .jobs(.playbook),
                  L("仅打开活动 → 任务 → 剧本运行，不触发运行。"),
                  ["playbook", "status", "run", "状态", "剧本"],
                  .daemonCapability("playbooks.runs")),
@@ -890,12 +889,15 @@ enum PaletteModel {
     /// disabled entry shows why instead of navigating to an empty page.
     @MainActor
     static func mcpCommands(query: String, workspace: Workspace? = nil) -> [PaletteCommand] {
-        PaletteSearch.mcpResults(McpPaletteDirectory.entries, query: query).map { entry in
+        let entries = McpPaletteDirectory.entries
+        let request = McpDestinationRequest(query: query, entries: entries)
+        let matches = request.map { [$0.entry] } ?? PaletteSearch.mcpResults(entries, query: query)
+        return matches.map { entry in
             let availability: PaletteAvailability
             let destination: PaletteDestination
             if let target = entry.destination {
                 availability = entry.condition.availability(in: workspace)
-                destination = map(target, workspace: workspace)
+                destination = map(target, tool: entry.tool, argument: request?.argument, workspace: workspace)
             } else {
                 availability = .disabled(entry.note.isEmpty ? L("原生客户端没有对应界面") : entry.note)
                 destination = .page(.activity)
@@ -914,31 +916,68 @@ enum PaletteModel {
 
     @MainActor
     private static func map(_ destination: McpPaletteDestination,
+                            tool: String, argument: String?,
                             workspace: Workspace?) -> PaletteDestination {
-        switch destination {
-        case .page(let page): .page(page)
-        case .activity(let section): .activity(section)
-        case .settings(let section): .settings(section)
-        case .remoteServices: .remoteServices
-        case .topology: .openTopology
-        case .openExecution: .openExecution(host: nil)
-        case .openExecutionForSelectedHost:
-            .openExecution(host: workspace?.selected ?? workspace?.terminal?.host)
-        case .openPlaybooks: .openPlaybooks
-        case .newHost: .newHost
-        case .newTunnel: .newTunnel(host: nil)
-        case .openFiles: .openFiles
-        case .openTunnels: .activity(.tunnels)
-        case .sessions: .activity(.sessions)
-        case .settingsSnippets: .settings(.snippets)
-        case .settingsDiagnostics: .settings(.diagnostics)
-        case .settingsConfigSync: .settings(.configSync)
-        case .settingsSecurity: .settings(.security)
-        case .settingsTerminalRules: .settings(.terminalRules)
-        case .settingsConnection: .settings(.connection)
-        case .settingsNotifications: .settings(.notifications)
-        case .importConfig: .importConfig
-        case .overview: .activity(.overview)
+        let userHost = workspace?.selected ?? workspace?.terminal?.host
+        let host = userHost.flatMap { name in
+            workspace?.hosts.contains(where: { $0.name == name }) == true ? name : nil
         }
+        switch destination {
+        case .page(let page): return .page(page)
+        case .activity(let section): return .activity(section)
+        case .settings(let section): return .settings(section)
+        case .remoteServices: return .remoteServices
+        case .topology: return .openTopology
+        case .openExecution: return .openExecution(host: nil)
+        case .executionForm(let mode):
+            return .executionForm(mode, host: tool == "local_exec" ? "local" : mode == .single ? host : nil)
+        case .openPlaybooks: return .openPlaybooks
+        case .newHost: return .newHost
+        case .newTunnel: return .newTunnel(host: nil)
+        case .openFiles: return .openFiles
+        case .binaryFile(let entry):
+            return .binaryFile(entry, host: host, path: argument)
+        case .openTunnels: return .activity(.tunnels)
+        case .jobs(let section): return .jobs(section, taskID: argument)
+        case .session(.persistent): return .session(.persistent(id: argument))
+        case .session(.resident): return .session(.resident(id: argument))
+        case .session(.createPersistent): return .session(.createPersistent(host: argument ?? host))
+        case .session(.createResident): return .session(.createResident(environment: argument))
+        case .session(.occupancy): return .session(.occupancy)
+        case .settingsSnippets: return .settings(.snippets)
+        case .settingsDiagnostics: return .settings(.diagnostics)
+        case .settingsConfigSync: return .settings(.configSync)
+        case .settingsSecurity: return .settings(.security)
+        case .settingsTerminalRules: return .settings(.terminalRules)
+        case .settingsConnection: return .settings(.connection)
+        case .settingsNotifications: return .settings(.notifications)
+        case .importConfig: return .importConfig
+        case .overview: return .activity(.overview)
+        }
+    }
+}
+
+
+// Optional navigation arguments are opaque names or paths, never commands.
+// Only an exact tool name enables the argument syntax, preserving fuzzy search.
+private struct McpDestinationRequest {
+    let entry: McpPaletteEntry
+    let argument: String
+
+    init?(query: String, entries: [McpPaletteEntry]) {
+        let raw = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.hasPrefix(">") else { return nil }
+        let fields = raw.dropFirst().split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard fields.count == 2, let entry = entries.first(where: { $0.tool == fields[0].lowercased() }) else {
+            return nil
+        }
+        switch entry.destination {
+        case .binaryFile, .jobs(.exec), .session(.persistent), .session(.resident),
+             .session(.createPersistent), .session(.createResident):
+            break
+        default: return nil
+        }
+        self.entry = entry
+        argument = String(fields[1])
     }
 }

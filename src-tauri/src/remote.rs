@@ -322,6 +322,29 @@ pub fn remote_registry_snapshot() -> Result<RemoteRegistrySnapshot, RemoteRegist
     })
 }
 
+/// Resolve one explicitly registered service and its scope from the same bytes
+/// used to check the revision. This entry point has no implicit local alias.
+pub fn resolve_registered_daemon(
+    alias: &str,
+    expected_revision: &str,
+) -> Result<RemoteDaemon, RemoteRegistryError> {
+    let path = config_dir()
+        .map_err(|_| RemoteRegistryError::Unreadable)?
+        .join("remotes.toml");
+    let data = registry_data(&path)?;
+    if registry_revision(&path, data.as_deref()) != expected_revision {
+        return Err(RemoteRegistryError::Changed);
+    }
+    let known: RemotesFile = parse_registry(data.as_deref())?
+        .try_into()
+        .map_err(|_| RemoteRegistryError::Unreadable)?;
+    known
+        .remotes
+        .into_iter()
+        .find(|remote| remote.alias == alias)
+        .ok_or(RemoteRegistryError::Invalid)
+}
+
 pub fn edit_remote_registry(edit: RemoteRegistryEdit) -> Result<(), RemoteRegistryError> {
     let path = config_dir()
         .map_err(|_| RemoteRegistryError::Unreadable)?

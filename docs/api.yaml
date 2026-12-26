@@ -2333,6 +2333,7 @@ paths:
                       Optional capability negotiation. `sftp.content.bound_route` enables the
                       `expected_route` check and snapshot execution on `/sftp/read` and
                       `/sftp/write`. `sftp.terminal.advanced` enables advanced path and permission operations on terminal attachments.
+                      `remote.workflow` enables registered remote service binding, proxied operations and terminal client byte transfers.
                       `local-environments.shells` adds detected Shells and executable availability to `/local-environments`.
                       `exec.bound_routes` enables route checks
                       for foreground execution. `exec.tasks.bound_routes` enables the same checks
@@ -4596,6 +4597,451 @@ paths:
           description: Switching Protocols
         "401":
           description: "Missing or invalid token: `Authorization: Bearer`, or `?token=` on the upgrade; the same handshake-level check every non-public route runs."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /remote-workflow/access:
+    get:
+      summary: Report the authenticated caller's terminal and file permissions
+      description: Used during service binding. The terminal and files flags reflect the remote bearer scope.
+      responses:
+        "200":
+          description: Allowed operations for the remote principal.
+          content:
+            application/json:
+              schema: { type: object, required: [routes, terminal, files], properties: { routes: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+        "401":
+          description: Missing or invalid bearer, or unavailable registered credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: SSH configuration unavailable or service instance changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /remote-workflow/bind:
+    post:
+      summary: Select a registered remote service without forwarding its credentials to the GUI
+      description: >
+        Use a local admin bearer. Read the alias and registry revision from the local CLI
+        daemon registry list. Both services must advertise remote.workflow. Keep the returned
+        health.instance_id with this selection for all subsequent requests.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [alias, registry]
+              properties:
+                alias: { type: string }
+                registry: { type: string }
+      responses:
+        "200":
+          description: Remote health, allowed hosts and terminal and file availability.
+          content:
+            application/json:
+              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+        "400":
+          description: Invalid input or an unsupported operation for this target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer, or unavailable registered credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or token scope, host policy or approval refused the operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The registration, service instance, task or file changed. Re-read before proceeding.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "412":
+          description: Remote service identity, version or capabilities cannot support this workflow.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Body exceeds the Bytes extractor limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "415":
+          description: A JSON Content-Type is required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON body does not match the required fields.
+          content:
+            text/plain:
+              schema: { type: string }
+        "502":
+          description: The remote service is unavailable. A dispatched operation may have completed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /remote-workflow/{alias}/{registry}/{instance}/terminal:
+    get:
+      summary: Attach an interactive SSH terminal through a registered daemon
+      description: >
+        Upgrade to WebSocket with the local admin bearer and an explicit SSH host.
+        The remote instance must still match the selected service. Keep terminal_id
+        from the connected frame for file requests against that same service.
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema: { type: string }
+        - name: registry
+          in: path
+          required: true
+          schema: { type: string }
+        - name: instance
+          in: path
+          required: true
+          schema: { type: string }
+        - name: host
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "101":
+          description: Bidirectional terminal stream established. Frames follow GET /terminal.
+        "400":
+          description: Invalid input or an unsupported operation for this target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer, or unavailable registered credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or token scope, host policy or approval refused the operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The registration, service instance, task or file changed. Re-read before proceeding.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "412":
+          description: Remote service identity, version or capabilities cannot support this workflow.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The remote service is unavailable. A dispatched operation may have completed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /remote-workflow/{alias}/{registry}/{instance}/{operation}:
+    get:
+      summary: Read an operation on the selected service
+      description: >
+        Requires local admin. The operation parameter represents the complete remaining
+        path, including any slashes. Only selected routes are available for health, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
+        Use the original operation's request and response shapes. For terminal file
+        operations the host query must identify the attached SSH host. Use client-bytes
+        to transfer data between the GUI and the SSH target. Do not pass a Mac path as
+        a path on the daemon machine. Never retry a mutation automatically after a disconnect.
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema: { type: string }
+        - name: registry
+          in: path
+          required: true
+          schema: { type: string }
+        - name: instance
+          in: path
+          required: true
+          schema: { type: string }
+        - name: operation
+          in: path
+          required: true
+          schema: { type: string }
+        - name: host
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: JSON returned by the selected operation.
+          content:
+            application/json:
+              schema: {}
+        "400":
+          description: Invalid input or an unsupported operation for this target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer, or unavailable registered credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or token scope, host policy or approval refused the operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown operation, task or target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: The approval timed out before dispatch.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The registration, service instance, task or file changed. Re-read before proceeding.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The selected terminal attachment is gone.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Body exceeds the Bytes extractor limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limits reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Operation failed. Check the destination before retrying writes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The remote service is unavailable. A dispatched operation may have completed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    post:
+      summary: Submit an operation on the selected service
+      description: >
+        Requires local admin. The operation parameter represents the complete remaining
+        path, including any slashes. Only selected routes are available for exec, exec/preview, exec-multi, tasks, tasks/multi, task output and stop, risk/check, redact/clipboard and terminal file operations.
+        Use the original operation's request and response shapes. For terminal file
+        operations the host query must identify the attached SSH host. Use client-bytes
+        to transfer data between the GUI and the SSH target. Do not pass a Mac path as
+        a path on the daemon machine. Never retry a mutation automatically after a disconnect.
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema: { type: string }
+        - name: registry
+          in: path
+          required: true
+          schema: { type: string }
+        - name: instance
+          in: path
+          required: true
+          schema: { type: string }
+        - name: operation
+          in: path
+          required: true
+          schema: { type: string }
+        - name: host
+          in: query
+          required: false
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: JSON returned by the selected operation.
+          content:
+            application/json:
+              schema: {}
+        "400":
+          description: Invalid input or an unsupported operation for this target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer, or unavailable registered credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or token scope, host policy or approval refused the operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown operation, task or target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: The approval timed out before dispatch.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The registration, service instance, task or file changed. Re-read before proceeding.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The selected terminal attachment is gone.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Body exceeds the Bytes extractor limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limits reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Operation failed. Check the destination before retrying writes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The remote service is unavailable. A dispatched operation may have completed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /sftp/terminal/{id}/client-bytes:
+    post:
+      summary: Transfer a single file as bytes on the current terminal attachment
+      description: >
+        Requires the owning admin bearer and remote.workflow. Use a fresh transfer_id
+        for each explicit request. Uploads carry Base64 content. Downloads return
+        content_base64. The decoded file limit is 16 MiB. Use the existing terminal
+        transfers route for progress and cancellation.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation, path, transfer_id]
+              properties:
+                operation: { type: string, enum: [upload, download] }
+                path: { type: string }
+                transfer_id: { type: string, format: uuid }
+                replace: { type: boolean, default: false }
+                content_base64: { type: string, format: byte }
+      responses:
+        "200":
+          description: Transfer result with byte count and optional downloaded file.
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean }, bytes: { type: integer }, content_base64: { type: string, format: byte } } }
+        "400":
+          description: Invalid input or an unsupported operation for this target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer, or unavailable registered credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or token scope, host policy or approval refused the operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown operation, task or target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: The approval timed out before dispatch.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The registration, service instance, task or file changed. Re-read before proceeding.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The selected terminal attachment is gone.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Body exceeds the Bytes extractor limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "415":
+          description: A JSON Content-Type is required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: The JSON body does not match the required fields.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limits reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Operation failed. Check the destination before retrying writes.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

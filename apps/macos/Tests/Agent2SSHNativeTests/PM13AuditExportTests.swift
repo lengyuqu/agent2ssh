@@ -236,14 +236,14 @@ import Testing
                                decision: "approved", since: since, until: until)
         let items = AuditExport.exportQueryItems(query, format: .csv)
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
-        #expect(value("limit") == "50")
+        #expect(value("limit") == "5000")
         #expect(value("format") == "csv")
         #expect(value("host") == "alpha")
         #expect(value("agent") == "native")
         #expect(value("search") == "a+b c,中\"文")
         #expect(value("decision") == "approved")
-        #expect(value("since") == APITime.string(since))
-        #expect(value("until") == APITime.string(until))
+        #expect(value("since") == Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(since))
+        #expect(value("until") == Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(until))
         // The client-only result filter is not a server parameter and must never
         // appear as one.
         #expect(!items.contains { $0.name == "result" || $0.name == "outcome" })
@@ -255,7 +255,7 @@ import Testing
         let path = AuditExport.exportPath(query, format: .jsonl)
         #expect(path.hasPrefix("/audit/export?"))
         #expect(path.contains("format=jsonl"))
-        #expect(path.contains("limit=50"))
+        #expect(path.contains("limit=5000"))
         #expect(!path.contains("+"), "加号必须编码，避免被表单解码成空格")
         let components = try #require(URLComponents(string: path))
         let items = components.queryItems ?? []
@@ -266,14 +266,14 @@ import Testing
     }
 
     @Test func serverPolicyDisablesExportWhenLocalFilterCannotBeExpressed() {
-        #expect(AuditExportPolicy.serverAllowed(resultFilter: "", online: true, loaded: true))
-        #expect(!AuditExportPolicy.serverAllowed(resultFilter: "success", online: true, loaded: true),
+        #expect(AuditExportPolicy.serverAllowed(filters: .init(), online: true, loaded: true))
+        #expect(!AuditExportPolicy.serverAllowed(filters: .init(result: "success"), online: true, loaded: true),
                 "本地结果筛选生效时不能放宽为仅服务端条件导出")
-        #expect(!AuditExportPolicy.serverAllowed(resultFilter: "", online: false, loaded: true))
-        #expect(!AuditExportPolicy.serverAllowed(resultFilter: "", online: true, loaded: false))
-        #expect(AuditExportPolicy.localVisibleAllowed(visibleCount: 3, busy: false))
-        #expect(!AuditExportPolicy.localVisibleAllowed(visibleCount: 0, busy: false))
-        #expect(!AuditExportPolicy.localVisibleAllowed(visibleCount: 3, busy: true))
+        #expect(!AuditExportPolicy.serverAllowed(filters: .init(), online: false, loaded: true))
+        #expect(!AuditExportPolicy.serverAllowed(filters: .init(), online: true, loaded: false))
+        #expect(AuditExportPolicy.localAllowed(count: 3, busy: false))
+        #expect(!AuditExportPolicy.localAllowed(count: 0, busy: false))
+        #expect(!AuditExportPolicy.localAllowed(count: 3, busy: true))
     }
 
     @Test func localJSONLKeepsOrderRawFieldsAndValuesPerLine() throws {
@@ -434,7 +434,7 @@ import Testing
     private func snapshot(_ scope: AuditExportScope = .server,
                           format: AuditExportFormat = .jsonl,
                           query: AuditQuery = AuditQuery(host: "alpha", decision: "approved")) -> AuditExportSnapshot {
-        AuditExportSnapshot(scope: scope, query: query, resultFilter: "", format: format)
+        AuditExportSnapshot(scope: scope, query: query, format: format)
     }
 
     private func start(_ controller: AuditExportController, _ recorder: ExportRecorder,
@@ -466,6 +466,26 @@ import Testing
         #expect(controller.lastFailure == .cancelled)
         #expect(controller.notice?.contains("取消") == true)
         #expect(controller.lastReceipt == nil)
+    }
+
+    @Test func filterChangeWhileTheSavePanelIsOpenCancelsTheFrozenScope() {
+        let controller = AuditExportController()
+        let instance = UUID()
+        var fetched = false
+        var wrote = false
+        controller.start(snapshot: snapshot(.localSample), rows: [], rawByID: [:],
+                         instanceToken: instance, currentInstance: { instance },
+                         savePanel: { _, _ in
+                             controller.cancelPending(reason: .superseded)
+                             return URL(fileURLWithPath: "/tmp/m13-export.out")
+                         }, fetchServer: { _, _ in
+                             fetched = true
+                             return Data()
+                         }, write: { _, _ in wrote = true })
+        #expect(controller.lastFailure == .superseded)
+        #expect(!controller.busy)
+        #expect(!fetched)
+        #expect(!wrote)
     }
 
     @Test func serverExportSuccessWritesReturnedBytesAndReportsCount() async throws {

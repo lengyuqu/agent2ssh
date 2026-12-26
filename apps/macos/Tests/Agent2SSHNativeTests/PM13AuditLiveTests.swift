@@ -69,15 +69,17 @@ struct PM13AuditLiveTests {
             workspace.available && workspace.eventStreamOnline && workspace.hostsLoaded
         }
 
-        // 1. Default query: capped at 50, newest first, raw objects preserved.
+        // 1. Default time window loads the whole 72-row sample past the first
+        // 50 displayed rows, newest first, with original fields preserved.
         workspace.queryAudit(AuditQuery())
         try await wait("default audit query") {
             workspace.review.auditTime != nil && !workspace.review.auditLoading
                 && workspace.review.audit.count == defaultIds.count
         }
         #expect(workspace.review.audit.map(\.id) == defaultIds)
-        #expect(workspace.review.audit.count == 50)
-        #expect(workspace.review.auditRaw.count == 50)
+        #expect(workspace.review.audit.count == 72)
+        #expect(workspace.review.auditRaw.count == 72)
+        #expect(!workspace.review.auditReachedLimit)
         #expect(workspace.review.auditRaw[multilineId]?["command"]?.stringValue?.contains("\n第二行") == true)
         #expect(workspace.review.auditRaw[multilineId]?["reason"] == .null)
         #expect(workspace.review.auditRaw[sideEffectId]?["side_effect"]?.stringValue == "只读检查")
@@ -133,6 +135,29 @@ struct PM13AuditLiveTests {
         for row in try parseJSONL(rejected) {
             #expect(row["decision"] as? String == "rejected")
         }
+
+        // A separate host carries 5,100 real daemon records outside 24 hours.
+        let volumeIDs = try #require(expected["volumeIds"] as? [String])
+        workspace.queryAudit(AuditQuery(host: "volume"))
+        try await wait("volume outside 24h") {
+            workspace.review.auditSampleQuery?.host == "volume" && !workspace.review.auditLoading
+        }
+        #expect(workspace.review.audit.isEmpty)
+        #expect(!workspace.review.auditReachedLimit)
+        workspace.queryAudit(AuditQuery(host: "volume", range: .month))
+        try await wait("30d volume sample") {
+            !workspace.review.auditLoading
+        }
+        try #require(workspace.review.auditError == nil)
+        try #require(workspace.review.auditSampleQuery?.range == .month)
+        #expect(workspace.review.audit.map(\.id) == volumeIDs)
+        #expect(workspace.review.audit.count == 5_000)
+        #expect(workspace.review.auditReachedLimit)
+        let volumeQuery = try #require(workspace.review.auditSampleQuery)
+        let volumeJSONL = try await workspace.exportAudit(volumeQuery, format: .jsonl)
+        #expect(try parseJSONL(volumeJSONL).compactMap { $0["id"] as? String } == volumeIDs)
+        let sampleCSV = AuditExport.localData(rows: workspace.review.audit, rawByID: workspace.review.auditRaw, format: .csv)
+        #expect(AuditExport.recordCount(data: sampleCSV, format: .csv) == 5_000)
 
         // 6. Real proxy-controlled failures map to typed client failures.
         let modeFile = root.appendingPathComponent("proxy-mode")

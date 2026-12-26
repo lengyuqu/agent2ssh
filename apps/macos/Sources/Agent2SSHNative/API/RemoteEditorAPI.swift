@@ -67,7 +67,7 @@ struct RemoteSFTPWriteRequest: Encodable, Sendable {
     let host: String
     let path: String
     let contentBase64: String
-    let expectedSha256: String
+    let expectedSha256: String?
     let append: Bool
     let verify: Bool
     let timeoutSecs: Int

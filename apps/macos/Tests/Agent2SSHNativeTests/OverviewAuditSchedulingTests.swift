@@ -23,7 +23,7 @@ struct OverviewAuditSchedulingTests {
         await eventually { reads.count == 2 && clock.pending == 1 && !store.loading }
         #expect(reads.map(\.until) == [clock.now.addingTimeInterval(-60), clock.now])
         #expect(reads.allSatisfy { $0.query.first?.value == "5000" })
-        #expect(AuditQuery().parameters.first?.value == "50")
+        #expect(reads.allSatisfy { $0.until.timeIntervalSince($0.since) == 86_400 })
 
         store.cancel()
         await eventually { clock.pending == 0 }

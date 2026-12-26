@@ -108,7 +108,10 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        exit.confirm { TerminalClosePrompt.confirm(workspace, quitting: true) }
+        exit.confirm {
+            (workspace.remoteWorkflow.active.map { TerminalClosePrompt.confirm($0, quitting: true) } ?? true)
+                && TerminalClosePrompt.confirm(workspace, quitting: true)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -116,6 +119,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
             statusItem?.remove()
             if started {
                 workspace.recovery.finish()
+                workspace.remoteWorkflow.stop()
                 workspace.stop()
             }
             started = false
@@ -137,6 +141,8 @@ struct MainWindow: View {
     /// PM25 command palette. A separate boolean from the layout palette: the
     /// two overlays have different shortcuts and different lifetimes.
     @State private var commandPaletteOpen = false
+    @State private var commandPaletteMCPDirectory = false
+    @State private var binaryFileWindow = BinaryFileWindowCoordinator()
     @State private var palettePreviousResponder: NSResponder?
     @State private var overlays = ChromeOverlayState()
     @State private var windowWidth: CGFloat = 1190
@@ -218,7 +224,8 @@ struct MainWindow: View {
             }
             .overlay {
                 if commandPaletteOpen {
-                    CommandPalette(workspace: workspace, onChoose: runPaletteCommand,
+                    CommandPalette(workspace: workspace, mcpDirectory: commandPaletteMCPDirectory,
+                                   onChoose: runPaletteCommand,
                                    onClose: { closeCommandPalette() })
                         .transition(.opacity)
                         .zIndex(50)
@@ -350,6 +357,18 @@ struct MainWindow: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            RemoteWorkflowPicker(local: workspace)
+            if let remote = workspace.remoteWorkflow.active {
+                RemoteWorkflowView(workspace: remote, workflow: workspace.remoteWorkflow, layout: layout)
+                    .id(remote.instanceToken)
+            } else {
+                localBody
+            }
+        }
+    }
+
+    private var localBody: some View {
         observedChrome
             .modifier(FileDraftRecoveryPresentation(store: workspace.remoteEditors))
             .task(id: promptPollingRevision) {
@@ -370,7 +389,7 @@ struct MainWindow: View {
         VStack(spacing: 0) {
             TopChrome(workspace: workspace, layout: layout, page: $page, paletteOpen: $paletteOpen,
                       toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
-                      leaveFocus: leaveFocus)
+                      leaveFocus: leaveFocus, openMcpOperations: { openCommandPalette(mcpDirectory: true) })
             FileDraftRecoveryBanner(store: workspace.remoteEditors)
             content
                 .overlay(alignment: .topTrailing) { approvalNotificationBanner }
@@ -489,7 +508,7 @@ struct MainWindow: View {
             toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
             split: { workspace.splitTerminal($0) }, canSplit: { workspace.canSplit($0) },
             cyclePane: { workspace.selectPane($0) },
-            paneCount: page == .terminal ? workspace.tabs.currentTab?.sessions.count ?? 0 : 0,
+            paneCount: page == .terminal ? workspace.tabs.currentTab?.visibleSessions.count ?? 0 : 0,
             count: workspace.tabs.tabs.count,
             setMode: { layout.select($0) }, leaveFocus: leaveFocus,
             togglePalette: { paletteOpen.toggle() }, mode: layout.mode
@@ -515,6 +534,7 @@ struct MainWindow: View {
             openExecution: { workspace.execution.launch() },
             openPlaybooks: { workspace.playbooks.launch() },
             openPalette: { openCommandPalette() },
+            openBinaryFile: { showBinaryFile(.read, host: workspace.selected ?? workspace.terminal?.host) },
             openBroadcast: { workspace.openBroadcast() },
             canBroadcast: workspace.broadcastCandidates().count >= 2
         )
@@ -525,9 +545,10 @@ struct MainWindow: View {
     /// Opens the single palette instance and records the first responder so
     /// closing restores focus where the user was. Re-triggering while open
     /// never creates a second panel; it just keeps focus in the search field.
-    private func openCommandPalette() {
+    private func openCommandPalette(mcpDirectory: Bool = false) {
         guard !commandPaletteOpen else { return }
         palettePreviousResponder = NSApp.keyWindow?.firstResponder
+        commandPaletteMCPDirectory = mcpDirectory
         commandPaletteOpen = true
     }
 
@@ -552,6 +573,10 @@ struct MainWindow: View {
                 NSApp.keyWindow?.makeFirstResponder(nil)
             }
         }
+    }
+
+    private func showBinaryFile(_ entry: BinaryFileEntry, host: String?, path: String? = nil) {
+        binaryFileWindow.open(entry, host: host, path: path, workspace: workspace)
     }
 
     /// Runs a palette destination after the palette has closed and focus has
@@ -625,6 +650,19 @@ struct MainWindow: View {
             hostAction = .importConfig
         case .newTunnel(let host):
             workspace.openTunnelEditor = TunnelEditorDraft(host: host ?? workspace.selected ?? "")
+        case .binaryFile(let entry, let host, let path):
+            showBinaryFile(entry, host: host, path: path)
+        case .executionForm(let mode, let host):
+            workspace.execution.launchForm(mode: mode, host: host)
+        case .jobs(let section, let taskID):
+            workspace.sharedJobsSection = section
+            workspace.mcpTaskLocation = taskID.map { McpTaskLocation(id: $0, revision: workspace.hostRevision) }
+            workspace.activitySection = .jobs
+            page = .activity
+        case .session(let destination):
+            workspace.sessions.navigate(to: destination)
+            workspace.activitySection = .sessions
+            page = .activity
         case .openFiles:
             page = .terminal
             workspace.tabs.displayed = true

@@ -5,6 +5,7 @@
 transparent TCP relay counting every HTTP method/path and zero write requests).
 --ui additionally drives the packaged native app via macOS Accessibility; it
 requires the shared ui.lock and refuses to run while the screen is locked.
+--binary-files runs the native Base64 workflow on fixture-only SSH files.
 """
 import argparse
 import hashlib
@@ -40,7 +41,7 @@ TOOLS = [
 
 class CountingRelay(threading.Thread):
     """Transparent TCP relay that logs HTTP request lines without buffering SSE."""
-    def __init__(self, target_host, target_port):
+    def __init__(self, target_host, target_port, *, drop_binary_reply=False):
         super().__init__(daemon=True)
         self.sock = socket.socket()
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -51,6 +52,8 @@ class CountingRelay(threading.Thread):
         self.stop = False
         self.requests = []
         self.lock = threading.Lock()
+        self.drop_binary_reply = drop_binary_reply
+        self.dropped_binary_replies = 0
 
     def run(self):
         while not self.stop:
@@ -66,6 +69,8 @@ class CountingRelay(threading.Thread):
         except OSError:
             client.close()
             return
+
+        drop_reply = threading.Event()
 
         def client_to_server():
             buf = b""
@@ -97,6 +102,11 @@ class CountingRelay(threading.Thread):
                                 pass
                         with self.lock:
                             self.requests.append(row)
+                            if (self.drop_binary_reply and self.dropped_binary_replies == 0
+                                    and method == "POST" and path == "/sftp/write"
+                                    and json.loads(body[:length])["path"].endswith("/lost-reply.bin")):
+                                self.dropped_binary_replies += 1
+                                drop_reply.set()
                         upgraded = "upgrade" in fields
                         buf = body[length:] if not upgraded else b""
                     server.sendall(chunk)
@@ -113,6 +123,9 @@ class CountingRelay(threading.Thread):
                 while True:
                     chunk = server.recv(65536)
                     if not chunk:
+                        break
+                    if drop_reply.is_set():
+                        # Wait for the real server response before hiding it.
                         break
                     client.sendall(chunk)
             except OSError:
@@ -211,6 +224,7 @@ def main():
     parser.add_argument("--evidence", required=True)
     parser.add_argument("--live", action="store_true", help="run real-daemon Swift catalog suite")
     parser.add_argument("--ui", action="store_true", help="drive the real window (requires ui.lock)")
+    parser.add_argument("--binary-files", action="store_true", help="run the Base64 workflow against isolated SSH")
     parser.add_argument("--lock-root", type=Path, default=DEFAULT_LOCK_ROOT,
                         help="Directory containing the shared ui.lock")
     parser.add_argument("--wait-lock", type=float, default=0.0,
@@ -231,20 +245,20 @@ def main():
         }, indent=2))
         if locked:
             print("UI BLOCKED: macOS screen is locked; real foreground interaction skipped", flush=True)
-            if not args.live:
+            if not args.live and not args.binary_files:
                 return
         elif not acquire_lock(lock, args.wait_lock):
             sys.exit(f"UI lock busy: {lock} (M03 will not contend for foreground focus)")
         try:
-            run_fixture(app, evidence, live=args.live, ui=not locked)
+            run_fixture(app, evidence, live=args.live, ui=not locked, binary_files=args.binary_files)
         finally:
             release_lock(lock)
     else:
-        run_fixture(app, evidence, live=args.live, ui=False)
+        run_fixture(app, evidence, live=args.live, ui=False, binary_files=args.binary_files)
 
 
-def run_fixture(app, evidence, live, ui):
-    with ef.Fixture(app, evidence=evidence / "fixture", sftp=ui) as fx:
+def run_fixture(app, evidence, live, ui, binary_files=False):
+    with ef.Fixture(app, evidence=evidence / "fixture", sftp=ui or binary_files) as fx:
         status, health = ef.request(fx, "GET", "/health")
         assert status == 200, (status, health)
         assert Path(health["config_dir"]).resolve() == fx.profile.resolve(), health
@@ -253,7 +267,7 @@ def run_fixture(app, evidence, live, ui):
         assert daemon_exe.endswith("agent2ssh-daemon"), daemon_exe
         assert int(health["pid"]) != 79970, "Must not touch the daily daemon"
 
-        relay = CountingRelay("127.0.0.1", int(fx.addr.split(":")[1]))
+        relay = CountingRelay("127.0.0.1", int(fx.addr.split(":")[1]), drop_binary_reply=binary_files)
         relay.start()
         hashes = {"app_binary": sha256(app / "Contents/MacOS/Agent2SSHNative"),
                   "cli": sha256(app / "Contents/Helpers/agent2ssh"),
@@ -299,6 +313,23 @@ def run_fixture(app, evidence, live, ui):
                 if process.returncode != 0:
                     sys.exit(process.returncode)
                 assert not writes and not executions and equal
+
+            if binary_files:
+                before_count = len(relay.requests)
+                env = dict(fx.env, AGENT2SSH_M506_BINARY_ROOT=str(fx.root),
+                           AGENT2SSH_DAEMON_ADDR=f"127.0.0.1:{relay.port}")
+                cmd = ["swift", "test", "--package-path", str(PROJECT / "apps/macos"),
+                       "--disable-automatic-resolution", "--jobs", "3", "--filter", "M506BinaryFileLiveTests"]
+                process = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=240)
+                (evidence / "swift-binary-files.log").write_text(process.stdout + process.stderr)
+                writes = [row for row in list(relay.requests)[before_count:]
+                          if row["method"] == "POST" and row["path"] == "/sftp/write"]
+                summary["binary_files"] = {"exit": process.returncode, "write_requests": len(writes),
+                                           "dropped_replies": relay.dropped_binary_replies}
+                print("BINARY FILES exit:", process.returncode, "writes:", len(writes), flush=True)
+                if process.returncode != 0:
+                    sys.exit(process.returncode)
+                assert len(writes) == 7 and relay.dropped_binary_replies == 1, writes
 
             if ui:
                 fixture_app = fx.root / "M03 Fixture.app"
