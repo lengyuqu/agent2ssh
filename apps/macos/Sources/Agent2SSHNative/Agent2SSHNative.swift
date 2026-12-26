@@ -1138,7 +1138,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable, Sendable {
         case .generalAppearance: [.lifecycle, .appearance, .terminalRules, .notifications]
         case .connectionSecurity: [.connection, .security, .review, .keys, .groups, .proxies, .trust]
         case .automationSync: [.snippets, .integrations, .configSync, .recordings, .netcatty]
-        case .diagnosticsAbout: [.diagnostics, .about]
+        case .diagnosticsAbout: [.diagnostics, .maintenance, .about]
         }
     }
 }
@@ -1156,7 +1156,7 @@ struct SettingsView: View {
 
     static func isSectionAvailable(_ section: SettingsSection, for workspace: Workspace) -> Bool {
         switch section {
-        case .lifecycle, .appearance, .diagnostics, .snippets, .about:
+        case .lifecycle, .appearance, .diagnostics, .maintenance, .snippets, .about:
             return true
         case .configSync, .recordings, .connection, .security, .notifications, .terminalRules:
             return workspace.available
@@ -1196,6 +1196,7 @@ struct SettingsView: View {
         case .recordings: (L("录制"), "record.circle")
         case .netcatty: (L("导入"), "square.and.arrow.down.on.square")
         case .diagnostics: (L("诊断"), "info.circle")
+        case .maintenance: (L("维护"), "wrench.and.screwdriver")
         case .about: (L("关于与帮助"), "questionmark.circle")
         }
     }
@@ -1243,6 +1244,8 @@ struct SettingsView: View {
             AppearanceSettingsView(workspace: workspace)
         case .diagnostics:
             DiagnosticsSettingsView(workspace: workspace)
+        case .maintenance:
+            LocalMaintenanceView()
         case .snippets:
             SnippetsSettingsView(workspace: workspace)
         case .configSync:

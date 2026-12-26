@@ -9,6 +9,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     case appearance
     case lifecycle
     case diagnostics
+    case maintenance
     case snippets
     case configSync
     case recordings
