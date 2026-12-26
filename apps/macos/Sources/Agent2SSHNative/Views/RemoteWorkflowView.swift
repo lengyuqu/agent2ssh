@@ -94,6 +94,7 @@ struct RemoteWorkflowView: View {
     let workflow: RemoteWorkflowStore
     @Bindable var layout: LayoutPreferences
     @State private var page: Page = .terminal
+    @State private var operationDetails: OperationDetailsDestination?
     @State private var auditPrefill: AuditPrefill?
     @State private var binaryFiles = BinaryFileWindowCoordinator()
     @State private var orderedSFTP = OrderedSFTPBatchWindowCoordinator()
@@ -136,6 +137,7 @@ struct RemoteWorkflowView: View {
         }
         .background(NativeAppColors.canvas)
         .modifier(FileDraftRecoveryPresentation(store: workspace.remoteEditors))
+        .sheet(item: $operationDetails) { $0.view(in: workspace) }
         .confirmationDialog(L("插入多行片段「\(workspace.pendingSnippet?.snippet.name ?? "")」？"),
                             isPresented: Binding(get: { workspace.pendingSnippet != nil },
                                                  set: { if !$0 { workspace.cancelSnippet() } }),
@@ -207,6 +209,7 @@ struct RemoteWorkflowView: View {
                     }
                     .accessibilityIdentifier("remote-workflow-ordered-sftp")
                 }
+                .fixedSize()
                 .accessibilityIdentifier("remote-workflow-advanced-files")
                 .disabled(!workspace.available || workspace.hosts.isEmpty)
             }
@@ -226,6 +229,22 @@ struct RemoteWorkflowView: View {
                     .help(workspace.remoteManagementUnavailableMessage)
                     .accessibilityIdentifier("remote-workflow-management-unavailable")
             }
+            Menu {
+                Button(L("命令风险检查")) {
+                    operationDetails = .risk(command: nil, host: workspace.selected)
+                }
+                .disabled(!workspace.available)
+                .accessibilityIdentifier("remote-workflow-risk-check")
+                Button(L("远端文件属性")) {
+                    operationDetails = .file(host: nil, path: nil)
+                }
+                .disabled(!McpPaletteCondition.fileProperties.availability(in: workspace).isEnabled)
+                .accessibilityIdentifier("remote-workflow-file-properties")
+            } label: {
+                Label(L("更多操作"), systemImage: "ellipsis.circle")
+            }
+            .fixedSize()
+            .accessibilityIdentifier("remote-workflow-inspections")
             Spacer()
             Button(L("刷新"), systemImage: "arrow.clockwise") {
                 Task { await workflow.refreshActive() }

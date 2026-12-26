@@ -2684,14 +2684,18 @@ final class Workspace {
 
     /// Recheck the actual configuration before using a host chosen in a
     /// confirmation window. A changed jump or proxy also invalidates it.
-    func verifySharedHostRoutes(_ routes: [SharedHostRoute], revision: UUID?) async throws {
+    func verifySharedHostRoutes(_ routes: [SharedHostRoute], revision: UUID?,
+                                strict: Bool = false) async throws {
         let (daemon, revision) = try managementService(available, revision: revision)
+        if strict { _ = try await daemon.verifyReviewBinding(revision: revision) }
         if remoteServiceName != nil {
             let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
             let latest = try inventory.hostRoutes()
             guard revision == self.revision, available,
                   routes.allSatisfy({ route in
-                      latest[route.host.name].map { RemoteEditorRoutePayload(route: $0) } == RemoteEditorRoutePayload(route: route)
+                      guard let actual = latest[route.host.name] else { return false }
+                      return strict ? actual.profiles == route.profiles && actual.proxies == route.proxies
+                          : RemoteEditorRoutePayload(route: actual) == RemoteEditorRoutePayload(route: route)
                   }) else {
                 throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
             }
@@ -2701,7 +2705,14 @@ final class Workspace {
         let currentProxies = routes.contains { !$0.proxies.isEmpty }
             ? try await daemon.get([HostProxy].self, "/proxies", revision: revision) : []
         guard revision == self.revision,
-              routes.allSatisfy({ $0.matches(hosts: currentHosts, proxies: currentProxies) }) else {
+              routes.allSatisfy({ route in
+                  if strict {
+                      guard let current = SharedHostRoute(alias: route.host.name, hosts: currentHosts, proxies: currentProxies)
+                      else { return false }
+                      return current.profiles == route.profiles && current.proxies == route.proxies
+                  }
+                  return route.matches(hosts: currentHosts, proxies: currentProxies)
+              }) else {
             throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
         }
     }
@@ -2719,12 +2730,14 @@ final class Workspace {
     func sharedPost<T: Decodable & Sendable>(_ type: T.Type, _ path: String,
                                               capability: String, revision: UUID?,
                                               body: (any Encodable & Sendable)? = nil,
-                                              timeout: TimeInterval = 60) async throws -> T {
+                                              timeout: TimeInterval = 60,
+                                              bindLocalInstance: Bool = false) async throws -> T {
         let (daemon, revision) = try managementService(supportsShared(capability), revision: revision)
         let remoteSubmission = remoteServiceName != nil && path.hasPrefix("/tasks") && !path.hasSuffix("/output")
         if remoteSubmission { remoteTaskRequests += 1 }
         defer { if remoteSubmission { remoteTaskRequests -= 1 } }
-        return try await daemon.post(type, path, body: body, revision: revision, timeout: timeout)
+        return try await daemon.post(type, path, body: body, revision: revision, timeout: timeout,
+                                     bindLocalInstance: bindLocalInstance)
     }
 
     var canImportNetcatty: Bool { available && hostCapabilities.contains("netcatty.import") }

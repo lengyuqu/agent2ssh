@@ -697,9 +697,21 @@ actor Daemon {
 
     func post<T: Decodable & Sendable>(
         _ type: T.Type, _ path: String, body: (any Encodable & Sendable)? = nil,
-        revision: UUID? = nil, timeout: TimeInterval = 8
+        revision: UUID? = nil, timeout: TimeInterval = 8,
+        bindLocalInstance: Bool = false
     ) async throws -> T {
-        try await mutate(type, path, method: "POST", body: body, revision: revision, timeout: timeout)
+        let instance: String?
+        if bindLocalInstance, remoteWorkflow == nil, credentials?.health.supports("remote.workflow") == true {
+            guard let current = credentials?.health.instanceId, UUID(uuidString: current) != nil else {
+                throw Self.bindingChanged
+            }
+            instance = current
+        } else {
+            instance = nil
+        }
+        return try await mutateInternal(type, path, method: "POST", body: body, query: [],
+                                        revision: revision, timeout: timeout, preserveHTTPError: false,
+                                        localWorkflowInstance: instance)
     }
 
     /// A POST whose body is already the exact JSON tree to send.
@@ -781,7 +793,8 @@ actor Daemon {
     private func mutateInternal<T: Decodable & Sendable>(
         _ type: T.Type, _ path: String, method: String, body: (any Encodable & Sendable)? = nil,
         query: [URLQueryItem] = [], revision: UUID? = nil, timeout: TimeInterval = 8,
-        preserveHTTPError: Bool, approvalInstance: String? = nil
+        preserveHTTPError: Bool, approvalInstance: String? = nil,
+        localWorkflowInstance: String? = nil
     ) async throws -> T {
         let expected = revision ?? credentials?.health.revision
         try requireRevision(expected)
@@ -799,6 +812,9 @@ actor Daemon {
         request.setValue("close", forHTTPHeaderField: "Connection")
         if let approvalInstance {
             request.setValue(approvalInstance, forHTTPHeaderField: "X-Agent2SSH-Approval-Instance")
+        }
+        if let localWorkflowInstance {
+            request.setValue(localWorkflowInstance, forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance")
         }
         if let body {
             let encoder = JSONEncoder()
