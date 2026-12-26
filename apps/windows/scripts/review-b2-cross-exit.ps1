@@ -442,10 +442,15 @@ try {
     Assert-True ($summary1 -match '活跃 SSH 终端会话 × ([1-9]\d*)' -and [int]$Matches[1] -ge 3) "summary PTY count < 3 (expected splits): $summary1"
     Assert-True ($summary1 -like '*Playbook 未保存草稿*') 'summary missing Playbook draft'
     Assert-True ($summary1 -like '*并行托管传输*') 'summary missing Agent A managed parallel transfer items from real queue'
+    # FormatSummary groups per impact section: local queue section (Queued) and daemon-managed
+    # section (Accepted) each render their own 并行托管传输 line. Sum across sections must not
+    # exceed the 6 selected files — proving WA04's sharedTransfers cache did not duplicate A's rows.
     $transferLines = [regex]::Matches($summary1, '· 并行托管传输 × (\d+)')
-    Assert-True ($transferLines.Count -eq 1) "expected single grouped 并行托管传输 line after dedup, got $($transferLines.Count)"
-    $reportedTransfers = [int]$transferLines[0].Groups[1].Value
-    Assert-True ($reportedTransfers -le 8) "parallel transfer count $reportedTransfers exceeds plausible outstanding (double-counting?)"
+    Assert-True ($transferLines.Count -ge 1) 'parallel transfer line missing'
+    $reportedTransfers = 0
+    foreach ($tl in $transferLines) { $reportedTransfers += [int]$tl.Groups[1].Value }
+    Log-Line "summary parallel transfer total across local+daemon sections = $reportedTransfers (selected 6 files)"
+    Assert-True ($reportedTransfers -le 6) "parallel transfer total $reportedTransfers > 6 (double-counting across bridge and sharedTransfers?)"
     Assert-True ($summary1 -like '*共享 daemon 将继续运行*' -and $summary1 -like '*必然终止*') 'summary missing daemon/no-remote-termination note'
 
     Invoke-Ui (Get-MainWindow $app) 'CloseButton'
