@@ -70,7 +70,7 @@ struct M803LiveTests {
         }
         #expect(localRule.via == "m8-bastion")
         #expect(reverseRule.direction == .remote)
-        #expect(conflict.localizedCaseInsensitiveContains("address already in use"))
+        #expect(conflict.contains("failed to bind 127.0.0.1:\(conflictPort)"))
         try await assertTraffic([localRule.id, reverseRule.id], remote: remote, revision: revision)
 
         close(locked)
