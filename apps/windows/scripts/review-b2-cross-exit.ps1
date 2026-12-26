@@ -30,6 +30,10 @@ public static class B2CrossWin {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint attach, uint attachTo, bool flag);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr h);
 }
 '@
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
@@ -198,17 +202,34 @@ function Invoke-SplitRight($app) {
     }
     Start-Sleep -Milliseconds 1200
 }
-function Send-PtyLine($app, [string]$text) {
+function Force-MainForeground($app) {
     $main = Get-MainWindow $app
-    [void][B2CrossWin]::SetForegroundWindow([IntPtr]$main.Current.NativeWindowHandle)
-    Start-Sleep -Milliseconds 350
-    (Find-Ctl $main 'Input').SetFocus()
-    Wait-Cond { (Get-UiText (Get-MainWindow $app) 'FocusLabel') -eq '终端已聚焦' } "terminal focus for PTY input fg=$([B2CrossWin]::GetForegroundWindow())" 12
+    $hw = [IntPtr]$main.Current.NativeWindowHandle
+    $cur = [B2CrossWin]::GetCurrentThreadId()
+    $fg = [B2CrossWin]::GetForegroundWindow()
+    $fgTid = [B2CrossWin]::GetWindowThreadProcessId($fg, [IntPtr]::Zero)
+    [void][B2CrossWin]::AttachThreadInput($cur, $fgTid, $true)
+    try {
+        [void][B2CrossWin]::BringWindowToTop($hw)
+        [void][B2CrossWin]::SetForegroundWindow($hw)
+        [void][B2CrossWin]::SetFocus($hw)
+    } finally {
+        [void][B2CrossWin]::AttachThreadInput($cur, $fgTid, $false)
+    }
+    Start-Sleep -Milliseconds 150
+}
+function Send-PtyLine($app, [string]$text) {
+    Force-MainForeground $app
+    (Find-Ctl (Get-MainWindow $app) 'Input').SetFocus()
+    Wait-Cond {
+        if ((Get-UiText (Get-MainWindow $app) 'FocusLabel') -eq '终端已聚焦') { return $true }
+        Force-MainForeground $app
+        try { (Find-Ctl (Get-MainWindow $app) 'Input').SetFocus() } catch {}
+        Start-Sleep -Milliseconds 120
+        return $false
+    } "terminal focus for PTY input fg=$([B2CrossWin]::GetForegroundWindow()) focus=$(Get-UiText (Get-MainWindow $app) 'FocusLabel')" 12
     (Find-Ctl (Get-MainWindow $app) 'Input').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text)
     Start-Sleep -Milliseconds 150
-    $fg = [B2CrossWin]::GetForegroundWindow()
-    $fgPidPtr = [IntPtr]::Zero
-    [B2CrossWin]::GetWindowThreadProcessId($fg, $fgPidPtr) | Out-Null
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
     Start-Sleep -Milliseconds 800
 }
