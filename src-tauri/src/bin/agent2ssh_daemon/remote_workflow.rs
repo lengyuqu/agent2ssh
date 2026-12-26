@@ -216,11 +216,33 @@ fn instruction_field<'a>(body: &'a Value, field: &str) -> Result<&'a str, Failur
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("Missing {field}")))
 }
 
-pub(super) async fn access(Extension(auth): Extension<AuthContext>) -> Json<Value> {
-    Json(json!({
+pub(super) async fn access(
+    Extension(auth): Extension<AuthContext>,
+) -> Result<Json<Value>, Failure> {
+    let config = agent2ssh::store::load_config().map_err(|_| {
+        err(
+            StatusCode::CONFLICT,
+            "Remote SSH configuration is unavailable",
+        )
+    })?;
+    let routes = config
+        .hosts
+        .iter()
+        .filter(|host| {
+            auth.scope
+                .as_ref()
+                .is_none_or(|scope| daemon_scope_allows_host(scope, &host.name, &host.tags))
+        })
+        .filter_map(|host| {
+            let route = agent2ssh::route_binding::route_from_config(&config, &host.name).ok()?;
+            Some(json!({"host":host.name,"profiles":route.profiles,"proxies":route.proxies}))
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({
         "terminal": !command_limited(&auth.scope),
         "files": auth.scope.is_none(),
-    }))
+        "routes": routes,
+    })))
 }
 
 pub(super) async fn bind(
@@ -258,12 +280,14 @@ pub(super) async fn bind(
                 "This remote daemon cannot bind desktop workflow requests to its instance.",
             )
         })?;
-    let permissions = target.read("/remote-workflow/access", instance).await?;
     let hosts = target.hosts(instance).await?;
+    let mut permissions = target.read("/remote-workflow/access", instance).await?;
+    filter_results(&mut permissions, "routes", &hosts)?;
     registration.still_selects(&target)?;
     Ok(Json(json!({
         "health": health,
         "hosts": hosts,
+        "routes": permissions["routes"],
         "terminal": !command_limited(&target.scope) && permissions["terminal"] == true,
         "files": permissions["files"] == true && has_capability(&health, "sftp.terminal"),
     })))
@@ -342,6 +366,7 @@ pub(super) async fn require_binding(
 #[derive(Debug, PartialEq, Eq)]
 enum Route<'a> {
     Health,
+    Inventory,
     Hosts,
     HostPolicy(&'a str),
     Command,
@@ -369,6 +394,7 @@ impl Route<'_> {
         match (method, parts.as_slice()) {
             (&Method::GET, ["health"]) => Some(Route::Health),
             (&Method::GET, ["hosts"]) => Some(Route::Hosts),
+            (&Method::GET, ["access"]) => Some(Route::Inventory),
             (&Method::GET, ["hosts", host, "policy"]) if path_segment(host) => {
                 Some(Route::HostPolicy(host))
             }
@@ -524,6 +550,13 @@ pub(super) async fn dispatch(
     if route == Route::Hosts {
         return Ok(Json(target.hosts(instance).await?).into_response());
     }
+    if route == Route::Inventory {
+        let hosts = target.hosts(instance).await?;
+        let mut access = target.read("/remote-workflow/access", instance).await?;
+        filter_results(&mut access, "routes", &hosts)?;
+        registration.still_selects(&target)?;
+        return Ok(Json(json!({"hosts": hosts, "routes": access["routes"]})).into_response());
+    }
 
     let mut json = parse_body(&body)?;
     let hosts = target.hosts(instance).await?;
@@ -539,7 +572,7 @@ pub(super) async fn dispatch(
             json["source"] = json!(SOURCE);
             None
         }
-        Route::Preview if json["host"].is_string() => {
+        Route::Preview if json["host"].is_string() && json["hosts"].is_null() => {
             allow_command(
                 &target,
                 &hosts,
@@ -596,8 +629,14 @@ pub(super) async fn dispatch(
             }
             Some(host)
         }
-        Route::Risk | Route::Tasks | Route::BatchLookup | Route::Clipboard => None,
-        Route::Health | Route::Hosts => unreachable!(),
+        Route::Risk => {
+            if let Some(host) = json["host"].as_str() {
+                select_host(&hosts, host)?;
+            }
+            None
+        }
+        Route::Tasks | Route::BatchLookup | Route::Clipboard => None,
+        Route::Health | Route::Hosts | Route::Inventory => unreachable!(),
     };
 
     // Preserve the original escaped path for aliases with characters such as
@@ -798,4 +837,63 @@ pub(super) async fn terminal_bytes(
     })
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_workflow_allows_only_workflow_routes() {
+        for path in [
+            "gate/pause",
+            "shutdown",
+            "local-exec",
+            "hosts",
+            "config/import",
+            "secrets/unlock",
+            "tasks/../shutdown",
+            "terminal/broadcast",
+            "remote-workflow/bind",
+        ] {
+            assert_eq!(Route::parse(&Method::POST, path), None, "{path}");
+        }
+        assert_eq!(
+            Route::parse(&Method::POST, "exec/preview"),
+            Some(Route::Preview)
+        );
+        assert_eq!(
+            Route::parse(&Method::POST, "tasks/id/stop"),
+            Some(Route::Task("id"))
+        );
+        assert_eq!(Route::parse(&Method::GET, "access"), Some(Route::Inventory));
+    }
+
+    #[test]
+    fn remote_workflow_refuses_daemon_machine_paths_and_filters_task_rows() {
+        assert!(file_command(
+            &Files::Operation,
+            &json!({
+                "operation":"upload", "path":"/ssh/output", "local_path":"/daemon/input"
+            })
+        )
+        .is_err());
+        assert_eq!(
+            file_command(
+                &Files::Bytes,
+                &json!({
+                    "operation":"upload", "path":"/ssh/output"
+                })
+            )
+            .unwrap(),
+            "sftp upload /ssh/output"
+        );
+        let mut task_list =
+            json!({"tasks":[{"host":"allowed","task_id":"one"},{"host":"hidden","task_id":"two"}]});
+        filter_results(&mut task_list, "tasks", &[json!({"name":"allowed"})]).unwrap();
+        assert_eq!(
+            task_list["tasks"],
+            json!([{"host":"allowed","task_id":"one"}])
+        );
+    }
 }
