@@ -75,6 +75,10 @@ internal static class CommandPaletteModel
         new("nav-terminal", "终端", "返回终端页与当前窗格", "页面", "terminal 终端 首页 返回"),
         new("nav-activity", "活动", "活动事件页", "页面", "activity 活动 事件"),
         new("nav-overview", "活动概览", "主机、审批、异常与最近执行", "页面", "overview dashboard 活动概览 摘要"),
+        new("nav-monitor", "服务监控", "查看本地和已登记服务的运行指标", "页面", "monitor metrics 服务监控 运行指标 daemon"),
+        new("nav-trend", "指标趋势", "按时间范围与粒度查看服务趋势", "页面", "monitor metrics trend 指标趋势 时间序列"),
+        new("nav-policies", "审批策略", "查看与编辑本地 daemon 的审批规则", "页面", "approval policies policy 审批策略 规则"),
+        new("nav-policy-preview", "策略匹配测试", "预览审批条件，不执行命令", "页面", "approval preview check test 策略匹配 测试"),
         new("nav-topology", "连接拓扑", "查看主机、跳板、代理与隧道关系", "页面", "topology graph 连接拓扑 跳板"),
         new("nav-approvals", "审批", "打开审批侧栏，定位待审批请求", "页面", "approval 审批 待审批 侧栏"),
         new("nav-management", "管理", "凭据、密钥、分组、代理、信任、片段、录制、诊断、帮助、Agent 集成", "页面", "management 管理 凭据 密钥 分组 代理"),
@@ -111,6 +115,7 @@ internal static class CommandPaletteModel
     internal static readonly string[] NavigableIds =
     [
         "nav-terminal", "nav-activity", "nav-overview", "nav-topology", "nav-approvals", "nav-management", "nav-audit", "nav-tunnels",
+        "nav-monitor", "nav-trend", "nav-policies", "nav-policy-preview",
         "nav-sessions", "nav-containers", "nav-snippets", "nav-recording", "nav-diagnostics", "nav-help",
         "nav-agent", "open-execution", "open-playbooks", "layout-standard", "layout-compact", "layout-focus",
         "nav-occupancy", "nav-connections", "nav-jobs", "nav-transfers", "nav-playbook-runs", "nav-files",
@@ -171,6 +176,8 @@ internal static class CommandPaletteModel
         if (name.Contains("sync_", StringComparison.Ordinal)) return "SSH 配置同步差异与导出";
         if (name.Contains("webhook", StringComparison.Ordinal)) return "查看或设置 Webhook 通知配置";
         if (name.Contains("playbook", StringComparison.Ordinal)) return "Playbook 列表、预演与运行";
+        if (name == "ssh_approval_policies_list") return "查看审批策略及其顺序";
+        if (name == "ssh_approval_check") return "审批策略匹配测试";
         if (name.Contains("approval", StringComparison.Ordinal)) return "审批列表、策略与应答";
         if (name.Contains("audit", StringComparison.Ordinal)) return "审计记录与导出";
         if (name.Contains("forward", StringComparison.Ordinal)) return "端口转发规则";
@@ -227,6 +234,10 @@ internal static class CommandPaletteModel
             "ssh_connect" or "ssh_disconnect" or "ssh_connection_status" => new("nav-connections", "SSH 连接诊断"),
             "ssh_daemons_view" => new("nav-diagnostics", "本地诊断", Note: "Windows 提供本地 daemon 诊断。远端 daemon 视图可使用 MCP。"),
             "ssh_approval_respond" => new("nav-approvals", "审批侧栏", Note: "请在侧栏逐条核对后明确决定。"),
+            "ssh_approval_policies_list" => new("nav-policies", "审批策略", "approval.policy_editor"),
+            "ssh_approval_check" => new("nav-policy-preview", "策略匹配测试", "approval.policy_editor"),
+            "ssh_metrics" => new("nav-monitor", "服务监控"),
+            "ssh_metrics_trend" => new("nav-trend", "指标趋势"),
             "containers_start_service" => new("nav-containers", "容器", "containers.discover"),
             _ => null
         };

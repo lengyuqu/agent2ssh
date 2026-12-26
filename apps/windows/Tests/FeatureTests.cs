@@ -796,6 +796,20 @@ internal static class FeatureTests
             CommandPaletteModel.RouteForTool("containers_start_service").Id);
 
         var builtIn = CommandPaletteModel.BuiltIn;
+        foreach (var (tool, query, id) in new[] {
+            ("ssh_metrics", "monitor 运行指标", "nav-monitor"),
+            ("ssh_metrics_trend", "trend 趋势", "nav-trend"),
+            ("ssh_approval_policies_list", "policies 审批策略", "nav-policies"),
+            ("ssh_approval_check", "preview 匹配", "nav-policy-preview") })
+        {
+            var route = CommandPaletteModel.RouteForTool(tool);
+            Check(route.Id == id && CommandPaletteModel.NavigableIds.Contains(id), $"B6 destination for {tool}");
+            var hits = CommandPaletteModel.Filter(builtIn, query);
+            Check(hits.Count > 0 && hits[0].Id == id, $"B6 mixed-language navigation: {query}");
+            if (tool.StartsWith("ssh_approval_", StringComparison.Ordinal))
+                Check(route.UnavailableReason(_ => false, 1, true) != null &&
+                    route.UnavailableReason(cap => cap == "approval.policy_editor", 1, true) == null, "B6 policy capability");
+        }
         foreach (var (query, route) in new[] { ("overview 概览", "nav-overview"), ("拓扑 graph", "nav-topology") })
         {
             var hits = CommandPaletteModel.Filter(builtIn, query);

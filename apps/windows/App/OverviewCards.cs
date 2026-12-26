@@ -19,7 +19,7 @@ internal sealed class OverviewCards : Grid
     private readonly Button topology;
     private int columns;
 
-    internal OverviewCards(Action<OverviewKind> navigate, Action refresh, Action openTopology)
+    internal OverviewCards(Action<OverviewKind> navigate, Action refresh, Action openTopology, Action openMonitor)
     {
         AutomationProperties.SetAutomationId(this, "OverviewView");
         AutomationProperties.SetName(this, "活动概览");
@@ -32,6 +32,7 @@ internal sealed class OverviewCards : Grid
         var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         toolbar.Children.Add(refreshButton);
         toolbar.Children.Add(topology);
+        toolbar.Children.Add(ActionButton("OverviewMonitor", "服务监控", openMonitor));
         Children.Add(toolbar);
 
         var body = new StackPanel { Spacing = 8, Margin = new Thickness(0, 8, 8, 8) };

@@ -27,7 +27,7 @@ public sealed partial class MainWindow
     private void BindOverview()
     {
         overviewView = new OverviewCards(OpenOverviewDestination,
-            () => UpdateOverview(force: true), () => OverviewTopologyRequested?.Invoke());
+            () => UpdateOverview(force: true), () => OverviewTopologyRequested?.Invoke(), OpenServiceMonitor);
         OverviewHost.Child = overviewView;
         AppWindow.Changed += (_, _) => UpdateOverview();
         OverviewHost.Loaded += (_, _) => UpdateOverview();
