@@ -432,11 +432,17 @@ try {
     }
     Log-Line 'history search overlay open (CommandPanelClose visible, title=当前会话历史搜索)'
 
+    function Get-ExitSummaryText {
+        $c = Find-Ctl (Get-MainWindow $app) 'ExitSummaryText'
+        if (!$c) { return '' }
+        if (![string]::IsNullOrWhiteSpace($c.Current.HelpText)) { return [string]$c.Current.HelpText }
+        if (![string]::IsNullOrWhiteSpace($c.Current.Name)) { return [string]$c.Current.Name }
+        return (Get-UiText (Get-MainWindow $app) 'ExitSummaryText')
+    }
     # ---- CANCEL EXIT ----
     [void](Get-MainWindow $app).GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
-    Wait-Cond { $null -ne (Find-Ctl (Get-MainWindow $app) 'ExitSummaryText') } 'unified exit summary on cancel attempt' 15
-    $summary1 = (Find-Ctl (Get-MainWindow $app) 'ExitSummaryText').Current.Name
-    if (!(Find-Ctl (Get-MainWindow $app) 'ExitSummaryText').Current.Name) { $summary1 = Get-UiText (Get-MainWindow $app) 'ExitSummaryText' }
+    Wait-Cond { (Get-ExitSummaryText).Length -gt 20 } 'unified exit summary populated on cancel attempt' 15
+    $summary1 = Get-ExitSummaryText
     Log-Line "CROSS EXIT SUMMARY (initial):`n$summary1"
     Assert-True ($summary1 -like '*活跃 SSH 终端会话*') 'summary missing active PTY'
     Assert-True ($summary1 -match '活跃 SSH 终端会话 × ([1-9]\d*)' -and [int]$Matches[1] -ge 3) "summary PTY count < 3 (expected splits): $summary1"
