@@ -30,6 +30,7 @@ struct AgentIntegrationSettingsView: View {
                 }
             }
             mcpSection
+            Section { McpToolGroupsHelp() }
             cliSection
             skillsSection
         }

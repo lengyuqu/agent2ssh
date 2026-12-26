@@ -8,25 +8,30 @@ struct CommandPalette: View {
     let workspace: Workspace
     let onChoose: (PaletteDestination) -> Void
     let onClose: () -> Void
+    let mcpDirectory: Bool
 
     @State private var state: PaletteState
     @State private var notice: String?
+    @State private var showMcpGroups = false
     @State private var paletteWindow: NSWindow?
     @State private var keyMonitor: Any?
     @FocusState private var searchFocused: Bool
 
-    init(workspace: Workspace, initialQuery: String = "",
+    init(workspace: Workspace, initialQuery: String = "", mcpDirectory: Bool = false,
          onChoose: @escaping (PaletteDestination) -> Void = { _ in },
          onClose: @escaping () -> Void = {}) {
         self.workspace = workspace
         self.onChoose = onChoose
         self.onClose = onClose
+        self.mcpDirectory = mcpDirectory
         _state = State(initialValue: PaletteState(query: initialQuery, openedRevision: workspace.hostRevision))
     }
 
+    private var mcpQuery: String? { PaletteSearch.mcpQuery(state.query, directory: mcpDirectory) }
+
     private var commands: [PaletteCommand] {
-        if PaletteSearch.isMCPQuery(state.query) {
-            return PaletteModel.mcpCommands(query: state.query, workspace: workspace)
+        if let mcpQuery {
+            return PaletteModel.mcpCommands(query: mcpQuery, workspace: workspace)
         }
         return PaletteSearch.filter(PaletteModel.commands(for: workspace), query: state.query)
     }
@@ -98,9 +103,10 @@ struct CommandPalette: View {
 
     private var searchField: some View {
         HStack(spacing: 8) {
-            Image(systemName: PaletteSearch.isMCPQuery(state.query) ? "puzzlepiece.extension" : "magnifyingglass")
+            Image(systemName: mcpQuery != nil ? "puzzlepiece.extension" : "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField(L("搜索页面、主机、动作、设置或片段，输入 > 查找 MCP 工具"), text: $state.query)
+            TextField(mcpDirectory ? L("按名称搜索 MCP 工具") :
+                      L("搜索页面、主机、动作、设置或片段，输入 > 查找 MCP 工具"), text: $state.query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .focused($searchFocused)
@@ -111,7 +117,7 @@ struct CommandPalette: View {
                     .help(L("清空搜索")).accessibilityLabel(L("清空搜索"))
                     .accessibilityIdentifier("palette-clear")
             }
-            Text(PaletteSearch.isMCPQuery(state.query) ? L("MCP 工具名") : "⌘⇧P")
+            Text(mcpQuery != nil ? L("MCP 工具名") : "⌘⇧P")
                 .font(.caption2).foregroundStyle(.tertiary)
                 .padding(.horizontal, 5).padding(.vertical, 1)
                 .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
@@ -205,9 +211,9 @@ struct CommandPalette: View {
 
     private var emptyState: some View {
         VStack(spacing: 6) {
-            Image(systemName: PaletteSearch.isMCPQuery(state.query) ? "puzzlepiece.extension" : "magnifyingglass")
+            Image(systemName: mcpQuery != nil ? "puzzlepiece.extension" : "magnifyingglass")
                 .font(.title3).foregroundStyle(.secondary)
-            if PaletteSearch.isMCPQuery(state.query) {
+            if mcpQuery != nil {
                 Text(L("没有匹配的 MCP 工具名")).font(.callout)
                 Text(L("输入 > 后跟工具名片段，例如 >ssh_exec、>resident_session。MCP 工具只映射到已有原生界面，不会在面板中执行。"))
                     .font(.caption).foregroundStyle(.secondary)
@@ -232,10 +238,21 @@ struct CommandPalette: View {
                 Text(notice).font(.caption2).foregroundStyle(.orange).lineLimit(1)
                     .accessibilityIdentifier("palette-notice")
             } else {
-                Text(L("↑↓ 选择 · ↵ 确认 · Esc 清空/关闭 · 输入 > 查找 MCP 工具名"))
+                Text(mcpDirectory ? L("↑↓ 选择 · ↵ 确认 · Esc 清空/关闭") :
+                    L("↑↓ 选择 · ↵ 确认 · Esc 清空/关闭 · 输入 > 查找 MCP 工具名"))
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
+            if mcpQuery != nil {
+                Button(L("工具组…")) { showMcpGroups.toggle() }
+                    .font(.caption)
+                    .accessibilityIdentifier("palette-mcp-groups")
+                    .popover(isPresented: $showMcpGroups, arrowEdge: .bottom) {
+                        McpToolGroupsHelp()
+                            .padding(14)
+                            .frame(width: 420)
+                    }
+            }
             Text(L("\(commands.count) 项")).font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
                 .accessibilityIdentifier("palette-count")
         }

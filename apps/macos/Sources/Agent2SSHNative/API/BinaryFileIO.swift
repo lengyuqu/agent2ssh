@@ -116,6 +116,16 @@ enum BinaryFileIO {
         return try BinaryFileSnapshot(target: target, content: BinaryFileContent(bytes: page.bytes))
     }
 
+    static func isAmbiguousSFTPFailure(_ error: DaemonError) -> Bool {
+        guard error.kind == .response, error.status == 400, !error.isPolicyRefusal else { return false }
+        // The writer may lose the SSH rename reply. The daemon maps generic
+        // SFTP errors to 400, including that case, so preserve certainty only
+        // for the explicit pre-publication rejections.
+        return !["remote file content conflict", "remote file creation or replacement conflict",
+                 "remote file metadata changed before reading", "remote file permissions changed before replacement"]
+            .contains(where: { error.message.hasPrefix($0) })
+    }
+
     /// Dispatch exactly once. A response that cannot prove the complete result
     /// is a reason to offer a read-only check, never another automatic write.
     static func write(_ operation: BinaryFileWrite, content: BinaryFileContent,
@@ -124,9 +134,14 @@ enum BinaryFileIO {
         let expected = try operation.finalContent(content)
         try check(target, workspace: workspace)
         try Task.checkCancellation()
-        let receipt = try await workspace.sharedPost(
-            RemoteSFTPWriteWire.self, "/sftp/write", capability: "sftp.content.bound_route",
-            revision: target.revision, body: operation.request(content), timeout: RemoteEditorLimits.requestTimeout)
+        let receipt: RemoteSFTPWriteWire
+        do {
+            receipt = try await workspace.sharedPost(
+                RemoteSFTPWriteWire.self, "/sftp/write", capability: "sftp.content.bound_route",
+                revision: target.revision, body: operation.request(content), timeout: RemoteEditorLimits.requestTimeout)
+        } catch let error as DaemonError where Self.isAmbiguousSFTPFailure(error) {
+            throw Daemon.uncertainMutation(error, trace: error.traceId)
+        }
         guard isCurrent(target, workspace: workspace), operation.accepts(receipt, expected: expected) else {
             throw DaemonError(message: L("无法核实完整文件写入结果，请只读检查目标文件。"), kind: .resultUnknown)
         }

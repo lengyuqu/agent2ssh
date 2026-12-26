@@ -51,24 +51,24 @@ struct M03PaletteCatalogLiveTests {
             PaletteModel.mcpCommands(query: ">", workspace: workspace).map { ($0.title, $0) })
         #expect(rows.count == 95)
         let expectedRoutes: [String: PaletteDestination] = [
-            "ssh_task_start": .openExecution(host: nil),
-            "ssh_task_start_multi": .openExecution(host: nil),
-            "ssh_task_poll": .activity(.jobs),
-            "ssh_task_status": .activity(.jobs),
-            "ssh_task_stop": .activity(.jobs),
-            "ssh_task_list": .activity(.jobs),
-            "ssh_task_result": .activity(.jobs),
+            "ssh_task_start": .executionForm(.single, host: workspace.selected),
+            "ssh_task_start_multi": .executionForm(.batch, host: nil),
+            "ssh_task_poll": .jobs(.exec),
+            "ssh_task_status": .jobs(.exec),
+            "ssh_task_stop": .jobs(.exec),
+            "ssh_task_list": .jobs(.exec),
+            "ssh_task_result": .jobs(.exec),
             "ssh_sftp_read": .binaryFile(.read, host: workspace.selected),
             "ssh_sftp_write": .binaryFile(.write, host: workspace.selected),
             "ssh_sftp_file": .openFiles,
             "ssh_sftp_batch": .openFiles,
-            "ssh_transfer": .activity(.jobs),
+            "ssh_transfer": .jobs(.transfer),
             "ssh_forward_control": .activity(.tunnels),
-            "ssh_session_usage": .activity(.sessions),
+            "ssh_session_usage": .session(.occupancy),
             "ssh_snippet_run": .settings(.snippets),
             "ssh_playbook_save": .openPlaybooks,
             "ssh_playbook_delete": .openPlaybooks,
-            "ssh_playbook_status": .activity(.jobs),
+            "ssh_playbook_status": .jobs(.playbook),
             "ssh_load_tools": .settings(.integrations)
         ]
         for (tool, route) in expectedRoutes {

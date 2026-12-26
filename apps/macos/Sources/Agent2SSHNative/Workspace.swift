@@ -90,6 +90,8 @@ final class Workspace {
     /// Activity page segment requested through navigation (palette, overview
     /// cards). The page still renders the same segments; this only selects one.
     var activitySection: TunnelSection = .events
+    var sharedJobsSection: SharedJobsSection = .exec
+    var mcpTaskLocation: McpTaskLocation?
     /// Requests the main window switch to an existing page (palette, sidebar
     /// menu). The window consumes it immediately; nothing new is navigated to.
     var mainPageRequest: ConsolePage?
