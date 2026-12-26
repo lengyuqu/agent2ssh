@@ -3,8 +3,8 @@ import Foundation
 /// JSON shape of Rust `route_binding::ExpectedRoute`. Encoded by `Daemon.post`
 /// with `.convertToSnakeCase`; `protocol` values are the daemon's own lowercase
 /// `"http"` / `"socks5"` strings already decoded in `HostProxy.protocolName`.
-struct RemoteEditorRoutePayload: Encodable, Sendable, Equatable {
-    struct Profile: Encodable, Sendable, Equatable {
+struct RemoteEditorRoutePayload: Codable, Sendable, Equatable {
+    struct Profile: Codable, Sendable, Equatable {
         let name: String
         let host: String
         let user: String?
@@ -13,7 +13,7 @@ struct RemoteEditorRoutePayload: Encodable, Sendable, Equatable {
         let jumpHost: String?
         let proxyId: String?
     }
-    struct Proxy: Encodable, Sendable, Equatable {
+    struct Proxy: Codable, Sendable, Equatable {
         let id: String
         let name: String
         let `protocol`: String

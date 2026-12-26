@@ -330,6 +330,8 @@ final class Workspace {
         }
     }
 
+    @ObservationIgnored private var streamRecoveryScope: StreamRecoveryScope?
+
     var remoteFileServiceBinding: String? {
         daemon?.remoteWorkflow.map { RemoteTextEncoding.sha256Hex(Data($0.prefix.utf8)) }
     }
@@ -356,6 +358,10 @@ final class Workspace {
         let origin = remoteWorkflow.registry?.entries.first { $0.alias == alias }?.origin ?? registry
         let recoverySource = [alias, origin, binding.health.configDir].joined(separator: "\u{0}")
         workspace.configureWorkRecovery(profile: workRecovery.profile, remoteKey: recoverySource)
+        if let profile = workRecovery.profile {
+            workspace.streamRecoveryScope = StreamRecoveryScope(
+                profile: profile, service: RemoteTextEncoding.sha256Hex(Data(recoverySource.utf8)))
+        }
         return workspace
     }
 
@@ -2074,7 +2080,8 @@ final class Workspace {
         }
         let expectedFileRoute = remoteServiceName == nil ? nil : sharedHostRoute(session.host).map(RemoteEditorRoutePayload.init)
         session.start(on: daemon, revision: revision, capabilities: hostCapabilities,
-                      expectedFileRoute: expectedFileRoute, restoredRoute: restoredRoute)
+                      expectedFileRoute: expectedFileRoute, restoredRoute: restoredRoute,
+                      streamRecoveryScope: streamRecoveryScope)
     }
 
     /// The panes a broadcast may target: every live terminal this client opened,
