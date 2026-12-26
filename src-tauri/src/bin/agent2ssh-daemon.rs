@@ -1791,7 +1791,8 @@ async fn health() -> Json<serde_json::Value> {
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
-                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file"],
+                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file",
+                         remote_workflow::management::CAPABILITY, "hosts.remove_by_name"],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -2121,30 +2122,34 @@ async fn remove_host(
     require_admin(&auth)?;
     remove_unreferenced_host_core(&name)
         .map(|_| Json(OkBody { ok: true }))
-        .map_err(|error| match error.downcast_ref::<HostWriteError>() {
-            Some(HostWriteError::Missing(_)) => (
-                StatusCode::NOT_FOUND,
-                Json(ErrorBody::coded("host_missing", error)),
-            ),
-            Some(HostWriteError::Conflict(message)) => {
-                // Two conflicts are worth distinguishing without prose: a jump
-                // reference, and a locked credential store. The message is the
-                // only place that difference exists today, so it is classified
-                // here once rather than by every client.
-                let code = if message.contains("jump host") {
-                    "host_referenced"
-                } else if message.contains("credential store") || message.contains("credentials") {
-                    "host_credentials_locked"
-                } else {
-                    "host_conflict"
-                };
-                (StatusCode::CONFLICT, Json(ErrorBody::coded(code, error)))
-            }
-            None => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorBody::coded("host_removal_failed", error)),
-            ),
-        })
+        .map_err(host_removal_error)
+}
+
+fn host_removal_error(error: anyhow::Error) -> (StatusCode, Json<ErrorBody>) {
+    match error.downcast_ref::<HostWriteError>() {
+        Some(HostWriteError::Missing(_)) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody::coded("host_missing", error)),
+        ),
+        Some(HostWriteError::Conflict(message)) => {
+            // Two conflicts are worth distinguishing without prose: a jump
+            // reference, and a locked credential store. The message is the
+            // only place that difference exists today, so it is classified
+            // here once rather than by every client.
+            let code = if message.contains("jump host") {
+                "host_referenced"
+            } else if message.contains("credential store") || message.contains("credentials") {
+                "host_credentials_locked"
+            } else {
+                "host_conflict"
+            };
+            (StatusCode::CONFLICT, Json(ErrorBody::coded(code, error)))
+        }
+        None => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody::coded("host_removal_failed", error)),
+        ),
+    }
 }
 
 async fn host_policy(
@@ -9767,6 +9772,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/hosts/import", post(import_config))
         .route("/hosts/import-netcatty", post(import_netcatty))
         .route("/hosts/{name}", delete(remove_host))
+        .route(
+            "/host-removals",
+            post(remote_workflow::management::remove_host),
+        )
+        .route(
+            "/audit/maintenance",
+            post(remote_workflow::management::maintain_audit),
+        )
         .route("/hosts/{name}/policy", get(host_policy))
         .route("/snippets", get(list_snippets).post(save_snippet))
         .route("/snippets/{name}", delete(delete_snippet))

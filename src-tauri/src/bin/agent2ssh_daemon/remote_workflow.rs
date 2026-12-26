@@ -23,6 +23,9 @@ use super::{err, require_admin, AppState, AuthContext, ErrorBody, APPROVAL_INSTA
 #[path = "remote_workflow/non_file.rs"]
 mod non_file;
 
+#[path = "remote_workflow/management.rs"]
+pub(super) mod management;
+
 pub(super) const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
 const HOST_HEADER: &str = "x-agent2ssh-workflow-host";
 const SOURCE: &str = "native-remote";
@@ -246,6 +249,7 @@ pub(super) async fn access(
         "files": auth.scope.is_none(),
         "routes": routes,
         "non_file": auth.scope.is_none(),
+        "management": auth.scope.is_none(),
     })))
 }
 
@@ -298,6 +302,8 @@ pub(super) async fn bind(
     .collect::<Vec<_>>();
     Ok(Json(json!({
         "file_extensions": file_extensions,
+        "management": target.scope.is_none() && permissions["management"] == true
+            && has_capability(&health, management::CAPABILITY),
         "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
         "health": health,
         "hosts": hosts,
@@ -328,6 +334,13 @@ pub(super) async fn require_binding(
             .and_then(|raw| Uuid::parse_str(raw).ok());
         if expected != Some(*APPROVAL_INSTANCE) {
             return binding_changed().into_response();
+        }
+        if let Some(auth) = request.extensions().get::<AuthContext>() {
+            if let Err(error) =
+                management::require_management_admin(auth, request.method(), request.uri().path())
+            {
+                return error.into_response();
+            }
         }
         if non_file::Operation::parse(
             request.method(),
@@ -599,6 +612,19 @@ pub(super) async fn dispatch(
         return Err(binding_changed());
     }
     let original = uri.path().splitn(6, '/').nth(5).unwrap_or_default();
+    if let Some(operation) = management::Operation::parse(&method, original) {
+        return management::dispatch(
+            operation,
+            Registration { alias, registry },
+            instance,
+            method,
+            original,
+            &uri,
+            &headers,
+            &body,
+        )
+        .await;
+    }
     if let Some(workflow) = non_file::Operation::parse(&method, original) {
         let registration = Registration { alias, registry };
         let target = registration.target()?;
@@ -650,6 +676,7 @@ pub(super) async fn dispatch(
         return Ok(Json(json!({
             "hosts": hosts, "routes": access["routes"],
             "non_file": target.scope.is_none() && access["non_file"] == true,
+            "management": target.scope.is_none() && access["management"] == true,
         }))
         .into_response());
     }
