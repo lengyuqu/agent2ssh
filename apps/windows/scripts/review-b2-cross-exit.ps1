@@ -75,6 +75,15 @@ function Find-InApp([int]$procId, [string]$id) {
     foreach ($w in (Get-AppWindows $procId)) { $c = Find-Ctl $w $id; if ($c) { return @{ Window = $w; Control = $c } } }
     return $null
 }
+function Wait-Child([int]$procId, [string]$id, [int]$seconds = 20) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $seconds) {
+        $hit = Find-InApp $procId $id
+        if ($hit) { return $hit }
+        Start-Sleep -Milliseconds 150
+    }
+    throw "child window control not found in process ${procId}: $id"
+}
 function Invoke-Ui($window, [string]$id, [int]$seconds = 12) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $ctl = $null
