@@ -19,6 +19,11 @@ struct Agent2SSHNativeApp: App {
             SettingsView(workspace: app.workspace, preferences: app.preferences)
                 .nativeAppTheme()
         }
+        Window(L("服务监控"), id: ServiceMonitorView.windowID) {
+            ServiceMonitorView(workspace: app.workspace)
+                .nativeAppTheme()
+        }
+        .defaultSize(width: 970, height: 685)
         Window(L("首次使用向导"), id: FirstRunWizard.windowID) {
             FirstRunWizard(workspace: app.workspace)
                 .nativeAppTheme()
@@ -129,6 +134,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
 
 struct MainWindow: View {
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     let workspace: Workspace
     weak var lifecycle: AppLifecycle?
     /// Injected by the render harness so a test never writes the real
@@ -599,6 +605,9 @@ struct MainWindow: View {
         case .settings(let section):
             workspace.settingsSection = section
             openSettings()
+        case .monitor(let section):
+            workspace.monitoringSection = section
+            openWindow(id: ServiceMonitorView.windowID)
         case .remoteServices:
             RemoteDaemonPanelNavigation.request(for: workspace)
             openSettings()
