@@ -37,6 +37,7 @@ struct DiagnosticsSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 versionSection
+                RemoteDaemonPanelEntry(workspace: workspace)
                 notificationSection
                 consoleSection
                 logSection
