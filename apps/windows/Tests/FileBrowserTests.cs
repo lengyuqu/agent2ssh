@@ -63,7 +63,9 @@ internal static class FileBrowserTests
         Check(FileDragSnapshot.PickRows(directory, selected, false).SequenceEqual([directory]), "unselected drag is one row");
         Check(FileDragSnapshot.PickRows(first with { Name = "ONE" }, selected, true).Length == 1,
             "remote identities preserve case");
-        var drag = new FileDragSnapshot(Guid.NewGuid(), binding, 10, true, "L", "/R",
+        Check(!FileDragSnapshot.CrossedThreshold(100, 105) && FileDragSnapshot.CrossedThreshold(100, 92) &&
+            FileDragSnapshot.CrossedThreshold(100, 108), "hover/click tolerance and bidirectional drag threshold");
+        var drag = new FileDragSnapshot(binding, 10, true, "L", "/R",
             files.Local.Revision, files.Remote.Revision, selected);
         Check(drag.Rejection(true, 10, binding, files) == null, "opposite side accepts");
         Check(drag.Rejection(false, 10, binding, files)?.Contains("本机和远端") == true, "same side rejects");

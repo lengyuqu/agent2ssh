@@ -228,7 +228,7 @@ public sealed partial class MainWindow
             FileLocalList.SelectedItem is TerminalFileEntry { Regular: true };
         PreviewRemoteFile.IsEnabled = previewable || localPreviewable;
         UpdateTerminalDirectoryButton();
-        FileStatus.Text = files.Status ?? files.Remote.Error ?? files.Local.Error ??
+        FileStatus.Text = fileDragHint ?? files.Status ?? files.Remote.Error ?? files.Local.Error ??
             (!tab.Source.Supports("sftp.terminal") ? "当前 daemon 未声明终端 SFTP 能力" :
                 !connected ? "等待 SSH 终端连接" :
                 files.Local.Reading != null || files.Remote.Reading != null ? "正在读取目录…" :
