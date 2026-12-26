@@ -94,8 +94,7 @@ internal static class WindowsTerminalFiles
         return Path.GetFullPath(path);
     }
 
-    internal static bool IsRemoteName(string name) =>
-        name.Length > 0 && name is not ("." or "..") && !name.Contains('/') && !name.Any(char.IsControl);
+    internal static bool IsRemoteName(string name) => ManagedFileNames.IsRemoteName(name);
 
     internal static bool IsWindowsName(string name)
     {
