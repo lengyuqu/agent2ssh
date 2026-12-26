@@ -81,6 +81,7 @@ public sealed partial class MainWindow
             if (paintedFileTab != null) filePanelRevision++;
             paintedFileTab = null;
             CloseFilePreview(restoreFocus: false);
+            CloseAdvancedSftp(false);
             return;
         }
         FilesPanel.Visibility = Visibility.Visible;
@@ -97,31 +98,50 @@ public sealed partial class MainWindow
     private bool FilesVisible(TerminalPane tab) =>
         !closed && !remotePage && filesShown && currentPane == tab && FilesPanel.Visibility == Visibility.Visible;
 
-    private async Task ReadFiles(TerminalPane tab, TerminalFileBrowser browser, string path)
+    private async Task ReadFiles(TerminalPane tab, TerminalFileBrowser browser, string path, string? reveal = null)
     {
         var api = browser.Remote ? FileApi(tab) : null;
         if (tab.Files.Closed || (browser.Remote && api == null)) return;
         browser.Reading?.Cancel();
         using var reader = new CancellationTokenSource();
         browser.Reading = reader;
-        browser.SetDraft(path);
+        if (reveal == null) browser.SetDraft(path);
         long draftRevision = browser.Revision;
+        long panelRevision = filePanelRevision;
+        bool RevealCurrent() => FilesVisible(tab) && panelRevision == filePanelRevision && browser.Revision == draftRevision;
         browser.Error = null;
         if (FilesVisible(tab)) PaintFiles(tab);
         try
         {
             var listing = await ListFiles(browser.Remote, path, api, reader.Token);
             if (reader.IsCancellationRequested || tab.Files.Closed) return;
+            if (reveal != null && !RevealCurrent()) return;
             browser.SetListing(listing, preserveDraft: browser.Revision != draftRevision);
+            if (reveal != null)
+            {
+                if (browser.Entries.FirstOrDefault(entry => entry.Name == reveal) is { } entry)
+                {
+                    tab.Files.Filter = "";
+                    if (entry.Hidden || reveal.StartsWith('.')) tab.Files.ShowHidden = true;
+                    browser.Selection.Clear();
+                    browser.Selection.Add(reveal);
+                }
+                else tab.Files.Status = $"搜索结果已不在此目录 · {reveal}";
+            }
         }
-        catch (Exception) when (reader.IsCancellationRequested) { }
+        catch (Exception) when (reader.IsCancellationRequested || (reveal != null && !RevealCurrent())) { }
         catch (Exception ex) { browser.Error = ex.Message; }
         finally
         {
             if (browser.Reading == reader)
             {
                 browser.Reading = null;
-                if (FilesVisible(tab)) PaintFiles(tab);
+                if (FilesVisible(tab))
+                {
+                    PaintFiles(tab);
+                    if (reveal != null && FileRemoteList.SelectedItem is TerminalFileEntry item && item.Name == reveal)
+                        FileRemoteList.ScrollIntoView(item);
+                }
             }
         }
     }
@@ -138,6 +158,7 @@ public sealed partial class MainWindow
         {
             filePanelRevision++;
             CloseFilePreview(restoreFocus: false);
+            CloseAdvancedSftp(false);
         }
         paintedFileTab = tab;
         paintingFiles = true;
@@ -161,7 +182,9 @@ public sealed partial class MainWindow
     {
         if (path.Text != browser.Draft) path.Text = browser.Draft;
         var visible = browser.Visible(files.Filter, files.ShowHidden);
-        if (!switched && list.ItemsSource is TerminalFileEntry[] current && current.SequenceEqual(visible)) return;
+        if (!switched && list.ItemsSource is TerminalFileEntry[] current && current.SequenceEqual(visible) &&
+            SelectedFiles(list).Select(entry => entry.Name).ToHashSet(FileDragSnapshot.NameComparer(browser.Remote))
+                .SetEquals(visible.Where(entry => browser.Selection.Contains(entry.Name)).Select(entry => entry.Name))) return;
         list.ItemsSource = visible;
         foreach (var item in visible.Where(item => browser.Selection.Contains(item.Name))) list.SelectedItems.Add(item);
     }
@@ -236,6 +259,7 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(FileStatus, FileStatus.Text);
         PaintFileBatchStrip(tab);
         PaintFileQueue(tab);
+        UpdateAdvancedSftp(tab);
     }
 
     /// <summary>Shows each row of the batch with its own state, progress/offset and reason.
