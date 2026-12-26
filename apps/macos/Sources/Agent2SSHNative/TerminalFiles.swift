@@ -130,6 +130,7 @@ struct FileTransferPlan: Sendable {
     let destination: String
     let entries: [FileEntry]
     let replacing: Set<Data>
+    var destinationVersions: [Data: FileVersionHint] = [:]
 
     var label: String { direction == .local ? L("上传") : L("下载") }
 }
@@ -163,6 +164,8 @@ struct TransferFile: Identifiable, Sendable {
     /// The source size the listing reported, when it did. Used to answer
     /// "obviously too large" without any I/O and to describe progress.
     let knownSize: UInt64?
+    var sourceVersion: FileVersionHint? = nil
+    var destinationVersion: FileVersionHint? = nil
 
     var state: State = .waiting
     /// The offset this attempt continued from, straight from the daemon.
@@ -215,6 +218,7 @@ enum TransferFailure {
         // The write may have landed. Nothing is retried automatically, and it
         // is not "failed" either — the offset on disk is unknown.
         if daemon.kind == .resultUnknown { return .unconfirmed }
+        if daemon.code == "sftp_stream_missing" { return .restartRequired }
         switch daemon.status {
         case 409:
             let lowered = daemon.message.lowercased()
@@ -357,6 +361,7 @@ final class TerminalFiles {
     func disconnect() {
         connected = false
         sessionID = nil
+        api?.invalidate()
         api = nil
         local.cancelRead()
         remote.cancelRead()
@@ -420,15 +425,18 @@ final class TerminalFiles {
             throw DaemonError(message: L("请选择普通文件或目录。符号链接与特殊文件不参与传输。"))
         }
         var replacing = Set<Data>()
+        var destinationVersions: [Data: FileVersionHint] = [:]
         for entry in selected {
             guard let existing = target.entries.first(where: { $0.id == entry.id }) else { continue }
             guard existing.kind == .regular, entry.kind == .regular else {
                 throw DaemonError(message: L("目标已有同名项目「\(entry.name)」。请先另选目录或更名。"))
             }
             replacing.insert(entry.id)
+            destinationVersions[entry.id] = FileVersionHint(existing)
         }
         return FileTransferPlan(direction: side, source: source ?? browser(side).path,
-                                destination: target.path, entries: selected, replacing: replacing)
+                                destination: target.path, entries: selected, replacing: replacing,
+                                destinationVersions: destinationVersions)
     }
 
     /// Freezes the pane, session, connection, settled directory and the exact
@@ -530,7 +538,8 @@ final class TerminalFiles {
                 fileName: entry.name, resumeCapable: api.supportsResume,
                 replace: plan.replacing.contains(entry.id),
                 revision: api.revision, terminal: api.terminal,
-                knownSize: entry.size)
+                knownSize: entry.size, sourceVersion: FileVersionHint(entry),
+                destinationVersion: plan.destinationVersions[entry.id])
         }
         task = TransferTask(
             id: taskID, direction: plan.direction, host: host,
@@ -696,6 +705,12 @@ final class TerminalFiles {
               let index = current.files.firstIndex(where: { $0.id == fileID }),
               current.files[index].canRestart else { return }
         let record = current.files[index]
+        if api.supportsClientStream {
+            navigate(record.direction, FilePath.parent(record.source))
+            navigate(record.direction.other, FilePath.parent(record.destination))
+            note(L("已刷新传输目录。请重新选择文件并确认目标。"))
+            return
+        }
         guard record.revision == api.revision, record.terminal == api.terminal else {
             current.files[index].state = .restartRequired
             current.files[index].reason = L("原终端连接已失效。请关闭此摘要并重新发起传输。")
@@ -723,6 +738,41 @@ final class TerminalFiles {
             if let index = self.task?.files.firstIndex(where: { $0.id == replacement.id }) {
                 self.status = L("\(replacement.label)完成 · \(replacement.fileName)")
                 self.task?.files[index].state = .done
+            }
+        }
+    }
+
+    var streamRequiresNewSelection: Bool { api?.supportsClientStream == true }
+
+    func verifyTransfer() {
+        guard let task, !running,
+              let row = task.files.first(where: { $0.state == .unconfirmed }),
+              let api, row.revision == api.revision, row.terminal == api.terminal else {
+            if let task { navigate(task.direction.other, browser(task.direction.other).path) }
+            return
+        }
+        start { [weak self] in
+            guard let self else { return }
+            do {
+                guard let result = try await api.verify(row.id) else {
+                    self.navigate(task.direction.other, self.browser(task.direction.other).path)
+                    return
+                }
+                guard let index = self.task?.files.firstIndex(where: { $0.id == row.id }) else { return }
+                switch result {
+                case .finished(let receipt):
+                    self.task?.files[index].state = .done
+                    self.task?.files[index].bytes = receipt.bytes ?? 0
+                    self.task?.files[index].total = receipt.bytes
+                    self.task?.files[index].reason = nil
+                    self.navigate(task.direction.other, self.browser(task.direction.other).path)
+                case .staged:
+                    self.task?.files[index].state = .resumable
+                    self.task?.files[index].reason = nil
+                }
+            } catch {
+                self.recordFailure(error, id: row.id, fileName: row.fileName)
+                throw error
             }
         }
     }
@@ -968,6 +1018,10 @@ final class TerminalFiles {
         // A resume-capable copy says so from its very first request: only that
         // makes the daemon keep an owned partial for a later continue.
         if resumeCapable { request.resume = true }
+        if api.supportsClientStream, let row = task?.files.first(where: { $0.id == id }) {
+            request.sourceVersion = row.sourceVersion
+            request.destinationVersion = row.destinationVersion
+        }
         do {
             let result = try await api.run(request)
             if var current = task, let index = current.files.firstIndex(where: { $0.id == id }) {

@@ -30,6 +30,8 @@ struct FileDraftRecord: Codable, Identifiable, Sendable {
     let attemptedSHA256: String?
     let bytes: Data
     let updatedAt: Date
+    var remoteServiceBinding: String? = nil
+    var remoteCanonicalPath: String? = nil
 
     var name: String { URL(fileURLWithPath: target.path).lastPathComponent }
     var location: String { target.host ?? FileSide.local.title }
@@ -54,6 +56,8 @@ struct FileDraftRecord: Codable, Identifiable, Sendable {
         guard bytes.count <= RemoteEditorLimits.maxBytes else { throw FileDraftRecoveryError.tooLarge }
         guard target.path.hasPrefix("/"), !target.path.utf8.contains(0), !name.isEmpty,
               Self.isDigest(baselineSHA256),
+              remoteServiceBinding.map(Self.isDigest) ?? true,
+              remoteCanonicalPath.map({ FilePath.shellQuoted($0) != nil }) ?? true,
               attemptedSHA256.map(Self.isDigest) ?? true,
               baselineSize <= RemoteEditorLimits.maxBytes,
               case .success = RemoteTextEncoding.decode(bytes) else { throw FileDraftRecoveryError.corrupt }

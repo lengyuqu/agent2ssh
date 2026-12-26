@@ -314,6 +314,10 @@ final class Workspace {
         }
     }
 
+    var remoteFileServiceBinding: String? {
+        daemon?.remoteWorkflow.map { RemoteTextEncoding.sha256Hex(Data($0.prefix.utf8)) }
+    }
+
     func remoteWorkspace(alias: String, registry: String) async throws -> Workspace {
         let (local, revision) = try executionService()
         guard remoteServiceName == nil, hostCapabilities.contains("remote.workflow") else {
@@ -322,6 +326,7 @@ final class Workspace {
         let (client, binding) = try await local.bindRemoteWorkflow(alias: alias, registry: registry,
                                                                    revision: revision)
         let workspace = Workspace(daemon: client)
+        workspace.remoteEditors.inheritRecovery(remoteEditors.recovery)
         workspace.remoteServiceName = alias
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
@@ -336,7 +341,10 @@ final class Workspace {
             "exec.tasks.batch_lookup",
         ])
         var capabilities = Set(binding.health.capabilities ?? []).intersection(safeCapabilities)
-        if binding.files { capabilities.insert("sftp.terminal") }
+        if binding.files {
+            capabilities.insert("sftp.terminal")
+            capabilities.formUnion(binding.fileExtensions ?? [])
+        }
         try adoptRemoteInventory(RemoteWorkflowInventory(hosts: binding.hosts, routes: binding.routes))
         hostCapabilities = capabilities
         hostRevision = binding.health.revision
@@ -1777,7 +1785,8 @@ final class Workspace {
             guard let self, let session, !session.isClosed else { return }
             self.execution.launch(host: session.host, command: text)
         }
-        session.start(on: daemon, revision: revision, capabilities: hostCapabilities)
+        let expectedFileRoute = remoteServiceName == nil ? nil : sharedHostRoute(session.host).map(RemoteEditorRoutePayload.init)
+        session.start(on: daemon, revision: revision, capabilities: hostCapabilities, expectedFileRoute: expectedFileRoute)
     }
 
     /// The panes a broadcast may target: every live terminal this client opened,

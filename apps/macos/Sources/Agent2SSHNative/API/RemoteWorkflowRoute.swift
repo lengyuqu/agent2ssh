@@ -11,6 +11,7 @@ struct RemoteWorkflowBinding: Decodable, Sendable {
     let routes: [RemoteWorkflowInventory.Route]
     let terminal: Bool
     let files: Bool
+    var fileExtensions: [String]? = nil
 }
 
 struct RemoteWorkflowInventory: Decodable, Sendable {

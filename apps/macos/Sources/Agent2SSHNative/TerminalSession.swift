@@ -148,7 +148,8 @@ final class TerminalSession: Identifiable {
         }
     }
 
-    func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = []) {
+    func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = [],
+               expectedFileRoute: RemoteEditorRoutePayload? = nil) {
         receiveTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -168,7 +169,8 @@ final class TerminalSession: Identifiable {
                         self.view.feed(data)
                         if !visible && !hasNewOutput && !data.isEmpty { hasNewOutput = true }
                     case let .string(json):
-                        self.handleControl(json, daemon: daemon, revision: revision, capabilities: capabilities)
+                        self.handleControl(json, daemon: daemon, revision: revision, capabilities: capabilities,
+                                           expectedFileRoute: expectedFileRoute)
                     @unknown default:
                         break
                     }
@@ -193,7 +195,7 @@ final class TerminalSession: Identifiable {
     }
 
     private func handleControl(_ json: String, daemon: Daemon, revision: UUID?,
-                               capabilities: Set<String>) {
+                               capabilities: Set<String>, expectedFileRoute: RemoteEditorRoutePayload?) {
         struct Control: Decodable {
             let type: String
             let error: String?
@@ -214,7 +216,8 @@ final class TerminalSession: Identifiable {
                 // resume is always gated by the instance that will answer it.
                 files.bind(TerminalFileAPI(daemon: daemon, revision: revision, terminal: id,
                                            capabilities: capabilities,
-                                           remoteHost: daemon.remoteWorkflow == nil ? nil : host))
+                                           remoteHost: daemon.remoteWorkflow == nil ? nil : host,
+                                           expectedRoute: expectedFileRoute))
             }
             recordingId = control.recordingId
             fingerprintSha256 = control.fingerprintSha256

@@ -62,6 +62,7 @@ struct SftpAdvancedRequest: Encodable, Sendable {
     var targets: [SftpModeTarget]? = nil
     var mode: UInt32? = nil
     var grant: UUID? = nil
+    var expectedRoute: RemoteEditorRoutePayload? = nil
 }
 
 struct SftpStatReply: Decodable, Sendable { let entries: [SftpAdvancedStat] }
