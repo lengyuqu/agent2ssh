@@ -6,6 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import time
 
 
 HERE = Path(__file__).resolve().parent
@@ -40,6 +41,32 @@ def file_state(service):
     return [(path.read_bytes(), path.stat().st_mtime_ns) if path.exists() else None for path in paths]
 
 
+def run_swift(local, peer, inputs):
+    command = ["swift", "test", "--package-path", str(HERE.parent), "--disable-automatic-resolution",
+               "--jobs", "3", "--filter", "ServiceMonitorTests|PM25PaletteTests"]
+    with subprocess.Popen(command, env=local.env | {"AGENT2SSH_M6_03_FIXTURE": str(inputs)}) as process:
+        deadline = time.monotonic() + 330
+        restart = inputs.parent / "monitor-restart"
+        ready = inputs.parent / "monitor-peer-ready"
+        try:
+            while process.poll() is None and time.monotonic() < deadline:
+                if restart.is_file() and not ready.exists():
+                    peer.process.wait(timeout=5)
+                    instance = peer.health["instance_id"]
+                    peer.start()
+                    assert peer.health["instance_id"] != instance
+                    ready.touch()
+                time.sleep(0.05)
+            if process.poll() is None:
+                raise TimeoutError("Native monitor tests did not finish in 330 seconds")
+            if process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, command)
+            assert ready.exists()
+        finally:
+            if process.poll() is None:
+                workflow.release(process)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -59,13 +86,11 @@ def main():
         before = [file_state(service) for service in [local, peer]]
         inputs = local.root.parent / "monitor-input.json"
         inputs.write_text(json.dumps(expected))
-        subprocess.run(["swift", "test", "--package-path", str(HERE.parent), "--disable-automatic-resolution",
-                        "--jobs", "3", "--filter", "ServiceMonitorTests"],
-                       env=local.env | {"AGENT2SSH_M6_03_FIXTURE": str(inputs)}, check=True, timeout=330)
+        run_swift(local, peer, inputs)
         assert [file_state(service) for service in [local, peer]] == before
-        assert peer.process.poll() is not None
+        assert peer.request("/metrics")["exec_total"] == 0
         assert local.request("/metrics")["exec_total"] == expected["local"]["exec_total"]
-        print("PASS isolated monitor reads, audit buckets, offline preservation, export redaction, unchanged fixture files")
+        print("PASS isolated monitor reads, audit buckets, diagnostic probes, outage and restart, redacted export, unchanged fixture files")
 
 
 if __name__ == "__main__":

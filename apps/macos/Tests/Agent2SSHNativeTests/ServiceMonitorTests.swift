@@ -139,8 +139,21 @@ struct ServiceMonitorTests {
         await store.refresh(local)
         #expect(store.records[peer]?.sample?.trend.value?.period == "last7d")
         #expect(store.records[.local]?.sample?.trend.value?.period == "last7d")
+        await store.diagnose(.local, local: local)
+        await store.diagnose(peer, local: local)
+        guard case .local(let lifecycle)? = store.diagnostics[.local]?.data.value else {
+            Issue.record("Local lifecycle diagnostics were not loaded")
+            return
+        }
+        #expect(lifecycle == .ready)
+        guard case .remote(let probe)? = store.diagnostics[peer]?.data.value else {
+            Issue.record("Remote service diagnostics were not loaded")
+            return
+        }
+        #expect(probe.checks.contains { $0.name == "TCP connectivity" && $0.status == .ok })
         let sanitized = String(decoding: try store.export(), as: UTF8.self)
         #expect(sanitized.contains("top_host_counts") && sanitized.contains("reused_channels"))
+        #expect(sanitized.contains("TCP connectivity"))
         #expect(sanitized.contains("\"period\" : \"7d\""))
         for forbidden in ["qa-peer", "qa-limited", "poc", fixture.deletingLastPathComponent().path, "synthetic-monitor", "config_dir"] {
             #expect(!sanitized.contains(forbidden))
@@ -162,6 +175,26 @@ struct ServiceMonitorTests {
         #expect(store.records[peer]?.isStale(at: now) == true)
         #expect(store.records[.local]?.issue == nil)
         #expect(store.records[.local]?.sample?.process.pid == localSample.process.pid)
+        let fixtureDirectory = fixture.deletingLastPathComponent()
+        try Data().write(to: fixtureDirectory.appending(path: "monitor-restart"))
+        let ready = fixtureDirectory.appending(path: "monitor-peer-ready")
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: ready.path) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(FileManager.default.fileExists(atPath: ready.path))
+        await store.refresh(local)
+        #expect(store.records[peer]?.issue == .changed)
+        #expect(store.records[peer]?.sample?.process.instanceId == peerSample.process.instanceId)
+        store.select(peer, enabled: false)
+        store.select(peer, enabled: true)
+        await store.refresh(local)
+        let restarted = try #require(store.records[peer]?.sample)
+        #expect(restarted.process.instanceId != peerSample.process.instanceId)
+        #expect(restarted.counters.value?.execTotal == 0)
+        #expect(restarted.trend.value?.totalExecutions == peerSample.trend.value?.totalExecutions)
+        #expect(store.records[peer]?.resetAt == now)
+        #expect(store.diagnostics[peer] == nil)
         store.select(peer, enabled: false)
         await store.refresh(local)
         #expect(store.selected == [.local])

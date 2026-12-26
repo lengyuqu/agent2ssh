@@ -141,6 +141,7 @@ struct ServiceMonitorView: View {
                     Text(L("选择至少一项服务以查看监控数据。")).foregroundStyle(.secondary)
                 }
                 if section == .trend { chart }
+                if section == .current, store.selected.count > 1 { comparison }
                 ForEach(store.selected, id: \.self) { service in
                     TimelineView(.periodic(from: .now, by: 5)) { context in
                         result(service, section: section, now: context.date)
@@ -244,6 +245,36 @@ struct ServiceMonitorView: View {
         }
     }
 
+    private var comparison: some View {
+        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+            GridRow {
+                Text(L("对比服务"))
+                Text(L("请求"))
+                Text(L("执行"))
+                Text(L("执行拦截"))
+                Text(L("审批请求"))
+                Text(L("复用通道"))
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            ForEach(store.selected, id: \.self) { service in
+                let record = store.records[service]
+                let counters = record?.issue == nil ? record?.sample?.counters.value : nil
+                GridRow {
+                    Text(service.label).lineLimit(1)
+                    Text(number(counters?.requestsTotal))
+                    Text(number(counters?.execTotal))
+                    Text(number(counters?.execBlockedTotal))
+                    Text(number(counters?.approvalsTotal))
+                    Text(number(counters?.sshAutoReuse?.reusedChannels))
+                }
+                .font(.callout.monospacedDigit())
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("monitor-current-comparison")
+    }
+
     private func result(_ service: ServiceMonitorService, section: ServiceMonitorSection, now: Date) -> some View {
         let record = store.records[service]
         return GroupBox {
@@ -262,6 +293,7 @@ struct ServiceMonitorView: View {
                 } else if record?.issue == nil {
                     Text(L("等待读取监控数据…")).foregroundStyle(.secondary)
                 }
+                if section == .diagnostics { diagnosticProbe(service) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
@@ -376,6 +408,28 @@ struct ServiceMonitorView: View {
                  (L("指标趋势"), sample.trend.issue?.label ?? L("通过")),
                  (L("健康快照"), sample.snapshot.issue?.label ?? (sample.snapshot.value?.date == nil
                                                                     ? L("暂无已保存的快照") : L("通过")))])
+    }
+
+    @ViewBuilder private func diagnosticProbe(_ service: ServiceMonitorService) -> some View {
+        HStack {
+            Button(service == .local ? L("核对本机进程") : L("运行服务诊断")) {
+                Task { await store.diagnose(service, local: workspace.monitorLocalBinding()) }
+            }
+            .disabled(store.diagnosing.contains(service))
+            .accessibilityIdentifier("monitor-probe-\(service.accessibilitySuffix)")
+            if store.diagnosing.contains(service) { ProgressView().controlSize(.small) }
+        }
+        if let report = store.diagnostics[service] {
+            let timestamp = report.checkedAt.formatted(date: .abbreviated, time: .standard)
+            Text(L("诊断检查于 \(timestamp)")).font(.caption).foregroundStyle(.secondary)
+            switch report.data.value {
+            case .local(let state): Text(state.label)
+            case .remote(let remote):
+                details(remote.checks.compactMap { check in check.label.map { ($0, check.status.label) } })
+            case nil:
+                if let issue = report.data.issue { warning(issue.label) }
+            }
+        }
     }
 
     private func details(_ rows: [(String, String)]) -> some View {

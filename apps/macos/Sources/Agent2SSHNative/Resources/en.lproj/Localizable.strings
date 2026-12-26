@@ -4530,3 +4530,6 @@
 "无法保存监控数据。" = "Could not save monitoring data.";
 "打开服务监控…" = "Open Service Monitor…";
 "查看已保存的主机健康快照" = "View saved host health snapshots";
+"核对本机进程" = "Check Local Process";
+"运行服务诊断" = "Run Service Diagnostics";
+"诊断检查于 %@" = "Diagnostics checked %@";

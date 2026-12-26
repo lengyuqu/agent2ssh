@@ -275,6 +275,16 @@ struct ServiceMonitorRecord: Sendable {
     }
 }
 
+enum ServiceMonitorDiagnostic: Sendable {
+    case local(LocalDaemonStatus.State)
+    case remote(RemoteDaemonDiagnostic)
+}
+
+struct ServiceMonitorDiagnosticReport: Sendable {
+    let checkedAt: Date
+    let data: ServiceMonitorRead<ServiceMonitorDiagnostic>
+}
+
 @MainActor @Observable
 final class ServiceMonitorStore {
     @ObservationIgnored private let management: DaemonManagementCLI?
@@ -285,6 +295,8 @@ final class ServiceMonitorStore {
     private(set) var registryBusy = false
     private(set) var registryNotice: String?
     private(set) var records: [ServiceMonitorService: ServiceMonitorRecord] = [:]
+    private(set) var diagnostics: [ServiceMonitorService: ServiceMonitorDiagnosticReport] = [:]
+    private(set) var diagnosing: Set<ServiceMonitorService> = []
     private(set) var selected: [ServiceMonitorService] = [.local]
     private(set) var busy = false
     var period: ServiceMonitorPeriod = .day
@@ -330,6 +342,7 @@ final class ServiceMonitorStore {
         } else {
             selected.removeAll { $0 == service }
             bindings.removeValue(forKey: service)
+            diagnostics.removeValue(forKey: service)
         }
     }
 
@@ -361,9 +374,36 @@ final class ServiceMonitorStore {
                 guard !Task.isCancelled, reading == id, selection == selected, window == period,
                       registryRevision == registry?.revision else { continue }
                 if result.service != .local, let binding = result.binding { bindings[result.service] = binding }
+                let previous = records[result.service]?.sample?.process
                 records[result.service, default: ServiceMonitorRecord()].update(result.sample)
+                if let previous, let current = records[result.service]?.sample?.process, !current.matches(previous) {
+                    diagnostics.removeValue(forKey: result.service)
+                }
             }
         }
+    }
+
+    func diagnose(_ service: ServiceMonitorService, local: ServiceMonitorBinding?) async {
+        guard selected.contains(service), diagnosing.insert(service).inserted else { return }
+        defer { diagnosing.remove(service) }
+        let bound = bindings[service]
+        let result: ServiceMonitorRead<ServiceMonitorDiagnostic>
+        do {
+            switch service {
+            case .local:
+                guard let management else { throw DaemonManagementIssue.missingHelper }
+                let status = try await management.localStatus()
+                result = .value(.local(status.state))
+            case .remote(let alias):
+                guard let local, let bound else { throw ServiceMonitorIssue.offline }
+                let report = try await ServiceMonitorAPI.diagnose(alias, local: local, peer: bound)
+                result = .value(.remote(report))
+            }
+        } catch {
+            result = .failed(.init(error))
+        }
+        guard !Task.isCancelled, selected.contains(service), bindings[service]?.revision == bound?.revision else { return }
+        diagnostics[service] = ServiceMonitorDiagnosticReport(checkedAt: clock(), data: result)
     }
 
     func export() throws -> Data {
@@ -371,7 +411,7 @@ final class ServiceMonitorStore {
         let rows = selected.enumerated().compactMap { index, service -> ServiceMonitorExport.Service? in
             guard let record = records[service] else { return nil }
             return .init(index: index + 1, local: service == .local, record: record, period: period,
-                         granularity: granularity, now: now)
+                         granularity: granularity, now: now, report: diagnostics[service])
         }
         let data = ServiceMonitorExport(exportedAt: now, period: period, granularity: granularity, services: rows)
         let encoder = JSONEncoder()
@@ -397,9 +437,10 @@ private struct ServiceMonitorExport: Encodable {
         let trendIssue: ServiceMonitorIssue?
         let savedSnapshot: Snapshot?
         let snapshotIssue: ServiceMonitorIssue?
+        let diagnostics: Diagnostic?
 
         init(index: Int, local: Bool, record: ServiceMonitorRecord, period: ServiceMonitorPeriod,
-             granularity: ServiceMonitorGranularity, now: Date) {
+             granularity: ServiceMonitorGranularity, now: Date, report: ServiceMonitorDiagnosticReport?) {
             let sample = record.sample
             service = index
             self.local = local
@@ -414,6 +455,37 @@ private struct ServiceMonitorExport: Encodable {
             trendIssue = sample?.period == period ? sample?.trend.issue : nil
             savedSnapshot = sample?.snapshot.value.flatMap { Snapshot($0, now: now) }
             snapshotIssue = sample?.snapshot.issue
+            diagnostics = report.map(Diagnostic.init)
+        }
+    }
+
+    struct Diagnostic: Encodable {
+        struct Check: Encodable {
+            let check: String
+            let status: String
+        }
+        let checkedAt: Date
+        let status: String?
+        let checks: [Check]?
+        let issue: ServiceMonitorIssue?
+
+        init(_ report: ServiceMonitorDiagnosticReport) {
+            checkedAt = report.checkedAt
+            issue = report.data.issue
+            switch report.data.value {
+            case .local(let state):
+                status = state.rawValue
+                checks = nil
+            case .remote(let result):
+                status = result.overallStatus.rawValue
+                checks = result.checks.compactMap { check in
+                    guard check.label != nil else { return nil }
+                    return Check(check: check.name, status: check.status.rawValue)
+                }
+            case nil:
+                status = nil
+                checks = nil
+            }
         }
     }
 
