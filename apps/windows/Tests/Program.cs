@@ -11,6 +11,7 @@ try
     LayoutTests.Verify();
     FeatureTests.Verify();
     TerminalTransferTests.Verify();
+    FileBrowserTests.Verify();
     LifecycleTests.Verify();
     ManagedFileBatchTests.Verify();
     CommandTests.Verify();

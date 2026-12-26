@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Agent2SSHNative;
@@ -108,35 +109,38 @@ public sealed partial class MainWindow
 
     private async void StartFileTransfer(object sender, RoutedEventArgs e)
     {
-        if (currentPane is not { } tab || tab.Files.Working || FileApi(tab) is not { } api) return;
+        if (currentPane is not { } tab) return;
         bool upload = !Equals((sender as FrameworkElement)?.Tag, "remote");
+        await StartFileTransfer(tab, upload, SelectedFiles(upload ? FileLocalList : FileRemoteList));
+    }
+
+    private async Task StartFileTransfer(TerminalPane tab, bool upload, TerminalFileEntry[] entries,
+        FileDragSnapshot? drag = null)
+    {
         var files = tab.Files;
-        var entries = SelectedFiles(upload ? FileLocalList : FileRemoteList);
-        if (!files.Local.Settled || !files.Remote.Settled || entries.Length == 0) return;
-        // Optional managed parallel mode. When the box is off the WA01 serial attachment
-        // path below is used unchanged. The selection and direction are frozen before any
-        // await, so a later focus or selection change cannot flip the copy.
-        if (FileParallelMode.IsChecked == true)
-        {
-            await StartParallelTransfer(tab, upload, entries);
-            return;
-        }
         try
         {
-            var plan = PlanTransfer(files, entries, upload);
-            if (plan.Replacements.Count > 0 &&
-                !await ConfirmTerminalAction($"{(upload ? "上传" : "下载")} · {tab.Label}",
-                    $"{(upload ? plan.Remote : plan.Local)}\n替换以下文件？\n{string.Join("\n", plan.Replacements)}", "替换"))
+            RequireFileDrag(tab, drag);
+            if (files.Working || !files.Local.Settled || !files.Remote.Settled || entries.Length == 0 ||
+                FileApi(tab) is not { } api || CurrentFileBinding(tab) is not { } binding) return;
+            if (FileParallelMode.IsChecked == true)
+            {
+                await StartParallelTransfer(tab, upload, entries, drag);
                 return;
+            }
+            var plan = PlanTransfer(files, entries, upload);
+            if (drag != null || plan.Replacements.Count > 0)
+            {
+                var reviewed = await PreviewSerialTransfer(tab, plan, drag);
+                if (reviewed == null) return;
+                plan = reviewed;
+            }
             if (files.Task is { CanContinue: true } &&
                 !await ConfirmTerminalAction($"替换未完成的{(upload ? "上传" : "下载")}记录？",
                     "当前窗格还有可继续的传输项。开始新的传输会替换这些继续记录；已写入的部分文件和正式目标都保持原样。", "替换"))
                 return;
-            // Plan and API were captured before confirmation. A later UI
-            // selection cannot change either side of the move.
-            if (files.Working || FileApi(tab) == null || tab.Session.Id is not Guid terminalId) return;
-            var binding = new FileTransferBinding(tab.ViewId, terminalId, tab.Host.Name,
-                tab.Source.Endpoint.ToString(), tab.Source.Pid);
+            RequireFileDrag(tab, drag);
+            if (files.Working || CurrentFileBinding(tab) is not { } current || !binding.Matches(current)) return;
             bool resumeCapable = tab.Source.Supports("sftp.terminal.resume");
             var task = TransferTask.Create(binding, tab.Label, plan.Upload, plan.Local, plan.Remote,
                 plan.Entries, plan.Replacements, resumeCapable);
@@ -144,6 +148,42 @@ public sealed partial class MainWindow
             await RunTransferBatch(tab, api, task, continuing: false);
         }
         catch (Exception error) { ReportFileStatus(tab, error.Message); }
+    }
+
+    private async Task<FileTransferPlan?> PreviewSerialTransfer(TerminalPane tab, FileTransferPlan plan,
+        FileDragSnapshot? drag)
+    {
+        string direction = plan.Upload ? "上传" : "下载";
+        var fields = new StackPanel { Spacing = 8 };
+        var summary = new TextBlock
+        {
+            Text = $"{direction} · {tab.Label}\n源：{(plan.Upload ? plan.Local : plan.Remote)}\n" +
+                $"目标：{(plan.Upload ? plan.Remote : plan.Local)}\n{plan.Entries.Length} 项\n" +
+                string.Join("\n", plan.Entries.Take(12).Select(entry => entry.Name)) +
+                (plan.Entries.Length > 12 ? "\n…" : ""),
+            TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
+        };
+        AutomationProperties.SetAutomationId(summary, "FileSerialTransferSummary");
+        AutomationProperties.SetHelpText(summary, summary.Text);
+        fields.Children.Add(summary);
+        var approved = new HashSet<string>(plan.Replacements, StringComparer.Ordinal);
+        if (approved.Count > 0)
+            AddFileReplacementChoices(fields, plan.Entries.Where(entry => approved.Contains(entry.Name))
+                .Select(entry => (entry.Name, entry.Name)).ToArray(), approved, "FileSerial");
+        bool accepted = await EditDialog($"{direction} · {tab.Label}", "开始传输", fields, () =>
+        {
+            RequireFileDrag(tab, drag);
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+        if (!accepted)
+        {
+            ReportFileStatus(tab, "已取消，未派发任何文件");
+            return null;
+        }
+        var reviewed = plan.WithReplacements(approved);
+        if (reviewed.Entries.Length > 0) return reviewed;
+        ReportFileStatus(tab, "已跳过所有同名文件");
+        return null;
     }
 
     private static FileTransferPlan PlanTransfer(TerminalFileWorkspace files, TerminalFileEntry[] entries, bool upload)

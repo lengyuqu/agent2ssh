@@ -8,21 +8,63 @@ namespace Agent2SSHNative;
 
 internal sealed class TerminalFileBrowser(string path, bool remote)
 {
-    internal string Path = path, Draft = path;
+    internal string Path { get; private set; } = path;
+    internal string Draft { get; private set; } = path;
     internal readonly bool Remote = remote;
     internal TerminalFileEntry[] Entries = [];
-    internal readonly HashSet<string> Selection = new(remote ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+    internal readonly HashSet<string> Selection = new(FileDragSnapshot.NameComparer(remote));
     internal CancellationTokenSource? Reading = null;
     internal string? Error = null;
     internal bool HasListing = false;
+    internal FileBrowserSort Sort { get; set; }
+    private FileBrowserSort orderedSort;
+    private TerminalFileEntry[]? orderedFrom;
+    private TerminalFileEntry[] ordered = [];
+    internal long Revision { get; private set; }
     internal bool Settled => HasListing && Reading == null && Error == null && Path == Draft;
+
+    internal void SetDraft(string draft)
+    {
+        if (Draft == draft) return;
+        Draft = draft;
+        Revision++;
+    }
+
+    internal void SetListing(TerminalFileListing listing, bool preserveDraft)
+    {
+        if (!FileDragSnapshot.NameComparer(Remote).Equals(Path, listing.Path)) Selection.Clear();
+        if (Path != listing.Path) Revision++;
+        Path = listing.Path;
+        if (!preserveDraft) SetDraft(listing.Path);
+        Entries = listing.Entries;
+        Selection.IntersectWith(Entries.Select(entry => entry.Name));
+        HasListing = true;
+    }
+
+    internal TerminalFileEntry[] Visible(string filter, bool showHidden)
+    {
+        if (orderedFrom != Entries || orderedSort != Sort)
+        {
+            ordered = Entries.Order(Sort.Comparer()).ToArray();
+            orderedFrom = Entries;
+            orderedSort = Sort;
+        }
+        return ordered.Where(item => (showHidden || (!item.Hidden && !item.Name.StartsWith('.'))) &&
+            item.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+    }
+
+    internal void ChangeSelection(IEnumerable<TerminalFileEntry> removed, IEnumerable<TerminalFileEntry> added)
+    {
+        Selection.ExceptWith(removed.Select(entry => entry.Name));
+        Selection.UnionWith(added.Select(entry => entry.Name));
+    }
 }
 
 internal sealed class TerminalFileWorkspace
 {
     internal readonly TerminalFileBrowser Local = new(WindowsTerminalFiles.Home(), false);
     internal readonly TerminalFileBrowser Remote = new(".", true);
-    internal bool Closed = false, Working = false, ShowHidden = false;
+    internal bool Closed = false, Working = false, ShowHidden = false, LastSelectionRemote = false;
     internal string Filter = "";
     internal string? Status = null;
     internal FileTransferJob? Transfer = null;
@@ -44,7 +86,14 @@ internal sealed class TerminalFileWorkspace
 }
 
 internal sealed record FileTransferPlan(bool Upload, string Local, string Remote,
-    TerminalFileEntry[] Entries, HashSet<string> Replacements);
+    TerminalFileEntry[] Entries, HashSet<string> Replacements)
+{
+    internal FileTransferPlan WithReplacements(HashSet<string> approved) => this with
+    {
+        Entries = Entries.Where(entry => !Replacements.Contains(entry.Name) || approved.Contains(entry.Name)).ToArray(),
+        Replacements = approved
+    };
+}
 
 /// <summary>One running attempt over a frozen TransferTask: cancel source, progress refresh
 /// scheduling and the currently active row. Disposing it never discards the task rows.</summary>

@@ -19,16 +19,6 @@
                 <Setter Property="Foreground" Value="#C6D2E4"/>
                 <Setter Property="HorizontalContentAlignment" Value="Center"/>
             </Style>
-            <DataTemplate x:Key="TerminalFileEntryTemplate">
-                <Grid ColumnSpacing="10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                    <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="#A4B4CD" VerticalAlignment="Center"/>
-                </Grid>
-            </DataTemplate>
             <DataTemplate x:Key="SidebarHostTemplate">
                 <StackPanel Spacing="3">
                     <TextBlock Text="{Binding GroupHeading}" Visibility="{Binding GroupVisibility}" FontSize="11"
@@ -425,7 +415,27 @@
                 </Grid>
                 <Grid x:Name="FilesPanel" Grid.Row="1" Height="280" Visibility="Collapsed" Background="#151922"
                       BorderThickness="0,1,0,0" BorderBrush="#2B3545" Padding="12,4,12,4" RowSpacing="4" ColumnSpacing="12">
+                    <Grid.Resources>
+                        <DataTemplate x:Key="TerminalFileEntryTemplate">
+                            <Grid ColumnSpacing="6" Background="Transparent" CanDrag="True"
+                                  PointerPressed="FileRowPointerPressed" DragStarting="FileRowDragStarting"
+                                  DropCompleted="FileRowDropCompleted">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="78"/>
+                                    <ColumnDefinition Width="110"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                           AutomationProperties.AutomationId="FileRowName"/>
+                                <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="#A4B4CD"
+                                           VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                                <TextBlock Grid.Column="2" Text="{Binding ModifiedDisplay}" Foreground="#A4B4CD"
+                                           FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                            </Grid>
+                        </DataTemplate>
+                    </Grid.Resources>
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
@@ -450,7 +460,8 @@
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="FileTarget" Text="终端文件" VerticalAlignment="Center"
                             FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                        <TextBox x:Name="FileFilter" Grid.Column="1" TextChanged="FileFilterChanged" PlaceholderText="筛选文件"/>
+                        <TextBox x:Name="FileFilter" Grid.Column="1" TextChanged="FileFilterChanged" PlaceholderText="筛选文件"
+                                 AutomationProperties.AutomationId="FileFilter"/>
                         <CheckBox x:Name="ShowHiddenFiles" Grid.Column="2" Content="隐藏文件" Click="FileFilterChanged"/>
                         <Button x:Name="FileCancel" Grid.Column="3" Content="取消传输" Click="CancelFileTransfer"/>
                         <!-- PW07/WA01: continue only for rows that really can continue. -->
@@ -505,14 +516,42 @@
                         <Button x:Name="FileRemoteGo" Grid.Column="2" Content="前往" Tag="remote" Click="FileGo"/>
                         <Button x:Name="FileTerminalDirectory" Grid.Column="3" Content="终端目录" Click="OpenTerminalDirectory"/>
                     </Grid>
-                    <ListView x:Name="FileLocalList" Grid.Row="2" Tag="local" SelectionMode="Extended"
+                    <Grid Grid.Row="2" ColumnSpacing="6" Margin="8,0,12,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="78"/>
+                            <ColumnDefinition Width="110"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="FileLocalSortName" Tag="local-name" Click="FileSortClick" Padding="2,1"
+                                AutomationProperties.AutomationId="FileLocalSortName"/>
+                        <Button x:Name="FileLocalSortSize" Grid.Column="1" Tag="local-size" Click="FileSortClick"
+                                Padding="2,1" HorizontalAlignment="Right" AutomationProperties.AutomationId="FileLocalSortSize"/>
+                        <Button x:Name="FileLocalSortModified" Grid.Column="2" Tag="local-modified" Click="FileSortClick"
+                                Padding="2,1" HorizontalAlignment="Right" AutomationProperties.AutomationId="FileLocalSortModified"/>
+                    </Grid>
+                    <Grid Grid.Row="2" Grid.Column="1" ColumnSpacing="6" Margin="8,0,12,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="78"/>
+                            <ColumnDefinition Width="110"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="FileRemoteSortName" Tag="remote-name" Click="FileSortClick" Padding="2,1"
+                                AutomationProperties.AutomationId="FileRemoteSortName"/>
+                        <Button x:Name="FileRemoteSortSize" Grid.Column="1" Tag="remote-size" Click="FileSortClick"
+                                Padding="2,1" HorizontalAlignment="Right" AutomationProperties.AutomationId="FileRemoteSortSize"/>
+                        <Button x:Name="FileRemoteSortModified" Grid.Column="2" Tag="remote-modified" Click="FileSortClick"
+                                Padding="2,1" HorizontalAlignment="Right" AutomationProperties.AutomationId="FileRemoteSortModified"/>
+                    </Grid>
+                    <ListView x:Name="FileLocalList" Grid.Row="3" Tag="local" SelectionMode="Extended"
                               ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
-                              KeyDown="PreviewKey"
-                              SelectionChanged="FileSelectionChanged" AutomationProperties.Name="本机文件"/>
-                    <ListView x:Name="FileRemoteList" Grid.Row="2" Grid.Column="1" Tag="remote" SelectionMode="Extended"
+                              KeyDown="PreviewKey" AllowDrop="True" DragOver="FileDragOver" Drop="FileDrop"
+                              SelectionChanged="FileSelectionChanged" AutomationProperties.Name="本机文件"
+                              AutomationProperties.AutomationId="FileLocalList" Background="#171E2A"/>
+                    <ListView x:Name="FileRemoteList" Grid.Row="3" Grid.Column="1" Tag="remote" SelectionMode="Extended"
                               ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
-                              KeyDown="PreviewKey"
-                              SelectionChanged="FileSelectionChanged" AutomationProperties.Name="远端文件">
+                              KeyDown="PreviewKey" AllowDrop="True" DragOver="FileDragOver" Drop="FileDrop"
+                              SelectionChanged="FileSelectionChanged" AutomationProperties.Name="远端文件"
+                              AutomationProperties.AutomationId="FileRemoteList" Background="#171E2A">
                         <ListView.ContextFlyout>
                             <MenuFlyout Opening="FileRowMenuOpening">
                                 <MenuFlyoutItem x:Name="CopyToOtherHostItem" Text="复制到其他主机…"
@@ -521,7 +560,7 @@
                             </MenuFlyout>
                         </ListView.ContextFlyout>
                     </ListView>
-                    <Grid x:Name="FileActions" Grid.Row="3" Grid.ColumnSpan="2" RowSpacing="4">
+                    <Grid x:Name="FileActions" Grid.Row="4" Grid.ColumnSpan="2" RowSpacing="4">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
@@ -571,7 +610,7 @@
                     </Grid>
                     <!-- PW06: a read-only preview layer over the file panel. It has no editor and no
                          save action, so opening it can never change the remote file. -->
-                    <Grid x:Name="FilePreview" Grid.RowSpan="4" Grid.ColumnSpan="2" Visibility="Collapsed"
+                    <Grid x:Name="FilePreview" Grid.RowSpan="5" Grid.ColumnSpan="2" Visibility="Collapsed"
                           Background="#0F1520" Padding="14,10" RowSpacing="8"
                           AutomationProperties.AutomationId="FilePreview">
                         <Grid.RowDefinitions>
@@ -593,13 +632,14 @@
                         </Grid>
                         <TextBlock Grid.Row="1" x:Name="FilePreviewMeta" FontSize="12" Foreground="#8A99B0"
                                    TextWrapping="Wrap" AutomationProperties.AutomationId="FilePreviewMeta"/>
-                        <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Auto">
-                            <TextBox x:Name="FilePreviewText" IsReadOnly="True" AcceptsReturn="True"
+                        <RichEditBox Grid.Row="2" x:Name="FilePreviewText" IsReadOnly="True" AcceptsReturn="True"
                                      TextWrapping="NoWrap" FontFamily="Cascadia Mono" FontSize="12"
+                                     IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
                                      Background="#0B1018" BorderThickness="0"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                     CopyingToClipboard="CopyPreviewSelection"
                                      AutomationProperties.AutomationId="FilePreviewText"
                                      AutomationProperties.Name="文件预览"/>
-                        </ScrollViewer>
                         <TextBlock Grid.Row="3" x:Name="FilePreviewNote" FontSize="11" Foreground="#8A99B0"
                                    TextWrapping="Wrap" AutomationProperties.AutomationId="FilePreviewNote"/>
                     </Grid>

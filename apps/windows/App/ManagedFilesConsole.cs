@@ -196,7 +196,8 @@ public sealed partial class MainWindow
     /// <summary>Previews and starts a managed batch for the selection captured when the button
     /// was pressed. Direction, endpoints, both directories and the entries are frozen here and
     /// never re-derived from the focused pane, selection or path boxes after an await.</summary>
-    private async Task StartParallelTransfer(TerminalPane tab, bool upload, TerminalFileEntry[] entries)
+    private async Task StartParallelTransfer(TerminalPane tab, bool upload, TerminalFileEntry[] entries,
+        FileDragSnapshot? drag)
     {
         if (closed || managedPlanBusy || tab.Files.Working || FileApi(tab) == null ||
             client is not { } source || !ReferenceEquals(tab.Source, source)) return;
@@ -214,6 +215,8 @@ public sealed partial class MainWindow
         managedPlanBusy = true;
         try
         {
+            string sourceDirectory = upload ? tab.Files.Local.Path : tab.Files.Remote.Path;
+            string destinationDirectory = upload ? tab.Files.Remote.Path : tab.Files.Local.Path;
             Guid revision = HostRevision();
             string daemonInstance = DaemonInstanceLabel(source);
             HostProxy[] proxies;
@@ -224,6 +227,7 @@ public sealed partial class MainWindow
                 return;
             }
             if (closed || !ReferenceEquals(client, source)) return;
+            RequireFileDrag(tab, drag);
             var route = SharedHostRoute.Create(tab.Host.Name, inventory?.Hosts ?? [], proxies);
             if (route == null)
             {
@@ -234,8 +238,6 @@ public sealed partial class MainWindow
             var local = ManagedFileEndpoint.Local;
             var sourceEndpoint = upload ? local : remote;
             var destination = upload ? remote : local;
-            string sourceDirectory = upload ? tab.Files.Local.Path : tab.Files.Remote.Path;
-            string destinationDirectory = upload ? tab.Files.Remote.Path : tab.Files.Local.Path;
             var batchSource = new ManagedFileBatchSource(sourceEndpoint, sourceDirectory, entries, revision,
                 daemonInstance);
             ReportFileStatus(tab, $"正在准备{(upload ? "上传" : "下载")}计划…");
@@ -251,7 +253,8 @@ public sealed partial class MainWindow
                 return;
             }
             if (closed || !ReferenceEquals(client, source)) return;
-            await PreviewManagedBatch(plan, source, tab);
+            RequireFileDrag(tab, drag);
+            await PreviewManagedBatch(plan, source, tab, drag);
         }
         finally { managedPlanBusy = false; }
     }
@@ -553,13 +556,13 @@ public sealed partial class MainWindow
 
     // Build only the visible page. Selections are keyed by the original transfer id,
     // so changing pages cannot reset decisions or change which file they refer to.
-    private static void AddReplacementChoices(StackPanel fields, ManagedFileUnit[] conflicts,
-        HashSet<Guid> approved)
+    private static void AddFileReplacementChoices<T>(StackPanel fields, (T Id, string Name)[] conflicts,
+        HashSet<T> approved, string prefix) where T : notnull
     {
         const int pageSize = 10;
         int page = 0, pages = (conflicts.Length + pageSize - 1) / pageSize;
         var label = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
-        AutomationProperties.SetAutomationId(label, "ManagedBatchReplacements");
+        AutomationProperties.SetAutomationId(label, $"{prefix}BatchReplacements");
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         var list = new StackPanel();
         fields.Children.Add(label);
@@ -577,10 +580,10 @@ public sealed partial class MainWindow
             label.Text = $"同名文件 {conflicts.Length} 个，勾选覆盖 {approved.Count} 个，跳过 {conflicts.Length - approved.Count} 个" +
                 (pages > 1 ? $"（第 {page + 1}/{pages} 页）" : "");
         }
-        var all = ActionButton("全部覆盖", "ManagedReplaceAll");
-        var none = ActionButton("全部跳过", "ManagedSkipAll");
-        var previous = ActionButton("上一页", "ManagedReplacePrevious");
-        var next = ActionButton("下一页", "ManagedReplaceNext");
+        var all = ActionButton("全部覆盖", $"{prefix}ReplaceAll");
+        var none = ActionButton("全部跳过", $"{prefix}SkipAll");
+        var previous = ActionButton("上一页", $"{prefix}ReplacePrevious");
+        var next = ActionButton("下一页", $"{prefix}ReplaceNext");
         all.Click += (_, _) =>
         {
             approved.UnionWith(conflicts.Select(file => file.Id));
@@ -600,11 +603,11 @@ public sealed partial class MainWindow
                 var file = conflicts[i];
                 var box = new CheckBox
                 {
-                    Content = new TextBlock { Text = file.RelativePath, TextWrapping = TextWrapping.Wrap },
+                    Content = new TextBlock { Text = file.Name, TextWrapping = TextWrapping.Wrap },
                     IsChecked = approved.Contains(file.Id), HorizontalAlignment = HorizontalAlignment.Stretch
                 };
-                AutomationProperties.SetName(box, file.RelativePath);
-                AutomationProperties.SetAutomationId(box, $"ManagedReplace_{i}");
+                AutomationProperties.SetName(box, file.Name);
+                AutomationProperties.SetAutomationId(box, $"{prefix}Replace_{i}");
                 box.Checked += (_, _) => { approved.Add(file.Id); UpdateCount(); };
                 box.Unchecked += (_, _) => { approved.Remove(file.Id); UpdateCount(); };
                 list.Children.Add(box);
@@ -617,7 +620,8 @@ public sealed partial class MainWindow
     /// <summary>Shows the frozen plan (source → destination, counts, every replaced file and the
     /// 1–3 concurrency picker) and only dispatches after the confirmation. Directories were
     /// already checked for conflicts; nothing is created or sent while the dialog is open.</summary>
-    private async Task PreviewManagedBatch(ManagedFileBatchPlan plan, DaemonClient source, TerminalPane tab)
+    private async Task PreviewManagedBatch(ManagedFileBatchPlan plan, DaemonClient source, TerminalPane tab,
+        FileDragSnapshot? drag = null)
     {
         if (closed || !ReferenceEquals(client, source)) return;
         if (!source.Supports("sftp.managed_transfers"))
@@ -649,7 +653,9 @@ public sealed partial class MainWindow
         var fields = new StackPanel { Spacing = 8 };
         fields.Children.Add(summary);
         fields.Children.Add(concurrencyBox);
-        if (replacements.Length > 0) AddReplacementChoices(fields, replacements, approved);
+        if (replacements.Length > 0)
+            AddFileReplacementChoices(fields, replacements.Select(file => (file.Id, file.RelativePath)).ToArray(),
+                approved, "Managed");
         var host = new WindowManagedBatchHost(this, source, plan.Revision);
         ManagedFileBatchRun? started = null;
         try
@@ -657,11 +663,13 @@ public sealed partial class MainWindow
             bool accepted = await EditDialog(plan.Title, replacements.Length > 0 ? "确认覆盖并开始" : "开始批次",
                 fields, async () =>
                 {
+                    RequireFileDrag(tab, drag);
                     if (closed || !ReferenceEquals(client, source) || !host.IsRevisionCurrent(plan.Revision))
                         throw new IOException("服务实例或配置已变化，请重新预览。");
                     var selected = plan.WithReplacements(approved);
                     int concurrency = Math.Clamp(concurrencyBox.SelectedIndex + 1, 1, 3);
                     await host.VerifyRoutesAsync(plan.Routes, plan.Revision, CancellationToken.None);
+                    RequireFileDrag(tab, drag);
                     if (!host.Available || !host.IsRevisionCurrent(plan.Revision))
                         throw new IOException("服务实例或配置已变化，请重新预览。");
                     started = managedBatches.CreateAndStart(selected, concurrency, host);
