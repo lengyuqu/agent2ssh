@@ -1480,6 +1480,7 @@ async fn exec_ssh_core_impl(
         .source
         .clone()
         .unwrap_or_else(|| source_from_env("core"));
+    let snapshot = snapshot.or_else(|| BATCH_SFTP_CONFIG.try_with(Clone::clone).ok());
     let resolved = match snapshot.as_ref() {
         Some(config) => config
             .hosts
@@ -3329,6 +3330,19 @@ where
     .map(|(result, ())| result)
 }
 
+tokio::task_local! {
+    static BATCH_SFTP_CONFIG: std::sync::Arc<crate::types::AppConfig>;
+}
+
+/// Bind one batch item's SFTP connection to the configuration validated before
+/// the handler runs. The daemon checks the live configuration again after authorization.
+pub async fn with_sftp_batch_config<T>(
+    config: std::sync::Arc<crate::types::AppConfig>,
+    operation: impl std::future::Future<Output = T>,
+) -> T {
+    BATCH_SFTP_CONFIG.scope(config, operation).await
+}
+
 async fn sftp_dir_operation_with_value_core<F, T>(
     host_name: &str,
     path: &str,
@@ -4790,7 +4804,16 @@ pub async fn sftp_file_operation_core(
         .unwrap_or(&request.path)
         .to_owned();
     let host_name = request.host.clone();
-    let endpoint = resolve_host(&host_name)?;
+    let endpoint = match BATCH_SFTP_CONFIG.try_with(|config| {
+        config
+            .hosts
+            .iter()
+            .find(|host| host.name == host_name)
+            .cloned()
+    }) {
+        Ok(host) => host.ok_or_else(|| anyhow!("unknown host profile: {host_name}"))?,
+        Err(_) => resolve_host(&host_name)?,
+    };
     let endpoint_key = (
         endpoint.host,
         endpoint.port.unwrap_or(22),

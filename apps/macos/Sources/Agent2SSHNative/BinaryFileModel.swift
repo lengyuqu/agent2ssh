@@ -31,7 +31,14 @@ protocol BinaryFileTransport {
     func target(host: String, path: String) throws -> RemoteEditorTarget
     func isCurrent(_ target: RemoteEditorTarget) -> Bool
     func read(_ target: RemoteEditorTarget) async throws -> BinaryFileSnapshot
+    func readPage(_ target: RemoteEditorTarget, selection: BinaryFileRange) async throws -> BinaryFileReadPage
     func write(_ operation: BinaryFileWrite, content: BinaryFileContent) async throws -> BinaryFileSnapshot
+}
+
+extension BinaryFileTransport {
+    func readPage(_ target: RemoteEditorTarget, selection: BinaryFileRange) async throws -> BinaryFileReadPage {
+        throw DaemonError(message: L("此操作暂不可用。请刷新本地服务。"))
+    }
 }
 
 @MainActor
@@ -50,6 +57,10 @@ struct WorkspaceBinaryFileTransport: BinaryFileTransport {
         try await BinaryFileIO.read(target, workspace: workspace)
     }
 
+    func readPage(_ target: RemoteEditorTarget, selection: BinaryFileRange) async throws -> BinaryFileReadPage {
+        try await BinaryFileIO.readPage(target, selection: selection, workspace: workspace)
+    }
+
     func write(_ operation: BinaryFileWrite, content: BinaryFileContent) async throws -> BinaryFileSnapshot {
         try await BinaryFileIO.write(operation, content: content, workspace: workspace)
     }
@@ -62,6 +73,17 @@ final class BinaryFileModel {
     var path = "" { didSet { if !samePath(path, oldValue) { targetEdited() } } }
     var mode = BinaryFileWriteMode.create { didSet { preview = nil } }
     var input = "" { didSet { preview = nil } }
+    var rangeKind = BinaryFileRangeKind.bytes { didSet { if rangeKind != oldValue { clearPage() } } }
+    var rangeOffset = "0"
+    var rangeStartLine = "1"
+    var rangeLineCount = "100"
+    var rangeTailBytes = "8192"
+    var rangeBudget = "32768"
+    private(set) var page: BinaryFileReadPage?
+    private(set) var pageText: BinaryFilePageText?
+    private var pageTarget: RemoteEditorTarget?
+    private var pageRange: BinaryFileRange?
+    private var priorRanges: [BinaryFileRange] = []
     private(set) var snapshot: BinaryFileSnapshot?
     private(set) var preview: BinaryFilePreview?
     private(set) var uncertain: BinaryFilePreview?
@@ -87,6 +109,7 @@ final class BinaryFileModel {
     }
 
     private func targetEdited() {
+        clearPage()
         snapshot = nil
         preview = nil
         if uncertain == nil { message = nil; hasError = false }
@@ -95,6 +118,7 @@ final class BinaryFileModel {
     func read() async {
         guard !busy, uncertain == nil else { return }
         cancelPreview()
+        clearPage()
         snapshot = nil
         busy = true
         defer { busy = false }
@@ -108,6 +132,105 @@ final class BinaryFileModel {
             report(L("已读取完整文件。"))
         } catch {
             report(error)
+        }
+    }
+
+    var draftRange: BinaryFileRange? {
+        guard let budget = Int(rangeBudget), (1...BinaryFileRange.maxReadBytes).contains(budget) else { return nil }
+        switch rangeKind {
+        case .bytes:
+            guard let offset = UInt64(rangeOffset), offset <= UInt64.max - UInt64(budget) else { return nil }
+            return .init(kind: .bytes, start: offset, count: budget, budget: budget)
+        case .lines:
+            guard let start = UInt64(rangeStartLine), start > 0,
+                  let count = Int(rangeLineCount), count > 0 else { return nil }
+            return .init(kind: .lines, start: start, count: count, budget: budget)
+        case .tailLines:
+            guard let count = Int(rangeLineCount), count > 0 else { return nil }
+            return .init(kind: .tailLines, start: 0, count: count, budget: budget)
+        case .tailBytes:
+            guard let count = Int(rangeTailBytes), count > 0 else { return nil }
+            return .init(kind: .tailBytes, start: 0, count: count, budget: budget)
+        }
+    }
+
+    private var currentPageTarget: RemoteEditorTarget? {
+        guard let target = pageTarget, host == target.host, samePath(path, target.path),
+              transport.isCurrent(target) else { return nil }
+        return target
+    }
+
+    var hasCurrentPage: Bool { page != nil && currentPageTarget != nil }
+    var canReadPreviousPage: Bool { hasCurrentPage && !priorRanges.isEmpty }
+    var nextRange: BinaryFileRange? {
+        guard hasCurrentPage, let page else { return nil }
+        return pageRange?.next(after: page)
+    }
+
+    private func clearPage() {
+        pageTarget = nil
+        pageRange = nil
+        page = nil
+        pageText = nil
+        priorRanges = []
+    }
+
+    func readSegment() async {
+        guard !busy, uncertain == nil, preview == nil, let selection = draftRange else { return }
+        clearPage()
+        do {
+            let target = try transport.target(host: host, path: path)
+            await loadPage(selection, target: target)
+        } catch {
+            report(error)
+        }
+    }
+
+    func refreshPage() async {
+        guard !busy, let selection = pageRange, let target = currentPageTarget else { return }
+        await loadPage(selection, target: target)
+    }
+
+    func readNextPage() async {
+        guard !busy, let selection = nextRange, let target = currentPageTarget,
+              let previousRange = pageRange, let previous = page else { return }
+        if await loadPage(selection, target: target, following: previous) {
+            priorRanges.append(previousRange)
+        }
+    }
+
+    func readPreviousPage() async {
+        guard !busy, let selection = priorRanges.last, let target = currentPageTarget else { return }
+        if await loadPage(selection, target: target) { _ = priorRanges.popLast() }
+    }
+
+    @discardableResult private func loadPage(_ selection: BinaryFileRange, target: RemoteEditorTarget,
+                                              following previous: BinaryFileReadPage? = nil) async -> Bool {
+        guard uncertain == nil, preview == nil else { return false }
+        snapshot = nil
+        busy = true
+        defer { busy = false }
+        do {
+            guard transport.isCurrent(target) else { throw staleTarget }
+            let result = try await transport.readPage(target, selection: selection)
+            guard host == target.host, samePath(path, target.path), transport.isCurrent(target) else {
+                throw staleTarget
+            }
+            if let previous, !result.follows(previous) {
+                clearPage()
+                throw DaemonError(message: L("文件已变化或分段不连续，请重新读取。"))
+            }
+            let carry = previous == nil ? Data() : pageText?.carry ?? Data()
+            pageTarget = target
+            pageRange = selection
+            page = result
+            pageText = result.text(carry: carry)
+            message = nil
+            hasError = false
+            return true
+        } catch {
+            report(error)
+            return false
         }
     }
 
@@ -149,6 +272,7 @@ final class BinaryFileModel {
         defer { busy = false }
         do {
             snapshot = try await transport.write(prepared.operation, content: prepared.input)
+            clearPage()
             input = ""
             report(L("写入已完成，服务端已核对完整文件。"))
         } catch let error as DaemonError where error.kind == .resultUnknown {

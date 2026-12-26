@@ -177,6 +177,75 @@ macro_rules! dispatch {
     }};
 }
 
+tokio::task_local! {
+    static BOUND_ITEM: (String, agent2ssh::route_binding::ExpectedRoute);
+}
+
+fn load_bound_config(
+    host: &str,
+    route: &agent2ssh::route_binding::ExpectedRoute,
+) -> Result<Arc<agent2ssh::types::AppConfig>, Failure> {
+    let config = load_config().map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody::coded("route_unavailable", error)),
+        )
+    })?;
+    agent2ssh::route_binding::validate_routes(
+        &config,
+        &[host.to_owned()],
+        std::slice::from_ref(route),
+    )
+    .map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            Json(ErrorBody::coded(
+                "route_changed",
+                format!("batch item route changed; no SFTP operation dispatched ({error:#})"),
+            )),
+        )
+    })?;
+    Ok(Arc::new(config))
+}
+
+/// Runs after policy and approval, before the handler can open an SFTP channel.
+pub(super) fn recheck_authorized_route(host: &str) -> Result<(), Failure> {
+    BOUND_ITEM
+        .try_with(|(expected_host, expected)| {
+            if expected_host != host {
+                return Err(invalid("bound batch item host changed"));
+            }
+            load_bound_config(host, expected).map(|_| ())
+        })
+        .unwrap_or(Ok(()))
+}
+
+async fn execute_bound_item(
+    s: &AppState,
+    auth: &AuthContext,
+    host: &str,
+    operation: &str,
+    value: Value,
+) -> Result<Value, Failure> {
+    // The specialized content handlers already verify and freeze their own route.
+    if !matches!(operation, "read" | "write") {
+        if let Some(expected) = value.get("expected_route").filter(|route| !route.is_null()) {
+            let route = serde_json::from_value(expected.clone()).map_err(invalid)?;
+            let config = load_bound_config(host, &route)?;
+            return BOUND_ITEM
+                .scope(
+                    (host.to_owned(), route),
+                    agent2ssh::core::with_sftp_batch_config(
+                        config,
+                        execute_item(s, auth, operation, value),
+                    ),
+                )
+                .await;
+        }
+    }
+    execute_item(s, auth, operation, value).await
+}
+
 async fn execute_item(
     s: &AppState,
     auth: &AuthContext,
@@ -289,7 +358,7 @@ async fn run(s: AppState, auth: AuthContext, body: BatchBody, batch: Arc<BatchRe
             )));
             agent2ssh::store::with_exec_audit_context(
                 context,
-                execute_item(&s, &auth, &operation, value),
+                execute_bound_item(&s, &auth, host, &operation, value),
             )
             .await
         }

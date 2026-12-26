@@ -32,6 +32,7 @@ struct ConsoleActions {
     /// it stays reachable in focus mode, where the terminal toolbar is folded.
     let openPalette: () -> Void
     let openBinaryFile: () -> Void
+    let openOrderedSFTPBatch: () -> Void
     /// PM17. The system menu reaches it so broadcast stays usable in focus
     /// mode, where the terminal toolbar is folded.
     let openBroadcast: () -> Void
@@ -142,6 +143,7 @@ struct ConsoleCommands: Commands {
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .accessibilityIdentifier("menu-open-palette")
             Button(L("Base64 文件…")) { actions?.openBinaryFile() }
+            Button(L("有序文件批处理…")) { actions?.openOrderedSFTPBatch() }
                 .accessibilityIdentifier("menu-open-binary-file")
             Divider()
             Button(L("执行命令…")) { actions?.openExecution() }

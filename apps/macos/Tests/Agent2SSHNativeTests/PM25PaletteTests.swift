@@ -89,7 +89,7 @@ struct PM25PaletteTests {
         for command in commands {
             switch command.destination {
             case .approval, .hostLocate, .hostConnect, .selectSession, .openExecution, .openPlaybooks,
-                 .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .binaryFile, .executionForm, .jobs, .session, .openBroadcast,
+                 .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .binaryFile, .orderedSFTPBatch, .executionForm, .jobs, .session, .openBroadcast,
                  .insertSnippet, .searchHosts, .toggleSidebar, .toggleApprovals, .layoutPalette,
                  .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .approvalReview, .remoteServices:
                 break
@@ -323,7 +323,7 @@ struct PM25PaletteTests {
             "ssh_sftp_read": .binaryFile(.read, host: "api-prod"),
             "ssh_sftp_write": .binaryFile(.write, host: "api-prod"),
             "ssh_sftp_file": .openFiles,
-            "ssh_sftp_batch": .openFiles,
+            "ssh_sftp_batch": .orderedSFTPBatch(host: "api-prod"),
             "ssh_transfer": .jobs(.transfer),
             "ssh_forward_control": .activity(.tunnels),
             "ssh_session_usage": .session(.occupancy),
@@ -393,7 +393,7 @@ struct PM25PaletteTests {
         #expect(rows["ssh_playbook_status"]?.isEnabled == true)
         #expect(rows["ssh_session_usage"]?.isEnabled == true)
         #expect(rows["ssh_transfer"]?.isEnabled == true)
-        #expect(rows["ssh_sftp_batch"]?.availability.reason?.contains("终端窗格") == true)
+        #expect(rows["ssh_sftp_batch"]?.availability.reason?.contains("sftp.batch.bound_route") == true)
         #expect(rows["ssh_sftp_read"]?.availability.reason?.contains("sftp.content") == true)
         #expect(rows["ssh_snippet_run"]?.isEnabled == true)
         #expect(rows["ssh_snippet_run"]?.destination == .settings(.snippets))

@@ -52,13 +52,17 @@ struct BinaryFileWindow: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 13) {
                 Text(L("Base64 文件")).font(.title2.weight(.semibold))
-                Text(L("通过当前本地服务完整读取或写入 SSH 文件，最多 5 MiB。"))
+                Text(L("浏览 SSH 文件的字节、行与日志。读写完整文件的上限为 5 MiB。"))
                     .font(.subheadline).foregroundStyle(.secondary)
                 targetFields
                 if let reason = availability.reason {
                     Label(reason, systemImage: "exclamationmark.circle")
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("binary-file-unavailable")
+                }
+                if model.entry == .read {
+                    BinaryFileReadControls(model: model, hasTarget: hasTarget)
+                        .disabled(editLocked)
                 }
                 if model.entry == .write {
                     Divider()
