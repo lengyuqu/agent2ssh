@@ -2,11 +2,13 @@ import AppKit
 import SwiftUI
 
 /// Settings → 外观 (PM26). Language, interface theme, terminal palette and
-/// terminal font size. All four apply immediately through AppearancePreferences
+/// terminal font and size. All apply immediately through AppearancePreferences
 /// and persist in their own document; layout preferences are never touched.
 struct AppearanceSettingsView: View {
     let workspace: Workspace
     @State private var prefs = AppearancePreferences.shared
+    @State private var fonts: [TerminalFont] = []
+    @State private var choosingFont = false
 
     private var languageBinding: Binding<AppearanceLanguage> {
         Binding(get: { prefs.language }, set: { prefs.setLanguage($0) })
@@ -33,6 +35,7 @@ struct AppearanceSettingsView: View {
             }
             .padding(18)
         }
+        .onAppear { fonts = TerminalFont.installed() }
         .background(.background)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("appearance-settings")
@@ -108,21 +111,57 @@ struct AppearanceSettingsView: View {
         }
     }
 
-    // MARK: Terminal font size
+    // MARK: Terminal font
+
+    private var fontTitle: String {
+        guard let id = prefs.terminalFontID else { return L("系统等宽字体") }
+        return fonts.first(where: { $0.id == id })?.name ?? L("系统等宽字体")
+    }
+
+    private var fontPicker: some View {
+        let installed = fonts
+        return HStack {
+            Text(L("终端字体")).font(.callout.weight(.medium))
+            Spacer()
+            Button {
+                choosingFont = true
+            } label: {
+                HStack {
+                    Text(fontTitle)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }
+            }
+            .accessibilityIdentifier("appearance-font")
+            .popover(isPresented: $choosingFont) {
+                TerminalFontPicker(fonts: installed, selection: prefs.terminalFontID) { id in
+                    prefs.setTerminalFontID(id)
+                    choosingFont = false
+                }
+            }
+        }
+    }
 
     private var terminalFontSection: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                Label(L("终端字号"), systemImage: "textformat.size").font(.callout.weight(.medium))
-                Picker(L("终端字号"), selection: fontSizeBinding) {
-                    ForEach(AppearanceLimits.fontSizes, id: \.self) { size in
-                        Text("\(size) pt").tag(size)
-                    }
+                fontPicker
+                if let id = prefs.terminalFontID, !fonts.contains(where: { $0.id == id }) {
+                    Text(L("所选字体不可用，已使用系统等宽字体。"))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .accessibilityIdentifier("appearance-font-size")
-                Text(L("当前 \(prefs.terminalFontSize) pt。切换后立即重新计算终端网格并通过现有连接通知远端调整 PTY 大小；不会重连 SSH、不会重建 PTY、不会清除回滚历史或终止正在运行的命令。录制回放同步使用该字号。"))
+                HStack {
+                    Text(L("终端字号")).font(.callout.weight(.medium))
+                    Spacer()
+                    Picker(L("终端字号"), selection: fontSizeBinding) {
+                        ForEach(AppearanceLimits.fontSizes, id: \.self) { size in
+                            Text("\(size) pt").tag(size)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityIdentifier("appearance-font-size")
+                }
+                Text(L("字体与字号即时应用于终端和回放。网格变化时自动调整远端终端大小。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("appearance-font-note")
@@ -136,47 +175,27 @@ struct AppearanceSettingsView: View {
     private var terminalPaletteSection: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                Label(L("终端配色"), systemImage: "paintpalette").font(.callout.weight(.medium))
-                Picker(L("终端配色"), selection: paletteBinding) {
-                    ForEach(TerminalPaletteChoice.allCases) { choice in
-                        Text(choice.title).tag(choice)
+                HStack {
+                    Text(L("终端配色")).font(.callout.weight(.medium))
+                    Spacer()
+                    Picker(L("终端配色"), selection: paletteBinding) {
+                        ForEach(TerminalPaletteChoice.allCases) { choice in
+                            Text(choice.title).tag(choice)
+                        }
                     }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .accessibilityIdentifier("appearance-terminal-palette")
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .accessibilityIdentifier("appearance-terminal-palette")
-                palettePreview
-                Text(L("配色只改变终端和回放的本机显示，不修改终端字节流，不影响复制内容与审计内容；高对比模式会提高前景与背景的对比度。"))
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                TerminalSample()
+                    .frame(height: 82)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(L("终端配色预览"))
+                    .accessibilityIdentifier("appearance-palette-preview")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private var palettePreview: some View {
-        let systemDark = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let resolved = TerminalPalette.resolve(prefs.terminalPalette, systemIsDark: systemDark)
-        return HStack(spacing: 8) {
-            ForEach(previewSamples, id: \.name) { sample in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("$ \(sample.name)").font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(Color(nsColor: resolved.adjustedForeground(
-                            NSColor(paletteRGB: sample.rgb), against: resolved.backgroundNSColor)))
-                }
-                .padding(.horizontal, 6).padding(.vertical, 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(nsColor: resolved.backgroundNSColor), in: RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(L("终端配色预览"))
-        .accessibilityIdentifier("appearance-palette-preview")
-    }
-
-    private var previewSamples: [(name: String, rgb: (r: UInt8, g: UInt8, b: UInt8))] {
-        [("ok", (80, 200, 120)), ("warn", (230, 180, 60)), ("error", (235, 90, 90))]
     }
 
     private var footer: some View {
@@ -192,4 +211,58 @@ struct AppearanceSettingsView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
+}
+
+private struct TerminalFontPicker: View {
+    let fonts: [TerminalFont]
+    let selection: String?
+    let select: (String?) -> Void
+    @State private var query = ""
+
+    var body: some View {
+        VStack(spacing: 8) {
+            TextField(L("搜索等宽字体"), text: $query)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("appearance-font-search")
+            ScrollView {
+                VStack(spacing: 2) {
+                    option(nil, name: L("系统等宽字体"))
+                    ForEach(fonts.filter { $0.matches(query) }) { font in
+                        option(font.id, name: font.name)
+                    }
+                }
+            }
+            .frame(height: 230)
+        }
+        .padding(12)
+        .frame(width: 290)
+    }
+
+    private func option(_ id: String?, name: String) -> some View {
+        Button { select(id) } label: {
+            HStack {
+                Text(name)
+                Spacer()
+                if selection == id { Image(systemName: "checkmark") }
+            }
+            .padding(6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("appearance-font-\(id ?? "system")")
+    }
+}
+
+/// A read-only VT sample. The replay view observes the same appearance changes
+/// as a live pane, including changes to the display backing scale.
+private struct TerminalSample: NSViewRepresentable {
+    func makeNSView(context: Context) -> ReplayTerminalView {
+        let view = ReplayTerminalView(cols: 60, rows: 3)
+        view.feed(Data(("\u{1b}[1;32m$\u{1b}[0m  echo  中文  🙂  e\u{301}\r\n" +
+            "\u{1b}[31mred  \u{1b}[33myellow  \u{1b}[34mblue  \u{1b}[3;35mitalic\u{1b}[0m\r\n" +
+            "\u{1b}[7m  0123456789  \u{1b}[0m  ────  ").utf8))
+        return view
+    }
+
+    func updateNSView(_ nsView: ReplayTerminalView, context: Context) {}
 }

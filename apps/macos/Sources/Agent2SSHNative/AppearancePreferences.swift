@@ -57,9 +57,18 @@ enum AppearanceTheme: String, Codable, CaseIterable, Identifiable, Sendable {
 enum TerminalPaletteChoice: String, Codable, CaseIterable, Identifiable, Sendable {
     case system, dark, light, highContrast = "high-contrast"
 
+    case githubDark = "github-dark", tokyoNight = "tokyo-night", dracula, nord
+    case solarizedLight = "solarized-light", amber
+
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .githubDark: "GitHub Dark"
+        case .tokyoNight: "Tokyo Night"
+        case .dracula: "Dracula"
+        case .nord: "Nord"
+        case .solarizedLight: "Solarized Light"
+        case .amber: "Amber"
         case .system: L("跟随系统")
         case .dark: L("深色")
         case .light: L("浅色")
@@ -78,19 +87,27 @@ struct TerminalPalette: Equatable, Sendable {
     let selectionBackground: (r: UInt8, g: UInt8, b: UInt8)
     let selectionForeground: (r: UInt8, g: UInt8, b: UInt8)
 
+    let ansi: [UInt32]
+
     static func == (lhs: TerminalPalette, rhs: TerminalPalette) -> Bool {
         lhs.background == rhs.background && lhs.foreground == rhs.foreground
             && lhs.cursor == rhs.cursor && lhs.selectionBackground == rhs.selectionBackground
-            && lhs.selectionForeground == rhs.selectionForeground
+            && lhs.selectionForeground == rhs.selectionForeground && lhs.ansi == rhs.ansi
     }
 
-    /// Resolves `.system` from the current macOS appearance. The four schemes
+    /// Resolves `.system` from the current macOS appearance. The built-in schemes
     /// stay readable in both light and dark windows: dark uses a deep neutral
     /// background and bright text; light uses a near-white background and dark
     /// text; high contrast uses pure black/white with a strong cursor and
     /// selection.
     static func resolve(_ choice: TerminalPaletteChoice, systemIsDark: Bool) -> TerminalPalette {
         switch choice {
+        case .githubDark: return .githubDark
+        case .tokyoNight: return .tokyoNight
+        case .dracula: return .dracula
+        case .nord: return .nord
+        case .solarizedLight: return .solarizedLight
+        case .amber: return .amber
         case .system:
             return systemIsDark ? .dark : .light
         case .dark:
@@ -102,18 +119,84 @@ struct TerminalPalette: Equatable, Sendable {
         }
     }
 
+    typealias RGB = (r: UInt8, g: UInt8, b: UInt8)
+
+    static func rgb(_ hex: UInt32) -> RGB {
+        (UInt8(truncatingIfNeeded: hex >> 16), UInt8(truncatingIfNeeded: hex >> 8),
+         UInt8(truncatingIfNeeded: hex))
+    }
+
+    private init(background: UInt32, foreground: UInt32, cursor: UInt32,
+                 selectionBackground: UInt32, selectionForeground: UInt32, ansi: [UInt32] = []) {
+        self.background = Self.rgb(background)
+        self.foreground = Self.rgb(foreground)
+        self.cursor = Self.rgb(cursor)
+        self.selectionBackground = Self.rgb(selectionBackground)
+        self.selectionForeground = Self.rgb(selectionForeground)
+        self.ansi = ansi
+    }
+
     static let dark = TerminalPalette(
-        background: (14, 17, 21), foreground: (224, 230, 240), cursor: (110, 200, 255),
-        selectionBackground: (46, 92, 140), selectionForeground: (255, 255, 255))
+        background: 0x0e1115, foreground: 0xe0e6f0, cursor: 0x6ec8ff,
+        selectionBackground: 0x2e5c8c, selectionForeground: 0xffffff)
     static let light = TerminalPalette(
-        background: (248, 249, 250), foreground: (28, 32, 38), cursor: (20, 92, 170),
-        selectionBackground: (180, 210, 245), selectionForeground: (12, 16, 22))
+        background: 0xf8f9fa, foreground: 0x1c2026, cursor: 0x145caa,
+        selectionBackground: 0xb4d2f5, selectionForeground: 0x0c1016)
     static let highContrastDark = TerminalPalette(
-        background: (0, 0, 0), foreground: (255, 255, 255), cursor: (255, 230, 0),
-        selectionBackground: (255, 230, 0), selectionForeground: (0, 0, 0))
+        background: 0x000000, foreground: 0xffffff, cursor: 0xffe600,
+        selectionBackground: 0xffe600, selectionForeground: 0x000000)
     static let highContrastLight = TerminalPalette(
-        background: (255, 255, 255), foreground: (0, 0, 0), cursor: (0, 0, 140),
-        selectionBackground: (0, 40, 140), selectionForeground: (255, 255, 255))
+        background: 0xffffff, foreground: 0x000000, cursor: 0x00008c,
+        selectionBackground: 0x00288c, selectionForeground: 0xffffff)
+
+    // Match the named desktop presets in src/terminalThemes.ts, in SGR order.
+    static let githubDark = TerminalPalette(
+        background: 0x0d1117, foreground: 0xc9d1d9, cursor: 0x58a6ff,
+        selectionBackground: 0x264f78, selectionForeground: 0xffffff,
+        ansi: [
+            0x484f58, 0xff7b72, 0x3fb950, 0xd29922, 0x58a6ff, 0xbc8cff, 0x39c5cf, 0xb1bac4,
+            0x6e7681, 0xffa198, 0x56d364, 0xe3b341, 0x79c0ff, 0xd2a8ff, 0x56d4dd, 0xf0f6fc
+        ])
+
+    static let tokyoNight = TerminalPalette(
+        background: 0x1a1b26, foreground: 0xc0caf5, cursor: 0xc0caf5,
+        selectionBackground: 0x33467c, selectionForeground: 0xffffff,
+        ansi: [
+            0x15161e, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xa9b1d6,
+            0x414868, 0xff899d, 0x9fe044, 0xfaba4a, 0x8db0ff, 0xc7a9ff, 0xa4daff, 0xc0caf5
+        ])
+
+    static let dracula = TerminalPalette(
+        background: 0x282a36, foreground: 0xf8f8f2, cursor: 0xf8f8f2,
+        selectionBackground: 0x44475a, selectionForeground: 0xffffff,
+        ansi: [
+            0x21222c, 0xff5555, 0x50fa7b, 0xf1fa8c, 0x8be9fd, 0xff79c6, 0x8be9fd, 0xf8f8f2,
+            0x6272a4, 0xff6e6e, 0x69ff94, 0xffffa5, 0xd6acff, 0xff92df, 0xa4ffff, 0xffffff
+        ])
+
+    static let nord = TerminalPalette(
+        background: 0x2e3440, foreground: 0xd8dee9, cursor: 0x88c0d0,
+        selectionBackground: 0x4c566a, selectionForeground: 0xeceff4,
+        ansi: [
+            0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0,
+            0x4c566a, 0xd06f79, 0xb1d196, 0xf0d399, 0x8fbcbb, 0xc895bf, 0x8fbcbb, 0xeceff4
+        ])
+
+    static let solarizedLight = TerminalPalette(
+        background: 0xfdf6e3, foreground: 0x586e75, cursor: 0x268bd2,
+        selectionBackground: 0xd7e8ed, selectionForeground: 0x073642,
+        ansi: [
+            0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
+            0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3
+        ])
+
+    static let amber = TerminalPalette(
+        background: 0x15110b, foreground: 0xffd7a3, cursor: 0xffb86c,
+        selectionBackground: 0x5f3d1f, selectionForeground: 0xfff4df,
+        ansi: [
+            0x22180f, 0xff6b5f, 0x8bd66b, 0xf6c177, 0x7fb4ca, 0xd98fd9, 0x72d6c9, 0xffd7a3,
+            0x7a5b3a, 0xff8b7f, 0xa6e989, 0xffd08a, 0x9ccfd8, 0xe8a2e8, 0x92eadf, 0xfff4df
+        ])
 }
 
 enum AppearanceLimits {
@@ -133,22 +216,24 @@ struct AppearanceDocument: Codable, Equatable, Sendable {
     var theme: AppearanceTheme
     var terminalPalette: TerminalPaletteChoice
     var terminalFontSize: Int
+    var terminalFontID: String?
 
     static let fresh = AppearanceDocument(
         version: currentVersion, language: .system, theme: .system,
         terminalPalette: .system, terminalFontSize: AppearanceLimits.defaultFontSize)
 
     private enum CodingKeys: String, CodingKey {
-        case version, language, theme, terminalPalette, terminalFontSize
+        case version, language, theme, terminalPalette, terminalFontSize, terminalFontID
     }
 
     init(version: Int, language: AppearanceLanguage, theme: AppearanceTheme,
-         terminalPalette: TerminalPaletteChoice, terminalFontSize: Int) {
+         terminalPalette: TerminalPaletteChoice, terminalFontSize: Int, terminalFontID: String? = nil) {
         self.version = version
         self.language = language
         self.theme = theme
         self.terminalPalette = terminalPalette
         self.terminalFontSize = terminalFontSize
+        self.terminalFontID = terminalFontID
     }
 
     /// Unknown enum values and out-of-range font sizes fall back individually,
@@ -165,6 +250,10 @@ struct AppearanceDocument: Codable, Equatable, Sendable {
         terminalPalette = TerminalPaletteChoice(rawValue: rawPalette) ?? .system
         let rawSize = (try? container.decode(Int.self, forKey: .terminalFontSize)) ?? AppearanceLimits.defaultFontSize
         terminalFontSize = AppearanceLimits.clampFontSize(rawSize)
+        if let id = try? container.decode(String.self, forKey: .terminalFontID),
+           !id.isEmpty, id.utf8.count <= 255, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
+            terminalFontID = id
+        }
     }
 }
 
@@ -176,7 +265,14 @@ protocol AppearanceStorage: AnyObject {
 
 @MainActor
 final class UserDefaultsAppearanceStorage: AppearanceStorage {
-    static let suiteName = "Agent2SSHNative.appearance"
+    // Keep the original domain for the shipped app. A separately identified
+    // bundle (e.g. a fixture) must never share the installed app's settings.
+    static let suiteName: String = {
+        guard let id = Bundle.main.bundleIdentifier, id != "org.agent2ssh.native-poc" else {
+            return "Agent2SSHNative.appearance"
+        }
+        return id + ".appearance"
+    }()
     private let defaults: UserDefaults
     private let key: String
 
@@ -203,7 +299,7 @@ enum AppearancePersistenceState: Equatable, Sendable {
 }
 
 extension Notification.Name {
-    /// Posted after any language, theme, palette or font-size change. SwiftUI
+    /// Posted after any language, theme, palette, font or font-size change. SwiftUI
     /// views observe `AppearancePreferences.shared` directly; AppKit views
     /// (terminal glyphs, window titles, menus) listen for this.
     static let appearancePreferencesChanged = Notification.Name("agent2ssh.appearance.changed")
@@ -237,6 +333,7 @@ final class AppearancePreferences {
     private(set) var theme: AppearanceTheme
     private(set) var terminalPalette: TerminalPaletteChoice
     private(set) var terminalFontSize: Int
+    private(set) var terminalFontID: String?
     private(set) var state: AppearancePersistenceState = .saved
 
     @ObservationIgnored private let storage: any AppearanceStorage
@@ -245,6 +342,7 @@ final class AppearancePreferences {
 
     deinit {
         appearanceObservation?.invalidate()
+        DistributedNotificationCenter.default().removeObserver(self)
     }
 
     init(storage: (any AppearanceStorage)? = nil,
@@ -269,6 +367,7 @@ final class AppearancePreferences {
         theme = loaded.theme
         terminalPalette = loaded.terminalPalette
         terminalFontSize = loaded.terminalFontSize
+        terminalFontID = loaded.terminalFontID
         if publishesSnapshot { Localization.shared.setSnapshotLanguage(loaded.language.resolved) }
     }
 
@@ -298,6 +397,16 @@ final class AppearancePreferences {
         commit()
     }
 
+    func setTerminalFontID(_ next: String?) {
+        guard terminalFontID != next else { return }
+        terminalFontID = next
+        commit()
+    }
+
+    func terminalMetrics(scale: CGFloat = 1) -> TerminalMetrics {
+        TerminalMetrics(size: terminalFontSize, fontID: terminalFontID, scale: scale)
+    }
+
     /// Out-of-range sizes are clamped; the stored document only ever holds
     /// 13...16. Returns the value actually kept.
     @discardableResult
@@ -314,6 +423,7 @@ final class AppearancePreferences {
         theme = .system
         terminalPalette = .system
         terminalFontSize = AppearanceLimits.defaultFontSize
+        terminalFontID = nil
         commit()
         applyToApplication()
     }
@@ -332,6 +442,10 @@ final class AppearancePreferences {
 
     func startObservingSystemAppearance() {
         guard appearanceObservation == nil, let app = NSApp else { return }
+        // A forced interface appearance masks the system change in NSApp.
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(systemThemeChanged),
+            name: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil)
         appearanceObservation = app.observe(\.effectiveAppearance, options: [.old, .new]) { [weak self] _, change in
             let oldName = change.oldValue?.bestMatch(from: [.darkAqua, .aqua])
             let newName = change.newValue?.bestMatch(from: [.darkAqua, .aqua])
@@ -342,9 +456,12 @@ final class AppearancePreferences {
         }
     }
 
+    @objc private func systemThemeChanged() {
+        if theme != .system { handleSystemAppearanceChange() }
+    }
+
     func handleSystemAppearanceChange() {
-        guard theme == .system,
-              terminalPalette == .system || terminalPalette == .highContrast else { return }
+        guard terminalPalette == .system || terminalPalette == .highContrast else { return }
         NotificationCenter.default.post(name: .appearancePreferencesChanged, object: self)
     }
 
@@ -352,6 +469,8 @@ final class AppearancePreferences {
         let dark: Bool
         if let systemIsDark {
             dark = systemIsDark
+        } else if theme != .system {
+            dark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
         } else {
             let match = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
             dark = match == .darkAqua
@@ -362,7 +481,7 @@ final class AppearancePreferences {
     private func commit() {
         let document = AppearanceDocument(
             version: AppearanceDocument.currentVersion, language: language, theme: theme,
-            terminalPalette: terminalPalette, terminalFontSize: terminalFontSize)
+            terminalPalette: terminalPalette, terminalFontSize: terminalFontSize, terminalFontID: terminalFontID)
         do {
             let data = try JSONEncoder().encode(document)
             try storage.write(data)

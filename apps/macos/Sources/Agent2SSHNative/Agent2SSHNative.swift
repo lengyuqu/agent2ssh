@@ -7,45 +7,110 @@ struct Agent2SSHNativeApp: App {
 
     var body: some Scene {
         Window("Agent2SSH Native", id: "main") {
-            MainWindow(workspace: app.workspace)
+            MainWindow(workspace: app.workspace, lifecycle: app)
                 .frame(minWidth: 950, minHeight: 500)
-                .background(WindowCloseHook(workspace: app.workspace))
-                .task { app.workspace.start() }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    app.workspace.refresh()
-                }
+                .background(WindowCloseHook(lifecycle: app))
         }
         .defaultSize(width: 1_190, height: 680)
         .windowStyle(.hiddenTitleBar)
-        .commands { ConsoleCommands() }
-        Settings { SettingsView(workspace: app.workspace) }
+        .commands { ConsoleCommands(lifecycle: app) }
+        Settings { SettingsView(workspace: app.workspace, preferences: app.preferences) }
     }
 }
 
 @MainActor
 final class AppLifecycle: NSObject, NSApplicationDelegate {
     let workspace = Workspace()
+    let preferences = LifecyclePreferences()
+    private let exit = ExitProtection()
+    private var instance: ProfileInstance?
+    private var statusItem: LifecycleStatusItem?
+    private weak var mainWindow: NSWindow?
+    private var started = false
+    var openSettings: (() -> Void)?
+    var showApprovals: (() -> Void)?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        instance = ProfileInstance(directory: preferences.directory) { [weak self] in
+            self?.showMainWindow()
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if instance?.isDuplicate == true {
+            NSApp.terminate(nil)
+            return
+        }
         AppearancePreferences.shared.applyToApplication()
         // Bind the notification centre's delegate before anything can post. The
         // notifier stays off — this only makes the delegate reachable, so a tap
         // on a banner is delivered to this app instead of being dropped.
         workspace.notifier.attach()
+        started = true
+        statusItem = LifecycleStatusItem(lifecycle: self)
+        workspace.start()
+        NativeUpdater.shared.start { [weak self] completion in
+            guard let self else { completion(false); return }
+            self.requestUpdateInstallation(completion)
+        }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_ notification: Notification) { workspace.stop() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if started { workspace.refresh() }
+    }
+
+    func registerMainWindow(_ window: NSWindow) {
+        mainWindow = window
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return false
+    }
+
+    func showMainWindow() {
+        guard let window = mainWindow, !exit.busy else { return }
+        NSApp.unhide(nil)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        window.attachedSheet?.makeKey()
+    }
+
+    func closeMainWindow(_ window: NSWindow) {
+        guard window === mainWindow, !exit.busy else { return }
+        if preferences.keepRunning {
+            window.orderOut(nil)
+        } else {
+            NSApp.terminate(nil)
+        }
+    }
+
+    // Only the main window's close action requests a quit. Child windows
+    // can outlive a hidden main window and close independently.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func requestUpdateInstallation(_ completion: @escaping @MainActor (Bool) -> Void) {
+        exit.requestUpdate(completion) { NSApp.terminate(nil) }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard TerminalClosePrompt.confirm(workspace, quitting: true) else { return .terminateCancel }
-        workspace.tabs.endAll()
-        return .terminateNow
+        exit.confirm { TerminalClosePrompt.confirm(workspace, quitting: true) }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        exit.finish {
+            statusItem?.remove()
+            if started { workspace.stop() }
+            started = false
+        }
     }
 }
 
 struct MainWindow: View {
     @Environment(\.openSettings) private var openSettings
     let workspace: Workspace
+    weak var lifecycle: AppLifecycle?
     /// Injected by the render harness so a test never writes the real
     /// preference domain. The app itself uses the shared instance.
     var injectedLayout: LayoutPreferences?
@@ -118,6 +183,12 @@ struct MainWindow: View {
                 if let injectedLayout { layout = injectedLayout }
                 bindTopologyCallbacks()
                 workspace.dismissCommandPalette = { closeCommandPalette() }
+                lifecycle?.openSettings = { openSettings() }
+                lifecycle?.showApprovals = {
+                    overlays.revealApprovalsOverlayForNavigation(layout: layout,
+                                                                 canDockApproval: canDockApproval,
+                                                                 forceOverlay: !canDockApproval)
+                }
             }
             .onChange(of: commandPaletteOpen, initial: true) { _, open in
                 workspace.isCommandPaletteOpen = open
@@ -246,6 +317,7 @@ struct MainWindow: View {
             // previous instance names an id that now belongs to something else.
             .onChange(of: workspace.notifier.pendingRoute, initial: true) { _, route in
                 guard let route else { return }
+                lifecycle?.showMainWindow()
                 _ = workspace.notifier.takeRoute()
                 locate(route)
             }
@@ -932,7 +1004,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable, Sendable {
 
     var sections: [SettingsSection] {
         switch self {
-        case .generalAppearance: [.appearance, .terminalRules, .notifications]
+        case .generalAppearance: [.lifecycle, .appearance, .terminalRules, .notifications]
         case .connectionSecurity: [.connection, .security, .review, .keys, .groups, .proxies, .trust]
         case .automationSync: [.snippets, .integrations, .configSync, .recordings, .netcatty]
         case .diagnosticsAbout: [.diagnostics, .about]
@@ -942,6 +1014,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable, Sendable {
 
 struct SettingsView: View {
     let workspace: Workspace
+    var preferences: LifecyclePreferences = LifecyclePreferences()
     /// Presents the Netcatty sheet from the import section.
     @State private var netcattyOpen = false
 
@@ -952,7 +1025,7 @@ struct SettingsView: View {
 
     static func isSectionAvailable(_ section: SettingsSection, for workspace: Workspace) -> Bool {
         switch section {
-        case .appearance, .diagnostics, .snippets, .about:
+        case .lifecycle, .appearance, .diagnostics, .snippets, .about:
             return true
         case .configSync, .recordings, .connection, .security, .notifications, .terminalRules:
             return workspace.available
@@ -975,6 +1048,7 @@ struct SettingsView: View {
 
     static func meta(for section: SettingsSection) -> (title: String, icon: String) {
         switch section {
+        case .lifecycle: (L("窗口与后台"), "macwindow")
         case .appearance: (L("外观"), "paintpalette")
         case .terminalRules: (L("终端"), "terminal")
         case .notifications: (L("通知"), "bell.badge")
@@ -1030,6 +1104,8 @@ struct SettingsView: View {
 
     @ViewBuilder private func detailView(for section: SettingsSection) -> some View {
         switch section {
+        case .lifecycle:
+            LifecycleSettingsView(preferences: preferences)
         case .appearance:
             AppearanceSettingsView(workspace: workspace)
         case .diagnostics:

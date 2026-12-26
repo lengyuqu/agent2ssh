@@ -199,3 +199,19 @@ import Testing
     #expect(vt.toggleCommandFold(block.id))
     #expect(vt.frame().grid.contains { $0.map(\.text).joined() == "BODY-A" })
 }
+
+@MainActor @Test func resizingWrappedCommandOutputKeepsTheEndOfTheBlock() throws {
+    let vt = GhosttyTerminalModel(cols: 63, rows: 27, trackCommands: true)
+    let line = String(repeating: "abcdefghij", count: 8)
+    vt.feed("poc> ")
+    vt.acceptedCommandInput(Data("show\r".utf8))
+    vt.feed("show\r\n\(line)\r\npoc> ")
+    let id = try #require(vt.commands.summaries.first?.id)
+    let expected = "poc> show\n" + line
+    #expect(vt.commandBlockText(id) == expected)
+    vt.resize(cols: 53, rows: 23, cellWidth: 19, cellHeight: 42)
+    vt.feed(String(repeating: "scrollback\r\n", count: 40))
+    #expect(vt.commandBlockText(id) == expected)
+    vt.resize(cols: 63, rows: 27, cellWidth: 16, cellHeight: 36)
+    #expect(vt.commandBlockText(id) == expected)
+}

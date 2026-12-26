@@ -3,15 +3,18 @@ import SwiftUI
 
 /// Activity → 容器 (PM21).
 ///
-/// A read-only view over `GET /containers/runtimes` and `GET /containers`.
+/// Discovery is read-only over `GET /containers/runtimes` and `GET /containers`.
 /// Refreshing never starts a service; starting a runtime service is an
 /// explicit, confirmed click on a runtime the daemon reports as installed with
-/// its service down. The copied exec command is only placed on the clipboard —
-/// nothing here executes it or opens an external terminal (F43 is deferred).
+/// its service down. Copying the exec command only writes the clipboard. F43
+/// adds an explicit "Open in Terminal" action (row action and selected-row
+/// details): it snapshots the target and asks the bundled CLI to re-verify it
+/// and request Terminal.app; selecting a row or refreshing never launches it.
 struct ContainersView: View {
     let workspace: Workspace
     @State private var copiedID: String?
     @State private var copiedMessage: String?
+    @State private var selectedID: String?
 
     private var store: ContainerStore { workspace.containers }
 
@@ -83,6 +86,8 @@ struct ContainersView: View {
                     runtimeSection
                     NoticeText(text: store.notice, error: false, identifier: "containers-notice")
                     NoticeText(text: store.actionError, error: true, identifier: "containers-action-error")
+                    NoticeText(text: store.launchNotice, error: false, identifier: "containers-launch-notice")
+                    NoticeText(text: store.launchError, error: true, identifier: "containers-launch-error")
                     NoticeText(text: copiedMessage, error: false, identifier: "containers-copied-notice")
                     listSection
                 }
@@ -294,10 +299,82 @@ struct ContainersView: View {
                 Text(L("运行时：\(store.activeRuntimeTitle)"))
                     .font(.caption2).foregroundStyle(.secondary)
             }
+            if let selected = selectedTarget {
+                detailCard(selected)
+            }
             ForEach(store.filteredContainers) { target in
                 containerRow(target)
             }
         }
+    }
+
+    private var selectedTarget: ContainerDiscoveryTarget? {
+        guard let selectedID else { return nil }
+        return store.filteredContainers.first(where: { $0.id == selectedID })
+    }
+
+    private func openInTerminalButton(_ target: ContainerDiscoveryTarget,
+                                      identifier: String) -> some View {
+        Button {
+            Task { await store.openInTerminal(target) }
+        } label: {
+            if store.launchingTargetID == target.id {
+                HStack(spacing: 4) {
+                    ProgressView().controlSize(.small)
+                    Text(L("正在请求打开…"))
+                }
+            } else {
+                Label(L("在终端中打开"), systemImage: "terminal")
+            }
+        }
+        .disabled(store.launchingTargetID != nil || store.busy != nil)
+        .help(L("请求系统 Terminal.app 打开已核对的容器交互 shell；不通过 /local-exec 捕获执行，也不代表已进入容器"))
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func detailCard(_ target: ContainerDiscoveryTarget) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(L("容器详情")).font(.caption.weight(.semibold))
+                Text(target.containerName).font(.callout.weight(.medium))
+                Text(target.status)
+                    .font(.caption2)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(target.isStopped ? Color.secondary.opacity(0.2) : Color.green.opacity(0.18),
+                                in: Capsule())
+                Spacer()
+                Button(copiedID == target.id ? L("已复制") : L("复制 exec 命令"),
+                       systemImage: copiedID == target.id ? "checkmark" : "doc.on.doc") {
+                    copyExecCommand(target)
+                }
+                .help(L("复制 exec 命令到剪贴板；仅复制文本，不会执行"))
+                .accessibilityIdentifier("containers-detail-copy-\(target.id)")
+                openInTerminalButton(target, identifier: "containers-detail-open-\(target.id)")
+            }
+            Text(L("ID：\(target.containerId) · 镜像：\(target.image)"))
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Text(L("运行时：\(target.platform) · 上下文：\(target.context)")
+                 + (target.namespace.map { L(" · 命名空间：\($0)") } ?? ""))
+                .font(.caption2).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+            Text(target.execCommand)
+                .font(.system(.caption, design: .monospaced))
+                .lineLimit(2)
+                .textSelection(.enabled)
+                .padding(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 4))
+            Text(L("在系统终端中打开只请求 Terminal.app 运行已核对的 exec 命令，和 /local-exec 的捕获执行不同；选中一行或刷新不会触发启动，界面只报告“已请求打开终端”。"))
+                .font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("containers-detail-\(target.id)")
     }
 
     private func containerRow(_ target: ContainerDiscoveryTarget) -> some View {
@@ -316,6 +393,7 @@ struct ContainersView: View {
                 }
                 .help(L("复制 exec 命令到剪贴板；仅复制文本，不会执行"))
                 .accessibilityIdentifier("containers-copy-\(target.id)")
+                openInTerminalButton(target, identifier: "containers-open-\(target.id)")
             }
             Text(L("ID：\(target.containerId) · 镜像：\(target.image)"))
                 .font(.caption).foregroundStyle(.secondary)
@@ -332,12 +410,20 @@ struct ContainersView: View {
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 4))
-            Text(L("仅复制命令；客户端不会自动执行，也不提供在系统终端中打开的入口。"))
+            Text(L("选中一行可查看详情；刷新或选中不会启动终端。复制命令仅写入剪贴板。"))
                 .font(.caption2).foregroundStyle(.tertiary)
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.22), in: RoundedRectangle(cornerRadius: 6))
+        .background(selectedID == target.id
+                    ? Color.accentColor.opacity(0.10)
+                    : Color.secondary.opacity(0.07),
+                    in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6)
+            .stroke(selectedID == target.id ? Color.accentColor.opacity(0.55) : Color.clear,
+                    lineWidth: 1))
+        .contentShape(Rectangle())
+        .onTapGesture { selectedID = target.id }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("containers-row-\(target.id)")
     }
