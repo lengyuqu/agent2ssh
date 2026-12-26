@@ -15,7 +15,9 @@ struct AuditView: View {
     /// at.
     var goToTerminal: (() -> Void)?
     @State private var draft = AuditQuery()
-    @State private var result = ""
+    @State private var localFilters = AuditLocalFilters()
+    @State private var display = AuditDisplay()
+    @State private var sort = AuditSort()
     @State private var startEnabled = false
     @State private var endEnabled = false
     @State private var start = Calendar.current.date(byAdding: .day, value: -1, to: .now) ?? .now
@@ -27,7 +29,6 @@ struct AuditView: View {
     @State private var appliedPrefill: UUID?
     /// Charts are collapsed by default so the list keeps the space it had.
     @State private var chartsExpanded = false
-    @State private var chartRange = AuditStatistics.Range.day
     @State private var copyNotice: String?
     @State private var bulkNotice: String?
     @State private var columns = AuditColumns()
@@ -59,26 +60,32 @@ struct AuditView: View {
 
     private func content(width contentWidth: CGFloat) -> some View {
         let review = workspace.review
-        let rows = AuditSelection.visibleRows(review.audit, resultFilter: result)
+        let filtered = review.audit.filter { localFilters.matches($0) }
+        // The daemon already returns its newest-first order, including ties.
+        let matches = sort == AuditSort() ? filtered : sort.sorted(filtered)
+        let rows = Array(matches.prefix(display.limit))
         let narrow = AuditColumns.isNarrow(width: contentWidth > 0 ? contentWidth : nil)
         let renderedColumns = columns.rendered(width: contentWidth > 0 ? contentWidth : nil)
         return VStack(alignment: .leading, spacing: 0) {
             filters
             Divider()
-            actionsBar(rows: rows, width: contentWidth)
+            actionsBar(rows: rows, matches: matches, width: contentWidth)
             Divider()
-            statusBar(rows: rows)
-            if chartsExpanded { statistics(rows) } else { foldedCharts }
-            if rows.isEmpty, !review.auditLoading {
-                ContentUnavailableView(L("没有符合条件的记录"), systemImage: "doc.text.magnifyingglass")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            statusBar(shown: rows.count, matched: matches.count)
+            if chartsExpanded, let sample = review.auditSampleQuery {
+                statistics(sample)
+            } else {
+                foldedCharts
+            }
+            if rows.isEmpty {
+                emptyState
             } else if renderedColumns.isEmpty {
                 ContentUnavailableView(L("没有可见列。可在「列」中启用或恢复默认。"),
                                        systemImage: "columns")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 columnHeader(renderedColumns, narrow: narrow)
-                List(rows, selection: $selection) { entry in
+                List(rows, selection: selectionBinding(rows)) { entry in
                     auditRow(entry, columns: renderedColumns, narrow: narrow)
                 }
                 .listStyle(.inset).accessibilityIdentifier("audit-list")
@@ -89,12 +96,18 @@ struct AuditView: View {
                         detailID = new.first
                     } else if let current = detailID, !new.contains(current) {
                         let added = new.subtracting(old)
-                        detailID = rows.first(where: { added.contains($0.id) })?.id
-                            ?? rows.first(where: { new.contains($0.id) })?.id
+                        detailID = matches.first(where: { added.contains($0.id) })?.id
+                            ?? matches.first(where: { new.contains($0.id) })?.id
                     }
                 }
-                .onChange(of: rows.map(\.id)) { _, _ in pruneSelection(rows) }
-                if let entry = detailEntry(rows) {
+                if matches.count > rows.count {
+                    Button(L("显示更多（还有 \(matches.count - rows.count) 条）")) { display.loadMore() }
+                        .buttonStyle(.borderless)
+                        .padding(8)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("audit-load-more")
+                }
+                if let entry = detailEntry(matches) {
                     Divider()
                     if let insertion = pendingInsertion {
                         insertionConfirm(insertion)
@@ -105,17 +118,23 @@ struct AuditView: View {
         }
         .background(.background)
         .onAppear {
-            applyPrefillIfNeeded()
-            draft = review.auditQuery
-            startEnabled = draft.since != nil
-            endEnabled = draft.until != nil
-            if let since = draft.since { start = since }
-            if let until = draft.until { end = until }
-            workspace.queryAudit(draft)
+            setDraft(review.auditQuery)
+            if !applyPrefillIfNeeded(), review.auditTime == nil, !review.auditLoading {
+                workspace.queryAudit(draft)
+            }
+        }
+        .onChange(of: prefill?.id) { _, _ in _ = applyPrefillIfNeeded() }
+        .onChange(of: matches.map(\.id)) { _, _ in pruneSelection(matches) }
+        .onChange(of: localFilters) { _, _ in
+            display.reset()
+            bulkNotice = nil
+            exporter.cancelPending(reason: .superseded)
         }
         .onChange(of: workspace.instanceToken) { _, _ in
             exporter.cancelPending(reason: .daemonChanged)
             workspace.auditMaintenance.cancel()
+            localFilters = .init()
+            resetSelection()
         }
         .sheet(item: Binding(get: { workspace.auditMaintenance.plan },
                              set: { if $0 == nil { workspace.auditMaintenance.cancel() } })) { plan in
@@ -126,6 +145,8 @@ struct AuditView: View {
             }, cancel: workspace.auditMaintenance.cancel)
         }
         .onChange(of: review.auditQuery) { _, _ in
+            display.reset()
+            resetSelection()
             exporter.cancelPending(reason: .superseded)
         }
         .onDisappear {
@@ -147,7 +168,32 @@ struct AuditView: View {
         pendingQuery != workspace.review.auditQuery
     }
 
-    private func statusBar(rows: [AuditEntry]) -> some View {
+    private var emptyState: some View {
+        let review = workspace.review
+        let title: String
+        let icon: String
+        if review.auditLoading {
+            title = L("正在查询…")
+            icon = "clock"
+        } else if review.auditError != nil {
+            title = L("审计查询失败")
+            icon = "exclamationmark.triangle"
+        } else if review.auditSampleQuery == nil {
+            title = workspace.available ? L("尚未载入审计记录") : L("daemon 离线，暂无审计快照")
+            icon = "doc.text.magnifyingglass"
+        } else if review.audit.isEmpty {
+            title = L("此时间范围和服务端条件下没有记录")
+            icon = "doc.text.magnifyingglass"
+        } else {
+            title = L("没有符合本地筛选的记录")
+            icon = "line.3.horizontal.decrease.circle"
+        }
+        return ContentUnavailableView(title, systemImage: icon)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier("audit-result-state")
+    }
+
+    private func statusBar(shown: Int, matched: Int) -> some View {
         let review = workspace.review
         return HStack(spacing: 8) {
             if review.auditLoading {
@@ -155,12 +201,13 @@ struct AuditView: View {
                 Text(L("正在查询…"))
             } else if let failure = review.auditError {
                 Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-            } else if !workspace.available {
+            } else if !workspace.available, review.auditSampleQuery != nil {
                 Text(L("daemon 离线，显示上次查询结果"))
-            } else {
-                Text(L("本次查询最多返回 \(AuditQuery.limit) 条 · 已载入 \(review.audit.count) 条 · 显示 \(rows.count) 条"))
-                if review.audit.count >= AuditQuery.limit {
-                    Text(L("已达上限：更早记录未载入，本页不是全量。"))
+            }
+            if review.auditSampleQuery != nil {
+                Text(L("已载入 \(review.audit.count) / \(AuditQuery.limit) · 匹配 \(matched) · 显示 \(shown)"))
+                if review.auditReachedLimit {
+                    Text(L("已达样本上限，可能有更早的匹配项。"))
                         .foregroundStyle(.orange)
                         .accessibilityIdentifier("audit-cap-note")
                 }
@@ -199,14 +246,15 @@ struct AuditView: View {
         .accessibilityIdentifier("audit-columns-menu")
     }
 
-    private func actionsBar(rows: [AuditEntry], width contentWidth: CGFloat) -> some View {
-        let selectedCount = AuditSelection.selectedRows(rows, resultFilter: result, ids: selection).count
-        let allSelected = AuditSelection.allSelected(rows, resultFilter: result, ids: selection)
+    private func actionsBar(rows: [AuditEntry], matches: [AuditEntry], width contentWidth: CGFloat) -> some View {
+        let selected = AuditSelection.selectedRows(matches, resultFilter: "", ids: selection)
+        let allSelected = AuditSelection.allSelected(rows, resultFilter: "", ids: selection)
+        let hiddenCount = selected.count - rows.lazy.filter { selection.contains($0.id) }.count
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
                 columnsMenu
-                Button(allSelected ? L("取消全选") : L("全选当前可见")) {
-                    AuditSelection.toggleAll(&selection, rows: rows, resultFilter: result)
+                Button(allSelected ? L("取消选择当前可见") : L("全选当前可见")) {
+                    AuditSelection.toggleAll(&selection, rows: rows, resultFilter: "")
                     if selection.isEmpty {
                         detailID = nil
                     } else if selection.count == 1 {
@@ -219,10 +267,10 @@ struct AuditView: View {
                 }
                 .disabled(rows.isEmpty)
                 .accessibilityIdentifier("audit-select-all")
-                Button(L("复制所选 JSON")) { copySelectedJSON(rows) }
-                    .disabled(selectedCount == 0)
+                Button(L("复制所选 JSON")) { copySelectedJSON(matches) }
+                    .disabled(selected.isEmpty)
                     .accessibilityIdentifier("audit-copy-selected")
-                exportMenu(rows: rows)
+                exportMenu(rows: rows, matches: matches, selected: selected)
                 AuditMaintenanceMenu(workspace: workspace)
                 if exporter.busy {
                     ProgressView().controlSize(.small)
@@ -230,12 +278,22 @@ struct AuditView: View {
                         .accessibilityIdentifier("audit-export-busy")
                 }
                 Spacer(minLength: 4)
-                Text(L("已选 \(selectedCount) / 可见 \(rows.count) 条（按记录 ID）"))
+                if !selected.isEmpty {
+                    Button(L("清除全部选择")) { resetSelection() }
+                        .accessibilityIdentifier("audit-clear-selection")
+                }
+                Text(L("已选 \(selected.count) 条"))
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("audit-selection-summary")
             }
             .buttonStyle(.borderless).font(.caption)
-            Text(L("已应用的服务端条件：\(AuditAppliedScope.summary(workspace.review.auditQuery))"))
+            if hiddenCount > 0 {
+                Text(L("另有 \(hiddenCount) 条已选记录未显示，复制或导出所选时也会包含。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("audit-selection-hidden")
+            }
+            let query = workspace.review.auditSampleQuery ?? workspace.review.auditQuery
+            Text(L("已应用的服务端条件：\(AuditAppliedScope.summary(query))"))
                 .font(.caption2).foregroundStyle(.secondary)
                 .accessibilityIdentifier("audit-applied-scope")
             if hasUnsubmittedDraft {
@@ -243,12 +301,19 @@ struct AuditView: View {
                     .font(.caption2).foregroundStyle(.orange)
                     .accessibilityIdentifier("audit-draft-note")
             }
-            if !result.isEmpty {
-                Text(L("本地结果筛选：\(ReviewLabels.outcome(result))（仅作用于已载入记录，不是服务端条件）"))
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("audit-result-filter-note")
+            if !localFilters.isEmpty {
+                HStack {
+                    Text(L("本地样本筛选：\(localFilters.summary)"))
+                        .accessibilityIdentifier("audit-result-filter-note")
+                    Button(L("清除本地筛选")) { localFilters = .init() }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("audit-clear-local-filters")
+                }
+                .font(.caption2).foregroundStyle(.secondary)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("audit-local-scope")
             }
-            Text(exportScopeLine(rows: rows))
+            Text(exportSummary(matched: matches.count, shown: rows.count, selected: selected.count))
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("audit-export-scope")
@@ -294,41 +359,29 @@ struct AuditView: View {
         return L("窄窗已自动收起列：\(folded.map(\.title).joined(separator: "、"))（列偏好未改变）")
     }
 
-    private func exportScopeLine(rows: [AuditEntry]) -> String {
-        if !result.isEmpty {
-            return L("导出范围：本地当前可见项 \(rows.count) 条（本地结果筛选「\(ReviewLabels.outcome(result))」生效；daemon 导出无法表达该条件，已禁用）；格式 JSONL / CSV。")
-        }
-        if !workspace.available || workspace.review.auditTime == nil {
-            return L("导出范围：本地当前可见项 \(rows.count) 条（daemon 离线或尚无查询结果）；格式 JSONL / CSV。")
-        }
-        let summary = AuditAppliedScope.summary(workspace.review.auditQuery)
-        return L("导出范围：服务端条件「\(summary)」最多 \(AuditQuery.limit) 条（沿用 daemon 权限与脱敏），或本地当前可见项 \(rows.count) 条；格式 JSONL / CSV。")
+    private func exportSummary(matched: Int, shown: Int, selected: Int) -> String {
+        let scopes = L("导出：全部匹配样本 \(matched) 条 · 表格已显示 \(shown) 条 · 所选 \(selected) 条。沿用审计写入时的脱敏。")
+        return localFilters.isEmpty ? scopes : scopes + L("本地筛选生效，服务端导出已禁用。")
     }
 
-    private func exportMenu(rows: [AuditEntry]) -> some View {
-        let serverEnabled = AuditExportPolicy.serverAllowed(
-            resultFilter: result, online: workspace.available,
-            loaded: workspace.review.auditTime != nil) && !exporter.busy
-        let localEnabled = AuditExportPolicy.localVisibleAllowed(
-            visibleCount: rows.count, busy: exporter.busy)
-        return Menu {
-            Section(L("已应用筛选（由 daemon 生成，最多 \(AuditQuery.limit) 条）")) {
-                ForEach(AuditExportFormat.allCases) { format in
-                    Button(L("导出已应用筛选 · \(format.title)（最多 \(AuditQuery.limit) 条）…")) {
-                        startExport(scope: .server, format: format, rows: rows)
-                    }
-                    .disabled(!serverEnabled)
-                    .accessibilityIdentifier("audit-export-server-\(format.rawValue)")
+    private var serverExportAllowed: Bool {
+        AuditExportPolicy.serverAllowed(filters: localFilters, online: workspace.available,
+                                        loaded: workspace.review.auditSampleQuery != nil)
+            && !workspace.review.auditLoading && !exporter.busy
+    }
+
+    private func exportMenu(rows: [AuditEntry], matches: [AuditEntry], selected: [AuditEntry]) -> some View {
+        Menu {
+            Section(L("服务端重新查询已应用条件（上限 \(AuditQuery.limit) 条）")) {
+                if !localFilters.isEmpty {
+                    Text(L("本地筛选生效，请导出匹配样本。"))
                 }
+                exportButtons(.server, rows: [], enabled: serverExportAllowed, id: "server")
             }
-            Section(L("当前可见项（本地导出，\(rows.count) 条；含本地结果筛选）")) {
-                ForEach(AuditExportFormat.allCases) { format in
-                    Button(L("导出当前可见项 · \(format.title)（\(rows.count) 条，本地）…")) {
-                        startExport(scope: .localVisible, format: format, rows: rows)
-                    }
-                    .disabled(!localEnabled)
-                    .accessibilityIdentifier("audit-export-local-\(format.rawValue)")
-                }
+            Section(L("按本地筛选与表格排序导出")) {
+                exportButtons(.localSample, rows: matches, id: "sample")
+                exportButtons(.localVisible, rows: rows, id: "local")
+                exportButtons(.localSelected, rows: selected, id: "selected")
             }
         } label: {
             Label(L("导出…"), systemImage: "square.and.arrow.up")
@@ -338,23 +391,31 @@ struct AuditView: View {
         .accessibilityIdentifier("audit-export-menu")
     }
 
-    private func startExport(scope: AuditExportScope, format: AuditExportFormat, rows: [AuditEntry]) {
-        guard !exporter.busy else { return }
-        if scope == .server, !AuditExportPolicy.serverAllowed(
-            resultFilter: result, online: workspace.available,
-            loaded: workspace.review.auditTime != nil) { return }
-        if scope == .localVisible, !AuditExportPolicy.localVisibleAllowed(
-            visibleCount: rows.count, busy: exporter.busy) { return }
-        let snapshot = AuditExportSnapshot(scope: scope, query: workspace.review.auditQuery,
-                                           resultFilter: result, format: format)
-        let frozenRows = rows
-        let workspaceRef = workspace
-        let message: String
-        if scope == .server {
-            message = L("服务端导出：\(AuditAppliedScope.summary(workspace.review.auditQuery))；最多 \(AuditExport.limit) 条；\(format.title)；沿用 daemon 权限与脱敏。")
-        } else {
-            message = L("本地导出：当前可见 \(rows.count) 条；\(format.title)。")
+    private func exportButtons(_ scope: AuditExportScope, rows: [AuditEntry], enabled: Bool? = nil, id: String) -> some View {
+        ForEach(AuditExportFormat.allCases) { format in
+            let label = scope == .server ? scope.label : L("\(scope.label)（\(rows.count) 条）")
+            Button(L("导出 \(label) · \(format.title)…")) {
+                startExport(scope: scope, format: format, rows: rows)
+            }
+            .disabled(!(enabled ?? AuditExportPolicy.localAllowed(count: rows.count, busy: exporter.busy)))
+            .accessibilityIdentifier("audit-export-\(id)-\(format.rawValue)")
         }
+    }
+
+    private func startExport(scope: AuditExportScope, format: AuditExportFormat, rows: [AuditEntry]) {
+        guard let query = workspace.review.auditSampleQuery,
+              scope == .server ? serverExportAllowed : AuditExportPolicy.localAllowed(count: rows.count, busy: exporter.busy)
+        else { return }
+        let snapshot = AuditExportSnapshot(scope: scope, query: query, format: format,
+                                           reachedLimit: workspace.review.auditReachedLimit)
+        let workspaceRef = workspace
+        var message = AuditExport.scopeLabel(scope, query: query)
+        if scope != .server {
+            message += L(" · \(rows.count) 条 · 服务端条件 \(AuditAppliedScope.summary(query))")
+            if !localFilters.isEmpty { message += L(" · 本地筛选 \(localFilters.summary)") }
+        }
+        message += L(" · \(format.title) · 沿用审计写入时的脱敏。")
+        if snapshot.reachedLimit { message += L("已达样本上限，可能有更早的匹配项。") }
         let save: @MainActor (String, AuditExportFormat) -> URL? = { suggested, fmt in
             let panel = NSSavePanel()
             panel.title = L("导出审计记录")
@@ -365,17 +426,10 @@ struct AuditView: View {
             panel.isExtensionHidden = false
             return panel.runModal() == .OK ? panel.url : nil
         }
-        exporter.start(
-            snapshot: snapshot,
-            rows: scope == .localVisible ? frozenRows : [],
-            rawByID: workspace.review.auditRaw,
-            instanceToken: workspace.instanceToken,
-            currentInstance: { workspaceRef.instanceToken },
-            savePanel: save,
-            fetchServer: { query, fmt in
-                try await workspaceRef.exportAudit(query, format: fmt)
-            }
-        )
+        exporter.start(snapshot: snapshot, rows: rows, rawByID: workspace.review.auditRaw,
+                       instanceToken: workspace.instanceToken,
+                       currentInstance: { workspaceRef.instanceToken }, savePanel: save,
+                       fetchServer: { query, fmt in try await workspaceRef.exportAudit(query, format: fmt) })
     }
 
     private static func utType(for format: AuditExportFormat) -> UTType {
@@ -386,8 +440,8 @@ struct AuditView: View {
     }
 
     private func copySelectedJSON(_ rows: [AuditEntry]) {
-        let targets = AuditSelection.selectedRows(rows, resultFilter: result, ids: selection)
-        guard let text = AuditSelection.copyJSON(rows: rows, resultFilter: result,
+        let targets = AuditSelection.selectedRows(rows, resultFilter: "", ids: selection)
+        guard let text = AuditSelection.copyJSON(rows: rows, resultFilter: "",
                                                  ids: selection,
                                                  rawByID: workspace.review.auditRaw) else {
             bulkNotice = L("没有可复制的所选记录。")
@@ -396,6 +450,12 @@ struct AuditView: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         bulkNotice = L("已复制所选 \(targets.count) 条记录（JSON，按显示顺序），未执行任何命令。")
+    }
+
+    private func selectionBinding(_ rows: [AuditEntry]) -> Binding<Set<String>> {
+        let visibleIDs = Set(rows.map(\.id))
+        return Binding(get: { selection.intersection(visibleIDs) },
+                       set: { selection = selection.subtracting(visibleIDs).union($0.intersection(visibleIDs)) })
     }
 
     private func detailEntry(_ rows: [AuditEntry]) -> AuditEntry? {
@@ -407,7 +467,7 @@ struct AuditView: View {
     }
 
     private func pruneSelection(_ rows: [AuditEntry]) {
-        let pruned = AuditSelection.prune(selection, rows: rows, resultFilter: result)
+        let pruned = AuditSelection.prune(selection, rows: rows, resultFilter: "")
         if pruned != selection { selection = pruned }
         if let detailID, !pruned.contains(detailID) {
             self.detailID = pruned.count == 1 ? pruned.first : nil
@@ -417,12 +477,23 @@ struct AuditView: View {
     private func columnHeader(_ columns: [AuditColumn], narrow: Bool) -> some View {
         HStack(spacing: 8) {
             ForEach(columns) { column in
-                Text(column.title)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                Button { sort.toggle(column) } label: {
+                    HStack(spacing: 2) {
+                        Text(column.title).lineLimit(1)
+                        if sort.column == column {
+                            Image(systemName: sort.ascending ? "chevron.up" : "chevron.down")
+                        }
+                    }
                     .frame(width: column.width(narrow: narrow), alignment: .leading)
                     .frame(maxWidth: column.prefersFlexibleWidth ? .infinity : nil, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(L("按\(column.title)排序"))
+                .accessibilityValue(sort.column == column ? (sort.ascending ? L("升序") : L("降序")) : "")
+                .accessibilityIdentifier("audit-sort-\(column.rawValue)")
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 4)
@@ -452,7 +523,7 @@ struct AuditView: View {
         case .source:
             Text(entry.source ?? "—").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         case .time:
-            Text(APITime.date(entry.ts)?.formatted(date: .omitted, time: .standard) ?? entry.ts)
+            Text(entry.auditDate?.formatted(date: .abbreviated, time: .shortened) ?? entry.ts)
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         case .command:
             Text(entry.command).font(.system(.callout, design: .monospaced)).lineLimit(2)
@@ -498,10 +569,18 @@ struct AuditView: View {
                     Text(L("全部")).tag("")
                     ForEach(ReviewLabels.auditDecisions, id: \.self) { Text(ReviewLabels.decision($0)).tag($0) }
                 }.accessibilityIdentifier("audit-decision-filter")
-                Picker(L("结果"), selection: $result) {
+                Picker(L("结果"), selection: $localFilters.result) {
                     Text(L("全部")).tag("")
                     ForEach(ReviewLabels.auditResults, id: \.self) { Text(ReviewLabels.outcome($0)).tag($0) }
                 }.accessibilityIdentifier("audit-result-filter")
+                Picker(L("风险"), selection: $localFilters.risk) {
+                    Text(L("全部")).tag("")
+                    ForEach(AuditLocalFilters.riskLevels, id: \.self) { Text(ReviewLabels.risk($0)).tag($0) }
+                }.accessibilityIdentifier("audit-risk-filter")
+                Spacer(minLength: 3)
+            }
+            HStack(spacing: 8) {
+                rangePicker(id: "audit-range")
                 Button(startEnabled || endEnabled ? L("已设时间") : L("时间")) { dateMenu.toggle() }
                     .accessibilityIdentifier("audit-time-filter")
                     .popover(isPresented: $dateMenu) {
@@ -514,32 +593,100 @@ struct AuditView: View {
                         }.padding(16)
                     }
                 Spacer(minLength: 3)
+                Button(L("清除筛选")) { clearFilters() }
+                    .accessibilityIdentifier("audit-clear-filters")
                 Button(L("查询"), action: query).buttonStyle(.borderedProminent)
-                    .disabled(!workspace.available || !validDates)
+                    .disabled(!workspace.available || !pendingQuery.valid)
                     .accessibilityIdentifier("audit-query")
             }
-            if !validDates { Text(L("起始时间须早于结束时间。")).font(.caption).foregroundStyle(.orange) }
+            if !pendingQuery.valid {
+                Text(L("起始时间须在结束时间之前，查询范围最长 30 天。"))
+                    .font(.caption).foregroundStyle(.orange)
+            }
         }.padding(10)
     }
 
-    private var validDates: Bool { !startEnabled || !endEnabled || start <= end }
+    private func rangePicker(id: String) -> some View {
+        Picker(L("审计范围"), selection: Binding<AuditStatistics.Range?>(get: {
+            let current = workspace.review.auditQuery
+            return current.hasCustomDates ? nil : current.range
+        }, set: { range in
+            guard let range else { return }
+            var requested = workspace.review.auditQuery
+            requested.range = range
+            requested.since = nil
+            requested.until = nil
+            // Keep unfinished text edits. Range applies immediately to the
+            // current query, independently of the draft fields.
+            draft.range = range
+            startEnabled = false
+            endEnabled = false
+            submit(requested)
+        })) {
+            ForEach(AuditStatistics.Range.allCases) { Text($0.title).tag(Optional($0)) }
+            if workspace.review.auditQuery.hasCustomDates {
+                Text(L("自定义日期")).tag(nil as AuditStatistics.Range?)
+            }
+        }
+        .pickerStyle(.segmented).labelsHidden().font(.caption).fixedSize()
+        .disabled(!workspace.available)
+        .accessibilityIdentifier(id)
+    }
 
-    private func applyPrefillIfNeeded() {
-        guard let prefill, appliedPrefill != prefill.id else { return }
+    private func setDraft(_ query: AuditQuery) {
+        draft = query
+        startEnabled = query.since != nil
+        endEnabled = query.until != nil
+        start = query.since ?? Date.now.addingTimeInterval(-AuditStatistics.Range.day.seconds)
+        end = query.until ?? .now
+    }
+
+    @discardableResult
+    private func applyPrefillIfNeeded() -> Bool {
+        guard let prefill, appliedPrefill != prefill.id else { return false }
         appliedPrefill = prefill.id
-        draft.host = prefill.host
-        draft.agent = prefill.source ?? ""
+        let query = AuditQuery(host: prefill.host, agent: prefill.source ?? "")
+        localFilters = .init()
+        setDraft(query)
         consumePrefill()
+        submit(query)
+        return true
+    }
+
+    private func clearFilters() {
+        localFilters = .init()
+        setDraft(AuditQuery())
         query()
     }
 
-    private func query() {
-        draft.since = startEnabled ? start : nil
-        draft.until = endEnabled ? end : nil
+    private func resetSelection() {
         selection.removeAll()
         detailID = nil
+        pendingInsertion = nil
         bulkNotice = nil
-        workspace.queryAudit(draft)
+    }
+
+    private func query() {
+        let requested = pendingQuery
+        guard requested.valid else { return }
+        draft = requested
+        submit(requested)
+    }
+
+    private func submit(_ requested: AuditQuery) {
+        localFilters.replaceServerScope(from: workspace.review.auditQuery, to: requested)
+        resetSelection()
+        display.reset()
+        exporter.cancelPending(reason: .superseded)
+        workspace.queryAudit(requested)
+    }
+
+    private var pageSizePicker: some View {
+        Picker(L("每批显示"), selection: Binding(get: { display.size }, set: { display.setSize($0) })) {
+            ForEach(AuditDisplay.sizes, id: \.self) { Text($0.formatted()).tag($0) }
+        }
+        .fixedSize().font(.caption)
+        .accessibilityIdentifier("audit-page-size")
     }
 
     // MARK: - Statistics
@@ -552,46 +699,56 @@ struct AuditView: View {
                 Label(L("统计图表"), systemImage: "chart.bar")
             }
             .buttonStyle(.borderless).font(.caption)
+            .disabled(workspace.review.auditSampleQuery == nil)
             .accessibilityIdentifier("audit-charts-open")
             Spacer()
+            pageSizePicker
         }
         .padding(.horizontal, 10).padding(.vertical, 4)
     }
 
-    /// Charts aggregate the rows the list is showing — the same snapshot, so the
-    /// two can never disagree about what was counted.
-    private func statistics(_ rows: [AuditEntry]) -> some View {
-        let stats = AuditStatistics.compute(rows: rows, range: chartRange, limit: AuditQuery.limit)
+    private func statistics(_ sample: AuditQuery) -> some View {
+        let review = workspace.review
+        let stats = AuditStatistics.compute(rows: review.audit, range: sample.range, limit: AuditQuery.limit,
+                                            now: sample.until ?? .now, since: sample.since, filters: localFilters,
+                                            loadedCount: review.auditReceivedCount)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(L("统计")).font(.caption.weight(.semibold))
-                Picker("", selection: $chartRange) {
-                    ForEach(AuditStatistics.Range.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().font(.caption).frame(maxWidth: 220)
-                .accessibilityIdentifier("audit-chart-range")
+                rangePicker(id: "audit-chart-range")
                 Spacer()
+                pageSizePicker
                 Button { chartsExpanded = false } label: {
                     Image(systemName: "chevron.up")
                 }
                 .buttonStyle(.borderless).font(.caption)
                 .accessibilityIdentifier("audit-charts-close")
             }
-            // The sample statement is part of the chart area, not a tooltip: a
-            // 50-row slice must never read as a 30-day total.
             Text(stats.sampleNote)
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("audit-chart-sample")
-            if stats.isEmpty {
-                Text(L("没有可统计的记录。"))
+            if !localFilters.risk.isEmpty || localFilters.source != nil || localFilters.host != nil {
+                Text(L("风险、来源和主机图表各自保留同类选项，趋势与列表应用全部本地筛选。"))
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if stats.isEmpty || stats.matched == 0 {
+                Text(stats.isEmpty ? L("没有可统计的记录。") : L("当前筛选没有匹配的趋势记录。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("audit-chart-empty")
-            } else {
-                trendChart(stats)
+            }
+            if !stats.isEmpty {
+                if !stats.buckets.isEmpty { trendChart(stats) }
                 HStack(alignment: .top, spacing: 12) {
-                    sliceChart(L("风险等级"), stats.risks, id: "audit-chart-risk")
-                    sliceChart(L("请求来源"), stats.sources, id: "audit-chart-source")
+                    sliceChart(L("风险等级"), stats.risks, selected: localFilters.risk,
+                               label: ReviewLabels.risk, id: "audit-chart-risk") { risk in
+                        localFilters.risk = localFilters.risk == risk ? "" : risk
+                    }
+                    sliceChart(L("请求来源"), stats.sources, selected: localFilters.source,
+                               label: AuditLocalFilters.sourceLabel, id: "audit-chart-source") { source in
+                        localFilters.source = localFilters.source == source ? nil : source
+                    }
                 }
                 heatChart(stats)
             }
@@ -611,7 +768,7 @@ struct AuditView: View {
                 HStack(alignment: .bottom, spacing: 1) {
                     ForEach(stats.buckets) { bucket in
                         RoundedRectangle(cornerRadius: 1)
-                            .fill(Color.accentColor.opacity(0.75))
+                            .fill(bucket.count == 0 ? Color.clear : Color.accentColor.opacity(0.75))
                             .frame(width: max(1, slot - 1),
                                    height: max(2, CGFloat(bucket.count) / CGFloat(peak) * 44))
                             .help(L("\(bucket.start.formatted(date: .abbreviated, time: .shortened)) · \(bucket.count) 条"))
@@ -624,63 +781,100 @@ struct AuditView: View {
         .accessibilityIdentifier("audit-chart-trend")
     }
 
-    private func sliceChart(_ title: String, _ slices: [AuditStatistics.Slice], id: String) -> some View {
-        let peak = max(1, slices.map(\.count).max() ?? 1)
+    private func sliceChart(_ title: String, _ slices: [AuditStatistics.Slice], selected: String?,
+                            label: @escaping (String) -> String, id: String, select: @escaping (String) -> Void) -> some View {
+        let peak = max(1, slices.first?.count ?? 1)
+        let shown: [AuditStatistics.Slice]
+        if let current = slices.dropFirst(5).first(where: { $0.label == selected }) {
+            shown = Array(slices.prefix(4)) + [current]
+        } else {
+            shown = Array(slices.prefix(5))
+        }
         return VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption2).foregroundStyle(.secondary)
-            if slices.isEmpty {
-                Text(L("无")).font(.caption2).foregroundStyle(.tertiary)
-            } else {
-                ForEach(slices.prefix(5)) { slice in
+            if slices.isEmpty { Text(L("无")).font(.caption2).foregroundStyle(.tertiary) }
+            ForEach(shown) { slice in
+                let active = selected == slice.label
+                Button { select(slice.label) } label: {
                     HStack(spacing: 4) {
-                        Text(slice.label).font(.caption2).frame(width: 56, alignment: .leading)
+                        Text(label(slice.label)).font(.caption2).frame(width: 72, alignment: .leading)
                             .lineLimit(1).truncationMode(.tail)
                         GeometryReader { geometry in
                             RoundedRectangle(cornerRadius: 1)
-                                .fill(Color.accentColor.opacity(0.65))
+                                .fill(Color.accentColor.opacity(active ? 1 : 0.6))
                                 .frame(width: max(2, geometry.size.width * CGFloat(slice.count) / CGFloat(peak)),
                                        height: 9)
                         }
                         .frame(height: 9)
                         Text(slice.count.formatted()).font(.caption2).monospacedDigit()
                     }
+                    .padding(2)
+                    .background(active ? Color.accentColor.opacity(0.12) : Color.clear)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .accessibilityIdentifier("\(id)-\(slice.label.isEmpty ? "unknown" : slice.label)")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
     }
 
-    /// Host × hour-of-day. Rows are hosts, columns are the 24 hours, so a
-    /// multi-host sample stays readable by scrolling.
     private func heatChart(_ stats: AuditStatistics) -> some View {
         let peak = max(1, stats.heat.map(\.count).max() ?? 1)
+        let byHost = Dictionary(grouping: stats.heat, by: \.host)
         return VStack(alignment: .leading, spacing: 2) {
             Text(L("主机 × 小时（本机时区）")).font(.caption2).foregroundStyle(.secondary)
-            ScrollView([.horizontal]) {
+            ScrollView([.horizontal, .vertical]) {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(stats.hosts, id: \.self) { host in
-                        HStack(spacing: 1) {
-                            Text(host).font(.caption2).frame(width: 62, alignment: .leading)
-                                .lineLimit(1).truncationMode(.tail)
+                    HStack(spacing: 2) {
+                        Color.clear.frame(width: 94, height: 12)
+                        ForEach(0..<24, id: \.self) { hour in
+                            Text(hour.isMultiple(of: 3) ? String(hour) : "")
+                                .font(.system(size: 8)).foregroundStyle(.secondary)
+                                .frame(width: 12)
+                        }
+                    }
+                    ForEach(stats.hosts.prefix(8), id: \.self) { host in
+                        let active = localFilters.host == host
+                        let hours = Dictionary(uniqueKeysWithValues: (byHost[host] ?? []).map { ($0.hour, $0.count) })
+                        HStack(spacing: 2) {
+                            Button { toggleChartHost(host) } label: {
+                                Text(host).font(.caption2).frame(width: 94, alignment: .leading)
+                                    .lineLimit(1).truncationMode(.tail)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                            .accessibilityIdentifier("audit-chart-host-\(host)")
                             ForEach(0..<24, id: \.self) { hour in
-                                let count = stats.heat.first {
-                                    $0.host == host && $0.hour == hour
-                                }?.count ?? 0
-                                Rectangle()
-                                    .fill(count == 0
-                                          ? Color.secondary.opacity(0.10)
-                                          : Color.accentColor.opacity(0.25 + 0.75 * Double(count) / Double(peak)))
-                                    .frame(width: 9, height: 9)
-                                    .help(L("\(host) \(hour):00 · \(count) 条"))
+                                let count = hours[hour, default: 0]
+                                let label = L("\(host) \(hour):00 · \(count) 条")
+                                Button { toggleChartHost(host) } label: {
+                                    Rectangle()
+                                        .fill(count == 0
+                                              ? Color.secondary.opacity(0.10)
+                                              : Color.accentColor.opacity(0.25 + 0.75 * Double(count) / Double(peak)))
+                                        .frame(width: 12, height: 12)
+                                }
+                                .buttonStyle(.plain)
+                                .help(label)
+                                .accessibilityLabel(label)
+                                .accessibilityIdentifier("audit-chart-host-\(host)-hour-\(hour)")
                             }
                         }
+                        .background(active ? Color.accentColor.opacity(0.12) : Color.clear)
                     }
                 }
             }
             .frame(maxHeight: 90)
         }
         .accessibilityIdentifier("audit-chart-heat")
+    }
+
+    private func toggleChartHost(_ host: String) {
+        localFilters.host = localFilters.host == host ? nil : host
     }
 
     // MARK: - Detail actions

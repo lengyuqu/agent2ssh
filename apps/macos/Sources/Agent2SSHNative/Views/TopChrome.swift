@@ -41,6 +41,7 @@ struct TopChrome: View {
     let toggleSidebar: () -> Void
     let toggleApprovals: () -> Void
     let leaveFocus: () -> Void
+    var openMcpOperations: () -> Void = {}
     @State private var gatePopoverOpen = false
 
     private var mode: LayoutMode { layout.mode }
@@ -70,6 +71,18 @@ struct TopChrome: View {
             // mode and every fold state, which is the only way "you are in full"
             // can be true of a window whose sidebar and footer are both folded.
             if workspace.approvalMode.showsFullWarning { fullModeBadge }
+            Button(action: openMcpOperations) {
+                HStack(spacing: 4) {
+                    Image(systemName: "puzzlepiece.extension")
+                    if density != .compact { Text(L("MCP 工具")) }
+                }
+                .font(.system(size: 12))
+                .fixedSize()
+            }
+            .buttonStyle(.plain)
+            .help(L("浏览 MCP 操作目录"))
+            .accessibilityLabel(L("浏览 MCP 操作目录"))
+            .accessibilityIdentifier("mcp-operations-open")
             approvalsButton
             modeButton
             if mode == .focus { exitFocusButton }

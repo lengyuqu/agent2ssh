@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import SwiftUI
 
-enum ExecutionMode: String, CaseIterable, Identifiable {
+enum ExecutionMode: String, CaseIterable, Identifiable, Sendable {
     case single
     case batch
     case ping
@@ -300,6 +300,8 @@ final class ExecutionModel {
 
     // Single target and draft.
     private(set) var singleTarget: SingleTarget = .local
+    private(set) var sshOnly = false
+    @ObservationIgnored private var sshRoute: ((String) -> RemoteEditorRoutePayload?)?
     /// The daemon's local environments, as last read. PM16.
     ///
     /// Held on the model because the picker and the validation both consult it:
@@ -382,6 +384,12 @@ final class ExecutionModel {
     /// Later refreshes arrive through Workspace.refreshLocalEnvironments().
     convenience init(workspace: Workspace) {
         self.init(service: workspace, hosts: workspace.hosts, groups: workspace.hostGroups)
+        sshOnly = workspace.remoteServiceName != nil
+        if sshOnly {
+            sshRoute = { [weak workspace] host in
+                workspace?.sharedHostRoute(host).map(RemoteEditorRoutePayload.init)
+            }
+        }
         if workspace.localEnvironmentsLoaded { adopt(workspace.localEnvironments) }
     }
 
@@ -433,6 +441,7 @@ final class ExecutionModel {
     }
 
     var singleValidationError: String? {
+        if sshOnly && singleTarget.isLocal { return L("请选择远程主机") }
         if singleCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return L("请输入要执行的命令。")
         }
@@ -511,7 +520,7 @@ final class ExecutionModel {
     }
 
     func setMode(_ next: ExecutionMode) {
-        guard mode != next else { return }
+        guard mode != next, !(sshOnly && next == .ping) else { return }
         mode = next
         singleFormError = nil
         batchFormError = nil
@@ -524,7 +533,7 @@ final class ExecutionModel {
     func setTagFilter(_ value: String?) { tagFilter = value }
 
     func setSingleTarget(_ target: SingleTarget) {
-        guard singleTarget != target else { return }
+        guard singleTarget != target, !(sshOnly && target.isLocal) else { return }
         singleTarget = target
         if singleRun?.phase.isActive != true { singleRun = nil }
         singleFormError = nil
@@ -1056,6 +1065,10 @@ final class ExecutionModel {
         guard let host = singleTarget.hostField else {
             throw ValidationError(L("所选目标无法映射为可执行的主机 id。"))
         }
+        let route = sshRoute?(host)
+        if sshOnly && route == nil {
+            throw ValidationError(L("远程主机路由不可用。请刷新服务并重新选择主机。"))
+        }
         return ExecutionRequest(
             host: host,
             command: singleCommand,
@@ -1066,13 +1079,18 @@ final class ExecutionModel {
             reason: Self.parsedOptional(reasonText),
             changeId: Self.parsedOptional(changeIdText),
             sideEffect: Self.parsedOptional(sideEffectText),
-            source: "native"
+            source: "native",
+            expectedRoute: route
         )
     }
 
     func makeBatchRequest() throws -> ExecMultiRequest {
         if let error = batchValidationError { throw ValidationError(error) }
         let targets = selectedBatchTargets
+        let routes = sshOnly ? targets.compactMap { sshRoute?($0) } : nil
+        if let routes, routes.count != targets.count {
+            throw ValidationError(L("远程主机路由不可用。请刷新服务并重新选择主机。"))
+        }
         let strategy = ExecutionStrategy(
             concurrency: try Self.parseNonNegative(concurrencyText, label: L("并发数")),
             maxFailures: try Self.parseNonNegative(maxFailuresText, label: L("最大失败数")),
@@ -1088,7 +1106,8 @@ final class ExecutionModel {
             strategy: strategy.isEmpty ? nil : strategy,
             reason: Self.parsedOptional(reasonText),
             changeId: Self.parsedOptional(changeIdText),
-            source: "native"
+            source: "native",
+            expectedRoutes: routes
         )
     }
 
@@ -1501,6 +1520,11 @@ final class ExecutionCoordinator {
             }
         }
         showWindow()
+    }
+
+    func launchForm(mode: ExecutionMode, host: String?) {
+        launch(host: host)
+        model?.setMode(mode)
     }
 
     func showWindow() {

@@ -102,19 +102,29 @@ struct TerminalFileAPI: TerminalFileTransport {
     /// request is always gated by the instance that will answer it.
     let capabilities: Set<String>
 
+    var remoteHost: String? = nil
+
     var supportsPreview: Bool { capabilities.contains("sftp.terminal.read") }
     var supportsResume: Bool { capabilities.contains("sftp.terminal.resume") }
 
     private var route: String { "/sftp/terminal/\(terminal.uuidString)" }
-    private func transferRoute(_ id: UUID) -> String { "\(route)/transfers/\(id.uuidString)" }
+    private func scoped(_ path: String) -> String {
+        guard let remoteHost else { return path }
+        return path + "?host=" + DaemonSettings.pathSegment(remoteHost)
+    }
+
+    private func transferRoute(_ id: UUID) -> String { scoped("\(route)/transfers/\(id.uuidString)") }
 
     func list(_ path: String) async throws -> FileListing {
-        try await daemon.post(FileListing.self, route, body: FileRequest(operation: .list, path: path),
+        try await daemon.post(FileListing.self, scoped(route), body: FileRequest(operation: .list, path: path),
                               revision: revision, timeout: 900)
     }
 
     func run(_ request: FileRequest) async throws -> FileResult {
-        let result = try await daemon.post(FileResult.self, route, body: request, revision: revision,
+        if remoteHost != nil, request.operation == .upload || request.operation == .download {
+            return try await transferClientBytes(request)
+        }
+        let result = try await daemon.post(FileResult.self, scoped(route), body: request, revision: revision,
                                            timeout: request.transferId == nil ? 900 : 3_600)
         guard result.ok else { throw DaemonError(message: L("daemon 未确认文件操作。"), kind: .resultUnknown) }
         return result
@@ -124,11 +134,19 @@ struct TerminalFileAPI: TerminalFileTransport {
     /// written and no second SSH connection is opened.
     func read(_ path: String, maxBytes: UInt64) async throws -> FileReadResult {
         let result = try await daemon.post(
-            FileReadResult.self, route,
+            FileReadResult.self, scoped(route),
             body: FileRequest(operation: .read, path: path, maxBytes: maxBytes),
             revision: revision, timeout: 900)
         guard result.ok else { throw DaemonError(message: L("daemon 未确认预览请求。"), kind: .resultUnknown) }
         return result
+    }
+
+    private func transferClientBytes(_ request: FileRequest) async throws -> FileResult {
+        let exchange = try await RemoteClientFile(request)
+        try Task.checkCancellation()
+        let reply = try await daemon.post(RemoteClientFile.Reply.self, scoped(route + "/client-bytes"),
+                                          body: exchange.payload, revision: revision, timeout: 3_600)
+        return try await exchange.finish(reply)
     }
 
     func progress(_ id: UUID) async throws -> FileProgress {

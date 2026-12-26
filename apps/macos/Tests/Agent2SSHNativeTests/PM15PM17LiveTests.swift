@@ -693,7 +693,8 @@ struct PM15PM17LiveTests {
             #expect(store.reads[sessionID] == nil)
 
             // Production SessionStore.write: raw input is exactly line + "\n".
-            let line = "echo FIVE_'SENTINEL'"
+            resetCounter()
+            let line = "printf 'written\\n' >> '\(counterURL.path)'; printf '%s%s\\n' 'FIVE_' 'SENTINEL'"
             let outcome = await store.write(sessionID, line: line)
             guard case .success = outcome else {
                 Issue.record("逐行写入失败：\(outcome)")
@@ -704,12 +705,14 @@ struct PM15PM17LiveTests {
             let requestBody = try #require(bodies.first)
             let bodyObject = try #require(
                 try JSONSerialization.jsonObject(with: Data(requestBody.utf8)) as? [String: Any])
-            #expect(Set(bodyObject.keys) == ["input"])
+            #expect(Set(bodyObject.keys) == ["input", "source"])
+            #expect(bodyObject["source"] as? String == "native")
             let rawInput = try #require(bodyObject["input"] as? String)
             #expect(rawInput == line + "\n", "原始输入只有一个行结束符且不修剪命令")
             #expect(rawInput.unicodeScalars.filter { $0 == "\n" }.count == 1)
             #expect(!rawInput.unicodeScalars.contains("\r"))
 
+            try await waitFor("command reached the remote shell") { self.counterLines().contains("written") }
             let (readStatus, firstRead) = try await httpJSON(
                 "GET", "/sessions/\(sessionID)/read?timeout_ms=2000")
             #expect(readStatus == 200)
@@ -904,6 +907,321 @@ struct PM15PM17LiveTests {
             #expect(try await proxyCount(method: "GET", path: path) == stoppedAt,
                     "离开详情后轮询必须停止")
             _ = try? await httpJSON("DELETE", "/resident-sessions/\(residentID)")
+        }
+    }
+}
+
+extension PM15PM17LiveTests {
+    private func prepared(_ operation: SessionOperation, store: SessionStore) async throws -> UUID {
+        try #require(store.prepare(operation))
+        try await waitFor("read-only session preview") { store.operationPrompt?.checking == false }
+        let prompt = try #require(store.operationPrompt)
+        try #require(prompt.failure == nil, "\(String(describing: prompt.failure))")
+        return prompt.id
+    }
+
+    private func submit(_ operation: SessionOperation, store: SessionStore) async throws -> SessionOperationResponse {
+        let id = try await prepared(operation, store: store)
+        try #require(store.confirmOperation(id))
+        #expect(!store.confirmOperation(id))
+        try await waitFor("confirmed session operation") {
+            store.operationInFlight == nil && store.operationResults[operation.target] != nil
+        }
+        return try #require(store.operationResults[operation.target])
+    }
+
+    private func loadSessions(_ store: SessionStore) async throws {
+        store.load()
+        try await waitFor("both session lists ready") {
+            store.persistentLoaded && store.residentLoaded && !store.persistentLoading && !store.residentLoading
+        }
+    }
+
+    @Test func mac5SessionWorkflowCreatesHandlesAndReleasesRealPTy() async throws {
+        try await withWorkspace { workspace in
+            let store = workspace.sessions
+            try await loadSessions(store)
+            let open = SessionOperation.openPersistent(host: "a")
+            let baseline = proxyCount(method: "POST", path: "/sessions")
+            let cancelled = try await prepared(open, store: store)
+            store.cancelOperation()
+            #expect(!store.confirmOperation(cancelled))
+            #expect(proxyCount(method: "POST", path: "/sessions") == baseline)
+
+            let reply = try await submit(open, store: store)
+            guard case .persistentOpened(let session) = reply else {
+                Issue.record("PTY open failed: \(reply)")
+                return
+            }
+            let path = SessionStore.sessionPath(session.id)
+            let reads = proxyCount(method: "GET", path: path + "/read")
+            store.select(session.id)
+            store.enableWrite(session.id)
+            let line = "printf '%s%s\\n' 'M5_PTY_' 'ACTUAL'"
+            let write = SessionOperation.writePersistent(session, line: line)
+            let oldTarget = try await prepared(write, store: store)
+            store.select("another-session")
+            #expect(!store.confirmOperation(oldTarget))
+            #expect(proxyCount(method: "POST", path: path + "/write") == 0)
+            store.select(session.id)
+            store.enableWrite(session.id)
+            #expect(try await submit(write, store: store) == .inputAccepted)
+            #expect(proxyCount(method: "POST", path: "/sessions") == baseline + 1)
+            #expect(proxyCount(method: "GET", path: path + "/read") == reads)
+            let bytes = try #require(proxyWriteBodies(sessionId: session.id).last?.data(using: .utf8))
+            let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: String])
+            #expect(body == ["source": "native", "input": line + "\n"])
+            try #require(store.requestRead(session.id, host: session.host))
+            try #require(store.confirmReadPrompt())
+            try await waitFor("PTY output consumed") { store.reads[session.id] != nil }
+            #expect(store.reads[session.id]?.output.contains("M5_PTY_ACTUAL") == true)
+            #expect(proxyCount(method: "GET", path: path + "/read") == reads + 1)
+
+            // Once the remote shell has exited, the list still only reports
+            // slot identity. A later write reports the actual disconnection.
+            #expect(try await submit(.writePersistent(session, line: "exit"), store: store) == .inputAccepted)
+            try await Task.sleep(for: .milliseconds(400))
+            guard case .failure(let disconnected) = try await submit(write, store: store) else {
+                Issue.record("Disconnected PTY accepted more input")
+                return
+            }
+            #expect(disconnected.text.localizedCaseInsensitiveContains("session"))
+            guard case .success = await store.close(persistent: session.id) else {
+                Issue.record("PTY slot was not released")
+                return
+            }
+            #expect(proxyCount(method: "DELETE", path: path) == 1)
+            try await loadSessions(store)
+            #expect(!store.persistent.contains(session))
+        }
+    }
+
+    @Test func mac5SessionWorkflowRestoresNamedShellStateAndReportsProcessDeath() async throws {
+        try await withWorkspace { workspace in
+            let store = workspace.sessions
+            try await loadSessions(store)
+            let preset = """
+            [[environment]]
+            id = "mac5"
+            base = "sh"
+            cwd = "\(root.path)"
+            env = { M5_ORIGINAL = "profile" }
+            """
+            try preset.write(to: settings.directory.appending(path: "environments.toml"), atomically: true, encoding: .utf8)
+            await workspace.refreshLocalEnvironments()
+            #expect(workspace.localEnvironments.isUsable(id: "local:mac5"))
+            let open = ResidentSessionOpenBody(host: "local:mac5", reason: "native fixture", changeId: "M5-04")
+            let outcome = try await submit(.openResident(open), store: store)
+            guard case .residentOpened(let shell) = outcome else {
+                Issue.record("Named resident shell open failed: \(outcome)")
+                return
+            }
+            let id = shell.id
+            #expect(shell.host == open.host)
+            #expect(!shell.label.isEmpty)
+            store.openDetail(id)
+            try await waitFor("resident shell detail") { store.residentDetail?.id == id }
+            let row = try #require(store.resident.first(where: { $0.id == id }))
+            func exec(_ command: String, timeout: Int = 5) async throws -> SessionOperationResponse {
+                try await submit(.execResident(row, .init(command: command, timeoutSecs: timeout,
+                                                           reason: "fixture", changeId: "M5-04")), store: store)
+            }
+            guard case .executed(let setup) = try await exec("printf '%s\\n' \"$M5_ORIGINAL\"; cd /; export M5_CONTINUITY=present") else {
+                Issue.record("Resident setup command failed")
+                return
+            }
+            #expect(setup.exitedZero && setup.stdout.contains("profile"))
+            store.closeDetail()
+            try await loadSessions(store)
+            #expect(store.resident.contains(where: { $0.id == id }))
+            store.openDetail(id)
+            try await waitFor("resident shell visible after reopening") { store.residentDetail?.id == id }
+            guard case .executed(let continued) = try await exec("pwd; printf '%s\\n' \"$M5_CONTINUITY\"; false") else {
+                Issue.record("Continuation command failed")
+                return
+            }
+            #expect(continued.exitCode == 1)
+            #expect(continued.stdout == "/\npresent\n")
+            let (status, result) = try await httpJSON("POST", "/local-exec", body: [
+                "host": "local:mac5", "command": "pwd; printf '%s\\n' \"${M5_CONTINUITY-unset}\"",
+            ])
+            #expect(status == 200)
+            let once = try #require((result as? [String: Any])?["stdout"] as? String)
+            #expect(once.hasSuffix("\nunset\n") && once.contains(root.lastPathComponent))
+
+            guard case .failure(let timedOut) = try await exec("sleep 6", timeout: 1) else {
+                Issue.record("Resident session should time out")
+                return
+            }
+            #expect(timedOut.text.contains("timed out"))
+            try await waitFor("timeout killed the shell") { store.residentDetail?.dead == true }
+            #expect(!store.prepare(.execResident(row, .init(command: "echo NEVER", timeoutSecs: 3,
+                                                            reason: nil, changeId: nil))))
+            guard case .success = await store.close(resident: id) else {
+                Issue.record("Dead shell should be closable")
+                return
+            }
+            #expect(store.selectedResidentId == nil)
+            #expect(!store.resident.contains(where: { $0.id == id }))
+        }
+    }
+
+    @Test func mac5SessionWorkflowApprovalRejectionAndPauseExecuteNothing() async throws {
+        try await withWorkspace { workspace in
+            let store = workspace.sessions
+            try await loadSessions(store)
+            let rules = settings.directory.appending(path: "approval_policies.toml")
+            let original = try String(contentsOf: rules, encoding: .utf8)
+            defer { try? original.write(to: rules, atomically: true, encoding: .utf8) }
+            try (original + """
+
+            [[policies]]
+            name = "M5 resident marker"
+            hosts = ["local"]
+            command_pattern = "*M5_APPR_MARKER*"
+            requires_approval = true
+            ttl_secs = 12
+            """).write(to: rules, atomically: true, encoding: .utf8)
+            let outcome = try await submit(.openResident(.init(host: "local", reason: nil, changeId: nil)), store: store)
+            guard case .residentOpened(let shell) = outcome else {
+                Issue.record("Approval fixture failed to open shell: \(outcome)")
+                return
+            }
+            store.openDetail(shell.id)
+            try await waitFor("approval fixture shell ready") { store.residentDetail?.id == shell.id }
+            let row = try #require(store.resident.first(where: { $0.id == shell.id }))
+            let marker = root.appending(path: "resident-approval-marker")
+            let command = "printf 'M5_APPR_MARKER\\n' >> '\(marker.path)'"
+            let run = SessionOperation.execResident(row, .init(command: command, timeoutSecs: 3,
+                                                                reason: "execution fixture", changeId: "M5-04"))
+            let request = try await prepared(run, store: store)
+            try #require(store.confirmOperation(request))
+            try await waitFor("resident approval card") { workspace.approvals.contains { $0.command == command } }
+            let card = try #require(workspace.approvals.first(where: { $0.command == command }))
+            #expect(card.host == shell.host)
+            #expect(card.context?.source == "native")
+            #expect(card.context?.changeId == "M5-04")
+            #expect(!store.prepare(run), "in-flight approval may not queue another run")
+            #expect(!FileManager.default.fileExists(atPath: marker.path))
+            store.closeDetail()
+            workspace.respond(to: card.id, approve: false)
+            try await waitFor("rejection delivered to store") { store.operationInFlight == nil }
+            guard case .failure(let rejected)? = store.operationResults[run.target] else {
+                Issue.record("A rejected resident command must return a failure")
+                return
+            }
+            #expect(rejected.text.contains("rejected"))
+            #expect(!FileManager.default.fileExists(atPath: marker.path))
+            store.openDetail(shell.id)
+            try await waitFor("resident shell reselected") { store.residentDetail?.id == shell.id }
+            let pausedRequest = try await prepared(run, store: store)
+            workspace.setGate(paused: true, reason: "M5-04 isolated test")
+            try await waitFor("gate paused") { workspace.gate?.paused == true }
+            try #require(store.confirmOperation(pausedRequest))
+            try await waitFor("gate refused") { store.operationResults[run.target] == .failure(.gatePaused) }
+            #expect(!FileManager.default.fileExists(atPath: marker.path))
+            workspace.setGate(paused: false, reason: nil)
+            try await waitFor("gate resumed") { workspace.gate?.paused == false }
+            #expect((try await submit(run, store: store)) == .failure(.failed(L("审批已超时，操作未执行。"))))
+            #expect(!FileManager.default.fileExists(atPath: marker.path))
+
+            let approvedCommand = "printf 'M5_APPR_MARKER_APPROVED\\n' >> '\(marker.path)'"
+            let approveRun = SessionOperation.execResident(row, .init(command: approvedCommand, timeoutSecs: 3,
+                                                                        reason: nil, changeId: nil))
+            let approveRequest = try await prepared(approveRun, store: store)
+            try #require(store.confirmOperation(approveRequest))
+            try await waitFor("fresh resident approval card") {
+                workspace.approvals.contains { $0.command == approvedCommand && ($0.expiresAt ?? .distantPast) > .now }
+            }
+            let newCard = try #require(workspace.approvals.first { $0.command == approvedCommand })
+            try #require(workspace.respond(to: newCard.id, approve: true))
+            try await waitFor("approved resident command completed") { store.operationInFlight == nil }
+            guard case .executed(let approved)? = store.operationResults[approveRun.target], approved.exitedZero else {
+                Issue.record("The approved command must report exit code zero: \(String(describing: store.operationResults[approveRun.target]))")
+                return
+            }
+            #expect(try String(contentsOf: marker, encoding: .utf8) == "M5_APPR_MARKER_APPROVED\n")
+
+            let long = SessionOperation.execResident(row, .init(command: "echo M5_RUNNING; sleep 15",
+                                                                 timeoutSecs: 25, reason: nil, changeId: nil))
+            let longRequest = try await prepared(long, store: store)
+            try #require(store.confirmOperation(longRequest))
+            try await waitFor("running resident command available in a read-only snapshot") {
+                store.residentDetail?.output.contains("M5_RUNNING") == true
+            }
+            #expect(store.mayCloseResident(shell.id))
+            #expect(!store.mayCloseResident("another-shell"))
+            guard case .success = await store.close(resident: shell.id) else {
+                Issue.record("Explicit close should interrupt this running shell")
+                return
+            }
+            try await waitFor("close cancelled the running command") { store.operationInFlight == nil }
+            guard case .failure(let cancelled)? = store.operationResults[long.target] else {
+                Issue.record("The interrupted run should report cancellation")
+                return
+            }
+            #expect(cancelled.text.contains("cancelled"))
+        }
+    }
+
+    @Test func mac5SessionWorkflowLostResponsesAndLegacyMutationsNeverReplay() async throws {
+        try await withWorkspace { workspace in
+            let store = workspace.sessions
+            try await loadSessions(store)
+            let before = Set(store.persistent.map(\.id))
+            let operation = SessionOperation.openPersistent(host: "a")
+            let count = proxyCount(method: "POST", path: "/sessions")
+            try Data("/sessions\n".utf8).write(to: root.appending(path: "proxy-drop-session-reply"))
+            #expect(try await submit(operation, store: store) == .failure(.resultUnknown))
+            #expect(!store.prepare(operation))
+            try await loadSessions(store)
+            let opened = store.persistent.filter { !before.contains($0.id) }
+            #expect(opened.count == 1)
+            #expect(proxyCount(method: "POST", path: "/sessions") == count + 1)
+            let session = try #require(opened.first)
+            store.select(session.id)
+            store.enableWrite(session.id)
+            let location = SessionStore.sessionPath(session.id, suffix: "/write")
+            let marker = root.appending(path: "resident-lost-marker")
+            let write = SessionOperation.writePersistent(session, line: "printf 'once\\n' >> '\(marker.path)'")
+            try Data((location + "\n").utf8).write(to: root.appending(path: "proxy-drop-session-reply"))
+            #expect(try await submit(write, store: store) == .failure(.resultUnknown))
+            #expect(!store.prepare(write))
+            try await waitFor("lost-reply command reached the PTY") { FileManager.default.fileExists(atPath: marker.path) }
+            #expect(try String(contentsOf: marker, encoding: .utf8) == "once\n")
+            #expect(proxyCount(method: "POST", path: location) == 1)
+            store.acknowledgeUnknown(operation.target)
+            try Data("/sessions\n".utf8).write(to: root.appending(path: "proxy-legacy-session-route"))
+            #expect(try await submit(operation, store: store) == .failure(.routeMissing))
+            #expect(!store.prepare(operation))
+            try await loadSessions(store)
+            #expect(store.persistent.contains(session))
+            #expect(store.persistentError == nil)
+            #expect(proxyCount(method: "POST", path: "/sessions") == count + 2)
+            _ = await store.close(persistent: session.id)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AGENT2SSH_RESIDENT_IDLE_TTL_SECS"] == "1",
+                   "Run the fixture with --resident-ttl 1"))
+    func mac5SessionExpiryEvictsEvenWhileReadOnlyDetailIsVisible() async throws {
+        try await withWorkspace { workspace in
+            let store = workspace.sessions
+            try await loadSessions(store)
+            let open = SessionOperation.openResident(.init(host: "local", reason: nil, changeId: nil))
+            guard case .residentOpened(let shell) = try await submit(open, store: store) else {
+                Issue.record("Expiry fixture could not create a resident shell")
+                return
+            }
+            store.openDetail(shell.id)
+            try await waitFor("expiry fixture shell visible") { store.residentDetail?.id == shell.id }
+            try await waitFor("daemon 60-second sweep evicts idle shell", timeout: .seconds(75)) {
+                store.residentDetailError == .gone
+            }
+            #expect(store.residentDetailStale)
+            try await loadSessions(store)
+            #expect(!store.resident.contains(where: { $0.id == shell.id }))
+            #expect(store.selectedResidentId == nil)
         }
     }
 }

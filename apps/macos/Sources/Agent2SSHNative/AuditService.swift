@@ -11,7 +11,7 @@ enum AuditService {
 
     static func fetchRows(daemon: Daemon, revision: UUID, query: AuditQuery) async throws -> Rows {
         let path = AuditExport.encodedPath("/audit", query: query.parameters)
-        let data = try await daemon.getRaw(path, revision: revision)
+        let data = try await daemon.getRaw(path, revision: revision, timeout: 60)
         let entries = try Daemon.decode([AuditEntry].self, from: data)
         return Rows(entries: entries, raw: decodeRawRows(data))
     }

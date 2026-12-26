@@ -47,6 +47,12 @@ enum HostSidebarState: Equatable, Sendable {
 @MainActor @Observable
 final class Workspace {
     var hosts: [Host] = []
+    private(set) var remoteServiceName: String?
+    private(set) var remoteAllowsTerminal = true
+    private(set) var remoteTaskRequests = 0
+    let remoteWorkflow = RemoteWorkflowStore()
+    @ObservationIgnored private var remoteRoutes: [String: SharedHostRoute] = [:]
+
     private(set) var hostGroups: [HostGroup] = []
     private(set) var hostCapabilities: Set<String> = []
     private(set) var hostRevision: UUID?
@@ -90,6 +96,8 @@ final class Workspace {
     /// Activity page segment requested through navigation (palette, overview
     /// cards). The page still renders the same segments; this only selects one.
     var activitySection: TunnelSection = .events
+    var sharedJobsSection: SharedJobsSection = .exec
+    var mcpTaskLocation: McpTaskLocation?
     /// Requests the main window switch to an existing page (palette, sidebar
     /// menu). The window consumes it immediately; nothing new is navigated to.
     var mainPageRequest: ConsolePage?
@@ -306,8 +314,76 @@ final class Workspace {
         }
     }
 
+    func remoteWorkspace(alias: String, registry: String) async throws -> Workspace {
+        let (local, revision) = try executionService()
+        guard remoteServiceName == nil, hostCapabilities.contains("remote.workflow") else {
+            throw DaemonError(message: L("本地 daemon 需要更新后才能连接远程工作流。"))
+        }
+        let (client, binding) = try await local.bindRemoteWorkflow(alias: alias, registry: registry,
+                                                                   revision: revision)
+        let workspace = Workspace(daemon: client)
+        workspace.remoteServiceName = alias
+        workspace.status = L("远程服务 · \(alias)")
+        workspace.remoteAllowsTerminal = binding.terminal
+        try workspace.adoptRemote(binding)
+        return workspace
+    }
+
+    private func adoptRemote(_ binding: RemoteWorkflowBinding) throws {
+        let safeCapabilities = Set([
+            "sftp.terminal.read", "redact.clipboard", "exec.tasks",
+            "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts",
+            "exec.tasks.batch_lookup",
+        ])
+        var capabilities = Set(binding.health.capabilities ?? []).intersection(safeCapabilities)
+        if binding.files { capabilities.insert("sftp.terminal") }
+        try adoptRemoteInventory(RemoteWorkflowInventory(hosts: binding.hosts, routes: binding.routes))
+        hostCapabilities = capabilities
+        hostRevision = binding.health.revision
+        revision = binding.health.revision
+        daemonHealth = binding.health
+        available = true
+        syncedAt = .now
+        lastOnlineAt = .now
+    }
+
+    func refreshRemoteWorkflow() async throws {
+        guard remoteServiceName != nil, let daemon, let revision else { return }
+        let current = try await daemon.get(Health.self, "/health", revision: revision)
+        guard current.instanceId == daemonHealth?.instanceId else {
+            throw DaemonError(message: L("远程服务身份已变化。请重新选择。"), code: "remote_instance_changed")
+        }
+        let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
+        try adoptRemoteInventory(inventory)
+        available = true
+        syncedAt = .now
+        lastOnlineAt = .now
+    }
+
+    private func adoptRemoteInventory(_ inventory: RemoteWorkflowInventory) throws {
+        let latestRoutes = try inventory.hostRoutes()
+        for session in tabs.live {
+            let before = remoteRoutes[session.host].map(RemoteEditorRoutePayload.init)
+            let after = latestRoutes[session.host].map(RemoteEditorRoutePayload.init)
+            if !inventory.hosts.contains(where: session.matches) || before != after {
+                session.close()
+                noteError(L("「\(session.host)」的远程 SSH 路由或访问范围已变化，请重新连接。"))
+            }
+        }
+        remoteRoutes = latestRoutes
+        hosts = inventory.hosts.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        if let selected, !hosts.contains(where: { $0.name == selected }) { self.selected = nil }
+        hostsLoaded = true
+    }
+
+    func markRemoteOffline() {
+        guard remoteServiceName != nil else { return }
+        available = false
+        tabs.endAll()
+    }
+
     func start() {
-        guard lifecycle == nil else { return }
+        guard remoteServiceName == nil, lifecycle == nil else { return }
         let id = UUID()
         lifecycleID = id
         lifecycle = Task { [weak self] in await self?.run(lifecycleID: id, skipInitialPrepare: false) }
@@ -450,6 +526,11 @@ final class Workspace {
     }
 
     func stop() {
+        if remoteServiceName != nil {
+            available = false
+            revision = nil
+            hostRevision = nil
+        }
         lifecycle?.cancel()
         lifecycle = nil
         lifecycleID = nil
@@ -459,6 +540,7 @@ final class Workspace {
         laggedTask = nil
         invalidateInFlight()
         broadcast.shutdown()
+        sessions.reset()
         tabs.endAll()
         snippets.reset()
         tunnels.reset()
@@ -592,7 +674,7 @@ final class Workspace {
         localEnvironments = .unavailable
         localEnvironmentsLoaded = false
         execution.model?.adopt(.unavailable)
-        review.auditLoading = false
+        review.cancelAuditRequest()
         pendingRefresh.removeAll()
         readErrors.removeAll()
     }
@@ -782,6 +864,7 @@ final class Workspace {
     }
 
     func refresh() {
+        guard remoteServiceName == nil else { return }
         credentials.refresh()
         refresh(Set(Section.allCases))
         if auditRequested { queryAudit(review.auditQuery) }
@@ -940,33 +1023,23 @@ final class Workspace {
     }
 
     func queryAudit(_ query: AuditQuery) {
-        guard query.valid else { return }
+        guard let request = query.resolved() else { return }
         auditRequested = true
-        if query != review.auditQuery {
-            review.audit.removeAll()
-            review.auditRaw.removeAll()
-            review.auditTime = nil
-        }
-        review.auditQuery = query
-        guard available, let daemon, let revision else { return }
+        review.applyAuditQuery(query)
         auditTask?.cancel()
-        review.auditLoading = true
-        review.auditError = nil
+        review.cancelAuditRequest()
+        guard available, let daemon, let revision else { return }
+        let token = review.beginAuditRequest()
         auditTask = Task { [weak self, generation] in
             guard let self else { return }
-            defer {
-                if generation == self.generation, !Task.isCancelled { self.review.auditLoading = false }
-            }
+            let result: Result<AuditService.Rows, any Error>
             do {
-                let payload = try await AuditService.fetchRows(daemon: daemon, revision: revision, query: query)
-                guard generation == self.generation, !Task.isCancelled else { return }
-                self.review.audit = payload.entries
-                self.review.auditRaw = payload.raw
-                self.review.auditTime = .now
+                result = .success(try await AuditService.fetchRows(daemon: daemon, revision: revision, query: request))
             } catch {
-                guard generation == self.generation, !Task.isCancelled else { return }
-                self.review.auditError = error.localizedDescription
+                result = .failure(error)
             }
+            guard generation == self.generation, !Task.isCancelled else { return }
+            self.review.finishAuditRequest(token, query: request, result: result)
         }
     }
 
@@ -974,12 +1047,12 @@ final class Workspace {
     /// bytes are the daemon's own JSONL/CSV output (already redacted at write
     /// time); permission and capability failures surface as typed failures.
     func exportAudit(_ query: AuditQuery, format: AuditExportFormat) async throws -> Data {
-        guard query.valid else { throw AuditExportFailure.superseded }
+        guard let request = query.resolved() else { throw AuditExportFailure.superseded }
         guard available, let daemon, let revision else { throw AuditExportFailure.daemonUnavailable }
         let generation = self.generation
         do {
             let data = try await AuditService.export(daemon: daemon, revision: revision,
-                                                     query: query, format: format)
+                                                     query: request, format: format)
             guard generation == self.generation, revision == self.revision else {
                 throw AuditExportFailure.daemonChanged
             }
@@ -1659,7 +1732,7 @@ final class Workspace {
     }
 
     func openTerminal(for host: String, newTab: Bool = false, reopening: TerminalSession? = nil) {
-        guard let profile = hosts.first(where: { $0.name == host }) else { return }
+        guard remoteAllowsTerminal, let profile = hosts.first(where: { $0.name == host }) else { return }
         if !newTab, reopening == nil, let existing = tabs.existing(for: profile) {
             selectTerminal(existing)
             return
@@ -1674,7 +1747,7 @@ final class Workspace {
     }
 
     func canSplit(_ direction: TerminalSplitDirection, host: String? = nil) -> Bool {
-        guard available, tabs.displayed, tabs.canSplit(direction) else { return false }
+        guard remoteAllowsTerminal, available, tabs.displayed, tabs.canSplit(direction) else { return false }
         if let host { return hosts.contains { $0.name == host } }
         return terminal.map { session in hosts.contains(where: session.matches) } ?? false
     }
@@ -2312,13 +2385,25 @@ final class Workspace {
     }
 
     func sharedHostRoute(_ alias: String) -> SharedHostRoute? {
-        SharedHostRoute(alias: alias, hosts: hosts, proxies: proxies)
+        if remoteServiceName != nil { return remoteRoutes[alias] }
+        return SharedHostRoute(alias: alias, hosts: hosts, proxies: proxies)
     }
 
     /// Recheck the actual configuration before using a host chosen in a
     /// confirmation window. A changed jump or proxy also invalidates it.
     func verifySharedHostRoutes(_ routes: [SharedHostRoute], revision: UUID?) async throws {
         let (daemon, revision) = try managementService(available, revision: revision)
+        if remoteServiceName != nil {
+            let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
+            let latest = try inventory.hostRoutes()
+            guard revision == self.revision, available,
+                  routes.allSatisfy({ route in
+                      latest[route.host.name].map { RemoteEditorRoutePayload(route: $0) } == RemoteEditorRoutePayload(route: route)
+                  }) else {
+                throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
+            }
+            return
+        }
         let currentHosts = try await daemon.get([Host].self, "/hosts", revision: revision)
         let currentProxies = routes.contains { !$0.proxies.isEmpty }
             ? try await daemon.get([HostProxy].self, "/proxies", revision: revision) : []
@@ -2343,6 +2428,9 @@ final class Workspace {
                                               body: (any Encodable & Sendable)? = nil,
                                               timeout: TimeInterval = 60) async throws -> T {
         let (daemon, revision) = try managementService(supportsShared(capability), revision: revision)
+        let remoteSubmission = remoteServiceName != nil && path.hasPrefix("/tasks") && !path.hasSuffix("/output")
+        if remoteSubmission { remoteTaskRequests += 1 }
+        defer { if remoteSubmission { remoteTaskRequests -= 1 } }
         return try await daemon.post(type, path, body: body, revision: revision, timeout: timeout)
     }
 
@@ -2512,6 +2600,9 @@ extension Workspace: ExecutionService {
     func executeSingle(_ request: ExecutionRequest, timeout: TimeInterval) async throws -> ExecResult {
         let (daemon, revision) = try executionService()
         let local = request.host == "local" || request.host.hasPrefix("local:")
+        if remoteServiceName != nil, local || request.expectedRoute == nil {
+            throw DaemonError(message: L("远程主机路由不可用。请刷新服务并重新选择主机。"))
+        }
         return try await daemon.post(ExecResult.self, local ? "/local-exec" : "/exec",
                                      body: request, revision: revision, timeout: timeout)
     }
@@ -2519,6 +2610,9 @@ extension Workspace: ExecutionService {
     func executeBatch(_ request: ExecMultiRequest, timeout: TimeInterval) async throws -> ExecMultiBatchResult {
         let (daemon, revision) = try executionService()
         var request = request
+        if remoteServiceName != nil, request.expectedRoutes?.count != request.hosts.count {
+            throw DaemonError(message: L("远程主机路由不可用。请刷新服务并重新选择主机。"))
+        }
         if supportsShared("exec.multi_grouped") {
             request.strictPreflight = true
             request.grouped = true
@@ -2596,6 +2690,7 @@ extension Workspace: ExecutionService {
     }
 
     func localEnvironments() async throws -> LocalEnvironmentCatalog {
+        if remoteServiceName != nil { return .unavailable }
         let (daemon, revision) = try executionService()
         guard hostCapabilities.contains("local-environments.list") else {
             // An older daemon: the plain `local` target still works, and named

@@ -43,32 +43,32 @@ struct M03PaletteCatalogLiveTests {
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-        let expectedDisabled = Set([
-            "ssh_sftp_write", "ssh_sftp_file",
-            "ssh_sftp_batch", "ssh_sftp_read"
-        ])
+        var expectedDisabled: Set<String> = ["ssh_sftp_file", "ssh_sftp_batch"]
+        let canAccessBinaryFiles = workspace.hostCapabilities.contains("sftp.content")
+            && workspace.hostCapabilities.contains("sftp.content.bound_route")
+        if !canAccessBinaryFiles { expectedDisabled.formUnion(["ssh_sftp_read", "ssh_sftp_write"]) }
         let rows = Dictionary(uniqueKeysWithValues:
             PaletteModel.mcpCommands(query: ">", workspace: workspace).map { ($0.title, $0) })
         #expect(rows.count == 95)
         let expectedRoutes: [String: PaletteDestination] = [
-            "ssh_task_start": .openExecution(host: nil),
-            "ssh_task_start_multi": .openExecution(host: nil),
-            "ssh_task_poll": .activity(.jobs),
-            "ssh_task_status": .activity(.jobs),
-            "ssh_task_stop": .activity(.jobs),
-            "ssh_task_list": .activity(.jobs),
-            "ssh_task_result": .activity(.jobs),
-            "ssh_sftp_read": .openFiles,
-            "ssh_sftp_write": .openFiles,
+            "ssh_task_start": .executionForm(.single, host: workspace.selected),
+            "ssh_task_start_multi": .executionForm(.batch, host: nil),
+            "ssh_task_poll": .jobs(.exec),
+            "ssh_task_status": .jobs(.exec),
+            "ssh_task_stop": .jobs(.exec),
+            "ssh_task_list": .jobs(.exec),
+            "ssh_task_result": .jobs(.exec),
+            "ssh_sftp_read": .binaryFile(.read, host: workspace.selected),
+            "ssh_sftp_write": .binaryFile(.write, host: workspace.selected),
             "ssh_sftp_file": .openFiles,
             "ssh_sftp_batch": .openFiles,
-            "ssh_transfer": .activity(.jobs),
+            "ssh_transfer": .jobs(.transfer),
             "ssh_forward_control": .activity(.tunnels),
-            "ssh_session_usage": .activity(.sessions),
+            "ssh_session_usage": .session(.occupancy),
             "ssh_snippet_run": .settings(.snippets),
             "ssh_playbook_save": .openPlaybooks,
             "ssh_playbook_delete": .openPlaybooks,
-            "ssh_playbook_status": .activity(.jobs),
+            "ssh_playbook_status": .jobs(.playbook),
             "ssh_load_tools": .settings(.integrations)
         ]
         for (tool, route) in expectedRoutes {
@@ -83,12 +83,8 @@ struct M03PaletteCatalogLiveTests {
             }
         }
         #expect(rows["ssh_task_start_multi"]?.isEnabled == true)
-        #expect(rows["ssh_sftp_read"]?.availability.reason?.contains("终端窗格") == true)
-        let canEditText = workspace.hostCapabilities.contains("sftp.content")
-            && workspace.hostCapabilities.contains("sftp.content.bound_route")
-        let writeReason = canEditText ? "需要已连接的终端窗格" : "缺少远端文本编辑能力"
-        #expect(rows["ssh_sftp_write"]?.availability.reason?.contains(writeReason) == true)
-        print("M03 bound remote text editor capability: \(canEditText)")
+        #expect(rows["ssh_sftp_read"]?.isEnabled == canAccessBinaryFiles)
+        #expect(rows["ssh_sftp_write"]?.isEnabled == canAccessBinaryFiles)
         #expect(rows["ssh_snippet_run"]?.detail.contains("一台主机") == true)
         #expect(rows["ssh_load_tools"]?.detail.contains("MCP 会话") == true)
         #expect(rows["ssh_audit_export"]?.destination == .page(.audit))

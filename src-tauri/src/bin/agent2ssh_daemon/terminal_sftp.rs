@@ -2528,3 +2528,118 @@ mod tests {
         assert_eq!(require_resume_size(Some(7)).unwrap(), 7);
     }
 }
+
+/// A desktop client sends bytes instead of asking this server to open a path
+/// on its own filesystem. Transfer reservation and SFTP publication are shared
+/// with the terminal's existing file path.
+#[derive(Deserialize)]
+pub(super) struct ClientBytes {
+    operation: ClientByteOperation,
+    path: String,
+    pub(super) transfer_id: Uuid,
+    #[serde(default)]
+    replace: bool,
+    content_base64: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ClientByteOperation {
+    Upload,
+    Download,
+}
+
+impl ClientBytes {
+    pub(super) fn command(&self) -> Result<String> {
+        validate_entry(&self.path)?;
+        let operation = match self.operation {
+            ClientByteOperation::Upload => "upload",
+            ClientByteOperation::Download => "download",
+        };
+        Ok(format!("sftp {operation} {}", self.path))
+    }
+}
+
+impl Attachment {
+    pub(super) fn transfer_client_bytes(
+        &self,
+        body: ClientBytes,
+        reservation: Reservation,
+        limit: usize,
+    ) -> Result<Value> {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let track = &reservation.transfer;
+        self.check()?;
+        check_cancelled(track)?;
+        let path = Path::new(&body.path);
+        self.with_advanced_sftp(|sftp| match body.operation {
+            ClientByteOperation::Upload => {
+                let payload =
+                    STANDARD.decode(body.content_base64.context("Upload content is required")?)?;
+                ensure!(
+                    payload.len() <= limit,
+                    "client transfer exceeds {limit} bytes"
+                );
+                let mut stage = tempfile::NamedTempFile::new()?;
+                stage.write_all(&payload)?;
+                stage.as_file().sync_data()?;
+                let chunk = upload_chunk_for_server(self.session.banner().as_deref());
+                let bytes = agent2ssh::core::with_sftp_destination_lock(
+                    &self.profile,
+                    sftp,
+                    path,
+                    true,
+                    60,
+                    &track.cancelled,
+                    || {
+                        upload(
+                            self,
+                            sftp,
+                            stage.path(),
+                            path,
+                            body.replace,
+                            track,
+                            chunk,
+                            false,
+                            body.transfer_id,
+                        )
+                    },
+                )?;
+                Ok(json!({"ok": true, "bytes": bytes}))
+            }
+            ClientByteOperation::Download => {
+                ensure!(
+                    sftp.lstat_optional(path)?
+                        .is_some_and(|stat| kind(&stat) == EntryKind::Regular),
+                    "download source must be a regular file"
+                );
+                let mut input = sftp.open(path)?;
+                let size = input
+                    .stat()?
+                    .size
+                    .context("could not determine remote file size")?;
+                ensure!(
+                    size <= limit as u64,
+                    "client transfer exceeds {limit} bytes"
+                );
+                *track.total.lock().unwrap() = Some(size);
+                let mut data = Vec::with_capacity(size as usize);
+                let bytes = copy_cancellable(
+                    &mut std::io::Read::by_ref(&mut input).take(size + 1),
+                    &mut ProgressWriter {
+                        writer: &mut data,
+                        transfer: track,
+                    },
+                    &track.cancelled,
+                )?;
+                ensure!(
+                    bytes == size,
+                    "the download source changed size during the transfer"
+                );
+                check_cancelled(track)?;
+                self.check()?;
+                Ok(json!({"ok": true, "bytes": bytes, "content_base64": STANDARD.encode(data)}))
+            }
+        })
+    }
+}

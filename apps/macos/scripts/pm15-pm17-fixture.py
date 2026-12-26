@@ -138,6 +138,9 @@ class BroadcastProxyHandler(socketserver.StreamRequestHandler):
         stream = path.startswith("/events/stream") or (path.startswith("/terminal") and upgrade)
         if not stream:
             self.server.record(method, path, body if method in ("POST", "PUT", "PATCH") else None)
+        if method == "POST" and self._consume_path(root / "proxy-legacy-session-route", path):
+            self.connection.sendall(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            return
         upstream = socket.create_connection(("127.0.0.1", self.server.upstream_port), timeout=60)
         try:
             if stream:
@@ -168,6 +171,8 @@ class BroadcastProxyHandler(socketserver.StreamRequestHandler):
                 if self._consume(root / "proxy-drop-next-run-reply"):
                     (root / "proxy-run-reply-dropped").write_text(f"{time.time()}\n")
                     return
+            if method == "POST" and self._consume_path(root / "proxy-drop-session-reply", path):
+                return
             if method == "GET" and re.fullmatch(r"/sessions/[^/]+/read(?:\?.*)?", path):
                 if self._consume(root / "proxy-drop-next-read-reply"):
                     (root / "proxy-read-reply-dropped").write_text(f"{time.time()}\n")
@@ -184,6 +189,14 @@ class BroadcastProxyHandler(socketserver.StreamRequestHandler):
                 upstream.close()
             except OSError:
                 pass
+
+    def _consume_path(self, flag: Path, request_path: str) -> bool:
+        with self.server.lock:
+            try:
+                matches = flag.read_text().strip() == request_path
+            except FileNotFoundError:
+                return False
+            return matches and self._consume(flag)
 
     def _consume(self, path: Path) -> bool:
         try:
@@ -216,8 +229,9 @@ class BroadcastProxyHandler(socketserver.StreamRequestHandler):
 
 
 class Fixture:
-    def __init__(self, app, root=None):
+    def __init__(self, app, root=None, resident_ttl=None):
         self.app = Path(app).resolve()
+        self.resident_ttl = resident_ttl
         self.root = Path(root or tempfile.mkdtemp(prefix="a2s-p2-", dir="/private/tmp"))
         if not self.root.name.startswith("a2s-p2-"):
             sys.exit("The fixture root must start with 'a2s-p2-'")
@@ -326,6 +340,8 @@ ttl_secs = 2
         env["AGENT2SSH_DAEMON_ADDR"] = self.addr
         env["AGENT2SSH_CONFIG_DIR"] = str(profile)
         env["AGENT2SSH_P2_ROOT"] = str(root)
+        if self.resident_ttl is not None:
+            env["AGENT2SSH_RESIDENT_IDLE_TTL_SECS"] = str(self.resident_ttl)
         env["AGENT2SSH_NATIVE_CLI"] = str(self.app / "Contents/Helpers/agent2ssh")
         self.env = env
         self.profile = profile
@@ -664,14 +680,14 @@ def render(app, out):
         return result.returncode
 
 
-def run_live(app, root, evidence, render_dir):
+def run_live(app, root, evidence, render_dir, test_filter, resident_ttl):
     """Drive the real Swift models + real daemon + real sshd through the proxy."""
-    with Fixture(app, root) as fx:
+    with Fixture(app, root, resident_ttl=resident_ttl) as fx:
         print(f"Fixture {fx.root}")
         print(f"Daemon {fx.addr}  proxy {fx.proxy_addr}")
         env = fx.live_env(evidence, render_dir)
         command = ["swift", "test", "--package-path", str(PROJECT),
-                   "--disable-automatic-resolution", "--filter", "PM15PM17LiveTests"]
+                   "--disable-automatic-resolution", "--jobs", "3", "--filter", test_filter]
         print("Running " + " ".join(command), flush=True)
         return subprocess.run(command, env=env, cwd=str(PROJECT)).returncode
 
@@ -684,12 +700,14 @@ def main():
     parser.add_argument("--live", action="store_true",
                         help="运行真实 Swift 客户端模型专项 (PM15PM17LiveTests)")
     parser.add_argument("--scratch", help="隔离夹具根目录（名字以 a2s-p2- 开头）")
+    parser.add_argument("--test-filter", default="PM15PM17LiveTests")
+    parser.add_argument("--resident-ttl", type=int, help="为常驻回收测试指定 TTL（秒）")
     args = parser.parse_args()
     app = Path(args.app).resolve()
     if not app.exists():
         sys.exit(f"App not found: {app}")
     if args.live:
-        sys.exit(run_live(app, args.scratch, args.evidence, args.render))
+        sys.exit(run_live(app, args.scratch, args.evidence, args.render, args.test_filter, args.resident_ttl))
     if args.render:
         sys.exit(render(app, args.render))
     run(app, args.evidence)

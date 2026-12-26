@@ -23,7 +23,10 @@ struct OverviewAuditTests {
         let window = OverviewAuditWindow(endingAt: try time())
         let query = Dictionary(uniqueKeysWithValues: window.query.map { ($0.name, $0.value) })
         #expect(query == ["limit": "5000", "since": begin, "until": end])
-        #expect(AuditQuery().parameters.first?.value == "50")
+        let workbench = try #require(AuditQuery(host: "alpha", range: .month).resolved(now: try time()))
+        #expect(workbench.parameters.contains(.init(name: "host", value: "alpha")))
+        #expect(workbench.since != window.since)
+        #expect(query["host"] == nil)
         let rows = [
             entry(1, at: "2026-12-24T10:00:00.249999Z"), entry(2, at: begin),
             entry(3, at: "2026-12-24T10:00:00.250001Z"),

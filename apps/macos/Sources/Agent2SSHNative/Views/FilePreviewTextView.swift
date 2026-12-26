@@ -1,81 +1,33 @@
 import AppKit
 import SwiftUI
 
-/// The read-only text surface of the preview: an `NSTextView` inside an
-/// `NSScrollView`. It exists so selection and Copy return the exact source
-/// string (including tabs, CRLF and a trailing newline), long lines scroll
-/// horizontally instead of wrapping, and syntax colors are display attributes
-/// on the same characters — never a rewritten copy of the text.
+/// Bridges the selected document into its native text and find controls.
 struct PreviewTextPane: NSViewRepresentable {
     let text: String
     let fileName: String
     let requestID: UUID
+    let clipboard: ClipboardCopyCenter
+    let reportCopy: (String, Bool) -> Void
     let onEscape: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> PreviewScrollView {
-        let scroll = PreviewScrollView()
-        let textView = PreviewReadOnlyTextView(frame: NSRect(x: 0, y: 0, width: 480, height: 320))
-        Self.configure(scroll: scroll, textView: textView)
-        textView.onEscape = onEscape
-        context.coordinator.attach(scroll: scroll, textView: textView)
-        return scroll
+    func makeNSView(context: Context) -> FilePreviewDocumentView {
+        let view = FilePreviewDocumentView()
+        context.coordinator.attach(scroll: view.scroll, textView: view.textView)
+        return view
     }
 
-    func updateNSView(_ scroll: PreviewScrollView, context: Context) {
-        guard let textView = scroll.documentView as? PreviewReadOnlyTextView else { return }
-        textView.onEscape = onEscape
+    func updateNSView(_ view: FilePreviewDocumentView, context: Context) {
+        view.configure(text: text, requestID: requestID, clipboard: clipboard,
+                       reportCopy: reportCopy, onEscape: onEscape)
         context.coordinator.update(text: text, fileName: fileName, requestID: requestID,
-                                   scroll: scroll, textView: textView)
+                                   scroll: view.scroll, textView: view.textView)
     }
 
-    static func dismantleNSView(_ scroll: PreviewScrollView, coordinator: Coordinator) {
+    static func dismantleNSView(_ view: FilePreviewDocumentView, coordinator: Coordinator) {
+        view.dismantle()
         coordinator.dismantle()
-    }
-
-    private static func configure(scroll: PreviewScrollView, textView: PreviewReadOnlyTextView) {
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = true
-        scroll.scrollerStyle = .overlay
-        scroll.setAccessibilityIdentifier("file-preview-scroll")
-
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.isRichText = false
-        textView.importsGraphics = false
-        textView.allowsUndo = false
-        textView.usesFontPanel = false
-        textView.usesFindBar = false
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.isAutomaticLinkDetectionEnabled = false
-        textView.isAutomaticDataDetectionEnabled = false
-        textView.isContinuousSpellCheckingEnabled = false
-        textView.isGrammarCheckingEnabled = false
-        textView.smartInsertDeleteEnabled = false
-        textView.drawsBackground = true
-        textView.textContainerInset = NSSize(width: 10, height: 8)
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = true
-        textView.minSize = NSSize(width: 0, height: 0)
-        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
-                                  height: CGFloat.greatestFiniteMagnitude)
-        textView.autoresizingMask = []
-        if let container = textView.textContainer {
-            container.lineFragmentPadding = 0
-            container.widthTracksTextView = false
-            container.heightTracksTextView = false
-            container.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
-                                             height: CGFloat.greatestFiniteMagnitude)
-        }
-        textView.setAccessibilityIdentifier("file-preview-text")
-        scroll.documentView = textView
     }
 
     @MainActor
@@ -89,9 +41,6 @@ struct PreviewTextPane: NSViewRepresentable {
         private var currentRequestID: UUID?
         private var currentPalette: PreviewPalette?
         private var currentStyle: PreviewHighlightStyle?
-        private var appliedText: String?
-        private var appliedRequestID: UUID?
-        private weak var previousResponder: NSResponder?
         private var observations: [NSObjectProtocol] = []
 
         func attach(scroll: PreviewScrollView, textView: PreviewReadOnlyTextView) {
@@ -109,14 +58,10 @@ struct PreviewTextPane: NSViewRepresentable {
 
         func update(text: String, fileName: String, requestID: UUID,
                     scroll: PreviewScrollView, textView: PreviewReadOnlyTextView) {
-            if previousResponder == nil, let window = textView.window,
-               window.firstResponder !== textView {
-                previousResponder = window.firstResponder
-            }
             scrollView = scroll
             self.textView = textView
             let palette = PreviewPalette.current(for: textView.effectiveAppearance)
-            let textChanged = appliedText != text || appliedRequestID != requestID
+            let textChanged = currentRequestID != requestID
             let paletteChanged = currentPalette != palette
             guard textChanged || paletteChanged else { return }
             let style: PreviewHighlightStyle
@@ -131,23 +76,25 @@ struct PreviewTextPane: NSViewRepresentable {
                 currentText = text
                 currentFileName = fileName
                 currentRequestID = requestID
-                appliedText = text
-                appliedRequestID = requestID
                 model.cancel()
             }
             currentPalette = palette
             currentStyle = style
             scroll.backgroundColor = style.background
             textView.backgroundColor = style.background
-            let base = PreviewHighlightRenderer.plain(text: text, style: style)
-            apply(base, preserveSelection: !textChanged, resetScroll: textChanged,
-                  resetWidth: textChanged, style: style)
+            if textChanged {
+                textView.textStorage?.setAttributedString(PreviewHighlightRenderer.plain(text: text, style: style))
+                textView.setSelectedRange(NSRange(location: 0, length: 0))
+                scroll.resetPosition()
+            } else {
+                applyPlainColors(style)
+            }
             model.highlight(text: text, fileName: fileName, requestID: requestID,
                             palette: palette, style: style)
         }
 
         func refreshPalette() {
-            guard let textView, appliedText != nil else { return }
+            guard let textView, currentRequestID != nil else { return }
             let palette = PreviewPalette.current(for: textView.effectiveAppearance)
             guard palette != currentPalette else { return }
             let style = PreviewHighlightStyle(palette: palette)
@@ -155,8 +102,7 @@ struct PreviewTextPane: NSViewRepresentable {
             currentStyle = style
             scrollView?.backgroundColor = style.background
             textView.backgroundColor = style.background
-            apply(PreviewHighlightRenderer.plain(text: currentText, style: style),
-                  preserveSelection: true, resetScroll: false, resetWidth: false, style: style)
+            applyPlainColors(style)
             if let requestID = currentRequestID {
                 model.highlight(text: currentText, fileName: currentFileName, requestID: requestID,
                                 palette: palette, style: style)
@@ -170,41 +116,22 @@ struct PreviewTextPane: NSViewRepresentable {
                   model.palette == currentPalette,
                   let style = currentStyle,
                   highlighted.string == currentText else { return }
-            apply(highlighted, preserveSelection: true, resetScroll: false,
-                  resetWidth: false, style: style)
+            guard let storage = textView?.textStorage else { return }
+            let range = NSRange(location: 0, length: highlighted.length)
+            storage.beginEditing()
+            highlighted.enumerateAttribute(.foregroundColor, in: range) { value, run, _ in
+                storage.addAttribute(.foregroundColor, value: value ?? style.plainColor, range: run)
+            }
+            storage.endEditing()
         }
 
-        private func apply(_ attributed: NSAttributedString, preserveSelection: Bool,
-                           resetScroll: Bool, resetWidth: Bool, style: PreviewHighlightStyle) {
-            guard let textView else { return }
-            let selection = preserveSelection ? textView.selectedRanges : nil
-            let origin = scrollView?.contentView.bounds.origin ?? .zero
-            textView.textStorage?.setAttributedString(attributed)
-            textView.typingAttributes = [.font: style.font, .foregroundColor: style.plainColor]
-            if let selection,
-               selection.allSatisfy({ $0.rangeValue.location != NSNotFound
-                   && $0.rangeValue.location + $0.rangeValue.length <= attributed.length }) {
-                textView.selectedRanges = selection
-            }
-            if let scroll = scrollView {
-                if resetWidth {
-                    let clip = scroll.contentSize
-                    textView.frame = NSRect(x: 0, y: 0, width: max(clip.width, 1),
-                                            height: max(clip.height, 1))
-                }
-                let target = resetScroll ? .zero : origin
-                scroll.contentView.scroll(to: target)
-                scroll.reflectScrolledClipView(scroll.contentView)
-            }
+        private func applyPlainColors(_ style: PreviewHighlightStyle) {
+            guard let storage = textView?.textStorage else { return }
+            storage.addAttribute(.foregroundColor, value: style.plainColor,
+                                 range: NSRange(location: 0, length: storage.length))
         }
 
         func dismantle() {
-            if let textView, let window = textView.window,
-               window.firstResponder === textView,
-               let previous = previousResponder as? NSView, previous.window === window {
-                window.makeFirstResponder(previous)
-            }
-            previousResponder = nil
             model.onUpdate = nil
             model.cancel()
             for observation in observations {
@@ -218,16 +145,68 @@ struct PreviewTextPane: NSViewRepresentable {
     }
 }
 
-/// Slim `NSScrollView` that keeps the document view at least as large as the
-/// visible area while letting it grow horizontally for unwrapped lines.
+/// Keeps the document at least as large as the viewport. In wrap mode the
+/// viewport also supplies the line width, including after the pane is resized.
 @MainActor
 final class PreviewScrollView: NSScrollView {
+    private(set) var wraps = false
+
+    func setWraps(_ value: Bool) {
+        guard value != wraps, let textView = documentView as? NSTextView,
+              let container = textView.textContainer else { return }
+        let origin = contentView.bounds.origin
+        let anchor = origin.y > 0 ? textView.characterIndexForInsertion(at: origin) : 0
+
+        wraps = value
+        textView.isHorizontallyResizable = !value
+        hasHorizontalScroller = !value
+        container.widthTracksTextView = false
+        fitDocumentWidth(textView)
+        container.containerSize = NSSize(width: value ? wrapWidth(textView) : .greatestFiniteMagnitude,
+                                         height: .greatestFiniteMagnitude)
+        container.widthTracksTextView = value
+        if anchor > 0 {
+            textView.scrollRangeToVisible(NSRange(location: anchor, length: 0))
+        }
+        let y = anchor > 0 ? contentView.bounds.origin.y : origin.y
+        moveOrigin(to: NSPoint(x: 0, y: y))
+    }
+
+    func resetPosition() {
+        if let documentView {
+            documentView.setFrameSize(NSSize(width: max(contentSize.width, 1),
+                                             height: max(contentSize.height, 1)))
+        }
+        moveOrigin(to: .zero)
+    }
+
+    private func wrapWidth(_ textView: NSTextView) -> CGFloat {
+        max(contentSize.width - 2 * textView.textContainerInset.width, 1)
+    }
+
+    private func fitDocumentWidth(_ textView: NSTextView) {
+        let width = max(contentSize.width, 1)
+        if textView.frame.width != width {
+            textView.setFrameSize(NSSize(width: width, height: textView.frame.height))
+        }
+    }
+
+    private func moveOrigin(to point: NSPoint) {
+        var bounds = contentView.bounds
+        bounds.origin = point
+        contentView.scroll(to: contentView.constrainBoundsRect(bounds).origin)
+        reflectScrolledClipView(contentView)
+    }
+
     override func layout() {
         super.layout()
-        guard let document = documentView else { return }
+        guard let document = documentView as? NSTextView else { return }
         let clip = contentSize
-        if document.frame.width < clip.width {
-            document.frame.size.width = clip.width
+        if wraps || document.frame.width < clip.width {
+            fitDocumentWidth(document)
+        }
+        if wraps, let container = document.textContainer, container.containerSize.width != wrapWidth(document) {
+            container.containerSize.width = wrapWidth(document)
         }
         if document.frame.height < clip.height {
             document.frame.size.height = clip.height
@@ -235,31 +214,45 @@ final class PreviewScrollView: NSScrollView {
     }
 }
 
-/// Read-only `NSTextView`. Selection and Copy stay standard; every edit entry
-/// point is refused so nothing in the overlay can change the source string.
+/// Read-only NSTextView with a single, redacted path to the pasteboard.
 @MainActor
 final class PreviewReadOnlyTextView: NSTextView {
     var onAppearanceChange: (() -> Void)?
-    var onEscape: (() -> Void)?
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53,
-           event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty {
-            onEscape?()
-            return
-        }
-        super.keyDown(with: event)
-    }
+    var onCopy: ((String) -> Void)?
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChange?()
     }
 
-    override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
-        false
+    override func copy(_ sender: Any?) {
+        guard let source = textStorage?.string as NSString? else { return }
+        let pieces = selectedRanges.map(\.rangeValue).filter {
+            $0.location != NSNotFound && $0.length > 0 && NSMaxRange($0) <= source.length
+        }
+        guard !pieces.isEmpty else { return }
+        onCopy?(pieces.map(source.substring(with:)).joined(separator: "\n"))
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu()
+        let copy = NSMenuItem(title: L("复制"), action: #selector(PreviewReadOnlyTextView.copy(_:)), keyEquivalent: "")
+        copy.target = self
+        menu.addItem(copy)
+        let select = NSMenuItem(title: L("全选"), action: #selector(selectAll(_:)), keyEquivalent: "")
+        select.target = self
+        menu.addItem(select)
+        return menu
+    }
+
+    override func performFindPanelAction(_ sender: Any?) {}
+
+    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [] }
+    override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool { false }
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool { false }
+    override func dragSelection(with event: NSEvent, offset mouseOffset: NSSize, slideBack: Bool) -> Bool { false }
+
+    override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool { false }
     override func paste(_ sender: Any?) {}
     override func pasteAsPlainText(_ sender: Any?) {}
     override func pasteAsRichText(_ sender: Any?) {}

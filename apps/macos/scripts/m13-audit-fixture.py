@@ -2,7 +2,7 @@
 """M13 real-UI fixture: audit columns, multi-select copy and filtered export.
 
 Builds an isolated profile under a private /private/tmp/a2s-m13-* root with a
-synthetic 72-row audit log (same host + same timestamp + different IDs, commas,
+synthetic 72-row audit log with a 5,100-row volume fixture (same host + same timestamp + different IDs, commas,
 quotes, newlines, Chinese and a pre-redacted marker). A real daemon and a
 recording loopback proxy serve the real packaged app; the Swift AX driver
 operates the real window, clipboard and NSSavePanel. Nothing outside the
@@ -27,7 +27,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 from uuid import NAMESPACE_URL, uuid5
 
@@ -40,7 +40,7 @@ UI_DRIVER = Path(__file__).resolve().with_name("m13-audit-ui.swift")
 # ── Synthetic audit data ─────────────────────────────────────────────────────
 
 def build_seed():
-    base = datetime(2026, 12, 25, 10, 0, 0, tzinfo=timezone.utc)
+    base = datetime.now(timezone.utc) - timedelta(minutes=10)
     rows = []
     for i in range(72):
         uid = str(uuid5(NAMESPACE_URL, f"agent2ssh-m13-audit-{i}"))
@@ -444,8 +444,11 @@ class AuditProxy:
                 return
             upstream = socket.create_connection(self.upstream, timeout=10)
             upstream.sendall(self._forward_request(method, path, headers, body))
-            upstream.setblocking(False)
-            client.setblocking(False)
+            # select() indicates a readable source, not that the other socket
+            # can accept the entire next chunk. Let sendall wait for backpressure
+            # on a 5,000-row response instead of dropping a partial response.
+            upstream.settimeout(30)
+            client.settimeout(30)
             deadline = time.time() + 300
             while time.time() < deadline:
                 read, _, _ = select.select([upstream, client], [], [], 1.0)
@@ -694,7 +697,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def protocol_checks(fx, rows, plan, assertions, evidence):
+def protocol_checks(fx, rows, volume, plan, assertions, evidence):
     """Direct HTTP checks against the real bundled daemon for the 72-row seed."""
     token = (fx.profile / "daemon.token").read_text().strip()
     display = list(reversed(rows))
@@ -724,6 +727,29 @@ def protocol_checks(fx, rows, plan, assertions, evidence):
                      status == 200 and [r["id"] for r in alpha_objects] == [r["id"] for r in alpha_rows],
                      f"status={status} count={len(alpha_objects)}")
     observed["alphaCount"] = len(alpha_objects)
+
+    # Exercise the enlarged contract while keeping the legacy explicit 50-row
+    # request above. The older volume is outside 24h and exceeds the 30d cap.
+    now = datetime.now(timezone.utc)
+    def volume_parameters(days):
+        return {"host": "volume", "limit": 5000,
+                "since": (now - timedelta(days=days)).isoformat(), "until": now.isoformat()}
+
+    status, _, body = get("/audit?" + urlencode(volume_parameters(1)))
+    assertions.check("protocol-volume-outside-24h", status == 200 and json.loads(body) == [])
+    status, _, body = get("/audit?" + urlencode(volume_parameters(30)))
+    volume_rows = json.loads(body) if status == 200 else []
+    volume_ids = [r["id"] for r in list(reversed(volume))[:5000]]
+    assertions.check("protocol-volume-query-cap-and-order",
+                     status == 200 and [r["id"] for r in volume_rows] == volume_ids,
+                     f"status={status} count={len(volume_rows)}")
+    status, _, body = get("/audit/export?" + urlencode(dict(volume_parameters(30), format="jsonl")))
+    volume_export = [json.loads(line) for line in body.splitlines()] if status == 200 else []
+    assertions.check("protocol-volume-export-cap-and-order",
+                     status == 200 and [r["id"] for r in volume_export] == volume_ids,
+                     f"status={status} count={len(volume_export)}")
+    observed["volumeCount"] = len(volume_rows)
+    observed["volumeExportCount"] = len(volume_export)
 
     # JSONL export with the same applied filter and explicit 50 limit.
     status, headers, body = get("/audit/export?" + urlencode(
@@ -784,8 +810,7 @@ def protocol_checks(fx, rows, plan, assertions, evidence):
                      status == 200 and [o.get("id") for o in special] == [plan["targets"]["redacted"]],
                      f"status={status} ids={[o.get('id') for o in special]}")
 
-    # The daemon defaults export limit to 20 when omitted: the client sends 50
-    # explicitly, and the UI says so.
+    # The daemon still defaults to 20 when a limit is omitted.
     status, _, body = get("/audit/export?" + urlencode({"host": "alpha", "format": "jsonl"}))
     default_limit = [json.loads(line) for line in body.decode().splitlines() if line] if status == 200 else []
     assertions.check("protocol-export-default-limit-is-20", len(default_limit) == 20,
@@ -809,6 +834,15 @@ def protocol_checks(fx, rows, plan, assertions, evidence):
     (evidence / "protocol.json").write_text(json.dumps(observed, indent=2, ensure_ascii=False))
 
 
+def volume_seed(template):
+    base = datetime.now(timezone.utc) - timedelta(days=3)
+    return [dict(template,
+                 id=str(uuid5(NAMESPACE_URL, f"agent2ssh-m5-audit-volume-{i}")),
+                 host="volume", command=f"echo row-{i}", source="fixture-volume",
+                 ts=(base + timedelta(seconds=i)).isoformat())
+            for i in range(5100)]
+
+
 def run(args):
     app = args.app.resolve()
     evidence = args.evidence.resolve()
@@ -817,8 +851,9 @@ def run(args):
     rows = build_seed()
     display = list(reversed(rows))  # daemon returns newest first (reverse file order)
     default_page = display[:50]
-    alpha_rows = [row for row in display if row["host"] == "alpha"][:50]
-    error_visible = [row for row in default_page if computed_result(row) == "error"]
+    alpha_rows = [row for row in display if row["host"] == "alpha"]
+    error_visible = [row for row in display if computed_result(row) == "error"]
+    volume = volume_seed(rows[0])
     targets = {
         "redacted": next(row["id"] for row in rows if row["command"].startswith("curl -H")),
         "multiline": next(row["id"] for row in rows if "\n第二行" in row["command"]),
@@ -827,9 +862,14 @@ def run(args):
     assert targets["multiline"] in {r["id"] for r in alpha_rows} & {r["id"] for r in error_visible}
     plan = {
         "targets": targets,
-        "defaultLoaded": len(default_page),
+        "defaultLoaded": len(display),
+        "defaultShown": len(default_page),
         "alphaCount": len(alpha_rows),
         "errorVisible": len(error_visible),
+        "lowRiskCount": sum(row["risk_level"] == "low" for row in display),
+        "lowRiskMCPCount": sum(row["risk_level"] == "low" and row["source"] == "mcp" for row in display),
+        "lowRiskMCPAlphaCount": sum(row["risk_level"] == "low" and row["source"] == "mcp"
+                                    and row["host"] == "alpha" for row in display),
         "server_jsonl": "server-filtered.jsonl",
         "server_csv": "server-filtered.csv",
         "draft_jsonl": "draft-ignored.jsonl",
@@ -845,11 +885,12 @@ def run(args):
     fixture = Fixture(app, keep_root=args.keep_root)
     assertions = Assertions(evidence)
     try:
-        fixture.setup(rows)
+        fixture.setup(volume + rows)
         (fixture.root / "plan.json").write_text(json.dumps(plan, indent=2))
         expected = {
             "rows": len(rows),
-            "defaultIds": [row["id"] for row in default_page],
+            "defaultIds": [row["id"] for row in display],
+            "volumeIds": [row["id"] for row in list(reversed(volume))[:5000]],
             "alphaIds": [row["id"] for row in alpha_rows],
             "errorIds": [row["id"] for row in error_visible],
             "targets": targets,
@@ -862,7 +903,7 @@ def run(args):
         shutil.copy2(fixture.root / "plan.json", evidence / "plan.json")
         shutil.copy2(fixture.root / "expected.json", evidence / "expected.json")
         if args.protocol_only:
-            protocol_checks(fixture, rows, plan, assertions, evidence)
+            protocol_checks(fixture, rows, volume, plan, assertions, evidence)
             if args.swift_live:
                 watcher = threading.Thread(target=fixture.delay_watcher, daemon=True)
                 watcher.start()
@@ -873,8 +914,8 @@ def run(args):
                                 AGENT2SSH_NATIVE_CLI=str(fixture.fixture_app / "Contents/Helpers/agent2ssh"),
                                 AGENT2SSH_M13_ROOT=str(fixture.root))
                 swift = subprocess.run(
-                    ["swift", "test", "--package-path", "apps/macos",
-                     "--disable-automatic-resolution", "--filter", "PM13AuditLiveTests"],
+                    ["swift", "test", "--build-system", "native", "--package-path", "apps/macos",
+                     "--disable-automatic-resolution", "--jobs", "3", "--filter", "PM13AuditLiveTests"],
                     env=test_env, cwd=str(PROJECT.parents[1]),
                     capture_output=True, text=True, timeout=300)
                 (evidence / "swift-live.log").write_text(
@@ -907,8 +948,8 @@ def run(args):
             assertions.check("audit-log-unchanged",
                              hashlib.sha256(fixture.audit_path.read_bytes()).hexdigest() == fixture.audit_before,
                              f"lines={len(fixture.audit_path.read_text().splitlines())}")
-            assertions.check("audit-row-count-72",
-                             len(fixture.audit_path.read_text().splitlines()) == 72)
+            assertions.check("audit-row-count-matches-seeded-data",
+                             len(fixture.audit_path.read_text().splitlines()) == len(volume) + len(rows))
             fingerprints = {"app": str(app)}
             for relative in ("Contents/MacOS/Agent2SSHNative", "Contents/Helpers/agent2ssh",
                              "Contents/Helpers/agent2ssh-daemon", "Contents/Helpers/agent2ssh-mcp",
@@ -923,8 +964,9 @@ def run(args):
                 "daemonSwitchedPID": fixture.switched_pid,
                 "daemonPort": fixture.port,
                 "proxyPort": fixture.proxy.port,
-                "rowsSeeded": len(rows),
-                "defaultLoaded": len(default_page),
+                "rowsSeeded": len(volume) + len(rows),
+                "defaultLoaded": len(display),
+                "defaultShown": len(default_page),
                 "alphaCount": len(alpha_rows),
                 "errorVisible": len(error_visible),
                 "targets": targets,
@@ -992,9 +1034,14 @@ def run(args):
         export_requests = [p for m, p in requests if p.startswith("/audit/export")]
         assertions.check("server-export-requests-observed", len(export_requests) == 7,
                          f"{len(export_requests)}: {export_requests}")
+        export_queries = [parse_qs(urlsplit(path).query) for path in export_requests]
+        assertions.check("server-export-requests-are-bounded",
+                         len(export_queries) == 7 and all(q.get("limit") == ["5000"]
+                             and "since" in q and "until" in q for q in export_queries))
         assertions.check("audit-log-unchanged", hashlib.sha256(fixture.audit_path.read_bytes()).hexdigest() == fixture.audit_before,
                          f"lines={len(fixture.audit_path.read_text().splitlines())}")
-        assertions.check("audit-row-count-72", len(fixture.audit_path.read_text().splitlines()) == 72)
+        assertions.check("audit-row-count-matches-seeded-data",
+                         len(fixture.audit_path.read_text().splitlines()) == len(volume) + len(rows))
 
         # ── Driver UI observations ─────────────────────────────────────────
         def report_contains(key, needles):
@@ -1003,9 +1050,13 @@ def run(args):
             assertions.check(f"ui-{key}", not missing,
                              f"actual={value!r} missing={missing}" if missing else value)
 
-        report_contains("initialStatus", ["最多返回 50 条", "已载入 50 条", "显示 50 条"])
-        report_contains("initialCapNote", ["已达上限", "不是全量"])
-        report_contains("initialAppliedScope", ["无服务端条件"])
+        report_contains("initialStatus", [f"已载入 {len(display)} / 5000", f"显示 {len(default_page)}"])
+        assertions.check("initial-sample-below-cap", not report.get("initialCapNote"))
+        report_contains("initialAppliedScope", ["起始", "结束"])
+        report_contains("progressiveStatus", [f"显示 {len(display)}"])
+        report_contains("riskChartStatus", [f"匹配 {plan['lowRiskCount']} ·"])
+        report_contains("sourceChartStatus", [f"匹配 {plan['lowRiskMCPCount']} ·"])
+        report_contains("hostChartStatus", [f"匹配 {plan['lowRiskMCPAlphaCount']} ·"])
         report_contains("columnsRestored", ["主机", "来源", "时间", "命令", "决策", "结果", "退出码", "风险"])
         assertions.check("columns-without-source-hides-source", "来源" not in str(report.get("columnsWithoutSource", "")),
                          str(report.get("columnsWithoutSource")))
@@ -1018,23 +1069,23 @@ def run(args):
                          "来源" in str(report.get("columnsAfterWiden", "")),
                          str(report.get("columnsAfterWiden")))
         report_contains("draftNote", ["筛选草稿尚未提交"])
-        report_contains("appliedScopeBeforeQuery", ["无服务端条件"])
-        report_contains("alphaStatus", [f"已载入 {len(alpha_rows)} 条", "显示"])
+        report_contains("appliedScopeBeforeQuery", ["起始", "结束"])
+        report_contains("alphaStatus", [f"已载入 {len(alpha_rows)} / 5000", f"显示 {len(alpha_rows)}"])
         report_contains("alphaAppliedScope", ["主机 alpha"])
         assertions.check("alpha-filter-has-no-cap-note", str(report.get("alphaCapNote", "")) == "",
                          str(report.get("alphaCapNote")))
         report_contains("serverJSONLNotice", ["已导出", str(len(alpha_rows)), "JSONL"])
         report_contains("serverCSVNotice", ["已导出", str(len(alpha_rows)), "CSV"])
         report_contains("draftIgnoredNotice", ["已导出", str(len(alpha_rows))])
-        report_contains("resultFilterNote", ["本地结果筛选", "出错"])
-        report_contains("errorFilteredStatus", [f"显示 {len(error_visible)} 条"])
-        report_contains("errorFilteredExportScope", ["已禁用", "本地结果筛选"])
+        report_contains("resultFilterNote", ["本地样本筛选", "结果", "出错"])
+        report_contains("errorFilteredStatus", [f"显示 {len(error_visible)}"])
+        report_contains("errorFilteredExportScope", ["已禁用", "本地筛选"])
         assertions.check("server-export-disabled-under-local-filter",
                          report.get("serverExportEnabledWithLocalFilter") is False,
                          str(report.get("serverExportEnabledWithLocalFilter")))
         report_contains("localCSVNotice", ["已导出", str(len(error_visible)), "CSV"])
-        report_contains("selectionAllVisible", [f"已选 {len(error_visible)} / 可见 {len(error_visible)} 条"])
-        report_contains("selectionThree", ["已选 3 / 可见 50 条"])
+        report_contains("selectionAllVisible", [f"已选 {len(error_visible)} 条"])
+        report_contains("selectionThree", ["已选 3 条"])
         report_contains("copySelectedNotice", ["已复制所选 3 条", "未执行"])
         report_contains("copyAllVisibleNotice", ["已复制所选", "未执行"])
         assertions.check("single-detail-still-visible", report.get("detailVisible") is True,
@@ -1219,8 +1270,9 @@ def run(args):
             "proxyPort": fixture.proxy.port,
             "proxyRequests": len(requests),
             "exportRequests": len(export_requests),
-            "rowsSeeded": len(rows),
-            "defaultLoaded": len(default_page),
+            "rowsSeeded": len(volume) + len(rows),
+            "defaultLoaded": len(display),
+            "defaultShown": len(default_page),
             "alphaCount": len(alpha_rows),
             "errorVisible": len(error_visible),
             "targets": targets,

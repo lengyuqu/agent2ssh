@@ -11,6 +11,8 @@ struct FilePreviewView: View {
     let content: FilePreviewContent?
     let loading: Bool
     let detail: String?
+    let clipboard: ClipboardCopyCenter
+    let reportCopy: (String, Bool) -> Void
     let close: () -> Void
 
     var body: some View {
@@ -20,7 +22,6 @@ struct FilePreviewView: View {
             body(detail: detail)
         }
         .background(.background)
-        .overlay(alignment: .topTrailing) { closeButton.padding(6) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-preview")
     }
@@ -62,6 +63,7 @@ struct FilePreviewView: View {
             }
             Spacer(minLength: 8)
             metadata
+            closeButton
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
     }
@@ -141,12 +143,11 @@ struct FilePreviewView: View {
     }
 
     /// Syntax coloring is display-only attributes over the exact source text:
-    /// selection and Copy return the original characters byte-for-byte
-    /// (including tabs, CRLF and a trailing newline), and long lines scroll
-    /// horizontally. Tokenization runs off the main actor, keyed by request
-    /// identity, so a closed or replaced preview can never paint stale colors.
+    /// the selected source text goes to the existing clipboard redaction
+    /// pipeline. Tokenization runs away from the main actor, keyed by request.
     private func textBody(_ text: String) -> some View {
-        PreviewTextPane(text: text, fileName: request.name, requestID: request.id, onEscape: close)
+        PreviewTextPane(text: text, fileName: request.name, requestID: request.id,
+                        clipboard: clipboard, reportCopy: reportCopy, onEscape: close)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

@@ -32,41 +32,70 @@ enum TaskSubmission: Identifiable {
     }
 }
 
+enum SharedJobsSection: String, CaseIterable, Identifiable, Sendable {
+    case exec, transfer, playbook
+
+    var id: String { rawValue }
+
+    var capability: String {
+        switch self {
+        case .exec: "exec.tasks"
+        case .transfer: "sftp.managed_transfers"
+        case .playbook: "playbooks.runs"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .exec: L("后台执行")
+        case .transfer: L("文件传输")
+        case .playbook: L("剧本运行")
+        }
+    }
+}
+
+struct McpTaskLocation: Equatable {
+    let id: String
+    let revision: UUID?
+    private let instance = UUID()
+
+    static func accepts(_ id: String) -> Bool {
+        let parts = id.split(separator: ".", omittingEmptySubsequences: false)
+        return (1...2).contains(parts.count) && parts.allSatisfy { UUID(uuidString: String($0)) != nil }
+    }
+}
+
 /// Live views over the daemon's job registries. Leaving the surface only stops
 /// observation; start/resume/stop are always explicit, single submissions.
 struct SharedJobsView: View {
-    let workspace: Workspace
-    @State private var selection = "exec"
+    @Bindable var workspace: Workspace
 
-    private var sections: [String] {
-        var values: [String] = []
-        if workspace.hasSharedCapability("exec.tasks") { values.append("exec") }
-        if workspace.hasSharedCapability("sftp.managed_transfers") { values.append("transfer") }
-        if workspace.hasSharedCapability("playbooks.runs") { values.append("playbook") }
-        return values
+    private var sections: [SharedJobsSection] {
+        SharedJobsSection.allCases.filter { workspace.hasSharedCapability($0.capability) }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             if sections.count > 1 {
-                Picker("", selection: $selection) {
-                    if sections.contains("exec") { Text(L("后台执行")).tag("exec") }
-                    if sections.contains("transfer") { Text(L("文件传输")).tag("transfer") }
-                    if sections.contains("playbook") { Text(L("剧本运行")).tag("playbook") }
+                Picker("", selection: $workspace.sharedJobsSection) {
+                    ForEach(sections) { section in
+                        Text(section.title).tag(section)
+                    }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .padding(8)
+                .accessibilityIdentifier("shared-jobs-section")
             }
-            switch sections.contains(selection) ? selection : sections.first {
-            case "transfer": ManagedTransfersView(workspace: workspace)
-            case "playbook": BackgroundPlaybooksView(workspace: workspace)
-            case "exec": SharedTasksView(workspace: workspace)
-            default: EmptyView()
+            switch sections.contains(workspace.sharedJobsSection) ? workspace.sharedJobsSection : sections.first {
+            case .transfer: ManagedTransfersView(workspace: workspace)
+            case .playbook: BackgroundPlaybooksView(workspace: workspace)
+            case .exec: SharedTasksView(workspace: workspace, locateFromMCP: true)
+            case nil: EmptyView()
             }
         }
         .onChange(of: sections, initial: true) { _, new in
-            if !new.contains(selection) { selection = new.first ?? "exec" }
+            if !new.contains(workspace.sharedJobsSection) { workspace.sharedJobsSection = new.first ?? .exec }
         }
     }
 }
@@ -137,7 +166,11 @@ private struct BackgroundPlaybooksView: View {
 struct SharedTasksView: View {
     let workspace: Workspace
     var submission: TaskSubmission? = nil
+    var locateFromMCP = false
     @State private var rows: [SharedTask] = []
+    @State private var locatedRow: SharedTask?
+    @State private var locateError: String?
+    @State private var locateTask: Task<Void, Never>?
     @State private var selected: String?
     @State private var busy = false
     @State private var submitted = false
@@ -149,6 +182,12 @@ struct SharedTasksView: View {
     @State private var batchLookupMessage: String?
     @State private var batchLookupBusy = false
     @State private var batchLookupGeneration: UInt64 = 0
+
+    private var displayedRows: [SharedTask] {
+        guard let locatedRow, !rows.contains(where: { $0.id == locatedRow.id }) else { return rows }
+        return [locatedRow] + rows
+    }
+
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -171,6 +210,10 @@ struct SharedTasksView: View {
                 }
             }
             if let submissionMessage { Text(submissionMessage).foregroundStyle(.orange).font(.caption) }
+            if let locateError {
+                Text(locateError).foregroundStyle(.orange).font(.caption)
+                    .accessibilityIdentifier("shared-task-location-message")
+            }
             if let readError { Text(readError).foregroundStyle(.orange).font(.caption) }
             HStack {
                 TextField(L("批次请求 ID"), text: Binding(get: { batchLookupId }, set: { setBatchLookupId($0) }))
@@ -190,10 +233,10 @@ struct SharedTasksView: View {
                 Text(L("只读查询；不可用不代表未执行，请勿重发。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if rows.isEmpty {
+            if displayedRows.isEmpty {
                 Text(L("暂无后台执行任务")).foregroundStyle(.secondary).font(.caption)
             } else {
-                List(rows, selection: $selected) { row in
+                List(displayedRows, selection: $selected) { row in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
                             Text(row.host).fontWeight(.medium)
@@ -209,7 +252,7 @@ struct SharedTasksView: View {
                     .accessibilityIdentifier("shared-task-" + row.id)
                 }
                 .frame(minHeight: 120, idealHeight: 200)
-                if let selected, let row = rows.first(where: { $0.id == selected }) {
+                if let selected, let row = displayedRows.first(where: { $0.id == selected }) {
                     Divider()
                     SharedTaskDetail(workspace: workspace, row: row)
                         .id(row.id)
@@ -224,14 +267,55 @@ struct SharedTasksView: View {
             if case let .some(.batch(_, id, _, _)) = submission, batchLookupId.isEmpty { setBatchLookupId(id.uuidString) }
             rows = []
             selected = nil
+            locatedRow = nil
+            locateError = nil
             let revision = workspace.hostRevision
             while !Task.isCancelled && workspace.hasSharedCapability("exec.tasks") {
                 await refresh(revision: revision)
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+        .onDisappear { locateTask?.cancel() }
+        .onChange(of: locateFromMCP ? workspace.mcpTaskLocation : nil, initial: true) { _, request in
+            guard let request else { return }
+            workspace.mcpTaskLocation = nil
+            selected = nil
+            locatedRow = nil
+            locateError = nil
+            locate(request)
+        }
         .onChange(of: submission?.id) { _, _ in
             if case let .some(.batch(_, id, _, _)) = submission { setBatchLookupId(id.uuidString) }
+        }
+    }
+
+    private func locate(_ request: McpTaskLocation) {
+        locateTask?.cancel()
+        guard request.revision == workspace.hostRevision else {
+            locateError = L("任务定位来自上一个服务实例，请重新选择。")
+            return
+        }
+        guard McpTaskLocation.accepts(request.id) else {
+            locateError = L("请输入完整的后台任务 ID。")
+            return
+        }
+        if let row = rows.first(where: { $0.id == request.id }) {
+            selected = row.id
+            return
+        }
+        locateTask = Task {
+            do {
+                let row = try await workspace.sharedGet(SharedTask.self,
+                    "/tasks/" + DaemonSettings.pathSegment(request.id),
+                    capability: "exec.tasks", revision: request.revision)
+                guard !Task.isCancelled, workspace.hostRevision == request.revision, selected == nil, row.id == request.id else { return }
+                locatedRow = row
+                selected = row.id
+            } catch {
+                guard !Task.isCancelled, workspace.hostRevision == request.revision else { return }
+                locateError = L("无法定位任务 \(request.id)。")
+                    + " " + error.localizedDescription
+            }
         }
     }
 
@@ -310,15 +394,17 @@ struct SharedTasksView: View {
             do {
                 try await workspace.verifySharedHostRoutes(submission.routes, revision: revision)
                 switch submission {
-                case let .single(original, id, _, _):
+                case let .single(original, id, _, route):
                     var request = original
                     request.requestId = id.uuidString
+                    if workspace.remoteServiceName != nil { request.expectedRoute = RemoteEditorRoutePayload(route: route) }
                     let row = try await workspace.sharedPost(SharedTask.self, "/tasks",
                         capability: "exec.tasks", revision: revision, body: request)
                     if workspace.hostRevision == revision { selected = row.id }
-                case let .batch(original, id, _, _):
+                case let .batch(original, id, _, routes):
                     var request = original
                     request.requestId = id.uuidString
+                    if workspace.remoteServiceName != nil { request.expectedRoutes = routes.map(RemoteEditorRoutePayload.init) }
                     let report = try await workspace.sharedPost(SharedMultiTaskResult.self, "/tasks/multi",
                         capability: "exec.multi_tasks", revision: revision, body: request)
                     if workspace.hostRevision == revision {

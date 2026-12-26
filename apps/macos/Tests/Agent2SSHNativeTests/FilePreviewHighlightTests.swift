@@ -135,7 +135,18 @@ private func nearLimitJSONLine(targetBytes: Int = 1_048_400) -> String {
             ("main.c", .c), ("main.h", .c),
             ("main.cc", .cpp), ("main.cpp", .cpp), ("main.cxx", .cpp), ("main.hpp", .cpp),
             ("Main.java", .java), ("App.kt", .kotlin), ("build.kts", .kotlin),
-            ("Model.swift", .swift)
+            ("Model.swift", .swift),
+            ("notes.md", .markdown), ("notes.markdown", .markdown), ("index.html", .html),
+            ("main.css", .css), ("main.scss", .scss), ("main.less", .less),
+            ("index.htm", .html), ("metadata.xml", .xml), ("icon.svg", .xml),
+            ("query.sql", .sql), ("Task.PS1", .powershell), ("Module.psm1", .powershell),
+            ("Class.cs", .csharp), ("app.php", .php), ("script.rb", .ruby),
+            ("tool.lua", .lua), ("script.pl", .perl), ("Lib.pm", .perl), ("viz.R", .r),
+            ("Main.scala", .scala), ("main.dart", .dart), ("query.graphql", .graphql),
+            ("schema.gql", .graphql), ("msg.proto", .protobuf),
+            ("Dockerfile", .dockerfile), ("Dockerfile.dev", .dockerfile), ("app.DOCKERFILE", .dockerfile),
+            ("Makefile", .makefile), ("GNUmakefile", .makefile), ("target.mk", .makefile),
+            ("CMakeLists.txt", .cmake), ("config.cmake", .cmake), ("nginx.conf", .conf)
         ]
         for (name, language) in expectations {
             #expect(PreviewLanguage.detect(fileName: name) == language, "\(name) 应识别为 \(language.rawValue)")
@@ -143,10 +154,8 @@ private func nearLimitJSONLine(targetBytes: Int = 1_048_400) -> String {
     }
 
     @Test func unknownAndLooselyNamedConfigurationStayPlain() {
-        // "config" is not a language: these must not be forced into one grammar.
-        for name in ["nginx.conf", "app.env", ".env", "notes.txt", "README", "Makefile",
-                     "Dockerfile", ".gitignore", "archive.tar.gz", "config.yaml.bak",
-                     "app.log.gz", ".npmrc", "notes.md", "custom"] {
+        for name in ["app.env", ".env", "notes.txt", "README", ".gitignore", "archive.tar.gz",
+                     "config.yaml.bak", "app.log.gz", ".npmrc", "custom"] {
             #expect(PreviewLanguage.detect(fileName: name) == .plain, "\(name) 应保持纯文本")
         }
     }
@@ -158,7 +167,7 @@ private func nearLimitJSONLine(targetBytes: Int = 1_048_400) -> String {
         let json = PreviewLanguage.detect(fileName: "service.json")
         let conf = PreviewLanguage.detect(fileName: "service.conf")
         #expect(Set([yaml, toml, ini, json, conf]).count == 5)
-        #expect(conf == .plain)
+        #expect(conf == .conf)
     }
 }
 
@@ -691,6 +700,7 @@ private func nearLimitJSONLine(targetBytes: Int = 1_048_400) -> String {
             return NSAttributedString(string: "STALE")
         }
         #expect(model.isHighlighting)
+        try await waitUntil { slowStarted.value }
         model.highlight(text: "fast", fileName: "fast.json", requestID: fastID,
                         palette: palette, style: style(palette)) { _, _, _, _ in
             NSAttributedString(string: "FRESH")
@@ -912,5 +922,267 @@ private func nearLimitJSONLine(targetBytes: Int = 1_048_400) -> String {
         view.selectAll(nil)
         let selected = view.selectedRange()
         #expect(selected.location == 0 && selected.length == (original as NSString).length)
+    }
+}
+
+@Suite struct FilePreviewAdditionalSyntaxTests {
+    struct Sample: Sendable {
+        let language: PreviewLanguage
+        let source: String
+        let tokens: [(String, PreviewTokenKind)]
+
+        init(_ language: PreviewLanguage, _ source: String, _ tokens: [(String, PreviewTokenKind)]) {
+            self.language = language
+            self.source = source
+            self.tokens = tokens
+        }
+    }
+
+    static let samples: [Sample] = [
+        .init(.markdown, "# 部署😀\r\nSee [guide](/docs) and \u{60}test\u{60}\n",
+              [("# 部署😀", .keyword), ("[guide](/docs)", .attribute), ("\u{60}test\u{60}", .string)]),
+        .init(.html, "<!-- 注意😀 -->\r\n<section aria-label=\"中文😀\">A &amp; B</section>",
+              [("<!-- 注意😀 -->", .comment), ("section", .keyword), ("aria-label", .attribute),
+               ("\"中文😀\"", .string), ("&amp;", .literal)]),
+        .init(.xml, "<?xml version=\"1.0\"?>\r\n<x:node id='测试😀'><![CDATA[<raw>]]></x:node>",
+              [("<?xml", .keyword), ("version", .attribute), ("x:node", .keyword),
+               ("'测试😀'", .string), ("<![CDATA[<raw>]]>", .string)]),
+        .init(.css, "/* 中文😀 */\r\n.card { color: #fff; padding: 12px; }",
+              [("/* 中文😀 */", .comment), (".card", .attribute), ("color", .key),
+               ("#fff", .literal), ("12px", .number)]),
+        .init(.scss, "// 主题😀\r\n$space: 8px;\n@mixin card { padding: $space; }",
+              [("// 主题😀", .comment), ("$space", .variable), ("8px", .number), ("@mixin", .keyword)]),
+        .init(.less, "// 主题😀\r\n@pad: 8px;\n@media print { .card { padding: @pad; } }",
+              [("// 主题😀", .comment), ("@pad", .variable), ("@media", .keyword), ("padding", .key)]),
+        .init(.sql, "-- 搜索😀\r\nsElEcT 'it''s 中文😀' FROM items WHERE id = $1 AND active IS TRUE;",
+              [("-- 搜索😀", .comment), ("sElEcT", .keyword), ("'it''s 中文😀'", .string),
+               ("$1", .variable), ("TRUE", .literal)]),
+        .init(.powershell, "<# 脚本😀 #>\r\nparam([string]$Name); Write-Output \"你好😀\"; $TRUE",
+              [("<# 脚本😀 #>", .comment), ("param", .keyword), ("[string]", .attribute),
+               ("$Name", .variable), ("Write-Output", .keyword), ("\"你好😀\"", .string),
+               ("$TRUE", .literal)]),
+        .init(.csharp, "// 备注😀\npublic record Item(string Name) { string Label = @\"你好😀\"; }",
+              [("// 备注😀", .comment), ("record", .keyword), ("string", .keyword), ("@\"你好😀\"", .string)]),
+        .init(.php, "<?php\r\n// 备注😀\nfunction title() { $name = \"你好😀\"; return $name; }",
+              [("<?php", .keyword), ("// 备注😀", .comment), ("function", .keyword),
+               ("$name", .variable), ("\"你好😀\"", .string), ("return", .keyword)]),
+        .init(.ruby, "# 备注😀\r\ndef title; @name = '你好😀'; nil; end\nkind = :ready",
+              [("# 备注😀", .comment), ("def", .keyword), ("@name", .variable), ("'你好😀'", .string),
+               ("nil", .literal), (":ready", .literal)]),
+        .init(.lua, "--[[ 备注😀 ]]\nlocal name = [[你好😀]]\nreturn true",
+              [("--[[ 备注😀 ]]", .comment), ("local", .keyword), ("[[你好😀]]", .string), ("true", .literal)]),
+        .init(.perl, "# 备注😀\r\nmy $var = '你好😀'; print $var;",
+              [("# 备注😀", .comment), ("my", .keyword), ("$var", .variable), ("'你好😀'", .string)]),
+        .init(.r, "# 备注😀\r\nf <- function(x = NA) c(\"你好😀\", x, 2)",
+              [("# 备注😀", .comment), ("<-", .punctuation), ("function", .keyword),
+               ("NA", .literal), ("\"你好😀\"", .string), ("2", .number)]),
+        .init(.scala, "// 备注😀\r\n@main def hello = println(\"你好😀\")",
+              [("// 备注😀", .comment), ("@main", .attribute), ("def", .keyword), ("\"你好😀\"", .string)]),
+        .init(.dart, "// 备注😀\r\nFuture<void> main() async { final hello = '''你好😀'''; }",
+              [("// 备注😀", .comment), ("async", .keyword), ("final", .keyword), ("'''你好😀'''", .string)]),
+        .init(.graphql, "# 备注😀\r\nquery($id: ID!) { item(name: $id) @include(if: true) }",
+              [("# 备注😀", .comment), ("query", .keyword), ("$id", .variable),
+               ("name", .key), ("@include", .attribute), ("true", .literal)]),
+        .init(.protobuf, "// 备注😀\nsyntax = \"proto3\"; message Test { string name = 1; }",
+              [("// 备注😀", .comment), ("syntax", .keyword), ("\"proto3\"", .string),
+               ("message", .keyword), ("string", .keyword), ("1", .number)]),
+        .init(.dockerfile, "# 备注😀\r\nFROM alpine AS build\nARG NAME=\"你好😀\"\nRUN --mount=cache echo \u{24}NAME",
+              [("# 备注😀", .comment), ("FROM", .keyword), ("AS", .keyword), ("ARG", .keyword),
+               ("\"你好😀\"", .string), ("--mount", .attribute), ("$NAME", .variable)]),
+        .init(.makefile, "# 备注😀\r\nNAME := hello\nall: file\n\t@echo \"你好😀\" $(NAME) $@",
+              [("# 备注😀", .comment), ("NAME", .key), ("all", .key), ("\"你好😀\"", .string),
+               ("$(NAME)", .variable), ("$@", .variable)]),
+        .init(.cmake, "# 备注😀\r\noption(MY_OPTION \"你好😀\" OFF)\nmessage(\u{24}{MY_OPTION})",
+              [("# 备注😀", .comment), ("option", .keyword), ("\"你好😀\"", .string),
+               ("OFF", .literal), ("message", .keyword), ("\u{24}{MY_OPTION}", .variable)]),
+        .init(.conf, "# 备注😀\r\n[server]\nport = 8080\nsendfile on;\nroot \"中文😀\";",
+              [("# 备注😀", .comment), ("[server]", .attribute), ("port", .key),
+               ("8080", .number), ("sendfile", .key), ("on", .literal), ("\"中文😀\"", .string)])
+    ]
+
+    @Test(arguments: samples) func recognizedTokensHaveTheirExactUTF16Ranges(_ sample: Sample) throws {
+        let spans = try tokenize(sample.source, sample.language)
+        expectWellFormed(spans, text: sample.source)
+        for (word, expected) in sample.tokens {
+            expectKind(word, expected, in: sample.source, spans: spans)
+        }
+        let counter = LockedCounter()
+        let cancellation = PreviewHighlightCancellation(isCancelled: { counter.increment() > 3 })
+        #expect(throws: CancellationError.self) {
+            try tokenize(String(repeating: sample.source, count: 30), sample.language, cancellation: cancellation)
+        }
+    }
+
+    @Test func aNearLimitStylesheetWithLongNonMatchingTextHasBoundedWork() throws {
+        let source = String(repeating: "a", count: 1_000_000) + " { padding: 5px; }"
+        let clock = ContinuousClock()
+        let start = clock.now
+        let spans = try tokenize(source, .css)
+        expectWellFormed(spans, text: source)
+        expectKind("padding", .key, in: source, spans: spans)
+        #expect(clock.now - start < .seconds(5))
+    }
+}
+
+@Suite(.serialized) @MainActor struct FilePreviewDocumentInteractionTests {
+    @Test func literalFindHandlesUnicodeCaseSpacesAndWraparound() throws {
+        let text = "前😀 A.b\r\n中 a.B\t尾😀 A.b\n"
+        let ranges = try FilePreviewMatches.scan(text, query: "a.b")
+        #expect(ranges == [NSRange(location: 4, length: 3),
+                           NSRange(location: 11, length: 3),
+                           NSRange(location: 19, length: 3)])
+        var matches = FilePreviewMatches(ranges: ranges)
+        #expect(matches.current == 0)
+        matches.move(forward: false)
+        #expect(matches.current == 2)
+        matches.move(forward: true)
+        #expect(matches.selected == ranges.first)
+        #expect(try FilePreviewMatches.scan(text, query: "😀").count == 2)
+        #expect(try FilePreviewMatches.scan("xxx  y", query: "  ") == [NSRange(location: 3, length: 2)])
+        #expect(try FilePreviewMatches.scan(text, query: "").isEmpty)
+        #expect(try FilePreviewMatches.scan(text, query: "missing").isEmpty)
+    }
+
+    @Test func findControlsNavigateKeepSelectionAndDropPreviousDocuments() async throws {
+        let view = makeView()
+        let clipboard = ClipboardCopyCenter()
+        defer { view.dismantle() }
+        let text = "中文😀\r\nfirst NEEDLE then second needle\t\n"
+        configure(view, text: text, clipboard: clipboard)
+        let sourceSelection = NSRange(location: 0, length: 4)
+        view.textView.setSelectedRange(sourceSelection)
+        view.findButton.performClick(nil)
+        view.searchField.stringValue = "needle"
+        view.startSearch("needle")
+        try await waitUntil { view.findCount.stringValue == L("第 \(1) 项，共 \(2) 项") }
+        #expect(view.nextButton.isEnabled)
+        view.previousButton.performClick(nil)
+        #expect(view.findCount.stringValue == L("第 \(2) 项，共 \(2) 项"))
+        view.nextButton.performClick(nil)
+        #expect(view.findCount.stringValue == L("第 \(1) 项，共 \(2) 项"))
+        #expect(view.textView.selectedRange() == sourceSelection)
+        #expect(Array(view.textView.string.utf8) == Array(text.utf8))
+        view.searchField.stringValue = "missing"
+        view.startSearch("missing")
+        try await waitUntil { view.findCount.stringValue == L("无匹配项") }
+        #expect(!view.nextButton.isEnabled)
+
+        view.startSearch("needle")
+        configure(view, text: "different file", clipboard: clipboard)
+        view.findButton.performClick(nil)
+        #expect(view.searchField.stringValue.isEmpty)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(view.findCount.stringValue.isEmpty)
+        #expect(!view.nextButton.isEnabled)
+        view.closeFindButton.performClick(nil)
+        #expect(view.searchField.isHiddenOrHasHiddenAncestor || view.searchField.superview?.superview == nil)
+    }
+
+    @Test func wrappingChangesLineGeometryAndPreservesSelectionAndBytes() throws {
+        let view = makeView()
+        defer { view.dismantle() }
+        let text = String(repeating: "中文😀 rapid wrap ", count: 120) + "\r\n尾\t\n"
+        configure(view, text: text, clipboard: ClipboardCopyCenter())
+        let selection = NSRange(location: 0, length: 4)
+        view.textView.setSelectedRange(selection)
+        let layout = try #require(view.textView.layoutManager)
+        let container = try #require(view.textView.textContainer)
+        func wrapsFirstLine() -> Bool {
+            layout.ensureLayout(for: container)
+            return layout.lineFragmentRect(forGlyphAt: 400, effectiveRange: nil).minY
+                > layout.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).minY
+        }
+
+        #expect(!view.scroll.wraps)
+        #expect(!wrapsFirstLine())
+        view.wrapButton.performClick(nil)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.scroll.wraps && !view.scroll.hasHorizontalScroller)
+        #expect(container.widthTracksTextView)
+        #expect(wrapsFirstLine())
+        #expect(view.textView.selectedRange() == selection)
+        #expect(Array(view.textView.string.utf8) == Array(text.utf8))
+
+        view.frame.size.width = 560
+        view.layoutSubtreeIfNeeded()
+        #expect(abs(view.textView.frame.width - view.scroll.contentSize.width) < 1)
+        view.wrapButton.performClick(nil)
+        view.layoutSubtreeIfNeeded()
+        #expect(!view.scroll.wraps && view.scroll.hasHorizontalScroller)
+        #expect(!wrapsFirstLine())
+        #expect(view.textView.selectedRange() == selection)
+    }
+
+    @Test func selectedBytesReachOnlyTheExistingRedactionPipeline() async throws {
+        let view = makeView()
+        defer { view.dismantle() }
+        let clipboard = ClipboardCopyCenter()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setString("old", forType: .string)
+        let selection = "token=preview-fixture\r\n中文😀\t"
+        var redactionInput: String?
+        clipboard.redact = { text in
+            redactionInput = text
+            return text.replacingOccurrences(of: "preview-fixture", with: "[redacted]")
+        }
+        clipboard.writeClipboard = { text in
+            pasteboard.clearContents()
+            return pasteboard.setString(text, forType: .string)
+        }
+
+        configure(view, text: selection + "unselected", clipboard: clipboard)
+        view.textView.setSelectedRange(NSRange(location: 0, length: selection.utf16.count))
+        #expect(!view.textView.writeSelection(to: pasteboard, type: .string))
+        #expect(pasteboard.string(forType: .string) == "old")
+        view.textView.copy(nil)
+        try await waitUntil { pasteboard.string(forType: .string) != "old" }
+        #expect(redactionInput.map { Array($0.utf8) } == Array(selection.utf8))
+        #expect(pasteboard.string(forType: .string) == selection.replacingOccurrences(of: "preview-fixture", with: "[redacted]"))
+
+        clipboard.redact = { _ in throw CocoaError(.fileReadUnknown) }
+        var errors = 0
+        configure(view, text: selection, clipboard: clipboard, report: { _, isError in
+            if isError { errors += 1 }
+        })
+        view.textView.selectAll(nil)
+        view.textView.copy(nil)
+        try await waitUntil { errors == 1 }
+        #expect(pasteboard.string(forType: .string)?.contains("[redacted]") == true)
+
+        clipboard.redact = { _ in
+            try await Task.sleep(for: .milliseconds(60))
+            return "late copy"
+        }
+        view.textView.copy(nil)
+        try await waitUntil { clipboard.hasPendingRequest }
+        configure(view, text: "new file", clipboard: clipboard)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!clipboard.hasPendingRequest)
+        #expect(pasteboard.string(forType: .string)?.contains("[redacted]") == true)
+    }
+
+    private func makeView() -> FilePreviewDocumentView {
+        _ = NSApplication.shared
+        let view = FilePreviewDocumentView()
+        view.frame = NSRect(x: 0, y: 0, width: 350, height: 220)
+        return view
+    }
+
+    private func configure(_ view: FilePreviewDocumentView, text: String, clipboard: ClipboardCopyCenter,
+                           report: @escaping (String, Bool) -> Void = { _, _ in }) {
+        view.configure(text: text, requestID: UUID(), clipboard: clipboard, reportCopy: report, onEscape: {})
+        view.textView.textStorage?.setAttributedString(NSAttributedString(
+            string: text, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)]))
+        view.scroll.resetPosition()
+        view.layoutSubtreeIfNeeded()
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !condition() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(condition(), "预览交互未在期限内完成")
     }
 }

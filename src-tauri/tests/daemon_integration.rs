@@ -2249,7 +2249,8 @@ fn normalized_route_path(path: &str) -> String {
     while normalized.len() > 1 && normalized.ends_with('/') {
         normalized.pop();
     }
-    normalized
+    // Axum's catch-all marker is not part of the OpenAPI parameter name.
+    normalized.replace("{*", "{")
 }
 
 /// Status codes a handler can answer with on its own, keyed by the
@@ -2592,7 +2593,7 @@ fn mounted_handlers(segment: &str) -> Vec<(&'static str, String)> {
             if !preceded_by_name {
                 let handler: String = segment[at + needle.len()..]
                     .chars()
-                    .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                    .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | ':'))
                     .collect();
                 if !handler.is_empty() && !matches!(handler.as_str(), "move" | "async") {
                     mounted.push((method, handler));
@@ -2735,6 +2736,34 @@ fn parse_route_table(daemon: &str) -> RouteTable {
     }
 }
 
+/// Resolve qualified handlers in the module where the real route lives.
+/// Unknown modules must fail the same checks as an unknown top-level handler.
+fn handler_item<'a>(daemon: &'a str, handler: &str) -> Option<&'a str> {
+    let (source, signature) = match handler.strip_prefix("remote_workflow::") {
+        Some(name) => (
+            include_str!("../src/bin/agent2ssh_daemon/remote_workflow.rs"),
+            format!("\npub(super) async fn {name}("),
+        ),
+        None => (daemon, format!("\nasync fn {handler}(")),
+    };
+    source.find(&signature).map(|at| &source[at + 1..])
+}
+
+#[test]
+fn module_routes_keep_their_qualified_handlers_and_wildcard_parameters() {
+    let table = parse_route_table(
+        r#".route("/test/{*operation}", get(remote_workflow::dispatch).post(remote_workflow::dispatch))"#,
+    );
+    assert_eq!(table.routes.len(), 2);
+    for (path, _, handler) in table.routes {
+        assert_eq!(path, "/test/{operation}");
+        assert_eq!(handler, "remote_workflow::dispatch");
+        assert!(handler_params_of("", &handler).contains(": Bytes"));
+        assert!(handler_body_of("", &handler).contains("require_admin("));
+    }
+    assert!(handler_item("\nasync fn dispatch() {}", "missing::dispatch").is_none());
+}
+
 /// The body of one handler, from its `async fn` line to its closing brace.
 ///
 /// The obvious terminator — "the next `async fn` or `fn`" — is wrong in a way
@@ -2753,14 +2782,8 @@ fn parse_route_table(daemon: &str) -> RouteTable {
 /// `handler_body` below already panics: a body that cannot be isolated makes
 /// every check on it vacuous, and a vacuous check is worse than a red one.
 fn handler_body_of<'a>(daemon: &'a str, handler: &str) -> &'a str {
-    let signature = format!("\nasync fn {handler}(");
-    let Some(at) = daemon.find(&signature) else {
-        panic!(
-            "the route table names `{handler}`, but the daemon has no \
-             `async fn {handler}(` for these checks to read"
-        );
-    };
-    let rest = &daemon[at + 1..];
+    let rest = handler_item(daemon, handler)
+        .unwrap_or_else(|| panic!("cannot resolve the mounted handler `{handler}`"));
     let open = opening_brace(rest)
         .unwrap_or_else(|| panic!("`{handler}` has no body, so its checks would be vacuous"));
     let close = closing_brace(rest, open)
@@ -2782,17 +2805,9 @@ fn handler_body_of<'a>(daemon: &'a str, handler: &str) -> &'a str {
 /// Panics for the same reason `handler_body_of` does: a handler whose parameters
 /// cannot be isolated makes every check on them vacuous.
 fn handler_params_of<'a>(daemon: &'a str, handler: &str) -> &'a str {
-    let signature = format!("\nasync fn {handler}(");
-    let Some(at) = daemon.find(&signature) else {
-        panic!(
-            "the route table names `{handler}`, but the daemon has no \
-             `async fn {handler}(` for these checks to read"
-        );
-    };
-    let rest = &daemon[at + 1..];
-    // `signature` starts with the newline at `at`, so `rest` is one byte shorter
-    // and the `(` lands at `signature.len() - 2`. `find` says the same thing and
-    // cannot be off by one.
+    let rest = handler_item(daemon, handler)
+        .unwrap_or_else(|| panic!("cannot resolve the mounted handler `{handler}`"));
+    let rest = rest.trim_start_matches("pub(super) ");
     let Some(open) = rest.find('(') else {
         panic!("`{handler}` has no parameter list");
     };
@@ -3036,7 +3051,7 @@ fn every_parsed_handler_is_a_function_the_daemon_defines() {
     );
     let unresolved: Vec<String> = parsed
         .iter()
-        .filter(|(_, _, handler)| !daemon.contains(&format!("\nasync fn {handler}(")))
+        .filter(|(_, _, handler)| handler_item(daemon, handler).is_none())
         .map(|(path, method, handler)| format!("{method} {path} -> `{handler}`"))
         .collect();
     assert!(
