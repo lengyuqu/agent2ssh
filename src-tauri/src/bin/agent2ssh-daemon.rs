@@ -1765,7 +1765,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
@@ -9750,6 +9750,12 @@ async fn main() -> anyhow::Result<()> {
             "/sftp/terminal/{id}/client-bytes",
             post(remote_workflow::terminal_bytes).layer(axum::extract::DefaultBodyLimit::max(
                 remote_workflow::WIRE_LIMIT,
+            )),
+        )
+        .route(
+            "/sftp/terminal/{id}/client-stream",
+            post(terminal_sftp::client_stream::handle).layer(axum::extract::DefaultBodyLimit::max(
+                terminal_sftp::client_stream::WIRE_LIMIT,
             )),
         )
         .route("/diagnostics", get(diagnose_all))

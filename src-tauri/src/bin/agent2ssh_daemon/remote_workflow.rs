@@ -284,7 +284,12 @@ pub(super) async fn bind(
     let mut permissions = target.read("/remote-workflow/access", instance).await?;
     filter_results(&mut permissions, "routes", &hosts)?;
     registration.still_selects(&target)?;
+    let file_extensions = ["sftp.terminal.client_stream", "sftp.terminal.advanced"]
+        .into_iter()
+        .filter(|capability| has_capability(&health, capability))
+        .collect::<Vec<_>>();
     Ok(Json(json!({
+        "file_extensions": file_extensions,
         "health": health,
         "hosts": hosts,
         "routes": permissions["routes"],
@@ -384,6 +389,8 @@ enum Route<'a> {
 enum Files {
     Operation,
     Bytes,
+    Stream,
+    Advanced,
     Progress,
     Cancel,
 }
@@ -413,6 +420,12 @@ impl Route<'_> {
             }
             (&Method::POST, ["sftp", "terminal", id]) if uuid(id) => {
                 Some(Route::File(Files::Operation))
+            }
+            (&Method::POST, ["sftp", "terminal", id, "client-stream"]) if uuid(id) => {
+                Some(Route::File(Files::Stream))
+            }
+            (&Method::POST, ["sftp", "terminal", id, "advanced"]) if uuid(id) => {
+                Some(Route::File(Files::Advanced))
             }
             (&Method::POST, ["sftp", "terminal", id, "client-bytes"]) if uuid(id) => {
                 Some(Route::File(Files::Bytes))
@@ -488,6 +501,11 @@ fn file_command(kind: &Files, body: &Value) -> Result<String, Failure> {
     if matches!(kind, Files::Progress | Files::Cancel) {
         return Ok("sftp transfer".into());
     }
+    if matches!(kind, Files::Stream | Files::Advanced) {
+        // The receiving attachment authorizes each actual operation. Command
+        // restrictions on the registration cannot be represented by a handle.
+        return Ok("sftp terminal files".into());
+    }
     let path = instruction_field(body, "path")?;
     let verb = match (kind, instruction_field(body, "operation")?) {
         (Files::Operation, "list") => "ls",
@@ -558,6 +576,14 @@ pub(super) async fn dispatch(
         return Ok(Json(json!({"hosts": hosts, "routes": access["routes"]})).into_response());
     }
 
+    if route == Route::File(Files::Stream)
+        && body.len() > super::terminal_sftp::client_stream::WIRE_LIMIT
+    {
+        return Err(err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Upload page exceeds the wire limit",
+        ));
+    }
     let mut json = parse_body(&body)?;
     let hosts = target.hosts(instance).await?;
     let file_host = match &route {
@@ -622,6 +648,12 @@ pub(super) async fn dispatch(
         }
         Route::File(kind) => {
             let host = query_host(&uri)?;
+            if matches!(kind, Files::Stream | Files::Advanced) && command_limited(&target.scope) {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    "Command-scoped registrations cannot use terminal file handles",
+                ));
+            }
             if matches!(kind, Files::Progress | Files::Cancel) {
                 select_host(&hosts, &host)?;
             } else {
