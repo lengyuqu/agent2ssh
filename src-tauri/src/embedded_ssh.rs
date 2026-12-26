@@ -1942,6 +1942,7 @@ pub(crate) fn run_command_capture(
     timeout_secs: u64,
     max_bytes: usize,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
+    config: Option<&crate::types::AppConfig>,
 ) -> Result<CapturedExec> {
     // Health probes deliberately establish their own connection.
     let opened = (|| {
@@ -1957,8 +1958,11 @@ pub(crate) fn run_command_capture(
         {
             return Err(ExecShutdown::BEFORE_DISPATCH.into());
         }
-        let session = connect_embedded_ssh(host, timeout_secs)
-            .map_err(|error| map_shutdown_error(error, shutdown.as_ref(), None, false))?;
+        let session = match config {
+            Some(config) => connect_embedded_ssh_with_config(host, timeout_secs, config),
+            None => connect_embedded_ssh(host, timeout_secs),
+        }
+        .map_err(|error| map_shutdown_error(error, shutdown.as_ref(), None, false))?;
         let channel = session
             .channel_session()
             .map_err(|error| map_shutdown_error(error, shutdown.as_ref(), Some(&session), false))?;
