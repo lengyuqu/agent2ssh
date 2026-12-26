@@ -28,6 +28,11 @@ private func audit(_ id: String, exit: Int?, decision: String? = nil, outcome: S
                decision: decision, decidedBy: nil, originalCommand: nil, riskUnclassified: nil)
 }
 
+private func auditSample(_ rows: [AuditEntry]) -> OverviewAuditSample {
+    let cutoff = Date(timeIntervalSince1970: 1_797_876_000)
+    return OverviewAuditSample(rows: rows, window: OverviewAuditWindow(endingAt: cutoff))
+}
+
 @Suite @MainActor
 struct PM24OverviewTests {
     @Test func summaryCountsMatchInputsWithoutProbingHosts() throws {
@@ -45,8 +50,7 @@ struct PM24OverviewTests {
         let id = UUID()
         inputs.tunnels = [Tunnel(rule: rule(id, host: "a"), stats: stat(id, host: "a", state: .active),
                                  statsAvailable: true)]
-        inputs.auditRows = [audit("1", exit: 0), audit("2", exit: 1)]
-        inputs.auditLoadedAt = Date()
+        inputs.audit = auditSample([audit("1", exit: 0), audit("2", exit: 1)])
         inputs.credentialsSupported = true
         inputs.credentialStatus = CredentialStatus(initialized: true, unlocked: true, migrationWarning: nil,
                                                    automatic: true, keyMissing: false)
@@ -60,7 +64,7 @@ struct PM24OverviewTests {
         #expect(snapshot.card(.approvals)?.value.hasPrefix("2") == true)
         #expect(snapshot.card(.anomalies)?.state == .ready)
         #expect(snapshot.card(.anomalies)?.value.contains("1") == true, "审计中 1 条失败执行")
-        #expect(snapshot.card(.executions)?.scope?.contains("50") == true)
+        #expect(snapshot.card(.executions)?.scope?.contains("5000") == true)
         #expect(snapshot.card(.credentials)?.value == inputs.credentialStatus?.label)
         #expect(snapshot.card(.daemon)?.state == .ready)
         #expect(snapshot.card(.hosts)?.route == .hosts)
@@ -73,7 +77,7 @@ struct PM24OverviewTests {
         inputs.available = true
         inputs.hostsLoaded = true
         inputs.hosts = [host("idle")]
-        inputs.auditLoadedAt = Date()
+        inputs.audit = auditSample([])
         let snapshot = OverviewModel.build(inputs)
         let hosts = try #require(snapshot.card(.hosts))
         #expect(hosts.value == "1 台主机")
@@ -91,8 +95,7 @@ struct PM24OverviewTests {
         inputs.hosts = [host("a")]
         inputs.connections = [Connection(host: "a", connected: true, healthy: true, reconnecting: false, lastError: nil)]
         inputs.pendingApprovals = 1
-        inputs.auditRows = [audit("1", exit: 0)]
-        inputs.auditLoadedAt = Date()
+        inputs.audit = auditSample([audit("1", exit: 0)])
         inputs.lastOnlineAt = Date(timeIntervalSince1970: 1_700_000_000)
         let snapshot = OverviewModel.build(inputs)
         #expect(snapshot.online == false)
@@ -209,7 +212,7 @@ struct PM24TopologyTests {
         let id = UUID()
         let r = rule(id, host: "ghost", via: "missing-jump")
         let g = graph(hosts: [host("edge", jump: "missing-jump", proxy: "nope")], rules: [r])
-        #expect(g.edges.isEmpty, "缺失引用不能伪造边")
+        #expect(Set(g.edges.map(\.kind)) == [.managedHost, .tunnelTarget], "configured relations must still resolve")
         #expect(Set(g.issues.map(\.kind)) == Set([TopologyIssue.Kind.missingJump, TopologyIssue.Kind.missingProxy, TopologyIssue.Kind.missingVia]))
         let issueHosts = g.issues.flatMap(\.nodeIDs)
         #expect(issueHosts.contains("host:edge"))
@@ -265,9 +268,10 @@ struct PM24TopologyTests {
         #expect(bastion.x < edge.x, "跳板机排在依赖它的主机左侧")
         let proxy = try #require(first.point("proxy:p"))
         #expect(proxy.x > max(bastion.x, edge.x))
-        // Orphan nodes still get a position.
+        // A managed host without another dependency still connects to the daemon.
         #expect(first.point("host:db") != nil)
-        #expect(Set(g.orphanIDs).contains("host:db"))
+        #expect(g.edges.contains { $0.from == TopologyModel.daemonID && $0.to == "host:db" })
+        #expect(Set(g.orphanIDs).contains("proxy:p"))
     }
 
     @Test func largeTopologyLayoutIsFastAndBounded() throws {
@@ -284,9 +288,63 @@ struct PM24TopologyTests {
                                     connections: [], online: true)
         let layout = TopologyModel.layout(g)
         let elapsed = ContinuousClock.now - start
-        #expect(g.nodes.count == count + rules.count)
+        #expect(g.nodes.count == count + rules.count + 2, "daemon and one shared endpoint")
         #expect(layout.positions.count == g.nodes.count)
         #expect(elapsed < .milliseconds(1500), "1200 节点布局耗时 \(elapsed)")
+    }
+
+    @Test func emptyTopologyStillShowsLocalDaemonAndFitsInsideNarrowCanvas() throws {
+        let g = graph(hosts: [])
+        #expect(g.nodes.map(\.id) == [TopologyModel.daemonID])
+        #expect(g.node(TopologyModel.daemonID)?.runtime == .online)
+        #expect(g.edges.isEmpty)
+        #expect(graph(hosts: [], online: false).node(TopologyModel.daemonID)?.runtime == .offline)
+        let canvas = CGSize(width: 208, height: 147)
+        let content = CGSize(width: 2_400, height: 800)
+        let scale = TopologyGeometry.fittedScale(canvas: canvas, content: content)
+        #expect(content.width * scale <= canvas.width - 28)
+        #expect(content.height * scale <= canvas.height - 28)
+        #expect(scale > 0)
+    }
+
+    @Test func tunnelEndpointsDeduplicateWithoutConflatingProxyOrTunnelNames() throws {
+        let first = rule(host: "poc", target: "APP.Example")
+        let second = rule(host: "missing", target: "app.example")
+        let proxyA = HostProxy(id: "one", name: "app.example:8080", protocolName: "http", host: "p", port: 1)
+        let proxyB = HostProxy(id: "two", name: proxyA.name, protocolName: "http", host: "p", port: 2)
+        let g = graph(hosts: [host("poc", proxy: proxyA.id)], proxies: [proxyA, proxyB],
+                      rules: [first, first, first, second])
+        let endpoint = try #require(g.nodes.first { $0.kind == .endpoint })
+        #expect(g.nodes.filter { $0.kind == .endpoint }.count == 1)
+        #expect(g.nodes.filter { $0.kind == .tunnel }.count == 2)
+        #expect(g.nodes.filter { $0.kind == .proxy }.count == 2)
+        #expect(g.edges.filter { $0.kind == .tunnelTarget }.map(\.to) == [endpoint.id, endpoint.id])
+        #expect(g.edges.first { $0.kind == .proxy }?.to == TopologyModel.proxyID(proxyA.id))
+        #expect(g.issues.filter { $0.kind == .duplicateTunnel }.count == 1)
+        #expect(TopologyModel.endpointID(host: "[::1]", port: 80) == TopologyModel.endpointID(host: "::1", port: 80))
+        let layout = TopologyModel.layout(g)
+        #expect(try #require(layout.columns[endpoint.id]) > #require(layout.columns[TopologyModel.tunnelID(first.id)]))
+    }
+
+    @Test func manualRetentionAutoReuseAndPTYAreSeparateFacts() throws {
+        let reuse = Connection.AutoReuse(state: "idle", activeChannels: 0, reusedChannels: 3, idleRemainingSecs: 5)
+        let pool = Connection(host: "pool", connected: false, healthy: false, reconnecting: false,
+                              lastError: nil, autoReuse: reuse)
+        let retained = Connection(host: "retained", connected: true, healthy: true, reconnecting: false,
+                                  lastError: nil, autoReuse: reuse)
+        let inputs = [host("pool"), host("retained"), host("pty-only")]
+        let graph = TopologyModel.build(hosts: inputs, proxies: [], rules: [], stats: [:],
+                                        statsAvailable: true, connections: [pool, retained], online: true,
+                                        terminalCounts: ["pool": 2, "pty-only": 1],
+                                        daemon: .init(address: "127.0.0.1:7722", version: "fixture", pid: 1234))
+        #expect(graph.node("host:pool")?.runtime == .reuseIdle)
+        #expect(graph.node("host:retained")?.runtime == .connected)
+        #expect(graph.node("host:pty-only")?.runtime == .notConnected)
+        #expect(graph.node("host:pool")?.facts.contains { $0.label == L("PTY 会话") && $0.value == "2" } == true)
+        #expect(graph.node(TopologyModel.daemonID)?.facts.contains { $0.value == "fixture" } == true)
+        let unread = TopologyModel.build(hosts: inputs, proxies: [], rules: [], stats: [:],
+                                         statsAvailable: true, connections: [], online: true, connectionsKnown: false)
+        #expect(unread.node("host:pool")?.runtime == .unknown)
     }
 
     @Test func runtimeStatesDistinguishReconnectDegradedFailure() throws {

@@ -81,6 +81,7 @@ final class Workspace {
     /// system menu bypass the multi-line confirmation.
     var pendingSnippet: SnippetPlan?
     var connections: [Connection] = []
+    private(set) var connectionsLoaded = false
     /// Cached proxy list for the read-only overview and topology views.
     /// Read with the other snapshots; an old daemon without `/proxies` leaves
     /// it empty rather than failing the refresh.
@@ -237,6 +238,7 @@ final class Workspace {
     var hasActiveLifecycleForTest: Bool { lifecycle != nil }
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var auditTask: Task<Void, Never>?
+    @ObservationIgnored let overviewAudit = OverviewAuditStore()
     @ObservationIgnored private var pendingRefresh = Set<Section>()
     @ObservationIgnored private var readErrors = [Section: String]()
     @ObservationIgnored private var periodicTask: Task<Void, Never>?
@@ -276,6 +278,7 @@ final class Workspace {
                      tunnelCapability: TunnelCapability = .live) {
         self.hosts = hosts
         self.connections = connections
+        self.connectionsLoaded = online
         self.proxies = proxies
         self.proxiesLoaded = true
         review.replaceApprovals(approvals)
@@ -541,6 +544,7 @@ final class Workspace {
         refreshTask = nil
         auditTask?.cancel()
         auditTask = nil
+        overviewAudit.cancel()
         review.auditLoading = false
         pendingRefresh.removeAll()
         readErrors.removeAll()
@@ -563,6 +567,7 @@ final class Workspace {
                 hostGroups.removeAll()
                 selected = nil
                 connections.removeAll()
+                connectionsLoaded = false
                 proxies.removeAll()
                 proxiesLoaded = false
                 gate = nil
@@ -733,18 +738,25 @@ final class Workspace {
         if auditRequested { queryAudit(review.auditQuery) }
     }
 
-    /// Read-only refresh used when the overview segment comes on screen. It
-    /// reuses the existing snapshot sections, the tunnel store and the audit
-    /// query (limit 50) instead of introducing special overview endpoints or
-    /// its own poll loop.
     func refreshOverview() {
         credentials.refresh()
-        refresh([.hosts, .connections, .approvals, .gate, .proxies])
+        refresh([.approvals, .gate])
+        refreshTopology()
+        refreshOverviewAudit()
+    }
+
+    func refreshTopology() {
+        refresh([.hosts, .connections, .proxies])
         if tunnels.capability != .unsupported, !tunnels.loaded { tunnels.reload() }
         if tunnels.capability == .live { tunnels.refreshStats() }
-        if available, review.auditTime == nil, !review.auditLoading {
-            queryAudit(review.auditQuery)
-        }
+    }
+
+    func fetchOverviewAudit(_ window: OverviewAuditWindow, revision: UUID) async throws -> OverviewAuditSample {
+        let (daemon, revision) = try managementService(available, revision: revision)
+        let generation = self.generation
+        let sample = try await OverviewAuditAPI.fetch(daemon: daemon, revision: revision, window: window)
+        guard generation == self.generation, revision == self.revision else { throw CancellationError() }
+        return sample
     }
 
     private func refresh(_ sections: Set<Section>) {
@@ -784,7 +796,10 @@ final class Workspace {
                     case .connections:
                         let result = try await daemon.get([Connection].self, "/connections", revision: revision)
                         guard generation == self.generation else { return }
-                        if !pendingRefresh.contains(section) { connections = result }
+                        if !pendingRefresh.contains(section) {
+                            connections = result
+                            connectionsLoaded = true
+                        }
                     case .proxies:
                         do {
                             let result = try await daemon.get([HostProxy].self, "/proxies", revision: revision)
@@ -827,6 +842,7 @@ final class Workspace {
                     guard generation == self.generation else { return }
                     readErrors[section] = error.localizedDescription
                     if section == .hosts { hostsReadError = error.localizedDescription }
+                    if section == .connections { connectionsLoaded = false }
                     if section == .approvals { checkingApprovals.removeAll() }
                 }
             }
