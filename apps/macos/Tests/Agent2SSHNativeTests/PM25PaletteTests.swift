@@ -91,7 +91,7 @@ struct PM25PaletteTests {
             case .approval, .hostLocate, .hostConnect, .selectSession, .openExecution, .openPlaybooks,
                  .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .binaryFile, .orderedSFTPBatch, .executionForm, .jobs, .session, .openBroadcast,
                  .insertSnippet, .searchHosts, .toggleSidebar, .toggleApprovals, .layoutPalette,
-                 .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .approvalReview, .remoteServices:
+                 .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .approvalReview, .remoteServices, .monitor:
                 break
             }
             #expect(command.destination != .approval("x") || command.isEnabled)

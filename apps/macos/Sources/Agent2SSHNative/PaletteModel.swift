@@ -39,6 +39,7 @@ enum PaletteDestination: Equatable {
     case settings(SettingsSection)
     case approvalReview(ApprovalReviewTab)
     case remoteServices
+    case monitor(ServiceMonitorSection)
     case hostConnect(String)
     case hostLocate(String)
     case selectSession(UUID)
@@ -282,6 +283,7 @@ enum McpPaletteDestination: Equatable, Sendable {
     case settings(SettingsSection)
     case approvalReview(ApprovalReviewTab)
     case remoteServices
+    case monitor(ServiceMonitorSection)
     case topology
     case openExecution
     case executionForm(ExecutionMode)
@@ -469,10 +471,10 @@ enum McpPaletteDirectory {
             host("ssh_algo_prefs_clear", L("重置 SSH 算法偏好"), L("清除 SSH 算法偏好"), .settingsConnection, "", ["algorithm"]),
             // Diagnostics
             host("ssh_audit_export", L("导出审计记录"), L("导出审计日志"), .page(.audit), "", ["audit", "export"]),
-            host("ssh_doctor", L("本机服务诊断"), L("运行本地服务诊断"), .settingsDiagnostics, "", ["doctor", "diagnostics"]),
-            host("ssh_metrics", L("运行指标"), L("查看 daemon 指标"), .settingsDiagnostics, "", ["metrics"]),
-            host("ssh_metrics_trend", L("指标趋势"), L("查看指标趋势"), .settingsDiagnostics, "", ["metrics"]),
-            host("ssh_health_snapshot", L("健康快照"), L("查看 daemon 健康状态"), .overview, "", ["health"]),
+            host("ssh_doctor", L("本机服务诊断"), L("运行本地服务诊断"), .monitor(.diagnostics), "", ["doctor", "diagnostics"]),
+            host("ssh_metrics", L("运行指标"), L("查看 daemon 指标"), .monitor(.current), "", ["metrics"]),
+            host("ssh_metrics_trend", L("指标趋势"), L("查看指标趋势"), .monitor(.trend), "", ["metrics"]),
+            host("ssh_health_snapshot", L("健康快照"), L("查看已保存的主机健康快照"), .monitor(.snapshot), "", ["health"]),
             host("ssh_daemon_diagnose", L("daemon 诊断"), L("诊断指定的远程 daemon"), .remoteServices, "", ["daemon", "remote"]),
             host("ssh_daemon_version_check", L("daemon 版本检查"), L("检查 CLI 与远程服务的版本兼容性"), .remoteServices, "", ["version", "remote"]),
             host("ssh_daemons_view", L("远程服务"), L("查看本地与远程服务的健康摘要"),
@@ -956,6 +958,7 @@ enum PaletteModel {
         case .settings(let section): return .settings(section)
         case .approvalReview(let tab): return .approvalReview(tab)
         case .remoteServices: return .remoteServices
+        case .monitor(let section): return .monitor(section)
         case .topology: return .openTopology
         case .openExecution: return .openExecution(host: nil)
         case .executionForm(let mode):

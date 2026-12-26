@@ -174,6 +174,7 @@ final class Workspace {
     let recovery = NativeRecovery()
     /// Selected settings tab; onboarding and help entries can jump to one.
     var settingsSection: SettingsSection = .diagnostics
+    var monitoringSection: ServiceMonitorSection = .current
 
     /// Whether the daemon advertises one of this batch's capabilities.
     func supports(_ capability: AgentCapability) -> Bool {
@@ -321,6 +322,12 @@ final class Workspace {
 
     var remoteFileServiceBinding: String? {
         daemon?.remoteWorkflow.map { RemoteTextEncoding.sha256Hex(Data($0.prefix.utf8)) }
+    }
+
+    func monitorLocalBinding() -> ServiceMonitorBinding? {
+        guard remoteServiceName == nil, let health = daemonHealth,
+              let (daemon, revision) = try? executionService() else { return nil }
+        return ServiceMonitorBinding(daemon: daemon, health: health, revision: revision, localRevision: revision)
     }
 
     func remoteWorkspace(alias: String, registry: String) async throws -> Workspace {

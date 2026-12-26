@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 ///
 /// Local service controls, remote registry, log management and system reports.
 struct DiagnosticsSettingsView: View {
+    @Environment(\.openWindow) private var openWindow
     let workspace: Workspace
     @State private var notificationsOn = false
     @State private var reportText = ""
@@ -36,6 +37,17 @@ struct DiagnosticsSettingsView: View {
                 NativeRecoverySection(workspace: workspace)
                 NativeFaultDiagnosticsSection(recovery: workspace.recovery)
                 versionSection
+                GroupBox {
+                    HStack {
+                        Label(L("服务监控"), systemImage: "waveform.path.ecg")
+                        Spacer()
+                        Button(L("打开服务监控…")) {
+                            workspace.monitoringSection = .current
+                            openWindow(id: ServiceMonitorView.windowID)
+                        }
+                        .accessibilityIdentifier("diag-monitor-open")
+                    }
+                }
                 RemoteDaemonPanelEntry(workspace: workspace)
                 notificationSection
                 consoleSection
