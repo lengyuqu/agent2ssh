@@ -457,6 +457,15 @@ internal static class CommandTests
         Equal(0, written.Count, "failure never writes to clipboard");
         Assert(!fail.Message.Contains("raw-secret-marker-123"), "error message never leaks raw secret");
 
+        // DaemonApiException derives from HttpRequestException; its server message has neither "500" nor
+        // "redact_rules". It must still classify as rule/service failure, never as connection failure.
+        var ruleApiFail = await center.CopyAsync("raw-secret-marker-123", pane,
+            (_, _) => throw new DaemonApiException("copy redaction rules are unavailable; abort the clipboard copy",
+                System.Net.HttpStatusCode.InternalServerError, "redact_rules_unavailable"), written.Add);
+        Equal(ClipboardCopyStatus.Failed, ruleApiFail.Status, "structured rule failure status");
+        Assert(ruleApiFail.Message.Contains("复制脱敏规则"), "redact_rules_unavailable maps to rule message rather than connection message");
+        Equal(0, written.Count, "structured rule failure never writes to clipboard");
+
         // Old request arriving late must not overwrite newer result.
         var slowSource = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var slowRedact = (string s, CancellationToken ct) => slowSource.Task;
