@@ -18,7 +18,13 @@ if isolated AGENT2SSH_M4_FAULT_STEP=interrupt \
     exit 1
 fi
 test -f "$a2_fault_dir/native-run-status.json"
-rg 'signal( code)? 9|killed' "$a2_fault_dir/interruption.log"
+rg 'isolatedWorkerIsActuallyInterrupted.*started' "$a2_fault_dir/interruption.log"
+worker_pid="$(jq -er '.active.pid | select(type == "number" and . > 0)' "$a2_fault_dir/native-run-status.json")"
+if kill -0 "$worker_pid" 2>/dev/null; then
+    echo "The isolated worker is still running." >&2
+    exit 1
+fi
+echo "Isolated worker $worker_pid exited after its SIGKILL checkpoint."
 isolated AGENT2SSH_M4_FAULT_STEP=reopen \
     swift test --package-path apps/macos --disable-automatic-resolution --jobs 3 --skip-build \
     --filter 'NativeFaultSubprocessTests/newProcessRecognizesInterruptionAndRemovesItsOwnActiveMarkerOnExit' \
