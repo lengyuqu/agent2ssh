@@ -77,6 +77,9 @@ internal static class CommandPaletteModel
         new("nav-overview", "活动概览", "主机、审批、异常与最近执行", "页面", "overview dashboard 活动概览 摘要"),
         new("nav-monitor", "服务监控", "查看本地和已登记服务的运行指标", "页面", "monitor metrics 服务监控 运行指标 daemon"),
         new("nav-trend", "指标趋势", "按时间范围与粒度查看服务趋势", "页面", "monitor metrics trend 指标趋势 时间序列"),
+        new("nav-health-snapshot", "健康快照", "查看已有快照，主动采集需确认主机范围", "页面", "health snapshot 健康 快照 采集"),
+        new("nav-doctor", "本机服务诊断", "打开诊断分区，手动运行 doctor", "页面", "doctor 本机诊断 环境检查"),
+        new("nav-environments", "本机执行环境", "查看和编辑自定义本机环境", "页面", "local environments shell 本机执行环境 环境编辑"),
         new("nav-policies", "审批策略", "查看与编辑本地 daemon 的审批规则", "页面", "approval policies policy 审批策略 规则"),
         new("nav-policy-preview", "策略匹配测试", "预览审批条件，不执行命令", "页面", "approval preview check test 策略匹配 测试"),
         new("nav-topology", "连接拓扑", "查看主机、跳板、代理与隧道关系", "页面", "topology graph 连接拓扑 跳板"),
@@ -92,7 +95,7 @@ internal static class CommandPaletteModel
         new("nav-playbook-runs", "剧本运行记录", "活动 → 任务 → 剧本运行", "页面", "playbook runs jobs 剧本 后台 任务 状态"),
         new("nav-file-batch", "远程文件批处理", "打开文件面板，选中远端文件后使用「共享…」菜单", "工具", "sftp batch 文件 批处理 远程 共享"),
         new("nav-containers", "容器", "活动 → 容器发现与管理（docker、wslc、k8s）", "页面", "container containers 容器 docker wslc k8s 运行时"),
-        new("nav-snippets", "命令片段", "管理 → 命令片段", "页面", "snippet 片段 命令"),
+        new("nav-snippets", "命令片段", "管理命令片段，选择单机或多主机预览", "页面", "snippet 片段 命令 多主机"),
         new("nav-recording", "终端录制", "管理 → 终端录制与回放", "页面", "recording 录制 回放"),
         new("nav-diagnostics", "诊断", "管理 → 诊断日志与 daemon 信息", "页面", "diagnostics 诊断 日志 控制台 健康"),
         new("nav-help", "帮助", "管理 → 帮助与快捷键", "页面", "help 帮助 快捷 关于"),
@@ -116,6 +119,7 @@ internal static class CommandPaletteModel
     [
         "nav-terminal", "nav-activity", "nav-overview", "nav-topology", "nav-approvals", "nav-management", "nav-audit", "nav-tunnels",
         "nav-monitor", "nav-trend", "nav-policies", "nav-policy-preview",
+        "nav-health-snapshot", "nav-doctor", "nav-environments",
         "nav-sessions", "nav-containers", "nav-snippets", "nav-recording", "nav-diagnostics", "nav-help",
         "nav-agent", "open-execution", "open-playbooks", "layout-standard", "layout-compact", "layout-focus",
         "nav-occupancy", "nav-connections", "nav-jobs", "nav-transfers", "nav-playbook-runs", "nav-files",
@@ -238,6 +242,8 @@ internal static class CommandPaletteModel
             "ssh_approval_check" => new("nav-policy-preview", "策略匹配测试", "approval.policy_editor"),
             "ssh_metrics" => new("nav-monitor", "服务监控"),
             "ssh_metrics_trend" => new("nav-trend", "指标趋势"),
+            "ssh_health_snapshot" => new("nav-health-snapshot", "健康快照"),
+            "ssh_doctor" => new("nav-doctor", "本机服务诊断"),
             "containers_start_service" => new("nav-containers", "容器", "containers.discover"),
             _ => null
         };

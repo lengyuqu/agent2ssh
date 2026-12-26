@@ -287,6 +287,9 @@ public sealed partial class MainWindow
             list.Add(new PaletteEntry("snippet:" + snippet.Name, $"插入片段：{snippet.Name}",
                 $"{snippet.SingleLine}（插入当前窗格，不回车）",
                 "命令片段", $"{snippet.Name} {snippet.Description} {snippet.Command} 片段 snippet 插入"));
+            if (Supports("snippets.params") && Supports("exec.bound_routes"))
+                list.Add(new PaletteEntry("multi-snippet:" + snippet.Name, $"预览多主机片段：{snippet.Name}",
+                    "打开目标选择，确认前不执行", "命令片段", $"{snippet.Name} {snippet.Description} 多主机 预览 multi snippet"));
         }
         var approvals = review?.Snapshot?.Approvals ?? [];
         foreach (var approval in approvals.Where(item => item.Status == "pending" && item.ExpiresAt > DateTimeOffset.UtcNow)
@@ -318,6 +321,18 @@ public sealed partial class MainWindow
             return;
         }
         paletteCopy = null;
+        if (id.StartsWith("multi-snippet:", StringComparison.Ordinal))
+        {
+            var snippet = paletteSnippets.FirstOrDefault(item => item.Name == id["multi-snippet:".Length..]);
+            if (snippet == null || client == null)
+            {
+                ShowPaletteMessage("片段或服务已变化，请重新选择。");
+                return;
+            }
+            ClosePalette();
+            _ = OpenPaletteMultiSnippet(client, snippet);
+            return;
+        }
         if (id.StartsWith("snippet:", StringComparison.Ordinal))
         {
             InsertPaletteSnippet(id["snippet:".Length..]);
@@ -478,6 +493,9 @@ public sealed partial class MainWindow
             case "nav-overview": ShowOverview(); break;
             case "nav-monitor": OpenServiceMonitor(); break;
             case "nav-trend": OpenServiceMonitor("trend"); break;
+            case "nav-health-snapshot": OpenServiceMonitor("snapshot"); break;
+            case "nav-doctor": OpenServiceMonitor("diagnostics"); break;
+            case "nav-environments": OpenLocalEnvironmentEditor(); break;
             case "nav-policies": OpenApprovalPolicies(false); break;
             case "nav-policy-preview": OpenApprovalPolicies(true); break;
             case "nav-topology": OpenTopology(); break;
@@ -566,6 +584,19 @@ public sealed partial class MainWindow
         if (review is { } connection) RenderEvents(connection);
         OpenReview();
         if (client is { } source) _ = LoadSessions(source);
+    }
+
+    private async Task OpenPaletteMultiSnippet(DaemonClient source, Snippet snippet)
+    {
+        try
+        {
+            var message = await OpenMultiSnippetAsync(snippet);
+            if (message != null && !closed && source == client) SetStatusMessage(message);
+        }
+        catch (Exception error)
+        {
+            if (!closed && source == client) SetStatusMessage($"无法打开多主机片段 · {SharedCoreModel.ErrorText(error)}");
+        }
     }
 
     private void InsertPaletteSnippet(string name)

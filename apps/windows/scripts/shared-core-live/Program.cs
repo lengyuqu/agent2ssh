@@ -254,18 +254,35 @@ internal static class Program
             Check(storedSnippet is { Favorite: true } && storedSnippet.Params is [{ Name: "v", Required: true }],
                 "snippet favorite and parameter definition round-trip");
             var values = new Dictionary<string, string> { ["v"] = "LIVE-SNIP" };
-            var snippetPreview = await client.PreviewSnippetRun(storedSnippet!, hostA, values, storedSnippet!, false, CancellationToken.None);
+            var service = await client.BindSnippetService(null, null, CancellationToken.None);
+            Check(service.BoundRoutes, "daemon exposes route-bound snippet execution");
+            var targets = await client.ReadSnippetInventory(service, CancellationToken.None);
+            ExpectedExecRoute RouteFor(string name) => targets.Routes.Single(route => route.Profiles[0].Name == name);
+            var input = new SnippetRunInput([hostA], values, false);
+            var snippetPreview = await client.PreviewSnippetRun(service, storedSnippet!, input, CancellationToken.None);
             Check(snippetPreview.Command.Contains("LIVE-SNIP"), "snippet preview resolves parameters");
-            var snippetRun = await client.RunSnippet(storedSnippet!, hostA, values, snippetPreview.Snippet, false, CancellationToken.None);
+            var plan = new SnippetRunBinding(input, [RouteFor(hostA)], snippetPreview.Snippet, snippetPreview.Command);
+            int dispatched = 0;
+            var snippetRun = await client.RunSnippet(service, plan, CancellationToken.None, () => dispatched++);
             Check(snippetRun.Result.Results.Length == 1 &&
                 snippetRun.Result.Results[0].Result?.Stdout.Contains("SNIP=LIVE-SNIP") == true,
                 "snippet run returns expected parameterized output");
+            var batchInput = new SnippetRunInput([hostB, hostA], values, false);
+            var batchPreview = await client.PreviewSnippetRun(service, storedSnippet!, batchInput, CancellationToken.None);
+            var batchPlan = new SnippetRunBinding(batchInput, batchInput.Hosts.Select(RouteFor).ToArray(),
+                batchPreview.Snippet, batchPreview.Command);
+            var batchReceipt = await client.RunSnippet(service, batchPlan, CancellationToken.None, () => dispatched++);
+            Check(dispatched == 2 && batchReceipt.RunId != Guid.Empty && batchReceipt.RunId != snippetRun.RunId &&
+                batchReceipt.Result.Results.Length == 2 &&
+                batchReceipt.Result.Results.Select(row => row.Host).ToHashSet().SetEquals(batchInput.Hosts) &&
+                batchReceipt.Result.Results.All(row => row.Result?.Stdout.Contains("SNIP=LIVE-SNIP") == true),
+                "multi-host snippet submits once with matching ordered target routes and two distinct host results");
             await client.SaveSnippet(new Snippet(snippetName, "printf changed", "live verify")
             {
                 Favorite = true, Params = storedSnippet!.Params
             }, CancellationToken.None);
             bool snippetConflict = false;
-            try { await client.RunSnippet(storedSnippet, hostA, values, snippetPreview.Snippet, false, CancellationToken.None); }
+            try { await client.RunSnippet(service, plan, CancellationToken.None, () => dispatched++); }
             catch (DaemonApiException error) when (error.StatusCode == HttpStatusCode.Conflict)
             {
                 snippetConflict = error.Message.Contains("snippet changed", StringComparison.OrdinalIgnoreCase);

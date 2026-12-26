@@ -796,6 +796,16 @@ internal static class FeatureTests
             CommandPaletteModel.RouteForTool("containers_start_service").Id);
 
         var builtIn = CommandPaletteModel.BuiltIn;
+        foreach (var (query, id) in new[] { ("health 快照", "nav-health-snapshot"),
+            ("doctor 本机", "nav-doctor"), ("environments 编辑", "nav-environments") })
+        {
+            var entries = CommandPaletteModel.Filter(builtIn, query);
+            Check(entries.Count > 0 && entries[0].Id == id, $"B7 route for {query}");
+        }
+        Check(CommandPaletteModel.RouteForTool("ssh_health_snapshot").Id == "nav-health-snapshot" &&
+            CommandPaletteModel.RouteForTool("ssh_doctor").Id == "nav-doctor", "MCP opens read-only B7 monitors");
+        Check(CommandPaletteModel.RouteForTool("local_exec").Id == "open-execution-local",
+            "MCP local exec still opens the local execution workbench");
         foreach (var (tool, query, id) in new[] {
             ("ssh_metrics", "monitor 运行指标", "nav-monitor"),
             ("ssh_metrics_trend", "trend 趋势", "nav-trend"),
