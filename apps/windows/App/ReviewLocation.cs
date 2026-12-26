@@ -59,6 +59,21 @@ public sealed partial class MainWindow
             ? $"当前快照没有请求 {id:D}。"
             : $"已定位 · {DecisionLabel(approval.Status)} · {id:D}";
         RefreshLocatedActivity(connection, id);
+        if (approval != null) ScrollToApproval(connection, id);
+    }
+
+    private void ScrollToApproval(ReviewConnection connection, Guid id)
+    {
+        // PlaceCards may just have moved the card, and opening the sidebar changes the viewport.
+        // A direct scroll after layout puts the header, command and decision buttons in view.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (!IsCurrentReview(connection) || locatedApprovalId != id || !cards.TryGetValue(id, out var card)) return;
+            ReviewSidebar.UpdateLayout();
+            var top = card.View.TransformToVisual(ReviewCardsBody).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            double offset = Math.Clamp(top - 8, 0, ReviewCardsScroll.ScrollableHeight);
+            ReviewCardsScroll.ChangeView(null, offset, null, disableAnimation: true);
+        });
     }
 
     private void RefreshLocatedActivity(ReviewConnection connection, Guid? id = null)

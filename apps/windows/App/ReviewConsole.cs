@@ -533,17 +533,7 @@ public sealed partial class MainWindow
             if (!hit) AutomationProperties.SetHelpText(pair.Value.View, "");
         }
         if (locatedApprovalId is { } id && cards.TryGetValue(id, out var card))
-        {
             AutomationProperties.SetHelpText(card.View, "已按请求 ID 定位");
-            card.View.StartBringIntoView();
-            // Cards were just reordered; scroll again after the layout pass so the selected
-            // request is on screen even when two cards overflow the sidebar viewport.
-            Root.DispatcherQueue.TryEnqueue(() =>
-            {
-                if (!closed && locatedApprovalId == id && cards.TryGetValue(id, out var again))
-                    again.View.StartBringIntoView();
-            });
-        }
     }
 
     /// <summary>A request matches when the term appears in its host, address, source or command.</summary>

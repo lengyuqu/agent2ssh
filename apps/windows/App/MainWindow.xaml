@@ -1781,8 +1781,10 @@
                                 ToolTipService.ToolTip="拒绝当前筛选可见的全部待审批，需确认"/>
                     </Grid>
                 </StackPanel>
-                <ScrollViewer Grid.Row="4">
-                    <StackPanel Margin="14,0,14,20" Spacing="12">
+                <ScrollViewer Grid.Row="4" x:Name="ReviewCardsScroll" VerticalScrollMode="Enabled"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="ReviewCardsBody" Margin="14,0,14,20" Spacing="12">
                         <Grid x:Name="GateBar" Background="#1D2330" CornerRadius="8" Padding="12" ColumnSpacing="10" RowSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
