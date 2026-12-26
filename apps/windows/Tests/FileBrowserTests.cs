@@ -13,6 +13,7 @@ internal static class FileBrowserTests
         SortAndSelection();
         FrozenDrag();
         PreviewSyntaxAndCopy();
+        PreviewSearch();
         Console.WriteLine("PASS file browser sorting, selection, drag binding and read-only preview syntax");
     }
 
@@ -137,6 +138,44 @@ internal static class FileBrowserTests
             document.OriginalRange(0, document.Display.Length + 1) == raw &&
             document.OriginalRange(3, 4) == "\r\n" && document.OriginalRange(4, 12) == "line two",
             "clipboard offsets preserve UTF-16 and mixed line endings");
+    }
+
+    private static void PreviewSearch()
+    {
+        var document = new FilePreviewDocument("甲🔧 [CAFÉ.*] \r\n  Cafe\u0301 👩‍💻 cafe\u0301\rone");
+        FilePreviewMatches Search(string query) => FilePreviewMatches.Scan(document.Display, query, default);
+        string? CurrentText(FilePreviewMatches matches) => matches.Current is { } range
+            ? document.OriginalRange(range.Start, range.End) : null;
+
+        var literal = Search(" [café.*] ");
+        Check(literal.Count == 1 && CurrentText(literal) == " [CAFÉ.*] ", "literal punctuation and outer spaces");
+        Check(Search(" ").Count > 0 && Search(".*X").Count == 0 && Search("").Count == 0, "spaces and empty query");
+        Check(Search("甲🔧").Current == new PreviewMatch(0, 3) && Search("👩💻").Count == 0 &&
+            CurrentText(Search("👩‍💻")) == "👩‍💻", "UTF-16, Chinese and emoji joiners");
+        var accent = Search("café");
+        Check(accent.Count == 3 && CurrentText(accent) == "CAFÉ", "composed accent and case");
+        accent.Move(forward: false);
+        Check(accent.CurrentNumber == 3 && CurrentText(accent) == "cafe\u0301", "previous wraps to decomposed match");
+        accent.Move(forward: true);
+        Check(accent.CurrentNumber == 1, "next wraps to first");
+        accent.Move(forward: true);
+        Check(CurrentText(accent) == "Cafe\u0301" && Search("cafe\u0301").Count == 3, "decomposed query and selected range");
+        Check(CurrentText(Search(" \r\n  Cafe\u0301")) == " \r\n  Cafe\u0301", "CRLF display and source copy offsets");
+        var none = Search("cafe");
+        none.Move(forward: true);
+        Check(none.CurrentNumber == 0 && none.Current == null, "accent-sensitive no-result navigation");
+        var longLine = FilePreviewMatches.Scan(new string('x', 100_000) + "end", "END", default);
+        Check(longLine.Current == new PreviewMatch(100_000, 100_003) &&
+            FilePreviewMatches.Scan("aaaaaa", "aa", default).Count == 3, "long lines and non-overlapping matches");
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        try
+        {
+            FilePreviewMatches.Scan(document.Display, "café", canceled.Token);
+            throw new InvalidDataException("canceled search published matches");
+        }
+        catch (OperationCanceledException) { }
+        Console.WriteLine("PASS file preview literal Unicode search, cyclic navigation, source offset mapping and cancellation");
     }
 
     private static void Check(bool condition, string label)

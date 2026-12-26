@@ -660,6 +660,7 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
@@ -667,16 +668,49 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock x:Name="FilePreviewTitle" FontWeight="SemiBold" FontSize="15"
                                        TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                        AutomationProperties.AutomationId="FilePreviewTitle"/>
-                            <Button Grid.Column="1" x:Name="FilePreviewClose" Content="关闭" Click="ClosePreview"
+                            <Button Grid.Column="1" x:Name="FilePreviewFind" Content="查找" Click="ClickPreviewFind"
+                                    IsEnabled="False" ToolTipService.ToolTip="在文件中查找（Ctrl+F）"
+                                    AutomationProperties.AutomationId="FilePreviewFind"/>
+                            <ToggleButton Grid.Column="2" x:Name="FilePreviewWrap" Content="自动换行"
+                                          Checked="TogglePreviewWrap" Unchecked="TogglePreviewWrap"
+                                          IsEnabled="False" AutomationProperties.AutomationId="FilePreviewWrap"/>
+                            <Button Grid.Column="3" x:Name="FilePreviewClose" Content="关闭" Click="ClosePreview"
                                     AutomationProperties.AutomationId="FilePreviewClose"/>
                         </Grid>
                         <TextBlock Grid.Row="1" x:Name="FilePreviewMeta" FontSize="12" Foreground="#8A99B0"
                                    TextWrapping="Wrap" AutomationProperties.AutomationId="FilePreviewMeta"/>
-                        <RichEditBox Grid.Row="2" x:Name="FilePreviewText" IsReadOnly="True" AcceptsReturn="True"
+                        <Grid Grid.Row="2" x:Name="FilePreviewFindBar" ColumnSpacing="6" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="FilePreviewFindField" PlaceholderText="在文件中查找"
+                                     IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
+                                     TextChanged="PreviewQueryChanged" TextCompositionStarted="PreviewQueryCompositionStarted"
+                                     TextCompositionEnded="PreviewQueryCompositionEnded" LostFocus="PreviewQueryLostFocus"
+                                     AutomationProperties.AutomationId="FilePreviewFindField"
+                                     AutomationProperties.Name="在文件中查找"/>
+                            <TextBlock Grid.Column="1" x:Name="FilePreviewFindCount" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="FilePreviewFindCount" AutomationProperties.LiveSetting="Polite"/>
+                            <Button Grid.Column="2" x:Name="FilePreviewFindPrevious" Content="上一个" Click="PreviousPreviewMatch"
+                                    ToolTipService.ToolTip="上一个匹配项（Shift+Enter）"
+                                    AutomationProperties.AutomationId="FilePreviewFindPrevious"/>
+                            <Button Grid.Column="3" x:Name="FilePreviewFindNext" Content="下一个" Click="NextPreviewMatch"
+                                    ToolTipService.ToolTip="下一个匹配项（Enter）"
+                                    AutomationProperties.AutomationId="FilePreviewFindNext"/>
+                            <Button Grid.Column="4" Content="关闭查找" Click="ClosePreviewFind"
+                                    AutomationProperties.AutomationId="FilePreviewFindClose"/>
+                        </Grid>
+                        <RichEditBox Grid.Row="3" x:Name="FilePreviewText" IsReadOnly="True" AcceptsReturn="True"
                                      TextWrapping="NoWrap" FontFamily="Cascadia Mono" FontSize="12"
                                      IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
                                      Background="#0B1018" BorderThickness="0"
@@ -684,7 +718,7 @@
                                      CopyingToClipboard="CopyPreviewSelection"
                                      AutomationProperties.AutomationId="FilePreviewText"
                                      AutomationProperties.Name="文件预览"/>
-                        <TextBlock Grid.Row="3" x:Name="FilePreviewNote" FontSize="11" Foreground="#8A99B0"
+                        <TextBlock Grid.Row="4" x:Name="FilePreviewNote" FontSize="11" Foreground="#8A99B0"
                                    TextWrapping="Wrap" AutomationProperties.AutomationId="FilePreviewNote"/>
                     </Grid>
                 </Grid>

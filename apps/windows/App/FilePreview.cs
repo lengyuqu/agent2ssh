@@ -23,6 +23,7 @@ public sealed partial class MainWindow
 {
     /// <summary>The preview cap the daemon enforces; larger files report metadata instead of text.</summary>
     private const int PreviewLimit = 1024 * 1024;
+    private const string PreviewInstructions = "只读预览。Esc 或「关闭」返回文件列表。";
 
     private bool previewOpen;
     private ListView? previewList;
@@ -88,7 +89,7 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(FilePreviewTitle, path);
         try
         {
-            SetPreviewResult("正在读取…", null, null, "只读预览。Esc 或「关闭」返回文件列表。");
+            SetPreviewResult("正在读取…", null, null, PreviewInstructions);
             FilePreviewClose.Focus(FocusState.Programmatic);
             var result = remote ? await api!.Read(path, PreviewLimit, request.Token)
                 : await Task.Run(() => ReadLocalPreview(path, request.Token), request.Token);
@@ -104,7 +105,7 @@ public sealed partial class MainWindow
             var document = await Task.Run(() => new FilePreviewDocument(content), request.Token);
             if (!Current()) return;
             SetPreviewResult($"{result.Summary} · UTF-8 · {FilePreviewSyntax.Label(language)}", document, language,
-                "只读预览。Esc 或「关闭」返回文件列表。");
+                PreviewInstructions);
             if (language == PreviewLanguage.Plain ||
                 Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id).HighContrast) return;
             var spans = await Task.Run(() => FilePreviewSyntax.Highlight(document.LexText(), language, request.Token),
@@ -185,6 +186,8 @@ public sealed partial class MainWindow
 
     private void SetPreviewResult(string summary, FilePreviewDocument? document, PreviewLanguage? language, string note)
     {
+        ResetPreviewFind(clearField: true);
+        CancelPreviewCopy();
         previewDocument = document;
         FilePreviewMeta.Text = summary;
         FilePreviewNote.Text = note;
@@ -199,26 +202,58 @@ public sealed partial class MainWindow
             editor.Selection.SetRange(0, 0);
         });
         FilePreviewText.Visibility = document == null ? Visibility.Collapsed : Visibility.Visible;
+        FilePreviewFind.IsEnabled = FilePreviewWrap.IsEnabled = document != null;
     }
 
-    private long previewCopyGeneration;
+    private CancellationTokenSource? previewCopyRequest;
+
+    private void CancelPreviewCopy()
+    {
+        previewCopyRequest?.Cancel();
+        previewCopyRequest = null;
+    }
 
     private async void CopyPreviewSelection(object sender, TextControlCopyingToClipboardEventArgs e)
     {
+        e.Handled = true;
         if (previewDocument is not { } document) return;
         var selection = FilePreviewText.Document.Selection;
         if (selection.StartPosition == selection.EndPosition) return;
-        e.Handled = true;
-        long generation = ++previewCopyGeneration;
-        bool Current() => !closed && !exiting && active && previewOpen &&
-            previewDocument == document && previewCopyGeneration == generation;
+        CancelPreviewCopy();
+        // Even when the file is from a registered remote daemon, clipboard rules belong to
+        // this machine. The window's local discovery client owns those rules.
+        if (client is not { } source || !source.Endpoint.IsLoopback || !source.Supports("redact.clipboard"))
+        {
+            FilePreviewNote.Text = "本地 daemon 的复制脱敏不可用，剪贴板保持不变。";
+            return;
+        }
+        string text = document.OriginalRange(selection.StartPosition, selection.EndPosition);
+        uint sequence = GetClipboardSequenceNumber();
+        using var request = new CancellationTokenSource();
+        previewCopyRequest = request;
+        bool Current() => !closed && !exiting && active && previewOpen && document == previewDocument &&
+            ReferenceEquals(client, source) && ReferenceEquals(previewCopyRequest, request);
         try
         {
-            var text = document.OriginalRange(selection.StartPosition, selection.EndPosition);
-            if (await PublishClipboardText(text, Current) != null || !Current()) return;
+            FilePreviewNote.Text = "正在按复制脱敏规则处理选区…";
+            string? redacted = (await source.RedactClipboard(text, request.Token)).Redacted;
+            if (!Current()) return;
+            if (redacted == null)
+            {
+                FilePreviewNote.Text = "选区脱敏失败，剪贴板保持不变。";
+                return;
+            }
+            bool copied = await PublishClipboardText(redacted, Current, sequence) != null;
+            if (Current()) FilePreviewNote.Text = copied ? PreviewInstructions : "剪贴板暂不可用，请稍后重新复制。";
         }
-        catch (Exception) { if (!Current()) return; }
-        FilePreviewNote.Text = "剪贴板暂不可用，请稍后重新复制。";
+        catch (Exception)
+        {
+            if (Current()) FilePreviewNote.Text = "选区脱敏失败，剪贴板保持不变。";
+        }
+        finally
+        {
+            if (ReferenceEquals(previewCopyRequest, request)) previewCopyRequest = null;
+        }
     }
 
     private static Color PreviewColor(PreviewToken token) => token switch
@@ -242,20 +277,14 @@ public sealed partial class MainWindow
 
     private void ClosePreview(object sender, RoutedEventArgs e) => CloseFilePreview();
 
-    /// <summary>Esc closes the preview before it reaches the terminal, then focus returns to the list.</summary>
-    private bool PreviewKeyEscape()
-    {
-        if (!previewOpen) return false;
-        CloseFilePreview();
-        return true;
-    }
-
     private void CloseFilePreview(bool restoreFocus = true)
     {
         if (!previewOpen) return;
         previewOpen = false;
         previewRequest?.Cancel();
         previewRequest = null;
+        ResetPreviewFind(clearField: true);
+        CancelPreviewCopy();
         FilePreview.Visibility = Visibility.Collapsed;
         UpdatePreviewDocument(editor => editor.SetText(TextSetOptions.None, ""));
         previewDocument = null;
