@@ -226,7 +226,12 @@ struct ServiceMonitorSnapshot: Decodable, Sendable {
         var statusLabel: String {
             if reachable { return L("可达") }
             let reason = error?.lowercased() ?? ""
-            if reason.contains("timed out") || reason.contains("timeout") || reason.contains("deadline") {
+            if reason.hasPrefix("timed out after ")
+                || reason.hasPrefix("ssh command timed out after ")
+                || reason.hasPrefix("ssh connection timed out")
+                || reason.hasPrefix("ssh keyboard-interactive challenge timed out")
+                || reason.hasPrefix("failed to connect to ")
+                    && (reason.contains(": connection timed out") || reason.contains(": operation timed out")) {
                 return L("采集超时")
             }
             return L("不可达")
