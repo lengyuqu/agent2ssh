@@ -42,6 +42,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     private weak var mainWindow: NSWindow?
     private var started = false
     var openSettings: (() -> Void)?
+    var presentCommandPalette: (() -> Void)?
     var showApprovals: (() -> Void)?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -94,6 +95,17 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         window.attachedSheet?.makeKey()
+    }
+
+    func openGlobalCommandPalette() {
+        guard let window = mainWindow, let presentCommandPalette, !exit.busy,
+              NSApp.modalWindow == nil, NSApp.keyWindow?.sheetParent == nil,
+              window.attachedSheet == nil,
+              !NativeKeyboardInput.hasMarkedText(NSApp.keyWindow?.firstResponder)
+        else { return }
+        if !window.isKeyWindow { showMainWindow() }
+        guard window.isKeyWindow else { return }
+        presentCommandPalette()
     }
 
     func closeMainWindow(_ window: NSWindow) {
@@ -157,7 +169,7 @@ struct MainWindow: View {
     @State private var commandPaletteMCPDirectory = false
     @State private var binaryFileWindow = BinaryFileWindowCoordinator()
     @State private var orderedSFTPBatch = OrderedSFTPBatchWindowCoordinator()
-    @State private var palettePreviousResponder: NSResponder?
+    @State private var paletteFocusReturn: CommandPaletteFocusReturn?
     @State private var overlays = ChromeOverlayState()
     @State private var windowWidth: CGFloat = 1190
     @State private var peek = PeekController()
@@ -221,6 +233,7 @@ struct MainWindow: View {
                 bindTopologyCallbacks()
                 workspace.dismissCommandPalette = { closeCommandPalette() }
                 lifecycle?.openSettings = { openSettings() }
+                lifecycle?.presentCommandPalette = { openCommandPalette() }
                 lifecycle?.showApprovals = {
                     overlays.revealApprovalsOverlayForNavigation(layout: layout,
                                                                  canDockApproval: canDockApproval,
@@ -550,7 +563,6 @@ struct MainWindow: View {
             },
             openExecution: { workspace.execution.launch() },
             openPlaybooks: { workspace.playbooks.launch() },
-            openPalette: { openCommandPalette() },
             openBinaryFile: { showBinaryFile(.read, host: workspace.selected ?? workspace.terminal?.host) },
             openOrderedSFTPBatch: {
                 orderedSFTPBatch.open(workspace: workspace, host: workspace.selected ?? workspace.terminal?.host)
@@ -566,8 +578,8 @@ struct MainWindow: View {
     /// closing restores focus where the user was. Re-triggering while open
     /// never creates a second panel; it just keeps focus in the search field.
     private func openCommandPalette(mcpDirectory: Bool = false) {
-        guard !commandPaletteOpen else { return }
-        palettePreviousResponder = NSApp.keyWindow?.firstResponder
+        guard !commandPaletteOpen, let window = NSApp.keyWindow else { return }
+        paletteFocusReturn = CommandPaletteFocusReturn(window: window)
         commandPaletteMCPDirectory = mcpDirectory
         commandPaletteOpen = true
     }
@@ -579,18 +591,17 @@ struct MainWindow: View {
     private func closeCommandPalette(restoreFocus: Bool = true) {
         guard commandPaletteOpen else { return }
         commandPaletteOpen = false
-        let previous = palettePreviousResponder
-        palettePreviousResponder = nil
-        guard restoreFocus else { return }
+        let focus = paletteFocusReturn
+        paletteFocusReturn = nil
+        guard restoreFocus, let focus else { return }
         DispatchQueue.main.async {
-            if let view = previous as? NSView, view.window != nil, view.acceptsFirstResponder,
-               view.window?.makeFirstResponder(view) == true {
-                return
-            }
+            guard !commandPaletteOpen, let window = focus.window, window.isKeyWindow,
+                  window.attachedSheet == nil, !focus.restore()
+            else { return }
             if let session = workspace.terminal, !session.isClosed {
                 session.focus()
             } else {
-                NSApp.keyWindow?.makeFirstResponder(nil)
+                window.makeFirstResponder(nil)
             }
         }
     }

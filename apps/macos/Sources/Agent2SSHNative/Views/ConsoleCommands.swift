@@ -28,9 +28,6 @@ struct ConsoleActions {
     /// PM14. The menu reaches the Playbooks window so it stays available in focus
     /// mode, where the terminal toolbar is folded away.
     let openPlaybooks: () -> Void
-    /// PM25. The global command palette. It lives in the menu bar as well so
-    /// it stays reachable in focus mode, where the terminal toolbar is folded.
-    let openPalette: () -> Void
     let openBinaryFile: () -> Void
     let openOrderedSFTPBatch: () -> Void
     /// PM17. The system menu reaches it so broadcast stays usable in focus
@@ -139,7 +136,7 @@ struct ConsoleCommands: Commands {
                 lifecycle.workspace.remoteEditors.openRecoveryList()
             }
             .accessibilityIdentifier("editor-recovery-menu")
-            Button(L("全局命令面板…")) { actions?.openPalette() }
+            Button(L("全局命令面板…")) { lifecycle.openGlobalCommandPalette() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .accessibilityIdentifier("menu-open-palette")
             Button(L("Base64 文件…")) { actions?.openBinaryFile() }
