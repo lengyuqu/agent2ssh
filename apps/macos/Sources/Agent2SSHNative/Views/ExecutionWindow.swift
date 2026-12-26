@@ -392,8 +392,11 @@ private struct LocalTargetSection: View {
             }
             .padding(.horizontal, 12).padding(.top, 4)
 
-            LocalEnvironmentEditorButton(workspace: workspace)
-                .padding(.horizontal, 12)
+            VStack(alignment: .leading, spacing: 4) {
+                LocalEnvironmentEditorButton(workspace: workspace)
+                ContainerCapturePicker(store: workspace.containers, model: model)
+            }
+            .padding(.horizontal, 12)
 
             if let error = model.localEnvironmentsError {
                 Text(error)
@@ -435,8 +438,6 @@ private struct LocalTargetSection: View {
                     .padding(.horizontal, 12).padding(.bottom, 2)
                     .accessibilityIdentifier("exec-local-env-none")
             }
-            ContainerCapturePicker(store: workspace.containers, model: model)
-                .padding(.horizontal, 12)
         }
     }
 
