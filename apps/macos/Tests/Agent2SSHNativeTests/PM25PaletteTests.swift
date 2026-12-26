@@ -88,7 +88,8 @@ struct PM25PaletteTests {
         // No decision, deletion, reset or execute action destinations exist.
         for command in commands {
             switch command.destination {
-            case .approval, .hostLocate, .hostConnect, .selectSession, .openExecution, .openPlaybooks,
+            case .approval, .approvalQueue, .hostLocate, .hostConnect, .selectSession, .openExecution, .openPlaybooks,
+                 .riskCheck, .fileProperties, .snippetRun,
                  .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .binaryFile, .orderedSFTPBatch, .executionForm, .jobs, .session, .openBroadcast,
                  .insertSnippet, .searchHosts, .toggleSidebar, .toggleApprovals, .layoutPalette,
                  .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .approvalReview, .remoteServices, .monitor:
@@ -427,8 +428,8 @@ struct PM25PaletteTests {
         }
         #expect(row("ssh_risk_check printf '%s' test")?.destination
                 == .riskCheck(command: "printf '%s' test", host: host.name))
-        #expect(row("ssh_sftp_stat /tmp/report 01.txt")?.destination
-                == .fileProperties(host: host.name, path: "/tmp/report 01.txt"))
+        #expect(row("ssh_sftp_stat /tmp/report 01.txt ")?.destination
+                == .fileProperties(host: host.name, path: "/tmp/report 01.txt "))
         #expect(row("ssh_connect app server")?.destination == .hostLocate(host.name))
         #expect(row("ssh_disconnect app server")?.destination == .hostLocate(host.name))
         #expect(row("ssh_remove_host app server")?.destination == .hostLocate(host.name))

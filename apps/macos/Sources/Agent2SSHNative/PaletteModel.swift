@@ -1056,12 +1056,14 @@ private struct McpDestinationRequest {
     let argument: String
 
     init?(query: String, entries: [McpPaletteEntry]) {
-        let raw = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = query.drop(while: \.isWhitespace)
         guard raw.hasPrefix(">") else { return nil }
-        let fields = raw.dropFirst().split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard fields.count == 2, let entry = entries.first(where: { $0.tool == fields[0].lowercased() }) else {
-            return nil
-        }
+        let fields = raw.dropFirst().drop(while: \.isWhitespace)
+        guard let separator = fields.firstIndex(where: \.isWhitespace),
+              let entry = entries.first(where: { $0.tool == fields[..<separator].lowercased() })
+        else { return nil }
+        let argument = fields[separator...].drop(while: \.isWhitespace)
+        guard !argument.isEmpty else { return nil }
         switch entry.destination {
         case .binaryFile, .fileOperations, .fileProperties, .riskCheck, .retainedHost, .removeHost,
              .approvalRequest, .snippetRun, .jobs(.exec), .session(.persistent), .session(.resident),
@@ -1070,6 +1072,6 @@ private struct McpDestinationRequest {
         default: return nil
         }
         self.entry = entry
-        argument = String(fields[1])
+        self.argument = String(argument)
     }
 }

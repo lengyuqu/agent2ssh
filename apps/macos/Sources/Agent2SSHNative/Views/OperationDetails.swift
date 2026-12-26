@@ -13,7 +13,7 @@ enum OperationDetailsDestination: Identifiable {
         }
     }
 
-    @ViewBuilder func view(in workspace: Workspace) -> some View {
+    @MainActor @ViewBuilder func view(in workspace: Workspace) -> some View {
         switch self {
         case .risk(let command, let host): RiskCheckSheet(workspace: workspace, command: command, host: host)
         case .file(let host, let path): FilePropertiesSheet(workspace: workspace, host: host, path: path)
