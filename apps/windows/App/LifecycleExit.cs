@@ -126,6 +126,9 @@ public sealed partial class MainWindow
         if (SnippetRunWindow.Open is { } snippetWindow)
         {
             var snippet = snippetWindow.LifecycleSnapshot;
+            if (snippetWindow.HasDraft)
+                Add(ExitSubject.SnippetExecution, "snippet-draft", $"片段「{snippet.SnippetName}」的参数草稿", 1,
+                    ExitImpact.UnsavedDraft, "关闭后会丢失本次输入的参数和目标。");
             if (snippet.Executing)
                 Add(ExitSubject.SnippetExecution, "snippet-exec", snippet.SnippetName, 1,
                     ExitImpact.InterruptsLocal, "片段执行请求在途；远端命令可能已开始执行，结果以 daemon/审计为准。");
@@ -133,7 +136,7 @@ public sealed partial class MainWindow
             {
                 Add(ExitSubject.InflightOrUnknownOperation, "snippet-unknown:" + (snippet.LastRunId?.ToString() ?? snippet.SnippetName),
                     $"片段「{snippet.SnippetName}」结果未确认", 1, ExitImpact.ResultUnknown,
-                    "不会自动重发，请按运行 ID 核对。");
+                    "不会自动重发，请按主机和片段名称核对审计。");
             }
             if (snippet.Previewing && !snippet.Executing)
             {

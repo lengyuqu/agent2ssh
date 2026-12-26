@@ -386,15 +386,35 @@ internal static class SnippetModel
         if (snippet.Command.Trim().Length == 0) return "片段命令不能为空。";
         if (Encoding.UTF8.GetByteCount(snippet.Command) > 64 * 1024) return "片段命令最多 64 KiB。";
         if (snippet.Description is { } description && description.Trim().Length > 4096) return "片段说明最多 4096 个字符。";
-        if (snippet.Params is { } parameters)
-        {
-            if (parameters.Any(item => item.Name.Length == 0 || item.Name.Trim() != item.Name))
-                return "参数名称不能为空或包含首尾空白。";
-            if (parameters.Select(item => item.Name).Distinct(StringComparer.Ordinal).Count() != parameters.Length)
-                return "参数名称不能重复。";
-        }
-        return null;
+        return snippet.Params is { } parameters
+            ? ParameterErrors(parameters).FirstOrDefault(error => error != null)
+            : null;
     }
+
+    internal static string?[] ParameterErrors(IReadOnlyList<SnippetParameter> parameters)
+    {
+        var counts = parameters.GroupBy(parameter => parameter.Name, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+        return parameters.Select(parameter =>
+        {
+            string name = parameter.Name;
+            if (name.Length == 0 || name.Trim() != name)
+                return "参数名称不能为空或包含首尾空白。";
+            if (name.Any(char.IsControl) || name.Contains("}}", StringComparison.Ordinal))
+                return "参数名称不能包含控制字符或参数结束符 }}。";
+            return counts[name] > 1 ? "参数名称不能重复。" : null;
+        }).ToArray();
+    }
+
+    // POST omits null Params, which tells the daemon to keep existing definitions.
+    // Send [] explicitly when the form replaces or clears an existing definition.
+    internal static SnippetParameter[]? ParametersForSave(Snippet? existing, SnippetParameter[] rows) =>
+        rows.Length == 0 && existing?.Params == null ? null : rows;
+
+    // WinUI may display all newline variants using one convention. Preserve the source
+    // spelling of untouched text and emit LF for newly entered multiline content.
+    internal static string? EditedText(string? original, string initialDisplay, string currentDisplay) =>
+        currentDisplay == initialDisplay ? original : currentDisplay.ReplaceLineEndings("\n");
 
     internal static string? RequiredMissing(Snippet snippet, IReadOnlyDictionary<string, string> values)
     {
@@ -407,54 +427,36 @@ internal static class SnippetModel
         return null;
     }
 
-    internal static string FormatParams(SnippetParameter[]? parameters) =>
-        parameters == null ? "" : string.Join("\n", parameters.Select(item =>
-            $"{item.Name}|{(item.Required ? "1" : "0")}|{item.Default ?? ""}|{item.Description ?? ""}"));
+}
 
-    /// <summary>One parameter per line: name|required(1/0)|default|description. A blank text
-    /// clears the list; malformed lines are refused before saving.</summary>
-    internal static SnippetParameter[]? ParseParams(string? text, out string? error)
+internal sealed class SnippetRunInput(string host, IReadOnlyDictionary<string, string> parameters, bool force)
+{
+    internal string Host { get; } = host;
+    internal IReadOnlyDictionary<string, string> Parameters { get; } =
+        new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
+            new Dictionary<string, string>(parameters, StringComparer.Ordinal));
+    internal bool Force { get; } = force;
+
+    internal bool Matches(SnippetRunInput other) =>
+        Host == other.Host && Force == other.Force && Parameters.Count == other.Parameters.Count &&
+        Parameters.All(pair => other.Parameters.TryGetValue(pair.Key, out string? value) && value == pair.Value);
+}
+
+internal sealed record SnippetRunBinding(SnippetRunInput Input, SharedHostRoute Route, Snippet Definition);
+
+internal sealed class SnippetPreviewState
+{
+    private SnippetRunBinding? binding;
+
+    internal void Bind(SnippetRunBinding preview) => binding = preview;
+    internal void Clear() => binding = null;
+    internal bool Matches(SnippetRunInput input) => binding?.Input.Matches(input) == true;
+
+    internal SnippetRunBinding? Take(SnippetRunInput input)
     {
-        error = null;
-        var result = new List<SnippetParameter>();
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string rawLine in (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
-        {
-            string line = rawLine.Trim();
-            if (line.Length == 0) continue;
-            string[] parts = line.Split('|');
-            if (parts.Length is < 1 or > 4)
-            {
-                error = $"参数行最多四列（名称|必填|默认值|说明）：{line}";
-                return null;
-            }
-            string name = parts[0].Trim();
-            if (name.Length == 0)
-            {
-                error = $"参数名称不能为空：{line}";
-                return null;
-            }
-            if (!names.Add(name))
-            {
-                error = $"参数名称重复：{name}";
-                return null;
-            }
-            bool required = false;
-            if (parts.Length > 1)
-            {
-                string flag = parts[1].Trim().ToLowerInvariant();
-                if (flag is "1" or "true" or "是" or "必填") required = true;
-                else if (flag is "" or "0" or "false" or "否" or "可选") required = false;
-                else
-                {
-                    error = $"必填列须为 1 或 0：{line}";
-                    return null;
-                }
-            }
-            string? def = parts.Length > 2 && parts[2].Length > 0 ? parts[2] : null;
-            string? description = parts.Length > 3 && parts[3].Trim().Length > 0 ? parts[3].Trim() : null;
-            result.Add(new SnippetParameter(name, description, def, required));
-        }
-        return result.Count == 0 ? null : result.ToArray();
+        if (!Matches(input)) return null;
+        var preview = binding;
+        Clear();
+        return preview;
     }
 }

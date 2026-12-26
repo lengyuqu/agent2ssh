@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Windowing;
@@ -30,11 +29,12 @@ internal sealed class SnippetRunWindow : Window
     private readonly Snippet snippet;
     private readonly ComboBox hostBox = new() { MinWidth = 260 };
     private readonly CheckBox forceBox = new() { Content = "强制（force）" };
-    private readonly Dictionary<string, TextBox> parameterInputs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SnippetTextField> parameterInputs = new(StringComparer.Ordinal);
+    private readonly SnippetPreviewState preview = new();
     private readonly TextBox previewBox = new()
     {
         IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-        FontFamily = new FontFamily("Cascadia Mono"), FontSize = 12, MinHeight = 64, MaxHeight = 150
+        FontFamily = new FontFamily("Cascadia Mono"), FontSize = 12, MinHeight = 64, MaxHeight = 124
     };
     private readonly TextBox resultBox = new()
     {
@@ -45,28 +45,31 @@ internal sealed class SnippetRunWindow : Window
     private readonly Button previewButton = new() { Content = "预览" };
     private readonly Button runButton = new() { Content = "执行" };
     private readonly Button closeButton = new() { Content = "关闭" };
-    private SharedHostRoute? previewRoute;
-    private string? previewKey;
-    private Snippet? previewExpected;
-    private bool busy, closed, executingRun, submissionSent, previewingRun, unconfirmedExecution, allowClose, closePromptActive;
+    private readonly Button checkedButton = new() { Content = "我已核对结果", Visibility = Visibility.Collapsed };
+    private bool busy, closed, executingRun, submissionSent, previewingRun, allowClose, closePromptActive;
+    private bool daemonChanged;
+    private SnippetRunInput initialInput = null!;
     private Guid? lastRunId;
-    private static Guid? lastKnownRunId;
-    private static string? unconfirmedSnippetName, unconfirmedTarget, unconfirmedInstance;
+    private string? pendingTarget;
+    private static readonly Dictionary<(string Instance, string Name), string> UnconfirmedRuns = [];
     internal static SnippetRunWindow? Open => open;
     internal static string? RecoverableSnippetFor(string identityKey) =>
-        identityKey.Length > 0 && unconfirmedInstance == identityKey ? unconfirmedSnippetName : null;
+        UnconfirmedRuns.Keys.FirstOrDefault(key => key.Instance == identityKey).Name;
+
+    private (string Instance, string Name) RecoveryKey => (client.IdentityKey, snippet.Name);
+    private bool UnconfirmedExecution => UnconfirmedRuns.ContainsKey(RecoveryKey);
+    internal bool HasDraft => !initialInput.Matches(CurrentInput());
 
     internal static void Show(DaemonClient client, HostEntry[] hosts, HostProxy[] proxies, Snippet snippet, string? selectedHost)
     {
         if (open is { } existing)
         {
-            // Never overwrite a window whose execution/preview is in flight or outcome is unknown.
-            if (existing.executingRun || existing.previewingRun || existing.unconfirmedExecution)
+            if (existing.busy || existing.UnconfirmedExecution || existing.HasDraft)
             {
                 existing.Activate();
-                existing.SetStatus(existing.unconfirmedExecution
-                    ? "当前窗口有尚未确认的执行结果；请先核对主机/审计并关闭本窗口后再发起新执行。"
-                    : "当前窗口正在预览或执行中，请等待完成后操作；未覆盖原窗口。");
+                existing.SetStatus(existing.UnconfirmedExecution
+                    ? existing.UnknownNotice()
+                    : existing.busy ? "当前请求仍在等待结果。" : "当前参数草稿仍保留。请先完成操作或关闭窗口。");
                 return;
             }
             existing.allowClose = true;
@@ -78,17 +81,22 @@ internal sealed class SnippetRunWindow : Window
         window.Activate();
     }
 
-    internal static void CloseIfOpen()
+    internal static void InvalidateForDaemonChange()
     {
-        var existing = open;
-        open = null;
-        if (existing != null) existing.allowClose = true;
-        existing?.Close();
+        if (open is not { } existing) return;
+        existing.daemonChanged = true;
+        existing.InvalidatePreview(existing.UnconfirmedExecution
+            ? existing.UnknownNotice()
+            : "本地 daemon 连接已变化，请关闭后从新实例打开片段。");
+        // Keep the bound request and any edited inputs visible across a daemon switch.
+        if (existing.HasDraft || existing.busy || existing.UnconfirmedExecution) return;
+        existing.allowClose = true;
+        existing.Close();
     }
 
     internal SnippetRunLifecycle LifecycleSnapshot =>
-        new(executingRun && submissionSent, unconfirmedExecution, previewingRun, snippet.Name,
-            lastRunId ?? lastKnownRunId, hostBox.SelectedItem as string ?? unconfirmedTarget);
+        new(executingRun && submissionSent, UnconfirmedExecution, previewingRun, snippet.Name,
+            lastRunId, pendingTarget ?? hostBox.SelectedItem as string);
 
     private static SolidColorBrush Brush(byte r, byte g, byte b, byte a) => new(Windows.UI.Color.FromArgb(a, r, g, b));
 
@@ -103,11 +111,12 @@ internal sealed class SnippetRunWindow : Window
         AppWindow.ResizeClient(new SizeInt32(760, 660));
         var root = new Grid { Background = Brush(21, 25, 34, 255), Padding = new Thickness(16), RowSpacing = 10 };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var body = new StackPanel { Spacing = 10 };
+        var scroll = new ScrollViewer { Content = body, Padding = new Thickness(0, 0, 10, 0) };
+        Grid.SetRow(scroll, 1);
+        root.Children.Add(scroll);
 
         var heading = new StackPanel { Spacing = 4 };
         heading.Children.Add(new TextBlock
@@ -127,7 +136,7 @@ internal sealed class SnippetRunWindow : Window
         var hostRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         hostRow.Children.Add(new TextBlock { Text = "主机", Foreground = Brush(200, 210, 225, 255), VerticalAlignment = VerticalAlignment.Center });
         hostBox.ItemsSource = hosts.Select(host => host.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
-        hostBox.SelectedItem = hosts.Any(host => host.Name == selectedHost) ? selectedHost : hosts.FirstOrDefault()?.Name;
+        hostBox.SelectedItem = hosts.Any(host => host.Name == selectedHost) ? selectedHost : null;
         AutomationProperties.SetAutomationId(hostBox, "SnippetRunHost");
         AutomationProperties.SetName(hostBox, "运行目标主机");
         hostBox.SelectionChanged += (_, _) => InvalidatePreview("主机已改变，请重新预览。");
@@ -140,42 +149,36 @@ internal sealed class SnippetRunWindow : Window
         form.Children.Add(hostRow);
         foreach (var parameter in snippet.Params ?? [])
         {
-            var input = new TextBox
-            {
-                Header = parameter.Name + (parameter.Required && parameter.Default == null ? " *" : "") +
-                    (string.IsNullOrEmpty(parameter.Description) ? "" : $" · {parameter.Description}"),
-                Text = parameter.Default ?? "",
-                PlaceholderText = parameter.Required ? "必填" : "可选"
-            };
-            AutomationProperties.SetAutomationId(input, $"SnippetRunParam-{parameter.Name}");
-            AutomationProperties.SetName(input, $"参数 {parameter.Name}");
-            input.TextChanged += (_, _) => InvalidatePreview("参数已改变，请重新预览。");
+            var input = new SnippetTextField(parameter.Name + (parameter.Required && parameter.Default == null ? " *" : ""),
+                parameter.Default, multiline: true);
+            input.Input.PlaceholderText = parameter.Required ? "必填" : "可选";
+            AutomationProperties.SetAutomationId(input.Input, $"SnippetRunParam-{parameter.Name}");
+            AutomationProperties.SetName(input.Input, $"参数 {parameter.Name}");
+            input.Input.TextChanged += (_, _) => InvalidatePreview("参数已改变，请重新预览。");
             parameterInputs[parameter.Name] = input;
-            form.Children.Add(input);
+            form.Children.Add(input.Input);
+            if (parameter.Description is { Length: > 0 } notes)
+                form.Children.Add(new TextBlock { Text = notes, TextWrapping = TextWrapping.Wrap });
         }
-        Grid.SetRow(form, 1);
-        root.Children.Add(form);
+        body.Children.Add(form);
 
         var previewPanel = new StackPanel { Spacing = 4 };
         previewPanel.Children.Add(new TextBlock { Text = "预览命令", FontSize = 12, Foreground = Brush(164, 180, 205, 255) });
         AutomationProperties.SetAutomationId(previewBox, "SnippetRunPreview");
         AutomationProperties.SetName(previewBox, "预览命令");
         previewPanel.Children.Add(previewBox);
-        Grid.SetRow(previewPanel, 2);
-        root.Children.Add(previewPanel);
+        body.Children.Add(previewPanel);
 
         statusText.Text = "先预览绑定当前主机、参数与片段定义，再执行。";
         AutomationProperties.SetAutomationId(statusText, "SnippetRunStatus");
-        Grid.SetRow(statusText, 3);
-        root.Children.Add(statusText);
+        body.Children.Add(statusText);
 
         var resultPanel = new StackPanel { Spacing = 4 };
         resultPanel.Children.Add(new TextBlock { Text = "执行结果", FontSize = 12, Foreground = Brush(164, 180, 205, 255) });
         AutomationProperties.SetAutomationId(resultBox, "SnippetRunResult");
         AutomationProperties.SetName(resultBox, "执行结果");
-        resultPanel.Children.Add(new ScrollViewer { Content = resultBox });
-        Grid.SetRow(resultPanel, 4);
-        root.Children.Add(resultPanel);
+        resultPanel.Children.Add(resultBox);
+        body.Children.Add(resultPanel);
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         previewButton.Click += async (_, _) => await PreviewRun();
@@ -184,19 +187,23 @@ internal sealed class SnippetRunWindow : Window
         AutomationProperties.SetAutomationId(runButton, "SnippetRunExecute");
         closeButton.Click += (_, _) => Close();
         AutomationProperties.SetAutomationId(closeButton, "SnippetRunClose");
+        AutomationProperties.SetAutomationId(checkedButton, "SnippetRunAcknowledge");
+        checkedButton.Click += (_, _) =>
+        {
+            if (busy || !UnconfirmedRuns.Remove(RecoveryKey)) return;
+            InvalidatePreview(daemonChanged ? "已清除核对提示，请关闭后从新实例打开片段。" : "已清除核对提示。再次执行需重新预览。");
+        };
+        footer.Children.Add(checkedButton);
         footer.Children.Add(previewButton);
         footer.Children.Add(runButton);
         footer.Children.Add(closeButton);
-        Grid.SetRow(footer, 5);
+        Grid.SetRow(footer, 2);
         root.Children.Add(footer);
         Content = root;
         AppWindow.Closing += ProtectSnippetOnClose;
         Closed += (_, _) => { closed = true; if (ReferenceEquals(open, this)) open = null; };
-        if (unconfirmedInstance == client.IdentityKey && unconfirmedSnippetName == snippet.Name)
-        {
-            unconfirmedExecution = true;
-            SetStatus($"上次执行结果未确认（片段「{snippet.Name}」可能已在 {unconfirmedTarget} 生效）；不会自动重发，请先核对主机与审计。");
-        }
+        initialInput = CurrentInput();
+        if (UnconfirmedExecution) SetStatus(UnknownNotice());
         UpdateButtons();
     }
 
@@ -211,19 +218,28 @@ internal sealed class SnippetRunWindow : Window
 
     private async void ProtectSnippetOnClose(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (allowClose || (!(executingRun && submissionSent) && !unconfirmedExecution)) return;
+        if (allowClose || (!busy && !UnconfirmedExecution && !HasDraft)) return;
         args.Cancel = true;
         if (closePromptActive) return;
+        if (busy)
+        {
+            SetStatus(submissionSent
+                ? "执行请求仍在途；如需审批，请回主窗口处理后查看结果。"
+                : "正在核对预览或目标，请等待请求完成。");
+            return;
+        }
         closePromptActive = true;
         try
         {
+            bool awaitingResult = UnconfirmedExecution;
             var dialog = new ContentDialog
             {
                 XamlRoot = Content.XamlRoot,
-                Title = "片段执行结果尚未确认",
-                Content = $"片段「{snippet.Name}」可能已发送并在 {hostBox.SelectedItem as string} 执行。关闭窗口不会中止远端已下发的命令；不会自动重发，重开窗口会保留核对提示。" +
-                    (lastRunId is { } runId ? $"最近一次运行 ID：{runId:D}。" : ""),
-                PrimaryButtonText = "仍然关闭",
+                Title = awaitingResult ? "片段执行结果尚未确认" : "放弃参数草稿？",
+                Content = awaitingResult
+                    ? $"片段「{snippet.Name}」可能已在 {pendingTarget ?? UnconfirmedRuns.GetValueOrDefault(RecoveryKey)} 执行。关闭窗口后仍可核对主机和审计；请求不会自动重发。"
+                    : "关闭后会丢失本次输入的参数和目标。",
+                PrimaryButtonText = awaitingResult ? "仍然关闭" : "放弃草稿",
                 CloseButtonText = "继续查看",
                 DefaultButton = ContentDialogButton.Close
             };
@@ -234,23 +250,26 @@ internal sealed class SnippetRunWindow : Window
         finally { closePromptActive = false; }
     }
 
-    private Dictionary<string, string> CurrentParams()
+    private SnippetRunInput CurrentInput()
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (name, input) in parameterInputs) values[name] = input.Text;
-        return values;
+        foreach (var (name, field) in parameterInputs)
+        {
+            // A blank optional field without a default intentionally substitutes the empty
+            // string. Required fields without a default are rejected before preview below.
+            values[name] = field.Value ?? "";
+        }
+        return new(hostBox.SelectedItem as string ?? "", values, forceBox.IsChecked == true);
     }
 
-    private string CurrentKey(string host, IReadOnlyDictionary<string, string> values) =>
-        host + "\u001e" + (forceBox.IsChecked == true ? "1" : "0") + "\u001e" +
-        string.Join("\u001f", values.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-            .Select(pair => pair.Key + "\u001d" + pair.Value));
+    private string UnknownNotice() =>
+        $"执行结果待确认 · 「{snippet.Name}」可能已在 {UnconfirmedRuns.GetValueOrDefault(RecoveryKey)} 生效。请核对主机与审计；不会自动重发。";
 
     private void InvalidatePreview(string? notice = null)
     {
-        previewRoute = null;
-        previewKey = null;
-        previewExpected = null;
+        preview.Clear();
+        previewBox.Text = "";
+        AutomationProperties.SetHelpText(previewBox, "");
         if (notice != null) SetStatus(notice);
         UpdateButtons();
     }
@@ -263,61 +282,61 @@ internal sealed class SnippetRunWindow : Window
 
     private void UpdateButtons()
     {
-        string host = hostBox.SelectedItem as string ?? "";
-        var values = CurrentParams();
-        var route = host.Length == 0 ? null : SharedHostRoute.Create(host, hosts, proxies);
-        string? missing = SnippetModel.RequiredMissing(snippet, values);
-        bool inputValid = route != null && missing == null;
-        bool current = previewExpected != null && previewRoute != null && previewKey == CurrentKey(host, values);
-        previewButton.IsEnabled = !busy && inputValid;
-        runButton.IsEnabled = !busy && inputValid && current;
-        closeButton.IsEnabled = !closePromptActive;
-        if (!busy)
+        var input = CurrentInput();
+        var route = SharedHostRoute.Create(input.Host, hosts, proxies);
+        string? missing = SnippetModel.RequiredMissing(snippet, input.Parameters);
+        bool editable = !busy && !daemonChanged && !UnconfirmedExecution;
+        hostBox.IsEnabled = editable;
+        forceBox.IsEnabled = editable;
+        foreach (var field in parameterInputs.Values) field.Input.IsEnabled = editable;
+        previewButton.IsEnabled = editable && route != null && missing == null;
+        runButton.IsEnabled = previewButton.IsEnabled && preview.Matches(input);
+        checkedButton.Visibility = UnconfirmedExecution ? Visibility.Visible : Visibility.Collapsed;
+        checkedButton.IsEnabled = !busy;
+        if (editable)
         {
             if (missing != null) SetStatus(missing);
-            else if (host.Length == 0) SetStatus("请选择目标主机");
+            else if (input.Host.Length == 0) SetStatus("请选择目标主机");
             else if (route == null) SetStatus("主机或跳板/代理配置无法解析，无法预览。");
-            else if (!current && string.IsNullOrEmpty(statusText.Text)) SetStatus("先预览绑定当前参数与主机，再执行。");
         }
+    }
+
+    private async Task<bool> IsCurrentRoute(SharedHostRoute route)
+    {
+        var currentHosts = await client.Hosts(CancellationToken.None);
+        var currentProxies = route.Proxies.Length > 0 ? await client.Proxies(CancellationToken.None) : [];
+        return !daemonChanged && !closed && route.Matches(currentHosts, currentProxies);
     }
 
     private async Task PreviewRun()
     {
-        if (busy || closed) return;
-        string host = hostBox.SelectedItem as string ?? "";
-        var values = CurrentParams();
-        bool force = forceBox.IsChecked == true;
-        var route = SharedHostRoute.Create(host, hosts, proxies);
-        if (route == null) { SetStatus("主机或跳板/代理配置无法解析，无法预览。"); return; }
-        string key = CurrentKey(host, values);
-        busy = true;
-        previewingRun = true;
-        InvalidatePreview();
-        SetStatus("正在预览…");
-        UpdateButtons();
+        if (!previewButton.IsEnabled || busy || closed || daemonChanged || UnconfirmedExecution) return;
+        var input = CurrentInput();
+        var route = SharedHostRoute.Create(input.Host, hosts, proxies);
+        if (route == null) return;
+        busy = previewingRun = true;
+        InvalidatePreview("正在预览…");
         try
         {
-            var resolution = await client.PreviewSnippetRun(snippet, host, values, snippet, force, CancellationToken.None);
-            if (closed || previewButton == null) return;
-            if (CurrentKey(hostBox.SelectedItem as string ?? "", CurrentParams()) != key || (forceBox.IsChecked == true) != force)
+            var resolution = await client.PreviewSnippetRun(snippet, input.Host, input.Parameters, snippet, input.Force, CancellationToken.None);
+            if (!await IsCurrentRoute(route))
             {
-                SetStatus("预览期间输入已变化，结果已丢弃；请重新预览。");
+                if (!closed) SetStatus("主机、跳板或代理配置已变化，请关闭后重新选择目标。");
                 return;
             }
-            var currentHosts = await client.Hosts(CancellationToken.None);
-            var currentProxies = route.Proxies.Length > 0 ? await client.Proxies(CancellationToken.None) : [];
-            if (closed) return;
-            if (!route.Matches(currentHosts, currentProxies))
+            if (!input.Matches(CurrentInput()))
             {
-                SetStatus("主机、跳板或代理配置已变化，请重新选择目标后再预览。");
+                SetStatus("预览期间输入已变化，请重新预览。");
                 return;
             }
-            previewRoute = route;
-            previewKey = key;
-            previewExpected = resolution.Snippet;
+            preview.Bind(new(input, route, resolution.Snippet));
             previewBox.Text = resolution.Command;
             AutomationProperties.SetHelpText(previewBox, resolution.Command);
-            SetStatus("已绑定预览；执行只提交一次，完成后需要重新预览。");
+            SetStatus($"已绑定「{route.Host.Name}」 · {route.Address}。本次预览可提交一次。");
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
+        {
+            if (!closed) SetStatus("片段定义已变化，请关闭窗口并刷新片段。");
         }
         catch (Exception ex)
         {
@@ -325,90 +344,57 @@ internal sealed class SnippetRunWindow : Window
         }
         finally
         {
-            busy = false;
-            previewingRun = false;
+            busy = previewingRun = false;
             if (!closed) UpdateButtons();
         }
     }
 
     private async Task ExecuteRun()
     {
-        if (busy || closed) return;
-        string host = hostBox.SelectedItem as string ?? "";
-        var values = CurrentParams();
-        bool force = forceBox.IsChecked == true;
-        if (previewExpected is not { } expected || previewRoute is not { } route ||
-            previewKey != CurrentKey(host, values)) return;
-        // Consume the preview before sending: a second click cannot execute the same preview again.
-        previewRoute = null;
-        previewKey = null;
-        previewExpected = null;
-        busy = true;
-        executingRun = true;
-        submissionSent = false;
-        unconfirmedExecution = false;
-        SetStatus("正在执行…");
-        UpdateButtons();
+        if (!runButton.IsEnabled || busy || closed || daemonChanged || UnconfirmedExecution) return;
+        if (preview.Take(CurrentInput()) is not { } binding) return;
+        var input = binding.Input;
+        busy = executingRun = true;
+        pendingTarget = input.Host;
+        resultBox.Text = "";
+        AutomationProperties.SetHelpText(resultBox, "");
+        InvalidatePreview("正在核对目标并提交…");
         try
         {
-            await client.Verify(CancellationToken.None);
-            var currentHosts = await client.Hosts(CancellationToken.None);
-            var currentProxies = route.Proxies.Length > 0 ? await client.Proxies(CancellationToken.None) : [];
-            if (!route.Matches(currentHosts, currentProxies))
+            if (!await IsCurrentRoute(binding.Route))
             {
-                SetStatus("主机、跳板或代理配置已变化，未执行；请重新选择目标并预览。");
+                if (!closed) SetStatus("主机、跳板或代理配置已变化，未执行；请关闭后重新选择目标并预览。");
                 return;
             }
-            if (closed) return;
             submissionSent = true;
-            var response = await client.RunSnippet(snippet, host, values, expected, force, CancellationToken.None);
+            initialInput = input;
+            SetStatus("已提交。等待 daemon 返回结果，若需审批可在主窗口处理。");
+            var response = await client.RunSnippet(snippet, input.Host, input.Parameters, binding.Definition, input.Force, CancellationToken.None);
             lastRunId = response.RunId;
-            lastKnownRunId = response.RunId;
-            unconfirmedExecution = false;
-            if (unconfirmedSnippetName == snippet.Name && unconfirmedInstance == client.IdentityKey)
-            { unconfirmedSnippetName = null; unconfirmedTarget = null; unconfirmedInstance = null; }
+            UnconfirmedRuns.Remove(RecoveryKey);
             if (closed) return;
             resultBox.Text = RenderResponse(response);
             AutomationProperties.SetHelpText(resultBox, resultBox.Text);
-            SetStatus($"已执行 · 运行 ID {response.RunId:D} · 需重新预览后才能再次执行。");
-        }
-        catch (ManagementResultUnknownException)
-        {
-            if (submissionSent)
-            {
-                unconfirmedExecution = true;
-                unconfirmedSnippetName = snippet.Name;
-                unconfirmedTarget = host;
-                unconfirmedInstance = client.IdentityKey;
-            }
-            if (!closed) SetStatus($"执行结果待确认；请求可能已发送并生效，不会自动重发，请先核对主机与审计状态。" +
-                (lastRunId is { } prior ? $"最近一次已确认运行 ID：{prior:D}。" : ""));
+            SetStatus($"已收到运行结果 · 运行 ID {response.RunId:D} · 需重新预览才能再次执行。");
         }
         catch (HttpRequestException ex) when (ex.StatusCode.HasValue)
         {
-            unconfirmedExecution = false;
-            if (unconfirmedSnippetName == snippet.Name && unconfirmedInstance == client.IdentityKey)
-            { unconfirmedSnippetName = null; unconfirmedTarget = null; unconfirmedInstance = null; }
+            UnconfirmedRuns.Remove(RecoveryKey);
             if (!closed) SetStatus(ex.StatusCode == HttpStatusCode.Conflict
-                ? $"片段定义可能已变化或运行被拒绝（409）· {SharedCoreModel.ErrorText(ex)}；未执行，请刷新片段并重新预览。"
-                : $"片段执行被 daemon 拒绝 · {SharedCoreModel.ErrorText(ex)}；未显示为成功。");
+                ? $"预览已失效 · {SharedCoreModel.ErrorText(ex)}。请关闭窗口并刷新片段与主机。"
+                : $"片段执行被 daemon 拒绝 · {SharedCoreModel.ErrorText(ex)}");
         }
         catch (Exception ex)
         {
-            if (submissionSent)
-            {
-                unconfirmedExecution = true;
-                unconfirmedSnippetName = snippet.Name;
-                unconfirmedTarget = host;
-                unconfirmedInstance = client.IdentityKey;
-            }
-            if (!closed) SetStatus($"执行失败且结果可能未确认 · {SharedCoreModel.ErrorText(ex)}；不会自动重发，请先核对。");
+            if (submissionSent) UnconfirmedRuns[RecoveryKey] = input.Host;
+            if (!closed) SetStatus(UnconfirmedExecution
+                ? UnknownNotice()
+                : $"未提交执行 · {SharedCoreModel.ErrorText(ex)}");
         }
         finally
         {
-            busy = false;
-            executingRun = false;
-            submissionSent = false;
+            busy = executingRun = submissionSent = false;
+            pendingTarget = null;
             if (!closed) UpdateButtons();
         }
     }

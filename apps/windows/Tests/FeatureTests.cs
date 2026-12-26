@@ -1314,12 +1314,6 @@ internal static class FeatureTests
         var other = new DaemonApiException("unrelated", System.Net.HttpStatusCode.Conflict, "other");
         Check(!NetcattyModel.IsCredentialConflict(other), "other 409 is not lock");
 
-        var parsedParams = SnippetModel.ParseParams("host|1||目标主机\ncount|0|1|重复次数", out string? parseError);
-        Check(parseError == null && parsedParams is [{ Name: "host", Required: true, Default: null }, { Name: "count", Required: false, Default: "1" }],
-            "snippet parameter text parsed");
-        Equal("snippet parameter round trip", "host|1||目标主机\ncount|0|1|重复次数", SnippetModel.FormatParams(parsedParams));
-        Check(SnippetModel.ParseParams("bad|x||", out string? badFlag) == null && badFlag != null, "invalid required flag refused");
-        Check(SnippetModel.ParseParams("a|1\na|0", out string? duplicate) == null && duplicate != null, "duplicate parameter refused");
         var apiDetails = System.Text.Json.JsonDocument.Parse("{\"host_suggestions\":{\"candidates\":[\"live-a\",\"live-b\"]}}").RootElement.Clone();
         var apiError = new DaemonApiException("unknown host", System.Net.HttpStatusCode.BadRequest, "host_not_found", apiDetails);
         string apiText = SharedCoreModel.ErrorText(apiError);
