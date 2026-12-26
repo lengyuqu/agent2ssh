@@ -502,9 +502,14 @@ function F-Req([string]$route, [hashtable]$body) {
 function Get-RemoteMarkerCount([string]$hostAlias, [string]$path, [string]$word) {
     $safePath = ($path -replace "[^A-Za-z0-9/_-]", '')
     $safeWord = ($word -replace "[^A-Za-z0-9_]", '')
-    $r = F-Req 'exec' @{ host = $hostAlias; command = "grep -c $safeWord '$safePath' 2>/dev/null || true" }
-    $txt = ([string]$r.stdout).Trim()
-    if ($txt -match '^\d+$') { return [int]$txt }
+    for ($i = 1; $i -le 2; $i++) {
+        try {
+            $r = F-Req 'exec' @{ host = $hostAlias; command = "grep -c $safeWord '$safePath' 2>/dev/null || true" }
+            $txt = ([string]$r.stdout).Trim()
+            if ($txt -match '^\d+$') { return [int]$txt }
+        } catch { Write-Trace "Get-RemoteMarkerCount attempt $i error: $($_.Exception.Message)" }
+        Start-Sleep -Milliseconds 800
+    }
     return 0
 }
 function F-Get([string]$route) {
@@ -1427,6 +1432,12 @@ default_tag_per_minute = 1200
         # Third host session: disconnect via exit and verify read-only/disconnected handling
         Open-FixtureHost 'b2-temp'
         $ti = Get-ActivePtyId 'b2-temp'
+        if ($null -eq $ti.Id -or $ti.PhaseLine -like '*已关闭*') {
+            Write-Trace 'b2-temp first open closed immediately; waiting 3s and retrying once'
+            Start-Sleep -Seconds 3
+            Open-FixtureHost 'b2-temp'
+            $ti = Get-ActivePtyId 'b2-temp'
+        }
         Assert-Check ($null -ne $ti.Id) 'temp-session-opened-for-disconnect' $modeUi "b2-temp PTY=$($ti.Id) phase=$($ti.PhaseLine)"
         $bTemp = Open-BlocksPanel
         if ($bTemp) {
@@ -1986,6 +1997,10 @@ default_tag_per_minute = 1200
         }
     }
     try {
+        # Fallback: if WSL stdin EOF did not terminate fixture bash read, stop ONLY this run's exact sshd ports.
+        if ($sshPort -and $oscPort) {
+            [void](wsl.exe -d $WslDistro -u root -- bash -c "pkill -f 'sshd.*-p $sshPort ' 2>/dev/null; pkill -f 'sshd.*-p $oscPort ' 2>/dev/null; true" 2>&1)
+        }
         [void](wsl.exe -d $WslDistro -u root -- rm -rf $wslTmp $wslKeyPlain $wslKeyOsc 2>&1)
         # Best-effort cleanup of the two mktemp fixture dirs for this run if trap didn't remove them
         [void](wsl.exe -d $WslDistro -u $SshUser -- bash -c 'rm -rf $HOME/agent2ssh-b2osc.* $HOME/agent2ssh-w3.* 2>/dev/null || true' 2>&1)
