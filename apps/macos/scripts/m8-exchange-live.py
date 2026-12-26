@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import subprocess
 import runpy
 import time
 import uuid
@@ -37,6 +38,12 @@ def restart(local, peer, prefix):
     assert fx["FIXTURE"]["fixture_daemon"](peer.url, peer.profile) == peer.process.pid
     peer.process.kill()
     peer.process.wait(timeout=12)
+    # Use the production checked cleanup path for the dead fixture process.
+    cleanup = [peer.helpers / "agent2ssh", "daemon", "clear-stale", "--expect-pid", str(peer.process.pid)]
+    record = peer.profile / "daemon.instance.json"
+    if record.exists():
+        cleanup.extend(["--expect-instance", json.loads(record.read_text())["instance_id"]])
+    subprocess.run(cleanup, env=peer.env, check=True, timeout=15, stdout=peer.log)
     peer.start()
     assert peer.health["instance_id"] != prior
     request(local, prefix + "/transfers", status=409)
@@ -81,6 +88,8 @@ def run(helpers, gui=None):
         request(local, prefix + path + "/pause", {})
         pause = wait(read, lambda row: row["status"] == "paused")
         written = pause["bytes"]
+        landed=(target.parent/(".agent2ssh-" + job + ".resume.part")).stat().st_size
+        print("paused bytes",written,"remote partial",landed)
         assert 0 < written < source.stat().st_size
         prefix = restart(local, peer, prefix)
         assert read()["bytes"] == written and not target.exists()
@@ -89,6 +98,7 @@ def run(helpers, gui=None):
         else:
             request(local, prefix + path + "/resume", {})
         completed = wait(read, lambda row: row["status"] == "succeeded")
+        print("resumed",completed["resumed_from"],"attempt",completed["attempt"])
         assert completed["resumed_from"] == written and completed["attempt"] == 3
         assert completed["sha256"] == expected == digest(target)
         assert not data.exists()
