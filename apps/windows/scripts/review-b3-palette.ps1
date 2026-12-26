@@ -28,8 +28,8 @@ foreach ($item in $cli, $mcp, $exe) {
     if (!(Test-Path -LiteralPath $item -PathType Leaf)) { throw "Missing package file $item" }
 }
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
-$python = (Get-Command python -CommandType Application).Source
-$docker = (Get-Command docker.exe -CommandType Application).Source
+$python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+$docker = (Get-Command docker.exe -CommandType Application | Select-Object -First 1).Source
 $runId = [Guid]::NewGuid().ToString('N').Substring(0, 10)
 if (!$OutputDirectory) { $OutputDirectory = Join-Path (Split-Path -Parent $packageRoot) "palette-review-$runId" }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
