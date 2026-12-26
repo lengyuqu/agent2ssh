@@ -393,7 +393,14 @@ try {
     Wait-For { (Label PreviewStatus) -like '*回读成功*' } 'WinUI did not initialize'
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Maximized)
     Show-Foreground
-    (Get-ById Input).SetFocus()
+    # Maximize completes asynchronously. Confirm the terminal is actually
+    # focused before sending one Ctrl+F, without repeating the chord.
+    Wait-For {
+        $entry = Get-ById Input
+        if (!$entry -or !$entry.Current.IsEnabled) { return $false }
+        if (!$entry.Current.HasKeyboardFocus) { $entry.SetFocus(); return $false }
+        return (Get-ById FocusLabel).Current.Name -eq '终端已聚焦'
+    } 'Terminal did not receive keyboard focus after maximize'
     Key 0x46 0x11
     Wait-For { (Get-ById Bytes).Current.Name -eq '06' } 'Ctrl+F outside preview did not reach the terminal'
     Pass 'terminal keeps Ctrl+F outside preview'

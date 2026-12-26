@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="../../Daemon/*.cs" Exclude="../../Daemon/PtySession.cs" LinkBase="Daemon" />
     <Compile Include="../../App/SharedCoreModel.cs" LinkBase="App" />
+    <Compile Include="../../App/ServiceMonitorModel.cs" LinkBase="App" />
     <Compile Include="../../App/ExecutionModel.cs" LinkBase="App" />
     <Compile Include="../../App/ContainerModel.cs" LinkBase="App" />
   </ItemGroup>
