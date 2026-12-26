@@ -377,9 +377,9 @@ ttl_secs = 45
     Wait-For { !(Visible Search) } 'Esc closes host overlay'
     Click HostsTab
     Click ApprovalsTab
-    Wait-For { (Visible ReviewCloseButton) -and !(Visible Search) } 'approval replaces host overlay'
+    Wait-For { (Visible CloseReviewSidebar) -and !(Visible Search) } 'approval replaces host overlay'
     Click HostsTab
-    Wait-For { (Visible Search) -and !(Visible ReviewCloseButton) } 'host replaces approval overlay'
+    Wait-For { (Visible Search) -and !(Visible CloseReviewSidebar) } 'host replaces approval overlay'
     Keys '{ESC}'
     $postOverlay = Sha $layoutFile
     Assert-Workspace ($postOverlay -eq $preOverlay) 'Temporary overlays wrote preferences'
@@ -439,7 +439,7 @@ ttl_secs = 45
     $narrowB = Check-Stty $containerB 'narrow-b'
     $approval = Api tasks Post @{ host = 'b4-beta'; command = "echo B4APPROVAL > /tmp/$tag-approved"; timeout_secs = 20 }
     Wait-For { (Label ApprovalsTab) -like '审批 (1)*' } 'real pending approval'
-    Assert-Workspace (!(Visible ReviewCloseButton) -and (Label FocusLabel) -eq '终端已聚焦') 'Approval stole narrow PTY focus'
+    Assert-Workspace (!(Visible CloseReviewSidebar) -and (Label FocusLabel) -eq '终端已聚焦') 'Approval stole narrow PTY focus'
     $pending = @(Api approvals | Where-Object { $_.status -eq 'pending' -and $_.command -like '*B4APPROVAL*' })
     Assert-Workspace ($pending.Count -eq 1) 'Expected exactly one approval'
     Api "approvals/$($pending[0].id)/reject" Post | Out-Null
