@@ -211,7 +211,9 @@ struct RemoteWorkflowView: View {
                          open: { workspace.openTerminal(for: $0, newTab: $1) },
                          search: { searching = true },
                          newTab: {
-                if let host = workspace.terminal?.host ?? workspace.selected {
+                if workspace.terminal?.recoveryIntent != nil {
+                    searching = true
+                } else if let host = workspace.terminal?.host ?? workspace.selected {
                     workspace.openTerminal(for: host, newTab: true)
                 }
             })
