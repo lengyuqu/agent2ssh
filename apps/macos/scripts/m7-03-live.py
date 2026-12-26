@@ -43,11 +43,12 @@ def main():
         configure_ssh(peer, 4)
         profile = local.profile / "hosts.json"
         data = json.loads(profile.read_text())
+        # The local SSH server accepts only its own fixture's key.
+        data["hosts"].append(data["hosts"][0] | {"name": "auth-failure-timeout-alias", "key_path": str(peer.root / "client")})
+        profile.write_text(json.dumps(data))
+        # Hold a bound, non-listening port so no other process can acquire it.
         with workflow.reserve_port() as unused:
             refused_port = unused.getsockname()[1]
-            data["hosts"].append(data["hosts"][0] | {"name": "failed", "port": refused_port})
-            profile.write_text(json.dumps(data))
-            # Hold a bound, non-listening port so no other process can acquire it.
             registry = local.profile / "remotes.toml"
             with registry.open("a") as stream:
                 stream.write(
@@ -70,7 +71,7 @@ def main():
                            check=True, timeout=450)
         assert local.markers() == ["health"]
         assert peer.markers() == ["health", "health"]
-        assert set(row["host"] for row in local.request("/health-snapshot")["hosts"]) == {"failed", "poc"}
+        assert set(row["host"] for row in local.request("/health-snapshot")["hosts"]) == {"auth-failure-timeout-alias", "poc"}
         assert set(row["host"] for row in peer.request("/health-snapshot")["hosts"]) == {"poc", "poc-b"}
         print("PASS native bound health collection and Doctor against isolated daemons and two SSH servers")
 

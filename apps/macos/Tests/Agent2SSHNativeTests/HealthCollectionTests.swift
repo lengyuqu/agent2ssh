@@ -68,7 +68,7 @@ struct HealthCollectionTests {
         #expect(throws: HealthCollectionIssue.self) { try localTargets.plan(hosts: ["poc"], timeout: 0) }
         #expect(throws: HealthCollectionIssue.self) { try localTargets.plan(hosts: ["poc"], timeout: 121) }
         #expect(throws: HealthCollectionIssue.self) { try localTargets.plan(hosts: ["absent"], timeout: 5) }
-        let localPlan = try localTargets.plan(hosts: ["poc", "failed"], timeout: 5)
+        let localPlan = try localTargets.plan(hosts: ["poc", "auth-failure-timeout-alias"], timeout: 5)
         let peerPlan = try peerTargets.plan(hosts: ["poc", "poc-b"], timeout: 1)
 
         // Reading, editing selections and reviewing plans must not dispatch SSH.
@@ -81,9 +81,9 @@ struct HealthCollectionTests {
             return
         }
         #expect(localResult.hosts?.first(where: { $0.host == "poc" })?.reachable == true)
-        let failure = try #require(localResult.hosts?.first(where: { $0.host == "failed" }))
+        let failure = try #require(localResult.hosts?.first(where: { $0.host == "auth-failure-timeout-alias" }))
         #expect(!failure.reachable && failure.error != nil)
-        #expect(failure.statusLabel == L("不可达"))
+        #expect(failure.statusLabel == L("不可达"), Comment(rawValue: failure.error ?? ""))
         #expect(count(fixture.localMarkers) == 1)
         #expect(count(fixture.peerMarkers) == 0)
 
