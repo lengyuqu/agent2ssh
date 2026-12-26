@@ -25,6 +25,7 @@ public sealed partial class MainWindow
         internal CancellationToken Token => cancel.Token;
         internal DaemonClient Client { get; } = client;
         internal ReviewSnapshot? Snapshot;
+        internal bool GateReadFailed;
         internal string? SnapshotError;
         internal bool Live, Gap, Reading;
         internal long Requested;
@@ -370,6 +371,7 @@ public sealed partial class MainWindow
                     if (request != connection.Requested) continue;
                     bool changed = connection.Snapshot == null || !connection.Snapshot.Approvals.SequenceEqual(snapshot.Approvals);
                     connection.Snapshot = snapshot;
+                    connection.GateReadFailed = false;
                     connection.SnapshotError = null;
                     ReconcileWrites(connection, snapshot);
                     if (changed)
@@ -422,8 +424,8 @@ public sealed partial class MainWindow
     private void RenderReview()
     {
         var connection = review;
-        var gate = connection?.Snapshot?.Gate;
-        bool ready = connection?.Snapshot != null && connection.SnapshotError == null;
+        var gate = connection?.GateReadFailed == true ? null : connection?.Snapshot?.Gate;
+        bool ready = gate != null && connection?.SnapshotError == null;
         ReviewRefresh.IsEnabled = connection != null;
         // The activity page keeps the live console status the existing window tests read.
         string status = connection == null ? "尚未连接本地 daemon" : Join(

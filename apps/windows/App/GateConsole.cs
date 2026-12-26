@@ -18,7 +18,7 @@ public sealed partial class MainWindow
     private async void ChangeGate(object sender, RoutedEventArgs e)
     {
         if (closed || exiting || closeDialog || editDialogOpen || gateDialog != null) return;
-        if (review is not { SnapshotError: null, Snapshot.Gate: { } gate } connection) return;
+        if (review is not { GateReadFailed: false, SnapshotError: null, Snapshot.Gate: { } gate } connection) return;
         string instanceKey = connection.Client.IdentityKey;
         if (!gateModel.TryOpenPrompt(instanceKey, gate, out var session)) return;
 
@@ -132,19 +132,14 @@ public sealed partial class MainWindow
 
         // Re-read actual Gate state from the daemon before reporting any outcome.
         GateStatus? actual = null;
-        bool rereadCompleted = false;
         try
         {
-            using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var snapshot = await connection.Client.Review(readCts.Token);
-            if (IsCurrentReview(connection) && client == connection.Client)
-            {
-                connection.Snapshot = snapshot;
-                connection.SnapshotError = null;
-                inventory = inventory != null ? inventory with { Paused = snapshot.Gate.Paused } : inventory;
-                actual = snapshot.Gate;
-                rereadCompleted = true;
-            }
+            actual = await connection.Client.ReadGateAfterChange(connection.Token);
+        }
+        catch (Exception ex) when (IdentityFailure(ex))
+        {
+            RediscoverReview(connection);
+            return;
         }
         catch (Exception readError)
         {
@@ -159,11 +154,20 @@ public sealed partial class MainWindow
             return;
         }
 
-        connection.GateMessage = GateFailureClassifier.BuildNotice(session.Pause, kind, detail, actual, rereadCompleted);
+        // Discard older in-flight snapshots. A Gate read says nothing about the freshness
+        // of the approval cards, so leave their error and reconciliation state alone.
+        connection.Requested++;
+        connection.GateReadFailed = actual == null;
+        if (actual != null)
+        {
+            if (connection.Snapshot is { } snapshot) connection.Snapshot = snapshot with { Gate = actual };
+            if (inventory != null) inventory = inventory with { Paused = actual.Paused };
+        }
+        connection.GateMessage = GateFailureClassifier.BuildNotice(session.Pause, kind, detail, actual, actual != null);
         dialogStatus.Text = connection.GateMessage;
         string? submittedReason = gateModel.SubmittedReason;
         gateModel.CompleteSubmit(session);
-        if (kind == GateWriteOutcomeKind.Acknowledged && rereadCompleted && actual?.Paused == session.Pause &&
+        if (kind == GateWriteOutcomeKind.Acknowledged && actual?.Paused == session.Pause &&
             string.Equals(GateReason.Text.Trim(), submittedReason ?? "", StringComparison.Ordinal))
         {
             GateReason.Text = "";

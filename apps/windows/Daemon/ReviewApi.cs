@@ -129,6 +129,32 @@ internal sealed partial class DaemonClient
     internal Task Decide(Guid id, bool approve, CancellationToken ct) =>
         Write($"approvals/{id:D}/{(approve ? "approve" : "reject")}", new ByteArrayContent([]), ct);
 
+    // Approval history can be unavailable even when the Gate is healthy. Retry only the
+    // independent reads, within one deadline, and reject a daemon switch during the read.
+    internal async Task<GateStatus> ReadGateAfterChange(CancellationToken ct)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(10));
+        for (int attempt = 0; ; attempt++)
+        {
+            using var read = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+            read.CancelAfter(TimeSpan.FromSeconds(3));
+            try
+            {
+                await Verify(read.Token).ConfigureAwait(false);
+                var gate = await ReadReview<GateStatus>("gate", read.Token).ConfigureAwait(false);
+                await Verify(read.Token).ConfigureAwait(false);
+                return gate;
+            }
+            catch (Exception ex) when (attempt < 2 && !budget.IsCancellationRequested &&
+                (ex is OperationCanceledException ||
+                 ex is HttpRequestException httpError && (int?)httpError.StatusCode is null or 408 or >= 500))
+            {
+                await Task.Delay(attempt == 0 ? 120 : 300, budget.Token).ConfigureAwait(false);
+            }
+        }
+    }
+
     /// <summary>WA04 C4: returns what daemon actually persisted (Manage&lt;T&gt; throws
     /// ManagementResultUnknownException for lost replies/5xx and DaemonApiException for 4xx,
     /// so the caller can classify refusal vs unknown without guessing).</summary>

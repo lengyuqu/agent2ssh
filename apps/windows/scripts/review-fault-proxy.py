@@ -8,6 +8,7 @@ import pathlib
 import socket
 import sys
 import threading
+import time
 import urllib.parse
 
 
@@ -20,6 +21,9 @@ class Relay(http.server.BaseHTTPRequestHandler):
     drop_next = None
     fail_next = None
     delay_next = None
+    read_fault = None
+    dropped_at = None
+    reads = []
 
     def log_message(self, *_args):
         pass
@@ -50,6 +54,24 @@ class Relay(http.server.BaseHTTPRequestHandler):
                             except OSError:
                                 pass
             self.reply(200, b'{"ok":true}')
+        elif self.path.startswith("/__fixture/arm?"):
+            mode = self.path.split("?", 1)[1]
+            if mode not in ("normal", "history", "transient", "unavailable"):
+                self.reply(400)
+                return
+            with self.lock:
+                cls.read_fault = mode
+                cls.reads = []
+                cls.drop_next = "/gate/pause"
+            self.reply(200, b'{"ok":true}')
+        elif self.path == "/__fixture/readback":
+            with self.lock:
+                data = json.dumps(dict(reads=cls.reads, client_posts=cls.client_posts, posts=cls.posts))
+            self.reply(200, data.encode())
+        elif self.path == "/__fixture/unblock":
+            with self.lock:
+                cls.read_fault = cls.dropped_at = None
+            self.reply(200, b'{"ok":true}')
         elif self.path.startswith("/__fixture/drop?"):
             with self.lock:
                 cls.drop_next = self.path.removeprefix("/__fixture/drop?")
@@ -69,6 +91,17 @@ class Relay(http.server.BaseHTTPRequestHandler):
                 cls.delay_next = (int(query["ms"][0]), query["path"][0])
             self.reply(200, b'{"ok":true}')
         else:
+            fail = False
+            with self.lock:
+                if cls.dropped_at is not None and self.path in ("/gate", "/approvals", "/health"):
+                    elapsed = time.monotonic() - cls.dropped_at
+                    fail = ((cls.read_fault == "history" and self.path == "/approvals") or
+                            (cls.read_fault == "transient" and self.path == "/gate" and elapsed < 0.20) or
+                            (cls.read_fault == "unavailable" and self.path == "/gate"))
+                    cls.reads.append(dict(path=self.path, ms=round(elapsed * 1000), injected=fail))
+            if fail:
+                self.reply(503, b'{"error":"fixture read unavailable"}')
+                return
             self.forward()
 
     def do_POST(self):
@@ -136,6 +169,8 @@ class Relay(http.server.BaseHTTPRequestHandler):
                 with self.lock:
                     if self.command == "POST" and self.path == self.drop_next and 200 <= response.status < 300:
                         cls.drop_next = None
+                        if cls.read_fault is not None:
+                            cls.dropped_at = time.monotonic()
                         # The daemon has handled the request, but the client sees EOF.
                         return
                 delay_ms = 0

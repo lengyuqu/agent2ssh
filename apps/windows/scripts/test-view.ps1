@@ -502,6 +502,11 @@ function Test-Review {
                 throw "Gate prompt did not open: label=[$(Get-Label GateLabel)] notice=[$(Get-Label GateNotice)]"
             }
 
+            if ($ReviewFaultsOnly -and $env:AGENT2SSH_TEST_GATE_READBACK -eq '1') {
+                & "$PSScriptRoot/test-gate-readback.ps1"
+                return
+            }
+
             # WA04 C4: cancel in the confirmation prompt writes zero requests and leaves Gate untouched.
             Open-GatePrompt
             $gateExplain = Get-Control GatePromptExplanation
@@ -525,7 +530,9 @@ function Test-Review {
             [void](Control-Relay 'drop?/gate/pause')
             Open-GatePrompt
             Invoke-Button PrimaryButton
-            Wait-Review { (Get-Label GateLabel) -like '执行已暂停*' } 'Pause read back after EOF'
+            Wait-Review {
+                (Get-Label GateLabel) -like '执行已暂停*' -and (Get-Label GateNotice) -like '结果未确认*已重新读取*'
+            } 'Pause read back after EOF'
             if ((Control-Relay 'counts').'/gate/pause' -ne 1 -or
                 (Get-Label GateNotice) -notlike '*已重新读取*' -or (Get-Label GateNotice) -like '*已暂停执行（已重新读取*') {
                 throw "Pause replay, fake success or missing read-back status: fwdCount=$((Control-Relay 'counts').'/gate/pause') label=[$(Get-Label GateLabel)] notice=[$(Get-Label GateNotice)]"
@@ -672,7 +679,9 @@ function Test-Review {
             if (!$app.WaitForExit(8000)) { throw 'Idle console did not close directly' }
             if (!(Review-Get 'health').ok) { throw 'Closing the idle console closed the shared daemon' }
             Test-ReviewFaults
-            Write-Host 'PASS ReviewFaultsOnly matrix (PTY keyboard block not executed)'
+            if ($env:AGENT2SSH_TEST_GATE_READBACK -ne '1') {
+                Write-Host 'PASS ReviewFaultsOnly matrix (PTY keyboard block not executed)'
+            }
             return
         }
 
