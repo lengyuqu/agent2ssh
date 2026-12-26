@@ -29,6 +29,20 @@ struct NativeAppThemeTests {
         #expect(AppearanceTheme.nord.nsAppearance?.name == .darkAqua)
     }
 
+    @Test func hierarchicalBadgeFillsRemainTranslucentOnEverySurface() throws {
+        for theme in presets {
+            let palette = try #require(theme.appPalette)
+            for ink in [palette.text, palette.sidebarText] {
+                let badge = Rectangle().fill(.quaternary).frame(width: 12, height: 12)
+                    .nativeThemeForeground(NativeAppPalette.color(ink))
+                let image = try #require(ImageRenderer(content: badge).cgImage)
+                let sample = try #require(NSBitmapImageRep(cgImage: image).colorAt(x: 6, y: 6))
+                #expect(sample.alphaComponent > 0)
+                #expect(sample.alphaComponent < 0.5)
+            }
+        }
+    }
+
     @Test func namedChoicesRoundTripIndependentOfTheTerminalAndLegacyPreference() throws {
         let storage = Storage()
         for theme in presets {

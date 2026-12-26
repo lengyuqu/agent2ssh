@@ -87,9 +87,8 @@ private struct NativeThemeRoot: ViewModifier {
         let palette = NativeAppColors.palette
         let canvas = NativeAppColors.canvas
         let foreground = palette.map { NativeAppPalette.color($0.text) } ?? Color.primary
-        let muted = palette.map { NativeAppPalette.color($0.muted) } ?? Color.secondary
         content
-            .foregroundStyle(foreground, muted, palette == nil ? .primary.opacity(0.38) : muted)
+            .nativeThemeForeground(foreground)
             .backgroundStyle(canvas)
             .tint(palette.map { NativeAppPalette.color($0.accent) })
             .background(canvas)
@@ -104,7 +103,7 @@ private struct NativeThemeSidebar: ViewModifier {
         let palette = NativeAppColors.palette
         let text = palette.map { NativeAppPalette.color($0.sidebarText) } ?? Color.primary
         content
-            .foregroundStyle(text, palette == nil ? Color.secondary : text.opacity(0.82))
+            .nativeThemeForeground(text)
             .tint(palette.map { NativeAppPalette.color($0.sidebarAccent) })
             .environment(\.colorScheme, palette == nil ? inheritedScheme : .dark)
             .background(palette.map { AnyShapeStyle(NativeAppPalette.color($0.sidebar)) } ?? AnyShapeStyle(.bar))
@@ -112,6 +111,10 @@ private struct NativeThemeSidebar: ViewModifier {
 }
 
 extension View {
+    // SwiftUI also resolves quaternary fills through this hierarchy. An
+    // opaque last style turns badges and text fields into solid blocks.
+    func nativeThemeForeground(_ text: Color) -> some View { foregroundStyle(text) }
+
     func nativeAppTheme() -> some View { modifier(NativeThemeRoot()) }
     func nativeSidebarTheme() -> some View { modifier(NativeThemeSidebar()) }
 }
