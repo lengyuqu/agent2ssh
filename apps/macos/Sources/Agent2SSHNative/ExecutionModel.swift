@@ -433,7 +433,9 @@ final class ExecutionModel {
         case .host(let name):
             if !hosts.contains(where: { $0.name == name }) { return L("所选主机已不存在，请重新选择。") }
         case .local:
-            break
+            if localEnvironments.environment(id: "local")?.available == false {
+                return L("当前无法启动此执行环境。")
+            }
         case .namedEnvironment(let id):
             // The environment is the daemon's, so the client cannot vouch for it
             // from memory: a deleted, renamed or invalid definition has to stop

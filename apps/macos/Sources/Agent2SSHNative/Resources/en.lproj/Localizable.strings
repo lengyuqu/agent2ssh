@@ -3903,3 +3903,33 @@
 "已复制脱敏恢复诊断。" = "Redacted recovery diagnostics copied.";
 "本次无法保存恢复提示。" = "Could not save this recovery notice.";
 "恢复诊断" = "Recovery Diagnostics";
+
+// Advanced terminal SFTP and local Shell inventory
+"当前无法启动此执行环境。" = "This execution environment cannot be started.";
+"账户登录 Shell · %@" = "Account login shell · %@";
+"本机执行 Shell · %@" = "Local execution shell · %@";
+"下方是发现的程序。可执行目标请从本机环境列表选择。" = "These programs were discovered on the service machine. Choose execution targets from the local environments list.";
+"没有发现可用的 Shell 程序。" = "No executable shell programs were found.";
+"本机 Shell 程序（%@）" = "Local Shell Programs (%@)";
+"返回的路径与所选文件不一致。" = "The returned paths differ from the selected files.";
+"正在核对并等待权限变更授权…" = "Checking the targets and waiting for permission-change approval…";
+"文件目标或选区已变化，未提交权限变更。" = "The file target or selection changed before submission.";
+"已验证 %@ 项权限变更。" = "Verified permission changes for %@ items.";
+"权限变更未全部验证，请刷新后逐项核对。" = "Refresh and review each item to verify the remaining permission changes.";
+"权限变更结果待确认，请刷新后核对。" = "The permission change could not be confirmed. Refresh and verify it.";
+"搜索结果已不在原目录。" = "The search result is no longer in its original directory.";
+"远端权限" = "Remote Permissions";
+"远端权限…" = "Remote Permissions…";
+"按通配符搜索" = "Search by Glob";
+"按通配符搜索…" = "Search by Glob…";
+"查看链接目标" = "View Link Target";
+"链接目标" = "Link Target";
+"链接目标不存在。" = "The link target is missing.";
+"解析远端路径" = "Resolve Remote Path";
+"解析后的远端路径" = "Resolved Remote Path";
+"新权限（八进制）" = "New Mode (Octal)";
+"设为 %@" = "Set to %@";
+"确认修改权限" = "Confirm Permission Change";
+"文件名通配符，如 *.txt" = "Filename glob, such as *.txt";
+"结果已达到搜索上限。" = "The search reached its result limit.";
+"找到 %@ 项" = "Found %@ items";

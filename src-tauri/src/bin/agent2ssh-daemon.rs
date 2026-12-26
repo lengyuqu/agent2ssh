@@ -106,6 +106,8 @@ mod sftp_batch;
 mod terminal_input;
 #[path = "agent2ssh_daemon/terminal_sftp.rs"]
 mod terminal_sftp;
+#[path = "agent2ssh_daemon/terminal_sftp_advanced.rs"]
+mod terminal_sftp_advanced;
 #[path = "agent2ssh_daemon/work_receipts.rs"]
 mod work_receipts;
 
@@ -1761,13 +1763,13 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
-                         "approval.mode", "local-environments.list", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
+                         "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance"],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
@@ -9607,6 +9609,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/audit/export", get(audit_export))
         .route("/sftp/terminal/{id}", post(terminal_sftp_operation))
         .route(
+            "/sftp/terminal/{id}/advanced",
+            post(terminal_sftp_advanced::handle),
+        )
+        .route(
             "/sftp/terminal/{id}/transfers/{transfer_id}",
             get(terminal_sftp_progress).post(terminal_sftp_cancel),
         )
@@ -9948,8 +9954,24 @@ async fn local_environments_list(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
+    let environments = agent2ssh::local_environments::list_runtime_environment_entries();
+    let shells: Vec<_> = agent2ssh::shell_list::list_shells()
+        .into_iter()
+        .filter_map(|mut shell| {
+            let path = agent2ssh::shell_list::executable_path(std::path::Path::new(&shell.path))?;
+            shell.path = path.to_string_lossy().into_owned();
+            Some(shell)
+        })
+        .collect();
+    let default_execution_shell = environments
+        .iter()
+        .find(|row| row.environment.id == "local")
+        .and_then(|row| row.program.as_deref());
     Ok(Json(serde_json::json!({
-        "environments": agent2ssh::local_environments::list_environment_entries(),
+        "environments": environments,
+        "shells": shells,
+        "login_shell": agent2ssh::shell_list::account_login_shell(),
+        "default_execution_shell": default_execution_shell,
     })))
 }
 

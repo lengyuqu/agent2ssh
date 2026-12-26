@@ -13,6 +13,11 @@ final class FileBrowser {
     var path: String
     var draft: String
     var selection = Set<Data>()
+    struct Reveal: Equatable {
+        let request = UUID()
+        let entry: Data
+    }
+    private(set) var reveal: Reveal?
     var showHidden = false
     var filter = ""
     var sort = FileSort.default {
@@ -66,7 +71,7 @@ final class FileBrowser {
         return chosen.count == 1 && chosen[0].kind == .regular ? chosen[0] : nil
     }
 
-    func load(_ destination: String, back: Bool = false,
+    func load(_ destination: String, back: Bool = false, reveal target: Data? = nil,
               using read: @escaping @MainActor (String) async throws -> FileListing) {
         reading?.cancel()
         loading = true
@@ -87,6 +92,16 @@ final class FileBrowser {
                 draft = listing.path
                 entries = listing.entries
                 hasListing = true
+                if let target {
+                    if let entry = listing.entries.first(where: { $0.id == target }) {
+                        filter = ""
+                        if entry.name.hasPrefix(".") { showHidden = true }
+                        selection = [target]
+                        reveal = Reveal(entry: target)
+                    } else {
+                        error = L("搜索结果已不在原目录。")
+                    }
+                }
                 loading = false
             } catch {
                 guard let self, !Task.isCancelled else { return }
@@ -360,10 +375,10 @@ final class TerminalFiles {
         if connected && !remote.hasListing && !remote.loading { navigate(.remote, remote.path) }
     }
 
-    func navigate(_ side: FileSide, _ path: String, back: Bool = false) {
+    func navigate(_ side: FileSide, _ path: String, back: Bool = false, reveal: Data? = nil) {
         guard side == .local || connected else { return }
         let api = self.api
-        browser(side).load(path, back: back) { path in
+        browser(side).load(path, back: back, reveal: reveal) { path in
             try await Self.list(side, path, api)
         }
     }
