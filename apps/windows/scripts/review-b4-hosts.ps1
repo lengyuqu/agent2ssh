@@ -131,7 +131,10 @@ function Api([string]$route, [string]$method = 'GET', $body = $null) {
         $request.ContentType = 'application/json'
         $request.Body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $body -Depth 12 -Compress))
     }
-    Invoke-RestMethod @request
+    # Invoke-RestMethod emits JSON arrays as one object. The host assertions
+    # and rename checks consume one profile per pipeline item.
+    $result = Invoke-RestMethod @request
+    foreach ($item in $result) { $item }
 }
 
 function Ui([string]$id, [switch]$popup) {
