@@ -28,6 +28,7 @@ def probe(local, peer):
     for service, path in [(peer, "/health-snapshot"), (local, prefix + "/health-snapshot")]:
         assert request(service, path).get("error")
         request(service, path, stale, status=409)
+        request(service, path, payload | {"hosts": "poc"}, status=400)
         request(service, path, payload | {"hosts": [], "expected_routes": []}, status=400)
         request(service, path, payload | {"timeout_secs": 0}, status=400)
         request(service, path, payload | {"expected_instance": str(uuid.uuid4())}, status=409)
@@ -40,7 +41,7 @@ def probe(local, peer):
     assert snapshot == request(local, path) == request(peer, "/health-snapshot")
     assert request(local, "/health-snapshot").get("error")
     assert accepted(peer) == start[1] + 1
-    print("PASS selected peer collected once, readback and eight invalid probes caused zero SSH")
+    print("PASS selected peer collected once, readback and ten invalid probes caused zero SSH")
 
 
 def remove(local, peer):

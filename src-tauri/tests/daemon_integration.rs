@@ -2739,24 +2739,30 @@ fn parse_route_table(daemon: &str) -> RouteTable {
 /// Resolve qualified handlers in the module where the real route lives.
 /// Unknown modules must fail the same checks as an unknown top-level handler.
 fn handler_item<'a>(daemon: &'a str, handler: &str) -> Option<&'a str> {
-    let (source, signature) = if let Some(name) = handler.strip_prefix("remote_workflow::") {
-        (
-            include_str!("../src/bin/agent2ssh_daemon/remote_workflow.rs"),
-            format!("\npub(super) async fn {name}("),
-        )
-    } else if let Some(name) = handler.strip_prefix("terminal_file_editor::") {
-        (
-            include_str!("../src/bin/agent2ssh_daemon/terminal_file_editor.rs"),
-            format!("\npub(super) async fn {name}("),
-        )
-    } else if let Some(name) = handler.strip_prefix("terminal_sftp::client_stream::") {
-        (
-            include_str!("../src/bin/agent2ssh_daemon/terminal_client_stream.rs"),
-            format!("\npub(crate) async fn {name}("),
-        )
-    } else {
-        (daemon, format!("\nasync fn {handler}("))
-    };
+    let (source, signature) =
+        if let Some(name) = handler.strip_prefix("remote_workflow::management::") {
+            (
+                include_str!("../src/bin/agent2ssh_daemon/remote_workflow/management.rs"),
+                format!("\npub(crate) async fn {name}("),
+            )
+        } else if let Some(name) = handler.strip_prefix("remote_workflow::") {
+            (
+                include_str!("../src/bin/agent2ssh_daemon/remote_workflow.rs"),
+                format!("\npub(super) async fn {name}("),
+            )
+        } else if let Some(name) = handler.strip_prefix("terminal_file_editor::") {
+            (
+                include_str!("../src/bin/agent2ssh_daemon/terminal_file_editor.rs"),
+                format!("\npub(super) async fn {name}("),
+            )
+        } else if let Some(name) = handler.strip_prefix("terminal_sftp::client_stream::") {
+            (
+                include_str!("../src/bin/agent2ssh_daemon/terminal_client_stream.rs"),
+                format!("\npub(crate) async fn {name}("),
+            )
+        } else {
+            (daemon, format!("\nasync fn {handler}("))
+        };
     source.find(&signature).map(|at| &source[at + 1..])
 }
 

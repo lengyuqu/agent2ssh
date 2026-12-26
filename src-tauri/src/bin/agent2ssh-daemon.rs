@@ -9362,7 +9362,7 @@ async fn get_health_snapshot(
 async fn post_health_snapshot(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    body: Option<Json<HealthSnapshotBody>>,
+    body: axum::body::Bytes,
 ) -> Result<Json<agent2ssh::health::HealthSnapshot>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
@@ -9372,7 +9372,12 @@ async fn post_health_snapshot(
         timeout_secs,
         expected_instance,
         expected_routes,
-    } = body.map(|Json(value)| value).unwrap_or_default();
+    } = if body.is_empty() {
+        HealthSnapshotBody::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| err(StatusCode::BAD_REQUEST, "Invalid health snapshot selection"))?
+    };
     if expected_instance.is_some() || expected_routes.is_some() {
         let hosts = hosts.unwrap_or_default();
         let routes = expected_routes.unwrap_or_default();
@@ -10030,6 +10035,7 @@ async fn main() -> anyhow::Result<()> {
             "/remote-workflow/{alias}/{registry}/{instance}/{*operation}",
             get(remote_workflow::dispatch)
                 .post(remote_workflow::dispatch)
+                .put(remote_workflow::dispatch)
                 .delete(remote_workflow::dispatch)
                 .layer(axum::extract::DefaultBodyLimit::max(
                     remote_workflow::WIRE_LIMIT,

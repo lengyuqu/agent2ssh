@@ -90,10 +90,8 @@ info:
     rejection for the `Option` wrapper is `Infallible`, so the `.ok()` the
     handlers use turns *every* extraction error into "no body was sent" — a
     wrong content type, invalid JSON, or a field of the wrong type all read as an
-    absent body. Two operations read their body that way —
-    `/playbooks/{name}/dry-run` and `/health-snapshot` — so
-    for those two a malformed body is ignored instead of refused, and the
-    operation's own 400 does not cover it. `/containers/start-service` looks
+    absent body. Only the following operations read their body that way —
+    `/playbooks/{name}/dry-run`. Its own 400 does not cover it. `/containers/start-service` looks
     like another and is not: its body is a plain `Json<ContainerStartBody>`, so
     a malformed body there is refused like any other `Json<T>` handler. This list names paths,
     and `api_yaml_documents_how_each_handler_reads_its_body` checks it against
@@ -3637,6 +3635,135 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /host-removals:
+    post:
+      summary: Remove one reviewed SSH profile by value
+      description: >
+        Requires hosts.remove_by_name and unrestricted admin. Supply the complete public
+        profile returned by GET /hosts and the daemon instance_id. Use this route for
+        aliases that collide with import paths or normalize to dot segments. A changed
+        profile, active retained connection or jump reference prevents the removal.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected, expected_instance]
+              properties:
+                expected: { $ref: "#/components/schemas/HostProfile" }
+                expected_instance: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Profile removed.
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean } } }
+        "400":
+          description: Invalid argument or operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or outside the token scope, or approval denied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No such resource or transfer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The reviewed definition, source, route or transfer changed. Refresh first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: A JSON Content-Type is required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON fields do not match the request schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The request could not be completed. Check state before retrying a write.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /audit/maintenance:
+    post:
+      summary: Rotate or clear the selected service audit log
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      description: >
+        Requires a confirmed remote.workflow.management binding. The absolute directory
+        is the config_dir of the selected service. Check the audit state after an
+        ambiguous result and do not issue the write automatically a second time.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, expected_config_dir, confirm]
+              properties:
+                action: { type: string, enum: [rotate, clear] }
+                expected_config_dir: { type: string }
+                confirm: { type: boolean, enum: [true] }
+      responses:
+        "200":
+          description: Maintenance confirmed.
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean }, changed: { type: boolean } } }
+        "400":
+          description: Invalid argument or operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or outside the token scope, or approval denied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The reviewed definition, source, route or transfer changed. Refresh first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: A JSON Content-Type is required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON fields do not match the request schema.
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The request could not be completed. Check state before retrying a write.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /hosts/{name}:
     delete:
       summary: Remove a host profile
@@ -3888,6 +4015,7 @@ paths:
               properties:
                 hosts:        { type: array, items: { type: string } }
                 timeout_secs: { type: integer, nullable: true }
+                expected_routes: { type: array, items: { $ref: "#/components/schemas/ExpectedExecRoute" } }
       responses:
         "200":
           content:
@@ -3906,6 +4034,16 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+        "409":
+          description: The reviewed definition, source, route or transfer changed. Refresh first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The request could not be completed. Check state before retrying a write.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "415":
           description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
           content:
@@ -4613,7 +4751,7 @@ paths:
           description: Allowed operations for the remote principal.
           content:
             application/json:
-              schema: { type: object, required: [routes, terminal, files], properties: { non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [routes, terminal, files], properties: { management: { type: boolean }, advanced: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "401":
           description: Missing or invalid bearer, or unavailable registered credential.
           content:
@@ -4647,7 +4785,7 @@ paths:
           description: Remote health, allowed hosts and terminal and file availability.
           content:
             application/json:
-              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { terminal_bound_route: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { terminal_bound_route: { type: boolean }, management: { type: boolean }, advanced: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "400":
           description: Invalid input or an unsupported operation for this target.
           content:
@@ -4766,6 +4904,8 @@ paths:
       description: >
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for health, metrics, metrics/trend, GET health-snapshot, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
+        For unrestricted bindings, management includes connections, groups, proxies,
+        approval policies and mode. Advanced file access includes SFTP batch receipts.
         With remote.workflow.non_file and an unrestricted binding, this also supports
         the selected approval, audit, tunnel, broadcast, session, playbook and snippet operations.
         Use frozen expected_route for opening a PTY and running a playbook, and expected_routes
@@ -4866,6 +5006,12 @@ paths:
       description: >
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for exec, exec/preview, exec-multi, tasks, tasks/multi, task output and stop, risk/check, redact/clipboard and terminal file operations.
+        With an unrestricted binding, health.collect.bound_routes supports
+        health-snapshot with explicit hosts, expected_routes and expected_instance.
+        remote.workflow.management adds host-removals, hosts/import, trust,
+        host groups, proxies, approval previews, gate controls and audit maintenance.
+        remote.workflow.advanced adds bound sftp/read, sftp/write, sftp/batch,
+        ping and local-exec. A local execution here runs on the selected service.
         With remote.workflow.non_file and an unrestricted binding, this also supports
         the selected approval, audit, tunnel, broadcast, session, playbook and snippet operations.
         Use frozen expected_route for opening a PTY and running a playbook, and expected_routes
@@ -4897,6 +5043,101 @@ paths:
           schema: { type: string }
       requestBody:
         required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: JSON returned by the selected operation.
+          content:
+            application/json:
+              schema: {}
+        "400":
+          description: Invalid input or an unsupported operation for this target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer, or unavailable registered credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Admin required or token scope, host policy or approval refused the operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Unknown operation, task or target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "408":
+          description: The approval timed out before dispatch.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The registration, service instance, task or file changed. Re-read before proceeding.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The selected terminal attachment is gone.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Body exceeds the Bytes extractor limit.
+          content:
+            text/plain:
+              schema: { type: string }
+        "423":
+          description: Execution is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Execution limits reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Operation failed. Check the destination before retrying writes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The remote service is unavailable. A dispatched operation may have completed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+    put:
+      summary: Update a reviewed remote host, approval mode or approval policy list
+      description: >
+        An unrestricted remote.workflow.management binding can update hosts,
+        approval/mode and approval/policies/editor. Use the original request
+        schema with the expected snapshot and do not send host credentials.
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema: { type: string }
+        - name: registry
+          in: path
+          required: true
+          schema: { type: string }
+        - name: instance
+          in: path
+          required: true
+          schema: { type: string }
+        - name: operation
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
         content:
           application/json:
             schema: { type: object, additionalProperties: true }
@@ -10008,13 +10249,12 @@ paths:
     post:
       summary: Collect health snapshot for specified hosts
       description: >-
-        Triggers a concurrent health collection for the given hosts, or for every
-        configured host when `hosts` is omitted or empty. The body is read as
-        `Option<Json<…>>`, so a body that does not parse — a bare string where
-        the array belongs, a non-numeric `timeout_secs`, invalid JSON — counts as
-        omitted and the request collects *every* host instead of being refused
-        (see the note on body handling at the top of this document). On a large
-        config that is a slow 200 where a 422 was expected.
+        Requires unrestricted admin. Legacy clients can omit the body or hosts
+        to collect all profiles. With health.collect.bound_routes provide nonempty
+        explicit hosts, expected_instance and expected_routes together and set a
+        timeout of 1 to 120 seconds. The target service checks the route before
+        opening SSH and uses the same configuration for jump hosts and proxies.
+        A malformed JSON body is rejected before collection.
       requestBody:
         required: false
         content:
@@ -10024,6 +10264,8 @@ paths:
               properties:
                 hosts:        { type: array, items: { type: string }, description: "Host aliases (default: all configured hosts)." }
                 timeout_secs: { type: integer, default: 10 }
+                expected_instance: { type: string, format: uuid }
+                expected_routes: { type: array, items: { $ref: "#/components/schemas/ExpectedExecRoute" } }
       responses:
         "200":
           description: The snapshot that was just collected (same `HealthSnapshot` shape as `GET`).
@@ -10059,11 +10301,23 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "400":
+          description: Invalid argument or operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The reviewed definition, source, route or transfer changed. Refresh first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Bytes exceed the request body limit.
+          content:
+            text/plain:
+              schema: { type: string }
         "500":
-          description: >-
-            Only when the host list is expanded from the config file and that read
-            fails. Naming explicit `hosts` avoids it: an unknown alias is not an
-            error but a per-host row with `reachable: false`.
+          description: Reading configuration for selection or route binding failed.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
