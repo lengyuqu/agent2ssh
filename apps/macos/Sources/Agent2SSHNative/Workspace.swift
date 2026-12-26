@@ -459,6 +459,7 @@ final class Workspace {
         laggedTask = nil
         invalidateInFlight()
         broadcast.shutdown()
+        sessions.reset()
         tabs.endAll()
         snippets.reset()
         tunnels.reset()

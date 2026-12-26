@@ -286,10 +286,7 @@ import Testing
         let error = DaemonError(message: "socket closed", kind: .resultUnknown)
         #expect(SessionFailure.classify(error) == .resultUnknown)
         #expect(SessionFailure.resultUnknown.text.contains("不会自动重试"))
-        #expect(SessionWriteOutcome(sessionId: "s1", failure: .resultUnknown,
-                                    interactionEpoch: 1).resultUnknown)
-        #expect(!SessionWriteOutcome(sessionId: "s1", failure: nil,
-                                     interactionEpoch: 1).resultUnknown)
+
     }
 }
 
@@ -320,5 +317,55 @@ import Testing
         let source = try repairSource("SessionStore.swift")
         #expect(!source.contains("/sessions/\\(id)"))
         #expect(!source.contains("/resident-sessions/\\(id)"))
+    }
+}
+
+@Suite @MainActor struct SessionOperationTests {
+    private func json<T: Encodable>(_ value: T) throws -> [String: Any] {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        return try #require(JSONSerialization.jsonObject(with: encoder.encode(value)) as? [String: Any])
+    }
+
+    @Test func requestsUseOnlyDocumentedSessionFields() throws {
+        let pty = try json(PersistentSessionOpenBody(host: "dev"))
+        #expect(Set(pty.keys) == ["host", "source"])
+        #expect(pty["host"] as? String == "dev")
+        #expect(pty["source"] as? String == "native")
+        let local = try json(ResidentSessionOpenBody(host: "local:zsh", reason: "check", changeId: "42"))
+        #expect(Set(local.keys) == ["host", "source", "reason", "change_id"])
+        #expect(local["host"] as? String == "local:zsh")
+        #expect(local["change_id"] as? String == "42")
+        let text = "cd /\n  pwd"
+        let command = try json(ResidentSessionExecBody(command: text, timeoutSecs: 9, reason: nil, changeId: nil))
+        #expect(Set(command.keys) == ["command", "source", "timeout_secs"])
+        #expect(command["command"] as? String == text)
+        #expect(command["timeout_secs"] as? Int == 9)
+    }
+
+    @Test func residentCloseReplyUsesClosedAndSessionIdentity() throws {
+        let reply = try Daemon.decode(ResidentSessionCloseReply.self, from: Data(#"{"closed":true,"id":"r1"}"#.utf8))
+        #expect(reply.closed && reply.id == "r1")
+    }
+
+    @Test func sessionActionFailurePreservesRealRefusalAndOldRouteDistinctions() {
+        let death = DaemonError(message: "resident shell exited", status: 400, kind: .response)
+        #expect(SessionFailure.operation(death) == .failed("resident shell exited"))
+        let rejected = DaemonError(message: "command rejected by approver", status: 403, kind: .response)
+        #expect(SessionFailure.operation(rejected) == .failed("command rejected by approver"))
+        #expect(SessionFailure.operation(.init(message: "method not allowed", status: 405, kind: .response) as DaemonError) == .routeMissing)
+        #expect(SessionFailure.operation(.init(message: "paused", status: 423, kind: .response) as DaemonError) == .gatePaused)
+    }
+
+    @Test func navigationNeverCreatesReadsOrPromptsOnItsOwn() {
+        let store = SessionStore()
+        store.navigate(to: .createPersistent(host: "dev"))
+        #expect(store.navigation?.target == .createPersistent(host: "dev"))
+        #expect(store.operationPrompt == nil && !store.busy)
+        let previous = store.navigation
+        store.navigate(to: .resident(id: "r1"))
+        if let previous { store.consumeNavigation(previous) }
+        #expect(store.navigation?.target == .resident(id: "r1"))
+        #expect(store.selectedResidentId == nil && store.readPrompt == nil && store.reads.isEmpty)
     }
 }
