@@ -54,6 +54,7 @@ struct RemoteManagementView: View {
                 ApprovalReviewSettingsView(workspace: workspace)
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("remote-management-panel")
         .sheet(item: $hostAction) { action in
             switch action {

@@ -147,6 +147,7 @@ private struct LocalEnvironmentEditorView: View {
         }
         .padding(16)
         .frame(width: 680, height: 510)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("local-environments-editor")
         .interactiveDismissDisabled(busy)
         .task { await refresh() }
