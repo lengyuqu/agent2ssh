@@ -91,7 +91,8 @@
         </Grid>
 
         <!-- The title band keeps caption space, one drag area and the layout entry. -->
-        <Button x:Name="HostsTab" Grid.Row="0" Grid.Column="1" Click="ToggleHostSidebar" HorizontalAlignment="Left" Margin="10,0,0,0"
+        <!-- Keep the toggle clickable when the sidebar's dock column is zero-width. -->
+        <Button x:Name="HostsTab" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Click="ToggleHostSidebar" HorizontalAlignment="Left" Margin="10,0,0,0"
                 AutomationProperties.Name="主机侧栏" ToolTipService.ToolTip="显示主机侧栏 · Ctrl+Shift+H">
             <StackPanel Orientation="Horizontal" Spacing="7">
                 <FontIcon Glyph="&#xE700;" FontSize="14"/>
@@ -113,7 +114,7 @@
             <TextBlock Grid.Column="3" x:Name="TitleLabel" Text="离线终端" Foreground="#B5C0D2"
                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         </Grid>
-        <TextBlock x:Name="LayoutNotice" Grid.Row="0" Grid.Column="2" VerticalAlignment="Center"
+        <TextBlock x:Name="LayoutNotice" Grid.Row="0" Grid.Column="2" VerticalAlignment="Center" IsHitTestVisible="False"
                    Margin="0,0,430,0" Foreground="#F0B67F" FontSize="12" Visibility="Collapsed"
                    TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
         <StackPanel Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" HorizontalAlignment="Right" Margin="0,0,154,0"
