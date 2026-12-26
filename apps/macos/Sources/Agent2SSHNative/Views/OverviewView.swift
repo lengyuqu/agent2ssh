@@ -28,8 +28,12 @@ struct OverviewView: View {
             .padding(12)
         }
         .background(.background)
-        .task(id: workspace.hostRevision) { workspace.refreshOverview() }
-        .onAppear { workspace.refreshOverview() }
+        .task(id: workspace.available ? workspace.hostRevision : nil) { workspace.refreshOverview() }
+        .onReceive(NotificationCenter.default.publisher(
+            for: Notification.Name("Agent2SSH.auditMaintenanceDidChange")
+        )) { notice in
+            if (notice.object as? Workspace) === workspace { workspace.refreshOverviewAudit() }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("overview")
     }
@@ -119,7 +123,7 @@ struct OverviewView: View {
     }
 
     private var footer: some View {
-        Text(L("概览只读取现有状态，不会探测主机、发起连接或自动执行命令。审计摘要最多覆盖最近 \(AuditQuery.limit) 条记录；凭据摘要只显示锁定与加密状态，不显示任何密码、私钥或令牌。"))
+        Text(L("审计摘要使用独立的 24 小时查询。"))
             .font(.caption2).foregroundStyle(.tertiary)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("overview-scope-note")
