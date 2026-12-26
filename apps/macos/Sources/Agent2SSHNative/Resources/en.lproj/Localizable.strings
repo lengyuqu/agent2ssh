@@ -4059,3 +4059,16 @@
 "附有已匹配的 macOS 崩溃证据" = "Includes matched macOS crash evidence";
 "附有上次运行中断摘要" = "Includes a summary of the previous interruption";
 "附有本机统计计数" = "Includes local statistics counts";
+
+/* M5-03 — Terminal layouts and appearance */
+"单格" = "Single pane";
+"左右两格" = "Side by side";
+"上下两格" = "Top and bottom";
+"四格" = "Four panes";
+"自由分屏" = "Free split";
+"分配已有终端" = "Assign an existing terminal";
+"从其他标签移入" = "Move from another tab";
+"将此格留空" = "Leave this pane empty";
+"终端布局与分屏" = "Terminal layouts and splits";
+"隐藏的终端" = "Hidden terminals";
+"跟随应用" = "Match app";

@@ -49,17 +49,17 @@ struct PM26AppearancePreferencesTests {
     @Test func outOfRangeFontSizesAreClamped() throws {
         let store = defaults()
         let prefs = AppearancePreferences(defaults: store)
-        #expect(prefs.setTerminalFontSize(1) == 13)
-        #expect(prefs.setTerminalFontSize(999) == 16)
+        #expect(prefs.setTerminalFontSize(1) == 11)
+        #expect(prefs.setTerminalFontSize(999) == 32)
         #expect(prefs.setTerminalFontSize(15) == 15)
-        #expect(AppearanceLimits.clampFontSize(-5) == 13)
+        #expect(AppearanceLimits.clampFontSize(-5) == 11)
         // Hand-written document with an out-of-range size is clamped on read.
         let doc = """
         {"version":1,"language":"en","theme":"light","terminalPalette":"system","terminalFontSize":40}
         """
         store.set(Data(doc.utf8), forKey: "appearance")
         let reloaded = AppearancePreferences(defaults: store)
-        #expect(reloaded.terminalFontSize == 16)
+        #expect(reloaded.terminalFontSize == 32)
         #expect(reloaded.language == .en)
         #expect(reloaded.theme == .light)
     }
@@ -214,11 +214,13 @@ struct PM26TerminalAppearanceTests {
         #expect(large.cellHeight > base.cellHeight)
         #expect(large.regular.pointSize == 16)
         #expect(large.bold.pointSize == 16)
-        #expect(TerminalMetrics(size: 1).size == 13)
-        #expect(TerminalMetrics(size: 99).size == 16)
+        let small = TerminalMetrics(size: 1)
+        #expect(small.size == 11)
+        #expect(small.cellWidth < base.cellWidth && small.cellHeight < base.cellHeight)
+        #expect(TerminalMetrics(size: 99).size == 32)
         for size in AppearanceLimits.fontSizes {
             let m = TerminalMetrics(size: size)
-            #expect(m.cellWidth >= 8 && m.cellHeight >= 18)
+            #expect(m.cellWidth >= small.cellWidth && m.cellHeight >= small.cellHeight)
             #expect(m.regular.pointSize == CGFloat(size))
         }
         // Bold and regular carry the same advance for grid stability.

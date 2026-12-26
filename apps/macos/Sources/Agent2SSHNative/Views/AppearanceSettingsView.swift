@@ -164,9 +164,12 @@ struct AppearanceSettingsView: View {
                             Text("\(size) pt").tag(size)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
                     .labelsHidden()
                     .accessibilityIdentifier("appearance-font-size")
+                    Stepper(L("终端字号"), value: fontSizeBinding, in: AppearanceLimits.fontSizes)
+                        .labelsHidden()
+                        .accessibilityIdentifier("appearance-font-size-stepper")
                 }
                 Text(L("字体与字号即时应用于终端和回放。网格变化时自动调整远端终端大小。"))
                     .font(.caption).foregroundStyle(.secondary)
@@ -195,7 +198,7 @@ struct AppearanceSettingsView: View {
                     .accessibilityIdentifier("appearance-terminal-palette")
                 }
                 TerminalSample()
-                    .frame(height: 82)
+                    .frame(height: max(82, 3 * prefs.terminalMetrics().cellHeight + 16))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(L("终端配色预览"))

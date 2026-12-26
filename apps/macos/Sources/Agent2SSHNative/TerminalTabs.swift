@@ -31,6 +31,7 @@ final class TerminalTabs {
             let pane = TerminalSession(profile: profile, number: old.number)
             recentPanes.removeAll { $0 == old.id }
             tab.replace(old, with: .pane(pane))
+            tab.reveal(pane, replacing: old)
             activate(pane, in: tab)
             return pane
         }
@@ -66,6 +67,7 @@ final class TerminalTabs {
 
     func activate(_ session: TerminalSession) {
         guard let tab = containing(session) else { return }
+        tab.reveal(session)
         activate(session, in: tab)
     }
 
@@ -76,8 +78,39 @@ final class TerminalTabs {
 
     /// The callback from an AppKit terminal must never switch tabs or pages.
     func focusFromView(_ session: TerminalSession) -> Bool {
-        guard displayed, let tab = currentTab, tab.sessions.contains(where: { $0 === session }) else { return false }
+        guard displayed, let tab = currentTab, tab.visibleSessions.contains(where: { $0 === session }) else {
+            return false
+        }
         activate(session, in: tab, focus: false)
+        return true
+    }
+
+    func selectLayout(_ preset: TerminalLayoutPreset?, in tab: TerminalTab) {
+        guard displayed, currentTab === tab, tab.preset != preset,
+              preset.map({ tab.fits($0, in: viewport) }) ?? true else { return }
+        tab.apply(preset)
+    }
+
+    /// Each session has a single owner and a single terminal view. Moving a
+    /// session between tabs transfers ownership without closing that view.
+    @discardableResult
+    func assign(_ session: TerminalSession?, to slot: Int, in tab: TerminalTab) -> Bool {
+        guard displayed, currentTab === tab, tab.slots.indices.contains(slot) else { return false }
+        if let session {
+            guard let source = containing(session) else { return false }
+            if source !== tab {
+                detach(session, from: source)
+                tab.adopt(session)
+            }
+            tab.assign(session, to: slot)
+            activate(session, in: tab)
+        } else {
+            guard let previous = tab.slots[slot], tab.visibleSessions.count > 1 else { return false }
+            tab.assign(nil, to: slot)
+            if current === previous, let next = tab.visibleSessions.first {
+                activate(next, in: tab)
+            }
+        }
         return true
     }
 
@@ -102,32 +135,45 @@ final class TerminalTabs {
 
     func paneNeighbor(_ offset: Int) -> TerminalSession? {
         guard let tab = currentTab else { return nil }
-        let panes = tab.sessions
+        let panes = tab.visibleSessions
         guard let index = panes.firstIndex(where: { $0 === tab.active }) else { return nil }
         return panes[(index + panes.count + offset % panes.count) % panes.count]
     }
 
     func remove(_ session: TerminalSession) {
         guard let tab = containing(session) else { return }
-        guard let layout = tab.layout.removing(session) else { remove(tab); return }
         session.close()
         recentPanes.removeAll { $0 == session.id }
-        tab.layout = layout
-        if tab.active === session {
-            let remaining = tab.sessions
-            let next = recentPanes.lazy.compactMap { id in remaining.first { $0.id == id } }.first ?? remaining[0]
-            if tab === currentTab { activate(next, in: tab) }
-            else { tab.active = next }
+        detach(session, from: tab)
+    }
+
+    private func detach(_ session: TerminalSession, from tab: TerminalTab) {
+        guard let layout = tab.layout.removing(session) else {
+            removeEmptyTab(tab)
+            return
         }
+        tab.layout = layout
+        tab.clear(session)
+        guard tab.active === session else { return }
+        let remaining = tab.visibleSessions.isEmpty ? tab.sessions : tab.visibleSessions
+        guard let next = recentPanes.lazy.compactMap({ id in remaining.first { $0.id == id } }).first
+                ?? remaining.first else { return }
+        tab.reveal(next)
+        if tab === currentTab { activate(next, in: tab) }
+        else { tab.active = next }
     }
 
     func remove(_ tab: TerminalTab) {
-        guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        guard tabs.contains(where: { $0 === tab }) else { return }
         let ids = Set(tab.sessions.map(\.id))
         for pane in tab.sessions { pane.close() }
         recentPanes.removeAll { ids.contains($0) }
+        removeEmptyTab(tab)
+    }
+
+    private func removeEmptyTab(_ tab: TerminalTab) {
         recentTabs.removeAll { $0 == tab.id }
-        tabs.remove(at: index)
+        tabs.removeAll { $0 === tab }
         guard currentTab === tab else { return }
         currentTab = nil
         if let previous = tabs.first(where: { $0.id == recentTabs.first }) { select(previous) }
@@ -150,6 +196,16 @@ final class TerminalTab: Identifiable {
     var layout: TerminalLayout
     var active: TerminalSession
     var sessions: [TerminalSession] { layout.sessions }
+    private(set) var preset: TerminalLayoutPreset?
+    private(set) var slots: [TerminalSession?] = []
+    private var presetLayouts: [TerminalLayoutPreset: TerminalLayout] = [:]
+    var displayLayout: TerminalLayout { preset.flatMap { presetLayouts[$0] } ?? layout }
+    var visibleSessions: [TerminalSession] { preset == nil ? sessions : slots.compactMap { $0 } }
+    var hiddenSessions: [TerminalSession] {
+        guard preset != nil else { return [] }
+        return sessions.filter { session in !slots.contains { $0 === session } }
+    }
+    var hasMultipleSlots: Bool { preset.map { $0.capacity > 1 } ?? (sessions.count > 1) }
 
     init(_ session: TerminalSession) {
         originHost = session.host
@@ -159,8 +215,54 @@ final class TerminalTab: Identifiable {
     }
 
     func canSplit(_ direction: TerminalSplitDirection, in viewport: CGSize) -> Bool {
+        guard preset == nil else { return false }
         let required = layout.minimumSize(splitting: active, direction: direction)
         return required.width <= viewport.width && required.height <= viewport.height
+    }
+
+    func fits(_ preset: TerminalLayoutPreset, in viewport: CGSize) -> Bool {
+        let required = (presetLayouts[preset] ?? preset.makeLayout()).minimumSize()
+        return required.width <= viewport.width && required.height <= viewport.height
+    }
+
+    func apply(_ next: TerminalLayoutPreset?) {
+        guard let next else {
+            preset = nil
+            slots = []
+            return
+        }
+        let candidates = visibleSessions + hiddenSessions
+        var visible = Array(candidates.prefix(next.capacity))
+        if !visible.contains(where: { $0 === active }), !visible.isEmpty {
+            visible[visible.count - 1] = active
+        }
+        if presetLayouts[next] == nil { presetLayouts[next] = next.makeLayout() }
+        slots = visible.map(Optional.some)
+            + Array(repeating: nil, count: next.capacity - visible.count)
+        preset = next
+    }
+
+    func reveal(_ session: TerminalSession, replacing old: TerminalSession? = nil) {
+        guard preset != nil, !slots.contains(where: { $0 === session }) else { return }
+        let replaced = old.flatMap { old in slots.firstIndex { $0 === old } }
+        let index = replaced ?? slots.firstIndex { $0 == nil } ?? slots.firstIndex { $0 === active }
+        if let index { assign(session, to: index) }
+    }
+
+    func assign(_ session: TerminalSession?, to index: Int) {
+        let previous = slots[index]
+        if let session, let source = slots.firstIndex(where: { $0 === session }), source != index {
+            slots[source] = previous
+        }
+        slots[index] = session
+    }
+
+    func clear(_ session: TerminalSession) {
+        if let index = slots.firstIndex(where: { $0 === session }) { slots[index] = nil }
+    }
+
+    func adopt(_ session: TerminalSession) {
+        replace(active, with: .split(TerminalSplit(.right, .pane(active), .pane(session))))
     }
 
     func replace(_ session: TerminalSession, with replacement: TerminalLayout) {

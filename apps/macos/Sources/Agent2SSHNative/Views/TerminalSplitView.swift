@@ -11,14 +11,23 @@ struct TerminalSplitView: View {
             ZStack(alignment: .topLeading) {
                 ForEach(placement.panes) { item in
                     TerminalSplitPane(session: item.pane, active: tab.active === item.pane,
-                                      grouped: placement.panes.count > 1, workspace: workspace,
-                                      layout: layout)
+                                      grouped: tab.hasMultipleSlots, workspace: workspace,
+                                      layout: layout, tab: tab, slot: item.slot)
+                        .frame(width: item.frame.width, height: item.frame.height)
+                        .clipped()
+                        .position(x: item.frame.midX, y: item.frame.midY)
+                }
+                ForEach(placement.emptySlots) { item in
+                    TerminalSlotMenu(tab: tab, slot: item.id, workspace: workspace)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(NativeAppColors.canvas)
                         .frame(width: item.frame.width, height: item.frame.height)
                         .clipped()
                         .position(x: item.frame.midX, y: item.frame.midY)
                 }
                 ForEach(placement.dividers) { item in
-                    TerminalDivider(item: item, layoutOrigin: geometry.frame(in: .global).origin)
+                    TerminalDivider(item: item, layoutOrigin: geometry.frame(in: .global).origin,
+                                    identifier: dividerIdentifier(item))
                         .frame(width: item.frame.width, height: item.frame.height)
                         .position(x: item.frame.midX, y: item.frame.midY)
                 }
@@ -32,8 +41,14 @@ struct TerminalSplitView: View {
 
     private func place(in size: CGSize) -> TerminalPlacement {
         var placement = TerminalPlacement()
-        tab.layout.place(in: CGRect(origin: .zero, size: size), into: &placement)
+        tab.displayLayout.place(in: CGRect(origin: .zero, size: size), slots: tab.slots, into: &placement)
         return placement
+    }
+
+    private func dividerIdentifier(_ item: TerminalPlacement.Divider) -> String {
+        let base = "terminal-divider-\(item.split.direction.rawValue)"
+        guard tab.preset == .grid, item.split.direction == .right else { return base }
+        return base + (item.frame.minY == 0 ? "-top" : "-bottom")
     }
 }
 
@@ -43,6 +58,8 @@ private struct TerminalSplitPane: View {
     let grouped: Bool
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
+    let tab: TerminalTab
+    let slot: Int?
     @State private var showStatus = false
     @State private var hovering = false
 
@@ -99,6 +116,13 @@ private struct TerminalSplitPane: View {
                 .accessibilityIdentifier("pane-hover-capsule-\(session.host)-\(session.number)")
             }
         }
+        .overlay(alignment: .topLeading) {
+            if let slot, !headerShown {
+                TerminalSlotMenu(tab: tab, slot: slot, workspace: workspace)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.leading, 3).padding(.top, 3)
+            }
+        }
         .overlay {
             if active, let mode = session.commandPanel {
                 GeometryReader { geometry in
@@ -148,6 +172,9 @@ private struct TerminalSplitPane: View {
             .accessibilityIdentifier("focus-pane-\(session.host)-\(session.number)")
             .accessibilityAddTraits(active ? [.isSelected] : [])
             .help("\(session.address) · \(session.status)")
+            if let slot {
+                TerminalSlotMenu(tab: tab, slot: slot, workspace: workspace)
+            }
             if session.files.transferring {
                 Image(systemName: "arrow.up.arrow.down").font(.caption2)
                     .accessibilityLabel(L("正在传输文件"))
@@ -204,9 +231,71 @@ private struct TerminalSplitPane: View {
     }
 }
 
+private struct TerminalSlotMenu: View {
+    let tab: TerminalTab
+    let slot: Int
+    let workspace: Workspace
+
+    var body: some View {
+        let current = tab.slots.indices.contains(slot) ? tab.slots[slot] : nil
+        let others = workspace.tabs.tabs.filter { $0 !== tab }
+        Menu {
+            ForEach(tab.sessions) { session in
+                Button {
+                    assign(session)
+                } label: {
+                    Label("\(session.title) · \(session.address)",
+                          systemImage: session === current ? "checkmark" : "terminal")
+                }
+                .accessibilityIdentifier("terminal-slot-\(slot + 1)-session-\(session.host)-\(session.number)")
+            }
+            if !others.isEmpty {
+                Menu(L("从其他标签移入")) {
+                    ForEach(others) { source in
+                        Section(source.title) {
+                            ForEach(source.sessions) { session in
+                                Button("\(session.title) · \(session.address)") { assign(session) }
+                                    .accessibilityIdentifier("terminal-slot-\(slot + 1)-session-\(session.host)-\(session.number)")
+                            }
+                        }
+                    }
+                }
+            }
+            if current != nil {
+                Divider()
+                Button(L("将此格留空")) { assign(nil) }
+                    .disabled(tab.visibleSessions.count <= 1)
+                    .accessibilityIdentifier("terminal-slot-\(slot + 1)-empty")
+            }
+        } label: {
+            if current == nil {
+                Label(L("分配已有终端"), systemImage: "plus.rectangle")
+                    .lineLimit(1)
+                    .labelStyle(.titleAndIcon)
+            } else {
+                Image(systemName: "arrow.left.arrow.right")
+                    .frame(width: 18, height: 18)
+            }
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.borderlessButton)
+        .font(.caption)
+        .accessibilityLabel(L("分配已有终端"))
+        .accessibilityIdentifier("terminal-slot-\(slot + 1)")
+        .help(L("分配已有终端"))
+    }
+
+    private func assign(_ session: TerminalSession?) {
+        if workspace.tabs.assign(session, to: slot, in: tab), let active = workspace.terminal {
+            workspace.selectTerminal(active)
+        }
+    }
+}
+
 private struct TerminalDivider: View {
     let item: TerminalPlacement.Divider
     let layoutOrigin: CGPoint
+    let identifier: String
 
     var body: some View {
         let horizontal = item.split.direction.horizontal
@@ -226,7 +315,7 @@ private struct TerminalDivider: View {
             .help(L("拖动调整分屏大小"))
             .accessibilityElement()
             .accessibilityLabel(horizontal ? L("左右分屏分隔线") : L("上下分屏分隔线"))
-            .accessibilityIdentifier("terminal-divider-\(item.split.direction.rawValue)")
+            .accessibilityIdentifier(identifier)
             .accessibilityValue(item.length > 0 ? "\(Int(100 * item.position / item.length))%" : "")
             .accessibilityAdjustableAction { direction in
                 switch direction {
