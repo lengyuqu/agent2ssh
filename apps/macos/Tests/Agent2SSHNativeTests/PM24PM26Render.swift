@@ -87,6 +87,8 @@ struct PM24PM26Render {
                      name: "pm24-topology-full.png", dark: true)
         try snapshot(TopologyView(workspace: online, initialSelection: "host:api-prod"),
                      size: NSSize(width: 1120, height: 720), name: "pm24-topology-node-detail.png", dark: false)
+        try snapshot(TopologyView(workspace: online, initialSelection: "host:api-prod"),
+                     size: NSSize(width: 520, height: 520), name: "pm24-topology-narrow.png", dark: false)
         let empty = Workspace()
         empty.seedForTest(hosts: [], online: true, hostsLoaded: true)
         try snapshot(TopologyView(workspace: empty), size: NSSize(width: 1120, height: 720),

@@ -81,6 +81,7 @@ final class Workspace {
     /// system menu bypass the multi-line confirmation.
     var pendingSnippet: SnippetPlan?
     var connections: [Connection] = []
+    private(set) var connectionsLoaded = false
     /// Cached proxy list for the read-only overview and topology views.
     /// Read with the other snapshots; an old daemon without `/proxies` leaves
     /// it empty rather than failing the refresh.
@@ -93,6 +94,7 @@ final class Workspace {
     /// menu). The window consumes it immediately; nothing new is navigated to.
     var mainPageRequest: ConsolePage?
     let review = ReviewStore()
+    let auditMaintenance = AuditMaintenanceController()
     let credentials = CredentialStore()
     let snippets = SnippetStore()
     let tunnels = TunnelStore()
@@ -158,6 +160,7 @@ final class Workspace {
     let clipboard = ClipboardCopyCenter()
     /// Settings → 诊断: app.log tail, export and clear (PM23 A).
     let diagnostics = DiagnosticsLog()
+    let recovery = NativeRecovery()
     /// Selected settings tab; onboarding and help entries can jump to one.
     var settingsSection: SettingsSection = .diagnostics
 
@@ -236,6 +239,7 @@ final class Workspace {
     var hasActiveLifecycleForTest: Bool { lifecycle != nil }
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var auditTask: Task<Void, Never>?
+    @ObservationIgnored let overviewAudit = OverviewAuditStore()
     @ObservationIgnored private var pendingRefresh = Set<Section>()
     @ObservationIgnored private var readErrors = [Section: String]()
     @ObservationIgnored private var periodicTask: Task<Void, Never>?
@@ -275,6 +279,7 @@ final class Workspace {
                      tunnelCapability: TunnelCapability = .live) {
         self.hosts = hosts
         self.connections = connections
+        self.connectionsLoaded = online
         self.proxies = proxies
         self.proxiesLoaded = true
         review.replaceApprovals(approvals)
@@ -344,6 +349,19 @@ final class Workspace {
         }
     }
 
+    /// Retry only discovery and reads. A write whose outcome is unknown is
+    /// reconciled by the user against refreshed state, with no stored arguments.
+    func retryNativeRecovery(_ kind: NativeRecovery.Kind) async {
+        if available {
+            if kind == .serviceUnavailable || kind == .eventStreamDisconnected {
+                ensureEventStreamRunning()
+            }
+            refresh()
+        } else {
+            await rediscoverDaemon()
+        }
+    }
+
     /// Diagnostics → 重新发现: look for a running daemon without starting one.
     func rediscoverDaemon() async {
         guard !lifecycleBusy else { return }
@@ -371,6 +389,7 @@ final class Workspace {
             lifecycleNotice = L("已发现本地 daemon \(health.version)（PID \(health.pid)），并已刷新状态。")
             ensureEventStreamRunning()
         } catch {
+            recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
             lifecycleError = L("未发现可用的本地 daemon：\(error.localizedDescription)")
         }
     }
@@ -403,6 +422,7 @@ final class Workspace {
             lifecycleNotice = L("已启动并连接到本地 daemon \(health.version)（PID \(health.pid)）。")
             ensureEventStreamRunning()
         } catch {
+            recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
             lifecycleError = L("启动本地服务失败：\(error.localizedDescription)")
         }
     }
@@ -460,6 +480,7 @@ final class Workspace {
                 updateDaemon(health)
             } catch {
                 guard !Task.isCancelled else { return }
+                recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
                 status = error.localizedDescription
                 daemonHealth = nil
                 discovering = false
@@ -485,6 +506,7 @@ final class Workspace {
                 if eventStreamOnline { review.markGap() }
                 eventStreamOnline = false
                 eventError = error.localizedDescription
+                recovery.capture(.eventStreamDisconnected, status: (error as? DaemonError)?.status)
             }
 
             try? await Task.sleep(for: .milliseconds(delay))
@@ -505,6 +527,7 @@ final class Workspace {
                     invalidateInFlight()
                     tabs.endAll()
                 }
+                recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
                 status = error.localizedDescription
             }
             delay = min(delay * 2, 8_000)
@@ -512,7 +535,10 @@ final class Workspace {
     }
 
     private func invalidateInFlight() {
-        if !tasks.isEmpty { actionError = L("服务连接已变化。正在处理的操作结果待确认，请刷新核对。") }
+        if !tasks.isEmpty {
+            actionError = L("服务连接已变化。正在处理的操作结果待确认，请刷新核对。")
+            recovery.capture(.writeOutcomeUnknown)
+        }
         generation = UUID()
         instanceToken = UUID()
         tasks.values.forEach { $0.cancel() }
@@ -540,6 +566,7 @@ final class Workspace {
         refreshTask = nil
         auditTask?.cancel()
         auditTask = nil
+        overviewAudit.cancel()
         review.auditLoading = false
         pendingRefresh.removeAll()
         readErrors.removeAll()
@@ -562,6 +589,7 @@ final class Workspace {
                 hostGroups.removeAll()
                 selected = nil
                 connections.removeAll()
+                connectionsLoaded = false
                 proxies.removeAll()
                 proxiesLoaded = false
                 gate = nil
@@ -613,6 +641,7 @@ final class Workspace {
             sessions.reset()
             broadcast.daemonRevisionChanged(nil)
         }
+        recovery.resolved(.serviceUnavailable)
         available = true
         lastOnlineAt = .now
         daemonHealth = health
@@ -670,12 +699,16 @@ final class Workspace {
         case "approval_requested", "approval_responded", "anomaly_detected",
              "event_bus_lagged", "gate_changed":
             let revision = hostRevision
-            Task { [notifier] in await notifier.notifyActivity(event, revision: revision) }
+            let actions = canReviewApprovalNotifications
+            Task { [notifier] in
+                await notifier.notifyActivity(event, revision: revision, supportsActions: actions)
+            }
         default:
             break
         }
         switch event.eventType {
         case "stream_connected":
+            recovery.resolved(.eventStreamDisconnected)
             eventStreamOnline = true
             eventError = nil
             refresh()
@@ -729,18 +762,25 @@ final class Workspace {
         if auditRequested { queryAudit(review.auditQuery) }
     }
 
-    /// Read-only refresh used when the overview segment comes on screen. It
-    /// reuses the existing snapshot sections, the tunnel store and the audit
-    /// query (limit 50) instead of introducing special overview endpoints or
-    /// its own poll loop.
     func refreshOverview() {
         credentials.refresh()
-        refresh([.hosts, .connections, .approvals, .gate, .proxies])
+        refresh([.approvals, .gate])
+        refreshTopology()
+        refreshOverviewAudit()
+    }
+
+    func refreshTopology() {
+        refresh([.hosts, .connections, .proxies])
         if tunnels.capability != .unsupported, !tunnels.loaded { tunnels.reload() }
         if tunnels.capability == .live { tunnels.refreshStats() }
-        if available, review.auditTime == nil, !review.auditLoading {
-            queryAudit(review.auditQuery)
-        }
+    }
+
+    func fetchOverviewAudit(_ window: OverviewAuditWindow, revision: UUID) async throws -> OverviewAuditSample {
+        let (daemon, revision) = try managementService(available, revision: revision)
+        let generation = self.generation
+        let sample = try await OverviewAuditAPI.fetch(daemon: daemon, revision: revision, window: window)
+        guard generation == self.generation, revision == self.revision else { throw CancellationError() }
+        return sample
     }
 
     private func refresh(_ sections: Set<Section>) {
@@ -780,7 +820,10 @@ final class Workspace {
                     case .connections:
                         let result = try await daemon.get([Connection].self, "/connections", revision: revision)
                         guard generation == self.generation else { return }
-                        if !pendingRefresh.contains(section) { connections = result }
+                        if !pendingRefresh.contains(section) {
+                            connections = result
+                            connectionsLoaded = true
+                        }
                     case .proxies:
                         do {
                             let result = try await daemon.get([HostProxy].self, "/proxies", revision: revision)
@@ -822,13 +865,50 @@ final class Workspace {
                 } catch {
                     guard generation == self.generation else { return }
                     readErrors[section] = error.localizedDescription
+                    recovery.capture(.snapshotReadFailed, status: (error as? DaemonError)?.status)
                     if section == .hosts { hostsReadError = error.localizedDescription }
+                    if section == .connections { connectionsLoaded = false }
                     if section == .approvals { checkingApprovals.removeAll() }
                 }
             }
             refreshError = Section.allCases.compactMap { readErrors[$0] }.first
-            if readErrors.isEmpty, pendingRefresh.isEmpty { syncedAt = .now }
+            if readErrors.isEmpty, pendingRefresh.isEmpty {
+                syncedAt = .now
+                recovery.resolved(.snapshotReadFailed)
+            }
         }
+    }
+
+    var canMaintainAudit: Bool {
+        available && daemonConfigDir != nil &&
+            ((try? DaemonSettings()).map { FileManager.default.isExecutableFile(atPath: $0.cli.path) } ?? false)
+    }
+
+    func auditMaintenancePlan(_ action: AuditMaintenanceAction) -> AuditMaintenancePlan? {
+        guard canMaintainAudit, let revision, let directory = daemonConfigDir else { return nil }
+        guard let path = AuditMaintenancePlan.canonicalDirectory(directory) else { return nil }
+        return AuditMaintenancePlan(action: action, configDirectory: path, revision: revision,
+                                    workspaceInstance: instanceToken)
+    }
+
+    func confirmAuditMaintenance(_ plan: AuditMaintenancePlan) async throws -> AuditMaintenanceReply {
+        guard available, let daemon, revision == plan.revision,
+              instanceToken == plan.workspaceInstance else {
+            throw DaemonError(message: L("审计配置已变化，请重新核对。"))
+        }
+        do {
+            let result = try await daemon.maintainAudit(plan)
+            auditMaintenanceChanged(plan)
+            return result
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            auditMaintenanceChanged(plan)
+            throw error
+        }
+    }
+
+    private func auditMaintenanceChanged(_ plan: AuditMaintenancePlan) {
+        if instanceToken == plan.workspaceInstance { queryAudit(review.auditQuery) }
+        NotificationCenter.default.post(name: .auditMaintenanceDidChange, object: self)
     }
 
     func queryAudit(_ query: AuditQuery) {
@@ -941,15 +1021,21 @@ final class Workspace {
         return result.ok
     }
 
-    func respond(to id: String, approve: Bool) {
+    @discardableResult
+    func respond(to id: String, approve: Bool) -> Bool {
+        respond(to: id, approve: approve, confirmed: nil)
+    }
+
+    @discardableResult
+    private func respond(to id: String, approve: Bool, confirmed: ApprovalNotificationPlan?) -> Bool {
         guard available, let daemon, let revision, !uncertainApprovals.contains(id), !checkingApprovals.contains(id),
-              let request = review.pending.first(where: { $0.id == id }),
+              confirmed == nil || confirmed?.revision == revision,
+              let request = confirmed?.request ?? review.pending.first(where: { $0.id == id }),
               let expiresAt = request.expiresAt, expiresAt > .now,
-              decisions.insert(id).inserted else { return }
+              decisions.insert(id).inserted else { return false }
         perform {
-            let id = DaemonSettings.pathSegment(id)
-            let result = try await daemon.post(Acknowledgment.self, "/approvals/\(id)/\(approve ? "approve" : "reject")",
-                                               revision: revision)
+            let result = try await daemon.submitApproval(id, approve: approve, revision: revision,
+                                                        expectedInstance: confirmed?.daemonInstance)
             try Self.acknowledge(result)
         } finished: { error in
             self.decisions.remove(id)
@@ -964,6 +1050,67 @@ final class Workspace {
             self.refresh([.approvals])
             if self.auditRequested { self.queryAudit(self.review.auditQuery) }
         }
+        return true
+    }
+
+    var canReviewApprovalNotifications: Bool {
+        available && hostCapabilities.contains("approval.notification_instance") && daemonHealth?.instanceId != nil
+    }
+
+    /// A click on the banner itself refreshes and reveals the exact record.
+    /// It can locate recent history as well as the current pending cards.
+    func refreshNotificationApproval(id: String, revision frozen: UUID?) async throws {
+        let (_, rows) = try await notificationApprovalSnapshot(revision: frozen)
+        guard rows.contains(where: { $0.id == id }) else {
+            throw DaemonError(message: L("这条通知对应的审批已不在待办中（可能已被处理或过期）。"))
+        }
+        review.replaceApprovals(rows)
+    }
+
+    func prepareApprovalNotification(_ route: SystemNotifier.Route) async throws -> ApprovalNotificationPlan {
+        guard let decision = route.decision, let revision = route.revision else {
+            throw DaemonError(message: L("无法确认通知对应的 daemon 实例。"))
+        }
+        let (request, instance) = try await verifyNotificationApproval(id: route.id, revision: revision)
+        return ApprovalNotificationPlan(request: request, revision: revision,
+                                        daemonInstance: instance, decision: decision)
+    }
+
+    func confirmApprovalNotification(_ confirmed: ApprovalNotificationPlan) async throws {
+        let (fresh, instance) = try await verifyNotificationApproval(id: confirmed.request.id,
+                                                                    revision: confirmed.revision)
+        guard confirmed.matches(fresh, revision: confirmed.revision, daemonInstance: instance),
+              respond(to: fresh.id, approve: confirmed.decision.approve, confirmed: confirmed) else {
+            throw DaemonError(message: L("审批内容或状态已变化，请重新核对。"))
+        }
+    }
+
+    private func notificationApprovalSnapshot(revision frozen: UUID?) async throws -> (Health, [Approval]) {
+        guard available, let daemon, let revision, revision == frozen else {
+            throw DaemonError(message: L("无法确认通知对应的 daemon 实例。"))
+        }
+        let token = instanceToken
+        let health = try await daemon.verifyReviewBinding(revision: revision)
+        let rows = try await daemon.get([Approval].self, "/approvals", revision: revision)
+        guard available, revision == self.revision, token == instanceToken else {
+            throw DaemonError(message: L("无法确认通知对应的 daemon 实例。"))
+        }
+        return (health, rows)
+    }
+
+    private func verifyNotificationApproval(id: String, revision: UUID) async throws -> (Approval, String) {
+        let (health, rows) = try await notificationApprovalSnapshot(revision: revision)
+        guard canReviewApprovalNotifications, let instance = health.instanceId else {
+            throw DaemonError(message: L("当前 daemon 支持在审批栏处理请求。"))
+        }
+        let fresh = rows.map { row in row.withStatus(review.status(of: row)) }
+        let eligibility = ApprovalEligibility.of(id: id, in: fresh,
+                                                  busy: decisions.union(checkingApprovals),
+                                                  uncertain: uncertainApprovals)
+        guard eligibility.isReady, let request = fresh.first(where: { $0.id == id }) else {
+            throw DaemonError(message: eligibility.message)
+        }
+        return (request, instance)
     }
 
     func refreshApprovals() { refresh([.approvals]) }
@@ -2312,7 +2459,12 @@ final class Workspace {
             }
             guard let self, generation == self.generation, !Task.isCancelled else { return }
             self.tasks.removeValue(forKey: id)
-            if let failure { self.actionError = failure.localizedDescription }
+            if let failure {
+                self.actionError = failure.localizedDescription
+                if let error = failure as? DaemonError, error.kind == .resultUnknown {
+                    self.recovery.capture(.writeOutcomeUnknown, status: error.status)
+                }
+            }
             finished(failure)
         }
     }

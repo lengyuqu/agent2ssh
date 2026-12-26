@@ -2357,6 +2357,8 @@ paths:
                       latest test and business delivery results for the current
                       revision (both null after a daemon restart). The two
                       capabilities are independent.
+                      `approval.notification_instance` advertises the optional
+                      `X-Agent2SSH-Approval-Instance` header on approval decisions.
                       `sftp.retained` advertises daemon-owned ordinary SFTP on matching retained
                       connections with caller source and transport timeouts. `sftp.mkdir_exclusive` enables exclusive directory creation. `sftp.content`
                       adds direct bounded byte reads and exclusive creation or conditional replacement.
@@ -2370,6 +2372,10 @@ paths:
                     type: boolean
                     deprecated: true
                     description: Backward-compatible alias; runtime SSH uses the embedded backend.
+                  instance_id:
+                    type: string
+                    format: uuid
+                    description: Ephemeral process identifier for approval confirmation; it changes on restart.
                   pid: { type: integer }
                   config_dir:
                     type: string
@@ -7305,6 +7311,11 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: X-Agent2SSH-Approval-Instance
+          in: header
+          required: false
+          description: The instance_id from /health at confirmation. Existing callers may omit it.
+          schema: { type: string, format: uuid }
       requestBody:
         required: false
         content:
@@ -7336,6 +7347,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The supplied confirmation instance does not match this daemon. No decision was made.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "413":
           description: >
             The request body exceeds the default body size limit. The handler
@@ -7363,6 +7379,11 @@ paths:
           in: path
           required: true
           schema: { type: string, format: uuid }
+        - name: X-Agent2SSH-Approval-Instance
+          in: header
+          required: false
+          description: The instance_id from /health at confirmation. Existing callers may omit it.
+          schema: { type: string, format: uuid }
       responses:
         "200":
           content:
@@ -7385,6 +7406,11 @@ paths:
 
         "403":
           description: Requires the unrestricted admin token; a scoped token gets 403.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The supplied confirmation instance does not match this daemon. No decision was made.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

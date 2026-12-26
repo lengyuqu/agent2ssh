@@ -7,6 +7,7 @@ import SwiftUI
 /// still in flight, or after a failed read — those states each have their own
 /// explanation in the sidebar.
 struct HostOnboardingCard: View {
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Bindable var workspace: Workspace
     @Binding var action: HostAction?
@@ -19,6 +20,13 @@ struct HostOnboardingCard: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 5) {
+                Button {
+                    openWindow(id: FirstRunWizard.windowID)
+                } label: {
+                    Label(L("首次使用向导…"), systemImage: "map")
+                }
+                .accessibilityIdentifier("onboarding-open-wizard")
+
                 Button {
                     action = .create
                 } label: {
@@ -35,13 +43,14 @@ struct HostOnboardingCard: View {
                         Label(L("导入 SSH 配置"), systemImage: "square.and.arrow.down")
                     }
                     .accessibilityIdentifier("onboarding-import-ssh")
-                } else if workspace.canImportNetcatty {
+                }
+                if workspace.canImportNetcatty {
                     Button {
                         action = .importNetcatty
                     } label: {
                         Label(L("导入 Netcatty 备份"), systemImage: "square.and.arrow.down")
                     }
-                    .accessibilityIdentifier("onboarding-import-ssh")
+                    .accessibilityIdentifier("onboarding-import-netcatty")
                 }
 
                 Button {

@@ -533,6 +533,53 @@ runStep("unmodified-never-writes-clean-close") {
     }
 }
 
+// The two columns both contain normal.txt. Editing the local row must
+// preserve its format and never issue a remote write, including on conflict.
+runStep("local-edit-same-name-conflict") {
+    let local = manifest["uiLocal"] as! String
+    let path = local + "/normal.txt"
+    let remote = remoteDirA + "/normal.txt"
+    let before = try Data(contentsOf: URL(fileURLWithPath: remote))
+    let writes = proxyStats()
+    try setField("file-local-path", local)
+    try pressID("file-local-go")
+    try selectFile("file-local-entry-normal.txt", inList: "file-local-list")
+    try pressID("file-local-edit")
+    try waitEditorLoaded()
+    let displayed = URL(fileURLWithPath: label(try byID("editor-target-path")))
+    guard displayed.resolvingSymlinksInPath() == URL(fileURLWithPath: path).resolvingSymlinksInPath(),
+          try editorText() == "LOCAL ORIGINAL\r\n" else {
+        throw StepFailure(description: "wrong file opened from the local column")
+    }
+    let draft = "本机修改 🙂\r\n"
+    try setEditorText(draft)
+    try expectDirty(true)
+    key(13, flags: .maskCommand)
+    try pressID("editor-close-cancel")
+    guard try editorText() == draft else { throw StepFailure(description: "draft changed on cancel") }
+    cmdS()
+    try waitGone("editor-dirty-badge", timeout: 20)
+    var expected = Data([0xef, 0xbb, 0xbf])
+    expected.append(Data(draft.utf8))
+    try expectBytes(path, expected)
+    let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber
+    guard mode?.intValue == 0o640 else { throw StepFailure(description: "local permissions changed") }
+    screenshot("local-save")
+    try setEditorText("pending\r\n")
+    try Data("external edit\n".utf8).write(to: URL(fileURLWithPath: path))
+    cmdS()
+    _ = try byID("editor-conflict-diff", timeout: 15)
+    try expectBytes(path, Data("external edit\n".utf8))
+    try expectBytes(remote, before)
+    guard try editorText() == "pending\r\n", proxyStats() == writes else {
+        throw StepFailure(description: "conflict lost local draft or dispatched a remote write")
+    }
+    screenshot("local-conflict")
+    try pressID("editor-close")
+    try pressID("editor-close-discard")
+    try waitEditorClosed()
+}
+
 // 5. Normal edit + ⌘S, BOM/CRLF/emoji/tab preserved, mode preserved, host B untouched.
 runStep("normal-edit-cmdS-byte-exact-and-mode", screenshotOnPass: true) {
     try openEditorToolbar("normal.txt")

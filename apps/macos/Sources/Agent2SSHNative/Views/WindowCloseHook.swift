@@ -8,9 +8,9 @@ struct CloseProtectionSummary: Equatable, Sendable {
     let broadcastInFlight: Bool
     let executionInFlight: Bool
     let playbookDirty: Bool
-    /// F27: unsaved remote text drafts (unconfirmed saves stay dirty too).
+    /// F27: unsaved file drafts (unconfirmed saves stay dirty too).
     var editorDirtyDrafts: Int = 0
-    /// F27: remote text writes currently in flight. Closing/quitting warns once.
+    /// F27: file writes currently in flight. Closing/quitting warns once.
     var editorSaving: Int = 0
 
     var needsConfirmation: Bool {
@@ -65,10 +65,10 @@ enum TerminalClosePrompt {
             lines.append(L("\nPlaybooks 编辑器中有未保存的草稿，关闭后将丢失。"))
         }
         if summary.editorSaving > 0 {
-            lines.append(L("\n有 \(summary.editorSaving) 个远程文件正在保存，关闭或退出可能中断写入并导致结果待确认。"))
+            lines.append(L("\n有 \(summary.editorSaving) 个文件正在保存，关闭或退出可能中断写入并导致结果待确认。"))
         }
         if summary.editorDirtyDrafts > 0 {
-            lines.append(L("\n远程文件编辑器中有 \(summary.editorDirtyDrafts) 份未保存草稿，关闭后将丢失。"))
+            lines.append(L("\n文件编辑器中有 \(summary.editorDirtyDrafts) 份未保存草稿，关闭后将丢失。"))
         }
         return (title, lines.joined())
     }

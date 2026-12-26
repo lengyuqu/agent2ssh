@@ -40,8 +40,8 @@ struct LogClearPlan: Identifiable, Equatable, Sendable {
 
 @MainActor @Observable
 final class DiagnosticsLog {
-    static let maxTailBytes = 64 * 1024
-    static let maxTailLines = 200
+    static let maxTailBytes = DiagnosticTail.maxBytes
+    static let maxTailLines = DiagnosticTail.maxLines
 
     let directory: URL
     var logURL: URL { directory.appending(path: "app.log") }
@@ -58,11 +58,14 @@ final class DiagnosticsLog {
     private(set) var pendingClear: LogClearPlan?
     @ObservationIgnored private(set) var epoch = UUID()
 
-    init(directory: URL? = nil) {
+    init(directory: URL? = nil, environment: [String: String] = ProcessInfo.processInfo.environment) {
         if let directory {
             self.directory = directory
-        } else if let settings = try? DaemonSettings() {
-            self.directory = settings.directory
+        } else if let override = environment["AGENT2SSH_CONFIG_DIR"],
+                  !override.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Diagnostic collection still targets the chosen profile when a
+            // malformed daemon address prevents creating a live connection.
+            self.directory = URL(fileURLWithPath: override, isDirectory: true).standardizedFileURL
         } else {
             self.directory = FileManager.default.homeDirectoryForCurrentUser
                 .appending(path: ".agent2ssh", directoryHint: .isDirectory)
@@ -88,27 +91,11 @@ final class DiagnosticsLog {
         logLoading = true
         logError = nil
         defer { logLoading = false }
-        let result = await Task.detached(priority: .userInitiated) { () -> LogReadResult in
-            let fileManager = FileManager.default
-            var isDirectory: ObjCBool = false
-            guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
-                return .missing
-            }
-            do {
-                let handle = try FileHandle(forReadingFrom: url)
-                defer { try? handle.close() }
-                let size = Int((try handle.seekToEnd()))
-                let start = max(0, size - maxBytes)
-                try handle.seek(toOffset: UInt64(start))
-                let data = try handle.read(upToCount: size - start) ?? Data()
-                let text = String(decoding: data, as: UTF8.self)
-                return .content(text: text, totalBytes: size, truncatedBytes: start > 0)
-            } catch {
-                return .failure(error.localizedDescription)
-            }
+        let result = await Task.detached(priority: .userInitiated) {
+            DiagnosticTail.read(url.resolvingSymlinksInPath(), maxBytes: maxBytes)
         }.value
         switch result {
-        case .missing:
+        case .missing, .unavailable:
             logExists = false
             logTail = ""
             logLines = []
@@ -186,12 +173,6 @@ final class DiagnosticsLog {
     func noteExportFailed(_ message: String) {
         logError = L("导出日志失败：\(message)")
         logNotice = nil
-    }
-
-    private enum LogReadResult: Sendable {
-        case missing
-        case failure(String)
-        case content(text: String, totalBytes: Int, truncatedBytes: Bool)
     }
 }
 

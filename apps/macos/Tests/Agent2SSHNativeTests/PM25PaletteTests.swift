@@ -91,7 +91,7 @@ struct PM25PaletteTests {
             case .approval, .hostLocate, .hostConnect, .selectSession, .openExecution, .openPlaybooks,
                  .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .openBroadcast,
                  .insertSnippet, .searchHosts, .toggleSidebar, .toggleApprovals, .layoutPalette,
-                 .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings:
+                 .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .remoteServices:
                 break
             }
             #expect(command.destination != .approval("x") || command.isEnabled)
@@ -278,8 +278,7 @@ struct PM25PaletteTests {
         #expect(command.destination == .openExecution(host: nil))
         #expect(command.isEnabled)
         // Tools without a native counterpart are explicitly disabled with a reason.
-        for (tool, fragment) in [("ssh_approval_respond", "审批"), ("ssh_remove_host", "删除主机"),
-                                 ("containers_start_service", "启动")] {
+        for (tool, fragment) in [("ssh_approval_respond", "审批"), ("ssh_remove_host", "删除主机")] {
             let command = try #require(PaletteModel.mcpCommands(query: ">" + tool).first { $0.id == "mcp:\(tool)" })
             #expect(!command.isEnabled, "\(tool) 不应伪装为已实现")
             #expect(command.availability.reason?.contains(fragment) == true)
@@ -349,7 +348,7 @@ struct PM25PaletteTests {
                 .contains { $0.tool == tool }, "中文关键词未命中 \(tool)")
         }
         // Explicit unavailable reasons where no native capability exists.
-        for (tool, fragment) in [("ssh_sftp_write", "不支持直接写入"),
+        for (tool, fragment) in [("ssh_sftp_write", "缺少远端文本编辑能力"),
                                  ("ssh_sftp_file", "sftp.batch"),
                                  ("ssh_snippet_run", "snippets.params")] {
             let row = try #require(byTool[tool])

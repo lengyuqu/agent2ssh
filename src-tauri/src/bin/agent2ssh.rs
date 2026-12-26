@@ -205,6 +205,20 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Rotate or clear execution audit files for a confirmed local profile
+    AuditMaintenance {
+        #[arg(value_enum)]
+        action: AuditMaintenanceAction,
+        /// Absolute, canonical configuration directory shown before confirmation
+        #[arg(long)]
+        expected_config_dir: PathBuf,
+        /// Confirm the operation on the specified local profile
+        #[arg(long, required = true)]
+        confirm: bool,
+        /// Emit the operation result as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Show recent execution audit entries, with filters
     Audit {
         #[arg(long, default_value_t = 20)]
@@ -1248,6 +1262,12 @@ enum DaemonCommands {
     },
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum AuditMaintenanceAction {
+    Rotate,
+    Clear,
+}
+
 /// Commands over the approval *records* (approvals.jsonl) — distinct from
 /// `Policy`, which manages the rules. The store is compacted by the daemon's
 /// hourly `cleanup_expired_approvals` task, but a person who never starts a
@@ -2245,6 +2265,33 @@ async fn async_main() -> Result<()> {
         return Ok(());
     }
 
+    if let Commands::AuditMaintenance {
+        action,
+        expected_config_dir,
+        confirm: true,
+        json,
+    } = &cli.command
+    {
+        anyhow::ensure!(cli.daemon.is_none(), "audit maintenance is local only");
+        let configured = agent2ssh::store::config_dir()?.canonicalize()?;
+        anyhow::ensure!(
+            expected_config_dir.is_absolute() && configured == *expected_config_dir,
+            "the confirmed audit config directory does not match the current config directory"
+        );
+        let changed = match action {
+            AuditMaintenanceAction::Rotate => agent2ssh::store::rotate_audit_now()?,
+            AuditMaintenanceAction::Clear => agent2ssh::store::clear_audit_with_result()?,
+        };
+        if *json {
+            println!("{}", serde_json::json!({"ok": true, "changed": changed}));
+        } else if changed {
+            println!("Audit files updated in {}", configured.display());
+        } else {
+            println!("No audit history to update in {}", configured.display());
+        }
+        return Ok(());
+    }
+
     // K1: best-effort one-shot migration of any legacy plaintext passwords into
     // the app-managed encrypted store. No-op once clean; never blocks startup
     // on failure.
@@ -2265,7 +2312,9 @@ async fn async_main() -> Result<()> {
     let daemon_alias = cli.daemon.clone();
 
     match cli.command {
-        Commands::Completions { .. } => unreachable!("handled before CLI startup"),
+        Commands::Completions { .. } | Commands::AuditMaintenance { .. } => {
+            unreachable!("handled before CLI startup")
+        }
         Commands::KnownHosts { command } => match command {
             KnownHostsCommands::Import { path } => {
                 let summary = import_known_hosts_from_ssh(path.as_deref())?;

@@ -84,9 +84,17 @@ struct M03PaletteCatalogLiveTests {
         }
         #expect(rows["ssh_task_start_multi"]?.isEnabled == true)
         #expect(rows["ssh_sftp_read"]?.availability.reason?.contains("终端窗格") == true)
-        #expect(rows["ssh_sftp_write"]?.availability.reason?.contains("不支持直接写入") == true)
+        let canEditText = workspace.hostCapabilities.contains("sftp.content")
+            && workspace.hostCapabilities.contains("sftp.content.bound_route")
+        let writeReason = canEditText ? "需要已连接的终端窗格" : "缺少远端文本编辑能力"
+        #expect(rows["ssh_sftp_write"]?.availability.reason?.contains(writeReason) == true)
+        print("M03 bound remote text editor capability: \(canEditText)")
         #expect(rows["ssh_snippet_run"]?.detail.contains("一台主机") == true)
         #expect(rows["ssh_load_tools"]?.detail.contains("MCP 会话") == true)
         #expect(rows["ssh_audit_export"]?.destination == .page(.audit))
+        #expect(rows["containers_start_service"]?.destination == .activity(.containers))
+        #expect(rows["containers_start_service"]?.isEnabled == true)
+        #expect(rows["ssh_daemons_view"]?.destination == .remoteServices)
+        #expect(rows["ssh_daemons_view"]?.isEnabled == true)
     }
 }

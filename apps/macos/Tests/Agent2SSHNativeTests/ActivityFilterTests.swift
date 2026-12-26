@@ -124,20 +124,31 @@ import UserNotifications
         let request = try #require(captured)
         #expect(!request.content.body.contains("hunter2"), "通知正文不得包含命令或凭据")
         #expect(!request.content.title.contains("hunter2"))
-        #expect(request.content.body.contains("alpha"), "至少要说明是哪台主机")
+        #expect(!request.content.body.contains("alpha"))
+        #expect(!request.content.title.contains("alpha"))
+        #expect(!request.content.body.isEmpty)
     }
 
-    /// No notification carries a category or action: there is nothing to tap
-    /// but "open".
-    @Test func aNotificationCarriesNoActionableCategory() async throws {
+    @Test func onlyInstanceBoundApprovalsOfferReviewActions() async throws {
         let notifier = SystemNotifier()
         await notifier.requestAuthorizationForTest(granted: true)
-        var captured: UNNotificationRequest?
-        notifier.attachForTest { captured = $0 }
-        await notifier.notifyApproval(approval("a"), revision: UUID())
-        let request = try #require(captured)
-        #expect(request.content.categoryIdentifier.isEmpty)
-        #expect(request.content.userInfo.isEmpty)
+        var posted: [UNNotificationRequest] = []
+        notifier.attachForTest { posted.append($0) }
+        let revision = UUID()
+        await notifier.notifyApproval(approval("active"), revision: revision, supportsActions: true)
+        await notifier.notifyApproval(approval("legacy"), revision: revision, supportsActions: false)
+        await notifier.notifyApproval(approval("unbound"), revision: nil, supportsActions: true)
+        await notifier.notifyActivity(event("anomaly_detected"), revision: revision)
+        try #require(posted.count == 4)
+        #expect(posted[0].content.categoryIdentifier == SystemNotifier.approvalCategory)
+        #expect(posted.dropFirst().allSatisfy { $0.content.categoryIdentifier.isEmpty })
+        for index in [0, 1, 3] {
+            let payload = posted[index].content.userInfo
+            #expect(payload.count == 1)
+            #expect(payload["agent2ssh.delivery-revision"] as? String == revision.uuidString)
+        }
+        #expect(posted[2].content.userInfo.isEmpty)
+        #expect(notifier.pendingRoute == nil, "Delivering a notification must not submit a decision")
     }
 
     /// The same event delivered twice (an SSE replay) notifies once.

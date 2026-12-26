@@ -799,6 +799,39 @@ private func makeDraft(initial: Data,
         makeTestTarget(paneID: paneID)
     }
 
+    @Test func sameNamedLocalAndRemoteDraftsUseSeparateStorage() async throws {
+        let directory = URL(fileURLWithPath: "/private/tmp/a2s-edit-sides-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let workspace = Workspace()
+        let pane = workspace.tabs.insert(Host(name: "poc", host: "127.0.0.1"))
+        let target = makeTarget(paneID: pane.id)
+        let localURL = directory.appendingPathComponent(target.name)
+        try Data("local".utf8).write(to: localURL)
+        let entry = try LocalFiles.entry(localURL)
+        let fake = FakeEditorTransport(server: FakeEditorServer(bytes: Data("remote".utf8)))
+        let store = workspace.remoteEditors
+        let remote = store.registerForTest(target: target, transport: fake)
+        let local = try #require(store.openLocalEditor(session: pane, directory: directory.path, entry: entry))
+        await local.waitForLoadForTest()
+        await remote.waitForLoadForTest()
+        #expect(local.name == remote.name && local.id != remote.id)
+        #expect(local.text == "local" && remote.text == "remote")
+        #expect(local.fileSide == .local && remote.fileSide == .remote)
+
+        local.updateText("saved here")
+        local.requestSave()
+        await local.waitForWriteForTest()
+        #expect(fake.writeAttempts == 0)
+        #expect(remote.text == "remote")
+        #expect(try Data(contentsOf: localURL) == Data("saved here".utf8))
+        remote.updateText("saved there")
+        remote.requestSave()
+        await remote.waitForWriteForTest()
+        #expect(fake.writeAttempts == 1)
+        #expect(try Data(contentsOf: localURL) == Data("saved here".utf8))
+    }
+
     @Test func twoPanesEditingSameFileSecondSaveConflictsWithoutOverwritingFirst() async {
         let server = FakeEditorServer(bytes: Data("shared-base\n".utf8))
         let t1 = FakeEditorTransport(server: server)

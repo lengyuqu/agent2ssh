@@ -1744,6 +1744,11 @@ struct OutputBody {
 
 // ── Handlers ─────────────────────────────────────────────────────────────────
 
+/// Non-persistent identity for an approval confirmation, even if its request
+/// and credentials were restored from the same profile after a restart.
+static APPROVAL_INSTANCE: std::sync::LazyLock<Uuid> = std::sync::LazyLock::new(Uuid::new_v4);
+const EXPECTED_APPROVAL_INSTANCE: &str = "x-agent2ssh-approval-instance";
+
 async fn health() -> Json<serde_json::Value> {
     let config_ok = config_dir().map(|d| d.exists()).unwrap_or(false);
     Json(serde_json::json!({
@@ -1763,7 +1768,8 @@ async fn health() -> Json<serde_json::Value> {
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
-                         "webhook.test", "webhook.status"],
+                         "webhook.test", "webhook.status", "approval.notification_instance"],
+        "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
         // a PID read from *a* config dir, and the listener that answers may
@@ -5722,6 +5728,28 @@ struct ApprovalApproveBody {
     command: Option<String>,
 }
 
+fn require_approval_instance(
+    headers: &axum::http::HeaderMap,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    if let Some(expected) = headers.get(EXPECTED_APPROVAL_INSTANCE) {
+        let matches = expected
+            .to_str()
+            .ok()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            == Some(*APPROVAL_INSTANCE);
+        if !matches {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded(
+                    "approval_instance_changed",
+                    "the confirmed approval belongs to a different daemon instance",
+                )),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Approve a pending request. An empty body approves the command as requested;
 /// `{"command": "..."}` approves that text instead (re-assessed, and only
 /// for requests that can run a different command). A malformed body is an
@@ -5730,10 +5758,12 @@ async fn approval_approve(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
+    require_approval_instance(&headers)?;
     let uuid = Uuid::parse_str(&id).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     let rewritten = if body.iter().all(u8::is_ascii_whitespace) {
         None
@@ -5762,9 +5792,11 @@ async fn approval_reject(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
+    require_approval_instance(&headers)?;
     let uuid = Uuid::parse_str(&id).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     approval_respond(uuid, false)
         .await

@@ -104,6 +104,8 @@ struct RemoteEditorReadPage: Equatable, Sendable {
     let truncated: Bool
     /// Verified local SHA-256 of `bytes` (equal to the page digest the daemon sent).
     let sha256: String
+    var localVersion: LocalEditorFileVersion? = nil
+    var localWritable = false
 
     /// Complete iff the page was not clipped and, when the server reported a
     /// file size, the page length matches it (catches a file shrinking mid-read).
