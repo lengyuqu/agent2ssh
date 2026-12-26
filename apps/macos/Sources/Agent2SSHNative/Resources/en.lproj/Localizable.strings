@@ -4707,3 +4707,7 @@
 "定位审批侧栏，可输入完整请求 ID，审批决定由人工提交。" = "Open the approval sidebar or enter an exact request ID to review and decide.";
 "预览参数化片段并选择执行主机" = "Preview a parameterized snippet and choose its target hosts";
 "可输入完整片段名称打开预览表单。" = "Enter the exact snippet name to open its preview form.";
+"确认" = "Confirm";
+"默认 Shell" = "Default Shell";
+"工作目录" = "Working Directory";
+"值" = "Value";
