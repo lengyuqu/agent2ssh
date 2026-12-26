@@ -15,21 +15,46 @@ enum RemoteNoticeTone: Equatable, Sendable {
     case neutral, info, warning, error
 }
 
-/// One remote file draft. Bound for its whole lifetime to the frozen target
-/// (host alias + expected route + daemon revision + resolved absolute path).
+/// One file draft. Bound for its whole lifetime to a local URL or to a remote
+/// host alias, expected route, daemon revision and resolved absolute path.
 /// A draft never retargets when the user switches pane, tab, directory or host.
 @MainActor
 @Observable
 final class RemoteDraftModel: Identifiable {
     let id = UUID()
-    let target: RemoteEditorTarget
+    private enum Source {
+        case local(LocalEditorTarget)
+        case remote(RemoteEditorTarget, any RemoteEditorTransport)
+    }
 
-    var host: String { target.host }
-    var path: String { target.path }
-    var name: String { target.name }
-    var paneID: UUID { target.paneID }
-    var originTitle: String { target.originTitle }
-    var revision: UUID { target.revision }
+    private let source: Source
+
+    var localTarget: LocalEditorTarget? {
+        if case .local(let target) = source { return target }
+        return nil
+    }
+
+    var remoteTarget: RemoteEditorTarget? {
+        if case .remote(let target, _) = source { return target }
+        return nil
+    }
+
+    var fileSide: FileSide { localTarget == nil ? .remote : .local }
+    var locationLabel: String { remoteTarget?.host ?? FileSide.local.title }
+    var path: String { localTarget?.url.path ?? remoteTarget?.path ?? "" }
+    var name: String { localTarget?.url.lastPathComponent ?? remoteTarget?.name ?? "" }
+    var paneID: UUID {
+        switch source {
+        case .local(let target): target.paneID
+        case .remote(let target, _): target.paneID
+        }
+    }
+    var originTitle: String {
+        switch source {
+        case .local(let target): target.originTitle
+        case .remote(let target, _): target.originTitle
+        }
+    }
 
     // MARK: Content & baseline
 
@@ -82,7 +107,9 @@ final class RemoteDraftModel: Identifiable {
     @ObservationIgnored var selectedRange = NSRange(location: 0, length: 0)
     @ObservationIgnored weak var textView: NSTextView?
 
-    @ObservationIgnored private let transport: any RemoteEditorTransport
+    private var localBaseline: LocalEditorFileVersion?
+    private var localWritable = false
+    @ObservationIgnored private let onLocalSave: @MainActor (URL) -> Void
     @ObservationIgnored private let onClose: (UUID) -> Void
     @ObservationIgnored private let originAlive: @MainActor () -> Bool
     @ObservationIgnored private let onStateChange: @MainActor () -> Void
@@ -98,15 +125,33 @@ final class RemoteDraftModel: Identifiable {
     @ObservationIgnored private var unconfirmedSHA256: String?
     @ObservationIgnored private var unconfirmedBytes: Data?
     @ObservationIgnored private var unconfirmedEncoding: RemoteTextEncoding?
+    @ObservationIgnored private var unconfirmedLocalFile: LocalEditorFileVersion.Identity?
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var closeAfterSave = false
 
-    init(target: RemoteEditorTarget, transport: any RemoteEditorTransport,
-         originAlive: @escaping @MainActor () -> Bool,
-         onClose: @escaping (UUID) -> Void,
-         onStateChange: @escaping @MainActor () -> Void = {}) {
-        self.target = target
-        self.transport = transport
+    convenience init(target: RemoteEditorTarget, transport: any RemoteEditorTransport,
+                     originAlive: @escaping @MainActor () -> Bool,
+                     onClose: @escaping (UUID) -> Void,
+                     onStateChange: @escaping @MainActor () -> Void = {}) {
+        self.init(source: .remote(target, transport), originAlive: originAlive,
+                  onClose: onClose, onStateChange: onStateChange)
+    }
+
+    convenience init(localTarget: LocalEditorTarget,
+                     originAlive: @escaping @MainActor () -> Bool,
+                     onClose: @escaping (UUID) -> Void,
+                     onLocalSave: @escaping @MainActor (URL) -> Void,
+                     onStateChange: @escaping @MainActor () -> Void = {}) {
+        self.init(source: .local(localTarget), originAlive: originAlive,
+                  onClose: onClose, onLocalSave: onLocalSave, onStateChange: onStateChange)
+    }
+
+    private init(source: Source, originAlive: @escaping @MainActor () -> Bool,
+                 onClose: @escaping (UUID) -> Void,
+                 onLocalSave: @escaping @MainActor (URL) -> Void = { _ in },
+                 onStateChange: @escaping @MainActor () -> Void) {
+        self.source = source
+        self.onLocalSave = onLocalSave
         self.originAlive = originAlive
         self.onClose = onClose
         self.onStateChange = onStateChange
@@ -115,16 +160,37 @@ final class RemoteDraftModel: Identifiable {
     // MARK: Derived state
 
     var isSaving: Bool { savePhase == .saving }
-    var isTextEditable: Bool { loaded && !diffPresented }
+    var isReadOnly: Bool { fileSide == .local && !localWritable }
+    var isTextEditable: Bool { loaded && !diffPresented && !isReadOnly }
     var sourcePaneAlive: Bool { originAlive() }
-    var instanceCurrent: Bool { transport.isInstanceCurrent(target.revision) }
-    var routeCurrent: Bool { transport.isRouteCurrent(target.route) }
+    var instanceCurrent: Bool {
+        guard case .remote(let target, let transport) = source else { return true }
+        return transport.isInstanceCurrent(target.revision)
+    }
+    var routeCurrent: Bool {
+        guard case .remote(let target, let transport) = source else { return true }
+        return transport.isRouteCurrent(target.route)
+    }
+
+    private var hasEditingCapability: Bool {
+        guard case .remote(_, let transport) = source else { return true }
+        return transport.hasBoundRouteCapability()
+    }
+
+    private func readFile() async throws -> RemoteEditorReadPage {
+        switch source {
+        case .local(let target):
+            return try await LocalEditorFile.read(target.url)
+        case .remote(let target, let transport):
+            return try await transport.readFile(target)
+        }
+    }
 
     var canSave: Bool {
-        loaded && isDirty && !isSaving && !checkingRead
+        loaded && isDirty && !loading && !isSaving && !checkingRead
             && savePhase != .unconfirmed && !closed
             && currentByteCount <= RemoteEditorLimits.maxBytes
-            && transport.hasBoundRouteCapability() && instanceCurrent && routeCurrent
+            && !isReadOnly && hasEditingCapability && instanceCurrent && routeCurrent
     }
 
     /// ⌘S / Save button action. In `unconfirmed` it performs a read-only check
@@ -157,6 +223,7 @@ final class RemoteDraftModel: Identifiable {
         case .failed: return L("保存失败")
         case .idle:
             if isDirty { return L("有未保存修改") }
+            if isReadOnly { return L("只读") }
             return lastSavedAt == nil ? L("未修改") : L("已保存")
         }
     }
@@ -178,7 +245,7 @@ final class RemoteDraftModel: Identifiable {
         openFailure = nil
         if !loaded { text = "" }
 
-        guard transport.hasBoundRouteCapability() else {
+        guard hasEditingCapability else {
             loading = false
             openFailure = .capabilityMissing
             statusMessage = L("当前 daemon 未声明 sftp.content.bound_route，无法安全绑定远程编辑与保存。已明确降级为只读预览和下载，未发送任何读写请求。")
@@ -186,7 +253,7 @@ final class RemoteDraftModel: Identifiable {
             onStateChange()
             return
         }
-        guard transport.isInstanceCurrent(target.revision) else {
+        guard instanceCurrent else {
             loading = false
             openFailure = .disconnected
             statusMessage = L("daemon 实例已变化，未读取文件。请重新打开编辑器。")
@@ -198,7 +265,7 @@ final class RemoteDraftModel: Identifiable {
         loadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let page = try await self.transport.readFile(self.target)
+                let page = try await self.readFile()
                 guard !self.closed, self.loadGeneration == gen else { return }
                 self.applyReadPage(page, allowReplaceText: allowReplaceText)
             } catch {
@@ -253,13 +320,16 @@ final class RemoteDraftModel: Identifiable {
             baselineSHA256 = page.sha256
             baselineSize = UInt64(page.bytes.count)
             baselineModifiedUnix = page.modifiedUnix
+            captureLocalVersion(page)
             currentByteCount = page.bytes.count
             isDirty = false
             savePhase = .idle
             remoteMissing = false
             closeConfirmationPending = false
             reloadConfirmationPending = false
-            statusMessage = L("已加载完整原始字节并建立 SHA-256 版本基线")
+            statusMessage = isReadOnly
+                ? L("本机文件或所在目录没有写入权限，当前为只读。")
+                : L("已加载完整原始字节并建立 SHA-256 版本基线")
             statusDetail = nil
             statusTone = .neutral
         case .failure(let failure):
@@ -274,7 +344,9 @@ final class RemoteDraftModel: Identifiable {
                 statusDetail = nil
                 statusTone = .warning
             } else {
-                statusMessage = L("远端当前内容不是可编辑的 UTF-8 纯文本，原草稿已保留，未做任何写入。")
+                statusMessage = fileSide == .local
+                    ? L("本机当前内容不是可编辑的 UTF-8 纯文本，原草稿已保留。")
+                    : L("远端当前内容不是可编辑的 UTF-8 纯文本，原草稿已保留，未做任何写入。")
                 statusTone = .error
             }
         }
@@ -282,6 +354,15 @@ final class RemoteDraftModel: Identifiable {
     }
 
     static func classifyOpenFailure(_ error: any Error) -> RemoteEditorOpenFailure {
+        if let local = error as? LocalEditorFileError {
+            switch local {
+            case .missing: return .missing
+            case .specialFile: return .specialFile
+            case .noPermission: return .noPermission
+            case .tooLarge: return .tooLarge
+            default: return .failed
+            }
+        }
         guard let daemon = error as? DaemonError else { return .failed }
         if daemon.code == "route_changed" { return .routeInvalid }
         if daemon.code == "sftp_not_found" || daemon.status == 404 {
@@ -304,7 +385,9 @@ final class RemoteDraftModel: Identifiable {
         case .routeInvalid:
             return L("主机连接路由与打开时冻结的路由不一致，已拒绝读取或写入。请按当前主机配置重新打开文件。")
         case .tooLarge:
-            return L("文件超过 5 MiB 编辑上限，不能覆盖保存。可使用下载或只读信息核对。")
+            return fileSide == .local
+                ? L("文件超过 5 MiB 编辑上限，不能覆盖保存。")
+                : L("文件超过 5 MiB 编辑上限，不能覆盖保存。可使用下载或只读信息核对。")
         case .binary:
             return L("文件包含 NUL 字节（二进制文件），不支持文本编辑，未展示或写入任何内容。")
         case .nonUTF8:
@@ -314,7 +397,9 @@ final class RemoteDraftModel: Identifiable {
         case .missing:
             return L("文件不存在（可能已被删除或移动），未创建新文件。")
         case .noPermission:
-            return L("没有读取该文件的权限（或审批被拒绝），未加载内容。")
+            return fileSide == .local
+                ? L("没有读取本机文件的权限，未加载内容。")
+                : L("没有读取该文件的权限（或审批被拒绝），未加载内容。")
         case .disconnected:
             return L("终端连接已断开或网络不可达，未能读取文件。")
         case .failed:
@@ -325,7 +410,7 @@ final class RemoteDraftModel: Identifiable {
     // MARK: Editing
 
     func updateText(_ newText: String) {
-        guard loaded, !closed else { return }
+        guard loaded, !closed, !isReadOnly else { return }
         if closeConfirmationPending { closeConfirmationPending = false }
         text = newText
         currentByteCount = Data(newText.utf8).count + (encoding.hasBOM ? 3 : 0)
@@ -360,13 +445,14 @@ final class RemoteDraftModel: Identifiable {
     // MARK: Save
 
     func requestSave() {
-        guard loaded, !closed, !isSaving else { return }
+        guard loaded, !loading, !closed, !isSaving else { return }
         if savePhase == .unconfirmed { reconcileReadOnly(); return }
         guard isDirty else { return }
 
+        guard !isReadOnly else { return }
         // Explicit guards before touching the transport. The daemon still
         // validates expected_route twice and runs full preflight on its side.
-        guard transport.hasBoundRouteCapability() else {
+        guard hasEditingCapability else {
             failWithoutSending(L("当前 daemon 不支持路由绑定保存，未发送写入。草稿已保留。"))
             return
         }
@@ -380,7 +466,9 @@ final class RemoteDraftModel: Identifiable {
         }
         let bytes = encoding.encode(text)
         if bytes.count > RemoteEditorLimits.maxBytes {
-            failWithoutSending(L("草稿超过 5 MiB 编辑上限，未发送写入。草稿已保留，可精简后重试或下载。"))
+            failWithoutSending(fileSide == .local
+                ? L("草稿超过 5 MiB 编辑上限，未写入本机文件。草稿已保留。")
+                : L("草稿超过 5 MiB 编辑上限，未发送写入。草稿已保留，可精简后重试或下载。"))
             return
         }
         if bytes.contains(0) {
@@ -403,8 +491,19 @@ final class RemoteDraftModel: Identifiable {
         writeTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let outcome = try await self.transport.writeFile(
-                    self.target, bytes: bytes, expectedSHA256: expected)
+                if case .local(let target) = self.source, let version = self.localBaseline {
+                    let page = try await LocalEditorFile.write(
+                        target.url, bytes: bytes, expected: version, expectedSHA256: expected)
+                    guard !self.closed, self.saveGeneration == gen else { return }
+                    self.onLocalSave(target.directory)
+                    self.finishSave(textSnapshot: textSnapshot, encoding: capturedEncoding, page: page)
+                    return
+                }
+                guard case .remote(let target, let transport) = self.source else {
+                    self.failWithoutSending(L("无法核对本机文件版本，草稿已保留。"))
+                    return
+                }
+                let outcome = try await transport.writeFile(target, bytes: bytes, expectedSHA256: expected)
                 guard !self.closed, self.saveGeneration == gen else { return }
                 guard outcome.matches(expectedBytes: bytes, expectedSHA256: digest) else {
                     self.closeAfterSave = false
@@ -417,7 +516,7 @@ final class RemoteDraftModel: Identifiable {
                 // Prompt contract: verified=true is not enough by itself —
                 // re-read the full remote file and compare digests.
                 do {
-                    let back = try await self.transport.readFile(self.target)
+                    let back = try await self.readFile()
                     guard self.saveGeneration == gen, !self.closed else { return }
                     guard back.isComplete, back.sha256 == digest else {
                         self.closeAfterSave = false
@@ -427,36 +526,7 @@ final class RemoteDraftModel: Identifiable {
                         self.statusTone = .warning
                         return
                     }
-                    self.baselineText = textSnapshot
-                    self.baselineSHA256 = digest
-                    self.baselineSize = UInt64(bytes.count)
-                    self.baselineModifiedUnix = back.modifiedUnix
-                    self.encoding = capturedEncoding
-                    // Preserve any keystrokes typed while the save was in flight.
-                    self.isDirty = !self.text.utf8.elementsEqual(textSnapshot.utf8)
-                    self.savePhase = .idle
-                    self.remoteMissing = false
-                    self.unconfirmedText = nil
-                    self.unconfirmedSHA256 = nil
-                    self.unconfirmedBytes = nil
-                    self.unconfirmedEncoding = nil
-                    self.lastSavedAt = Date()
-                    self.statusMessage = self.isDirty
-                        ? L("上次提交已写入并核对一致；保存期间的新修改尚未保存")
-                        : L("已保存并核对一致")
-                    self.statusDetail = nil
-                    self.statusTone = .info
-                    if !self.isDirty {
-                        self.closeConfirmationPending = false
-                        if self.closeAfterSave {
-                            self.closeAfterSave = false
-                            self.closeImmediately()
-                            return
-                        }
-                    }
-                    self.closeAfterSave = false
-                    self.refreshUndoState()
-                    self.onStateChange()
+                    self.finishSave(textSnapshot: textSnapshot, encoding: capturedEncoding, page: back)
                 } catch {
                     guard self.saveGeneration == gen, !self.closed else { return }
                     self.closeAfterSave = false
@@ -468,6 +538,11 @@ final class RemoteDraftModel: Identifiable {
             } catch {
                 guard self.saveGeneration == gen, !self.closed else { return }
                 self.closeAfterSave = false
+                if self.fileSide == .local {
+                    self.handleLocalWriteError(error, textSnapshot: textSnapshot, bytes: bytes,
+                                               encoding: capturedEncoding, digest: digest)
+                    return
+                }
                 let kind = RemoteEditorErrorClassifier.classifyWriteError(error, cancelled: Task.isCancelled)
                 switch kind {
                 case .conflict(let detail):
@@ -496,6 +571,79 @@ final class RemoteDraftModel: Identifiable {
             }
             self.onStateChange()
         }
+    }
+
+    private func captureLocalVersion(_ page: RemoteEditorReadPage) {
+        localBaseline = page.localVersion
+        localWritable = page.localWritable
+    }
+
+    private func finishSave(textSnapshot: String, encoding: RemoteTextEncoding,
+                            page: RemoteEditorReadPage) {
+        baselineText = textSnapshot
+        baselineSHA256 = page.sha256
+        baselineSize = UInt64(page.bytes.count)
+        baselineModifiedUnix = page.modifiedUnix
+        self.encoding = encoding
+        captureLocalVersion(page)
+        // Keystrokes typed during I/O remain part of the draft.
+        isDirty = !text.utf8.elementsEqual(textSnapshot.utf8)
+        savePhase = .idle
+        remoteMissing = false
+        unconfirmedText = nil
+        unconfirmedSHA256 = nil
+        unconfirmedBytes = nil
+        unconfirmedEncoding = nil
+        unconfirmedLocalFile = nil
+        lastSavedAt = Date()
+        statusMessage = isDirty
+            ? L("上次提交已写入并核对一致；保存期间的新修改尚未保存")
+            : L("已保存并核对一致")
+        statusDetail = nil
+        statusTone = .info
+        if !isDirty {
+            closeConfirmationPending = false
+            if closeAfterSave {
+                closeAfterSave = false
+                closeImmediately()
+                return
+            }
+        }
+        closeAfterSave = false
+        refreshUndoState()
+        onStateChange()
+    }
+
+    private func handleLocalWriteError(_ error: any Error, textSnapshot: String, bytes: Data,
+                                       encoding: RemoteTextEncoding, digest: String) {
+        statusDetail = error.localizedDescription
+        switch error as? LocalEditorFileError {
+        case .missing:
+            savePhase = .conflict
+            statusMessage = L("本机原文件已消失，未自动新建。草稿已保留。")
+            statusTone = .warning
+        case .specialFile:
+            savePhase = .conflict
+            statusMessage = L("本机目标已变为目录、符号链接或特殊文件。草稿已保留。")
+            statusTone = .warning
+        case .changed, .tooLarge:
+            savePhase = .conflict
+            statusMessage = L("本机原文件或所在目录已被修改或替换。草稿已保留。")
+            statusTone = .warning
+        case .noPermission:
+            savePhase = .failed
+            statusMessage = L("没有权限保存本机文件。草稿已保留。")
+            statusTone = .error
+        case .unconfirmed(_, let staged):
+            unconfirmedLocalFile = staged
+            enterUnconfirmed(textSnapshot: textSnapshot, bytes: bytes,
+                             encoding: encoding, sha256: digest, detail: error.localizedDescription)
+        default:
+            savePhase = .failed
+            statusMessage = L("本机文件保存失败。草稿已保留。")
+            statusTone = .error
+        }
+        onStateChange()
     }
 
     private func failWithoutSending(_ message: String) {
@@ -541,7 +689,8 @@ final class RemoteDraftModel: Identifiable {
         checkGeneration = gen
         checkingRead = true
         statusTone = .info
-        statusMessage = L("正在只读核对远端内容（不写文件）…")
+        statusMessage = fileSide == .local
+            ? L("正在只读核对本机文件…") : L("正在只读核对远端内容（不写文件）…")
         let attemptedSHA = unconfirmedSHA256
         let attemptedText = unconfirmedText
         let attemptedBytes = unconfirmedBytes
@@ -553,7 +702,7 @@ final class RemoteDraftModel: Identifiable {
                 if self.checkGeneration == gen { self.checkingRead = false }
             }
             do {
-                let page = try await self.transport.readFile(self.target)
+                let page = try await self.readFile()
                 guard !self.closed, self.checkGeneration == gen else { return }
                 self.checkingRead = false
                 guard page.isComplete else {
@@ -562,25 +711,38 @@ final class RemoteDraftModel: Identifiable {
                     self.onStateChange()
                     return
                 }
-                if let attemptedSHA, page.sha256.caseInsensitiveCompare(attemptedSHA) == .orderedSame,
+                let sameLocalFile = self.fileSide == .remote || (
+                    page.localVersion?.file == self.unconfirmedLocalFile
+                    && page.localVersion?.directory == self.localBaseline?.directory)
+                if sameLocalFile, let attemptedSHA,
+                   page.sha256.caseInsensitiveCompare(attemptedSHA) == .orderedSame,
                    let attemptedText, let attemptedEncoding {
                     self.baselineText = attemptedText
                     self.baselineSHA256 = attemptedSHA
                     self.encoding = attemptedEncoding
                     self.baselineSize = UInt64(attemptedBytes?.count ?? 0)
                     self.baselineModifiedUnix = page.modifiedUnix
+                    self.captureLocalVersion(page)
+                    if let local = self.localTarget { self.onLocalSave(local.directory) }
                     self.isDirty = !self.text.utf8.elementsEqual(attemptedText.utf8)
                     self.savePhase = .idle
                     self.unconfirmedText = nil
                     self.unconfirmedSHA256 = nil
                     self.unconfirmedBytes = nil
                     self.unconfirmedEncoding = nil
+                    self.unconfirmedLocalFile = nil
                     self.lastSavedAt = Date()
                     self.statusMessage = self.isDirty
                         ? L("只读核对确认：上次写入已落盘；之后的新修改尚未保存")
-                        : L("只读核对确认：上次写入已落盘，草稿与远端一致")
+                        : (self.fileSide == .local
+                           ? L("只读核对确认：草稿和本机文件一致")
+                           : L("只读核对确认：上次写入已落盘，草稿与远端一致"))
                     self.statusDetail = nil
                     self.statusTone = .info
+                } else if self.fileSide == .local {
+                    self.statusMessage = L("本机文件内容与上次提交不一致。草稿已保留。")
+                    self.statusDetail = nil
+                    self.statusTone = .warning
                 } else {
                     self.statusMessage = page.sha256 == self.baselineSHA256
                         ? L("只读核对：远端目前仍是原基线内容（上次写入未体现），草稿已保留。可继续重读核对、重新加载或保留草稿继续编辑。")
@@ -591,7 +753,9 @@ final class RemoteDraftModel: Identifiable {
             } catch {
                 guard !self.closed, self.checkGeneration == gen else { return }
                 self.checkingRead = false
-                self.statusMessage = L("只读核对失败（连接不可用），保持结果待确认，未重发写入。草稿已保留。")
+                self.statusMessage = self.fileSide == .local
+                    ? L("本机文件只读核对失败，保持结果待确认。草稿已保留。")
+                    : L("只读核对失败（连接不可用），保持结果待确认，未重发写入。草稿已保留。")
                 self.statusDetail = error.localizedDescription
                 self.statusTone = .warning
             }
@@ -677,11 +841,15 @@ final class RemoteDraftModel: Identifiable {
         diffPresented = true
         diffLoading = true
         diffError = nil
+        diffRemoteText = nil
+        diffRemotePage = nil
+        diffRemoteEncoding = nil
+        diffSummary = nil
 
         diffTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let page = try await self.transport.readFile(self.target)
+                let page = try await self.readFile()
                 guard !self.closed, self.diffGeneration == gen else { return }
                 self.diffLoading = false
                 guard page.isComplete else {
@@ -696,7 +864,9 @@ final class RemoteDraftModel: Identifiable {
                     self.diffRemotePage = page
                     self.diffSummary = RemoteLineDiff.compute(remote: pair.0, draft: self.text)
                 case .failure:
-                    self.diffError = L("远端当前内容已是二进制、非 UTF-8 或超限，无法逐行文本对比。可下载核对或重新加载。")
+                    self.diffError = self.fileSide == .local
+                        ? L("本机当前内容无法逐行对比。")
+                        : L("远端当前内容已是二进制、非 UTF-8 或超限，无法逐行文本对比。可下载核对或重新加载。")
                 }
             } catch {
                 guard !self.closed, self.diffGeneration == gen else { return }
@@ -711,8 +881,16 @@ final class RemoteDraftModel: Identifiable {
     /// token onto the just-read remote content while keeping local draft text.
     /// Never writes by itself; the next save still needs an explicit ⌘S and is
     /// still protected by expected_sha256 against any further remote change.
+    var canAdoptDiffBaseline: Bool {
+        guard !diffLoading, diffError == nil, diffRemoteText != nil, !isSaving else { return false }
+        guard fileSide == .local else { return true }
+        guard let version = diffRemotePage?.localVersion, let localBaseline else { return false }
+        return version.file == localBaseline.file && version.directory == localBaseline.directory
+            && diffRemotePage?.localWritable == true
+    }
+
     func adoptRemoteBaselineKeepingDraft() {
-        guard let remoteText = diffRemoteText, let page = diffRemotePage,
+        guard canAdoptDiffBaseline, let remoteText = diffRemoteText, let page = diffRemotePage,
               let enc = diffRemoteEncoding, !isSaving, loaded else { return }
         checkGeneration = UUID()
         checkingRead = false
@@ -721,7 +899,9 @@ final class RemoteDraftModel: Identifiable {
         baselineSHA256 = page.sha256
         baselineSize = UInt64(page.bytes.count)
         baselineModifiedUnix = page.modifiedUnix
+        captureLocalVersion(page)
         encoding = enc
+        currentByteCount = text.utf8.count + (enc.hasBOM ? 3 : 0)
         isDirty = !text.utf8.elementsEqual(remoteText.utf8)
         savePhase = .idle
         remoteMissing = false
@@ -730,7 +910,10 @@ final class RemoteDraftModel: Identifiable {
         unconfirmedSHA256 = nil
         unconfirmedBytes = nil
         unconfirmedEncoding = nil
-        statusMessage = L("已采用刚读取的远端版本为新基线，本地草稿原样保留。需要保存时请手动确认 ⌘S。")
+        unconfirmedLocalFile = nil
+        statusMessage = fileSide == .local
+            ? L("已采用刚读取的本机文件版本，草稿原样保留。按 ⌘S 保存。")
+            : L("已采用刚读取的远端版本为新基线，本地草稿原样保留。需要保存时请手动确认 ⌘S。")
         statusDetail = nil
         statusTone = .info
         onStateChange()
@@ -753,7 +936,9 @@ final class RemoteDraftModel: Identifiable {
             return true
         }
         closeConfirmationMessage = isSaving
-            ? L("正在保存到远端。立即关闭草稿不会撤回已发出的写入，远端可能稍后完成写入。确定放弃草稿并关闭？")
+            ? (fileSide == .local
+               ? L("正在保存本机文件。关闭草稿后写入仍可能完成。确定放弃草稿并关闭？")
+               : L("正在保存到远端。立即关闭草稿不会撤回已发出的写入，远端可能稍后完成写入。确定放弃草稿并关闭？"))
             : L("当前草稿有未保存的修改，关闭后将丢失。确定放弃草稿并关闭？")
         closeConfirmationPending = true
         reloadConfirmationPending = false
@@ -820,7 +1005,7 @@ extension Notification.Name {
     static let remoteEditorDraftsChanged = Notification.Name("agent2ssh.remoteEditorDraftsChanged")
 }
 
-/// Workspace-owned registry of remote editor drafts. Lives outside any view's
+/// Workspace-owned registry of file editor drafts. Lives outside any view's
 /// `@State`, so hiding the main window, collapsing the file panel, switching
 /// tabs/panes and even closing a source pane never lose an in-memory draft.
 @MainActor
@@ -857,7 +1042,7 @@ final class RemoteEditorStore {
     func visibleDraft(in layout: LayoutPreferences) -> RemoteDraftModel? {
         guard let workspace, workspace.tabs.displayed, let draft = activeDraft else { return nil }
         if workspace.tabs.currentTab == nil { return draft }
-        return workspace.supportsTerminalFiles && layout.visible(.files) ? draft : nil
+        return layout.visible(.files) && (draft.fileSide == .local || workspace.supportsTerminalFiles) ? draft : nil
     }
 
     /// Dirty drafts not currently in flight; `savingDraftCount` holds the in-flight
@@ -885,7 +1070,8 @@ final class RemoteEditorStore {
         // Re-clicking Edit on the same pane's same file focuses the existing draft.
         // A different pane editing the same path gets its own draft (CAS decides).
         if let existing = drafts.values.first(where: {
-            $0.paneID == session.id && $0.path == path && $0.revision == workspace.hostRevision
+            $0.remoteTarget?.paneID == session.id && $0.remoteTarget?.path == path
+                && $0.remoteTarget?.revision == workspace.hostRevision
         }) {
             activeDraftID = existing.id
             reveal(draftID: existing.id)
@@ -909,6 +1095,37 @@ final class RemoteEditorStore {
         })
     }
 
+    @discardableResult
+    func openLocalEditor(session: TerminalSession, directory: String, entry: FileEntry) -> RemoteDraftModel? {
+        guard !isShuttingDown, let workspace, entry.kind == .regular,
+              directory.hasPrefix("/"), FilePath.validName(entry.name) else { return nil }
+        let url = URL(fileURLWithPath: directory, isDirectory: true).appendingPathComponent(entry.name)
+        if let existing = drafts.values.first(where: {
+            $0.localTarget?.url.path.utf8.elementsEqual(url.path.utf8) == true
+        }) {
+            activeDraftID = existing.id
+            reveal(draftID: existing.id)
+            return existing
+        }
+
+        let target = LocalEditorTarget(paneID: session.id, originTitle: session.title, url: url)
+        let model = RemoteDraftModel(
+            localTarget: target,
+            originAlive: { [weak workspace, weak session] in
+                guard let workspace, let session else { return false }
+                return workspace.tabs.containing(session) != nil
+            },
+            onClose: { [weak self] closedID in self?.removeDraft(closedID) },
+            onLocalSave: { [weak workspace] directory in
+                guard let workspace else { return }
+                for session in workspace.tabs.sessions where session.files.local.isSettled(at: directory.path) {
+                    session.files.navigate(.local, directory.path)
+                }
+            },
+            onStateChange: { [weak self] in self?.notifyChanged() })
+        return register(model)
+    }
+
     /// Direct entry used by tests that do not require a live TerminalSession.
     @discardableResult
     func openDraft(target: RemoteEditorTarget,
@@ -925,6 +1142,10 @@ final class RemoteEditorStore {
             target: target, transport: transport, originAlive: originAlive,
             onClose: { [weak self] closedID in self?.removeDraft(closedID) },
             onStateChange: { [weak self] in self?.notifyChanged() })
+        return register(model)
+    }
+
+    private func register(_ model: RemoteDraftModel) -> RemoteDraftModel {
         drafts[model.id] = model
         order.append(model.id)
         activeDraftID = model.id

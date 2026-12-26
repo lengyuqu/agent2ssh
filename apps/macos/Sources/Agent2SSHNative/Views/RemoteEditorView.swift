@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Editable remote text overlay inside the terminal file panel. Double-click,
+/// Editable text overlay inside the terminal file panel. Double-click,
 /// Space and Esc of the file list keep their read-only preview behavior; this
 /// surface exists only when explicitly opened through "编辑".
 struct RemoteEditorView: View {
@@ -9,6 +9,8 @@ struct RemoteEditorView: View {
     let previewAllowed: Bool
     let onPreview: (() -> Void)?
     let onDownload: (() -> Void)?
+
+    private var isLocal: Bool { model.fileSide == .local }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -43,13 +45,17 @@ struct RemoteEditorView: View {
             HStack(spacing: 8) {
                 Image(systemName: "square.and.pencil").foregroundStyle(Color.accentColor)
                 Text(model.name).font(.callout.weight(.semibold)).lineLimit(1)
-                Text(model.host).font(.caption).foregroundStyle(.secondary)
+                Text(model.locationLabel).font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("editor-target-host")
                 if model.isTextEditable {
                     Text(L("可编辑")).font(.caption2)
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
                         .accessibilityIdentifier("editor-editable-badge")
+                }
+                if model.loaded && model.isReadOnly {
+                    Text(L("只读")).font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("editor-readonly-badge")
                 }
                 if model.isDirty {
                     Text(L("未保存"))
@@ -70,13 +76,15 @@ struct RemoteEditorView: View {
                     Button(L("重载"), systemImage: "arrow.clockwise") { model.requestReload() }
                         .labelStyle(.iconOnly)
                         .disabled(model.isSaving || model.loading)
-                        .help(L("重新读取远端文件（有未保存修改时先确认）"))
+                        .help(isLocal ? L("重新读取本机文件（有未保存修改时先确认）")
+                                      : L("重新读取远端文件（有未保存修改时先确认）"))
                         .accessibilityIdentifier("editor-reload")
                     if !model.diffPresented {
                         Button(L("差异"), systemImage: "arrow.left.arrow.right") { model.showDiff() }
                             .labelStyle(.iconOnly)
                             .disabled(model.isSaving)
-                            .help(L("只读读取远端当前内容，查看与草稿的差异"))
+                            .help(isLocal ? L("查看本机当前内容与草稿的差异")
+                                          : L("只读读取远端当前内容，查看与草稿的差异"))
                             .accessibilityIdentifier("editor-diff")
                         Button(model.primaryActionTitle, systemImage: "square.and.arrow.down") {
                             model.performPrimaryAction()
@@ -84,9 +92,7 @@ struct RemoteEditorView: View {
                         .labelStyle(.iconOnly)
                         .keyboardShortcut("s", modifiers: .command)
                         .disabled(!model.primaryActionEnabled)
-                        .help(model.savePhase == .unconfirmed
-                              ? L("只读核对远端文件（不会重发写入）  ⌘S")
-                              : L("保存到远端（带版本冲突检查）  ⌘S"))
+                        .help(saveHelp)
                         .accessibilityIdentifier("editor-save")
                     }
                 }
@@ -113,6 +119,15 @@ struct RemoteEditorView: View {
         .padding(.horizontal, 10).padding(.vertical, 6)
     }
 
+    private var saveHelp: String {
+        if isLocal {
+            return model.savePhase == .unconfirmed ? L("只读核对本机文件  ⌘S")
+                : L("保存到本机（带版本冲突检查）  ⌘S")
+        }
+        return model.savePhase == .unconfirmed ? L("只读核对远端文件（不会重发写入）  ⌘S")
+            : L("保存到远端（带版本冲突检查）  ⌘S")
+    }
+
     private var statusColor: Color {
         switch model.statusTone {
         case .error: return .red
@@ -127,7 +142,7 @@ struct RemoteEditorView: View {
     private var loadingBody: some View {
         VStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text(L("正在通过完整字节接口读取远端文件…"))
+            Text(isLocal ? L("正在读取本机文件…") : L("正在通过完整字节接口读取远端文件…"))
                 .font(.callout).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -251,7 +266,8 @@ struct RemoteEditorView: View {
         case .idle, .saving:
             if model.limitExceededForDraft {
                 bannerBar(identifier: "editor-limit-warning", color: .orange) {
-                    Text(L("草稿已超过 5 MiB 编辑上限，保存已停用，未发送任何内容。请精简草稿，或下载后在本地处理。"))
+                    Text(isLocal ? L("草稿已超过 5 MiB 编辑上限。请精简草稿后保存。")
+                                 : L("草稿已超过 5 MiB 编辑上限，保存已停用，未发送任何内容。请精简草稿，或下载后在本地处理。"))
                         .font(.caption)
                     Spacer()
                 }
@@ -267,6 +283,7 @@ struct RemoteEditorView: View {
 
     private var contextBannerText: String? {
         if !model.sourcePaneAlive {
+            if isLocal { return L("来源窗格已关闭。草稿仍绑定打开时的本机路径。") }
             return L("来源终端窗格已关闭或连接已更换。草稿已完整保留；保存仍绑定原主机路由与绝对路径。")
         }
         if !model.instanceCurrent {
@@ -315,7 +332,8 @@ struct RemoteEditorView: View {
     private var reloadConfirmBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "arrow.clockwise.circle").foregroundStyle(.orange)
-            Text(L("重新加载会用远端当前完整内容替换当前草稿，未保存修改将丢失。确定重新加载？"))
+            Text(isLocal ? L("重新加载会用本机文件的当前内容替换草稿，未保存修改将丢失。确定重新加载？")
+                         : L("重新加载会用远端当前完整内容替换当前草稿，未保存修改将丢失。确定重新加载？"))
                 .font(.caption)
             Spacer(minLength: 8)
             Button(L("取消")) { model.cancelReload() }
@@ -367,7 +385,7 @@ struct RemoteEditorView: View {
     private var diffBody: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text(L("只读对比：远端当前 vs 本地草稿"))
+                Text(isLocal ? L("只读对比：本机文件与草稿") : L("只读对比：远端当前 vs 本地草稿"))
                     .font(.caption.weight(.semibold))
                 if let summary = model.diffSummary {
                     Text(L("新增 \(summary.added) 行 · 删除 \(summary.removed) 行"))
@@ -378,9 +396,12 @@ struct RemoteEditorView: View {
                     }
                 }
                 Spacer()
-                Button(L("以远端为基线保留草稿")) { model.adoptRemoteBaselineKeepingDraft() }
-                    .disabled(model.diffRemoteText == nil || model.isSaving)
-                    .help(L("只把版本基线更新到刚读取的远端内容，保留草稿文字；不会立即写入"))
+                Button(isLocal ? L("以本机文件为基线保留草稿") : L("以远端为基线保留草稿")) {
+                    model.adoptRemoteBaselineKeepingDraft()
+                }
+                    .disabled(!model.canAdoptDiffBaseline)
+                    .help(isLocal ? L("采用当前本机版本并保留草稿，稍后可手动保存")
+                                  : L("只把版本基线更新到刚读取的远端内容，保留草稿文字；不会立即写入"))
                     .accessibilityIdentifier("editor-diff-adopt")
                 Button(L("返回编辑")) { model.dismissDiff() }
                     .accessibilityIdentifier("editor-diff-back")
@@ -391,7 +412,7 @@ struct RemoteEditorView: View {
             if model.diffLoading {
                 VStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text(L("正在只读读取远端当前内容…")).font(.caption).foregroundStyle(.secondary)
+                    Text(isLocal ? L("正在读取本机文件…") : L("正在只读读取远端当前内容…")).font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = model.diffError {

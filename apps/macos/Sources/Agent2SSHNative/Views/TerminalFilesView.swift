@@ -104,6 +104,7 @@ struct TerminalFilesView: View {
                                  previewAllowed: editorPreviewAllowed(for: draft),
                                  onPreview: editorPreviewAction(for: draft),
                                  onDownload: editorDownloadAction(for: draft))
+                    .id(draft.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(.background)
                     .padding(6)
@@ -111,10 +112,8 @@ struct TerminalFilesView: View {
                     .accessibilityIdentifier("remote-editor-overlay")
             }
         }
-        .onChange(of: workspace.remoteEditors.activeDraftID) { old, new in
-            if old != nil && new == nil {
-                focusedSide = .remote
-            }
+        .onChange(of: workspace.remoteEditors.activeDraft?.fileSide) { old, new in
+            if new == nil { focusedSide = old }
         }
         .task(id: remoteEnabled) {
             if remoteEnabled || !files.local.hasListing { files.loadInitial() }
@@ -317,7 +316,7 @@ struct TerminalFilesView: View {
                     .font(.caption)
                     .frame(minWidth: 50, idealWidth: 100, maxWidth: 115)
                     .accessibilityIdentifier("file-\(side.rawValue)-filter")
-                if side == .remote { editButton(browser: browser, enabled: sideEnabled) }
+                editButton(side, browser: browser, enabled: sideEnabled)
                 transferButton(side)
             }
             .buttonStyle(.borderless)
@@ -548,13 +547,11 @@ struct TerminalFilesView: View {
             }
             if entry.kind == .regular {
                 Button(L("预览"), systemImage: "doc.text.magnifyingglass") { openPreview(side, entry: entry) }
-                    .disabled(!enabled || (side == .remote && !remoteEnabled))
+                    .disabled(!enabled)
                     .accessibilityIdentifier("file-\(side.rawValue)-preview-\(entry.name)")
-                if side == .remote {
-                    Button(L("编辑…"), systemImage: "square.and.pencil") { openEditor(entry) }
-                        .disabled(!enabled || !remoteEnabled || !browser.settled)
-                        .accessibilityIdentifier("file-remote-edit-\(entry.name)")
-                }
+                Button(L("编辑…"), systemImage: "square.and.pencil") { openEditor(side, entry) }
+                    .disabled(!enabled || !browser.settled)
+                    .accessibilityIdentifier("file-\(side.rawValue)-edit-\(entry.name)")
             }
             Button(side == .local ? L("上传到远端") : L("下载到本机")) { prepareTransfer(side, entries: [entry]) }
                 .disabled(!remoteEnabled || !browser.settled || !files.browser(side.other).settled || !entry.transferable || hasPrompt || files.running)
@@ -908,61 +905,65 @@ struct TerminalFilesView: View {
 
     // MARK: - Remote text editing (F27)
 
-    private func editButton(browser: FileBrowser, enabled: Bool) -> some View {
-        let draft = browser.selectedFile
+    private func editButton(_ side: FileSide, browser: FileBrowser, enabled: Bool) -> some View {
+        let selected = browser.selectedFile
         return Button(L("编辑"), systemImage: "square.and.pencil") {
-            if let draft { openEditor(draft) }
-            else { files.note(L("先选中一个普通文件再点编辑")) }
+            if let selected { openEditor(side, selected) }
         }
-        .disabled(!enabled || !remoteEnabled || !browser.settled || draft == nil)
-        .help(workspace.supportsShared("sftp.content.bound_route")
-              ? L("编辑选中的远端文本文件（保存带版本冲突检查）")
-              : L("编辑远端文本文件（当前 daemon 若不支持路由绑定将明确降级）"))
-        .accessibilityIdentifier("file-remote-edit")
+        .disabled(!enabled || !browser.settled || selected == nil)
+        .help(editHelp(side))
+        .accessibilityIdentifier("file-\(side.rawValue)-edit")
     }
 
-    private func openEditor(_ entry: FileEntry) {
-        guard remoteEnabled, entry.kind == .regular else {
-            files.note(L("只能编辑普通远程文本文件"))
-            return
-        }
-        let browser = files.remote
-        guard browser.settled else {
-            files.note(L("请等远端目录加载完成后再编辑"))
-            return
-        }
+    private func editHelp(_ side: FileSide) -> String {
+        if side == .local { return L("编辑选中的本机文本文件（保存带版本冲突检查）") }
+        return workspace.supportsShared("sftp.content.bound_route")
+            ? L("编辑选中的远端文本文件（保存带版本冲突检查）")
+            : L("编辑远端文本文件（当前 daemon 若不支持路由绑定将明确降级）")
+    }
+
+    private func openEditor(_ side: FileSide, _ entry: FileEntry) {
+        guard entry.kind == .regular, side == .local || remoteEnabled else { return }
+        let browser = files.browser(side)
+        guard browser.settled else { return }
         files.preview.close()
         browser.selection = [entry.id]
-        if workspace.remoteEditors.openEditor(session: session, directory: browser.path, entry: entry) == nil {
+        if side == .local {
+            if workspace.remoteEditors.openLocalEditor(session: session, directory: browser.path, entry: entry) == nil {
+                files.note(L("无法打开本机文件编辑器。"))
+            }
+        } else if workspace.remoteEditors.openEditor(session: session, directory: browser.path, entry: entry) == nil {
             files.note(L("无法打开远程编辑器：缺少主机路由或服务实例。"))
         }
     }
 
     private func entryForEditor(_ draft: RemoteDraftModel) -> FileEntry? {
-        files.remote.entries.first {
-            $0.kind == .regular && $0.name == draft.name
-                && FilePath.join(files.remote.path, $0.name) == draft.path
+        guard draft.fileSide == .local || (remoteEnabled && draft.paneID == session.id) else { return nil }
+        let browser = files.browser(draft.fileSide)
+        guard browser.settled else { return nil }
+        return browser.entries.first {
+            $0.kind == .regular && FilePath.join(browser.path, $0.name).utf8.elementsEqual(draft.path.utf8)
         }
     }
 
     private func editorPreviewAllowed(for draft: RemoteDraftModel) -> Bool {
-        guard remoteEnabled, files.canPreview, let entry = entryForEditor(draft) else { return false }
+        guard draft.fileSide == .local || files.canPreview, let entry = entryForEditor(draft) else { return false }
         return entry.size.map { $0 <= FilePreviewPlanner.byteLimit } ?? true
     }
 
     private func editorPreviewAction(for draft: RemoteDraftModel) -> (() -> Void)? {
         guard editorPreviewAllowed(for: draft), let entry = entryForEditor(draft) else { return nil }
         return {
-            _ = draft.requestClose()
+            guard draft.requestClose() else { return }
             workspace.remoteEditors.activeDraftID = nil
-            files.previewFile(.remote, entry: entry)
+            files.previewFile(draft.fileSide, entry: entry)
         }
     }
 
     private func editorDownloadAction(for draft: RemoteDraftModel) -> (() -> Void)? {
-        guard remoteEnabled, let entry = entryForEditor(draft), entry.transferable else { return nil }
+        guard draft.fileSide == .remote, let entry = entryForEditor(draft), entry.transferable else { return nil }
         return {
-            _ = draft.requestClose()
+            guard draft.requestClose() else { return }
             workspace.remoteEditors.activeDraftID = nil
             self.prepareTransfer(.remote, entries: [entry])
         }
