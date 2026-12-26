@@ -488,13 +488,20 @@ function Test-Review {
             Wait-Decision $id '已批准'
             if ((Control-Relay 'counts').$approve -ne 1) { throw 'Approve was replayed after EOF' }
 
-            # WA04 C4: cancel in the confirmation prompt writes zero requests and leaves Gate untouched.
-            Invoke-Button GateAction
-            $gateExplain = $null
-            for ($i = 0; $i -lt 30 -and !$gateExplain; $i++) {
-                $gateExplain = Get-Control GatePromptExplanation
-                if (!$gateExplain) { Wait-Ui 60 }
+            # Prompt can close if a late instance/read event lands right after rediscovery; reopen idempotently.
+            function Open-GatePrompt {
+                $deadline = (Get-Date).AddSeconds(15)
+                while ((Get-Date) -lt $deadline) {
+                    if ($null -ne (Get-Control GatePromptExplanation)) { return }
+                    try { if ((Get-Control GateAction).Current.IsEnabled) { Invoke-Button GateAction } } catch {}
+                    Wait-Ui 200
+                }
+                throw "Gate prompt did not open: label=[$(Get-Label GateLabel)] notice=[$(Get-Label GateNotice)]"
             }
+
+            # WA04 C4: cancel in the confirmation prompt writes zero requests and leaves Gate untouched.
+            Open-GatePrompt
+            $gateExplain = Get-Control GatePromptExplanation
             if (!$gateExplain -or $gateExplain.Current.Name -notlike '*423*' -or $gateExplain.Current.Name -notlike '*desktop*') {
                 throw 'Gate pause confirmation did not explain blocked scope and exemptions'
             }
@@ -505,7 +512,7 @@ function Test-Review {
             }
             # WA04 C4: explicit HTTP 403 refusal is reported as refused (never fake success, no replay).
             [void](Control-Relay 'fail?code=403&path=/gate/pause')
-            Invoke-Button GateAction
+            Open-GatePrompt
             Invoke-Button PrimaryButton
             Wait-Review { (Get-Label GateNotice) -like '*拒绝*' -and (Get-Label GateNotice) -like '*已重新读取*' } 'Gate 403 refusal notice'
             if ((Get-Label GateLabel) -notlike '允许执行*' -or [int]((Control-Relay 'counts').'/gate/pause') -ne 0) {
@@ -513,7 +520,7 @@ function Test-Review {
             }
             # WA04 C4: lost pause reply is read back once, never replayed, and never claims fake ack.
             [void](Control-Relay 'drop?/gate/pause')
-            Invoke-Button GateAction
+            Open-GatePrompt
             Invoke-Button PrimaryButton
             Wait-Review { (Get-Label GateLabel) -like '执行已暂停*' } 'Pause read back after EOF'
             if ((Control-Relay 'counts').'/gate/pause' -ne 1 -or
@@ -521,13 +528,8 @@ function Test-Review {
                 throw "Pause replay, fake success or missing read-back status: fwdCount=$((Control-Relay 'counts').'/gate/pause') label=[$(Get-Label GateLabel)] notice=[$(Get-Label GateNotice)]"
             }
             # Resume with a double-click on confirm: the second click is ignored and only one POST is sent.
-            Invoke-Button GateAction
-            $resumeConfirm = $null
-            for ($i = 0; $i -lt 30 -and !$resumeConfirm; $i++) {
-                $resumeConfirm = Get-Control PrimaryButton
-                if (!$resumeConfirm) { Wait-Ui 60 }
-            }
-            if (!$resumeConfirm) { throw 'Gate resume confirmation button missing' }
+            Open-GatePrompt
+            $resumeConfirm = Get-Control PrimaryButton
             $resumePattern = $resumeConfirm.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
             $resumePattern.Invoke()
             try { $resumePattern.Invoke() } catch {}
@@ -554,14 +556,14 @@ function Test-Review {
             # auto-replay and must not print the acknowledged-success wording; read-back tells truth.
             $pauseBefore = [int]((Control-Relay 'counts').'/gate/pause')
             [void](Control-Relay 'delay?ms=26000&path=/gate/pause')
-            Invoke-Button GateAction
+            Open-GatePrompt
             Invoke-Button PrimaryButton
             Wait-Review { (Get-Label GateNotice) -like '*结果未确认*' -and (Get-Label GateNotice) -like '*当前为已暂停*' } 'Gate timeout read-back notice' 40
             if ((Get-Label GateLabel) -notlike '执行已暂停*' -or (Get-Label GateNotice) -like '*已暂停执行（已重新读取*' -or
                 [int]((Control-Relay 'counts').'/gate/pause') -ne ($pauseBefore + 1)) {
-                throw 'Gate timeout replayed request or reported unconfirmed success'
+                throw "Gate timeout replayed request or reported unconfirmed success: label=[$(Get-Label GateLabel)] notice=[$(Get-Label GateNotice)] fwd=$((Control-Relay 'counts').'/gate/pause') expected=$($pauseBefore + 1)"
             }
-            Invoke-Button GateAction
+            Open-GatePrompt
             Invoke-Button PrimaryButton
             Wait-Review { (Get-Label GateLabel) -like '允许执行*' } 'Gate resumed after timeout case'
             Write-Host 'PASS Gate timeout after daemon apply: one POST, honest read-back notice'
@@ -569,7 +571,7 @@ function Test-Review {
             # WA04 C4/C5: daemon instance replaced while a Gate write is in flight. Old epoch reply
             # must be discarded, dialog closed/reset by instance change and new instance surfaced.
             [void](Control-Relay 'delay?ms=8000&path=/gate/pause')
-            Invoke-Button GateAction
+            Open-GatePrompt
             Invoke-Button PrimaryButton
             Start-Sleep -Milliseconds 1200
             & $cli daemon stop | Out-Null
