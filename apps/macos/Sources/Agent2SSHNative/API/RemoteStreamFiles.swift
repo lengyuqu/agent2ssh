@@ -335,7 +335,10 @@ private final class LocalFile {
             size = nil
             staging = parent.appending(path: ".agent2ssh-client-\(id.uuidString).part")
         }
-        let mode = upload ? O_RDONLY | O_NONBLOCK : O_RDWR | (saved == nil ? O_CREAT | O_EXCL : 0)
+        // Publication preserves the replaced file's mode. A crash after
+        // chmod can leave a complete stage whose owner has read access only.
+        let readyToPublish = saved.map { $0.confirmed.offset == $0.total } ?? false
+        let mode = upload || readyToPublish ? O_RDONLY | O_NONBLOCK : O_RDWR | (saved == nil ? O_CREAT | O_EXCL : 0)
         let descriptor = open((staging ?? self.path).path, mode | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw Self.posix }
         handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)

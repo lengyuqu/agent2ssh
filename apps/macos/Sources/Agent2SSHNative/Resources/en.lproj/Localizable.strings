@@ -4713,7 +4713,7 @@
 "值" = "Value";
 
 "恢复文件传输" = "Recover File Transfers";
-"核对检查点" = "Check Checkpoint";
+"核对检查点" = "Check Transfer";
 "这个主机没有已保存的文件传输。" = "There are no saved transfers for this host.";
 "部分文件传输记录无法读取。" = "Some saved file transfers could not be read.";
 "服务或主机路线已变化。请核对原始位置。" = "The service or host route changed. Check the original locations.";
