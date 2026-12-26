@@ -4534,3 +4534,10 @@
 "运行服务诊断" = "Run Service Diagnostics";
 "诊断检查于 %@" = "Diagnostics checked %@";
 "放弃" = "Discard";
+
+"当前远程服务不支持高级文件与执行操作。" = "The selected remote service does not support advanced files and execution.";
+"在所选远程服务的机器上执行" = "Runs on the selected remote service’s machine";
+"Base64 文件 · %@" = "Base64 Files · %@";
+"高级文件" = "Advanced Files";
+"读取 Base64 文件" = "Read Base64 File";
+"写入 Base64 文件" = "Write Base64 File";

@@ -5557,15 +5557,27 @@ pub async fn ping_hosts_core(
     host_names: Vec<String>,
     timeout_secs: Option<u64>,
 ) -> Vec<PingResult> {
+    ping_hosts_with_snapshot(host_names, timeout_secs, None).await
+}
+
+pub async fn ping_hosts_with_snapshot(
+    host_names: Vec<String>,
+    timeout_secs: Option<u64>,
+    snapshot: Option<Arc<crate::types::AppConfig>>,
+) -> Vec<PingResult> {
     let timeout = timeout_secs.unwrap_or(5);
     let mut set = JoinSet::new();
 
     for name in host_names {
+        let snapshot = snapshot.clone();
         set.spawn(async move {
-            match load_config()
-                .ok()
-                .and_then(|c| c.hosts.into_iter().find(|h| h.name == name))
-            {
+            let host = match &snapshot {
+                Some(config) => config.hosts.iter().find(|host| host.name == name).cloned(),
+                None => load_config()
+                    .ok()
+                    .and_then(|config| config.hosts.into_iter().find(|host| host.name == name)),
+            };
+            match host {
                 None => PingResult {
                     host: name,
                     reachable: false,
@@ -5574,11 +5586,18 @@ pub async fn ping_hosts_core(
                 },
                 Some(host) => {
                     let started = Instant::now();
-                    let embedded_host = host.clone();
                     let result = tokio::time::timeout(
                         Duration::from_secs(timeout + 2),
                         tokio::task::spawn_blocking(move || {
-                            connect_embedded_ssh(&embedded_host, timeout).map(|_| ())
+                            match snapshot {
+                                Some(config) => {
+                                    crate::embedded_ssh::connect_embedded_ssh_with_config(
+                                        &host, timeout, &config,
+                                    )
+                                }
+                                None => connect_embedded_ssh(&host, timeout),
+                            }
+                            .map(|_| ())
                         }),
                     )
                     .await;

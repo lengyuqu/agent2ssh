@@ -346,14 +346,14 @@ enum McpPaletteCondition: Equatable, Sendable {
             return workspace.terminal?.canUseFiles == true
                 ? .enabled : .disabled(L("需要已连接的终端窗格"))
         case .binaryFiles:
-            guard workspace.remoteServiceName == nil, workspace.remoteWorkflow.active == nil else {
+            guard workspace.canUseIndependentFileTools else {
                 return .disabled(L("请在当前远程服务的终端文件面板操作。"))
             }
             guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
             return Self.all([.hostCount(1), .daemonCapability("sftp.content"),
                              .daemonCapability("sftp.content.bound_route")]).availability(in: workspace)
         case .orderedSFTP:
-            guard workspace.remoteServiceName == nil, workspace.remoteWorkflow.active == nil else {
+            guard workspace.canUseIndependentFileTools else {
                 return .disabled(L("请在当前远程服务的终端文件面板操作。"))
             }
             return Self.all([.daemonCapability("sftp.batch.bound_route"), .hostCount(1)]).availability(in: workspace)

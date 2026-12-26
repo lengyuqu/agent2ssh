@@ -51,6 +51,7 @@ struct ExecMultiRequest: Encodable, Equatable, Sendable {
 struct PingRequest: Encodable, Equatable, Sendable {
     var hosts: [String]
     var timeoutSecs: Int? = nil
+    var expectedRoutes: [RemoteEditorRoutePayload]? = nil
 }
 
 struct ExecPreviewRequest: Encodable, Equatable, Sendable {
