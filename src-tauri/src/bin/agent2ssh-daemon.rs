@@ -6442,9 +6442,14 @@ async fn list_playbooks(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
+const PLAYBOOK_RUN_CONFLICT: &str =
+    "playbook definition changed since the preview; reload, preview and confirm again";
+
 // A raw snapshot and its executable projection must always come from the same read.
 fn playbook_snapshot(
     name: &str,
+    expected: Option<&serde_json::Value>,
+    conflict: &'static str,
 ) -> Result<(serde_json::Value, Playbook), (StatusCode, Json<ErrorBody>)> {
     let document = agent2ssh::playbook::load_playbook_documents()
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
@@ -6456,6 +6461,17 @@ fn playbook_snapshot(
                 format!("playbook not found: '{name}'"),
             )
         })?;
+    if let Some(expected) = expected.filter(|value| *value != &document) {
+        // Validate only to distinguish a malformed request from a stale preview.
+        // Comparing typed projections would hide edits to extension fields.
+        serde_json::from_value::<Playbook>(expected.clone()).map_err(|e| {
+            err(
+                StatusCode::BAD_REQUEST,
+                format!("invalid expected_playbook: {e}"),
+            )
+        })?;
+        return Err(err(StatusCode::CONFLICT, conflict));
+    }
     let typed = serde_json::from_value(document.clone())
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok((document, typed))
@@ -6524,17 +6540,11 @@ async fn run_playbook_owned(
     // an edit or delete by another client after this point cannot change what
     // runs. The lock for playbooks.toml is not held here or while waiting for
     // an approval: only the short read/write in the store takes it.
-    let (document, playbook) = playbook_snapshot(&body.playbook)?;
-    if body
-        .expected_playbook
-        .as_ref()
-        .is_some_and(|expected| expected != &document)
-    {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "playbook definition changed since the preview; reload, preview and confirm again",
-        ));
-    }
+    let (_, playbook) = playbook_snapshot(
+        &body.playbook,
+        body.expected_playbook.as_ref(),
+        PLAYBOOK_RUN_CONFLICT,
+    )?;
     let params_for_dry_run = body.params.clone().unwrap_or_default();
     let dry_run = dry_run_playbook_definition(&playbook, &params_for_dry_run)
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
@@ -6791,14 +6801,11 @@ async fn playbook_start(
                 agent2ssh::connection::connection_identity(&profile)
                     .map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
             );
-            let (document, definition) = playbook_snapshot(&body.playbook)?;
-            if body
-                .expected_playbook
-                .as_ref()
-                .is_some_and(|expected| expected != &document)
-            {
-                return Err(err(StatusCode::CONFLICT, "playbook changed since preview"));
-            }
+            let (document, definition) = playbook_snapshot(
+                &body.playbook,
+                body.expected_playbook.as_ref(),
+                PLAYBOOK_RUN_CONFLICT,
+            )?;
             dry_run_playbook_definition(&definition, &body.params.clone().unwrap_or_default())
                 .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
             body.expected_playbook = Some(document);
@@ -6972,17 +6979,11 @@ async fn dry_run_playbook_handler(
     // the template resolution must see the same authoritative copy. A 409
     // here means the preview would have shown commands from another version;
     // nothing is executed by a dry-run handler either way.
-    let (document, playbook) = playbook_snapshot(&name)?;
-    if body
-        .expected_playbook
-        .as_ref()
-        .is_some_and(|expected| expected != &document)
-    {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "playbook definition changed since it was loaded; reload and preview again",
-        ));
-    }
+    let (_, playbook) = playbook_snapshot(
+        &name,
+        body.expected_playbook.as_ref(),
+        "playbook definition changed since it was loaded; reload and preview again",
+    )?;
     let params = body.params.unwrap_or_default();
     dry_run_playbook_definition(&playbook, &params)
         .map(Json)

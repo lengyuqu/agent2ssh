@@ -676,7 +676,15 @@ import Testing
             Issue.record("再次保存应仍询问覆盖目标")
             return
         }
-        await store.confirmPending()
+        // A button click schedules the save, then SwiftUI dismisses the
+        // dialog before the task gets a turn on the main actor.
+        let window = PlaybooksWindow(workspace: Workspace(), store: store,
+                                     coordinator: PlaybooksCoordinator())
+        let prompt = try! #require(store.pending)
+        let submission = window.confirm(prompt)
+        window.promptBinding.wrappedValue = false
+        await submission.value
+        await window.confirm(prompt).value
         #expect(service.saveCalls.count == 1)
         let saved = try! #require(service.saveCalls.first)
         #expect(saved.name == "b")

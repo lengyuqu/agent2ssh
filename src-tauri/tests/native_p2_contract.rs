@@ -315,6 +315,96 @@ patterns = ["echo a2s-pa09-blocked*"]
     );
 }
 
+// Legacy TOML omits optional fields at all three levels. The native editor
+// uses the typed endpoint and must be able to change step kinds and defaults.
+#[test]
+fn playbook_typed_edits_accept_omitted_defaults_and_preserve_extensions() {
+    let isolated = IsolatedDaemon::start("pm14");
+    let daemon = &isolated.daemon;
+    let path = daemon.dir.join("playbooks.toml");
+    fs::write(
+        &path,
+        r#"[[playbooks]]
+name = "plain"
+description = "simple"
+steps = ["echo hello"]
+future = "keep"
+
+[[playbooks]]
+name = "advanced"
+description = "parameterized"
+steps = []
+[[playbooks.advanced_steps]]
+command = "echo {{x}}"
+[[playbooks.advanced_steps.params]]
+name = "x"
+default = "before"
+"#,
+    )
+    .unwrap();
+
+    let mut advanced = json!({"name":"advanced","description":"parameterized","steps":[],
+        "advanced_steps":[{"command":"echo {{x}}","params":[{"name":"x","default":"after"}]}]});
+    let edited = expect_ok(daemon, "POST", "/playbooks", Some(advanced.clone()));
+    assert_eq!(edited["advanced_steps"][0]["params"][0]["default"], "after");
+    advanced["name"] = json!("plain");
+    expect_ok(daemon, "POST", "/playbooks", Some(advanced));
+    let rows = expect_ok(daemon, "GET", "/playbooks", None);
+    let plain = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "plain")
+        .unwrap();
+    assert_eq!(plain["advanced_steps"], edited["advanced_steps"]);
+    assert_eq!(plain["future"], "keep");
+    assert!(plain.get("tags").is_none());
+
+    let simple = json!({"name":"advanced","description":"replaced","steps":["echo hello"]});
+    let replaced = expect_ok(daemon, "POST", "/playbooks", Some(simple));
+    assert!(replaced["advanced_steps"].is_null());
+    assert_eq!(replaced["steps"], json!(["echo hello"]));
+}
+
+#[test]
+fn playbook_typed_replacement_refuses_unrepresented_step_or_parameter_fields() {
+    let isolated = IsolatedDaemon::start("pm14x");
+    let daemon = &isolated.daemon;
+    let path = daemon.dir.join("playbooks.toml");
+    for (name, step) in [
+        ("step", json!({"command":"echo hi","future":null})),
+        (
+            "parameter",
+            json!({"command":"echo {{p}}","params":[{"name":"p","future":false}]}),
+        ),
+    ] {
+        let document =
+            json!({"name":name,"description":"extended","steps":[],"advanced_steps":[step]});
+        expect_ok(
+            daemon,
+            "POST",
+            "/playbooks/documents",
+            Some(json!({"document":document,"expected":null})),
+        );
+        let before = fs::read(&path).unwrap();
+        let (status, error) = admin(
+            daemon,
+            "POST",
+            "/playbooks",
+            Some(json!({"name":name,"description":"simple","steps":["echo hi"]})),
+        );
+        assert!(
+            status >= 400
+                && error["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("raw-aware editor"),
+            "{status} {error}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
 #[test]
 fn pa04_playbook_save_overwrite_delete_and_persistence() {
     let mut isolated = IsolatedDaemon::start("pa04");
@@ -412,10 +502,24 @@ fn pa04_playbook_save_overwrite_delete_and_persistence() {
     assert_eq!(listed[0]["name"], "persisted");
 }
 
+// Run registration resolves the host before checking the expected definition.
+// Configure a loopback-only test target. These contract tests inspect the selected
+// commands even when transport fails; native_p3_contract runs them on real SSH.
+fn seed_playbook_host(daemon: &TestDaemon) {
+    let addr: std::net::SocketAddr = free_loopback_addr().parse().unwrap();
+    expect_ok(
+        daemon,
+        "POST",
+        "/hosts",
+        Some(json!({"name":"poc","host":"127.0.0.1","user":"fixture","port":addr.port()})),
+    );
+}
+
 #[test]
 fn playbook_run_verifies_the_expected_definition_and_runs_one_snapshot() {
     let isolated = IsolatedDaemon::start("pbrun");
     let daemon = &isolated.daemon;
+    seed_playbook_host(daemon);
 
     // Seed an approval policy for one harmless marker command on host "poc".
     fs::write(
@@ -587,8 +691,7 @@ ttl_secs = 30
     );
 
     // 4. Backward compatibility: a request without expected_playbook is still
-    // accepted by the route (it fails later because the host is unknown, but
-    // no longer for schema/version reasons).
+    // accepted by the route and selects the current definition.
     let (status, error) = admin(
         daemon,
         "POST",
@@ -609,6 +712,7 @@ ttl_secs = 30
 fn playbook_dry_run_verifies_expected_definition_and_resolves_one_snapshot() {
     let isolated = IsolatedDaemon::start("pbdr");
     let daemon = &isolated.daemon;
+    seed_playbook_host(daemon);
 
     let defined = expect_ok(
         daemon,
@@ -687,6 +791,11 @@ fn playbook_dry_run_verifies_expected_definition_and_resolves_one_snapshot() {
     let mut param_definition_changed = expected.clone();
     param_definition_changed["advanced_steps"][0]["params"][0]["required"] = json!(false);
     variants.push(("parameter definition", param_definition_changed));
+
+    // Even a change invisible to the typed Playbook must invalidate a preview.
+    let mut extension_changed = expected.clone();
+    extension_changed["advanced_steps"][0]["future"] = Value::Null;
+    variants.push(("unknown step field", extension_changed));
 
     let mut risk_changed = expected.clone();
     risk_changed["risk_override"] = json!("high");
