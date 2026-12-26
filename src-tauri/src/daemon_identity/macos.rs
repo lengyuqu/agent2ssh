@@ -597,7 +597,7 @@ fn config_id(dir: &Path) -> Result<String> {
     read_config_id(dir)
 }
 
-fn read_config_id(dir: &Path) -> Result<String> {
+pub(crate) fn read_config_id(dir: &Path) -> Result<String> {
     let path = dir.join(CONFIG_ID);
     let md = fs::symlink_metadata(&path)?;
     if !md.file_type().is_file()

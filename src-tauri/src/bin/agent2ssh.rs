@@ -1250,6 +1250,17 @@ enum DaemonCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Read or control a confirmed local macOS daemon instance (JSON)
+    #[cfg(target_os = "macos")]
+    Lifecycle {
+        #[command(subcommand)]
+        command: LocalLifecycleCommands,
+    },
+    /// Read or edit the local remotes.toml registry (JSON)
+    Registry {
+        #[command(subcommand)]
+        command: RemoteRegistryCommands,
+    },
     /// List all configured daemons (localhost + remotes)
     List {
         #[arg(long)]
@@ -1260,6 +1271,25 @@ enum DaemonCommands {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Subcommand)]
+enum LocalLifecycleCommands {
+    /// Inspect the configured local daemon and return its confirmation identity
+    Status,
+    /// Stop the exact instance confirmed on stdin
+    Stop,
+    /// Stop the exact instance confirmed on stdin, then start its replacement
+    Restart,
+}
+
+#[derive(Debug, Subcommand)]
+enum RemoteRegistryCommands {
+    /// List local registry entries without contacting any services
+    List,
+    /// Apply a registry edit and its expected revision from JSON on stdin
+    Apply,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -2180,6 +2210,28 @@ fn failure_json(error: &anyhow::Error) -> String {
         .unwrap_or_else(|_| r#"{"ok":false}"#.to_string())
 }
 
+fn read_management_json<T: serde::de::DeserializeOwned>() -> Result<T> {
+    use std::io::{IsTerminal, Read};
+    const MAX_BYTES: usize = 64 * 1024;
+    let stdin = std::io::stdin();
+    anyhow::ensure!(
+        !stdin.is_terminal(),
+        "provide the confirmed JSON request through stdin"
+    );
+    let mut bytes = Vec::new();
+    let result = stdin
+        .lock()
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes);
+    let parsed = if result.is_ok() && bytes.len() <= MAX_BYTES {
+        serde_json::from_slice(&bytes).ok()
+    } else {
+        None
+    };
+    bytes.fill(0);
+    parsed.context("invalid daemon management request")
+}
+
 /// The text `--stdin-file` names: a file, or `-` for this process's own stdin.
 ///
 /// UTF-8 text only — the request carries stdin as a string — and a terminal is
@@ -2290,6 +2342,51 @@ async fn async_main() -> Result<()> {
             println!("No audit history to update in {}", configured.display());
         }
         return Ok(());
+    }
+
+    if let Commands::Daemon { command } = &cli.command {
+        match command {
+            DaemonCommands::Registry { command } => {
+                anyhow::ensure!(cli.daemon.is_none(), "registry editing is local only");
+                use agent2ssh::remote::{edit_remote_registry, remote_registry_snapshot};
+                let result = match command {
+                    RemoteRegistryCommands::List => match remote_registry_snapshot() {
+                        Ok(snapshot) => serde_json::json!({"ok": true, "snapshot": snapshot}),
+                        Err(error) => serde_json::json!({"ok": false, "error": error}),
+                    },
+                    RemoteRegistryCommands::Apply => {
+                        match edit_remote_registry(read_management_json()?) {
+                            Ok(()) => serde_json::json!({"ok": true}),
+                            Err(error) => serde_json::json!({"ok": false, "error": error}),
+                        }
+                    }
+                };
+                println!("{}", result);
+                return Ok(());
+            }
+            #[cfg(target_os = "macos")]
+            DaemonCommands::Lifecycle { command } => {
+                anyhow::ensure!(cli.daemon.is_none(), "daemon lifecycle is local only");
+                use agent2ssh::daemon_control::{apply_local_lifecycle, local_lifecycle_status};
+                let result = match command {
+                    LocalLifecycleCommands::Status => {
+                        serde_json::to_value(local_lifecycle_status()?)?
+                    }
+                    LocalLifecycleCommands::Stop => {
+                        serde_json::to_value(apply_local_lifecycle(read_management_json()?, None))?
+                    }
+                    LocalLifecycleCommands::Restart => {
+                        serde_json::to_value(apply_local_lifecycle(
+                            read_management_json()?,
+                            Some(&daemon_binary_path()?),
+                        ))?
+                    }
+                };
+                println!("{}", result);
+                return Ok(());
+            }
+            _ => {}
+        }
     }
 
     // K1: best-effort one-shot migration of any legacy plaintext passwords into
@@ -3761,6 +3858,9 @@ async fn async_main() -> Result<()> {
         Commands::Daemon { command } => {
             let config_dir = agent2ssh::config_dir()?;
             match command {
+                DaemonCommands::Registry { .. } => unreachable!("handled before CLI startup"),
+                #[cfg(target_os = "macos")]
+                DaemonCommands::Lifecycle { .. } => unreachable!("handled before CLI startup"),
                 DaemonCommands::Start => {
                     if let Some(pid) = read_daemon_pid()? {
                         if daemon_pid_state(pid) == DaemonPidState::Healthy {

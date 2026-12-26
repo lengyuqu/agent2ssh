@@ -1174,6 +1174,200 @@ pub fn daemon_status_report() -> Result<DaemonStatusReport> {
     })
 }
 
+/// Process and profile named in one local macOS confirmation.
+#[cfg(target_os = "macos")]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct LocalLifecycleBinding {
+    pub pid: u32,
+    pub instance_id: String,
+    pub config_id: String,
+    pub config_dir: PathBuf,
+    pub address: String,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalLifecycleState {
+    Ready,
+    NotRunning,
+    Stale,
+    Unverified,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(serde::Serialize)]
+pub struct LocalLifecycleStatus {
+    pub state: LocalLifecycleState,
+    pub config_dir: PathBuf,
+    pub address: String,
+    pub pid: Option<u32>,
+    pub stale_instance: Option<String>,
+    pub binding: Option<LocalLifecycleBinding>,
+}
+
+#[cfg(target_os = "macos")]
+pub fn local_lifecycle_status() -> Result<LocalLifecycleStatus> {
+    use crate::daemon_identity::macos::mach_target;
+    let address = crate::remote::local_daemon_connect_addr();
+    anyhow::ensure!(
+        crate::remote::is_loopback_addr(&address),
+        "local lifecycle requires a loopback daemon address"
+    );
+    let path = config_dir_absolute()?;
+    let config_dir = path.canonicalize().unwrap_or(path);
+    let report = daemon_status_report()?;
+    let pid = match report.record {
+        DaemonPidRecord::Pid { pid } => Some(pid),
+        _ => None,
+    };
+    let identity = pid.and_then(|pid| mach_target(&config_dir, pid).ok());
+    let healthy = matches!(report.observation, Some(PidObservation::Live { .. }))
+        && matches!(
+            report.health,
+            HealthObservation::Reporting {
+                same_pid: true,
+                config_dir_matches: Some(true),
+                ..
+            }
+        );
+    let binding = if healthy {
+        pid.zip(identity.as_ref())
+            .map(|(pid, (config_id, instance_id))| LocalLifecycleBinding {
+                pid,
+                config_id: config_id.clone(),
+                instance_id: instance_id.clone(),
+                config_dir: config_dir.clone(),
+                address: address.clone(),
+            })
+    } else {
+        None
+    };
+    let state = if binding.is_some() {
+        LocalLifecycleState::Ready
+    } else if report.verdict == DaemonVerdict::Stale {
+        LocalLifecycleState::Stale
+    } else if report.record == DaemonPidRecord::Missing
+        && report.health == HealthObservation::Inactive
+        && report.pid_lock == PidLockObservation::Free
+        && (!config_dir.exists()
+            || matches!(
+                crate::daemon_identity::macos::has_ipc_artifacts(&config_dir),
+                Ok(false)
+            ))
+    {
+        LocalLifecycleState::NotRunning
+    } else {
+        LocalLifecycleState::Unverified
+    };
+    let stale_instance = if state == LocalLifecycleState::Stale {
+        identity.map(|(_, instance)| instance)
+    } else {
+        None
+    };
+    Ok(LocalLifecycleStatus {
+        state,
+        config_dir,
+        address,
+        pid,
+        stale_instance,
+        binding,
+    })
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalLifecycleOutcome {
+    Refused,
+    Unknown,
+    Stopped,
+    StoppedStartFailed,
+    Restarted,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(serde::Serialize)]
+pub struct LocalLifecycleReceipt {
+    pub outcome: LocalLifecycleOutcome,
+    pub status: Option<LocalLifecycleStatus>,
+}
+
+#[cfg(target_os = "macos")]
+pub fn apply_local_lifecycle(
+    expected: LocalLifecycleBinding,
+    restart: Option<&Path>,
+) -> LocalLifecycleReceipt {
+    use crate::daemon_identity::{
+        macos,
+        macos_mach::{stop_expected, StopOutcome},
+    };
+    let receipt = |outcome| LocalLifecycleReceipt {
+        outcome,
+        status: local_lifecycle_status().ok(),
+    };
+    let Some(before) = local_lifecycle_status().ok() else {
+        return receipt(LocalLifecycleOutcome::Refused);
+    };
+    if before.binding.as_ref() != Some(&expected) || restart.is_some_and(|path| !path.is_file()) {
+        return LocalLifecycleReceipt {
+            outcome: LocalLifecycleOutcome::Refused,
+            status: Some(before),
+        };
+    }
+    match stop_expected(
+        &expected.config_dir,
+        expected.pid,
+        Some((&expected.config_id, &expected.instance_id)),
+    ) {
+        StopOutcome::Refused(_) => return receipt(LocalLifecycleOutcome::Refused),
+        StopOutcome::Unknown => return receipt(LocalLifecycleOutcome::Unknown),
+        StopOutcome::Exited => {}
+    }
+
+    let Some(binary) = restart else {
+        return receipt(LocalLifecycleOutcome::Stopped);
+    };
+    let same_profile =
+        macos::read_config_id(&expected.config_dir).is_ok_and(|id| id == expected.config_id);
+    let after_stop = local_lifecycle_status().ok();
+    if !same_profile
+        || after_stop.as_ref().is_none_or(|status| {
+            status.config_dir != expected.config_dir
+                || status.address != expected.address
+                || status.state != LocalLifecycleState::NotRunning
+        })
+    {
+        return LocalLifecycleReceipt {
+            outcome: LocalLifecycleOutcome::StoppedStartFailed,
+            status: after_stop,
+        };
+    }
+    let started = match start_daemon_background_in(binary, Some(&expected.config_dir)) {
+        Ok(started) => started,
+        Err(_) => return receipt(LocalLifecycleOutcome::StoppedStartFailed),
+    };
+    let after = local_lifecycle_status().ok();
+    let new_instance = after
+        .as_ref()
+        .and_then(|status| status.binding.as_ref())
+        .is_some_and(|binding| {
+            binding.config_dir == expected.config_dir
+                && binding.config_id == expected.config_id
+                && binding.address == expected.address
+                && binding.pid == started.pid
+                && binding.instance_id != expected.instance_id
+        });
+    LocalLifecycleReceipt {
+        outcome: if new_instance {
+            LocalLifecycleOutcome::Restarted
+        } else {
+            LocalLifecycleOutcome::Unknown
+        },
+        status: after,
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 fn wait_for_daemon_pid(pid: u32, timeout: Duration) -> bool {
     let start = Instant::now();
@@ -1255,6 +1449,19 @@ fn append_log_file() -> Result<File> {
 }
 
 pub fn start_daemon_background(daemon_bin: &Path) -> Result<DaemonStartResult> {
+    start_daemon_background_in(daemon_bin, None)
+}
+
+fn start_daemon_background_in(
+    daemon_bin: &Path,
+    confirmed: Option<&Path>,
+) -> Result<DaemonStartResult> {
+    if let Some(directory) = confirmed {
+        anyhow::ensure!(
+            config_dir_absolute()?.canonicalize()? == directory,
+            "the confirmed daemon config directory changed"
+        );
+    }
     if !daemon_bin.exists() {
         return Err(anyhow!("daemon binary not found: {}", daemon_bin.display()));
     }
@@ -1311,6 +1518,9 @@ pub fn start_daemon_background(daemon_bin: &Path) -> Result<DaemonStartResult> {
         .try_clone()
         .context("failed to clone daemon.log handle")?;
     let mut command = Command::new(daemon_bin);
+    if let Some(directory) = confirmed {
+        command.env(crate::store::CONFIG_DIR_ENV, directory);
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))

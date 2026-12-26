@@ -192,7 +192,7 @@ struct HelpAboutView: View {
                 securityRow(L("凭据库由 daemon 加密保存；锁定或不可用时不会把密码写入磁盘。复制脱敏失败时不会把终端原文写入剪贴板。"))
                 securityRow(L("审计脱敏规则与复制脱敏规则是两套独立规则：前者保护审计/日志，后者保护终端复制。"))
                 securityRow(L("终端录制可能包含敏感输出，默认关闭；录制接口需要不受限的管理员令牌，且不参与 WebDAV 同步。"))
-                securityRow(L("共享 daemon 不提供停止/重启按钮；请使用 CLI 或现有桌面端管理其生命周期，以免中断他人的会话与审批。"))
+                securityRow(L("在「设置 → 诊断」停止或重启本地 daemon 前，请确认进程及其他客户端所受影响。"))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("help-security")
