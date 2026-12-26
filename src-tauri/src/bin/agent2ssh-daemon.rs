@@ -1792,7 +1792,7 @@ async fn health() -> Json<serde_json::Value> {
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
-                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file", remote_workflow::ADVANCED_CAPABILITY],
+                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers"],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -3900,36 +3900,68 @@ async fn terminal_sftp_operation(
 async fn managed_transfer_start(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<terminal_sftp::ManagedTransferBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    terminal_sftp::start_managed(s, auth, body).await
+    terminal_sftp::start_managed(
+        s,
+        auth,
+        body,
+        headers.contains_key(remote_workflow::INSTANCE_HEADER),
+    )
+    .await
 }
 async fn managed_transfer_list(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
 ) -> Json<serde_json::Value> {
-    Json(serde_json::json!({"transfers":s.transfers.list(&auth)}))
+    Json(
+        serde_json::json!({"transfers":s.transfers.list(&auth, headers.contains_key(remote_workflow::INSTANCE_HEADER))}),
+    )
 }
 async fn managed_transfer_status(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    Ok(Json(s.transfers.get(&auth, id)?.snapshot()))
+    Ok(Json(
+        s.transfers
+            .get_managed(
+                &auth,
+                id,
+                headers.contains_key(remote_workflow::INSTANCE_HEADER),
+            )?
+            .snapshot(),
+    ))
 }
 async fn managed_transfer_pause(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    terminal_sftp::pause_managed(&s, &auth, id)
+    terminal_sftp::pause_managed(
+        &s,
+        &auth,
+        id,
+        headers.contains_key(remote_workflow::INSTANCE_HEADER),
+    )
 }
 async fn managed_transfer_resume(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    terminal_sftp::resume_managed(s, auth, id).await
+    terminal_sftp::resume_managed(
+        s,
+        auth,
+        id,
+        headers.contains_key(remote_workflow::INSTANCE_HEADER),
+    )
+    .await
 }
 
 #[derive(Deserialize)]

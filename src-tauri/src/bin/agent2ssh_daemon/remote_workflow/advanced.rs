@@ -7,6 +7,9 @@ pub(super) enum Operation {
     BatchResult,
     Ping,
     LocalExec,
+    TransferStart,
+    TransferRead,
+    TransferControl,
 }
 
 impl Operation {
@@ -16,6 +19,21 @@ impl Operation {
             (&Method::POST, "sftp/batch") => Some(Self::Batch),
             (&Method::POST, "ping") => Some(Self::Ping),
             (&Method::POST, "local-exec") => Some(Self::LocalExec),
+            (&Method::POST, "transfers") => Some(Self::TransferStart),
+            (&Method::GET, "transfers") => Some(Self::TransferRead),
+            (&Method::GET, _) if path.strip_prefix("transfers/").is_some_and(uuid) => {
+                Some(Self::TransferRead)
+            }
+            (&Method::POST, _)
+                if path
+                    .strip_prefix("transfers/")
+                    .and_then(|part| part.split_once('/'))
+                    .is_some_and(|(id, control)| {
+                        uuid(id) && matches!(control, "pause" | "resume")
+                    }) =>
+            {
+                Some(Self::TransferControl)
+            }
             (&Method::GET, _) if path.strip_prefix("sftp/batch/").is_some_and(uuid) => {
                 Some(Self::BatchResult)
             }
@@ -24,8 +42,11 @@ impl Operation {
     }
 
     fn validate(self, body: &mut Value, hosts: &[Value]) -> Result<(), Failure> {
-        if self == Self::BatchResult {
-            if !body.is_null() {
+        if matches!(
+            self,
+            Self::BatchResult | Self::TransferRead | Self::TransferControl
+        ) {
+            if !body.is_null() && body.as_object().is_none_or(|fields| !fields.is_empty()) {
                 return Err(invalid("A receipt lookup does not accept a request body"));
             }
             return Ok(());
@@ -73,7 +94,17 @@ impl Operation {
                 }
                 body["force"] = json!(false);
             }
-            Self::BatchResult => unreachable!(),
+            Self::TransferStart => {
+                if body["operation"] != "exchange" || body.get("local_path").is_some() {
+                    return Err(invalid(
+                        "Remote managed transfers require two SSH endpoints",
+                    ));
+                }
+                select_host(hosts, instruction_field(body, "host")?)?;
+                select_host(hosts, instruction_field(body, "destination_host")?)?;
+                array(body, "expected_routes", 2)?;
+            }
+            Self::BatchResult | Self::TransferRead | Self::TransferControl => unreachable!(),
         }
         body["source"] = json!(SOURCE);
         Ok(())
@@ -151,7 +182,10 @@ pub(super) async fn dispatch(
     }
     let mut body = parse_body(bytes)?;
     let hosts = match operation {
-        Operation::LocalExec | Operation::BatchResult => Vec::new(),
+        Operation::LocalExec
+        | Operation::BatchResult
+        | Operation::TransferRead
+        | Operation::TransferControl => Vec::new(),
         _ => target.hosts(instance).await?,
     };
     operation.validate(&mut body, &hosts)?;

@@ -27,6 +27,7 @@ struct RemoteWorkflowInventory: Decodable, Sendable {
     let hosts: [Host]
     let routes: [Route]
     var nonFile: Bool? = nil
+    var advanced: Bool? = nil
 
     func hostRoutes() throws -> [String: SharedHostRoute] {
         guard Set(hosts.map(\.name)).count == hosts.count else {

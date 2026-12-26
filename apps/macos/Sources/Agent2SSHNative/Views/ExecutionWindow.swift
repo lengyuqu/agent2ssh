@@ -172,6 +172,11 @@ struct ExecutionWindow: View {
             model.sync(hosts: workspace.hosts, groups: workspace.hostGroups)
             model.observeApprovals(workspace.approvals)
         }
+        .task(id: workspace.hostRevision) {
+            if model.sshOnly && model.allowsLocalTarget && !model.localEnvironmentsLoaded {
+                await model.loadLocalEnvironments()
+            }
+        }
         .onChange(of: workspace.hosts) { _, hosts in
             model.sync(hosts: hosts, groups: workspace.hostGroups)
         }
@@ -863,7 +868,7 @@ private struct ExecutionSinglePane: View {
 
     private var advancedFields: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForceField(model: model)
+            if !model.sshOnly || !model.singleTarget.isLocal { ForceField(model: model) }
             HStack(spacing: 12) {
                 LabeledField(L("超时（秒）")) {
                     TextField(L("默认 60"), text: Binding(get: { model.singleTimeoutText },

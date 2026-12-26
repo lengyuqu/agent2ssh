@@ -4541,3 +4541,12 @@
 "高级文件" = "Advanced Files";
 "读取 Base64 文件" = "Read Base64 File";
 "写入 Base64 文件" = "Write Base64 File";
+
+"传输在两个 SSH 主机之间进行。重新打开此服务可查看或继续已提交的传输。" = "Transfers run between two SSH hosts. Reopen this service to view or resume submitted transfers.";
+"无法核对服务返回的传输回执。" = "The transfer receipt could not be verified.";
+"源 SSH 主机" = "Source SSH Host";
+"目标 SSH 主机" = "Destination SSH Host";
+"源 SSH 目录" = "Source SSH Directory";
+"目标 SSH 目录" = "Destination SSH Directory";
+"每行一个文件名" = "One File Name per Line";
+"请选择不同的 SSH 主机、绝对目录和最多 32 个普通文件名。" = "Select two different SSH hosts, absolute directories, and up to 32 regular file names.";

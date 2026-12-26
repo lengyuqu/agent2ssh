@@ -168,6 +168,7 @@ struct ManagedTransferRequest: Encodable, Sendable, Equatable {
     let replace: Bool
     var destinationHost: String? = nil
     var destinationPath: String? = nil
+    var expectedRoutes: [RemoteEditorRoutePayload]? = nil
     let source = "native"
 }
 

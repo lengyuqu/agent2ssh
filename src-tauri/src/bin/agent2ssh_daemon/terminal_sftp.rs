@@ -5,6 +5,7 @@ pub(super) mod client_stream;
 use super::work_receipts::{ReceiptState, Receipts};
 use super::{err, AppState, AuthContext, ErrorBody};
 use agent2ssh::{
+    route_binding::{validate_routes, ExpectedRoute},
     session::resolve_host,
     sftp_transfer::{copy_cancellable, copy_cancellable_with_chunk, upload_chunk_for_server},
     transport::{FileStat, OpenFlags, OpenType, Session, Sftp},
@@ -391,6 +392,34 @@ impl TransferRoutes {
             destination: operation.destination_host().map(identity).transpose()?,
         })
     }
+
+    fn bound(host: &str, destination: &str, expected: &[ExpectedRoute]) -> Result<Self, Failure> {
+        let config = agent2ssh::store::load_config().map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorBody::coded("route_unavailable", error)),
+            )
+        })?;
+        validate_routes(
+            &config,
+            &[host.to_owned(), destination.to_owned()],
+            expected,
+        )
+        .map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded("route_changed", error)),
+            )
+        })?;
+        let identity = |host: &str| {
+            agent2ssh::core::managed_sftp_identity(host, &config)
+                .map_err(|error| err(StatusCode::BAD_REQUEST, error))
+        };
+        Ok(Self {
+            source: identity(host)?,
+            destination: Some(identity(destination)?),
+        })
+    }
 }
 
 fn validate_entry(path: &str) -> Result<()> {
@@ -488,6 +517,7 @@ pub(super) struct TransferRecord {
     operation: Operation,
     transfer: Arc<Transfer>,
     terminal_id: Option<Uuid>,
+    remote: bool,
     started: Instant,
     attempt: u32,
     state: Mutex<TransferFinish>,
@@ -501,6 +531,10 @@ impl TransferRecord {
                 .operation
                 .destination_host()
                 .is_none_or(|host| super::scope_allows_observe_host(auth, host))
+    }
+
+    fn visible_from_remote(&self, auth: &AuthContext) -> bool {
+        self.remote && self.operation.is_exchange() && self.owner == auth.principal
     }
 
     pub(super) fn snapshot(&self) -> Value {
@@ -606,7 +640,10 @@ impl TransferRecord {
 
 pub(super) enum TransferOrigin {
     Terminal(Uuid),
-    Managed(TransferRoutes),
+    Managed {
+        routes: TransferRoutes,
+        remote: bool,
+    },
 }
 
 pub(super) struct TransferRegistry {
@@ -641,9 +678,9 @@ impl TransferRegistry {
     ) -> Result<Arc<TransferRecord>, Failure> {
         let mut records = self.records.lock().unwrap();
         let id = transfer.id;
-        let (terminal_id, expected_routes) = match origin {
-            TransferOrigin::Terminal(id) => (Some(id), None),
-            TransferOrigin::Managed(routes) => (None, Some(routes)),
+        let (terminal_id, expected_routes, remote) = match origin {
+            TransferOrigin::Terminal(id) => (Some(id), None, false),
+            TransferOrigin::Managed { routes, remote } => (None, Some(routes), remote),
         };
         let routes = TransferRoutes::resolve(&host, &operation)?;
         if expected_routes.is_some_and(|expected| expected != routes) {
@@ -664,6 +701,8 @@ impl TransferRegistry {
         let attempt = match records.get(&id) {
             Some(previous) => {
                 if !previous.visible(auth)
+                    || previous.remote != remote
+                    || (remote && previous.owner != auth.principal)
                     || previous.host != host
                     || !previous.operation.same_transfer(&operation)
                 {
@@ -764,6 +803,7 @@ impl TransferRegistry {
             operation,
             transfer,
             terminal_id,
+            remote,
             started: Instant::now(),
             attempt,
             state: Mutex::new(TransferFinish {
@@ -811,13 +851,32 @@ impl TransferRegistry {
         Err(missing_transfer())
     }
 
-    pub(super) fn list(&self, auth: &AuthContext) -> Vec<Value> {
+    pub(super) fn get_managed(
+        &self,
+        auth: &AuthContext,
+        id: Uuid,
+        remote: bool,
+    ) -> Result<Arc<TransferRecord>, Failure> {
+        if !remote {
+            return self.get(auth, id);
+        }
+        self.reap();
+        self.records
+            .lock()
+            .unwrap()
+            .get(&id)
+            .filter(|record| record.visible_from_remote(auth))
+            .cloned()
+            .ok_or_else(missing_transfer)
+    }
+
+    pub(super) fn list(&self, auth: &AuthContext, remote: bool) -> Vec<Value> {
         self.reap();
         self.records
             .lock()
             .unwrap()
             .values()
-            .filter(|record| record.visible(auth))
+            .filter(|record| record.visible(auth) && (!remote || record.visible_from_remote(auth)))
             .map(|record| record.snapshot())
             .collect()
     }
@@ -835,6 +894,7 @@ pub(super) struct ManagedTransferBody {
     #[serde(flatten)]
     operation: Operation,
     source: Option<String>,
+    expected_routes: Option<Vec<ExpectedRoute>>,
 }
 
 pub(super) fn managed_preflight_error((status, mut body): Failure) -> Failure {
@@ -850,6 +910,17 @@ pub(super) async fn start_managed(
     s: AppState,
     auth: AuthContext,
     body: ManagedTransferBody,
+    remote: bool,
+) -> Result<Json<Value>, Failure> {
+    start_managed_on_route(s, auth, body, remote, None).await
+}
+
+async fn start_managed_on_route(
+    s: AppState,
+    auth: AuthContext,
+    body: ManagedTransferBody,
+    remote: bool,
+    resume_routes: Option<TransferRoutes>,
 ) -> Result<Json<Value>, Failure> {
     let operation = body
         .operation
@@ -865,7 +936,28 @@ pub(super) async fn start_managed(
             "choose a different destination host for exchange",
         ));
     }
-    let expected_routes = TransferRoutes::resolve(&host, &operation)?;
+    let expected_routes = if remote {
+        let destination = operation.destination_host().ok_or_else(|| {
+            err(
+                StatusCode::BAD_REQUEST,
+                "Remote managed transfers require two SSH endpoints",
+            )
+        })?;
+        if agent2ssh::types::is_local_host(&host) || agent2ssh::types::is_local_host(destination) {
+            return Err(err(StatusCode::BAD_REQUEST, "Select two SSH hosts"));
+        }
+        if let Some(routes) = resume_routes {
+            routes
+        } else {
+            let expected = body
+                .expected_routes
+                .as_deref()
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Expected both SSH routes"))?;
+            TransferRoutes::bound(&host, destination, expected)?
+        }
+    } else {
+        TransferRoutes::resolve(&host, &operation)?
+    };
     let source = super::source_or_env_for_request(body.source, "daemon")?;
     let pf = super::preflight_guarded_request(
         &s,
@@ -922,7 +1014,10 @@ pub(super) async fn start_managed(
         pf.source.clone(),
         operation.clone(),
         transfer.clone(),
-        TransferOrigin::Managed(expected_routes),
+        TransferOrigin::Managed {
+            routes: expected_routes,
+            remote,
+        },
     );
     let record = match reservation {
         Ok(record) => record,
@@ -1043,7 +1138,8 @@ async fn run_exchange(
     let digest = if let Some(digest) = saved_digest {
         digest
     } else {
-        let (profile, session, sftp) = agent2ssh::core::open_managed_sftp(&record.host, 10).await?;
+        let (profile, session, sftp) =
+            agent2ssh::core::open_bound_managed_sftp(&record.host, 10, record.route).await?;
         ensure!(
             agent2ssh::connection::connection_identity(&profile)? == record.route,
             "exchange source routing changed"
@@ -1096,10 +1192,11 @@ async fn run_exchange(
     *transfer.total.lock().unwrap() = Some(fs::metadata(&local)?.len());
     *transfer.sha256.lock().unwrap() = None;
     check_cancelled(transfer)?;
-    let (profile, session, sftp) = agent2ssh::core::open_managed_sftp(destination_host, 10).await?;
     let route = record
         .destination_route
         .context("missing destination routing identity")?;
+    let (profile, session, sftp) =
+        agent2ssh::core::open_bound_managed_sftp(destination_host, 10, route).await?;
     ensure!(
         agent2ssh::connection::connection_identity(&profile)? == route,
         "exchange destination routing changed"
@@ -1137,8 +1234,9 @@ pub(super) async fn resume_managed(
     s: AppState,
     auth: AuthContext,
     id: Uuid,
+    remote: bool,
 ) -> Result<Json<Value>, Failure> {
-    let record = s.transfers.get(&auth, id)?;
+    let record = s.transfers.get_managed(&auth, id, remote)?;
     if !matches!(
         record.state.lock().unwrap().status,
         TransferStatus::Paused | TransferStatus::Failed
@@ -1148,14 +1246,21 @@ pub(super) async fn resume_managed(
             "only a paused or failed transfer may resume",
         ));
     }
-    start_managed(
+    let routes = TransferRoutes {
+        source: record.route,
+        destination: record.destination_route,
+    };
+    start_managed_on_route(
         s,
         auth,
         ManagedTransferBody {
             host: record.host.clone(),
             operation: record.operation.clone(),
             source: Some(record.source.clone()),
+            expected_routes: None,
         },
+        record.remote,
+        Some(routes),
     )
     .await
 }
@@ -1164,8 +1269,9 @@ pub(super) fn pause_managed(
     s: &AppState,
     auth: &AuthContext,
     id: Uuid,
+    remote: bool,
 ) -> Result<Json<Value>, Failure> {
-    let record = s.transfers.get(auth, id)?;
+    let record = s.transfers.get_managed(auth, id, remote)?;
     if record.state.lock().unwrap().status == TransferStatus::Running {
         record.transfer.cancelled.store(true, Ordering::SeqCst);
     }

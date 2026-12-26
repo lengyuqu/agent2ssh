@@ -610,6 +610,7 @@ final class ExecutionModel {
     func setSingleTarget(_ target: SingleTarget) {
         guard singleTarget != target, !(target.isLocal && !allowsLocalTarget) else { return }
         singleTarget = target
+        if sshOnly && target.isLocal { force = false }
         previousSingleTarget = nil
         if singleRun?.phase.isActive != true { singleRun = nil }
         singleFormError = nil
@@ -1321,13 +1322,18 @@ final class ExecutionModel {
             pingFormError = (error as? ValidationError)?.message ?? error.localizedDescription
             return false
         }
+        let routes = sshOnly ? names.compactMap { sshRoute?($0) } : nil
+        if let routes, routes.count != names.count {
+            pingFormError = L("远程主机路由不可用。请刷新服务并重新选择主机。")
+            return false
+        }
         pingFormError = nil
         pingError = nil
         pingLastHosts = names
         pingResults = [:]
         pingPhase = .running
         pingTask?.cancel()
-        let request = PingRequest(hosts: names, timeoutSecs: timeout)
+        let request = PingRequest(hosts: names, timeoutSecs: timeout, expectedRoutes: routes)
         pingTask = Task { [weak self] in
             await self?.performPing(request: request, names: names)
         }

@@ -685,6 +685,7 @@ pub(super) async fn dispatch(
         return Ok(Json(json!({
             "hosts": hosts, "routes": access["routes"],
             "non_file": target.scope.is_none() && access["non_file"] == true,
+            "advanced": target.scope.is_none() && access["advanced"] == true,
         }))
         .into_response());
     }
