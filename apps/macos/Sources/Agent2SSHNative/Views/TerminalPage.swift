@@ -453,7 +453,9 @@ private struct TerminalTabBar: View {
     private var tools: some View {
         HStack(spacing: 4) {
             splitMenu
-            SnippetMenu(workspace: workspace, pageDisplayed: workspace.tabs.displayed)
+            if workspace.remoteServiceName == nil {
+                SnippetMenu(workspace: workspace, pageDisplayed: workspace.tabs.displayed)
+            }
             filesButton
             Button(L("命令块"), systemImage: "square.stack") {
                 workspace.terminal?.openCommandPanel(.blocks)
@@ -473,15 +475,17 @@ private struct TerminalTabBar: View {
                 Divider()
                 // PM17: one command to several already-connected terminals.
                 // A sheet, not a resident toolbar, and not a keyboard mode.
-                Button(L("广播到已连接终端…"), systemImage: "antenna.radiowaves.left.and.right") {
-                    workspace.openBroadcast()
+                if workspace.remoteServiceName == nil {
+                    Button(L("广播到已连接终端…"), systemImage: "antenna.radiowaves.left.and.right") {
+                        workspace.openBroadcast()
+                    }
+                    .disabled(workspace.broadcastCandidates().count < 2)
+                    .help(workspace.broadcastCandidates().count < 2
+                          ? L("至少需要两个已连接的终端")
+                          : L("向多个已连接的终端各发送一条命令"))
+                    .accessibilityIdentifier("open-broadcast")
+                    Divider()
                 }
-                .disabled(workspace.broadcastCandidates().count < 2)
-                .help(workspace.broadcastCandidates().count < 2
-                      ? L("至少需要两个已连接的终端")
-                      : L("向多个已连接的终端各发送一条命令"))
-                .accessibilityIdentifier("open-broadcast")
-                Divider()
                 ForEach(workspace.tabs.tabs) { tab in
                     Button {
                         workspace.selectTab(tab)

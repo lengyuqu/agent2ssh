@@ -310,15 +310,17 @@ struct SharedTasksView: View {
             do {
                 try await workspace.verifySharedHostRoutes(submission.routes, revision: revision)
                 switch submission {
-                case let .single(original, id, _, _):
+                case let .single(original, id, _, route):
                     var request = original
                     request.requestId = id.uuidString
+                    if workspace.remoteServiceName != nil { request.expectedRoute = RemoteEditorRoutePayload(route: route) }
                     let row = try await workspace.sharedPost(SharedTask.self, "/tasks",
                         capability: "exec.tasks", revision: revision, body: request)
                     if workspace.hostRevision == revision { selected = row.id }
-                case let .batch(original, id, _, _):
+                case let .batch(original, id, _, routes):
                     var request = original
                     request.requestId = id.uuidString
+                    if workspace.remoteServiceName != nil { request.expectedRoutes = routes.map(RemoteEditorRoutePayload.init) }
                     let report = try await workspace.sharedPost(SharedMultiTaskResult.self, "/tasks/multi",
                         capability: "exec.multi_tasks", revision: revision, body: request)
                     if workspace.hostRevision == revision {

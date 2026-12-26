@@ -143,7 +143,7 @@ struct DaemonSettings: Sendable {
     }
 }
 
-struct Health: Decodable {
+struct Health: Decodable, Sendable {
     let ok: Bool
     let version: String
     let pid: Int
@@ -214,13 +214,41 @@ actor Daemon {
         return major == 0 && minor >= minimumMinorForMajorZero
     }
     private let settings: DaemonSettings
+    nonisolated let remoteWorkflow: RemoteWorkflowRoute?
     private let http = Daemon.session(requestTimeout: 8)
     private let events = Daemon.session(requestTimeout: 60)
     private var discovery: Task<Health, any Error>?
     private var lastCredentials: (health: Health, token: String)?
     private var credentials: (health: Health, token: String)?
 
-    init(settings: DaemonSettings) { self.settings = settings }
+    init(settings: DaemonSettings) {
+        self.settings = settings
+        self.remoteWorkflow = nil
+    }
+
+    private init(settings: DaemonSettings, route: RemoteWorkflowRoute, health: Health, localToken: String) {
+        self.settings = settings
+        self.remoteWorkflow = route
+        let binding = (health: health, token: localToken)
+        self.credentials = binding
+        self.lastCredentials = binding
+    }
+
+    func bindRemoteWorkflow(alias: String, registry: String, revision: UUID) async throws
+        -> (Daemon, RemoteWorkflowBinding) {
+        guard remoteWorkflow == nil else { throw Self.bindingChanged }
+        let response = try await post(RemoteWorkflowBinding.self, "/remote-workflow/bind",
+                                      body: RemoteWorkflowSelection(alias: alias, registry: registry),
+                                      revision: revision, timeout: 16)
+        try requireRevision(revision)
+        guard let token = credentials?.token, let instance = response.health.instanceId,
+              let id = UUID(uuidString: instance), response.health.ok,
+              Self.isCompatibleVersion(response.health.version) else { throw Self.bindingChanged }
+        var binding = response
+        binding.health.revision = UUID()
+        let route = RemoteWorkflowRoute(alias: alias, registry: registry, instance: id)
+        return (Daemon(settings: settings, route: route, health: binding.health, localToken: token), binding)
+    }
 
     static func session(requestTimeout: TimeInterval, resourceTimeout: TimeInterval = 7 * 24 * 3600) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
@@ -236,6 +264,7 @@ actor Daemon {
     }
 
     func prepare(allowStart: Bool = false) async throws -> Health {
+        guard remoteWorkflow == nil else { throw Self.bindingChanged }
         if let discovery { return try await discovery.value }
         let task = Task {
             defer { discovery = nil }
@@ -331,6 +360,7 @@ actor Daemon {
 
     @discardableResult
     private func runCLI(_ arguments: [String], confirmedConfig: String? = nil) async throws -> Data {
+        guard remoteWorkflow == nil else { throw Self.bindingChanged }
         let settings = settings
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -432,7 +462,7 @@ actor Daemon {
 
     private func request(_ path: String, token: String? = nil) -> URLRequest {
         // Each non-literal segment is encoded before assembly.
-        let url = URL(string: settings.baseURL.absoluteString + path)!
+        let url = URL(string: settings.baseURL.absoluteString + (remoteWorkflow?.prefix ?? "") + path)!
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue(UUID().uuidString, forHTTPHeaderField: "X-Agent2SSH-Trace-Id")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -506,7 +536,7 @@ actor Daemon {
         let expected = revision ?? credentials?.health.revision
         do {
             return try await read(type, path, query: query, revision: expected, timeout: timeout)
-        } catch let error as DaemonError where error.status == 401 {
+        } catch let error as DaemonError where error.status == 401 && remoteWorkflow == nil {
             let health = try await prepare()
             if expected != health.revision { throw Self.bindingChanged }
             return try await read(type, path, query: query, revision: expected, timeout: timeout)
@@ -531,6 +561,7 @@ actor Daemon {
         guard let token = credentials?.token else {
             throw DaemonError(message: "Waiting for the daemon.")
         }
+        guard remoteWorkflow == nil else { throw Self.bindingChanged }
         let baseURL = settings.baseURL
         let trace = UUID().uuidString
         let raw = try await Task.detached(priority: .userInitiated) {

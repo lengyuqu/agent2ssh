@@ -4059,3 +4059,27 @@
 "附有已匹配的 macOS 崩溃证据" = "Includes matched macOS crash evidence";
 "附有上次运行中断摘要" = "Includes a summary of the previous interruption";
 "附有本机统计计数" = "Includes local statistics counts";
+
+/* Remote daemon workflow */
+"切换服务…" = "Switch service…";
+"切换服务" = "Switch service";
+"返回本机" = "Return to local";
+"远程服务 · %@" = "Remote service · %@";
+"远程服务不可用" = "Remote service unavailable";
+"本地 daemon 需要更新后才能连接远程工作流。" = "Update the local daemon to connect to remote workflows.";
+"此远程 daemon 版本不支持实例绑定。可在设置中使用现有单机代执行。" = "This remote daemon version cannot bind workflow requests to an instance. Single-host delegated execution remains available in Settings.";
+"远程服务登记已变化。请刷新服务列表并重新选择。" = "The remote registration has changed. Refresh the list and select the service again.";
+"远程服务身份已变化。请重新选择。" = "The remote daemon instance changed. Select the service again.";
+"已失去与所选远程服务的连接。已提交操作可能仍在运行，请查该服务的任务和目标。" = "Lost the connection to the selected remote service. Submitted work may still be running. Check tasks and targets on that service.";
+"此服务的命令范围允许受控执行。交互终端需要允许交互的登记及令牌。" = "The command scope allows controlled execution. Interactive terminals require a registration and credential that allow interactive access.";
+"远程文件传输需要重新选择本机文件。" = "Select the local file again to transfer it through the remote service.";
+"远程服务未确认文件字节。请核对原位置。" = "The remote service did not confirm the file bytes. Check the original location.";
+"本机目标文件已变化。请刷新文件列表。" = "The local destination file changed. Refresh the file list.";
+"只能向远程服务上传本机普通文件。" = "Select a regular local file to upload to the remote service.";
+"通过远程服务传输时，每个文件最多 16 MiB。" = "Each file transferred through a remote service can be up to 16 MiB.";
+"执行命令 · %@" = "Execute commands · %@";
+"审批由所选远程服务处理。断线或关闭窗口后，请到该服务核对结果。" = "The selected remote service handles approvals. If the connection drops or you close this window, verify the outcome on that service.";
+"已提交的任务可能继续运行。请在原服务核对任务和文件。" = "Submitted tasks may continue running. Check tasks and files on their original service.";
+"远程主机路由不可用。请刷新服务并重新选择主机。" = "The remote SSH route is unavailable. Refresh the service and select the host again.";
+"远程服务主机别名重复。请在该服务核对主机配置。" = "The remote service returned duplicate host aliases. Check the host configuration on that service.";
+"本机源文件已变化。请重新选择上传。" = "The local source file changed. Select it again to upload.";

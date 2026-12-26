@@ -17,6 +17,7 @@ struct ExecutionRequest: Encodable, Equatable, Sendable {
     /// the honest label for this app.
     var source: String? = "native"
     var requestId: String? = nil
+    var expectedRoute: RemoteEditorRoutePayload? = nil
 }
 
 struct ExecutionStrategy: Encodable, Equatable, Sendable {
@@ -43,6 +44,7 @@ struct ExecMultiRequest: Encodable, Equatable, Sendable {
     var requestId: String? = nil
     var strictPreflight: Bool? = nil
     var grouped: Bool? = nil
+    var expectedRoutes: [RemoteEditorRoutePayload]? = nil
     // No stdin / maxOutputBytes / sideEffect: /exec-multi does not read them.
 }
 

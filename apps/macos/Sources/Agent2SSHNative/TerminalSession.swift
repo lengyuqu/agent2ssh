@@ -213,7 +213,8 @@ final class TerminalSession: Identifiable {
                 // The capabilities travel with the attachment so a preview or a
                 // resume is always gated by the instance that will answer it.
                 files.bind(TerminalFileAPI(daemon: daemon, revision: revision, terminal: id,
-                                           capabilities: capabilities))
+                                           capabilities: capabilities,
+                                           remoteHost: daemon.remoteWorkflow == nil ? nil : host))
             }
             recordingId = control.recordingId
             fingerprintSha256 = control.fingerprintSha256
