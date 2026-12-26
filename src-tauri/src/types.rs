@@ -890,7 +890,13 @@ impl SftpOperationError {
             _ if self.reason.contains("remote file content conflict:")
                 || self
                     .reason
-                    .contains("remote file creation or replacement conflict:") =>
+                    .contains("remote file creation or replacement conflict:")
+                || self
+                    .reason
+                    .contains("remote file permissions changed before replacement")
+                || self
+                    .reason
+                    .contains("remote file metadata changed before reading:") =>
             {
                 "sftp_conflict"
             }

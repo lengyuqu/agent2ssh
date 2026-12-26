@@ -7,6 +7,7 @@ import Observation
 enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     var id: String { rawValue }
     case appearance
+    case lifecycle
     case diagnostics
     case snippets
     case configSync
@@ -176,6 +177,9 @@ final class Workspace {
     let tabs = TerminalTabs()
     @ObservationIgnored let execution = ExecutionCoordinator()
     @ObservationIgnored let sharedFiles = SharedFileWindows()
+    /// F27: remote text editor drafts owned by Workspace, so pane switches,
+    /// collapsed drawers and main-window hiding never drop unsaved drafts.
+    @ObservationIgnored let remoteEditors = RemoteEditorStore()
     @ObservationIgnored let managedFileBatches = ManagedFileBatches()
     /// The single Playbooks window (PM14). One coordinator, so the menu, a host's
     /// context menu and any future entry point all focus the same window instead
@@ -244,6 +248,7 @@ final class Workspace {
         self.daemon = daemon
         self.broadcast = broadcast
         execution.attach(self)
+        remoteEditors.attach(self)
         playbooks.attach(self)
         topology.attach(self)
         recordingPlayer.attach(self)
@@ -256,6 +261,7 @@ final class Workspace {
             }
             return try await self.redactClipboard(text)
         }
+        containers.bindLauncher(ContainerTerminalLauncher.forBundle())
     }
 
     /// Test/render seeding for the read-only overview and topology models.
@@ -417,6 +423,7 @@ final class Workspace {
         execution.shutdown()
         managedFileBatches.stopScheduling()
         sharedFiles.shutdown()
+        remoteEditors.shutdown()
         recordingPlayer.shutdown()
         recordings.reset()
         containers.reset()

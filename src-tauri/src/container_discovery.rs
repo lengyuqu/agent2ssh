@@ -76,7 +76,7 @@ impl ContainerPlatform {
 }
 
 /// A discovered container/pod that can be used as an exec target.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainerDiscoveryTarget {
     /// Unique ID (e.g. `docker_exec:default:abc123` or `wslc_exec:local:abc123`).
     pub id: String,
@@ -102,6 +102,14 @@ pub struct ContainerDiscoveryTarget {
     pub exec_binary: String,
     /// For Kubernetes: the namespace. None for local runtimes.
     pub namespace: Option<String>,
+    /// Opaque instance identity for targets whose name/id can be reused by a
+    /// recreated resource: Kubernetes `metadata.uid` (changes when a same-name
+    /// pod is recreated) and Apple container `configuration.creationDate`
+    /// (Apple names *are* ids, so a same-name replacement keeps the target id).
+    /// Absent for Docker/wslc, whose immutable container id is already in the
+    /// target id, and omitted from older payloads.
+    #[serde(default)]
+    pub instance_id: Option<String>,
 }
 
 impl ContainerDiscoveryTarget {
@@ -123,6 +131,7 @@ struct LocalContainerRow {
     name: String,
     image: String,
     status: String,
+    instance_id: Option<String>,
 }
 
 /// Read a string (or number) at a JSON path. Returns `None` for missing keys,
@@ -164,6 +173,7 @@ fn row_from_json(value: &Value, runtime: ContainerRuntime) -> Option<LocalContai
                 name,
                 image,
                 status,
+                instance_id: None,
             })
         }
         ContainerRuntime::Apple => {
@@ -179,12 +189,18 @@ fn row_from_json(value: &Value, runtime: ContainerRuntime) -> Option<LocalContai
             .unwrap_or_default();
             let status = str_first(value, &[&["status", "state"], &["state"], &["status"]])
                 .unwrap_or_default();
+            // Apple's container id is its name, so a same-name replacement
+            // keeps the same id. creationDate distinguishes the instances
+            // (stable across stop/start, new for each create).
+            let instance_id = str_at(value, &["configuration", "creationDate"])
+                .filter(|value| !value.trim().is_empty());
             Some(LocalContainerRow {
                 id: id.clone(),
                 // Apple containers have no separate name field: the id is the name.
                 name: id,
                 image,
                 status,
+                instance_id,
             })
         }
     }
@@ -260,6 +276,7 @@ fn targets_from_rows(
             exec_args: runtime.exec_args(&row.id, CONTAINER_SHELL),
             exec_binary: binary_display.clone(),
             namespace: None,
+            instance_id: row.instance_id.clone(),
         })
         .collect()
 }
@@ -284,6 +301,8 @@ struct K8sPod {
 struct K8sPodMeta {
     name: String,
     namespace: String,
+    #[serde(default)]
+    uid: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -839,6 +858,7 @@ fn discover_k8s_targets(binary: &std::path::Path) -> Result<Vec<ContainerDiscove
                     },
                     exec_binary: binary.display().to_string(),
                     namespace: namespace.clone(),
+                    instance_id: pod.metadata.uid.clone(),
                 };
                 targets.push(target);
             }
@@ -1059,6 +1079,7 @@ mod tests {
             exec_args: vec!["exec".into()],
             exec_binary: "docker".into(),
             namespace: None,
+            instance_id: None,
         }
     }
 
@@ -1173,6 +1194,7 @@ mod tests {
                 name: "web-server".into(),
                 image: "nginx:latest".into(),
                 status: "Up 2 hours".into(),
+                instance_id: None,
             }]
         );
     }
@@ -1195,6 +1217,7 @@ mod tests {
                 // `Status` ("Created") wins over `State` ("created"): it is the
                 // field the UI shows for Docker too.
                 status: "Created".into(),
+                instance_id: None,
             }]
         );
     }
@@ -1244,6 +1267,7 @@ mod tests {
                 name: "a1b2c3d4-0000-4000-8000-000000000001".into(),
                 image: "docker.io/library/alpine:latest".into(),
                 status: "running".into(),
+                instance_id: Some("2026-09-25T07:00:00Z".into()),
             }]
         );
     }
@@ -1294,6 +1318,7 @@ mod tests {
             name: "a2s-probe".into(),
             image: "alpine:latest".into(),
             status: "Created".into(),
+            instance_id: None,
         }];
         let binary = Path::new("/usr/bin/wslc");
 
@@ -1328,6 +1353,7 @@ mod tests {
             name: "same-id".into(),
             image: String::new(),
             status: String::new(),
+            instance_id: None,
         }];
         let ids: Vec<String> = ContainerRuntime::ALL
             .iter()

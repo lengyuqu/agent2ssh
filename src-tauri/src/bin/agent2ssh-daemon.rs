@@ -1756,7 +1756,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
@@ -3863,6 +3863,11 @@ struct SftpContentBody<T> {
     request: T,
     #[serde(default)]
     source: Option<String>,
+    /// Public route expectation for /sftp/read and /sftp/write when health
+    /// declares `sftp.content.bound_route`. Validated before and after approval
+    /// so an alias re-pointed during approval cannot redirect the file I/O.
+    #[serde(default)]
+    expected_route: Option<agent2ssh::route_binding::ExpectedRoute>,
 }
 async fn sftp_batch_start(
     State(s): State<AppState>,
@@ -3940,6 +3945,31 @@ async fn sftp_read_content(
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let req = body.request;
     let command = format!("sftp read {}", req.path);
+    if let Some(expected) = &body.expected_route {
+        let config = agent2ssh::store::load_config().map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorBody::coded(
+                    "route_unavailable",
+                    format!("could not load host configuration: {error:#}"),
+                )),
+            )
+        })?;
+        agent2ssh::route_binding::validate_routes(
+            &config,
+            std::slice::from_ref(&req.host),
+            std::slice::from_ref(expected),
+        )
+        .map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded(
+                    "route_changed",
+                    format!("target route does not match expected_route: {error:#}"),
+                )),
+            )
+        })?;
+    }
     let pf = preflight_guarded_request(
         &s,
         &auth,
@@ -3953,6 +3983,59 @@ async fn sftp_read_content(
         None,
     )
     .await?;
+    if let Some(expected) = body.expected_route {
+        let config = match agent2ssh::store::load_config() {
+            Ok(config) => config,
+            Err(error) => {
+                let reason = format!(
+                    "route configuration unavailable after authorization; no file operation dispatched: {error:#}"
+                );
+                append_operation_audit(
+                    &pf.source,
+                    &req.host,
+                    &command,
+                    pf.risk,
+                    None,
+                    0,
+                    Some(&reason),
+                );
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorBody::coded("route_unavailable", reason)),
+                ));
+            }
+        };
+        if let Err(error) = agent2ssh::route_binding::validate_routes(
+            &config,
+            std::slice::from_ref(&req.host),
+            std::slice::from_ref(&expected),
+        ) {
+            let reason = format!(
+                "route_changed: target route changed after authorization; no file operation dispatched ({error:#})"
+            );
+            append_operation_audit(
+                &pf.source,
+                &req.host,
+                &command,
+                pf.risk,
+                None,
+                0,
+                Some(&reason),
+            );
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded("route_changed", reason)),
+            ));
+        }
+        return agent2ssh::core::sftp_read_content_core_with_snapshot(
+            req,
+            Some(pf.source),
+            std::sync::Arc::new(config),
+        )
+        .await
+        .map(Json)
+        .map_err(sftp_err);
+    }
     sftp_read_content_core(req, Some(pf.source))
         .await
         .map(Json)
@@ -3967,6 +4050,31 @@ async fn sftp_write_content(
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let req = body.request;
     let command = format!("sftp write {}", req.path);
+    if let Some(expected) = &body.expected_route {
+        let config = agent2ssh::store::load_config().map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorBody::coded(
+                    "route_unavailable",
+                    format!("could not load host configuration: {error:#}"),
+                )),
+            )
+        })?;
+        agent2ssh::route_binding::validate_routes(
+            &config,
+            std::slice::from_ref(&req.host),
+            std::slice::from_ref(expected),
+        )
+        .map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded(
+                    "route_changed",
+                    format!("target route does not match expected_route: {error:#}"),
+                )),
+            )
+        })?;
+    }
     let pf = preflight_guarded_request(
         &s,
         &auth,
@@ -3980,6 +4088,59 @@ async fn sftp_write_content(
         None,
     )
     .await?;
+    if let Some(expected) = body.expected_route {
+        let config = match agent2ssh::store::load_config() {
+            Ok(config) => config,
+            Err(error) => {
+                let reason = format!(
+                    "route configuration unavailable after authorization; no file operation dispatched: {error:#}"
+                );
+                append_operation_audit(
+                    &pf.source,
+                    &req.host,
+                    &command,
+                    pf.risk,
+                    None,
+                    0,
+                    Some(&reason),
+                );
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorBody::coded("route_unavailable", reason)),
+                ));
+            }
+        };
+        if let Err(error) = agent2ssh::route_binding::validate_routes(
+            &config,
+            std::slice::from_ref(&req.host),
+            std::slice::from_ref(&expected),
+        ) {
+            let reason = format!(
+                "route_changed: target route changed after authorization; no file operation dispatched ({error:#})"
+            );
+            append_operation_audit(
+                &pf.source,
+                &req.host,
+                &command,
+                pf.risk,
+                None,
+                0,
+                Some(&reason),
+            );
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ErrorBody::coded("route_changed", reason)),
+            ));
+        }
+        return agent2ssh::core::sftp_write_content_core_with_snapshot(
+            req,
+            Some(pf.source),
+            std::sync::Arc::new(config),
+        )
+        .await
+        .map(Json)
+        .map_err(sftp_err);
+    }
     sftp_write_content_core(req, Some(pf.source))
         .await
         .map(Json)
@@ -10758,6 +10919,7 @@ denied_commands = ["rm *"]
                 "netcatty.import",
                 "sftp.terminal.read",
                 "sftp.terminal.resume",
+                "sftp.content.bound_route",
                 "webhook.test",
                 "webhook.status",
             ] {

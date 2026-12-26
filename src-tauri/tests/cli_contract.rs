@@ -1169,3 +1169,196 @@ async fn exec_help_documents_the_exit_status_and_the_new_flags() {
         assert!(root.contains(line), "root --help lacks {line:?}:\n{root}");
     }
 }
+
+// ── F43: verified container terminal open ──────────────────────────────────
+
+/// `containers --help` must advertise the open entry point alongside the
+/// discovery commands.
+#[tokio::test]
+async fn f43_containers_help_lists_open() {
+    let (stdout, _stderr, code) = run_cli(&["containers", "--help"]).await;
+    assert_eq!(code, Some(0));
+    assert!(
+        stdout.contains("open"),
+        "containers help lacks 'open':\n{stdout}"
+    );
+}
+
+/// The open command takes the captured identity and argv as explicit flags.
+#[tokio::test]
+async fn f43_containers_open_help_exposes_identity_and_argv_flags() {
+    let (stdout, _stderr, code) = run_cli(&["containers", "open", "--help"]).await;
+    assert_eq!(code, Some(0));
+    for flag in [
+        "--platform",
+        "--context",
+        "--target-id",
+        "--container-id",
+        "--namespace",
+        "--instance-id",
+        "--exec-binary",
+        "--exec-arg",
+        "--json",
+    ] {
+        assert!(
+            stdout.contains(flag),
+            "containers open --help lacks {flag:?}:\n{stdout}"
+        );
+    }
+}
+
+/// A Kubernetes request without its exact namespace is refused before any
+/// runtime probe or terminal request, with a protocol JSON result and exit 1.
+#[tokio::test]
+async fn f43_containers_open_k8s_without_namespace_is_invalid_target() {
+    let dir = unique_temp_dir("containers-open-k8s-ns");
+    let (stdout, stderr, code) = run_cli_in_dir(
+        &dir,
+        &[
+            "containers",
+            "open",
+            "--platform",
+            "k8s",
+            "--context",
+            "prod",
+            "--target-id",
+            "kubectl_exec:prod:payments:api-7f9c:app",
+            "--container-id",
+            "api-7f9c",
+            "--exec-binary",
+            "/usr/local/bin/kubectl",
+            "--exec-arg=exec",
+            "--exec-arg=-it",
+            "--exec-arg=api-7f9c",
+            "--exec-arg=-c",
+            "--exec-arg=app",
+            "--exec-arg=--",
+            "--exec-arg=/bin/sh",
+            "--json",
+        ],
+    )
+    .await;
+    assert_eq!(code, Some(1), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout).expect("invalid-target output must be JSON");
+    assert_eq!(parsed["protocol"], 1);
+    assert_eq!(parsed["ok"], false);
+    assert_eq!(parsed["code"], "invalid_target");
+    assert!(
+        parsed["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("namespace"),
+        "message must explain the missing namespace: {parsed}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stale/nonexistent target never reaches launch: the command returns a
+/// protocol-1 refusal JSON and exit 1 regardless of which runtimes exist.
+#[tokio::test]
+async fn f43_containers_open_stale_docker_target_refuses_with_json() {
+    let dir = unique_temp_dir("containers-open-stale");
+    let (stdout, stderr, code) = run_cli_in_dir(
+        &dir,
+        &[
+            "containers",
+            "open",
+            "--platform",
+            "docker",
+            "--context",
+            "local",
+            "--target-id",
+            "docker_exec:local:a2s-f43-nonexistent-container",
+            "--container-id",
+            "a2s-f43-nonexistent-container",
+            "--exec-binary",
+            "/usr/local/bin/docker",
+            "--exec-arg=exec",
+            "--exec-arg=-it",
+            "--exec-arg=a2s-f43-nonexistent-container",
+            "--exec-arg=/bin/sh",
+            "--json",
+        ],
+    )
+    .await;
+    assert_eq!(code, Some(1), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout).expect("refusal output must be JSON");
+    assert_eq!(parsed["protocol"], 1);
+    assert_eq!(parsed["ok"], false);
+    let refusal = parsed["code"].as_str().unwrap_or_default();
+    assert!(
+        matches!(
+            refusal,
+            "runtime_unavailable" | "target_missing" | "target_not_running" | "target_changed"
+        ),
+        "unexpected refusal code {refusal}: {parsed}"
+    );
+    assert_ne!(refusal, "launch_requested");
+    assert_ne!(parsed["ok"], true);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Hyphen-leading exec argv elements (flags such as `--context`, `-it`, `--`)
+/// parse verbatim; a valid flag shape must not fail as a clap usage error.
+#[tokio::test]
+async fn f43_containers_open_preserves_hyphenated_exec_args() {
+    let dir = unique_temp_dir("containers-open-argv");
+    let (stdout, stderr, code) = run_cli_in_dir(
+        &dir,
+        &[
+            "containers",
+            "open",
+            "--platform",
+            "k8s",
+            "--context",
+            "prod",
+            "--target-id",
+            "kubectl_exec:prod:payments:api-7f9c:app",
+            "--container-id",
+            "api-7f9c",
+            "--namespace",
+            "payments",
+            "--instance-id",
+            "00000000-0000-0000-0000-000000000000",
+            "--exec-binary",
+            "/usr/local/bin/kubectl",
+            "--exec-arg=--context",
+            "--exec-arg=prod",
+            "--exec-arg=exec",
+            "--exec-arg=-n",
+            "--exec-arg=payments",
+            "--exec-arg=-it",
+            "--exec-arg=api-7f9c",
+            "--exec-arg=-c",
+            "--exec-arg=app",
+            "--exec-arg=--",
+            "--exec-arg=/bin/sh",
+            "--json",
+        ],
+    )
+    .await;
+    assert_eq!(
+        code,
+        Some(1),
+        "must be a runtime/target refusal, not a clap parse error; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout).expect("parsed argv request must emit protocol JSON");
+    assert_eq!(parsed["protocol"], 1);
+    assert_eq!(parsed["ok"], false);
+    let refusal = parsed["code"].as_str().unwrap_or_default();
+    assert!(
+        matches!(
+            refusal,
+            "runtime_unavailable" | "target_missing" | "target_not_running" | "target_changed"
+        ),
+        "unexpected refusal code {refusal}: {parsed}"
+    );
+    assert!(
+        stderr.trim().is_empty(),
+        "structured refusals stay on stdout; stderr:\n{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

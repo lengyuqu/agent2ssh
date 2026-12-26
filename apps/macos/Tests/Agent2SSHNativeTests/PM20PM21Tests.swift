@@ -165,7 +165,7 @@ private func containerTarget(_ id: String = "docker_exec:local:run111",
     ContainerDiscoveryTarget(id: id, platform: "docker", context: "local",
                              containerId: "run111", containerName: name, image: image,
                              status: status, execArgs: args, execBinary: binary,
-                             namespace: nil)
+                             namespace: nil, instanceId: nil)
 }
 
 private func jsonl(_ lines: [String]) -> String { lines.joined(separator: "\n") }

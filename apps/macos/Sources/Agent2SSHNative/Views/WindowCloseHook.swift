@@ -8,10 +8,14 @@ struct CloseProtectionSummary: Equatable, Sendable {
     let broadcastInFlight: Bool
     let executionInFlight: Bool
     let playbookDirty: Bool
+    /// F27: unsaved remote text drafts (unconfirmed saves stay dirty too).
+    var editorDirtyDrafts: Int = 0
+    /// F27: remote text writes currently in flight. Closing/quitting warns once.
+    var editorSaving: Int = 0
 
     var needsConfirmation: Bool {
         !sessionTitles.isEmpty || activeTransfers > 0 || broadcastInFlight
-            || executionInFlight || playbookDirty
+            || executionInFlight || playbookDirty || editorDirtyDrafts > 0 || editorSaving > 0
     }
 }
 
@@ -26,7 +30,9 @@ enum TerminalClosePrompt {
             activeTransfers: live.filter { $0.files.transferring }.count,
             broadcastInFlight: workspace.broadcast.phase == .submitting,
             executionInFlight: (model?.singleBusy == true) || (model?.batchBusy == true),
-            playbookDirty: workspace.playbooks.store?.hasUnsavedChanges == true)
+            playbookDirty: workspace.playbooks.store?.hasUnsavedChanges == true,
+            editorDirtyDrafts: workspace.remoteEditors.dirtyDraftCount,
+            editorSaving: workspace.remoteEditors.savingDraftCount)
     }
 
     static func message(for summary: CloseProtectionSummary, quitting: Bool) -> (title: String, detail: String) {
@@ -57,6 +63,12 @@ enum TerminalClosePrompt {
         }
         if summary.playbookDirty {
             lines.append(L("\nPlaybooks 编辑器中有未保存的草稿，关闭后将丢失。"))
+        }
+        if summary.editorSaving > 0 {
+            lines.append(L("\n有 \(summary.editorSaving) 个远程文件正在保存，关闭或退出可能中断写入并导致结果待确认。"))
+        }
+        if summary.editorDirtyDrafts > 0 {
+            lines.append(L("\n远程文件编辑器中有 \(summary.editorDirtyDrafts) 份未保存草稿，关闭后将丢失。"))
         }
         return (title, lines.joined())
     }
@@ -98,13 +110,14 @@ enum TerminalClosePrompt {
 }
 
 struct WindowCloseHook: NSViewRepresentable {
-    let workspace: Workspace
+    let lifecycle: AppLifecycle
 
     @MainActor static func handleCommandW(workspace: Workspace) -> Bool {
         if workspace.isCommandPaletteOpen {
             workspace.dismissCommandPalette?()
             return true
         }
+        if workspace.remoteEditors.closeActiveFromShortcut() { return true }
         if workspace.tabs.displayed, let active = workspace.terminal {
             workspace.requestClosePane(active)
             return true
@@ -112,7 +125,7 @@ struct WindowCloseHook: NSViewRepresentable {
         return false
     }
 
-    func makeNSView(context: Context) -> CloseView { CloseView(workspace: workspace) }
+    func makeNSView(context: Context) -> CloseView { CloseView(lifecycle: lifecycle) }
     func updateNSView(_ nsView: CloseView, context: Context) {}
 
     @MainActor
@@ -120,8 +133,8 @@ struct WindowCloseHook: NSViewRepresentable {
         private let hook: CloseDelegate
         private weak var attachedWindow: NSWindow?
 
-        init(workspace: Workspace) {
-            hook = CloseDelegate(workspace: workspace)
+        init(lifecycle: AppLifecycle) {
+            hook = CloseDelegate(lifecycle: lifecycle)
             super.init(frame: .zero)
         }
 
@@ -133,6 +146,7 @@ struct WindowCloseHook: NSViewRepresentable {
             attachedWindow = window
             hook.original = window?.delegate
             window?.delegate = hook
+            if let window { hook.lifecycle.registerMainWindow(window) }
         }
     }
 
@@ -140,21 +154,21 @@ struct WindowCloseHook: NSViewRepresentable {
     private final class CloseDelegate: NSObject, NSWindowDelegate {
         // AppKit sets this delegate and forwards its optional methods on the main thread.
         nonisolated(unsafe) weak var original: (any NSWindowDelegate)?
-        private let workspace: Workspace
+        let lifecycle: AppLifecycle
 
-        init(workspace: Workspace) { self.workspace = workspace }
+        init(lifecycle: AppLifecycle) { self.lifecycle = lifecycle }
 
         func windowShouldClose(_ window: NSWindow) -> Bool {
             if let event = NSApp.currentEvent, event.type == .keyDown,
                event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
                event.charactersIgnoringModifiers == "w",
-               WindowCloseHook.handleCommandW(workspace: workspace) {
+               WindowCloseHook.handleCommandW(workspace: lifecycle.workspace) {
                 return false
             }
-            guard TerminalClosePrompt.confirm(workspace, quitting: false),
-                  original?.windowShouldClose?(window) ?? true else { return false }
-            workspace.tabs.endAll()
-            return true
+            if original?.windowShouldClose?(window) ?? true {
+                lifecycle.closeMainWindow(window)
+            }
+            return false
         }
 
         override func responds(to selector: Selector!) -> Bool {
