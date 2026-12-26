@@ -20,6 +20,9 @@ use agent2ssh::remote::{
 
 use super::{err, require_admin, AppState, AuthContext, ErrorBody, APPROVAL_INSTANCE};
 
+#[path = "remote_workflow/non_file.rs"]
+mod non_file;
+
 const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
 const HOST_HEADER: &str = "x-agent2ssh-workflow-host";
 const SOURCE: &str = "native-remote";
@@ -242,6 +245,7 @@ pub(super) async fn access(
         "terminal": !command_limited(&auth.scope),
         "files": auth.scope.is_none(),
         "routes": routes,
+        "non_file": auth.scope.is_none(),
     })))
 }
 
@@ -290,6 +294,8 @@ pub(super) async fn bind(
         "routes": permissions["routes"],
         "terminal": !command_limited(&target.scope) && permissions["terminal"] == true,
         "files": permissions["files"] == true && has_capability(&health, "sftp.terminal"),
+        "non_file": target.scope.is_none() && permissions["non_file"] == true
+            && has_capability(&health, "remote.workflow.non_file"),
     })))
 }
 
@@ -312,6 +318,18 @@ pub(super) async fn require_binding(
             .and_then(|raw| Uuid::parse_str(raw).ok());
         if expected != Some(*APPROVAL_INSTANCE) {
             return binding_changed().into_response();
+        }
+        if non_file::Operation::parse(
+            request.method(),
+            request.uri().path().trim_start_matches('/'),
+        )
+        .is_some()
+        {
+            if let Some(auth) = request.extensions().get::<AuthContext>() {
+                if let Err(error) = non_file::require_unrestricted(&auth.scope) {
+                    return error.into_response();
+                }
+            }
         }
         if request.uri().path() == "/terminal"
             && request
@@ -535,6 +553,23 @@ pub(super) async fn dispatch(
     if instance == *APPROVAL_INSTANCE {
         return Err(binding_changed());
     }
+    let original = uri.path().splitn(6, '/').nth(5).unwrap_or_default();
+    if let Some(workflow) = non_file::Operation::parse(&method, original) {
+        let registration = Registration { alias, registry };
+        let target = registration.target()?;
+        return non_file::dispatch(
+            workflow,
+            registration,
+            target,
+            instance,
+            method,
+            original,
+            &uri,
+            &headers,
+            &body,
+        )
+        .await;
+    }
     let route = Route::parse(&method, &operation).ok_or_else(|| {
         err(
             StatusCode::NOT_FOUND,
@@ -555,7 +590,11 @@ pub(super) async fn dispatch(
         let mut access = target.read("/remote-workflow/access", instance).await?;
         filter_results(&mut access, "routes", &hosts)?;
         registration.still_selects(&target)?;
-        return Ok(Json(json!({"hosts": hosts, "routes": access["routes"]})).into_response());
+        return Ok(Json(json!({
+            "hosts": hosts, "routes": access["routes"],
+            "non_file": target.scope.is_none() && access["non_file"] == true,
+        }))
+        .into_response());
     }
 
     let mut json = parse_body(&body)?;
@@ -631,7 +670,11 @@ pub(super) async fn dispatch(
         }
         Route::Risk => {
             if let Some(host) = json["host"].as_str() {
-                select_host(&hosts, host)?;
+                if agent2ssh::types::is_local_host(host) {
+                    non_file::check_access(&target, instance).await?;
+                } else {
+                    select_host(&hosts, host)?;
+                }
             }
             None
         }
@@ -641,7 +684,6 @@ pub(super) async fn dispatch(
 
     // Preserve the original escaped path for aliases with characters such as
     // spaces, percent signs or '#'. No query string goes upstream by default.
-    let original = uri.path().splitn(6, '/').nth(5).unwrap_or_default();
     let endpoint = format!("/{original}");
     let mut request = target
         .bound_request(method, &endpoint, instance)?

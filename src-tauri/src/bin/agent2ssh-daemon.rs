@@ -1603,6 +1603,8 @@ struct SessionOpenBody {
     source: Option<String>,
     #[serde(default)]
     reuse_session_id: Option<Uuid>,
+    #[serde(default)]
+    expected_route: Option<agent2ssh::route_binding::ExpectedRoute>,
 }
 #[derive(Deserialize)]
 struct SessionWriteBody {
@@ -1683,6 +1685,8 @@ struct PlaybookRunBody {
     /// the run is refused with 409 unless the stored definition is identical.
     #[serde(default)]
     expected_playbook: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_route: Option<agent2ssh::route_binding::ExpectedRoute>,
     #[serde(skip)]
     route_key: Option<[u8; 32]>,
 }
@@ -1772,7 +1776,7 @@ async fn health() -> Json<serde_json::Value> {
                          "containers.discover", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
-                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow"],
+                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.non_file"],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -2713,6 +2717,8 @@ struct SnippetRunBody {
     source: Option<String>,
     reason: Option<String>,
     expected_snippet: Option<Snippet>,
+    #[serde(default)]
+    expected_routes: Option<Vec<agent2ssh::route_binding::ExpectedRoute>>,
 }
 
 async fn snippet_run(
@@ -2753,7 +2759,7 @@ async fn snippet_run(
             strict_preflight: true,
             grouped: false,
             only_anomalies: false,
-            expected_routes: None,
+            expected_routes: body.expected_routes,
             reason: Some(reason),
             change_id: None,
             source: body.source,
@@ -4615,7 +4621,9 @@ async fn session_open(
                 }
             };
             let started = Instant::now();
-            match session_open_core(&body.host).await {
+            match agent2ssh::session::session_open_core_with_route(&body.host, body.expected_route)
+                .await
+            {
                 Ok(id) => {
                     {
                         let mut limiter = s.limiter.lock().await;
@@ -6797,8 +6805,26 @@ async fn playbook_start(
                     )),
                 ));
             }
-            let profile = agent2ssh::session::resolve_host(&host)
-                .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+            let config =
+                agent2ssh::store::load_config().map_err(|e| err(StatusCode::CONFLICT, e))?;
+            if let Some(expected) = &body.expected_route {
+                agent2ssh::route_binding::validate_routes(
+                    &config,
+                    std::slice::from_ref(&host),
+                    std::slice::from_ref(expected),
+                )
+                .map_err(|e| {
+                    (
+                        StatusCode::CONFLICT,
+                        Json(ErrorBody::coded("route_changed", e)),
+                    )
+                })?;
+            }
+            let profile = config
+                .hosts
+                .into_iter()
+                .find(|profile| profile.name == host)
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "unknown playbook host"))?;
             body.route_key = Some(
                 agent2ssh::connection::connection_identity(&profile)
                     .map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
@@ -9742,6 +9768,7 @@ async fn main() -> anyhow::Result<()> {
             "/remote-workflow/{alias}/{registry}/{instance}/{*operation}",
             get(remote_workflow::dispatch)
                 .post(remote_workflow::dispatch)
+                .delete(remote_workflow::dispatch)
                 .layer(axum::extract::DefaultBodyLimit::max(
                     remote_workflow::WIRE_LIMIT,
                 )),

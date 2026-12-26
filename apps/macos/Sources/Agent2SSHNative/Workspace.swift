@@ -118,6 +118,7 @@ final class Workspace {
     let broadcast: BroadcastModel
     /// Set while the broadcast sheet is up, so the view can present it.
     var broadcastPresented = false
+    var remoteSnippetsPresented = false
     /// Mirrors MainWindow's command palette overlay so `⌘W` dismisses the
     /// palette before touching the terminal pane underneath.
     var isCommandPaletteOpen = false
@@ -345,6 +346,37 @@ final class Workspace {
         available = true
         syncedAt = .now
         lastOnlineAt = .now
+        configureRemoteOperations(binding.nonFile == true)
+    }
+
+    var remoteOperationsSupported: Bool { hostCapabilities.contains("remote.workflow.non_file") }
+
+    private func configureRemoteOperations(_ allowed: Bool) {
+        let optionalCapabilities: Set<String> = [
+            "remote.workflow.non_file", "playbooks.runtime_variables", "playbooks.runs",
+            "playbooks.run_receipts", "playbooks.write", "playbooks.documents_checked",
+            "playbooks.run_expected", "playbooks.dry_run_expected", "snippets.params",
+            "forwards.stats", "forwards.control", "forwards.control.save_current",
+            "local-environments.list", "local-environments.shells", "approval.notification_instance",
+        ]
+        let previous = remoteOperationsSupported
+        if allowed, let daemon, let revision {
+            hostCapabilities.formUnion(Set(daemonHealth?.capabilities ?? []).intersection(optionalCapabilities))
+            snippets.bind(daemon, revision: revision)
+            if !previous { snippets.reload() }
+            sessions.bind(daemon, revision: revision)
+            tunnels.bind(daemon, revision: revision, capabilities: hostCapabilities)
+            broadcast.bind(daemon, revision: revision)
+            refresh([.approvals, .gate])
+        } else if previous {
+            hostCapabilities.subtract(optionalCapabilities)
+            snippets.reset()
+            sessions.reset()
+            tunnels.reset()
+            broadcast.shutdown()
+            review.reset()
+            gate = nil
+        }
     }
 
     func refreshRemoteWorkflow() async throws {
@@ -356,6 +388,7 @@ final class Workspace {
         let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
         try adoptRemoteInventory(inventory)
         available = true
+        configureRemoteOperations(inventory.nonFile == true)
         syncedAt = .now
         lastOnlineAt = .now
     }
@@ -527,6 +560,7 @@ final class Workspace {
 
     func stop() {
         if remoteServiceName != nil {
+            playbooks.closeWindow()
             available = false
             revision = nil
             hostRevision = nil
@@ -2731,6 +2765,13 @@ extension Workspace: PlaybookService {
     /// rather than silently weakening the confirmation.
     var supportsPlaybookRuntimeVariables: Bool { supportsShared("playbooks.runtime_variables") }
 
+    var needsBoundPlaybookRoute: Bool { remoteServiceName != nil }
+
+    func playbookRoute(for host: String) -> RemoteEditorRoutePayload? {
+        guard needsBoundPlaybookRoute else { return nil }
+        return sharedHostRoute(host).map(RemoteEditorRoutePayload.init)
+    }
+
     var supportsPlaybookRunGuard: Bool {
         available && hostCapabilities.contains("playbooks.run_expected")
     }
@@ -2746,7 +2787,8 @@ extension Workspace: PlaybookService {
     }
 
     private func playbookService() throws -> (Daemon, UUID) {
-        guard available, let daemon, let revision, revision == self.revision else {
+        guard available, remoteServiceName == nil || remoteOperationsSupported,
+              let daemon, let revision, revision == self.revision else {
             throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
         return (daemon, revision)
@@ -2790,8 +2832,18 @@ extension Workspace: PlaybookService {
         let (daemon, revision) = try playbookService()
         // `postJSON` keeps every key in `expected_playbook` verbatim; the
         // typed path would snake-case the document's keys a second time.
-        if supportsShared("playbooks.runs") && supportsShared("playbooks.run_receipts"),
-           var body = request.jsonBody.objectValue {
+        var body = request.jsonBody.objectValue ?? [:]
+        if needsBoundPlaybookRoute {
+            guard let expected = request.expectedRoute,
+                  let route = sharedHostRoute(request.host),
+                  expected == RemoteEditorRoutePayload(route: route) else {
+                throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
+            }
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            body["expected_route"] = try JSONDecoder().decode(JSONValue.self, from: encoder.encode(expected))
+        }
+        if supportsShared("playbooks.runs") && supportsShared("playbooks.run_receipts") {
             let id = UUID()
             body["run_id"] = .string(id.uuidString)
             let route = "/playbooks/runs/" + id.uuidString
@@ -2835,7 +2887,7 @@ extension Workspace: PlaybookService {
             throw DaemonError(message: L("结果待确认。请刷新核对。") + " · " + id.uuidString, kind: .resultUnknown)
         }
         return try await daemon.postJSON(PlaybookRunResult.self, "/playbooks/run",
-                                         body: request.jsonBody, revision: revision,
+                                         body: .object(body), revision: revision,
                                          timeout: PlaybookTimeouts.run(stepCount: stepCount))
     }
 }

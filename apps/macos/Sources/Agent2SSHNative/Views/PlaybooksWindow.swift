@@ -24,7 +24,7 @@ final class PlaybooksWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "Playbooks — Agent2SSH"
+        window.title = workspace.remoteServiceName.map { L("Playbooks · \($0)") } ?? "Playbooks — Agent2SSH"
         window.minSize = NSSize(width: 900, height: 560)
         window.isReleasedWhenClosed = false
         window.center()
@@ -173,7 +173,7 @@ struct PlaybooksWindow: View {
     private var titleBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "text.book.closed").foregroundStyle(.secondary)
-            Text("Playbooks").font(.headline)
+            Text(workspace.remoteServiceName.map { L("Playbooks · \($0)") } ?? L("Playbooks")).font(.headline)
             Text(L("daemon 上的剧本；保存通过 JSON 接口，不直接写 playbooks.toml"))
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
@@ -1137,12 +1137,14 @@ private struct PlaybookRunSection: View {
                     .disabled(store.running)
                     .accessibilityIdentifier("playbook-run-host")
                 }
-                Toggle(L("强制（force）"), isOn: Binding(get: { store.runForce },
-                                                  set: { store.runForce = $0 }))
-                    .toggleStyle(.checkbox)
-                    .disabled(store.running)
-                    .help(L("默认关闭。开启会跳过本应有人工审批的步骤；仍受服务端校验与审计约束。"))
-                    .accessibilityIdentifier("playbook-run-force")
+                if workspace.remoteServiceName == nil {
+                    Toggle(L("强制（force）"), isOn: Binding(get: { store.runForce },
+                                                      set: { store.runForce = $0 }))
+                        .toggleStyle(.checkbox)
+                        .disabled(store.running)
+                        .help(L("默认关闭。开启会跳过本应有人工审批的步骤；仍受服务端校验与审计约束。"))
+                        .accessibilityIdentifier("playbook-run-force")
+                }
                 Spacer()
             }
 

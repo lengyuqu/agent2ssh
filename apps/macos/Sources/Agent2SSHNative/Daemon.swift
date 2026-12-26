@@ -414,6 +414,14 @@ actor Daemon {
     func verifyReviewBinding(revision: UUID) async throws -> Health {
         try requireRevision(revision)
         guard let existing = credentials?.health else { throw Self.bindingChanged }
+        if let remoteWorkflow {
+            let current = try await get(Health.self, "/health", revision: revision, timeout: 8)
+            guard current.ok, current.pid == existing.pid,
+                  current.instanceId.flatMap(UUID.init(uuidString:)) == remoteWorkflow.instance else {
+                throw Self.bindingChanged
+            }
+            return current
+        }
         var request = request("/health")
         request.timeoutInterval = 3
         let (data, response) = try await http.data(for: request)
@@ -561,21 +569,28 @@ actor Daemon {
         guard let token = credentials?.token else {
             throw DaemonError(message: "Waiting for the daemon.")
         }
-        guard remoteWorkflow == nil else { throw Self.bindingChanged }
         let baseURL = settings.baseURL
+        let endpoint = (remoteWorkflow?.prefix ?? "") + path
         let trace = UUID().uuidString
+        try Task.checkCancellation()
         let raw = try await Task.detached(priority: .userInitiated) {
-            try SingleShotHTTP.get(baseURL: baseURL, path: path, token: token, traceId: trace)
+            try SingleShotHTTP.get(baseURL: baseURL, path: endpoint, token: token, traceId: trace)
         }.value
         try requireRevision(expected)
-        guard let url = URL(string: baseURL.absoluteString + path),
+        guard let url = URL(string: baseURL.absoluteString + endpoint),
               let response = HTTPURLResponse(url: url, statusCode: raw.status,
                                              httpVersion: "HTTP/1.1",
                                              headerFields: raw.headers) else {
             throw DaemonError(message: L("读取回复格式无效，结果未知。"), kind: .resultUnknown)
         }
-        try Self.check(response, data: raw.body, traceId: trace)
-        return try Self.decode(type, from: raw.body)
+        do {
+            try Self.check(response, data: raw.body, traceId: trace)
+            return try Self.decode(type, from: raw.body)
+        } catch let error as DaemonError where (400..<500).contains(error.status ?? 0) {
+            throw error
+        } catch {
+            throw Self.uncertainMutation(error, trace: trace)
+        }
     }
 
     private func requireRevision(_ revision: UUID?) throws {
@@ -611,7 +626,7 @@ actor Daemon {
         let expected = revision ?? credentials?.health.revision
         do {
             return try await readRaw(path, revision: expected, timeout: timeout)
-        } catch let error as DaemonError where error.status == 401 {
+        } catch let error as DaemonError where error.status == 401 && remoteWorkflow == nil {
             let health = try await prepare()
             if expected != health.revision { throw Self.bindingChanged }
             return try await readRaw(path, revision: expected, timeout: timeout)

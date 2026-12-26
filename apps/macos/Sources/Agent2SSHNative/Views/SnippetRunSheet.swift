@@ -8,6 +8,7 @@ struct SnippetRunRequest: Encodable, Sendable, Equatable {
     let expectedSnippet: Snippet?
     let source = "native"
     var force = false
+    var expectedRoutes: [RemoteEditorRoutePayload]? = nil
 }
 
 struct SnippetResolution: Decodable, Sendable {
@@ -40,6 +41,9 @@ struct SnippetRunSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(snippet.name).font(.title2.bold())
+            if let service = workspace.remoteServiceName {
+                Text(L("远程服务 · \(service)")).font(.caption).foregroundStyle(.secondary)
+            }
             Picker(L("主机"), selection: $host) {
                 Text(L("请选择")).tag("")
                 ForEach(workspace.hosts, id: \.name) { Text($0.name).tag($0.name) }
@@ -48,9 +52,11 @@ struct SnippetRunSheet: View {
             if let route = workspace.sharedHostRoute(host) {
                 Text(route.host.address).font(.caption.monospaced()).foregroundStyle(.secondary)
             }
-            Toggle(L("强制（force）"), isOn: $force).disabled(busy || submitted)
-                .help(L("默认关闭。不要用它绕过应有人工审批的策略；开启后仍受服务端校验与审计约束。"))
-                .onChange(of: force) { _, _ in invalidate() }
+            if workspace.remoteServiceName == nil {
+                Toggle(L("强制（force）"), isOn: $force).disabled(busy || submitted)
+                    .help(L("默认关闭。不要用它绕过应有人工审批的策略；开启后仍受服务端校验与审计约束。"))
+                    .onChange(of: force) { _, _ in invalidate() }
+            }
             ForEach(Array((snippet.params ?? []).enumerated()), id: \.offset) { _, param in
                 TextField(param.name + (param.required ? " *" : ""), text: Binding(
                     get: { params[param.name] ?? "" }, set: { params[param.name] = $0; invalidate() }))
@@ -80,6 +86,7 @@ struct SnippetRunSheet: View {
                     ProgressView().controlSize(.small)
                     Text(L("等待服务确认…")).font(.caption).foregroundStyle(.secondary)
                 }
+                if workspace.remoteServiceName != nil { RemoteApprovalLink(workspace: workspace) }
                 Spacer()
                 Button(L("关闭")) { dismiss() }.disabled(busy)
                 Button(L("预览")) { preview() }.disabled(busy || !valid || submitted)
@@ -137,7 +144,8 @@ struct SnippetRunSheet: View {
                 let preview = try await workspace.sharedPost(SnippetResolution.self, "/snippets/run",
                     capability: "snippets.params", revision: revision, body: request)
                 guard revision == workspace.hostRevision, request == currentPreviewRequest,
-                      route.matches(hosts: workspace.hosts, proxies: workspace.proxies) else {
+                      workspace.sharedHostRoute(host).map(RemoteEditorRoutePayload.init)
+                          == RemoteEditorRoutePayload(route: route) else {
                     error = L("主机连接配置已变化，请重新选择目标。")
                     return
                 }
@@ -152,7 +160,9 @@ struct SnippetRunSheet: View {
     private func run() {
         guard let expected, let route = previewRoute, !busy, !submitted, valid, previewIsCurrent else { return }
         let request = SnippetRunRequest(name: snippet.name, hosts: [host], params: params, preview: false,
-                                        expectedSnippet: expected, force: force)
+                                        expectedSnippet: expected, force: force,
+                                        expectedRoutes: workspace.remoteServiceName == nil ? nil :
+                                            [RemoteEditorRoutePayload(route: route)])
         let revision = revision
         busy = true
         submitted = true

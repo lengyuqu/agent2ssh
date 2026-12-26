@@ -519,12 +519,18 @@ final class SessionStore {
     }
 
     @discardableResult
-    func prepare(_ operation: SessionOperation) -> Bool {
+    func prepare(_ operation: SessionOperation, expectedRoute: RemoteEditorRoutePayload? = nil) -> Bool {
         guard let daemon, let revision, !busy, reading == nil, readPrompt == nil,
               operationPrompt == nil, canTarget(operation),
               !uncertainOperations.contains(operation.target),
               !unsupportedRoutes.contains(operation.target.route) else { return false }
-        var prompt = SessionOperationPrompt(operation: operation, revision: revision)
+        var prompt = SessionOperationPrompt(operation: operation, revision: revision, expectedRoute: expectedRoute)
+        if case .openPersistent = operation, daemon.remoteWorkflow != nil, expectedRoute == nil {
+            prompt.failure = .failed(L("主机连接配置已变化，请重新选择目标。"))
+            prompt.checking = false
+            operationPrompt = prompt
+            return true
+        }
         if let failure = operation.validationFailure {
             prompt.failure = failure
             prompt.checking = false
@@ -592,7 +598,8 @@ final class SessionStore {
             do {
                 _ = try await daemon.verifyReviewBinding(revision: revision)
                 guard self.revision == revision else { return }
-                response = try await self.dispatch(operation, daemon: daemon, revision: revision)
+                response = try await self.dispatch(operation, daemon: daemon, revision: revision,
+                                                   expectedRoute: prompt.expectedRoute)
             } catch let failure as SessionFailure {
                 response = .failure(failure)
             } catch {
@@ -623,12 +630,12 @@ final class SessionStore {
     }
 
     private func dispatch(_ operation: SessionOperation, daemon: Daemon,
-                          revision: UUID) async throws -> SessionOperationResponse {
+                          revision: UUID, expectedRoute: RemoteEditorRoutePayload?) async throws -> SessionOperationResponse {
         let timeout = ExecutionModel.singleRequestTimeout(operation.timeoutSecs)
         switch operation {
         case .openPersistent(let host):
             let reply = try await daemon.post(PersistentSessionOpenReply.self, "/sessions",
-                                              body: PersistentSessionOpenBody(host: host),
+                                              body: PersistentSessionOpenBody(host: host, expectedRoute: expectedRoute),
                                               revision: revision, timeout: timeout)
             guard !reply.id.isEmpty else { return .failure(.resultUnknown) }
             return .persistentOpened(.init(id: reply.id, host: host))

@@ -61,6 +61,9 @@ struct TunnelEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.headline)
+            if let service = workspace.remoteServiceName {
+                Text(L("远程服务 · \(service)")).font(.caption).foregroundStyle(.secondary)
+            }
             fields
             if let conflict {
                 Label(L("\(conflict.host) 已有一条\(conflict.direction.short)规则占用端口 \(conflict.bindPort)。"),
@@ -83,6 +86,7 @@ struct TunnelEditor: View {
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
+                if workspace.remoteServiceName != nil { RemoteApprovalLink(workspace: workspace) }
                 Spacer()
                 Button(L("取消"), role: .cancel) { dismiss() }
                     .accessibilityIdentifier("tunnel-cancel")
@@ -152,7 +156,9 @@ struct TunnelEditor: View {
             }
             HStack(spacing: 10) {
                 Text(L("目标")).font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
-                TextField(direction == .local ? L("远端目标主机") : L("本机目标主机"), text: $targetHost)
+                TextField(direction == .local ? L("远端目标主机") :
+                          workspace.remoteServiceName == nil ? L("本机目标主机") : L("服务侧目标主机"),
+                          text: $targetHost)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .accessibilityIdentifier("tunnel-target-host")

@@ -4257,3 +4257,12 @@
 "正在查找…" = "Searching…";
 "第 %@ 项，共 %@ 项" = "%@ of %@";
 "无匹配项" = "No matches";
+"Playbooks" = "Playbooks";
+"Playbooks · %@" = "Playbooks · %@";
+"自动化、会话和审阅需要两端支持远程工作流，并使用完整服务访问权限。" = "Automation, sessions, and review require remote workflow support on both services and full service access.";
+"执行状态未知" = "Execution state unknown";
+"待审批 %@" = "%@ pending approvals";
+"服务侧目标主机" = "Service-side destination";
+"服务默认环境（local）" = "Service default environment (local)";
+"服务环境" = "Service environment";
+"向选中的终端各发送一条命令。服务会在末尾追加一次回车，命令可能立即执行。" = "The service sends the command and a Return to each selected terminal. The command may run immediately.";
