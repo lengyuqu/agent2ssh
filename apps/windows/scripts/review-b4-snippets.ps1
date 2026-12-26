@@ -170,10 +170,10 @@ function Enabled([string]$id, $scope = $main) {
     $node = Ui $id $scope
     $node -and $node.Current.IsEnabled
 }
-function Ready-Element($scope, $condition, [string]$label) {
+function Ready-Element($scope, $elementFilter, [string]$label) {
     $found = @{}
     Await {
-        $found.Node = Descendant $scope $condition
+        $found.Node = Descendant $scope $elementFilter
         $found.Node -and $found.Node.Current.IsEnabled
     } "Unavailable control $label"
     $found.Node

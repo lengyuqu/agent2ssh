@@ -34,8 +34,8 @@ $pkg = (Resolve-Path -LiteralPath $Package).Path
 $exe = (Resolve-Path -LiteralPath (Join-Path $pkg 'Agent2SSHNative.exe')).Path
 $cli = (Resolve-Path -LiteralPath (Join-Path $pkg 'tools/agent2ssh.exe')).Path
 $daemonExe = (Resolve-Path -LiteralPath (Join-Path $pkg 'tools/agent2ssh-daemon.exe')).Path
-$docker = (Get-Command docker.exe -CommandType Application -ErrorAction Stop).Source
-$python = (Get-Command python.exe -CommandType Application -ErrorAction Stop).Source
+$docker = (Get-Command docker.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$python = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $tag = [Guid]::NewGuid().ToString('N').Substring(0, 10)
 if (!$OutputDirectory) { $OutputDirectory = Join-Path ([IO.Path]::GetTempPath()) "b4-workspace-results-$tag" }
 $out = [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)).FullName
@@ -115,7 +115,8 @@ function Api([string]$Path, [string]$Method = 'Get', $Body = $null) {
         $request.ContentType = 'application/json'
         $request.Body = $Body | ConvertTo-Json -Depth 10 -Compress
     }
-    Invoke-RestMethod @request
+    $response = Invoke-RestMethod @request
+    foreach ($row in $response) { $row }
 }
 function Rule-Hosts([string]$Mode, [int]$Status = 200, [int]$Seconds = 0) {
     $body = @{ op = 'set'; rules = @{ '/hosts' = @{
