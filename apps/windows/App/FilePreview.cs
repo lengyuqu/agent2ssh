@@ -200,20 +200,24 @@ public sealed partial class MainWindow
         FilePreviewText.Visibility = document == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void CopyPreviewSelection(object sender, TextControlCopyingToClipboardEventArgs e)
+    private long previewCopyGeneration;
+
+    private async void CopyPreviewSelection(object sender, TextControlCopyingToClipboardEventArgs e)
     {
         if (previewDocument is not { } document) return;
         var selection = FilePreviewText.Document.Selection;
         if (selection.StartPosition == selection.EndPosition) return;
         e.Handled = true;
+        long generation = ++previewCopyGeneration;
+        bool Current() => !closed && !exiting && active && previewOpen &&
+            previewDocument == document && previewCopyGeneration == generation;
         try
         {
-            WriteTextToClipboard(document.OriginalRange(selection.StartPosition, selection.EndPosition));
+            var text = document.OriginalRange(selection.StartPosition, selection.EndPosition);
+            if (await PublishClipboardText(text, Current) != null || !Current()) return;
         }
-        catch (Exception)
-        {
-            FilePreviewNote.Text = "剪贴板暂不可用，请稍后重新复制。";
-        }
+        catch (Exception) { if (!Current()) return; }
+        FilePreviewNote.Text = "剪贴板暂不可用，请稍后重新复制。";
     }
 
     private static Color PreviewColor(PreviewToken token) => token switch

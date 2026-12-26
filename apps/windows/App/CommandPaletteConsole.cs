@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
@@ -34,13 +33,6 @@ public sealed partial class MainWindow
     private sealed record PaletteCopyRequest(string EntryId, string Query, DaemonClient? Source);
 
     private const string PaletteComposingHint = "输入法组合中：Enter 只提交候选项，不执行动作。";
-    private const int ClipboardCannotOpen = unchecked((int)0x800401D0);
-    private static readonly TimeSpan ClipboardRetryDelay = TimeSpan.FromMilliseconds(60);
-    private const int ClipboardAttempts = 5;
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern uint GetClipboardSequenceNumber();
-
     private void BindPalette()
     {
         PaletteInput.TextCompositionStarted += (_, _) =>
@@ -387,49 +379,13 @@ public sealed partial class MainWindow
     private async Task CopyPaletteTool(PaletteCopyRequest request)
     {
         string tool = request.EntryId[CommandPaletteModel.ToolPrefix.Length..];
-        uint original = GetClipboardSequenceNumber();
         try
         {
-            // Let PreviewKeyDown mark Enter handled before a clipboard API can pump messages.
-            await Task.Yield();
+            var published = await PublishClipboardText(tool, () => IsCurrentPaletteCopy(request));
             if (!IsCurrentPaletteCopy(request)) return;
-            var package = new DataPackage();
-            package.SetText(tool);
-            bool set = false, flushed = false;
-            uint sequence = original;
-            for (int attempt = 0; attempt < ClipboardAttempts; attempt++)
+            if (published is not { } sequence)
             {
-                if (!IsCurrentPaletteCopy(request)) return;
-                if (GetClipboardSequenceNumber() != sequence)
-                {
-                    ShowPaletteMessage("剪贴板内容已变化，请重新选择复制。");
-                    return;
-                }
-                try
-                {
-                    // Once Windows accepted the write, never set it again while finishing the copy.
-                    if (!set)
-                    {
-                        set = Clipboard.SetContentWithOptions(package, null);
-                        if (set) sequence = GetClipboardSequenceNumber();
-                    }
-                    if (set)
-                    {
-                        if (!IsCurrentPaletteCopy(request)) return;
-                        Clipboard.Flush();
-                        flushed = true;
-                        sequence = GetClipboardSequenceNumber();
-                        break;
-                    }
-                }
-                catch (Exception error) when (error.HResult == ClipboardCannotOpen) { }
-                if (attempt + 1 < ClipboardAttempts) await Task.Delay(ClipboardRetryDelay);
-            }
-
-            if (!IsCurrentPaletteCopy(request)) return;
-            if (!flushed)
-            {
-                ShowPaletteMessage("剪贴板正忙，请重试复制 MCP 工具名。");
+                ShowPaletteMessage("剪贴板正忙或内容已变化，请重试复制 MCP 工具名。");
                 return;
             }
             bool confirmed = await ConfirmPaletteClipboard(request, tool, sequence);
