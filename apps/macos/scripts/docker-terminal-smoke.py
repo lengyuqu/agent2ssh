@@ -65,7 +65,7 @@ def main():
         (profile / "hosts.json").write_text('{"schema_version":1,"hosts":[]}')
         addr = f"127.0.0.1:{f43.reserve_port()}"
         env = smoke.fixture_environment(tmp, profile, addr)
-        env.update(DOCKER_HOST=endpoint, AGENT2SSH_CONTAINER_AUTOSTART="0")
+        env.update(DOCKER_HOST=endpoint, AGENT2SSH_CONTAINER_AUTOSTART="0", TMPDIR=str(tmp))
         assert output(docker, "info", "--format", "{{.ID}}", env=env) == engine
         fixture = tmp / "QA.app"
         shutil.copytree(app, fixture, symlinks=True)
@@ -114,8 +114,12 @@ def main():
                        "/ #" in output(ax, "terminal-text"))
         assert output(docker, "info", "--format", "{{.ID}}") == engine
         terminal_pid = output("pgrep", "-x", "Terminal")
-        if not terminal_pid.isdigit() or a[:12] not in output(ax, "terminal-text"):
-            raise RuntimeError("Cannot bind the terminal window to the new Docker ID")
+        if not terminal_pid.isdigit() or f43.terminal_windows() != 1:
+            raise RuntimeError("Expected exactly one new Terminal window")
+        output(ax, "terminal-type", "hostname", "1")
+        f43.wait_until("target hostname", 10, lambda: first in output(ax, "terminal-text"))
+        if output("pgrep", "-x", "Terminal") != terminal_pid or f43.terminal_windows() != 1:
+            raise RuntimeError("Terminal ownership changed")
         stack.callback(output, ax, "quit-empty-fixture-terminal", terminal_pid)
         command = f'[ "$(hostname)" = "{first}" ] && echo {run} > {marker}'
         output(ax, "terminal-type", command, "1")
