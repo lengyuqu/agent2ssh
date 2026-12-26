@@ -7,11 +7,12 @@ import os
 /// SSH path, expected host route, an opaque ID and one bounded page per call.
 actor RemoteStreamFiles {
     static let capability = "sftp.terminal.client_stream"
+    static let recoveryCapability = "sftp.terminal.client_stream_recovery"
     static let pageSize = 512 * 1024
 
     struct Request: Encodable, Sendable {
         enum Operation: String, Encodable, Sendable {
-            case begin, status, pause, resume, finish, verify
+            case begin, status, pause, resume, recover, finish, verify
             case uploadChunk = "upload_chunk"
             case downloadChunk = "download_chunk"
         }
@@ -26,6 +27,7 @@ actor RemoteStreamFiles {
         var offset: UInt64? = nil
         var contentBase64: String? = nil
         var sha256: String? = nil
+        var recoverable: Bool? = nil
     }
 
     struct Reply: Decodable, Sendable {
@@ -39,6 +41,7 @@ actor RemoteStreamFiles {
         let nextOffset: UInt64?
         let contentBase64: String?
         let sha256: String?
+        let recoverable: Bool?
 
         func checked() throws -> Self {
             guard ok, bytes <= total else { throw RemoteClientFile.invalidReply }
@@ -60,7 +63,13 @@ actor RemoteStreamFiles {
     nonisolated func invalidate() { validity.withLock { $0 = false } }
 
     func run(_ request: FileRequest, route: RemoteEditorRoutePayload,
-             exchange: Exchange) async throws -> FileResult {
+             scope: StreamRecoveryScope? = nil, restoring: StreamCheckpoint? = nil,
+             exchange wire: @escaping Exchange) async throws -> FileResult {
+        let exchange: Exchange = { request in
+            var request = request
+            if scope != nil { request.recoverable = true }
+            return try await wire(request)
+        }
         guard let id = request.transferId, let path = request.localPath else {
             throw DaemonError(message: L("远程文件传输需要重新选择本机文件。"))
         }
@@ -69,20 +78,39 @@ actor RemoteStreamFiles {
         if let existing {
             guard existing.matches(request) else { throw RemoteClientFile.destinationChanged }
             local = existing
+        } else if let restoring, let scope, let host = route.profiles.first?.name {
+            guard scope.matches(restoring, host: host, route: route) else { throw Self.routeChanged }
+            local = try LocalFile(id: id, path: path, request: request, restoring: restoring)
+            local.sentBegin = true
+            files[id] = local
         } else {
             local = try LocalFile(id: id, path: path, request: request)
+            if let scope, let host = route.profiles.first?.name {
+                try local.createCheckpoint(id: id, scope: scope, host: host, route: route)
+            }
             files[id] = local
         }
-        if existing != nil { pausing.remove(id) }
+        if existing != nil || restoring != nil { pausing.remove(id) }
         try checkRunning(id)
 
         var reply: Reply
-        if existing != nil, local.sentBegin {
+        if local.sentBegin {
             reply = try await exchange(Request(operation: .status, transferId: id)).checked()
             try local.check()
             if reply.status == .unconfirmed { throw RemoteClientFile.invalidReply }
             if reply.status != .finished {
-                reply = try await exchange(Request(operation: .resume, transferId: id)).checked()
+                if scope != nil {
+                    guard reply.recoverable == true else { throw Self.checkpointExpired }
+                    let offset = local.upload ? reply.bytes : local.offset
+                    let digest = local.upload ? try local.digest(count: offset) : local.prefix
+                    reply = try await exchange(Request(operation: .recover, transferId: id, offset: offset,
+                                                       sha256: digest)).checked()
+                    guard reply.resumedFrom == (local.upload ? reply.bytes : offset) else {
+                        throw RemoteClientFile.invalidReply
+                    }
+                } else {
+                    reply = try await exchange(Request(operation: .resume, transferId: id)).checked()
+                }
             }
         } else {
             local.sentBegin = true
@@ -94,6 +122,7 @@ actor RemoteStreamFiles {
             } catch {
                 if let refused = error as? DaemonError, let status = refused.status,
                    refused.kind != .resultUnknown, (400..<500).contains(status), status != 409 {
+                    try local.discardUnstarted(scope: scope)
                     files.removeValue(forKey: id)
                 }
                 throw Self.classifyWire(error)
@@ -104,6 +133,11 @@ actor RemoteStreamFiles {
         var offset = local.upload ? reply.bytes : local.offset
         let resumed = offset
         guard offset <= total else { throw RemoteClientFile.invalidReply }
+        if let scope {
+            if !local.upload && reply.recoverable != true { throw Self.checkpointExpired }
+            try local.saveReceipt(total: total, page: local.upload ? .init(
+                offset: offset, digest: reply.sha256 ?? "") : nil, scope: scope)
+        }
 
         do {
             if reply.status != .finished {
@@ -118,6 +152,10 @@ actor RemoteStreamFiles {
                         guard ack.status == .staged, ack.bytes == offset + UInt64(length),
                               ack.total == total else { throw RemoteClientFile.invalidReply }
                         offset = ack.bytes
+                        if let scope {
+                            try local.saveReceipt(total: total, page: .init(offset: offset, digest: ack.sha256 ?? ""),
+                                                  scope: scope)
+                        }
                     } else {
                         let page = try await exchange(Request(operation: .downloadChunk, transferId: id,
                                                               offset: offset)).checked()
@@ -129,13 +167,13 @@ actor RemoteStreamFiles {
                               page.sha256 == RemoteTextEncoding.sha256Hex(bytes) else {
                             throw RemoteClientFile.invalidReply
                         }
-                        try local.append(bytes)
+                        try local.append(bytes, scope: scope)
                         offset = local.offset
                     }
                 }
                 try checkRunning(id)
                 try local.check()
-                let digest = try local.upload ? local.digest() : nil
+                let digest = try local.upload ? local.digest() : (scope == nil ? nil : local.prefix)
                 let finished = try await exchange(Request(operation: .finish, transferId: id, sha256: digest)).checked()
                 guard finished.status == .finished, finished.bytes == total,
                       finished.total == total else { throw RemoteClientFile.invalidReply }
@@ -143,12 +181,14 @@ actor RemoteStreamFiles {
             if !local.upload {
                 try checkRunning(id)
                 guard local.offset == total else { throw RemoteClientFile.invalidReply }
+                if scope != nil, reply.sha256 != local.prefix { throw RemoteClientFile.invalidReply }
                 try local.preparePublication()
                 try validity.withLockUnchecked { valid in
                     guard valid else { throw Self.closed }
                     try local.publish()
                 }
             }
+            if let scope { try scope.disk.remove(id) }
             files.removeValue(forKey: id)
             return FileResult(ok: true, bytes: total - resumed, resumedFrom: resumed)
         } catch {
@@ -156,27 +196,48 @@ actor RemoteStreamFiles {
         }
     }
 
-    func progress(_ id: UUID, exchange: Exchange) async throws -> FileProgress {
-        let response = try await exchange(Request(operation: .status, transferId: id)).checked()
+    func inspect(_ saved: StreamCheckpoint, route: RemoteEditorRoutePayload, scope: StreamRecoveryScope,
+                 exchange: Exchange) async throws -> StreamRecoveryInspection {
+        guard let host = route.profiles.first?.name, scope.matches(saved, host: host, route: route) else {
+            throw Self.routeChanged
+        }
+        let reply = try await exchange(Request(operation: .verify, transferId: saved.id,
+                                               recoverable: true)).checked()
+        if reply.status == .unconfirmed { throw RemoteClientFile.invalidReply }
+        if reply.status == .finished && (saved.upload || (try? LocalFile.alreadyPublished(saved)) == true) {
+            try scope.disk.remove(saved.id)
+            files.removeValue(forKey: saved.id)
+            return .init(bytes: reply.total, total: reply.total, canResume: false, finished: true)
+        }
+        let local = try LocalFile(id: saved.id, path: saved.localPath, request: saved.request, restoring: saved)
+        let bytes = saved.upload ? reply.bytes : local.offset
+        guard bytes <= reply.total else { throw RemoteClientFile.invalidReply }
+        return .init(bytes: bytes, total: reply.total,
+                     canResume: reply.recoverable == true, finished: false)
+    }
+
+    func progress(_ id: UUID, recoverable: Bool = false, exchange: Exchange) async throws -> FileProgress {
+        let response = try await exchange(Request(operation: .status, transferId: id, recoverable: recoverable)).checked()
         let completed = files[id].flatMap { $0.upload ? nil : $0.offset } ?? response.bytes
         return FileProgress(bytes: completed, total: response.total, resumedFrom: min(response.resumedFrom, completed))
     }
 
-    func pause(_ id: UUID, exchange: Exchange) async throws {
+    func pause(_ id: UUID, recoverable: Bool = false, exchange: Exchange) async throws {
         pausing.insert(id)
-        _ = try await exchange(Request(operation: .pause, transferId: id)).checked()
+        _ = try await exchange(Request(operation: .pause, transferId: id, recoverable: recoverable)).checked()
     }
 
-    func verify(_ id: UUID, exchange: Exchange) async throws -> Verification {
+    func verify(_ id: UUID, scope: StreamRecoveryScope? = nil, exchange: Exchange) async throws -> Verification {
         guard validity.withLock({ $0 }), let local = files[id] else { throw Self.closed }
         let reply: Reply
         do {
-            reply = try await exchange(Request(operation: .verify, transferId: id)).checked()
+            reply = try await exchange(Request(operation: .verify, transferId: id, recoverable: scope != nil)).checked()
         } catch {
             throw Self.classifyWire(error)
         }
         if reply.status == .unconfirmed { throw RemoteClientFile.invalidReply }
         if reply.status == .finished, local.upload {
+            if let scope { try scope.disk.remove(id) }
             files.removeValue(forKey: id)
             return .finished(FileResult(ok: true, bytes: reply.total, resumedFrom: 0))
         }
@@ -190,6 +251,16 @@ actor RemoteStreamFiles {
         guard !pausing.contains(id) else {
             throw DaemonError(message: L("文件传输已暂停。"), status: 410, kind: .response, code: "sftp_stream_paused")
         }
+    }
+
+    private static var routeChanged: DaemonError {
+        DaemonError(message: L("服务或主机路线已变化。请核对原始位置。"), status: 409, kind: .response,
+                    code: "route_changed")
+    }
+
+    private static var checkpointExpired: DaemonError {
+        DaemonError(message: L("传输检查点已过期。请核对原始位置。"), status: 409, kind: .response,
+                    code: "sftp_stream_expired")
     }
 
     private static var closed: DaemonError {
@@ -223,8 +294,14 @@ private final class LocalFile {
     private(set) var offset: UInt64 = 0
     private var downloadHash = SHA256()
     var sentBegin = false
+    private var checkpoint: StreamCheckpoint?
+    var prefix: String { hex(downloadHash) }
 
-    init(id: UUID, path: String, request: FileRequest) throws {
+    private func hex(_ hash: SHA256) -> String {
+        hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    init(id: UUID, path: String, request: FileRequest, restoring saved: StreamCheckpoint? = nil) throws {
         original = URL(fileURLWithPath: path)
         let parent = original.deletingLastPathComponent().resolvingSymlinksInPath()
         self.path = parent.appending(path: original.lastPathComponent)
@@ -234,6 +311,12 @@ private final class LocalFile {
         replace = request.replace == true
         upload = request.operation == .upload
         version = try RemoteClientFile.version(self.path)
+        checkpoint = saved
+        if let saved {
+            guard (saved.parentDevice, saved.parentInode) == parentID, saved.localVersion == version else {
+                throw RemoteClientFile.destinationChanged
+            }
+        }
         if let hint = upload ? request.sourceVersion : request.destinationVersion {
             guard let version,
                   hint.size.map({ $0 == UInt64(exactly: version.size) }) ?? true,
@@ -252,18 +335,34 @@ private final class LocalFile {
             size = nil
             staging = parent.appending(path: ".agent2ssh-client-\(id.uuidString).part")
         }
-        let descriptor = open((staging ?? self.path).path,
-                              (upload ? O_RDONLY | O_NONBLOCK : O_RDWR | O_CREAT | O_EXCL)
-                                | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        // Publication preserves the replaced file's mode. A crash after
+        // chmod can leave a complete stage whose owner has read access only.
+        let readyToPublish = saved.map { $0.confirmed.offset == $0.total } ?? false
+        let mode = upload || readyToPublish ? O_RDONLY | O_NONBLOCK : O_RDWR | (saved == nil ? O_CREAT | O_EXCL : 0)
+        let descriptor = open((staging ?? self.path).path, mode | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw Self.posix }
         handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         let stat = try Self.metadata("", descriptor: descriptor)
         descriptorID = (stat.st_dev, stat.st_ino)
+        if let saved {
+            guard (saved.stageDevice, saved.stageInode) == descriptorID else {
+                throw RemoteClientFile.destinationChanged
+            }
+            if !upload {
+                guard stat.st_size >= 0 else { throw RemoteClientFile.destinationChanged }
+                offset = UInt64(stat.st_size)
+                guard let selected = [saved.confirmed, saved.pending].compactMap({ $0 }).first(where: {
+                    $0.offset == offset
+                }) else { throw RemoteClientFile.destinationChanged }
+                downloadHash = try hash(count: offset)
+                guard prefix == selected.digest else { throw RemoteClientFile.destinationChanged }
+            }
+        }
         try check()
     }
 
     deinit {
-        guard let staging, let stat = try? Self.metadata(staging.path, descriptor: nil),
+        guard checkpoint == nil, let staging, let stat = try? Self.metadata(staging.path, descriptor: nil),
               (stat.st_dev, stat.st_ino) == descriptorID else { return }
         try? FileManager.default.removeItem(at: staging)
     }
@@ -304,25 +403,88 @@ private final class LocalFile {
         return bytes
     }
 
-    func append(_ bytes: Data) throws {
-        try check()
-        try handle.seek(toOffset: offset)
-        try handle.write(contentsOf: bytes)
-        offset += UInt64(bytes.count)
-        downloadHash.update(data: bytes)
+    func createCheckpoint(id: UUID, scope: StreamRecoveryScope, host: String,
+                          route: RemoteEditorRoutePayload) throws {
+        let saved = StreamCheckpoint(id: id, service: scope.service, host: host, route: route,
+                                     localPath: original.path, remotePath: String(decoding: remotePath, as: UTF8.self),
+                                     upload: upload, replace: replace, parentDevice: parentID.0, parentInode: parentID.1,
+                                     localVersion: version, stageDevice: descriptorID.0, stageInode: descriptorID.1,
+                                     confirmed: .init(offset: 0, digest: prefix), total: size)
+        try scope.disk.write(saved)
+        checkpoint = saved
     }
 
-    func digest() throws -> String {
-        let size = size ?? offset
+    func saveReceipt(total: UInt64, page: StreamCheckpoint.Page?, scope: StreamRecoveryScope) throws {
+        guard var saved = checkpoint else { throw FileDraftRecoveryError.unavailable }
+        if let original = saved.total, original != total { throw RemoteClientFile.invalidReply }
+        saved.total = total
+        saved.confirmed = page ?? .init(offset: offset, digest: prefix)
+        saved.pending = nil
+        saved.updatedAt = .now
+        try scope.disk.write(saved)
+        checkpoint = saved
+    }
+
+    func discardUnstarted(scope: StreamRecoveryScope?) throws {
+        guard let scope, let checkpoint else { return }
+        if let staging {
+            try check()
+            try FileManager.default.removeItem(at: staging)
+        }
+        try scope.disk.remove(checkpoint.id)
+        self.checkpoint = nil
+    }
+
+    func append(_ bytes: Data, scope: StreamRecoveryScope?) throws {
+        try check()
+        var nextHash = downloadHash
+        nextHash.update(data: bytes)
+        let next = offset + UInt64(bytes.count)
+        if let scope, var saved = checkpoint {
+            saved.pending = .init(offset: next, digest: hex(nextHash))
+            try scope.disk.write(saved)
+            checkpoint = saved
+        }
+        try handle.seek(toOffset: offset)
+        try handle.write(contentsOf: bytes)
+        if scope != nil { try handle.synchronize() }
+        offset = next
+        downloadHash = nextHash
+        if let scope, let total = checkpoint?.total {
+            try saveReceipt(total: total, page: nil, scope: scope)
+        }
+    }
+
+    private func hash(count: UInt64) throws -> SHA256 {
         var hash = SHA256()
         var index: UInt64 = 0
-        while index < size {
-            let data = try read(offset: index, count: Int(min(size - index, UInt64(RemoteStreamFiles.pageSize))))
+        while index < count {
+            let data = try read(offset: index, count: Int(min(count - index, UInt64(RemoteStreamFiles.pageSize))))
             hash.update(data: data)
             index += UInt64(data.count)
         }
+        return hash
+    }
+
+    func digest(count: UInt64? = nil) throws -> String {
+        let hash = try hash(count: count ?? size ?? offset)
         try check()
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return hex(hash)
+    }
+
+    static func alreadyPublished(_ saved: StreamCheckpoint) throws -> Bool {
+        guard !saved.upload, let total = saved.total, saved.confirmed.offset == total else { return false }
+        let file = URL(fileURLWithPath: saved.localPath)
+        let parent = file.deletingLastPathComponent().resolvingSymlinksInPath()
+        let directory = try metadata(parent.path, descriptor: nil)
+        guard (directory.st_dev, directory.st_ino) == (saved.parentDevice, saved.parentInode) else { return false }
+        let destination = parent.appending(path: file.lastPathComponent)
+        guard let current = try RemoteClientFile.version(destination),
+              (current.device, current.inode) == (saved.stageDevice, saved.stageInode) else { return false }
+        let request = FileRequest(operation: .upload, path: saved.remotePath)
+        let opened = try LocalFile(id: saved.id, path: destination.path, request: request)
+        guard opened.size == total else { return false }
+        return try opened.digest() == saved.confirmed.digest
     }
 
     func preparePublication() throws {

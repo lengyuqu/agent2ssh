@@ -4,6 +4,25 @@ import Testing
 
 @MainActor @Suite("Daemon management")
 struct DaemonManagementTests {
+    @Test func onlyConfirmedStopClearsTransientDisconnectWarnings() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let workspace = Workspace()
+        workspace.recovery.begin(directory: directory)
+        defer { workspace.recovery.finish() }
+        workspace.recovery.capture(.serviceUnavailable)
+        workspace.recovery.capture(.eventStreamDisconnected)
+        workspace.recovery.capture(.writeOutcomeUnknown)
+        await workspace.reconcileLocalDaemonLifecycle(previousPID: 42,
+            receipt: LocalDaemonReceipt(outcome: .unknown, status: nil))
+        #expect(workspace.recovery.current.count == 3)
+        await workspace.reconcileLocalDaemonLifecycle(previousPID: 42,
+            receipt: LocalDaemonReceipt(outcome: .stopped, status: nil))
+        #expect(workspace.recovery.current.count == 1)
+        #expect(workspace.recovery.current[.writeOutcomeUnknown] != nil)
+    }
+
     @Test func cancelAndWorkspaceInstanceChangeSendNoLifecycleMutation() async throws {
         let fixture = try Fixture()
         let model = LocalDaemonLifecycle(cli: fixture.cli)

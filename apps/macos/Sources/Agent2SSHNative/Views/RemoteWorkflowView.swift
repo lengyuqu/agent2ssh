@@ -147,6 +147,9 @@ struct RemoteWorkflowView: View {
         } message: { plan in
             Text(plan.previewText)
         }
+        .onChange(of: workspace.remoteApprovalRecoveryRequested) { _, requested in
+            if requested { page = .management }
+        }
         .onChange(of: page) { _, page in
             workspace.tabs.displayed = page == .terminal
             if page == .terminal { workspace.terminal?.focus() }

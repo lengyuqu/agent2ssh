@@ -209,6 +209,9 @@ struct TerminalFilesView: View {
                     .accessibilityIdentifier("remote-editor-overlay")
             }
         }
+        .sheet(isPresented: Bindable(files).recoveryPresented) {
+            savedTransfers
+        }
         .onChange(of: advancedScope) { _, current in
             if let frozen = advanced.scope, frozen != current { advanced.close() }
         }
@@ -288,6 +291,11 @@ struct TerminalFilesView: View {
                 .font(.caption).foregroundStyle(.tertiary).labelStyle(.titleAndIcon)
                 .help(L("文件面板始终跟随当前活动终端的 SSH 连接"))
             Spacer()
+            if files.hasRecovery {
+                Button(L("恢复文件传输"), systemImage: "arrow.clockwise") { files.showSavedTransfers() }
+                    .disabled(!remoteEnabled || files.running)
+                    .accessibilityIdentifier("terminal-transfer-recovery")
+            }
             if preparingManagedBatch { ProgressView().controlSize(.small) }
             if parallelTransfers && workspace.supportsShared("sftp.managed_transfers") {
                 Text(L("并行传输")).font(.caption).foregroundStyle(.secondary)
@@ -328,6 +336,70 @@ struct TerminalFilesView: View {
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12).padding(.vertical, 5)
+    }
+
+    private var savedTransfers: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L("恢复文件传输")).font(.headline)
+            if let service = workspace.remoteServiceName {
+                Text(L("远程服务 · \(service)") + " · " + session.host)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let issue = files.recoveryIssue { Text(issue).foregroundStyle(.orange) }
+            if files.recoveryLoading {
+                ProgressView().controlSize(.small)
+            } else if files.recoveryRows.isEmpty && files.recoveryIssue == nil {
+                Text(L("这个主机没有已保存的文件传输。")).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(files.recoveryRows) { row in
+                            let record = row.checkpoint
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("\(record.upload ? L("上传") : L("下载")) · \(record.name)")
+                                    .font(.subheadline.bold())
+                                Text("\(L("本机"))  \(record.localPath)")
+                                Text("\(L("远端"))  \(record.remotePath)")
+                                if let error = row.error { Text(error).foregroundStyle(.orange) }
+                                HStack {
+                                    if let result = row.result {
+                                        let bytes = Self.bytes(result.bytes)
+                                        let total = Self.bytes(result.total)
+                                        Text(result.finished ? L("已完成") : "\(bytes) / \(total)")
+                                        if !result.canResume && !result.finished {
+                                            Text(L("传输检查点已过期。请核对原始位置。"))
+                                                .foregroundStyle(.orange)
+                                        }
+                                    }
+                                    Spacer()
+                                    if row.checking { ProgressView().controlSize(.small) }
+                                    Button(L("核对检查点")) { files.inspectSavedTransfer(row.id) }
+                                        .disabled(row.checking || row.result?.finished == true)
+                                        .accessibilityIdentifier("terminal-transfer-check-" + row.id.uuidString)
+                                    if row.result?.canResume == true {
+                                        Button(L("继续传输")) { files.resumeSavedTransfer(row.id) }
+                                            .buttonStyle(.borderedProminent)
+                                            .accessibilityIdentifier("terminal-transfer-resume-" + row.id.uuidString)
+                                    }
+                                }
+                            }
+                            .font(.caption)
+                            .textSelection(.enabled)
+                            Divider()
+                        }
+                    }
+                }
+                .frame(height: min(360, max(170, CGFloat(files.recoveryRows.count) * 136)))
+            }
+            HStack {
+                Spacer()
+                Button(L("关闭")) { files.recoveryPresented = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .frame(width: 590)
+        .frame(minHeight: 260, alignment: .topLeading)
+        .padding(20)
     }
 
     @ViewBuilder private var prompt: some View {

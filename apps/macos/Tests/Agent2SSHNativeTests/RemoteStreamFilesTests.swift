@@ -91,6 +91,9 @@ private actor SimulatedStream {
         switch request.operation {
         case .begin, .status, .verify, .pause, .resume:
             return reply()
+        case .recover:
+            Issue.record("The attachment-only client should use the legacy resume operation")
+            return reply()
         case .uploadChunk:
             let offset = try #require(request.offset)
             let encoded = try #require(request.contentBase64)
@@ -125,6 +128,7 @@ private actor SimulatedStream {
     private func reply(data: Data? = nil, offset: UInt64? = nil) -> RemoteStreamFiles.Reply {
         .init(ok: true, status: finished ? .finished : .staged, bytes: cursor, total: UInt64(contents.count),
               resumedFrom: cursor, offset: offset, nextOffset: data == nil ? nil : cursor,
-              contentBase64: data?.base64EncodedString(), sha256: data.map(RemoteTextEncoding.sha256Hex))
+              contentBase64: data?.base64EncodedString(), sha256: data.map(RemoteTextEncoding.sha256Hex),
+              recoverable: nil)
     }
 }

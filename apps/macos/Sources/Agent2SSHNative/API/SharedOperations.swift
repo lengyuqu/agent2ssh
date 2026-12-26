@@ -130,6 +130,7 @@ struct ManagedTransfer: Decodable, Sendable, Identifiable, Equatable {
     }
     let operation: Operation
     var phase: String? = nil
+    var recoveredAfterRestart: Bool? = nil
     let terminalId: UUID?
     let status: String
     let pauseRequested: Bool

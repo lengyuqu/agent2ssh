@@ -239,6 +239,29 @@ final class TunnelStore {
 
     // MARK: Writing
 
+    func rulesForBatch(revision expected: UUID) async throws -> [ForwardRule] {
+        guard let daemon, revision == expected else {
+            throw DaemonError(message: L("服务或主机已变化。请重新打开批量编辑器。"))
+        }
+        return try await daemon.get([ForwardRule].self, "/forwards", revision: expected)
+    }
+
+    func createForBatch(_ request: ForwardAddRequest, via: String?, revision expected: UUID) async throws -> ForwardRule {
+        guard let daemon, revision == expected else {
+            throw DaemonError(message: L("服务或主机已变化。请重新打开批量编辑器。"))
+        }
+        // Leave time for the default five-minute manual approval and SSH
+        // establishment before classifying the write as uncertain.
+        return try await Self.sendCreate(request, via: via, daemon: daemon, revision: expected, timeout: 420)
+    }
+
+    private static func sendCreate(_ request: ForwardAddRequest, via: String?,
+                                   daemon: Daemon, revision: UUID, timeout: TimeInterval = 30) async throws -> ForwardRule {
+        try await daemon.post(ForwardRule.self, "/forwards", body: request,
+                              query: via.map { [URLQueryItem(name: "via", value: $0)] } ?? [],
+                              revision: revision, timeout: timeout)
+    }
+
     /// Creates a tunnel. `via` travels in the query string only — the daemon
     /// ignores it in the body — and is percent-encoded by `URLQueryItem`.
     func create(_ request: ForwardAddRequest, via: String?,
@@ -257,9 +280,7 @@ final class TunnelStore {
         readTask = Task { [weak self] in
             defer { self?.creating = false }
             do {
-                let rule = try await daemon.post(ForwardRule.self, "/forwards", body: request,
-                                                 query: via.map { [URLQueryItem(name: "via", value: $0)] } ?? [],
-                                                 revision: revision, timeout: 30)
+                let rule = try await Self.sendCreate(request, via: via, daemon: daemon, revision: revision)
                 guard let self else { return }
                 rules.removeAll { $0.id == rule.id }
                 rules.append(rule)

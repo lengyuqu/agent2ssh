@@ -7,6 +7,7 @@ pub(super) enum Operation {
     BatchResult,
     Ping,
     LocalExec,
+    LocalRisk,
     TransferStart,
     TransferRead,
     TransferControl,
@@ -19,6 +20,7 @@ impl Operation {
             (&Method::POST, "sftp/batch") => Some(Self::Batch),
             (&Method::POST, "ping") => Some(Self::Ping),
             (&Method::POST, "local-exec") => Some(Self::LocalExec),
+            (&Method::POST, "risk/check") => Some(Self::LocalRisk),
             (&Method::POST, "transfers") => Some(Self::TransferStart),
             (&Method::GET, "transfers") => Some(Self::TransferRead),
             (&Method::GET, _) if path.strip_prefix("transfers/").is_some_and(uuid) => {
@@ -92,7 +94,30 @@ impl Operation {
                         "Remote workflow cannot bypass approval",
                     ));
                 }
+                let container = host
+                    .strip_prefix("local:")
+                    .and_then(|rest| rest.split_once(':'))
+                    .and_then(|(kind, _)| {
+                        agent2ssh::container_runtime::ContainerRuntime::from_id(kind)
+                    });
+                if container.is_some() && !body["container_target"].is_object() {
+                    return Err(invalid(
+                        "Select a current container from discovery before running a command",
+                    ));
+                }
                 body["force"] = json!(false);
+            }
+            Self::LocalRisk => {
+                if !body["host"].is_null()
+                    && !body["host"]
+                        .as_str()
+                        .is_some_and(agent2ssh::types::is_local_host)
+                {
+                    return Err(invalid("Select an environment on the selected daemon"));
+                }
+                // Risk checks accept only these fields and never run a command.
+                *body = json!({"host": body["host"], "command": body["command"]});
+                return Ok(());
             }
             Self::TransferStart => {
                 if body["operation"] != "exchange" || body.get("local_path").is_some() {
@@ -183,6 +208,7 @@ pub(super) async fn dispatch(
     let mut body = parse_body(bytes)?;
     let hosts = match operation {
         Operation::LocalExec
+        | Operation::LocalRisk
         | Operation::BatchResult
         | Operation::TransferRead
         | Operation::TransferControl => Vec::new(),

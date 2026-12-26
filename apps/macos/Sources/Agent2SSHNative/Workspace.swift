@@ -76,6 +76,9 @@ final class Workspace {
     var canWriteHosts: Bool { available && hostCapabilities.contains("hosts.write") }
     var canImportHosts: Bool { available && hostCapabilities.contains("hosts.import_path") }
     var canCheckFingerprint: Bool { available && hostCapabilities.contains("hosts.fingerprint") }
+    var canEditCredentials: Bool {
+        available && (remoteServiceName == nil || hostCapabilities.contains("remote.workflow.private_management"))
+    }
     var canManageKeys: Bool { available && hostCapabilities.contains("keys.manage") }
     var canCachePassphrase: Bool { available && hostCapabilities.contains("passphrase-cache.write") }
     var canWriteGroups: Bool { available && hostCapabilities.contains("host-groups.write") }
@@ -327,6 +330,8 @@ final class Workspace {
         }
     }
 
+    @ObservationIgnored private var streamRecoveryScope: StreamRecoveryScope?
+
     var remoteFileServiceBinding: String? {
         daemon?.remoteWorkflow.map { RemoteTextEncoding.sha256Hex(Data($0.prefix.utf8)) }
     }
@@ -353,6 +358,10 @@ final class Workspace {
         let origin = remoteWorkflow.registry?.entries.first { $0.alias == alias }?.origin ?? registry
         let recoverySource = [alias, origin, binding.health.configDir].joined(separator: "\u{0}")
         workspace.configureWorkRecovery(profile: workRecovery.profile, remoteKey: recoverySource)
+        if let profile = workRecovery.profile {
+            workspace.streamRecoveryScope = StreamRecoveryScope(
+                profile: profile, service: RemoteTextEncoding.sha256Hex(Data(recoverySource.utf8)))
+        }
         return workspace
     }
 
@@ -373,14 +382,17 @@ final class Workspace {
         hostRevision = binding.health.revision
         revision = binding.health.revision
         daemonHealth = binding.health
+        remoteApprovalRecoveryOrigin = binding.management == true ? binding.approvalRecoveryOrigin : nil
         available = true
         syncedAt = .now
         lastOnlineAt = .now
         remoteOperationsUpgradeRequired = binding.nonFile == nil ||
             binding.health.capabilities?.contains("remote.workflow.non_file") != true
         configureRemoteOperations(binding.nonFile == true)
-        configureRemoteManagement(binding.management == true, health: binding.health)
+        configureRemoteManagement(binding.management == true, sensitive: binding.privateManagement == true, health: binding.health)
         configureAdvancedWorkflow(binding.advanced == true)
+        configureRemoteServiceManagement(binding.serviceManagement == true,
+                                         trusted: binding.trustedServiceManagement == true, health: binding.health)
     }
 
     private func configureAdvancedWorkflow(_ permitted: Bool) {
@@ -405,6 +417,26 @@ final class Workspace {
 
     }
 
+    private(set) var remoteServiceTransportTrusted = false
+    var remoteApprovalRecoveryRequested = false
+    private var remoteApprovalRecoveryOrigin: String?
+
+    private func configureRemoteServiceManagement(_ allowed: Bool, trusted: Bool, health: Health) {
+        let capabilities: Set<String> = ["remote.workflow.service_management", "containers.discover",
+                                         "containers.capture-target", "netcatty.import", "netcatty.incremental"]
+        var updated = hostCapabilities.subtracting(capabilities)
+        if allowed, health.supports("remote.workflow.service_management") {
+            updated.formUnion(capabilities.intersection(health.capabilities ?? []))
+        }
+        if hostCapabilities != updated { hostCapabilities = updated }
+        remoteServiceTransportTrusted = allowed && trusted
+        if updated.contains("remote.workflow.service_management"), let revision {
+            containers.bind(self, revision: revision, capabilities: updated)
+        } else {
+            containers.reset()
+        }
+    }
+
     var remoteManagementSupported: Bool { hostCapabilities.contains("remote.workflow.management") }
 
     var remoteManagementUnavailableMessage: String {
@@ -414,15 +446,23 @@ final class Workspace {
         return L("远程管理需要完整登记和管理员令牌，并要求两端 daemon 支持远程管理。")
     }
 
-    private func configureRemoteManagement(_ allowed: Bool, health: Health) {
+    private func configureRemoteManagement(_ allowed: Bool, sensitive: Bool, health: Health) {
         let capabilities: Set<String> = [
             "remote.workflow.management", "hosts.write", "hosts.remove_by_name", "hosts.import_path",
             "hosts.fingerprint", "host-groups.write", "proxies.write", "known-hosts.import",
             "approval.mode", "approval.policy_editor",
         ]
-        hostCapabilities.subtract(capabilities)
+        let privateCapabilities: Set<String> = ["remote.workflow.private_management", "keys.manage", "keys.delete"]
+        let advertised = Set(health.capabilities ?? [])
+        var next = hostCapabilities.subtracting(capabilities.union(privateCapabilities))
+        if allowed {
+            next.formUnion(advertised.intersection(capabilities))
+            if sensitive && advertised.contains("remote.workflow.private_management") {
+                next.formUnion(advertised.intersection(privateCapabilities))
+            }
+        }
+        if next != hostCapabilities { hostCapabilities = next }
         guard allowed else { return }
-        hostCapabilities.formUnion(Set(health.capabilities ?? []).intersection(capabilities))
         refresh([.groups, .proxies, .connections])
     }
 
@@ -474,7 +514,9 @@ final class Workspace {
         available = true
         configureRemoteOperations(inventory.nonFile == true)
         configureAdvancedWorkflow(inventory.advanced == true)
-        configureRemoteManagement(inventory.management == true, health: current)
+        configureRemoteManagement(inventory.management == true, sensitive: inventory.privateManagement == true, health: current)
+        configureRemoteServiceManagement(inventory.serviceManagement == true,
+                                         trusted: inventory.trustedServiceManagement == true, health: current)
         syncedAt = .now
         lastOnlineAt = .now
     }
@@ -640,6 +682,19 @@ final class Workspace {
         if receipt.status?.binding != nil, !available {
             await rediscoverDaemon()
         } else if !available {
+            // Only a confirmed, intentional stop ends rediscovery. Unexpected
+            // disconnections still use the normal retry loop and gap recovery.
+            if receipt.outcome == .stopped {
+                lifecycle?.cancel()
+                lifecycle = nil
+                lifecycleID = nil
+                periodicTask?.cancel()
+                periodicTask = nil
+                eventError = nil
+                lifecycleError = nil
+                recovery.resolved(.serviceUnavailable)
+                recovery.resolved(.eventStreamDisconnected)
+            }
             status = receipt.outcome.message
         }
     }
@@ -1465,7 +1520,8 @@ final class Workspace {
         guard available, remoteServiceName == nil || remoteManagementSupported,
               let health = daemonHealth else { return nil }
         return ApprovalPolicyTarget(generation: instanceToken, directory: health.configDir,
-                                    editorSupported: health.supports("approval.policy_editor"))
+                                    editorSupported: health.supports("approval.policy_editor"),
+                                    recoveryOrigin: remoteApprovalRecoveryOrigin)
     }
 
     var approvalPolicyClient: ApprovalPolicyClient? {
@@ -1903,11 +1959,10 @@ final class Workspace {
     }
 
     func configureWorkRecovery(profile: URL?, remoteKey: String? = nil) {
-        workRecovery.configure(profile: profile, remoteKey: remoteKey)
-        if remoteKey == nil, remoteServiceName == nil {
-            workRecovery.observe(.approvalPolicy) { [weak self] in
-                self?.approvalPolicies.workDraft.map(WorkRecoveryRecord.Payload.approvalPolicy)
-            }
+        workRecovery.configure(profile: profile, remoteKey: remoteKey, approvalOrigin: remoteApprovalRecoveryOrigin)
+        workRecovery.observe(.approvalPolicy) { [weak self] in
+            guard let self, remoteServiceName == nil || remoteApprovalRecoveryOrigin != nil else { return nil }
+            return approvalPolicies.workDraft.map(WorkRecoveryRecord.Payload.approvalPolicy)
         }
         workRecovery.observe(.terminal) { [weak self] in
             guard let self else { return nil }
@@ -1926,10 +1981,16 @@ final class Workspace {
             return true
         case .single, .batch: return execution.restore(record, show: showWindows)
         case .approvalPolicy(let draft):
-            guard remoteServiceName == nil, approvalPolicies.canRestoreWorkDraft,
-                  (try? draft.validate()) != nil, workRecovery.activate(record) else { return false }
+            guard approvalPolicies.canRestoreWorkDraft, (try? draft.validate()) != nil,
+                  remoteServiceName == nil || approvalPolicyTarget?.editorSupported == true,
+                  draft.remoteOrigin == remoteApprovalRecoveryOrigin,
+                  workRecovery.activate(record) else { return false }
             approvalPolicies.restore(draft)
-            settingsSection = .review
+            if remoteServiceName == nil {
+                settingsSection = .review
+            } else {
+                remoteApprovalRecoveryRequested = true
+            }
             if let client = approvalPolicyClient {
                 Task { await approvalPolicies.reload(client) }
             }
@@ -2032,7 +2093,8 @@ final class Workspace {
         }
         let expectedFileRoute = remoteServiceName == nil ? nil : sharedHostRoute(session.host).map(RemoteEditorRoutePayload.init)
         session.start(on: daemon, revision: revision, capabilities: hostCapabilities,
-                      expectedFileRoute: expectedFileRoute, restoredRoute: restoredRoute)
+                      expectedFileRoute: expectedFileRoute, restoredRoute: restoredRoute,
+                      streamRecoveryScope: streamRecoveryScope)
     }
 
     /// The panes a broadcast may target: every live terminal this client opened,
@@ -2210,7 +2272,10 @@ final class Workspace {
     func saveProxy(_ proxy: ProxyWrite, revision: UUID?) async throws -> HostProxy {
         let (daemon, revision) = try managementService(canWriteProxies, revision: revision)
         defer { refresh([.hosts, .connections]) }
-        return try await daemon.post(HostProxy.self, "/proxies", body: proxy, revision: revision)
+        let sensitive = remoteServiceName != nil && proxy.password != nil
+        guard !sensitive || canEditCredentials else { throw Self.bindingChangedForDeletion }
+        return try await daemon.post(HostProxy.self, sensitive ? "/protected/proxies" : "/proxies",
+                                     body: proxy, revision: revision)
     }
 
     func removeChoice(_ id: String, proxy: Bool, revision: UUID?) async throws -> Bool {
@@ -2278,7 +2343,10 @@ final class Workspace {
         let (daemon, revision) = try managementService(canWriteHosts, revision: revision)
         defer { refresh([.hosts, .connections]) }
         do {
-            let saved = try await daemon.mutate(Host.self, "/hosts", method: "PUT", body: write, revision: revision)
+            let sensitive = remoteServiceName != nil && (write.host.password != nil || write.host.passphrase != nil)
+            guard !sensitive || canEditCredentials else { throw Self.bindingChangedForDeletion }
+            let saved = try await daemon.mutate(Host.self, sensitive ? "/protected/hosts" : "/hosts",
+                                                method: "PUT", body: write, revision: revision)
             if self.revision == revision {
                 hosts.removeAll { $0.name == saved.name || $0.name == write.originalName }
                 hosts.append(saved)
@@ -2853,7 +2921,7 @@ final class Workspace {
         "/passphrase-cache/\(DaemonSettings.pathSegment(host))"
     }
 
-    private func managementService(_ supported: Bool, revision: UUID?) throws -> (Daemon, UUID) {
+    func managementService(_ supported: Bool, revision: UUID?) throws -> (Daemon, UUID) {
         guard supported, let daemon, let revision, revision == self.revision else {
             throw DaemonError(message: L("此操作暂不可用。请刷新本地服务。"))
         }
@@ -3378,7 +3446,7 @@ extension Workspace: ContainerService {
     func containerRuntimes() async throws -> ContainerRuntimesResponse {
         let (daemon, revision) = try containerService()
         return try await daemon.get(ContainerRuntimesResponse.self, "/containers/runtimes",
-                                    revision: revision, timeout: 25)
+                                    revision: revision, timeout: remoteServiceName == nil ? 25 : 65)
     }
 
     func containers(includeStopped: Bool, runtime: String?) async throws -> ContainersResponse {
@@ -3388,7 +3456,7 @@ extension Workspace: ContainerService {
             query.append(URLQueryItem(name: "runtime", value: runtime))
         }
         return try await daemon.get(ContainersResponse.self, "/containers", query: query,
-                                    revision: revision, timeout: 30)
+                                    revision: revision, timeout: remoteServiceName == nil ? 30 : 65)
     }
 
     func startContainerService(runtime: String?) async throws -> ContainerServiceStart {

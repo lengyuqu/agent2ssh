@@ -1108,6 +1108,12 @@ enum SecretsCommands {
     /// requires reverting references to the bare $agent2ssh-secret$ marker
     /// first — see the configuration guide.
     Retag {
+        /// Read a legacy store password from redirected standard input only for a confirmed retag.
+        #[arg(long, requires = "confirm")]
+        password_stdin: bool,
+        /// Refuse if the configuration pair changed since the JSON preview.
+        #[arg(long, requires = "confirm")]
+        expected_revision: Option<String>,
         /// Required to actually apply; without it only a preview is printed
         #[arg(long)]
         confirm: bool,
@@ -1257,6 +1263,12 @@ enum DaemonCommands {
     },
     /// Rotate daemon token while the daemon is stopped
     RotateToken {
+        /// Review the stopped profile and return a non-secret revision.
+        #[arg(long, conflicts_with = "expected_revision")]
+        dry_run: bool,
+        /// Reject a change to the token or profile since the preview.
+        #[arg(long)]
+        expected_revision: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -2459,6 +2471,55 @@ async fn async_main() -> Result<()> {
             }
             _ => {}
         }
+    }
+
+    // A preview must see the state that the operator is reviewing. Do
+    // this before any opportunistic credential migration at normal startup.
+    if let Commands::Secrets {
+        command:
+            SecretsCommands::Retag {
+                password_stdin,
+                confirm,
+                json,
+                expected_revision,
+            },
+    } = &cli.command
+    {
+        anyhow::ensure!(cli.daemon.is_none(), "retag is local only");
+        if *confirm {
+            if *password_stdin {
+                let password = read_redirected_host_secret()?;
+                agent2ssh::secrets::unlock_with_intent(
+                    &password,
+                    agent2ssh::secrets::UnlockIntent::Unlock,
+                )
+                .map_err(|_| {
+                    anyhow::anyhow!("credential store is locked; check the legacy password")
+                })?;
+            }
+            let message = agent2ssh::retag::apply_reviewed(expected_revision.as_deref())?;
+            if *json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"applied":true,"message":message})
+                    )?
+                );
+            } else {
+                println!("{message}");
+            }
+        } else if *json {
+            let (scan, revision) = agent2ssh::retag::reviewed_preview()?;
+            let mut report = serde_json::to_value(scan)?;
+            report["revision"] = serde_json::json!(revision);
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            print!(
+                "{}",
+                agent2ssh::retag::describe(&agent2ssh::retag::preview()?)
+            );
+        }
+        return Ok(());
     }
 
     // K1: best-effort one-shot migration of any legacy plaintext passwords into
@@ -3770,29 +3831,7 @@ async fn async_main() -> Result<()> {
                     );
                 }
             }
-            SecretsCommands::Retag { confirm, json } => {
-                if confirm {
-                    let message = agent2ssh::retag::apply()?;
-                    if json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&serde_json::json!({
-                                "applied": true,
-                                "message": message,
-                            }))?
-                        );
-                    } else {
-                        println!("{message}");
-                    }
-                } else {
-                    let scan = agent2ssh::retag::preview()?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&scan)?);
-                    } else {
-                        print!("{}", agent2ssh::retag::describe(&scan));
-                    }
-                }
-            }
+            SecretsCommands::Retag { .. } => unreachable!("handled before migration"),
         },
         Commands::Ping {
             hosts,
@@ -4046,7 +4085,12 @@ async fn async_main() -> Result<()> {
                     agent2ssh::daemon_control::clear_stale_daemon_pid(expect_pid)?;
                     println!("Removed the checked stale records for PID {expect_pid}; no process was stopped. Older processes that ignore the lock can still race this cleanup.");
                 }
-                DaemonCommands::RotateToken { json } => {
+                DaemonCommands::RotateToken {
+                    json,
+                    dry_run,
+                    expected_revision,
+                } => {
+                    let _guard = agent2ssh::store::lock_config_file(".daemon-token.lock")?;
                     if let Some(pid) = read_daemon_pid()? {
                         #[cfg(target_os = "macos")]
                         anyhow::bail!("daemon PID record {pid} exists; token not rotated. Inspect it and use 'agent2ssh daemon clear-stale --expect-pid {pid}' only if the process is absent");
@@ -4067,19 +4111,50 @@ async fn async_main() -> Result<()> {
                     }
                     std::fs::create_dir_all(&config_dir)?;
                     let token_path = config_dir.join("daemon.token");
-                    std::fs::write(&token_path, uuid::Uuid::new_v4().to_string())?;
-                    restrict_file_to_owner(&token_path)?;
-                    if json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&serde_json::json!({
-                                "rotated": true,
-                                "path": token_path,
-                            }))?
-                        );
+                    #[cfg(any(target_os = "macos", windows))]
+                    anyhow::ensure!(
+                        !config_dir.join("daemon.instance.json").try_exists()?,
+                        "instance record exists; token not rotated"
+                    );
+                    let current = agent2ssh::store_commit::sha256_file(&token_path)?;
+                    let revision = agent2ssh::store_commit::sha256_bytes(&serde_json::to_vec(&(
+                        config_dir.canonicalize()?,
+                        &current,
+                    ))?);
+                    if dry_run {
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::json!({"rotated":false, "config_dir":config_dir, "revision": revision, "exists":current.is_some()})
+                            );
+                        } else {
+                            println!(
+                                "Stopped daemon at {}. No change made.",
+                                config_dir.display()
+                            );
+                        }
                     } else {
-                        println!("Rotated daemon token at {}.", token_path.display());
-                        println!("Restart the daemon and update clients that use this token.");
+                        if let Some(expected) = expected_revision {
+                            anyhow::ensure!(
+                                expected == revision && current.is_some(),
+                                "daemon token changed or absent; review again"
+                            );
+                        }
+                        agent2ssh::store::write_private_text(
+                            &token_path,
+                            &uuid::Uuid::new_v4().to_string(),
+                        )?;
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "rotated": true,
+                                    "path": token_path,
+                                }))?
+                            );
+                        } else {
+                            println!("Rotated daemon token at {}.", token_path.display());
+                        }
                     }
                 }
                 DaemonCommands::List { json } => {

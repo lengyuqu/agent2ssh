@@ -86,8 +86,9 @@ esac
         self.env = {name: value for name, value in os.environ.items()
                     if not name.startswith("AGENT2SSH_") and
                     name not in {"SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"}}
-        self.env.update(HOME=str(self.home), PATH=f"{bindir}:{self.env['PATH']}",
-                        AGENT2SSH_AUTO_UNLOCK="0", FIXTURE_KEYCHAIN=str(root / "keychain.stub"))
+        self.env.update(HOME=str(self.home), CFFIXED_USER_HOME=str(self.home), TMPDIR=str(root),
+                        PATH=f"{bindir}:{self.env['PATH']}", AGENT2SSH_AUTO_UNLOCK="0",
+                        FIXTURE_KEYCHAIN=str(root / "keychain.stub"))
         self.old, self.new, self.third, self.password, self.replacement = [secrets.token_hex(15) for _ in range(5)]
         self.secret_values = (self.old, self.new, self.third, self.password, self.replacement)
         self.scope_token = secrets.token_hex(24)
@@ -228,7 +229,13 @@ allowed_commands = ["*"]
                     channel.sendall(b"fixture-ok")
                     channel.send_exit_status(0)
                     channel.shutdown_write()
-                    channel.close()
+                    try:
+                        channel.close()
+                    except EOFError:
+                        # The client may close its transport after receiving
+                        # stdout, exit status and EOF, ahead of our final close.
+                        # The client still checks the exact output and status.
+                        pass
                 worker = threading.Timer(.06, complete)
                 worker.daemon = True
                 worker.start()
@@ -347,7 +354,11 @@ def groups_and_proxies(fixture, daemon):
     daemon.exec("socks5")
     assert daemon.send("/proxies/http", "DELETE") == {"removed": True}
     snapshot = {row["name"]: row for row in daemon.send("/hosts")}
-    assert snapshot["http"]["proxy_id"] is None and snapshot["socks5"]["proxy_id"] == "socks5"
+    # Deleting a proxy leaves the host explicitly unrouteable until the
+    # operator selects another route. A missing proxy is not a direct route.
+    assert snapshot["http"]["proxy_id"] == "http" and snapshot["socks5"]["proxy_id"] == "socks5"
+    daemon.exec("http", code=400)
+    daemon.write(snapshot["http"] | {"proxy_id": None}, "http")
     assert "proxy:http" not in json.loads((fixture.profile / "secrets.enc").read_bytes())["entries"]
     daemon.exec("http")
     daemon.exec("socks5")
@@ -453,22 +464,48 @@ def known_hosts(fixture, daemon):
     print("M5b-02 fixture scope export: added 2, skipped 4 incl. conflict; 3 matches removed; other port and alias stayed; .bak byte restoration", flush=True)
 
 
-def automatic_password(fixture):
-    profile = fixture.root / "automatic"
+def automatic_password(fixture, *, fallback=False):
+    profile = fixture.root / ("automatic-fallback" if fallback else "automatic")
     profile.mkdir(mode=0o700)
     port, _ = fixture.ssh_password_server(False)
     daemon = fixture.daemon(profile=profile, automatic=True)
+    status = daemon.send("/secrets/status")
+    assert status == {"initialized": False, "unlocked": False, "automatic": True}, status
+    assert not (profile / "secrets.enc").exists()
     daemon.write({"name": "automatic", "host": "127.0.0.1", "port": port,
                   "user": "fixture", "password": fixture.password})
     daemon.exec("automatic")
     daemon.stop()
-    assert not list(profile.glob("secrets-*.key")), "expected the isolated OS key store"
-    for path in ("hosts.json", "secrets.enc"):
-        assert fixture.password.encode() not in (profile / path).read_bytes()
+
+    keys = list(profile.glob("secrets-*.key"))
+    if fallback:
+        assert len(keys) == 1 and keys[0].stat().st_mode & 0o777 == 0o600
+    else:
+        assert not keys, "expected the isolated OS key store"
+    saved = {name: (profile / name).read_bytes() for name in ("hosts.json", "secrets.enc")}
+    assert all(fixture.password.encode() not in data for data in saved.values())
+
     reopened = fixture.daemon(profile=profile, automatic=True)
     reopened.exec("automatic")
     reopened.stop()
-    print("PASS password authentication before and after daemon restart, no master password", flush=True)
+    if fallback:
+        unavailable = fixture.root / "unavailable-fallback.key"
+        keys[0].rename(unavailable)
+        missing = fixture.daemon(profile=profile, automatic=True)
+        assert missing.send("/secrets/status")["key_missing"]
+        missing.send("/hosts", "PUT", {"intent": "create", "host": {
+            "name": "blocked-write", "host": "127.0.0.1", "port": port,
+            "user": "fixture", "password": fixture.password,
+        }}, code=409, reason="unlock the credential store")
+        missing.stop()
+        assert {name: (profile / name).read_bytes() for name in saved} == saved
+        unavailable.rename(keys[0])
+        restored = fixture.daemon(profile=profile, automatic=True)
+        restored.exec("automatic")
+        restored.stop()
+        print("PASS private-file fallback, missing-key refusal, and SSH after restoring the original key", flush=True)
+    else:
+        print("PASS isolated Keychain substitute and password authentication before and after daemon restart", flush=True)
 
 
 def password_rotation(fixture, daemon, legacy):
@@ -544,17 +581,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, default=DEFAULT_APP)
     parser.add_argument("--legacy-app", type=Path)
+    parser.add_argument("--automatic-credentials-only", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="a5m-", dir="/private/tmp") as directory, ExitStack() as cleanup:
         fixture = Fixture(Path(directory), cleanup, args.app.resolve())
         automatic_password(fixture)
-        daemon = fixture.daemon()
-        permissions(fixture, daemon)
-        daemon.unlock(fixture.old, "initialize")
-        daemon = groups_and_proxies(fixture, daemon)
-        keys(fixture, daemon)
-        known_hosts(fixture, daemon)
-        password_rotation(fixture, daemon, args.legacy_app)
+        if args.automatic_credentials_only:
+            (fixture.root / "bin/security").write_text("#!/bin/sh\nexit 1\n")
+            automatic_password(fixture, fallback=True)
+        else:
+            # This suite measures each new proxy authentication. Retained
+            # connections are exercised separately by m8-05-live.py.
+            fixture.env["AGENT2SSH_AUTO_REUSE"] = "0"
+            daemon = fixture.daemon()
+            permissions(fixture, daemon)
+            daemon.unlock(fixture.old, "initialize")
+            daemon = groups_and_proxies(fixture, daemon)
+            keys(fixture, daemon)
+            known_hosts(fixture, daemon)
+            password_rotation(fixture, daemon, args.legacy_app)
     print("Fixture processes and temporary state cleaned.", flush=True)
 
 

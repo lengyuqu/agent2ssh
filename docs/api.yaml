@@ -1932,6 +1932,255 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /local-environments/editor:
+    get:
+      summary: Inspect the selected service environment file
+      description: >
+        Returns environment variable names and the presence of a prelude without either value.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Current redacted environment definitions and revision.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400":
+          description: Invalid request or unsupported operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires an unrestricted administrator.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The service instance, reviewed plan or configuration changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Failed to read or update the selected service.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    put:
+      summary: Apply a reviewed environment edit
+      description: >
+        Save or delete on the selected machine only. Retain existing variable names and prelude explicitly. A stale revision never overwrites newer edits.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request]
+              properties:
+                request:
+                  type: object
+                  required: [action, expected_revision]
+                  properties:
+                    action: { type: string, enum: [save, delete] }
+                    expected_revision: { type: string }
+                    original_id: { type: string, nullable: true }
+                    id: { type: string, description: Identifier for delete. }
+                    definition: { type: object, description: Named environment for save. }
+                retain_env: { type: array, items: { type: string } }
+                retain_prelude: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Current redacted environment definitions and revision.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400":
+          description: Invalid request or unsupported operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires an unrestricted administrator.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The service instance, reviewed plan or configuration changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Failed to read or update the selected service.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: A JSON request body is required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON fields do not match the schema.
+          content:
+            text/plain:
+              schema: { type: string }
+  /local-environments/editor/preview:
+    post:
+      summary: Preview an environment edit
+      description: >
+        Validate against the selected revision without writing a file. Use the same request for confirmation.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request]
+              properties:
+                request:
+                  type: object
+                  required: [action, expected_revision]
+                  properties:
+                    action: { type: string, enum: [save, delete] }
+                    expected_revision: { type: string }
+                    original_id: { type: string, nullable: true }
+                    id: { type: string, description: Identifier for delete. }
+                    definition: { type: object, description: Named environment for save. }
+                retain_env: { type: array, items: { type: string } }
+                retain_prelude: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Current redacted environment definitions and revision.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400":
+          description: Invalid request or unsupported operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires an unrestricted administrator.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The service instance, reviewed plan or configuration changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Failed to read or update the selected service.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: A JSON request body is required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON fields do not match the schema.
+          content:
+            text/plain:
+              schema: { type: string }
+  /remote-service/netcatty:
+    post:
+      summary: Preview or apply a Netcatty migration on the selected service
+      description: >
+        Path is absolute on that machine. Use dryRun first and supply expectedPlan to apply. The desktop broker exposes this through hosts/import-netcatty.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, incremental]
+              properties:
+                path: { type: string }
+                incremental: { type: boolean, enum: [true] }
+                dryRun: { type: boolean }
+                skipCredentials: { type: boolean }
+                service: { type: string }
+                expectedPlan: { type: string }
+                selectedIndices: { type: array, items: { type: integer, minimum: 0 } }
+                overwriteConflicts: { type: array, items: { type: integer, minimum: 0 } }
+                copyConflicts: { type: array, items: { type: integer, minimum: 0 } }
+      responses:
+        "200":
+          description: Netcatty import plan or confirmed import report.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400":
+          description: Invalid request or unsupported operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires an unrestricted administrator.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The service instance, reviewed plan or configuration changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Failed to read or update the selected service.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: A JSON request body is required.
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: JSON fields do not match the schema.
+          content:
+            text/plain:
+              schema: { type: string }
+
   /local-environments:
     get:
       summary: List local execution environments
@@ -4784,7 +5033,7 @@ paths:
           description: Allowed operations for the remote principal.
           content:
             application/json:
-              schema: { type: object, required: [routes, terminal, files], properties: { management: { type: boolean }, advanced: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [routes, terminal, files], properties: { private_management: { type: boolean }, service_management: { type: boolean }, management: { type: boolean }, advanced: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "401":
           description: Missing or invalid bearer, or unavailable registered credential.
           content:
@@ -4818,7 +5067,7 @@ paths:
           description: Remote health, allowed hosts and terminal and file availability.
           content:
             application/json:
-              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { terminal_bound_route: { type: boolean }, management: { type: boolean }, advanced: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { terminal_bound_route: { type: boolean }, private_management: { type: boolean }, service_management: { type: boolean }, trusted_service_management: { type: boolean }, approval_recovery_origin: { type: string }, management: { type: boolean }, advanced: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "400":
           description: Invalid input or an unsupported operation for this target.
           content:
@@ -4937,6 +5186,9 @@ paths:
       description: >
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for health, metrics, metrics/trend, GET health-snapshot, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
+        With remote.workflow.service_management an unrestricted registration may also read
+        containers, containers/runtimes and local-environments/editor. A private_management
+        binding on HTTPS or a literal loopback address allows keys and keys/default-algorithm.
         For unrestricted bindings, management includes connections, groups, proxies,
         approval policies and mode. Advanced file access includes SFTP batch receipts and the selected identity’s managed exchanges.
         With remote.workflow.non_file and an unrestricted binding, this also supports
@@ -5039,6 +5291,10 @@ paths:
       description: >
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for exec, exec/preview, exec-multi, tasks, tasks/multi, task output and stop, risk/check, redact/clipboard and terminal file operations.
+        With private_management, protected/proxies allows explicit password changes.
+        keys/generate and keys/import operate on service-side files and never return private key contents.
+        With service_management, select local-environments/editor/preview or hosts/import-netcatty
+        for preview and migration. Variable values and credential migration require HTTPS or loopback.
         With an unrestricted binding, health.collect.bound_routes supports
         health-snapshot with explicit hosts, expected_routes and expected_instance.
         remote.workflow.management adds host-removals, hosts/import, trust,
@@ -5151,6 +5407,8 @@ paths:
     put:
       summary: Update a reviewed remote host, approval mode or approval policy list
       description: >
+        Use protected/hosts for explicit credential changes over a private_management binding.
+        Use local-environments/editor for a reviewed environment save or delete.
         An unrestricted remote.workflow.management binding can update hosts,
         approval/mode and approval/policies/editor. Use the original request
         schema with the expected snapshot and do not send host credentials.
@@ -5249,6 +5507,7 @@ paths:
         Requires local admin and an unrestricted registered service with remote.workflow.non_file.
         The operation path must name exactly one supported resource. The service registration
         revision and remote process must match the current binding.
+        private_management also permits deleting unreferenced service keys by keys/by-name/{name}.
       parameters:
         - name: alias
           in: path
@@ -5458,6 +5717,9 @@ paths:
         and resumed_from. Downloads include content_base64, offset, next_offset and sha256 per page.
         Finish with a complete digest for upload. On a lost response consult status or verify before
         attempting further changes. Client paths never appear in this request.
+        With sftp.terminal.client_stream_recovery set recoverable on the initial and
+        subsequent requests. A fresh attachment may check status. Use recover with the
+        verified prefix offset and SHA-256 to explicitly authorize continuation.
       parameters:
         - name: id
           in: path
@@ -5471,7 +5733,13 @@ paths:
               type: object
               required: [operation, transfer_id]
               properties:
-                operation: { type: string, enum: [begin, status, pause, resume, upload_chunk, download_chunk, finish, verify] }
+                operation: { type: string, enum: [begin, status, pause, resume, recover, upload_chunk, download_chunk, finish, verify] }
+                recoverable: { type: boolean, default: false }
+                expected_version:
+                  type: object
+                  properties:
+                    size: { type: integer, minimum: 0 }
+                    modified_unix: { type: number }
                 transfer_id: { type: string, format: uuid }
                 direction: { type: string, enum: [upload, download] }
                 path: { type: string }
@@ -12090,6 +12358,11 @@ paths:
   /transfers:
     get:
       summary: List managed and terminal transfers
+      description: >
+        With sftp.exchange.restart, retained SSH-to-SSH exchanges can survive a daemon
+        restart. The recovered_after_restart flag identifies these rows. Rebind to
+        the current daemon and verify paths before explicit resume. An uncertain
+        publication is reported as unknown and cannot be resumed.
       responses:
         "200":
           description: Successful response

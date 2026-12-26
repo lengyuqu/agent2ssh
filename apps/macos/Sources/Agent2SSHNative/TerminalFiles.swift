@@ -339,6 +339,20 @@ final class TerminalFiles {
     private(set) var canResume = false
     private(set) var canPreview = false
     let preview = FilePreviewModel()
+    struct RecoveryRow: Identifiable {
+        let checkpoint: StreamCheckpoint
+        var id: UUID { checkpoint.id }
+        var checking = false
+        var result: StreamRecoveryInspection?
+        var error: String?
+    }
+
+    var recoveryPresented = false
+    private(set) var recoveryRows: [RecoveryRow] = []
+    private(set) var recoveryIssue: String?
+    private(set) var hasRecovery = false
+    private(set) var recoveryLoading = false
+
     @ObservationIgnored private var api: (any TerminalFileTransport)?
     @ObservationIgnored private var transferID: UUID?
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -356,10 +370,15 @@ final class TerminalFiles {
         revision = api.revision
         canResume = api.supportsResume
         canPreview = api.supportsPreview
+        hasRecovery = (api as? TerminalFileAPI)?.streamRecovery != nil
     }
 
     func disconnect() {
         connected = false
+        recoveryPresented = false
+        recoveryRows = []
+        recoveryLoading = false
+        hasRecovery = false
         sessionID = nil
         api?.invalidate()
         api = nil
@@ -514,6 +533,78 @@ final class TerminalFiles {
         }
         // A cancel the user asked for is not a failure of the batch.
         failed = task.map { $0.state == .failed || $0.state == .restartRequired } ?? true
+    }
+
+    func showSavedTransfers() {
+        guard let api = api as? TerminalFileAPI, let scope = api.streamRecovery,
+              let host = api.remoteHost, !running else { return }
+        recoveryPresented = true
+        recoveryLoading = true
+        recoveryRows = []
+        recoveryIssue = nil
+        Task { [weak self] in
+            let result = await Task.detached { Result { try scope.disk.scan() } }.value
+            guard let self, self.sessionID == api.terminal, self.recoveryPresented else { return }
+            self.recoveryLoading = false
+            switch result {
+            case .success(let contents):
+                self.recoveryRows = contents.records.compactMap { record in
+                    guard record.service == scope.service, record.host == host else { return nil }
+                    return RecoveryRow(checkpoint: record)
+                }
+                if contents.unreadable > 0 {
+                    self.recoveryIssue = L("部分文件传输记录无法读取。")
+                }
+            case .failure(let error):
+                self.recoveryIssue = error.localizedDescription
+            }
+        }
+    }
+
+    func inspectSavedTransfer(_ id: UUID) {
+        guard let api = api as? TerminalFileAPI, !running,
+              let index = recoveryRows.firstIndex(where: { $0.id == id }),
+              !recoveryRows[index].checking else { return }
+        let saved = recoveryRows[index].checkpoint
+        recoveryRows[index].checking = true
+        recoveryRows[index].result = nil
+        recoveryRows[index].error = nil
+        Task { [weak self] in
+            let result: Result<StreamRecoveryInspection, any Error>
+            do { result = .success(try await api.inspectSaved(saved)) }
+            catch { result = .failure(error) }
+            guard let self, self.sessionID == api.terminal,
+                  let index = self.recoveryRows.firstIndex(where: { $0.id == id }) else { return }
+            self.recoveryRows[index].checking = false
+            switch result {
+            case .success(let inspection): self.recoveryRows[index].result = inspection
+            case .failure(let error): self.recoveryRows[index].error = error.localizedDescription
+            }
+        }
+    }
+
+    func resumeSavedTransfer(_ id: UUID) {
+        guard let api = api as? TerminalFileAPI, let host = api.remoteHost, !running,
+              let row = recoveryRows.first(where: { $0.id == id }), row.result?.canResume == true else { return }
+        let record = row.checkpoint
+        let direction: FileSide = record.upload ? .local : .remote
+        let source = record.upload ? record.localPath : record.remotePath
+        let destination = record.upload ? record.remotePath : record.localPath
+        var file = TransferFile(id: id, direction: direction, source: source, destination: destination,
+                                fileName: record.name, resumeCapable: true, replace: record.replace,
+                                revision: api.revision, terminal: api.terminal, knownSize: row.result?.total)
+        file.state = .resuming
+        task = TransferTask(id: UUID(), direction: direction, host: host, fileName: record.name,
+                            destination: FilePath.parent(destination), itemCount: 1, files: [file], activeFileID: id)
+        recoveryPresented = false
+        transferring = true
+        start { [weak self] in
+            guard let self else { return }
+            try await self.copyFile(direction: direction, from: source, to: destination,
+                                    fileName: record.name, replace: record.replace, resumeCapable: true,
+                                    api: api, reuse: id, restoring: record)
+            self.status = L("\(file.label)完成 · \(file.fileName)")
+        }
     }
 
     /// Drops a finished task from the summary. A running one is left alone:
@@ -964,7 +1055,8 @@ final class TerminalFiles {
     /// first request already carries `resume: true`.
     private func copyFile(direction: FileSide, from source: String, to destination: String,
                           fileName: String, replace: Bool, resumeCapable: Bool,
-                          api: any TerminalFileTransport, reuse: UUID? = nil) async throws {
+                          api: any TerminalFileTransport, reuse: UUID? = nil,
+                          restoring: StreamCheckpoint? = nil) async throws {
         let id = reuse ?? UUID()
         let upload = direction == .local
         transferID = id
@@ -1023,7 +1115,12 @@ final class TerminalFiles {
             request.destinationVersion = row.destinationVersion
         }
         do {
-            let result = try await api.run(request)
+            let result: FileResult
+            if let restoring, let api = api as? TerminalFileAPI {
+                result = try await api.resumeSaved(restoring)
+            } else {
+                result = try await api.run(request)
+            }
             if var current = task, let index = current.files.firstIndex(where: { $0.id == id }) {
                 current.files[index].state = .done
                 current.files[index].resumedFrom = result.resumedFrom ?? current.files[index].resumedFrom

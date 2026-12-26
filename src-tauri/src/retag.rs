@@ -227,6 +227,30 @@ pub fn describe(scan: &RetagScan) -> String {
 /// the generation re-stamp and the paired snapshot. The lock order is the
 /// fixed one: hosts (via `store_write_lock`) before secrets.
 pub fn apply() -> Result<String> {
+    apply_reviewed(None)
+}
+
+fn pair_revision() -> Result<String> {
+    let dir = store::config_dir()?.canonicalize()?;
+    let hosts = crate::store_commit::sha256_file(&dir.join("hosts.json"))?;
+    let secrets = crate::store_commit::sha256_file(&dir.join(secrets::SECRETS_FILE))?;
+    Ok(crate::store_commit::sha256_bytes(&serde_json::to_vec(&(
+        dir, hosts, secrets,
+    ))?))
+}
+
+pub fn reviewed_preview() -> Result<(RetagScan, String)> {
+    let _guard = store::lock_config_file_shared(".hosts.lock")?;
+    let revision = pair_revision()?;
+    let scan = preview()?;
+    anyhow::ensure!(
+        pair_revision()? == revision,
+        "configuration changed during preview"
+    );
+    Ok((scan, revision))
+}
+
+pub fn apply_reviewed(expected: Option<&str>) -> Result<String> {
     if !secrets::is_initialized() {
         bail!("no credential store exists; nothing to retag");
     }
@@ -241,6 +265,12 @@ pub fn apply() -> Result<String> {
     // Hosts lock first, then secrets — the fixed order. `store_write_lock`
     // also replays any commit a crashed writer left behind.
     let _guard = store::store_write_lock()?;
+    if let Some(expected) = expected {
+        anyhow::ensure!(
+            pair_revision()? == expected,
+            "configuration changed since preview; review again"
+        );
+    }
     let before = scan()?;
     // Validate the current hosts file before rewriting secrets, but defer
     // credential resolution until after the retag is complete.

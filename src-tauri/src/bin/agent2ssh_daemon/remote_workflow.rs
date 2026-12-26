@@ -30,6 +30,9 @@ mod non_file;
 #[path = "remote_workflow/management.rs"]
 pub(super) mod management;
 
+#[path = "remote_workflow/service_management.rs"]
+pub(super) mod service_management;
+
 pub(super) const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
 const HOST_HEADER: &str = "x-agent2ssh-workflow-host";
 const SOURCE: &str = "native-remote";
@@ -137,6 +140,21 @@ fn command_limited(scope: &Option<DaemonScope>) -> bool {
 }
 
 impl Target {
+    /// Plain HTTP is only accepted for a literal loopback service. Do not
+    /// resolve arbitrary host names to decide whether credentials may be sent.
+    fn private_management_allowed(&self) -> bool {
+        self.url.scheme() == "https"
+            || self
+                .url
+                .host_str()
+                .and_then(|host| {
+                    host.trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .ok()
+                })
+                .is_some_and(|ip| ip.is_loopback())
+    }
+
     fn request(&self, method: Method, path: &str) -> Result<reqwest::RequestBuilder, Failure> {
         let endpoint = format!("{}{}", self.url.as_str().trim_end_matches('/'), path);
         Ok(client()?.request(method, endpoint).bearer_auth(&self.token))
@@ -254,6 +272,8 @@ pub(super) async fn access(
         "routes": routes,
         "non_file": auth.scope.is_none(),
         "management": auth.scope.is_none(),
+        "private_management":auth.scope.is_none(),
+        "service_management": auth.scope.is_none(),
         "advanced": auth.scope.is_none(),
     })))
 }
@@ -299,6 +319,7 @@ pub(super) async fn bind(
     registration.still_selects(&target)?;
     let file_extensions = [
         "sftp.terminal.client_stream",
+        "sftp.terminal.client_stream_recovery",
         "sftp.terminal.advanced",
         "sftp.terminal.editor",
     ]
@@ -307,8 +328,15 @@ pub(super) async fn bind(
     .collect::<Vec<_>>();
     Ok(Json(json!({
         "file_extensions": file_extensions,
+        "private_management": target.scope.is_none() && target.private_management_allowed()
+           && permissions["private_management"] == true && has_capability(&health,management::PRIVATE_CAPABILITY),
+        "approval_recovery_origin": agent2ssh::store_commit::sha256_bytes(
+            format!("{}\0{}", registration.alias, target.url.as_str().trim_end_matches('/')).as_bytes()),
         "management": target.scope.is_none() && permissions["management"] == true
             && has_capability(&health, management::CAPABILITY),
+        "service_management": target.scope.is_none() && permissions["service_management"] == true
+            && has_capability(&health, service_management::CAPABILITY),
+        "trusted_service_management": service_management::trusted_transport(&target),
         "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
         "health": health,
         "hosts": hosts,
@@ -676,6 +704,19 @@ pub(super) async fn dispatch(
         return collect_snapshot(Registration { alias, registry }, instance, &body).await;
     }
     let original = uri.path().splitn(6, '/').nth(5).unwrap_or_default();
+    if let Some(operation) = service_management::Operation::parse(&method, original) {
+        return service_management::dispatch(
+            operation,
+            Registration { alias, registry },
+            instance,
+            method,
+            original,
+            &uri,
+            &headers,
+            &body,
+        )
+        .await;
+    }
     if let Some(operation) = management::Operation::parse(&method, original) {
         return management::dispatch(
             operation,
@@ -756,7 +797,10 @@ pub(super) async fn dispatch(
         return Ok(Json(json!({
             "hosts": hosts, "routes": access["routes"],
             "non_file": target.scope.is_none() && access["non_file"] == true,
+            "private_management":target.scope.is_none() && target.private_management_allowed() && access["private_management"] == true,
             "management": target.scope.is_none() && access["management"] == true,
+            "service_management": target.scope.is_none() && access["service_management"] == true,
+            "trusted_service_management": service_management::trusted_transport(&target),
             "advanced": target.scope.is_none() && access["advanced"] == true,
         }))
         .into_response());

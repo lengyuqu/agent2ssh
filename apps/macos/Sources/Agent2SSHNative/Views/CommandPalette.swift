@@ -278,9 +278,9 @@ struct CommandPalette: View {
     /// Returns true when the event was consumed. During IME composition the
     /// event always passes through so the input method can commit or cancel.
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard let key = PaletteEventRouter.paletteKey(forKeyCode: event.keyCode) else { return false }
-        let editor = event.window?.firstResponder as? NSTextView
-        let composing = editor?.hasMarkedText() == true
+        guard let key = PaletteEventRouter.paletteKey(forKeyCode: event.keyCode, modifiers: event.modifierFlags)
+        else { return false }
+        let composing = NativeKeyboardInput.hasMarkedText(event.window?.firstResponder)
         if !composing, state.openedRevision != workspace.hostRevision {
             state.syncRevision(workspace.hostRevision)
             return true
@@ -288,10 +288,12 @@ struct CommandPalette: View {
         let results = commands
         let decision = PaletteKeyPolicy.decide(key, isComposing: composing, query: state.query,
                                                hasSelection: state.selectedID != nil,
-                                               resultCount: results.count)
+                                               resultCount: results.count, isRepeat: event.isARepeat)
         switch decision {
         case .handledByIME, .passThrough:
             return false
+        case .suppressRepeat:
+            return true
         case .move(let delta):
             state.move(delta, results: results)
             notice = nil
