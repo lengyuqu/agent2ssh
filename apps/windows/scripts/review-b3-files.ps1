@@ -280,13 +280,16 @@ function Copy-Hotkey {
 }
 function Copy-AndAssert($Range, [string]$Expected) {
     [Windows.Forms.Clipboard]::SetText('clipboard sentinel')
+    # Wait for desktop clipboard synchronization of the sentinel before the actual hotkey.
+    Start-Sleep -Milliseconds 1400
+    Assert-View ([Windows.Forms.Clipboard]::GetText() -ceq 'clipboard sentinel') 'Clipboard precondition changed'
     (Get-ById FilePreviewText).SetFocus()
     $Range.Select()
     Start-Sleep -Milliseconds 150
     Copy-Hotkey
-    Start-Sleep -Milliseconds 350
+    Start-Sleep -Milliseconds 90
     Wait-For {
-        try { [Windows.Forms.Clipboard]::GetText() -ceq $Expected }
+        try { [string]::Equals([Windows.Forms.Clipboard]::GetText(), $Expected, [StringComparison]::Ordinal) }
         catch [System.Runtime.InteropServices.ExternalException] { $false }
     } 'Clipboard differed from original preview selection' 6
 }
