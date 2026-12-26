@@ -4757,7 +4757,7 @@ paths:
       summary: Read an operation on the selected service
       description: >
         Requires local admin. The operation parameter represents the complete remaining
-        path, including any slashes. Only selected routes are available for health, metrics, metrics/trend, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
+        path, including any slashes. Only selected routes are available for health, metrics, metrics/trend, GET health-snapshot, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
         With remote.workflow.non_file and an unrestricted binding, this also supports
         the selected approval, audit, tunnel, broadcast, session, playbook and snippet operations.
         Use frozen expected_route for opening a PTY and running a playbook, and expected_routes
@@ -9278,6 +9278,12 @@ paths:
         Admin only. Preserve each retained origin when renaming or moving a row.
         Omit origin for new rows. Disabled rules remain outside the live policy list.
         Changing policy order affects first-match behavior. Re-read after an uncertain result.
+      parameters:
+        - name: X-Agent2SSH-Approval-Instance
+          in: header
+          required: false
+          description: Match the reviewed daemon instance or return 409.
+          schema: { type: string }
       requestBody:
         required: true
         content:
@@ -9342,6 +9348,12 @@ paths:
         Admin only. Use the current host tags, effective risk and agent approval posture with force off.
         Returns a zero-based matched_index, matched_policy, policy_requires_approval, requires_approval,
         risk_level, blocked, tags, mode and optional ttl_secs. A preview grants no authorization.
+      parameters:
+        - name: X-Agent2SSH-Approval-Instance
+          in: header
+          required: false
+          description: Match the reviewed daemon instance or return 409.
+          schema: { type: string }
       requestBody:
         required: true
         content:
@@ -12385,6 +12397,9 @@ paths:
                       operation: { type: string, enum: [read, write, ls, stat, file, mkdir, rename, rm, rmdir, rm-rf] }
                       id: { type: string }
                       host: { type: string }
+                      expected_route:
+                        allOf: [ { $ref: "#/components/schemas/ExpectedExecRoute" } ]
+                        description: When sftp.batch.bound_route is advertised, freeze the target for this operation. A changed route rejects the item.
                       path: { type: string }
                     additionalProperties: true
       responses:
