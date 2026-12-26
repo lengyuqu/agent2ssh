@@ -351,6 +351,18 @@
                         AutomationProperties.Name="粘贴">
                     <FontIcon Glyph="&#xE77F;" FontSize="16" AutomationProperties.Name="粘贴"/>
                 </Button>
+                <Button x:Name="CommandBlocksButton" Click="ShowCommandBlocksPanel" Padding="8,6"
+                        ToolTipService.ToolTip="命令块浏览与搜索（详情、定位高亮、原位折叠、脱敏复制）"
+                        AutomationProperties.AutomationId="CommandBlocksButton"
+                        AutomationProperties.Name="命令块">
+                    <FontIcon Glyph="&#xE8FD;" FontSize="15" AutomationProperties.Name="命令块图标"/>
+                </Button>
+                <Button x:Name="HistorySearchButton" Click="ShowCommandHistoryPanel" Padding="8,6"
+                        ToolTipService.ToolTip="搜索当前会话历史并回填到输入行（Ctrl+R，不自动执行）"
+                        AutomationProperties.AutomationId="HistorySearchButton"
+                        AutomationProperties.Name="历史搜索">
+                    <FontIcon Glyph="&#xE81C;" FontSize="15" AutomationProperties.Name="历史搜索图标"/>
+                </Button>
                 <Button x:Name="SnippetButton" Click="OpenSnippetMenu" Content="片段"
                         ToolTipService.ToolTip="插入命令片段（不回车）"
                         AutomationProperties.Name="命令片段"/>
@@ -433,6 +445,8 @@
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="FileTarget" Text="终端文件" VerticalAlignment="Center"
                             FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
@@ -446,7 +460,21 @@
                                 Visibility="Collapsed" AutomationProperties.AutomationId="FileRestart"/>
                         <Button x:Name="FileVerify" Grid.Column="6" Content="核对结果" Click="VerifyFileTransfer"
                                 Visibility="Collapsed" AutomationProperties.AutomationId="FileVerify"/>
-                        <Button x:Name="SharedFilesButton" Grid.Column="7" Content="共享…" Click="OpenSharedFileMenu"
+                        <!-- Optional managed parallel mode. Off keeps the WA01 serial attachment path untouched. -->
+                        <CheckBox x:Name="FileParallelMode" Grid.Column="7" Content="并行" VerticalAlignment="Center"
+                                  Click="FileParallelModeChanged"
+                                  AutomationProperties.AutomationId="FileParallelMode"
+                                  AutomationProperties.Name="并行传输"
+                                  ToolTipService.ToolTip="使用 daemon 托管并行传输（可选并发 1–3）"/>
+                        <ComboBox x:Name="FileParallelism" Grid.Column="8" Width="58" VerticalAlignment="Center"
+                                  SelectedIndex="2" IsEnabled="False"
+                                  AutomationProperties.AutomationId="FileParallelism"
+                                  AutomationProperties.Name="并行并发数">
+                            <ComboBoxItem Content="1"/>
+                            <ComboBoxItem Content="2"/>
+                            <ComboBoxItem Content="3"/>
+                        </ComboBox>
+                        <Button x:Name="SharedFilesButton" Grid.Column="9" Content="共享…" Click="OpenSharedFileMenu"
                                 AutomationProperties.AutomationId="SharedFilesButton"
                                 AutomationProperties.Name="共享文件操作"
                                 ToolTipService.ToolTip="共享批处理与后台托管传输"/>
@@ -484,9 +512,18 @@
                     <ListView x:Name="FileRemoteList" Grid.Row="2" Grid.Column="1" Tag="remote" SelectionMode="Extended"
                               ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
                               KeyDown="PreviewKey"
-                              SelectionChanged="FileSelectionChanged" AutomationProperties.Name="远端文件"/>
+                              SelectionChanged="FileSelectionChanged" AutomationProperties.Name="远端文件">
+                        <ListView.ContextFlyout>
+                            <MenuFlyout Opening="FileRowMenuOpening">
+                                <MenuFlyoutItem x:Name="CopyToOtherHostItem" Text="复制到其他主机…"
+                                                Click="CopyRemoteToOtherHostClick"
+                                                AutomationProperties.AutomationId="FileRowCrossHostCopy"/>
+                            </MenuFlyout>
+                        </ListView.ContextFlyout>
+                    </ListView>
                     <Grid x:Name="FileActions" Grid.Row="3" Grid.ColumnSpan="2" RowSpacing="4">
                         <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
@@ -510,6 +547,9 @@
                                     IsEnabled="False" AutomationProperties.AutomationId="PreviewRemoteFile"
                                     ToolTipService.ToolTip="只读预览所选文件（空格）"/>
                             <Button x:Name="InsertRemotePath" Content="插入路径" Click="InsertFilePath"/>
+                            <Button x:Name="FileCrossHostCopy" Content="复制到其他主机…" Click="CopyRemoteToOtherHostClick"
+                                    IsEnabled="False" AutomationProperties.AutomationId="FileCrossHostCopy"
+                                    ToolTipService.ToolTip="将所选远端文件或目录复制到另一台 SSH 主机"/>
                         </StackPanel>
                         <ScrollViewer x:Name="FileQueueScroll" Grid.Row="1" Grid.ColumnSpan="2" MaxHeight="72"
                                       Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
@@ -517,7 +557,16 @@
                                       AutomationProperties.AutomationId="FileTransferQueue">
                             <StackPanel x:Name="FileTransferQueue" Spacing="1"/>
                         </ScrollViewer>
-                        <TextBlock Grid.Row="2" Grid.ColumnSpan="2" x:Name="FileStatus" TextTrimming="CharacterEllipsis"
+                        <StackPanel x:Name="FileBatchStrip" Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal"
+                                    Spacing="6" Visibility="Collapsed">
+                            <TextBlock x:Name="FileBatchProgress" FontSize="11" Foreground="#A4B4CD"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="600"
+                                       AutomationProperties.AutomationId="FileBatchProgress"/>
+                            <Button x:Name="FileBatchDetail" Content="查看传输详情" Click="OpenBatchDetailClick"
+                                    FontSize="11" Padding="8,2,8,2"
+                                    AutomationProperties.AutomationId="FileBatchDetail"/>
+                        </StackPanel>
+                        <TextBlock Grid.Row="3" Grid.ColumnSpan="2" x:Name="FileStatus" TextTrimming="CharacterEllipsis"
                                    Foreground="#BAC9DB" AutomationProperties.LiveSetting="Polite"/>
                     </Grid>
                     <!-- PW06: a read-only preview layer over the file panel. It has no editor and no
@@ -555,6 +604,11 @@
                                    TextWrapping="Wrap" AutomationProperties.AutomationId="FilePreviewNote"/>
                     </Grid>
                 </Grid>
+                <!-- F20/F21 command block and history overlay: covers the terminal area without
+                     participating in layout, so opening it never resizes the remote PTY. -->
+                <Grid x:Name="CommandPanelOverlay" Grid.Row="0" Grid.RowSpan="2"
+                      Margin="28,16,28,20" Visibility="Collapsed" Background="#00FFFFFF"
+                      AutomationProperties.AutomationId="CommandPanelOverlay"/>
             </Grid>
 
             <Grid Background="#101620" x:Name="ActivityPage" Visibility="Collapsed">
@@ -1122,12 +1176,19 @@
                             <Grid Grid.Row="2" x:Name="TransferJobsPanel" Visibility="Collapsed" RowSpacing="6">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                     <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
                                 <TextBlock x:Name="TransferJobsSummary" FontSize="12" Foreground="#A4B4CD" TextWrapping="Wrap"
                                            AutomationProperties.AutomationId="TransferJobsSummary"/>
-                                <ListView Grid.Row="1" x:Name="TransferTaskList" SelectionMode="Single"
+                                <ScrollViewer Grid.Row="1" x:Name="ManagedBatchScroll" Visibility="Collapsed"
+                                              MaxHeight="260" VerticalScrollBarVisibility="Auto"
+                                              AutomationProperties.AutomationId="ManagedBatchList"
+                                              AutomationProperties.Name="并行批量传输队列">
+                                    <StackPanel x:Name="ManagedBatchList" Spacing="6"/>
+                                </ScrollViewer>
+                                <ListView Grid.Row="2" x:Name="TransferTaskList" SelectionMode="Single"
                                           SelectionChanged="TransferTaskSelectionChanged"
                                           AutomationProperties.AutomationId="TransferTaskList"
                                           AutomationProperties.Name="托管传输任务列表">
@@ -1141,7 +1202,7 @@
                                         </DataTemplate>
                                     </ListView.ItemTemplate>
                                 </ListView>
-                                <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
+                                <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="8">
                                     <Button x:Name="TransferPause" Content="暂停" Click="PauseTransferClick"
                                             IsEnabled="False" AutomationProperties.AutomationId="TransferPause"/>
                                     <Button x:Name="TransferResume" Content="继续" Click="ResumeTransferClick"

@@ -74,6 +74,31 @@ public sealed partial class MainWindow
             download.Click += async (_, _) => await StartManagedFromPanel(tab, upload: false);
             menu.Items.Add(download);
         }
+        if (source.Supports("sftp.managed_exchange"))
+        {
+            any = true;
+            var remoteSelected = SelectedFiles(FileRemoteList);
+            var exchange = new MenuFlyoutItem
+            {
+                Text = "复制到其他主机…",
+                IsEnabled = !files.Working && files.Remote.Settled && remoteSelected.Length > 0 &&
+                    remoteSelected.All(entry => entry.Transferable)
+            };
+            AutomationProperties.SetAutomationId(exchange, "SharedFileCrossHostCopy");
+            exchange.Click += async (_, _) => await StartCrossHostCopy(tab);
+            menu.Items.Add(exchange);
+        }
+        else if (source.Supports("sftp.managed_transfers"))
+        {
+            any = true;
+            var disabled = new MenuFlyoutItem
+            {
+                Text = "复制到其他主机…（当前 daemon 未声明 sftp.managed_exchange）",
+                IsEnabled = false
+            };
+            AutomationProperties.SetAutomationId(disabled, "SharedFileCrossHostCopyDisabled");
+            menu.Items.Add(disabled);
+        }
         if (!any)
         {
             menu.Items.Add(new MenuFlyoutItem

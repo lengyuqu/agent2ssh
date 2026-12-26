@@ -15,6 +15,10 @@ public sealed partial class MainWindow
 {
     private DaemonClient? client;
     private CancellationTokenSource? finding;
+    private TaskCompletionSource? discoveryDone;
+    private bool everConnectedDaemon;
+    private int rediscoverFailures;
+    private DateTimeOffset nextRediscoverAt;
     private Inventory? inventory;
     private bool remotePage;
     private bool AcceptInput => !remotePage && (remote == null || remote.Writable);
@@ -72,13 +76,32 @@ public sealed partial class MainWindow
 
     private void DiscoverClick(object sender, RoutedEventArgs e)
     {
+        if (ReferenceEquals(sender, ReviewDiscover))
+        {
+            // WA04 C5: rediscovery never launches a daemon and supersedes a stale in-flight attempt.
+            _ = DiscoverHosts(allowStart: false, restartIfRunning: true);
+            return;
+        }
         if (finding != null) finding.Cancel();
         else _ = DiscoverHosts();
     }
 
-    private async Task DiscoverHosts(bool allowStart = true)
+    private async Task DiscoverHosts(bool allowStart = true, bool restartIfRunning = false)
     {
-        if (finding != null || closed) return;
+        while (finding != null)
+        {
+            if (closed) return;
+            var inFlight = discoveryDone?.Task;
+            if (restartIfRunning) finding.Cancel();
+            if (inFlight != null)
+            {
+                try { await inFlight.WaitAsync(TimeSpan.FromSeconds(32)); } catch (Exception) { }
+            }
+            if (!restartIfRunning) return;
+        }
+        if (closed) return;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        discoveryDone = done;
         using var cancel = finding = new CancellationTokenSource();
         Service.Text = "正在核对本地 daemon…";
         ManagementStatus.Text = Service.Text;
@@ -109,6 +132,9 @@ public sealed partial class MainWindow
                         StartReview(next);
                     }
                     inventory = snapshot;
+                    everConnectedDaemon = true;
+                    rediscoverFailures = 0;
+                    nextRediscoverAt = DateTimeOffset.MinValue;
                     UpdateService();
                     RebuildList();
                     if (paletteOpen) RefreshPaletteEntries();
@@ -124,6 +150,9 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
+            rediscoverFailures++;
+            nextRediscoverAt = DateTimeOffset.UtcNow.AddSeconds(DaemonDiscoveryPolicy.BackoffSeconds(rediscoverFailures));
+            if (everConnectedDaemon && !closed) reviewClock.Start();
             if (!closed)
             {
                 Service.Text = ex is OperationCanceledException
@@ -135,7 +164,9 @@ public sealed partial class MainWindow
         }
         finally
         {
-            finding = null;
+            if (ReferenceEquals(finding, cancel)) finding = null;
+            if (ReferenceEquals(discoveryDone, done)) discoveryDone = null;
+            done.TrySetResult();
             if (!closed)
             {
                 Discover.Content = "刷新";

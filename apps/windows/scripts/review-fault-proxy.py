@@ -8,14 +8,18 @@ import pathlib
 import socket
 import sys
 import threading
+import urllib.parse
 
 
 class Relay(http.server.BaseHTTPRequestHandler):
     lock = threading.Lock()
     streams = set()
-    posts = collections.Counter()
+    posts = collections.Counter()        # POSTs actually forwarded to the daemon
+    client_posts = collections.Counter() # all POSTs arriving from the client at the relay
     interrupted = False
     drop_next = None
+    fail_next = None
+    delay_next = None
 
     def log_message(self, *_args):
         pass
@@ -32,6 +36,9 @@ class Relay(http.server.BaseHTTPRequestHandler):
         if self.path == "/__fixture/counts":
             with self.lock:
                 self.reply(200, json.dumps(self.posts).encode())
+        elif self.path == "/__fixture/client-counts":
+            with self.lock:
+                self.reply(200, json.dumps(self.client_posts).encode())
         elif self.path in ("/__fixture/cut", "/__fixture/restore"):
             with self.lock:
                 cls.interrupted = self.path.endswith("/cut")
@@ -47,12 +54,26 @@ class Relay(http.server.BaseHTTPRequestHandler):
             with self.lock:
                 cls.drop_next = self.path.removeprefix("/__fixture/drop?")
             self.reply(200, b'{"ok":true}')
+        elif self.path.startswith("/__fixture/fail?"):
+            # /__fixture/fail?code=403&path=/gate/pause : next matching POST is refused by the
+            # fixture itself (never forwarded to the daemon), verifying explicit-refusal handling.
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            with self.lock:
+                cls.fail_next = (int(query["code"][0]), query["path"][0])
+            self.reply(200, b'{"ok":true}')
+        elif self.path.startswith("/__fixture/delay?"):
+            # /__fixture/delay?ms=25000&path=/gate/pause : forward to daemon immediately, then
+            # delay the reply so the client hits its own timeout after the daemon already applied.
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            with self.lock:
+                cls.delay_next = (int(query["ms"][0]), query["path"][0])
+            self.reply(200, b'{"ok":true}')
         else:
             self.forward()
 
     def do_POST(self):
         with self.lock:
-            self.posts[self.path] += 1
+            self.client_posts[self.path] += 1
         self.forward()
 
     def request_body(self):
@@ -73,6 +94,16 @@ class Relay(http.server.BaseHTTPRequestHandler):
         cls = type(self)
         headers = {key: self.headers[key] for key in ("Authorization", "Content-Type", "Accept") if key in self.headers}
         body = self.request_body()
+        if self.command == "POST":
+            with self.lock:
+                if cls.fail_next is not None and self.path == cls.fail_next[1]:
+                    status, _ = cls.fail_next
+                    cls.fail_next = None
+                    self.reply(status, json.dumps({"error": f"fixture forced HTTP {status}", "code": "fixture_forced"}).encode())
+                    return
+        if self.command == "POST":
+            with self.lock:
+                cls.posts[self.path] += 1
         upstream = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=45)
         is_stream = self.path == "/events/stream"
         try:
@@ -107,7 +138,17 @@ class Relay(http.server.BaseHTTPRequestHandler):
                         cls.drop_next = None
                         # The daemon has handled the request, but the client sees EOF.
                         return
-                self.reply(response.status, data, mime)
+                delay_ms = 0
+                with self.lock:
+                    if self.command == "POST" and cls.delay_next is not None and self.path == cls.delay_next[1]:
+                        delay_ms, _ = cls.delay_next
+                        cls.delay_next = None
+                if delay_ms > 0:
+                    threading.Event().wait(delay_ms / 1000.0)
+                try:
+                    self.reply(response.status, data, mime)
+                except OSError:
+                    self.close_connection = True
         except (OSError, http.client.HTTPException):
             self.close_connection = True
         finally:

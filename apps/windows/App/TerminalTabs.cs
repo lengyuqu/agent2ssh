@@ -57,7 +57,7 @@ public sealed partial class MainWindow
     private void BindRemote()
     {
         redraw.Tick += (_, _) => PresentTabs();
-        AppWindow.Closing += Closing;
+        AppWindow.Closing += HandleMainWindowClosing;
     }
 
     private TerminalPane? FindTerminalTab(HostEntry host) => Panes
@@ -297,6 +297,12 @@ public sealed partial class MainWindow
     private void SetCurrentPane(TerminalPane? tab)
     {
         if (currentPane == tab) return;
+        CloseCommandPanels(false);
+        if (currentPane?.Session.Vt is { } leavingVt)
+        {
+            leavingVt.SetCommandHighlight(null);
+            commandCopyCenter.Cancel(CopySourceIdFor(leavingVt));
+        }
         if (currentPane == null) demoBytes = Bytes.Text;
         LeaveTerminalInput();
         EndPointerGesture();
@@ -469,17 +475,22 @@ public sealed partial class MainWindow
 
     private async Task ReleasePane(TerminalPane tab)
     {
-        tab.Files.Close();
-        TerminalLayoutHost.Children.Remove(tab.View);
-        tab.View.Dispose();
-        tab.Session.Dispose();
-        try { await tab.Pump; }
-        finally { tab.Session.Vt.Dispose(); }
+        try
+        {
+            try { NotifyPaneClosing(tab.Session, false); } catch { }
+            tab.Files.Close();
+            TerminalLayoutHost.Children.Remove(tab.View);
+            tab.View.Dispose();
+            tab.Session.Dispose();
+            try { await tab.Pump; } catch { }
+            try { tab.Session.Vt.Dispose(); } catch { }
+        }
+        catch { }
     }
 
     private async Task<bool> ConfirmTerminalAction(string title, string message, string action)
     {
-        if (closeDialog || managementBusy || editDialogOpen) return false;
+        if (closeDialog || managementBusy || editDialogOpen || gateDialog != null || exiting) return false;
         closeDialog = true;
         try
         {
@@ -590,36 +601,4 @@ public sealed partial class MainWindow
         SelectTerminalTab(tabs[(index + direction + tabs.Count) % tabs.Count].Active);
     }
 
-    private async void Closing(AppWindow sender, AppWindowClosingEventArgs args)
-    {
-        int live = Panes.Count(tab => tab.Session.State != PtyState.Closed);
-        // Closed transcripts do not require confirmation. This also lets the
-        // window exit while a management page is refreshing after its dialog.
-        if (exiting || (live == 0 && closingPanes.All(task => task.IsCompleted) && !PlaybooksWindow.BlocksParentClose)) return;
-        args.Cancel = true;
-        if (closeDialog || managementBusy || editDialogOpen)
-        {
-            // A dialog owns the window right now. Say so instead of leaving the close request
-            // silently dropped, which looks like a hung window.
-            Status.Text = $"请先关闭当前对话框，再退出窗口 (close={closeDialog} mgmt={managementBusy} edit={editDialogOpen})";
-            ToolTipService.SetToolTip(Status, Status.Text);
-            AutomationProperties.SetHelpText(Status, Status.Text);
-            return;
-        }
-        if (live > 0 && !await ConfirmTerminalAction("退出 Agent2SSH？",
-            $"退出窗口将关闭 {live} 个 SSH 终端。共享 daemon 将继续运行。", "退出")) return;
-        closeDialog = true;
-        try { if (!await PlaybooksWindow.CloseForParentAsync()) return; }
-        finally { closeDialog = false; }
-        exiting = true;
-        LeaveTerminalInput();
-        EndPointerGesture();
-        redraw.Stop();
-        currentPane = null;
-        frame = null;
-        var releases = Panes.Select(ReleasePane).Concat(closingPanes).ToArray();
-        tabs.Clear();
-        await Task.WhenAll(releases);
-        DispatcherQueue.TryEnqueue(Close);
-    }
 }

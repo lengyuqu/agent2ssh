@@ -70,8 +70,12 @@ internal sealed partial class DaemonClient
     internal Task Decide(Guid id, bool approve, CancellationToken ct) =>
         Write($"approvals/{id:D}/{(approve ? "approve" : "reject")}", new ByteArrayContent([]), ct);
 
-    internal Task SetGate(bool pause, string? reason, CancellationToken ct) =>
-        Write(pause ? "gate/pause" : "gate/resume", JsonContent.Create(new { source = "native", reason }), ct);
+    /// <summary>WA04 C4: returns what daemon actually persisted (Manage&lt;T&gt; throws
+    /// ManagementResultUnknownException for lost replies/5xx and DaemonApiException for 4xx,
+    /// so the caller can classify refusal vs unknown without guessing).</summary>
+    internal Task<GateStatus> SetGate(bool pause, string? reason, CancellationToken ct) =>
+        Manage<GateStatus>(HttpMethod.Post, pause ? "gate/pause" : "gate/resume",
+            new { source = "native", reason }, ct);
 
     /// <summary>
     /// PW11: the operator's approval posture. `ask` shows a card for what the policy flags,

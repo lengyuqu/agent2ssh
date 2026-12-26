@@ -15,7 +15,7 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
-    private enum WriteStage { Sending, Acknowledged, AwaitingConfirmation }
+    private enum WriteStage { Sending, Acknowledged, AwaitingConfirmation, Rejected }
 
     // The window owns this state. Background readers return through the UI
     // dispatcher and every result is scoped to the currently discovered client.
@@ -31,7 +31,6 @@ public sealed partial class MainWindow
         internal DateTimeOffset NextRead;
         internal readonly Dictionary<Guid, WriteStage> Decisions = new();
         internal readonly HashSet<Guid> UncertainDecisions = new();
-        internal WriteStage? GateWrite;
         internal string? GateMessage;
         internal readonly Queue<Guid> EventOrder = new();
         internal readonly HashSet<Guid> EventIds = new();
@@ -47,6 +46,8 @@ public sealed partial class MainWindow
     private readonly DispatcherTimer reviewClock = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly Brush cardBackground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 35, 48));
     private ReviewConnection? review;
+    private readonly GateControlModel gateModel = new();
+    private ContentDialog? gateDialog;
     private Guid? locatedApprovalId;
     private readonly Brush locatedBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 114, 227, 192));
 
@@ -94,6 +95,15 @@ public sealed partial class MainWindow
     private void StopReview()
     {
         reviewClock.Stop();
+        // Invalidate any open or in-flight Gate prompt before disposing the old connection,
+        // so a late reply from the previous daemon instance cannot write into the new UI.
+        gateModel.ResetForInstanceChange();
+        if (gateDialog is { } openGateDialog)
+        {
+            gateDialog = null;
+            openGateDialog.Hide();
+        }
+        configRefreshTimer?.Stop();
         review?.Dispose();
         review = null;
         locatedApprovalId = null;
@@ -114,6 +124,13 @@ public sealed partial class MainWindow
         DaemonActivity.Text = "暂无事件";
         GateReason.Text = "";
         RenderReview();
+        // WA04 C5: keep ticking while the app is open so a failed rediscovery retries with backoff
+        // instead of leaving the window permanently disconnected (never auto-starts a daemon).
+        if (!closed && everConnectedDaemon)
+        {
+            if (nextRediscoverAt == default) nextRediscoverAt = DateTimeOffset.UtcNow.AddSeconds(2);
+            reviewClock.Start();
+        }
     }
 
     private bool IsCurrentReview(ReviewConnection connection) => !closed && review == connection;
@@ -212,6 +229,9 @@ public sealed partial class MainWindow
         // A snapshot in progress may have captured the state before this event.
         if (evt.EventType is "approval_requested" or "approval_responded" or "gate_changed")
             _ = ReadReview(connection);
+        // WA04 C6: config mutations made by another client still refresh all runtime views here.
+        if (evt.EventType == "config_changed")
+            ScheduleRuntimeRefreshAfterConfigChange(connection);
         string label = evt.EventType switch
         {
             "approval_requested" => "请求审批",
@@ -303,7 +323,16 @@ public sealed partial class MainWindow
 
     private void TickReview()
     {
-        if (review is not { } connection) return;
+        if (review is not { } connection)
+        {
+            if (DaemonDiscoveryPolicy.ShouldAutoRediscover(closed, everConnectedDaemon, client != null && review != null,
+                finding != null, DateTimeOffset.UtcNow, nextRediscoverAt))
+            {
+                nextRediscoverAt = DateTimeOffset.UtcNow.AddSeconds(15); // floor between scheduled ticks
+                _ = DiscoverHosts(allowStart: false);
+            }
+            return;
+        }
         if (!connection.Reading && DateTimeOffset.UtcNow >= connection.NextRead) _ = ReadReview(connection);
         UpdateCardActions(connection);
         TickManagement(connection);
@@ -365,12 +394,6 @@ public sealed partial class MainWindow
             connection.Decisions.Remove(id);
         }
         connection.UncertainDecisions.IntersectWith(pendingIds);
-        if (connection.GateWrite is { } gate && gate != WriteStage.Sending)
-        {
-            connection.GateMessage = gate == WriteStage.AwaitingConfirmation
-                ? "上次回复未确认，已重新读取执行状态。" : null;
-            connection.GateWrite = null;
-        }
     }
 
     private void RenderReview()
@@ -385,16 +408,16 @@ public sealed partial class MainWindow
             connection.SnapshotError is { } error ? $"状态读取失败：{error}" : gate == null ? "正在读取状态" : null);
         ReviewConnectionStatus.Text = status;
         ActivityConnectionStatus.Text = status;
-        GateAction.IsEnabled = ready && connection?.GateWrite == null;
+        GateAction.IsEnabled = ready && gateModel.State == GateControlState.Idle;
         GateAction.Content = gate?.Paused == true ? "恢复执行" : "暂停执行";
         GateLabel.Text = gate == null ? "执行状态未知" : Join(gate.Paused ? "执行已暂停" : "允许执行", gate.Reason, gate.UpdatedBy);
-        GateNotice.Text = connection?.GateWrite switch
+        GateNotice.Text = gateModel.State switch
         {
-            WriteStage.Sending => "正在提交…",
-            WriteStage.Acknowledged => "正在核对执行状态…",
-            WriteStage.AwaitingConfirmation => "结果待确认，正在回查…",
+            GateControlState.PromptOpen => "等待确认执行状态变更…",
+            GateControlState.Submitting => "正在提交…",
             _ => connection?.GateMessage ?? ""
         };
+        AutomationProperties.SetHelpText(GateNotice, GateNotice.Text);
         UpdateCardActions(connection);
     }
 
@@ -653,29 +676,16 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void ChangeGate(object sender, RoutedEventArgs e)
-    {
-        if (review is not { SnapshotError: null, Snapshot.Gate: { } gate, GateWrite: null } connection) return;
-        var reason = GateReason.Text.Trim();
-        connection.GateWrite = WriteStage.Sending;
-        RenderReview();
-        var ct = connection.Token;
-        connection.GateWrite = await Submit(connection,
-            () => connection.Client.SetGate(!gate.Paused, reason.Length == 0 ? null : reason, ct), ct);
-        if (IsCurrentReview(connection))
-        {
-            if (connection.GateWrite == WriteStage.Acknowledged && GateReason.Text.Trim() == reason) GateReason.Text = "";
-            RenderReview();
-            await ReadReview(connection);
-        }
-    }
-
     private async Task<WriteStage> Submit(ReviewConnection connection, Func<Task> write, CancellationToken ct)
     {
         try { await write(); return WriteStage.Acknowledged; }
         catch (Exception) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (IdentityFailure(ex)) { RediscoverReview(connection); }
-        catch (Exception) { } // The service may already have applied the request. Only read back.
+        catch (Exception ex) when (ex is HttpRequestException http && http.StatusCode.HasValue)
+        {
+            return WriteStage.Rejected; // Daemon explicitly refused: never report unknown success or retry.
+        }
+        catch (Exception) { } // Reply lost / timeout / 5xx: the service may already have applied it. Only read back.
         return WriteStage.AwaitingConfirmation;
     }
 

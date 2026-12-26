@@ -1,7 +1,7 @@
 #requires -Version 7.3
 # Interactive Win11 desktop. Keep the test window in front while keys are sent.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture,
+param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture, [switch]$ReviewFaultsOnly,
       [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
       [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture, [switch]$SwitchFixture,
       [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$ResumeFaultFixture, [switch]$LargeFixture, [switch]$BroadcastFixture, [switch]$BroadcastUiFixture, [switch]$SessionFixture, [switch]$RecordingFixture, [switch]$DiagnosticsFixture, [switch]$PostureFixture, [switch]$PlaybookFixture, [switch]$LocalEnvFixture, [switch]$AgentFixture, [switch]$SpeedFixture, [switch]$ApprovalPathFixture, [switch]$P3Fixture, [string]$SwitchOutput)
@@ -187,12 +187,19 @@ function Wait-Review([scriptblock]$Condition, [string]$Case, [int]$Seconds=15) {
 }
 
 function Set-PtyText([string]$text) {
-    $inputBox = Get-Control Input
     Activate-TestWindow
-    $inputBox.SetFocus()
-    Wait-Review { (Get-Label FocusLabel) -eq '终端已聚焦' } 'PTY focused'
+    (Get-Control Input).SetFocus()
+    # A closing modal dialog can drop the first SetFocus; retry with a freshly resolved editor
+    # (SetCurrentPane replaces the IME host). Requires an unlocked input desktop (active window).
+    Wait-Review {
+        if ((Get-Label FocusLabel) -eq '终端已聚焦') { return $true }
+        Activate-TestWindow
+        try { (Get-Control Input).SetFocus() } catch {}
+        Wait-Ui 80
+        return $false
+    } "PTY focused (focus=$(Get-Label FocusLabel) fg=$([WindowProbe]::GetForegroundWindow()))"
     Check-Foreground
-    $inputBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text)
+    (Get-Control Input).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text)
     Wait-Ui
 }
 function Send-PtyLine([string]$text) {
@@ -481,13 +488,53 @@ function Test-Review {
             Wait-Decision $id '已批准'
             if ((Control-Relay 'counts').$approve -ne 1) { throw 'Approve was replayed after EOF' }
 
+            # Prompt can close if a late instance/read event lands right after rediscovery; reopen idempotently.
+            function Open-GatePrompt {
+                $deadline = (Get-Date).AddSeconds(15)
+                while ((Get-Date) -lt $deadline) {
+                    if ($null -ne (Get-Control GatePromptExplanation)) { return }
+                    try { if ((Get-Control GateAction).Current.IsEnabled) { Invoke-Button GateAction } } catch {}
+                    Wait-Ui 200
+                }
+                throw "Gate prompt did not open: label=[$(Get-Label GateLabel)] notice=[$(Get-Label GateNotice)]"
+            }
+
+            # WA04 C4: cancel in the confirmation prompt writes zero requests and leaves Gate untouched.
+            Open-GatePrompt
+            $gateExplain = Get-Control GatePromptExplanation
+            if (!$gateExplain -or $gateExplain.Current.Name -notlike '*423*' -or $gateExplain.Current.Name -notlike '*desktop*') {
+                throw 'Gate pause confirmation did not explain blocked scope and exemptions'
+            }
+            Invoke-Button CloseButton
+            Wait-Review { (Get-Control GateAction).Current.IsEnabled } 'Gate prompt cancelled back to idle'
+            if ((Control-Relay 'counts').'/gate/pause' -or (Get-Label GateLabel) -notlike '允许执行*') {
+                throw 'Cancelling Gate pause sent a write or changed Gate'
+            }
+            # WA04 C4: explicit HTTP 403 refusal is reported as refused (never fake success, no replay).
+            [void](Control-Relay 'fail?code=403&path=/gate/pause')
+            Open-GatePrompt
+            Invoke-Button PrimaryButton
+            Wait-Review { (Get-Label GateNotice) -like '*拒绝*' -and (Get-Label GateNotice) -like '*已重新读取*' } 'Gate 403 refusal notice'
+            if ((Get-Label GateLabel) -notlike '允许执行*' -or [int]((Control-Relay 'counts').'/gate/pause') -ne 0) {
+                throw "Rejected Gate pause showed success or reached daemon: label=[$(Get-Label GateLabel)] fwdCount=$(((Control-Relay 'counts').'/gate/pause')) cliCount=$(((Control-Relay 'client-counts').'/gate/pause')) notice=[$(Get-Label GateNotice)]"
+            }
+            # WA04 C4: lost pause reply is read back once, never replayed, and never claims fake ack.
             [void](Control-Relay 'drop?/gate/pause')
-            Invoke-Button GateAction
+            Open-GatePrompt
+            Invoke-Button PrimaryButton
             Wait-Review { (Get-Label GateLabel) -like '执行已暂停*' } 'Pause read back after EOF'
             if ((Control-Relay 'counts').'/gate/pause' -ne 1 -or
-                (Get-Label GateNotice) -notlike '*已重新读取*') { throw 'Pause replay or missing read-back status' }
-            Invoke-Button GateAction
+                (Get-Label GateNotice) -notlike '*已重新读取*' -or (Get-Label GateNotice) -like '*已暂停执行（已重新读取*') {
+                throw "Pause replay, fake success or missing read-back status: fwdCount=$((Control-Relay 'counts').'/gate/pause') label=[$(Get-Label GateLabel)] notice=[$(Get-Label GateNotice)]"
+            }
+            # Resume with a double-click on confirm: the second click is ignored and only one POST is sent.
+            Open-GatePrompt
+            $resumeConfirm = Get-Control PrimaryButton
+            $resumePattern = $resumeConfirm.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $resumePattern.Invoke()
+            try { $resumePattern.Invoke() } catch {}
             Wait-Review { (Get-Label GateLabel) -like '允许执行*' } 'Gate active after fault test'
+            if ((Control-Relay 'counts').'/gate/resume' -ne 1) { throw 'Double-click resume sent more than one POST' }
             Invoke-Button ActivityTab
             Wait-Review { (Get-Label DaemonActivity) -like '*事件流已恢复*事件流中断*' } 'Visible gap and recovery markers'
             Write-Host 'PASS real SSE cut and recovery, lost approve/pause replies, one POST each and read-back'
@@ -504,21 +551,55 @@ function Test-Review {
             Wait-Review { (Get-Label ReviewConnectionStatus) -like "daemon $newPid*事件流在线*" } 'Rediscovered restarted daemon' 25
             if ((Get-Label DaemonActivity) -like '*事件流已恢复*事件流中断*') { throw 'Old instance activity leaked into new instance' }
             Write-Host 'PASS daemon restart and clean rediscovery'
+
+            # WA04 C4: daemon applied the write, reply delayed past the 20 s client timeout. Must not
+            # auto-replay and must not print the acknowledged-success wording; read-back tells truth.
+            $pauseBefore = [int]((Control-Relay 'counts').'/gate/pause')
+            [void](Control-Relay 'delay?ms=26000&path=/gate/pause')
+            Open-GatePrompt
+            Invoke-Button PrimaryButton
+            Wait-Review { (Get-Label GateNotice) -like '*结果未确认*' -and (Get-Label GateNotice) -like '*当前为已暂停*' } 'Gate timeout read-back notice' 40
+            if ((Get-Label GateLabel) -notlike '执行已暂停*' -or (Get-Label GateNotice) -like '*已暂停执行（已重新读取*' -or
+                [int]((Control-Relay 'counts').'/gate/pause') -ne ($pauseBefore + 1)) {
+                throw "Gate timeout replayed request or reported unconfirmed success: label=[$(Get-Label GateLabel)] notice=[$(Get-Label GateNotice)] fwd=$((Control-Relay 'counts').'/gate/pause') expected=$($pauseBefore + 1)"
+            }
+            Open-GatePrompt
+            Invoke-Button PrimaryButton
+            Wait-Review { (Get-Label GateLabel) -like '允许执行*' } 'Gate resumed after timeout case'
+            Write-Host 'PASS Gate timeout after daemon apply: one POST, honest read-back notice'
+
+            # WA04 C4/C5: daemon instance replaced while a Gate write is in flight. Old epoch reply
+            # must be discarded, dialog closed/reset by instance change and new instance surfaced.
+            [void](Control-Relay 'delay?ms=8000&path=/gate/pause')
+            Open-GatePrompt
+            Invoke-Button PrimaryButton
+            Start-Sleep -Milliseconds 1200
+            & $cli daemon stop | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture daemon stop during Gate failed' }
+            & $cli daemon start
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture daemon restart during Gate failed' }
+            $thirdPid = (Review-Get 'health').pid
+            Wait-Review { (Get-Label ReviewConnectionStatus) -like "daemon $thirdPid*事件流在线*" } 'Gate reconnect to replacement instance' 30
+            Wait-Review { (Get-Control GateAction).Current.IsEnabled -and $null -eq (Get-Control GatePromptExplanation) } 'Old Gate dialog cleared after instance switch' 15
+            if ((Get-Label GateNotice) -like '*已暂停执行（已重新读取*') { throw 'Late reply from replaced daemon instance wrote into new UI' }
+            Write-Host 'PASS Gate instance replacement during submit: stale epoch dropped, new instance live'
         } catch {
             $faultRunFailed = $true
             throw
         } finally {
+            try { if (!$relay.HasExited) { $relay.Kill(); $relay.WaitForExit() } } catch {}
+            try { $relay.Dispose() } catch {}
             $closeFailed = $false
-            if ($probe) {
-                if (!$probe.HasExited) {
-                    [void]$probe.CloseMainWindow()
-                    if (!$probe.WaitForExit(5000)) { $probe.Kill(); $probe.WaitForExit(); $closeFailed = $true }
+            try {
+                if ($probe) {
+                    if (!$probe.HasExited) {
+                        [void]$probe.CloseMainWindow()
+                        if (!$probe.WaitForExit(5000)) { $probe.Kill(); $probe.WaitForExit(); $closeFailed = $true }
+                    }
+                    if ($probe.ExitCode) { $closeFailed = $true }
+                    $probe.Dispose()
                 }
-                if ($probe.ExitCode) { $closeFailed = $true }
-                $probe.Dispose()
-            }
-            if (!$relay.HasExited) { $relay.Kill(); $relay.WaitForExit() }
-            $relay.Dispose()
+            } catch { $closeFailed = $true }
             if ($closeFailed -and !$faultRunFailed) { throw 'Fault-run window did not close normally' }
             if ($closeFailed) { Write-Warning 'Fault-run window did not close normally' }
         }
@@ -567,13 +648,26 @@ function Test-Review {
         Write-Host 'PASS external exec approval, repeated click, rejection, expiry and external decision'
 
         Invoke-Button GateAction
+        Invoke-Button PrimaryButton
         Wait-Review { (Get-Label GateLabel) -like '执行已暂停*' } 'Gate pause'
         $response = (Start-Exec 'echo W4CHECK_paused').GetAwaiter().GetResult()
         try { if ([int]$response.StatusCode -ne 423) { throw "Expected HTTP 423 while paused, got $($response.StatusCode)" } }
         finally { $response.Dispose() }
         Invoke-Button GateAction
+        Invoke-Button PrimaryButton
         Wait-Review { (Get-Label GateLabel) -like '允许执行*' -and (Get-Control GateAction).Current.IsEnabled } 'Gate resume'
         Write-Host 'PASS pause blocks a new request, resume reads back active'
+
+        if ($ReviewFaultsOnly) {
+            # Runs the Gate/relay fault matrix without SendKeys PTY input, which requires an
+            # unlocked input desktop. Also re-verifies idle main window closes directly.
+            [void]$app.CloseMainWindow()
+            if (!$app.WaitForExit(8000)) { throw 'Idle console did not close directly' }
+            if (!(Review-Get 'health').ok) { throw 'Closing the idle console closed the shared daemon' }
+            Test-ReviewFaults
+            Write-Host 'PASS ReviewFaultsOnly matrix (PTY keyboard block not executed)'
+            return
+        }
 
         Open-FixtureHost 0
         Wait-Review { (Get-Label Bytes) -eq '已收到远端输出' } 'PTY ready'
@@ -710,7 +804,7 @@ if ($ResumeFaultFixture) {
     $realAddr = $env:AGENT2SSH_DAEMON_ADDR
     if (!$realAddr -or !$env:AGENT2SSH_CONFIG_DIR) { throw 'ResumeFaultFixture needs the isolated fixture environment' }
     $cli = Join-Path (Split-Path $path -Parent) 'tools/agent2ssh.exe'
-    & $cli daemon start | Out-Null
+    & $cli daemon start
     if ($LASTEXITCODE -ne 0) { throw 'Could not start the fault fixture daemon' }
     $health = $null
     for ($i = 0; $i -lt 80 -and !$health; $i++) {
@@ -719,7 +813,7 @@ if ($ResumeFaultFixture) {
     }
     if (!$health -or !$health.ok) { throw 'Fault fixture daemon did not become healthy' }
     $proxyPort = 0; $ctrlPort = 0
-    while ($proxyPort -eq 0 -or $proxyPort -eq $ctrlPort) {
+    while ($proxyPort -eq 0 -or $ctrlPort -eq 0 -or $proxyPort -eq $ctrlPort) {
         $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         $listener.Start()
         try { $free = $listener.LocalEndpoint.Port } finally { $listener.Stop() }
@@ -890,7 +984,7 @@ try {
                 if ($confirm) {
                     $confirm.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
                 }
-            } catch [System.Windows.Automation.ElementNotAvailableException] {}
+            } catch {} # tearing-down UIA trees can raise ElementNotAvailable or raw COM exceptions
         }
         if(!$app.WaitForExit(4000)){ $app.Kill(); $closeFailure = 'Window was terminated after close timed out' }
     }

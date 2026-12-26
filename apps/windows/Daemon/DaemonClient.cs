@@ -91,6 +91,9 @@ internal sealed partial class DaemonClient : IDisposable
         StringComparer.OrdinalIgnoreCase.Equals(Normalize(config), Normalize(other.config)) &&
         Equals(http.DefaultRequestHeaders.Authorization, other.http.DefaultRequestHeaders.Authorization);
 
+    /// <summary>Stable identity for scoping Gate prompts and late responses to one daemon instance.</summary>
+    internal string IdentityKey => $"{Pid}@{Endpoint.Authority}|{Normalize(config)}";
+
     private static async Task<string> Cli(string path, CancellationToken ct, params string[] args)
     {
         // The Windows daemon child can inherit pipe handles past CLI exit.
@@ -175,16 +178,16 @@ internal sealed partial class DaemonClient : IDisposable
                     catch { client.Dispose(); throw; }
                 }
 
-                bool busy = status.GetProperty("pid_lock").GetString() != "free";
-                if (!attempted && !busy && verdict == "not-running" && allowStart &&
-                    status.GetProperty("health").GetProperty("state").GetString() == "inactive" &&
-                    !await Listening(endpoint, ct))
+                string pidLock = status.GetProperty("pid_lock").GetString() ?? "";
+                string healthState = status.GetProperty("health").GetProperty("state").GetString() ?? "";
+                if (DaemonDiscoveryPolicy.ShouldStartDaemon(verdict, pidLock, healthState,
+                    attempted, allowStart, await Listening(endpoint, ct)))
                 {
                     attempted = true;
                     try { await Cli(cli, ct, "daemon", "start"); }
                     catch (IOException ex) { startError = ex.Message; }
                 }
-                else if (!busy && (poll >= 6 || verdict is "damaged" or "stale"))
+                else if (pidLock == "free" && (poll >= 6 || verdict is "damaged" or "stale"))
                 {
                     throw new IOException(startError ?? $"daemon 状态 {verdict}，请检查端口、PID 和配置目录");
                 }
@@ -204,10 +207,15 @@ internal sealed partial class DaemonClient : IDisposable
     internal async Task Verify(CancellationToken ct)
     {
         var health = await Get<JsonElement>("health", ct);
+        // WA04 C5: process identity (PID + config_dir) mismatch is an instance change; a version
+        // difference is checked against the SemVer range (MAC-FIX-07 parity) instead of exact match.
         if (!health.GetProperty("ok").GetBoolean() || health.GetProperty("pid").GetInt32() != Pid ||
-            health.GetProperty("version").GetString() != version ||
             !StringComparer.OrdinalIgnoreCase.Equals(Normalize(config), Normalize(health.GetProperty("config_dir").GetString()!)))
             throw new DaemonInstanceChangedException();
+        string? daemonVersion = health.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString() : null;
+        if (!DaemonVersionPolicy.IsCompatibleVersion(daemonVersion))
+            throw new DaemonVersionMismatchException(daemonVersion ?? "(缺失)", version);
         capabilities = health.TryGetProperty("capabilities", out var supported) && supported.ValueKind == JsonValueKind.Array
             ? supported.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
                 .Select(item => item.GetString()!).ToHashSet(StringComparer.Ordinal)

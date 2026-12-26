@@ -23,6 +23,9 @@ internal sealed class Renderer : IDisposable
     private static readonly Color Background = Rgb(0x0E131C);
     private static readonly Color Foreground = Rgb(0xDFE7F3);
     private static readonly Color Accent = Rgb(0x73E4C3);
+    internal static Color TerminalBackground => Background;
+    internal static Color TerminalForeground => Foreground;
+    internal static Color TerminalAccent => Accent;
     private static readonly int[] Palette =
     [
         0x1E2633, 0xE67383, 0x79D7A3, 0xEDBB68, 0x739CE8, 0xC396E4, 0x5BC6C9, 0xBCCADA,
@@ -43,7 +46,8 @@ internal sealed class Renderer : IDisposable
 
     private CanvasRenderTarget? image;
     private VtCell[][]? presented;
-    private readonly Dictionary<int, CanvasTextFormat> fonts = new();
+    private readonly Dictionary<(int Size, int Style), CanvasTextFormat> fonts = new();
+    private readonly Dictionary<(int Size, int Lines, int Columns), (string Label, float Width)> foldBadges = new();
 
     public void Dispose()
     {
@@ -52,13 +56,14 @@ internal sealed class Renderer : IDisposable
         presented = null;
         foreach (var font in fonts.Values) font.Dispose();
         fonts.Clear();
+        foldBadges.Clear();
     }
 
     private CanvasTextFormat Font(int size, int style)
     {
-        if (!fonts.TryGetValue(style, out var font))
+        if (!fonts.TryGetValue((size, style), out var font))
         {
-            fonts[style] = font = new CanvasTextFormat
+            fonts[(size, style)] = font = new CanvasTextFormat
             {
                 FontFamily = "Cascadia Mono",
                 FontSize = size,
@@ -111,11 +116,53 @@ internal sealed class Renderer : IDisposable
         {
             for (int y = 0; y < frame.Rows.Length; y++)
             {
-                int first = (frame.Offset + y) * frame.Columns;
+                int rawY = frame.RawRows != null && y < frame.RawRows.Length ? frame.RawRows[y] : frame.Offset + y;
+                int first = rawY * frame.Columns;
                 int left = Math.Max(0, range.Start - first);
                 int right = Math.Min(frame.Columns, range.End - first + 1);
                 if (left < right)
                     dc.FillRectangle(left * w, y * h, (right - left) * w, h, Color.FromArgb(100, 88, 145, 228));
+            }
+        }
+        // Command highlight and in-place fold summaries are drawn on top of the cached cell
+        // image, so toggling them never requires touching Ghostty's VT grid.
+        if (frame.CommandRanges != null)
+        {
+            foreach (var commandRange in frame.CommandRanges)
+            {
+                if (frame.HighlightedCommandId == commandRange.Id)
+                {
+                    float top = commandRange.FirstRow * h, bottom = (commandRange.LastRow + 1) * h;
+                    dc.FillRectangle(0, top, frame.Columns * w, bottom - top, Color.FromArgb(42, 115, 228, 195));
+                    dc.DrawRectangle(1, top + 1, frame.Columns * w - 2, Math.Max(2, bottom - top - 2), Color.FromArgb(220, 115, 228, 195), 2);
+                }
+                if (commandRange.HeaderRow is int header && commandRange.FoldState is { IsFolded: true } folded)
+                {
+                    int badgeSize = Math.Max(10, size - 3);
+                    var font = Font(badgeSize, 0);
+                    var key = (badgeSize, folded.HiddenRows, frame.Columns);
+                    if (!foldBadges.TryGetValue(key, out var measured))
+                    {
+                        float available = frame.Columns * w * .72f;
+                        foreach (string text in new[] { $"▸ 已折叠 {folded.HiddenRows} 行 · 点击左侧标记展开",
+                            $"▸ 已折叠 {folded.HiddenRows} 行", $"▸ {folded.HiddenRows}", "▸" })
+                        {
+                            using var layout = new CanvasTextLayout(canvas, text, font, 0, 0);
+                            float width = (float)Math.Ceiling(layout.LayoutBounds.Width) + 18;
+                            if (width > available) continue;
+                            measured = (text, width);
+                            break;
+                        }
+                        if (foldBadges.Count >= 256) foldBadges.Clear();
+                        foldBadges[key] = measured;
+                    }
+                    if (measured.Width == 0) continue;
+                    var (badge, badgeWidth) = measured;
+                    float bx = frame.Columns * w - badgeWidth - 6, by = header * h + 1;
+                    dc.FillRoundedRectangle(bx, by, badgeWidth, Math.Max(14, h - 2), 4, 4, Color.FromArgb(235, 27, 48, 62));
+                    dc.DrawRoundedRectangle(bx, by, badgeWidth, Math.Max(14, h - 2), 4, 4, Accent, 1);
+                    dc.DrawText(badge, bx + 8, by, badgeWidth - 12, Math.Max(14, h - 2), Accent, font);
+                }
             }
         }
         if (!frame.Visible) return;
@@ -211,7 +258,7 @@ public sealed partial class MainWindow
         RefreshPassivePane(pane, true);
     }
 
-    private static void RefreshPassivePane(TerminalPane pane, bool force = false)
+    private void RefreshPassivePane(TerminalPane pane, bool force = false)
     {
         var view = pane.View;
         view.Frame = pane.Session.Vt.Frame(force);
@@ -219,6 +266,7 @@ public sealed partial class MainWindow
         view.History.Maximum = view.Frame.History;
         view.History.ViewportSize = pane.Size.Rows;
         view.History.Value = view.Frame.Offset;
+        UpdateCommandMarkers(view, pane, view.Frame);
         view.Preview.Invalidate();
     }
 
@@ -235,6 +283,7 @@ public sealed partial class MainWindow
             view.Close.Click += async (_, _) => await ClosePane(pane);
         }
         BindPointer(view.Surface, pane);
+        view.Surface.ContextFlyout = BuildCommandContextFlyout(pane);
         view.Surface.SizeChanged += (_, _) =>
         {
             if (view == activeSurface) LayoutTerminal();

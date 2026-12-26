@@ -63,6 +63,8 @@ public sealed partial class MainWindow : Window
         BindInput();
         BindPalette();
         BindRemote();
+        BindCommandPanels();
+        BindManagedBatchExitBridge();
         Root.SizeChanged += (_, _) => OnShellResized();
         reviewClock.Tick += (_, _) => TickReview();
         // The stored mode decides the first layout, so it is read before the first terminal pass.
@@ -108,10 +110,12 @@ public sealed partial class MainWindow : Window
             redraw.Stop();
             // Child windows are independent top-level windows, so they have to be closed here or
             // the process outlives the window that launched them.
-            PlaybooksWindow.CloseIfOpen();
+            configRefreshTimer?.Stop();
+            RecordingWindow.CloseAll();
+            PlaybooksWindow.ForceCloseForExit();
             ExecutionWindow.CloseIfOpen();
-            SharedFileBatchWindow.CloseIfOpen();
-            SnippetRunWindow.CloseIfOpen();
+            SharedFileBatchWindow.ForceCloseForExit();
+            SnippetRunWindow.ForceCloseForExit();
             StopReview();
             if (ReferenceEquals(Active, this)) Active = null;
             foreach (var tab in Panes.ToArray()) _ = ReleasePane(tab);
@@ -195,6 +199,7 @@ public sealed partial class MainWindow : Window
         updatingHistory = false;
         CanvasInfo.Text = $"{(frame.Alternate ? "副屏" : "主屏")}   ·   {columns} × {rows}   ·   " +
             $"{scale:P0}   ·   UTF-8   ·   {(frame.Offset == frame.History ? $"行 {frame.Y + 1}  列 {frame.X + 1}" : $"历史 ↑{frame.History - frame.Offset}")}";
+        UpdateCommandMarkers(activeSurface, currentPane, frame);
         PositionInput();
         Preview.Invalidate();
     }

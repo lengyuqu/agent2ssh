@@ -494,6 +494,7 @@ public sealed partial class MainWindow
             PaintExecJobs(section);
             PaintTransferJobs(section);
             PaintPlaybookJobs(section);
+            PaintManagedBatches();
         }
         finally { jobsPainting = false; }
     }

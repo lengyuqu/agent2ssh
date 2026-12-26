@@ -187,21 +187,23 @@ public sealed partial class MainWindow
 
     private void RediscoverDiagnostics(object sender, RoutedEventArgs e)
     {
-        if (finding != null) return;
-        _ = DiscoverHosts();
+        // WA04 C5: manual rediscovery reuses an existing daemon and never starts one.
+        _ = DiscoverHosts(allowStart: false, restartIfRunning: true);
         diagnosticsNotice = "正在重新发现本地服务…";
         PaintDiagnostics();
     }
 
     /// <summary>
-    /// Starts the bundled daemon. There is deliberately no stop or restart: the daemon may serve
-    /// other clients, so its lifetime is not this window's to end.
+    /// Starts the bundled daemon (explicit user action only; healthy existing instances are reused,
+    /// never duplicated). There is deliberately no stop or restart: the daemon may serve other
+    /// clients, so its lifetime is not this window's to end.
     /// </summary>
     private async void StartDaemon(object sender, RoutedEventArgs e)
     {
-        diagnosticsNotice = "正在启动本地服务…";
+        bool alreadyOnline = client != null && review != null;
+        diagnosticsNotice = alreadyOnline ? "正在核对本地服务…" : "正在启动本地服务…";
         PaintDiagnostics();
-        await DiscoverHosts();
+        await DiscoverHosts(allowStart: true, restartIfRunning: true);
         diagnosticsNotice = client == null ? "未能启动本地服务" : "本地服务已就绪";
         PaintDiagnostics();
     }

@@ -358,7 +358,8 @@ public sealed partial class MainWindow
                 if (!closed)
                 {
                     PaintConfig();
-                    if (attempted && !clientChanged) _ = DiscoverHosts();
+                    if (attempted && !clientChanged && client == source)
+                        _ = RefreshRuntimeAfterConfigChangeAsync(source, "配置导入已处理");
                 }
             }
         }

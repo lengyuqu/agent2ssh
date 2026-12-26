@@ -113,6 +113,14 @@ public sealed partial class MainWindow
         var files = tab.Files;
         var entries = SelectedFiles(upload ? FileLocalList : FileRemoteList);
         if (!files.Local.Settled || !files.Remote.Settled || entries.Length == 0) return;
+        // Optional managed parallel mode. When the box is off the WA01 serial attachment
+        // path below is used unchanged. The selection and direction are frozen before any
+        // await, so a later focus or selection change cannot flip the copy.
+        if (FileParallelMode.IsChecked == true)
+        {
+            await StartParallelTransfer(tab, upload, entries);
+            return;
+        }
         try
         {
             var plan = PlanTransfer(files, entries, upload);

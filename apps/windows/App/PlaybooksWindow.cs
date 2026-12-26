@@ -42,6 +42,7 @@ public sealed partial class PlaybooksWindow : Window
     private int opSeq;
     private string? resultDocument;
     private bool noticeUnknown;
+    private string? activeOperationKind;
     private readonly List<string> unconfirmedRuns = [];
     private bool busy, closed, painting, loading, promptActive, daemonInvalid;
     private bool dryExpected, runExpected;
@@ -71,20 +72,33 @@ public sealed partial class PlaybooksWindow : Window
 
     internal static PlaybooksWindow? Open => open;
 
-    /// <summary>Closes the window if it is open; used when the main window or daemon goes away.</summary>
+    /// <summary>Closes the window if it is open; used when the daemon goes away (keeps draft prompts).</summary>
     internal static void CloseIfOpen() => open?.Close();
 
-    internal static bool BlocksParentClose => open is { } window && (window.HasUnsavedDraft || window.HasActiveOperation || window.noticeUnknown);
-
-    internal static async Task<bool> CloseForParentAsync()
+    /// <summary>Called only once the parent exit has been confirmed (or the main window already closed).</summary>
+    internal static void ForceCloseForExit()
     {
-        if (open is not { } window) return true;
-        if (window.HasActiveOperation) { window.SetResult("剧本操作或确认进行中，请先完成后再退出。"); window.Activate(); return false; }
-        if (!await window.ConfirmClose()) return false;
+        if (open is not { } window) return;
         window.allowClose = true;
         window.Close();
         if (ReferenceEquals(open, window)) open = null;
-        return true;
+    }
+
+    internal bool IsRunningPlaybook => busy && activeOperationKind == "run";
+    internal string? ActiveOperationKind => busy ? activeOperationKind : null;
+    internal bool PromptActive => promptActive;
+    internal bool HasNoticeUnknown => noticeUnknown;
+    internal int UnconfirmedRunCount => unconfirmedRuns.Count;
+
+    internal static bool BlocksParentClose => open is { } window && (window.HasUnsavedDraft || window.HasActiveOperation || window.noticeUnknown);
+
+    internal static async Task<bool> ConfirmParentExitAsync()
+    {
+        if (open is not { } window) return true;
+        if (window.HasActiveOperation) { window.SetResult("剧本操作或确认进行中，请先完成后再退出。"); window.Activate(); return false; }
+        // The main window may still need another confirmation. Leave the draft intact
+        // until ReleaseMainWindowForExitAsync commits the final exit.
+        return await window.ConfirmClose() && ReferenceEquals(window, open) && !window.HasActiveOperation;
     }
 
     internal static void InvalidateForDaemonChange()
@@ -612,6 +626,7 @@ public sealed partial class PlaybooksWindow : Window
         finally
         {
             busy = false;
+            activeOperationKind = null;
             if (!closed) Paint();
         }
     }
@@ -657,6 +672,7 @@ public sealed partial class PlaybooksWindow : Window
         finally
         {
             busy = false;
+            activeOperationKind = null;
             if (!closed) Paint();
         }
     }
@@ -806,6 +822,7 @@ public sealed partial class PlaybooksWindow : Window
         int op = ++opSeq;
         string key = PlaybookModel.ParamsKey(values);
         busy = true;
+        activeOperationKind = "dry";
         Paint();
         try
         {
@@ -845,6 +862,7 @@ public sealed partial class PlaybooksWindow : Window
         finally
         {
             busy = false;
+            activeOperationKind = null;
             if (!closed) Paint();
         }
     }
@@ -877,6 +895,7 @@ public sealed partial class PlaybooksWindow : Window
         int startedGeneration = generation;
         int op = ++opSeq;
         busy = true;
+        activeOperationKind = "run";
         Paint();
         try
         {
@@ -925,6 +944,7 @@ public sealed partial class PlaybooksWindow : Window
             // a fresh preview of the definition and parameters.
             preview = null;
             busy = false;
+            activeOperationKind = null;
             if (!closed) Paint();
         }
     }
