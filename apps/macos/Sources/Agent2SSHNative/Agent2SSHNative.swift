@@ -52,6 +52,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
         workspace.notifier.attach()
         started = true
         statusItem = LifecycleStatusItem(lifecycle: self)
+        workspace.recovery.begin(directory: workspace.diagnostics.directory)
         workspace.start()
         NativeUpdater.shared.start { [weak self] completion in
             guard let self else { completion(false); return }
@@ -105,7 +106,10 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         exit.finish {
             statusItem?.remove()
-            if started { workspace.stop() }
+            if started {
+                workspace.recovery.finish()
+                workspace.stop()
+            }
             started = false
         }
     }

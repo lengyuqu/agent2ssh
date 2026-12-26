@@ -160,6 +160,7 @@ final class Workspace {
     let clipboard = ClipboardCopyCenter()
     /// Settings → 诊断: app.log tail, export and clear (PM23 A).
     let diagnostics = DiagnosticsLog()
+    let recovery = NativeRecovery()
     /// Selected settings tab; onboarding and help entries can jump to one.
     var settingsSection: SettingsSection = .diagnostics
 
@@ -348,6 +349,19 @@ final class Workspace {
         }
     }
 
+    /// Retry only discovery and reads. A write whose outcome is unknown is
+    /// reconciled by the user against refreshed state, with no stored arguments.
+    func retryNativeRecovery(_ kind: NativeRecovery.Kind) async {
+        if available {
+            if kind == .serviceUnavailable || kind == .eventStreamDisconnected {
+                ensureEventStreamRunning()
+            }
+            refresh()
+        } else {
+            await rediscoverDaemon()
+        }
+    }
+
     /// Diagnostics → 重新发现: look for a running daemon without starting one.
     func rediscoverDaemon() async {
         guard !lifecycleBusy else { return }
@@ -375,6 +389,7 @@ final class Workspace {
             lifecycleNotice = L("已发现本地 daemon \(health.version)（PID \(health.pid)），并已刷新状态。")
             ensureEventStreamRunning()
         } catch {
+            recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
             lifecycleError = L("未发现可用的本地 daemon：\(error.localizedDescription)")
         }
     }
@@ -407,6 +422,7 @@ final class Workspace {
             lifecycleNotice = L("已启动并连接到本地 daemon \(health.version)（PID \(health.pid)）。")
             ensureEventStreamRunning()
         } catch {
+            recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
             lifecycleError = L("启动本地服务失败：\(error.localizedDescription)")
         }
     }
@@ -464,6 +480,7 @@ final class Workspace {
                 updateDaemon(health)
             } catch {
                 guard !Task.isCancelled else { return }
+                recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
                 status = error.localizedDescription
                 daemonHealth = nil
                 discovering = false
@@ -489,6 +506,7 @@ final class Workspace {
                 if eventStreamOnline { review.markGap() }
                 eventStreamOnline = false
                 eventError = error.localizedDescription
+                recovery.capture(.eventStreamDisconnected, status: (error as? DaemonError)?.status)
             }
 
             try? await Task.sleep(for: .milliseconds(delay))
@@ -509,6 +527,7 @@ final class Workspace {
                     invalidateInFlight()
                     tabs.endAll()
                 }
+                recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
                 status = error.localizedDescription
             }
             delay = min(delay * 2, 8_000)
@@ -516,7 +535,10 @@ final class Workspace {
     }
 
     private func invalidateInFlight() {
-        if !tasks.isEmpty { actionError = L("服务连接已变化。正在处理的操作结果待确认，请刷新核对。") }
+        if !tasks.isEmpty {
+            actionError = L("服务连接已变化。正在处理的操作结果待确认，请刷新核对。")
+            recovery.capture(.writeOutcomeUnknown)
+        }
         generation = UUID()
         instanceToken = UUID()
         tasks.values.forEach { $0.cancel() }
@@ -619,6 +641,7 @@ final class Workspace {
             sessions.reset()
             broadcast.daemonRevisionChanged(nil)
         }
+        recovery.resolved(.serviceUnavailable)
         available = true
         lastOnlineAt = .now
         daemonHealth = health
@@ -685,6 +708,7 @@ final class Workspace {
         }
         switch event.eventType {
         case "stream_connected":
+            recovery.resolved(.eventStreamDisconnected)
             eventStreamOnline = true
             eventError = nil
             refresh()
@@ -841,13 +865,17 @@ final class Workspace {
                 } catch {
                     guard generation == self.generation else { return }
                     readErrors[section] = error.localizedDescription
+                    recovery.capture(.snapshotReadFailed, status: (error as? DaemonError)?.status)
                     if section == .hosts { hostsReadError = error.localizedDescription }
                     if section == .connections { connectionsLoaded = false }
                     if section == .approvals { checkingApprovals.removeAll() }
                 }
             }
             refreshError = Section.allCases.compactMap { readErrors[$0] }.first
-            if readErrors.isEmpty, pendingRefresh.isEmpty { syncedAt = .now }
+            if readErrors.isEmpty, pendingRefresh.isEmpty {
+                syncedAt = .now
+                recovery.resolved(.snapshotReadFailed)
+            }
         }
     }
 
@@ -2431,7 +2459,12 @@ final class Workspace {
             }
             guard let self, generation == self.generation, !Task.isCancelled else { return }
             self.tasks.removeValue(forKey: id)
-            if let failure { self.actionError = failure.localizedDescription }
+            if let failure {
+                self.actionError = failure.localizedDescription
+                if let error = failure as? DaemonError, error.kind == .resultUnknown {
+                    self.recovery.capture(.writeOutcomeUnknown, status: error.status)
+                }
+            }
             finished(failure)
         }
     }
