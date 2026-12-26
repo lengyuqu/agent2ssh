@@ -173,7 +173,8 @@ internal sealed partial class DaemonClient
             using var response = await (transport ?? managementHttp).SendAsync(request, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                if (!readOnly && (int)response.StatusCode >= 500)
+                bool serverFailure = !readOnly && (int)response.StatusCode >= 500;
+                if (serverFailure && (path != "local-exec" || response.StatusCode != HttpStatusCode.ServiceUnavailable))
                     throw new ManagementResultUnknownException(new HttpRequestException(null, null, response.StatusCode));
                 string message = $"daemon 返回 {(int)response.StatusCode}";
                 string? code = null;
@@ -198,6 +199,8 @@ internal sealed partial class DaemonClient
                         throw new TerminalFileRateLimitException(seconds, message);
                 }
                 catch (JsonException) { }
+                if (serverFailure && code != "container_runtime_unavailable")
+                    throw new ManagementResultUnknownException(new HttpRequestException(null, null, response.StatusCode));
                 throw new DaemonApiException(message, response.StatusCode, code, details);
             }
             var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);

@@ -53,7 +53,7 @@ internal static class LifecycleTests
             ExitSubject.BatchFileOperation, ExitSubject.ManagedParallelTransfer, ExitSubject.BroadcastSend,
             ExitSubject.ForegroundSingleExec, ExitSubject.ForegroundBatchExec, ExitSubject.BackgroundExecTask,
             ExitSubject.SnippetExecution, ExitSubject.PlaybookExecution, ExitSubject.PlaybookDraft,
-            ExitSubject.ApprovalPolicyDraft, ExitSubject.InflightOrUnknownOperation,
+            ExitSubject.ApprovalPolicyDraft, ExitSubject.LocalEnvironmentDraft, ExitSubject.InflightOrUnknownOperation,
             ExitSubject.ChildExclusiveOperation, ExitSubject.ObservationWindow
         };
         foreach (var subject in required)

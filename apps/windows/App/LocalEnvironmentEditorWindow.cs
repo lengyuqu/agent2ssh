@@ -1,0 +1,419 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Windows.Graphics;
+
+namespace Agent2SSHNative;
+
+internal sealed class LocalEnvironmentEditorWindow : Window
+{
+    private readonly MainWindow owner;
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly Grid root = new() { Padding = new Thickness(16), RowSpacing = 8 };
+    private readonly StackPanel rows = new() { Spacing = 4 };
+    private readonly StackPanel form = new() { Spacing = 8 };
+    private readonly StackPanel variables = Id(new StackPanel { Spacing = 6 }, "Variables");
+    private readonly Button add = MakeButton("新增环境", "Add");
+    private readonly Button refresh = MakeButton("刷新", "Refresh");
+    private readonly Button reload = MakeButton("放弃草稿并重新读取…", "Reload");
+    private readonly Button addVariable = MakeButton("添加变量", "AddVariable");
+    private readonly Button save = MakeButton("预览并保存…", "Save");
+    private readonly Button delete = MakeButton("删除…", "Delete");
+    private readonly Button close = MakeButton("关闭", "Close");
+    private readonly TextBlock status = MakeText("Status");
+    private readonly TextBlock path = MakeText("Path");
+    private readonly TextBlock validation = MakeText("Validation");
+    private readonly TextBox id = Field("环境 ID", "Id");
+    private readonly TextBox description = Field("描述", "Description");
+    private readonly ComboBox shell = Id(new ComboBox { Header = "基底 Shell" }, "Base");
+    private readonly TextBox distro = Field("WSL 发行版（可选）", "Distro");
+    private readonly TextBox cwd = Field("工作目录（可选）", "WorkingDir");
+    private readonly TextBox prelude = Field("单行前置命令（可选）", "Prelude");
+    private readonly List<VariableRow> variableRows = [];
+    private LocalEnvironmentSnapshot? snapshot;
+    private LocalEnvironmentEditorProfile? profile;
+    private LocalEnvironmentDefinition? original;
+    private LocalEnvironmentEdit? unconfirmed;
+    private bool editing, dirty, busy, painting, conflict, closed, allowClose, writing;
+    private ContentDialog? prompt;
+
+    private sealed record VariableRow(Grid Panel, TextBox Name, TextBox Value);
+
+    internal bool HasDraft => editing && dirty;
+    internal bool HasUnconfirmedWrite => writing || unconfirmed != null;
+
+    internal LocalEnvironmentEditorWindow(MainWindow owner)
+    {
+        this.owner = owner;
+        Title = "本机执行环境 · Agent2SSH";
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        AppWindow.ResizeClient(new SizeInt32(Math.Min(area.Width, 900), Math.Min(area.Height, 750)));
+
+        AddRow(Bar(add, refresh, reload), GridLength.Auto);
+        AddRow(path, GridLength.Auto);
+        AddRow(status, GridLength.Auto);
+        var body = new Grid { ColumnSpacing = 14 };
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        body.Children.Add(new ScrollViewer { Content = rows });
+        var editor = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Grid.SetColumn(editor, 1);
+        body.Children.Add(editor);
+        AddRow(body, new GridLength(1, GridUnitType.Star));
+        AddRow(validation, GridLength.Auto);
+        AddRow(Bar(save, delete, close), GridLength.Auto);
+        foreach (var field in new[] { id, description, cwd, shell as FrameworkElement, distro, prelude, addVariable, variables })
+            form.Children.Add(field);
+        Content = root;
+        Paint();
+
+        add.Click += async (_, _) => { if (await ConfirmDiscard()) StartEditing(null); };
+        refresh.Click += async (_, _) => await Read();
+        reload.Click += async (_, _) =>
+        {
+            if (await Confirm("放弃草稿并重新读取？", "读取当前本机环境配置。表单中的草稿将丢弃。", "放弃并读取"))
+                await Read(discard: true);
+        };
+        addVariable.Click += (_, _) => { AddVariable("", ""); FormChanged(); };
+        save.Click += async (_, _) => await Apply(deleteEntry: false);
+        delete.Click += async (_, _) => await Apply(deleteEntry: true);
+        close.Click += async (_, _) => await CloseEditor();
+        foreach (var box in new[] { id, description, distro, cwd, prelude }) box.TextChanged += (_, _) => FormChanged();
+        shell.SelectionChanged += (_, _) => FormChanged();
+        root.Loaded += async (_, _) => await Read();
+        AppWindow.Closing += async (_, args) =>
+        {
+            if (allowClose || (!busy && prompt == null && !HasDraft && unconfirmed == null)) return;
+            args.Cancel = true;
+            await CloseEditor();
+        };
+        Closed += (_, _) =>
+        {
+            closed = true;
+            lifetime.Cancel();
+            lifetime.Dispose();
+        };
+    }
+
+    internal void ForceClose()
+    {
+        if (closed) return;
+        allowClose = true;
+        prompt?.Hide();
+        Close();
+    }
+
+    private async Task CloseEditor()
+    {
+        if (closed || busy || prompt != null) return;
+        if ((HasDraft || unconfirmed != null) && !await Confirm("关闭本机环境编辑器？",
+            "未保存的草稿会丢失。重新打开可读取当前本机配置。", "确认关闭", "继续编辑")) return;
+        ForceClose();
+    }
+
+    private static T Id<T>(T element, string id) where T : FrameworkElement
+    {
+        AutomationProperties.SetAutomationId(element, "LocalEnvironmentEditor" + id);
+        return element;
+    }
+
+    private static TextBlock MakeText(string id) => Id(new TextBlock { TextWrapping = TextWrapping.Wrap }, id);
+    private static Button MakeButton(string text, string id) => Id(new Button { Content = text }, id);
+    private static TextBox Field(string title, string id) => Id(new TextBox { Header = title }, id);
+
+    private static StackPanel Bar(params UIElement[] children)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (var child in children) panel.Children.Add(child);
+        return panel;
+    }
+
+    private void AddRow(FrameworkElement item, GridLength height)
+    {
+        Grid.SetRow(item, root.RowDefinitions.Count);
+        root.RowDefinitions.Add(new RowDefinition { Height = height });
+        root.Children.Add(item);
+    }
+
+    private async Task<LocalEnvironmentEditorProfile> VerifyProfile(CancellationToken ct, bool useCurrentProfile = false)
+    {
+        var source = owner.LocalEnvironmentSource ?? throw new IOException("请先连接本地 daemon。");
+        var current = await source.ReadLocalEnvironmentEditorProfile(ct);
+        if (!ReferenceEquals(owner.LocalEnvironmentSource, source) ||
+            (!useCurrentProfile && profile != null && profile != current))
+            throw new LocalEnvironmentEditException("profile_changed", "本机 daemon 实例或配置目录已变化。");
+        return current;
+    }
+
+    private async Task Read(bool discard = false)
+    {
+        if (closed || busy || prompt != null) return;
+        busy = true;
+        status.Text = "正在读取本机环境…";
+        Paint();
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(30));
+            var currentProfile = await VerifyProfile(deadline.Token, useCurrentProfile: discard || !HasDraft && unconfirmed == null);
+            var current = await LocalEnvironmentEditorApi.Edit(currentProfile, new("snapshot"), deadline.Token);
+            if (closed) return;
+            if (!discard && unconfirmed is { } pending && LocalEnvironmentEditorModel.Observed(pending, current))
+            {
+                Adopt(currentProfile, current, pending.Definition?.Id);
+                status.Text = "已回读当前配置，内容与提交的变更一致。";
+                owner.RefreshExecutionEnvironments();
+            }
+            else if (!discard && (HasDraft || unconfirmed != null) && snapshot?.Revision != current.Revision)
+            {
+                conflict = true;
+                status.Text = "配置已在外部修改。草稿仍保留，请核对后放弃草稿并重新读取。";
+            }
+            else if (!discard && unconfirmed != null)
+                status.Text = "写入结果仍待确认，当前配置未显示该变更。可放弃草稿后重新读取。";
+            else if (!discard && HasDraft)
+            {
+                conflict = false;
+                status.Text = "已核对配置版本，草稿仍保留。";
+            }
+            else
+            {
+                Adopt(currentProfile, current, original?.Id);
+                status.Text = $"已读取本机环境 · {current.Definitions.Length} 项";
+            }
+        }
+        catch (Exception error)
+        {
+            if (closed) return;
+            conflict = true;
+            status.Text = $"读取本机环境失败 · {SharedCoreModel.ErrorText(error)}";
+        }
+        finally { busy = false; if (!closed) Paint(); }
+    }
+
+    private void Adopt(LocalEnvironmentEditorProfile currentProfile, LocalEnvironmentSnapshot current, string? selectedId)
+    {
+        profile = currentProfile;
+        snapshot = current;
+        conflict = false;
+        unconfirmed = null;
+        path.Text = currentProfile.File;
+        rows.Children.Clear();
+        foreach (var item in current.Definitions)
+        {
+            var row = MakeButton(item.Id, "Row-" + item.Id);
+            row.HorizontalAlignment = HorizontalAlignment.Stretch;
+            row.Click += async (_, _) =>
+            {
+                if (!ReferenceEquals(item, original) && await ConfirmDiscard()) StartEditing(item);
+            };
+            rows.Children.Add(row);
+        }
+        var selected = current.Definitions.FirstOrDefault(item => item.Id == selectedId);
+        if (selected != null) StartEditing(selected);
+        else { editing = false; dirty = false; original = null; }
+    }
+
+    private void StartEditing(LocalEnvironmentDefinition? item)
+    {
+        if (closed) return;
+        painting = true;
+        original = item;
+        editing = true;
+        id.Text = item?.Id ?? "";
+        description.Text = item?.Description ?? "";
+        string baseName = item?.Base ?? "default";
+        shell.ItemsSource = LocalEnvironmentEditorModel.Bases.Contains(baseName) ? LocalEnvironmentEditorModel.Bases
+            : LocalEnvironmentEditorModel.Bases.Append(baseName).ToArray();
+        shell.SelectedItem = baseName;
+        distro.Text = item?.Distro ?? "";
+        cwd.Text = item?.Cwd ?? "";
+        prelude.Text = item?.Prelude ?? "";
+        variables.Children.Clear();
+        variableRows.Clear();
+        nextVariable = 0;
+        if (item != null)
+            foreach (var pair in item.Env.OrderBy(pair => pair.Key, StringComparer.Ordinal)) AddVariable(pair.Key, pair.Value);
+        dirty = item == null;
+        painting = false;
+        Paint();
+    }
+
+    private int nextVariable;
+    private void AddVariable(string name, string value)
+    {
+        int index = nextVariable++;
+        var nameBox = Field("变量名", $"VariableName{index}");
+        nameBox.Text = name;
+        var valueBox = Field("变量值", $"VariableValue{index}");
+        valueBox.Text = value;
+        valueBox.AcceptsReturn = true;
+        valueBox.MaxHeight = 100;
+        var remove = MakeButton("移除", $"VariableRemove{index}");
+        remove.VerticalAlignment = VerticalAlignment.Bottom;
+        var panel = new Grid { ColumnSpacing = 8 };
+        panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(135) });
+        panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        panel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(valueBox, 1);
+        Grid.SetColumn(remove, 2);
+        panel.Children.Add(nameBox);
+        panel.Children.Add(valueBox);
+        panel.Children.Add(remove);
+        var row = new VariableRow(panel, nameBox, valueBox);
+        variableRows.Add(row);
+        variables.Children.Add(panel);
+        nameBox.TextChanged += (_, _) => FormChanged();
+        valueBox.TextChanged += (_, _) => FormChanged();
+        remove.Click += (_, _) => { variableRows.Remove(row); variables.Children.Remove(row.Panel); FormChanged(); };
+    }
+
+    private (LocalEnvironmentDefinition? Definition, string? Error) ReadForm()
+    {
+        if (!editing || snapshot == null) return (null, null);
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var variable in variableRows)
+        {
+            // Preserve existing multiline values through WinUI's newline normalization.
+            string key = variable.Name.Text.Trim();
+            string value = variable.Value.Text;
+            if (original?.Env.TryGetValue(key, out string? originalValue) == true &&
+                NormalizeNewline(originalValue) == NormalizeNewline(value)) value = originalValue;
+            if (!values.TryAdd(key, value)) return (null, $"变量名「{key}」重复。");
+        }
+        string baseName = shell.SelectedItem as string ?? "default";
+        var definition = new LocalEnvironmentDefinition(id.Text.Trim(), Optional(description.Text, original?.Description),
+            baseName == "default" && original?.Base != "default" ? null : baseName,
+            baseName.Trim().Equals("wsl", StringComparison.OrdinalIgnoreCase) ? Optional(distro.Text, original?.Distro) : null,
+            Optional(cwd.Text, original?.Cwd), Optional(prelude.Text, original?.Prelude), values);
+        return (definition, LocalEnvironmentEditorModel.Validate(definition, original?.Id, snapshot));
+    }
+
+    private static string NormalizeNewline(string value) => value.Replace("\r\n", "\n").Replace('\r', '\n');
+    private static string? Optional(string text, string? previous) =>
+        previous != null && NormalizeNewline(text) == NormalizeNewline(previous) ? previous
+        : string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+
+    private void FormChanged()
+    {
+        if (painting || closed) return;
+        var (draft, error) = ReadForm();
+        dirty = editing && (original == null || error != null || draft == null || !LocalEnvironmentEditorModel.SameDefinition(original, draft));
+        Paint();
+    }
+
+    private void Paint()
+    {
+        bool idle = !busy && prompt == null;
+        bool canWrite = idle && !conflict && unconfirmed == null && snapshot != null && owner.LocalEnvironmentSource != null;
+        var (_, error) = ReadForm();
+        refresh.IsEnabled = idle;
+        reload.IsEnabled = idle && (conflict || HasDraft || unconfirmed != null);
+        add.IsEnabled = idle && snapshot != null && !conflict && unconfirmed == null;
+        foreach (var child in rows.Children.OfType<Button>()) child.IsEnabled = add.IsEnabled;
+        form.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var field in form.Children.OfType<Control>()) field.IsEnabled = idle;
+        foreach (var field in variables.Children.OfType<Grid>().SelectMany(row => row.Children.OfType<Control>()))
+            field.IsEnabled = idle;
+        distro.Visibility = (shell.SelectedItem as string)?.Trim().Equals("wsl", StringComparison.OrdinalIgnoreCase) == true
+            ? Visibility.Visible : Visibility.Collapsed;
+        save.IsEnabled = canWrite && HasDraft && error == null;
+        delete.IsEnabled = canWrite && original != null;
+        close.IsEnabled = idle;
+        validation.Text = error ?? (snapshot?.Diagnostic == null ? "" : "执行目录无法载入当前文件，请查看工作台的环境诊断。");
+    }
+
+    private async Task<bool> ConfirmDiscard() => !HasDraft ||
+        await Confirm("放弃当前草稿？", "选择另一项将丢弃表单中的变更。", "放弃草稿", "继续编辑");
+
+    private async Task<bool> Confirm(string title, string summary, string primary, string cancel = "取消")
+    {
+        if (closed || prompt != null || root.XamlRoot == null) return false;
+        prompt = new ContentDialog
+        {
+            Title = title,
+            XamlRoot = root.XamlRoot,
+            PrimaryButtonText = primary,
+            CloseButtonText = cancel,
+            DefaultButton = ContentDialogButton.Close,
+            Content = new ScrollViewer { MaxHeight = 320, Content = Id(new TextBlock
+            {
+                Text = summary, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
+            }, "Summary") }
+        };
+        Paint();
+        try { return await prompt.ShowAsync() == ContentDialogResult.Primary && !closed; }
+        finally { prompt = null; if (!closed) Paint(); }
+    }
+
+    private async Task Apply(bool deleteEntry)
+    {
+        if (closed || busy || conflict || unconfirmed != null || snapshot == null || profile == null) return;
+        var (definition, error) = ReadForm();
+        if (deleteEntry ? original == null : definition == null || error != null || !HasDraft) return;
+        var request = deleteEntry ? new LocalEnvironmentEdit("delete", snapshot.Revision, Id: original!.Id)
+            : new LocalEnvironmentEdit("save", snapshot.Revision, original?.Id, definition);
+        string action = deleteEntry ? "删除" : original == null ? "新增" : "更新";
+        string target = deleteEntry ? original!.Id : definition!.Id;
+        string summary = $"{action}环境「{target}」\n{profile.File}";
+        if (!deleteEntry && definition != null)
+        {
+            if (original != null && original.Id != definition.Id) summary += $"\n原环境 ID：{original.Id}";
+            if (definition.Description is { Length: > 0 } detail) summary += $"\n描述：{detail}";
+            summary += $"\n基底 Shell：{definition.Base ?? "default"}" +
+                (definition.Distro == null ? "" : $" · {definition.Distro}") +
+                $"\n工作目录：{definition.Cwd ?? "默认"}\n前置命令：{definition.Prelude ?? "未设置"}";
+            var added = definition.Env.Keys.Where(key => original?.Env.ContainsKey(key) != true);
+            var changed = definition.Env.Where(pair => original?.Env.TryGetValue(pair.Key, out var old) == true && pair.Value != old)
+                .Select(pair => pair.Key);
+            var removed = original?.Env.Keys.Where(key => !definition.Env.ContainsKey(key)) ?? [];
+            foreach (var (label, keys) in new[] { ("新增变量", added), ("修改变量", changed), ("删除变量", removed) })
+            {
+                string names = string.Join("、", keys);
+                if (names.Length != 0) summary += $"\n{label}：{names}";
+            }
+        }
+        if (!await Confirm($"{action}本机执行环境？", summary, deleteEntry ? "确认删除" : "确认保存")) return;
+
+        busy = true;
+        status.Text = "正在核对本机配置并提交…";
+        Paint();
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(30));
+            var currentProfile = await VerifyProfile(deadline.Token);
+            writing = true;
+            var result = await LocalEnvironmentEditorApi.Edit(currentProfile, request, deadline.Token);
+            if (closed) return;
+            Adopt(currentProfile, result, request.Definition?.Id);
+            status.Text = deleteEntry ? $"已删除环境「{target}」。" : $"已保存环境「{target}」。";
+            owner.RefreshExecutionEnvironments();
+        }
+        catch (LocalEnvironmentEditException failure) when (failure.Code != "file_error")
+        {
+            if (closed) return;
+            conflict = failure.Code is "conflict" or "profile_changed";
+            status.Text = failure.Code == "conflict"
+                ? "配置已在外部修改。变更未保存，草稿仍保留。"
+                : $"变更未保存 · {failure.Message}";
+        }
+        catch (Exception failure)
+        {
+            if (closed) return;
+            if (writing) unconfirmed = request;
+            else conflict = true;
+            status.Text = writing
+                ? $"写入结果待确认，请刷新读取当前配置 · {SharedCoreModel.ErrorText(failure)}"
+                : $"无法核对本机配置，变更未提交 · {SharedCoreModel.ErrorText(failure)}";
+        }
+        finally { writing = false; busy = false; if (!closed) Paint(); }
+    }
+}

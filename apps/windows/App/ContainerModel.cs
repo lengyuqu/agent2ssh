@@ -10,6 +10,48 @@ namespace Agent2SSHNative;
 /// client quotes each argument for its own shell; this never executes anything.</summary>
 internal static class ContainerModel
 {
+    internal const string CaptureCapability = "containers.capture-target";
+
+    internal static string? CaptureProblem(ContainerDiscoveryTarget target)
+    {
+        if (target.Platform is not ("docker" or "wslc" or "apple"))
+            return "此运行时仅支持交互式终端。";
+        if (target.Platform == "apple" && string.IsNullOrWhiteSpace(target.InstanceId))
+            return "运行时未提供创建标识，无法确认容器身份。";
+        string status = target.Status.Trim().ToLowerInvariant();
+        bool running = status == "running" || (target.Platform != "apple" &&
+            (status == "up" || status.StartsWith("up ", StringComparison.Ordinal) ||
+                status.StartsWith("up\t", StringComparison.Ordinal)) && !status.Contains("paused", StringComparison.Ordinal));
+        return running ? null : $"容器未运行（{target.Status}）。";
+    }
+
+    internal static string? CaptureChange(ContainerDiscoveryTarget selected, ContainerDiscoveryTarget[] current)
+    {
+        var target = current.FirstOrDefault(item => item.Id == selected.Id && item.Platform == selected.Platform);
+        if (target == null)
+        {
+            bool replaced = current.Any(item => item.Platform == selected.Platform && item.Context == selected.Context &&
+                item.Namespace == selected.Namespace && item.ContainerName == selected.ContainerName);
+            return replaced ? "同名容器已更换。" : "容器已移除或不可见。";
+        }
+        if (target.Context != selected.Context || target.ContainerId != selected.ContainerId ||
+            target.Namespace != selected.Namespace || target.InstanceId != selected.InstanceId ||
+            target.ExecBinary != selected.ExecBinary || !target.ExecArgs.SequenceEqual(selected.ExecArgs))
+            return "容器身份或运行时配置已变化。";
+        return CaptureProblem(target);
+    }
+
+    internal static string? CaptureRefusal(string? code) => code switch
+    {
+        "container_target_not_running" => "容器已停止或暂停。",
+        "container_target_missing" => "容器已移除或不可见。",
+        "container_target_recreated" => "同名容器已更换。",
+        "container_target_changed" => "容器身份或运行时配置已变化。",
+        "container_runtime_unavailable" => "容器运行时不可用。",
+        "container_invalid_target" or "container_invalid_argv" => "容器无法通过当前运行时捕获输出。",
+        _ => null
+    };
+
     /// <summary>PowerShell single-quoted literal: everything is literal except ' which doubles.
     /// An empty argument is an explicit empty string so it is not dropped at the call site.</summary>
     internal static string PowerShellQuote(string? value)

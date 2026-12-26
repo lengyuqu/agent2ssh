@@ -23,6 +23,8 @@ internal sealed record ExecRequest(string Host, string Command,
     public string? RequestId { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ExpectedExecRoute? ExpectedRoute { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ContainerCaptureTarget? ContainerTarget { get; init; }
 }
 
 internal sealed record ExecResult(string Host, string Command, int? ExitCode, string Stdout, string Stderr,

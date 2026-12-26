@@ -1241,6 +1241,11 @@
                                         <Button x:Name="ContainerCopyExec" Content="复制 PowerShell exec 命令"
                                                 Click="CopyContainerExecClick" IsEnabled="False"
                                                 HorizontalAlignment="Left" AutomationProperties.AutomationId="ContainerCopyExec"/>
+                                        <Button x:Name="ContainerCapture" Content="在执行工作台捕获输出…"
+                                                Click="CaptureContainerClick" IsEnabled="False"
+                                                HorizontalAlignment="Left" AutomationProperties.AutomationId="ContainerCapture"/>
+                                        <TextBlock x:Name="ContainerCaptureHint" FontSize="11" Foreground="#8A99B0" TextWrapping="Wrap"
+                                                   AutomationProperties.AutomationId="ContainerCaptureHint"/>
                                         <TextBlock x:Name="ContainerCopyNote" FontSize="11" Foreground="#8A99B0" TextWrapping="Wrap"
                                                    AutomationProperties.AutomationId="ContainerCopyNote"/>
                                     </StackPanel>

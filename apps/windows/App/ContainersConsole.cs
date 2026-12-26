@@ -115,8 +115,11 @@ public sealed partial class MainWindow
         }
         finally
         {
-            containerBusy = false;
-            if (!closed) PaintContainers();
+            if (!closed && client == source && request == containerRead)
+            {
+                containerBusy = false;
+                PaintContainers();
+            }
         }
     }
 
@@ -189,6 +192,11 @@ public sealed partial class MainWindow
         ContainerStartRuntime.IsEnabled = ready && startable.Length > 0;
         ContainerStartService.IsEnabled = ready && chosenStart != null;
         ContainerCopyExec.IsEnabled = chosen != null;
+        bool canCapture = client!.Supports(ContainerModel.CaptureCapability);
+        string? captureIssue = chosen == null ? null : ContainerModel.CaptureProblem(chosen);
+        ContainerCapture.IsEnabled = ready && canCapture && chosen != null && captureIssue == null;
+        ShowText(ContainerCaptureHint, !canCapture ? "当前 daemon 无法核对容器身份，容器命令捕获不可用。"
+            : captureIssue ?? (chosen == null ? "" : "选择后在执行工作台输入命令并确认运行。"));
         ContainerStartHint.Text = chosenStart == null
             ? "没有「已安装且服务未运行」的运行时可供启动；查询本身不会启动服务。"
             : $"将启动 {chosenStart.DisplayName}：{chosenStart.StartCommand ?? "（daemon 未报告启动命令）"}";
@@ -307,5 +315,14 @@ public sealed partial class MainWindow
             containerCopyNotice = $"复制失败 · {error.Message}";
         }
         PaintContainers();
+    }
+
+    private void CaptureContainerClick(object sender, RoutedEventArgs e)
+    {
+        if (closed || containerBusy || client is not { } source || inventory is not { } snapshot ||
+            !source.Supports(ContainerModel.CaptureCapability) || ContainerList.SelectedItem is not ContainerDiscoveryTarget chosen)
+            return;
+        if (ExecutionWindow.PrefillContainer(source, snapshot.Hosts, chosen) is { } issue)
+            ShowText(ContainerCaptureHint, issue);
     }
 }

@@ -13,6 +13,7 @@ try
     TopologyTests.Verify();
     WorkspaceTests.Verify();
     FeatureTests.Verify();
+    LocalEnvironmentCaptureTests.Verify();
     TerminalTransferTests.Verify();
     FileBrowserTests.Verify();
     AdvancedSftpTests.Verify();
