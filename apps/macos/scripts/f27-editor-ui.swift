@@ -546,7 +546,8 @@ runStep("local-edit-same-name-conflict") {
     try selectFile("file-local-entry-normal.txt", inList: "file-local-list")
     try pressID("file-local-edit")
     try waitEditorLoaded()
-    guard label(try byID("editor-target-path")) == path,
+    let displayed = URL(fileURLWithPath: label(try byID("editor-target-path")))
+    guard displayed.resolvingSymlinksInPath() == URL(fileURLWithPath: path).resolvingSymlinksInPath(),
           try editorText() == "LOCAL ORIGINAL\r\n" else {
         throw StepFailure(description: "wrong file opened from the local column")
     }
