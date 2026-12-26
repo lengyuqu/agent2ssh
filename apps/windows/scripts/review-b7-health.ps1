@@ -385,6 +385,11 @@ with socketserver.ThreadingTCPServer(('127.0.0.1', int(sys.argv[1])), Silent) as
     Write-Host "FAIL $($_.Exception.Message)"
     if ($monitor -and !$app.HasExited) {
         try { Write-Host "Last collection state: $(Label HealthCollectionStatus)" } catch {}
+        try {
+            $report = Read-Api $local 'health-snapshot'
+            $report.hosts | Select-Object host, reachable, error | Format-Table | Out-String | Write-Host
+            Write-Host "Rendered summary: $(((Label HealthCollectionResults) -split '\n')[0..1] -join ' ')"
+        } catch {}
     }
 } finally {
     try {

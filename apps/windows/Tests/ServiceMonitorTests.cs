@@ -123,6 +123,11 @@ internal static class ServiceMonitorTests
         var up = new HealthSnapshotHost("alpha", true, now, 58, "5 minutes", "0.04", "5%", "200 MB", null);
         var timedOut = new HealthSnapshotHost("beta", false, now, null, null, null, null, null, "SSH command timed out after 1s");
         var snapshot = new HealthSnapshot(now, 61, [timedOut, up], null);
+        Check((timedOut with { Error = "the SSH handshake did not finish within 1000 ms; the peer accepted the TCP connection but never completed the exchange" }).TimedOut &&
+            (timedOut with { Error = "SSH session channel open timed out after 500 ms" }).TimedOut &&
+            !(timedOut with { Error = "the server rejected these credentials" }).TimedOut &&
+            !(up with { Error = "SSH command timed out after 1s" }).TimedOut,
+            "Transport deadlines are timeouts, while rejected logins are unreachable");
         Check(absent.IsAbsent && !absent.IsValid && snapshot.Matches(plan) &&
             !snapshot.IsStale(now.AddMinutes(14)) && snapshot.IsStale(now.AddMinutes(15)) &&
             timedOut.Status == "采集超时" && (timedOut with { Error = "authentication failed" }).Status == "不可达" &&

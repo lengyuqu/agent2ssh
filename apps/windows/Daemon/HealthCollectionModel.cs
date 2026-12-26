@@ -58,6 +58,8 @@ internal sealed record HealthSnapshotHost([property: JsonRequired] string Host, 
         {
             var message = Error?.ToLowerInvariant() ?? "";
             return !Reachable && (message.StartsWith("timed out after ", StringComparison.Ordinal) ||
+                message.StartsWith("the ssh handshake did not finish within ", StringComparison.Ordinal) ||
+                message.StartsWith("ssh session channel open timed out after ", StringComparison.Ordinal) ||
                 message.StartsWith("ssh command timed out", StringComparison.Ordinal) ||
                 message.StartsWith("ssh connection timed out", StringComparison.Ordinal) ||
                 message.StartsWith("ssh keyboard-interactive challenge timed out", StringComparison.Ordinal) ||
