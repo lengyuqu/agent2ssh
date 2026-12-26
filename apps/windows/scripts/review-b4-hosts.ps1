@@ -211,7 +211,7 @@ function Set-Mode([string]$id, [string]$title) {
     Wait-Until { Visible $id } "Layout selector $id did not open"
     (Ui $id -popup).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Until { (Ui LayoutButton).Current.HelpText -like "*$title*" } "Could not switch to $title"
-    if (Visible $id) { Keys '{ESC}' }
+    Invoke-Ui LayoutDone
     Wait-Until { !(Visible $id) } 'Layout flyout stayed open'
     Ensure-Sidebar
 }
