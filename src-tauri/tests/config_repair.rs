@@ -336,3 +336,100 @@ fn actions_are_mutually_exclusive() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("exactly one"));
 }
+
+fn reviewed(dir: &Path, args: &[&str]) -> serde_json::Value {
+    let result = run(dir, args, None, false);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    serde_json::from_slice(&result.stdout).expect("one JSON receipt")
+}
+
+#[test]
+fn desktop_repairs_reject_changes_between_preview_and_confirmation() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    seed(dir);
+    let original = files(dir);
+    let restore = ["config-repair", "--restore-pair", "0", "--review-json"];
+    let first = reviewed(dir, &restore);
+    assert_eq!(first["applied"], false);
+    let mut args = restore.to_vec();
+    args.extend([
+        "--confirm",
+        "--expected-revision",
+        first["revision"].as_str().unwrap(),
+    ]);
+    let mut edited = original.0.clone();
+    edited.push(b'\n');
+    fs::write(dir.join("hosts.json"), &edited).unwrap();
+    let rejected = run(dir, &args, None, false);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("changed since preview"));
+    assert_eq!(files(dir).0, edited);
+    let fresh = reviewed(dir, &restore);
+    args.pop();
+    args.push(fresh["revision"].as_str().unwrap());
+    assert_eq!(reviewed(dir, &args)["applied"], true);
+    assert_eq!(files(dir), original);
+
+    write_unreplayable_commit(dir);
+    let discard = ["config-repair", "--discard-pending", "--review-json"];
+    let first = reviewed(dir, &discard);
+    let pending = dir.join(".commit.json");
+    let mut raw = fs::read(&pending).unwrap();
+    raw.push(b'\n');
+    fs::write(&pending, &raw).unwrap();
+    let mut args = discard.to_vec();
+    args.extend([
+        "--confirm",
+        "--expected-revision",
+        first["revision"].as_str().unwrap(),
+    ]);
+    let rejected = run(dir, &args, None, false);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("changed since preview"));
+    assert_eq!(fs::read(&pending).unwrap(), raw);
+    let fresh = reviewed(dir, &discard);
+    args.pop();
+    args.push(fresh["revision"].as_str().unwrap());
+    assert_eq!(reviewed(dir, &args)["applied"], true);
+    assert!(!pending.exists());
+    assert_eq!(files(dir), original);
+}
+
+#[test]
+fn reviewed_cleanup_checks_the_exact_input_even_if_counts_stay_the_same() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let file = dir.join("approvals.jsonl");
+    let expired = || {
+        serde_json::json!({
+            "id": uuid::Uuid::new_v4(), "host": "demo", "command": "echo old",
+            "risk_level": "low","requested_at": chrono::Utc::now()-chrono::Duration::days(400),
+            "ttl_secs": 300, "status":"approved"
+        })
+        .to_string()
+            + "\n"
+    };
+    fs::write(&file, expired()).unwrap();
+    let preview = ["approvals", "clean", "--dry-run", "--review-json"];
+    let first = reviewed(dir, &preview);
+    assert_eq!(first["preview"]["dropped"], 1);
+    let args = ["approvals", "clean", "--review-json", "--expected-revision"];
+    let replacement = expired();
+    fs::write(&file, &replacement).unwrap();
+    let mut confirm = args.to_vec();
+    confirm.push(first["revision"].as_str().unwrap());
+    let rejected = run(dir, &confirm, None, false);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("changed since preview"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), replacement);
+    let second = reviewed(dir, &preview);
+    confirm.pop();
+    confirm.push(second["revision"].as_str().unwrap());
+    assert_eq!(reviewed(dir, &confirm)["applied"], true);
+    assert!(fs::read_to_string(&file).unwrap().trim().is_empty());
+}
