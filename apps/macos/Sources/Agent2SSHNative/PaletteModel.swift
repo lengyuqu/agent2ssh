@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 enum PaletteGroup: String, CaseIterable, Identifiable, Comparable, Sendable {
@@ -174,13 +175,15 @@ enum PaletteKeyDecision: Equatable, Sendable {
     case clearQuery
     case close
     case passThrough
+    case suppressRepeat
 }
 
 enum PaletteEventRouter {
-    /// AppKit key codes for the four keys the palette steals from the field
-    /// editor. Everything else stays with the text field and the input method.
-    static func paletteKey(forKeyCode code: UInt16) -> PaletteKey? {
-        switch code {
+    /// Modified arrows belong to text editing (e.g. Shift-Up and Option-Down).
+    /// The numeric-pad flag on the keypad Enter isn't an editing modifier.
+    static func paletteKey(forKeyCode code: UInt16, modifiers: NSEvent.ModifierFlags = []) -> PaletteKey? {
+        guard modifiers.intersection(NativeKeyboardInput.editingModifiers).isEmpty else { return nil }
+        return switch code {
         case 126: .up
         case 125: .down
         case 36, 76: .returnKey
@@ -195,8 +198,11 @@ enum PaletteKeyPolicy {
     /// reach the list or the terminal. Escape clears the query before closing
     /// the panel, so layered dismissal is predictable.
     static func decide(_ key: PaletteKey, isComposing: Bool, query: String,
-                       hasSelection: Bool, resultCount: Int) -> PaletteKeyDecision {
+                       hasSelection: Bool, resultCount: Int, isRepeat: Bool = false) -> PaletteKeyDecision {
         if isComposing { return .handledByIME }
+        // A held key can produce another keyDown immediately after the IME
+        // commits or after the first Escape clears the query.
+        if isRepeat, key == .returnKey || key == .escape { return .suppressRepeat }
         switch key {
         case .up: return resultCount > 0 ? .move(-1) : .passThrough
         case .down: return resultCount > 0 ? .move(1) : .passThrough

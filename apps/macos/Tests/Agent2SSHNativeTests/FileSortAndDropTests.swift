@@ -38,12 +38,14 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
     func cancel(_ id: UUID) async throws {}
 }
 
-@MainActor private func settle(_ browser: FileBrowser) async {
-    let deadline = ContinuousClock.now + .seconds(3)
-    while browser.loading {
-        if ContinuousClock.now >= deadline { break }
-        await Task.yield()
+@MainActor private func settle(_ browser: FileBrowser) async throws {
+    // The listing task and the rest of this suite share the main actor.
+    // Don't attempt the drag while either browser is still at its initial path.
+    let deadline = ContinuousClock.now + .seconds(15)
+    while browser.loading && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
     }
+    try #require(!browser.loading, "The pending directory listing did not complete")
 }
 
 @Suite @MainActor struct FileSortAndDropTests {
@@ -90,7 +92,7 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
     @Test func selectionFilterRefreshAndDirectoryChangeFollowFileIdentity() async throws {
         let browser = FileBrowser(path: "/a")
         browser.load("/a") { _ in FileListing(path: "/a", entries: Self.sample) }
-        await settle(browser)
+        try await settle(browser)
         browser.selection = Set([entry("same-b").id, entry("f10.txt").id])
 
         browser.sort = FileSort(key: .size, direction: .descending)
@@ -103,12 +105,12 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
 
         // A refresh of the same directory keeps selection by identity.
         browser.load("/a") { _ in FileListing(path: "/a", entries: Self.sample.reversed()) }
-        await settle(browser)
+        try await settle(browser)
         #expect(Set(browser.selected.map(\.name)) == ["same-b", "f10.txt"])
 
         // Entering another directory clears the stale selection.
         browser.load("/b") { _ in FileListing(path: "/b", entries: [entry("other.txt", size: 1)]) }
-        await settle(browser)
+        try await settle(browser)
         #expect(browser.selection.isEmpty)
         #expect(browser.isSettled(at: "/b"))
     }
@@ -117,7 +119,7 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
         let browser = FileBrowser(path: "/big")
         let entries = (0..<400).map { entry(String(format: "file-%03d", $0), size: UInt64(400 - $0)) }
         browser.load("/big") { _ in FileListing(path: "/big", entries: entries) }
-        await settle(browser)
+        try await settle(browser)
         let afterLoad = browser.sortComputations
         #expect(afterLoad >= 1)
         for _ in 0..<20 {
@@ -216,15 +218,15 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
             let source = files.browser(side), target = files.browser(side.other)
             source.load("/src") { FileListing(path: $0, entries: [entry("same.txt", size: 10)]) }
             target.load("/dst") { FileListing(path: $0, entries: [entry("same.txt", size: 20)]) }
-            await settle(source)
-            await settle(target)
+            try await settle(source)
+            try await settle(target)
             let payload = try #require(files.dragPayload(side, entries: source.entries, host: "poc"))
             let plan = try files.planDrop(payload, targetSide: side.other)
             #expect(plan.direction == side)
             #expect(plan.source == "/src" && plan.destination == "/dst")
             #expect(plan.entries.first?.size == 10 && plan.replacing.count == 1)
             target.load("/other") { FileListing(path: $0, entries: []) }
-            await settle(target)
+            try await settle(target)
             #expect(throws: DaemonError.self) {
                 try files.planDrop(payload, targetSide: side.other)
             }
@@ -267,8 +269,8 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
         }
         files.local.load(src.path) { try await transport.list($0) }
         files.remote.load(dst.path) { try await transport.list($0) }
-        await settle(files.local)
-        await settle(files.remote)
+        try await settle(files.local)
+        try await settle(files.remote)
         // A stale payload from a previous directory is refused without dispatch.
         let stale = FileDragPayload(paneID: files.paneID, sessionID: transport.terminal,
             revision: transport.revision, side: .local, directory: "/old-directory", destination: dst.path,

@@ -155,6 +155,30 @@ struct DaemonManagementCLI: Sendable {
         return status
     }
 
+    struct RotationPlan: Decodable, Identifiable {
+        let configDir: String
+        let revision: String
+        let exists: Bool
+        var id: String { revision }
+    }
+
+    func rotationPlan() async throws -> RotationPlan {
+        let status = try await localStatus()
+        guard status.state == .notRunning else { throw DaemonManagementIssue.changed }
+        let plan: RotationPlan = try await invoke(["daemon", "rotate-token", "--dry-run", "--json"])
+        guard matchesProfile(plan.configDir), plan.exists else { throw DaemonManagementIssue.unavailable }
+        return plan
+    }
+
+    func rotate(_ plan: RotationPlan) async throws {
+        struct Reply: Decodable { let rotated: Bool }
+        guard matchesProfile(plan.configDir), (try await localStatus()).state == .notRunning else {
+            throw DaemonManagementIssue.changed
+        }
+        let reply: Reply = try await invoke(["daemon", "rotate-token", "--json", "--expected-revision", plan.revision])
+        guard reply.rotated else { throw DaemonManagementIssue.writeFailed }
+    }
+
     func localApply(_ action: LocalDaemonAction, binding: LocalDaemonBinding) async throws -> LocalDaemonReceipt {
         guard matchesProfile(binding.configDir) else { throw DaemonManagementIssue.unavailable }
         let result: LocalDaemonReceipt = try await invoke(

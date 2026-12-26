@@ -68,7 +68,7 @@ struct ConnectionSettingsView: View {
             }
         }
         .sheet(item: $proxyEditor) { draft in
-            ProxySettingsSheet(draft: draft, canChangePassword: workspace.remoteServiceName == nil) { proxy in
+            ProxySettingsSheet(draft: draft, canChangePassword: workspace.canEditCredentials) { proxy in
                 run {
                     let result = try await workspace.saveProxy(proxy, revision: revision)
                     return L("已保存代理「\(result.name)」。")

@@ -498,7 +498,7 @@ struct PM25PaletteTests {
 
     @Test func shortcutConflictResolvedAndMenuDocumentationUpdated() throws {
         let commands = try String(contentsOf: sourceURL("Views/ConsoleCommands.swift"), encoding: .utf8)
-        #expect(commands.contains("Button(L(\"全局命令面板…\")) { actions?.openPalette() }"))
+        #expect(commands.contains("Button(L(\"全局命令面板…\")) { lifecycle.openGlobalCommandPalette() }"))
         #expect(commands.contains(".keyboardShortcut(\"p\", modifiers: [.command, .shift])\n                .accessibilityIdentifier(\"menu-open-palette\")"))
         #expect(commands.contains(".keyboardShortcut(\"p\", modifiers: [.command, .option])\n                .accessibilityIdentifier(\"menu-open-playbooks\")"))
         // No duplicate menu shortcuts: collect every keyboardShortcut argument in ConsoleCommands.
@@ -524,13 +524,13 @@ struct PM25PaletteTests {
 
     @Test func paletteOverlayIsSingleInstanceAndRestoresFocus() throws {
         let source = try String(contentsOf: sourceURL("Agent2SSHNative.swift"), encoding: .utf8)
-        #expect(source.contains("guard !commandPaletteOpen else { return }"))
-        #expect(source.contains("palettePreviousResponder = NSApp.keyWindow?.firstResponder"))
-        #expect(source.contains("view.window != nil, view.acceptsFirstResponder"))
+        #expect(source.contains("guard !commandPaletteOpen, let window = NSApp.keyWindow else { return }"))
+        #expect(source.contains("paletteFocusReturn = CommandPaletteFocusReturn(window: window)"))
+        #expect(source.contains("window.isKeyWindow"))
         #expect(source.contains("session.focus()"))
         // Palette view guards IME at keyDown level and ignores composed keys.
         let palette = try String(contentsOf: sourceURL("Views/CommandPalette.swift"), encoding: .utf8)
-        #expect(palette.contains("editor?.hasMarkedText() == true"))
+        #expect(palette.contains("NativeKeyboardInput.hasMarkedText(event.window?.firstResponder)"))
         #expect(palette.contains("NSEvent.addLocalMonitorForEvents"))
         #expect(palette.contains("guard event.window === paletteWindow"))
         #expect(!palette.contains("addGlobalMonitorForEvents"))

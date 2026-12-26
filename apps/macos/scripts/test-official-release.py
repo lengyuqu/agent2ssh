@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline checks for the official release entry point."""
 
+import argparse
 import base64
 import importlib.util
 import os
@@ -37,6 +38,24 @@ class OfficialReleaseTests(unittest.TestCase):
             result = subprocess.run([sys.executable, SCRIPT, mode], capture_output=True, text=True)
             self.assertEqual(result.returncode, expected)
             self.assertIn(fragment, result.stderr)
+
+    def test_preflight_reports_unavailable_xcode_tools_and_explicit_keychain(self):
+        args = argparse.Namespace(
+            feed_url=None, public_key_file=None, team_id="TESTTEAM01", build=2, previous_build=1,
+            identity="4A" * 20, notary_profile=None,
+            keychain=Path("/nonexistent/agent2ssh-test.keychain-db"), notes=None,
+            update_private_key=None, update_tool=None, output=None,
+        )
+        with (patch.object(release, "FILE_TOOLS", ()),
+              patch.object(release.platform, "system", return_value="Darwin"),
+              patch.object(release.platform, "machine", return_value="arm64"),
+              patch.object(release, "xcode_tool_available", return_value=False),
+              patch.object(release, "identity_available") as identity):
+            _, errors = release.configuration(args, credential_checks=True, publishing=True)
+        self.assertIn("The selected Keychain file is unavailable.", errors)
+        self.assertIn("Install or select Xcode with notarytool available through xcrun.", errors)
+        self.assertIn("Install or select Xcode with stapler available through xcrun.", errors)
+        identity.assert_not_called()
 
     def test_https_feed_is_separate_from_other_updaters_and_loopback(self):
         # Parser-only addresses. These test values are never used for network I/O.

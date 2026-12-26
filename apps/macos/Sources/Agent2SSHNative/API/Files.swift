@@ -125,7 +125,12 @@ struct TerminalFileAPI: TerminalFileTransport {
 
     var remoteHost: String? = nil
     var expectedRoute: RemoteEditorRoutePayload? = nil
+    var recoveryScope: StreamRecoveryScope? = nil
     private let streams = RemoteStreamFiles()
+
+    var streamRecovery: StreamRecoveryScope? {
+        supportsClientStream && capabilities.contains(RemoteStreamFiles.recoveryCapability) ? recoveryScope : nil
+    }
 
     var supportsClientStream: Bool {
         remoteHost != nil && expectedRoute != nil && capabilities.contains(RemoteStreamFiles.capability)
@@ -156,7 +161,7 @@ struct TerminalFileAPI: TerminalFileTransport {
                     throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"),
                                       status: 409, kind: .response, code: "route_changed")
                 }
-                return try await streams.run(request, route: expectedRoute, exchange: streamExchange)
+                return try await streams.run(request, route: expectedRoute, scope: streamRecovery, exchange: streamExchange)
             }
             return try await transferClientBytes(request)
         }
@@ -185,20 +190,31 @@ struct TerminalFileAPI: TerminalFileTransport {
         return try await exchange.finish(reply)
     }
 
+    func inspectSaved(_ record: StreamCheckpoint) async throws -> StreamRecoveryInspection {
+        guard let streamRecovery, let expectedRoute else { throw FileDraftRecoveryError.unavailable }
+        return try await streams.inspect(record, route: expectedRoute, scope: streamRecovery, exchange: streamExchange)
+    }
+
+    func resumeSaved(_ record: StreamCheckpoint) async throws -> FileResult {
+        guard let streamRecovery, let expectedRoute else { throw FileDraftRecoveryError.unavailable }
+        return try await streams.run(record.request, route: expectedRoute, scope: streamRecovery,
+                                     restoring: record, exchange: streamExchange)
+    }
+
     private func streamExchange(_ request: RemoteStreamFiles.Request) async throws -> RemoteStreamFiles.Reply {
         try await daemon.post(RemoteStreamFiles.Reply.self, scoped(route + "/client-stream"),
                               body: request, revision: revision,
-                              timeout: request.operation == .begin || request.operation == .finish ? 900 : 60)
+                              timeout: [.begin, .finish, .verify, .recover].contains(request.operation) ? 900 : 60)
     }
 
     func progress(_ id: UUID) async throws -> FileProgress {
-        if supportsClientStream { return try await streams.progress(id, exchange: streamExchange) }
+        if supportsClientStream { return try await streams.progress(id, recoverable: streamRecovery != nil, exchange: streamExchange) }
         return try await daemon.get(FileProgress.self, transferRoute(id), revision: revision)
     }
 
     func cancel(_ id: UUID) async throws {
         if supportsClientStream {
-            try await streams.pause(id, exchange: streamExchange)
+            try await streams.pause(id, recoverable: streamRecovery != nil, exchange: streamExchange)
         } else {
             _ = try await daemon.post(Acknowledgment.self, transferRoute(id), revision: revision)
         }
@@ -206,7 +222,7 @@ struct TerminalFileAPI: TerminalFileTransport {
 
     func verify(_ id: UUID) async throws -> RemoteStreamFiles.Verification? {
         guard supportsClientStream else { return nil }
-        return try await streams.verify(id, exchange: streamExchange)
+        return try await streams.verify(id, scope: streamRecovery, exchange: streamExchange)
     }
 
     func invalidate() { streams.invalidate() }

@@ -1301,8 +1301,9 @@ fn connect_via_jump_to(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| anyhow!("missing jump host profile for '{}'", host.name))?;
     let jump = resolve_jump_host(jump_name, snapshot)?;
-    let (jump_session, _) = connect_embedded_ssh_inner(&jump, timeout_secs, depth + 1, snapshot)
-        .with_context(|| format!("failed to connect jump host '{jump_name}'"))?;
+    let (jump_session, _) =
+        connect_embedded_ssh_inner(&jump, timeout_secs, depth + 1, snapshot, None)
+            .with_context(|| format!("failed to connect jump host '{jump_name}'"))?;
     jump_session.set_blocking(true);
     let channel = crate::connection_diagnostics::measure("jump_channel", || {
         jump_session
@@ -2305,6 +2306,7 @@ fn connect_embedded_ssh_inner(
     timeout_secs: u64,
     depth: usize,
     snapshot: Option<&crate::types::AppConfig>,
+    keepalive_secs: Option<u32>,
 ) -> Result<(Session, String)> {
     let _hop = crate::connection_diagnostics::hop(
         &host.name,
@@ -2350,6 +2352,9 @@ fn connect_embedded_ssh_inner(
     // and `collect_health_snapshot` both did, once per host, per poll). Give the
     // session the same budget the socket has so blocking calls fail instead.
     session.set_timeout(session_timeout_ms(timeout_secs));
+    if let Some(interval) = keepalive_secs {
+        session.set_keepalive(true, interval);
+    }
     crate::ssh_algo::apply_algo_prefs(&session, crate::ssh_algo::load_algo_prefs().as_ref())?;
     crate::connection_diagnostics::measure("handshake", || {
         handshake_with_hint(&mut session, host)
@@ -2404,7 +2409,7 @@ pub fn connect_embedded_ssh(host: &HostProfile, timeout_secs: u64) -> Result<Ses
     crate::connection_diagnostics::record_attempt(
         &host.name,
         format_host_port(&host.host, host.port.unwrap_or(22)),
-        || connect_embedded_ssh_inner(host, timeout_secs, 0, None),
+        || connect_embedded_ssh_inner(host, timeout_secs, 0, None, None),
     )
     .map(|(session, _)| session)
 }
@@ -2419,7 +2424,7 @@ pub(crate) fn connect_embedded_ssh_with_config(
     crate::connection_diagnostics::record_attempt(
         &host.name,
         format_host_port(&host.host, host.port.unwrap_or(22)),
-        || connect_embedded_ssh_inner(host, timeout_secs, 0, Some(config)),
+        || connect_embedded_ssh_inner(host, timeout_secs, 0, Some(config), None),
     )
     .map(|(session, _)| session)
 }
@@ -3019,6 +3024,19 @@ pub fn spawn_terminal_bound(
     (cmd_tx, event_rx)
 }
 
+/// The terminal owns a dedicated transport, shared only with its file attachment.
+struct TerminalTransport(Session);
+
+impl Drop for TerminalTransport {
+    fn drop(&mut self) {
+        // Close the whole transport even if a channel task still holds a socket clone.
+        self.0.abort();
+    }
+}
+
+const TERMINAL_KEEPALIVE_SECS: u32 = 5;
+const TERMINAL_CLOSE_TIMEOUT_MS: u32 = 500;
+
 fn run_terminal(
     host: HostProfile,
     initial_cols: u32,
@@ -3028,9 +3046,13 @@ fn run_terminal(
     attachment: Option<tokio::sync::oneshot::Sender<Session>>,
     snapshot: Option<&crate::types::AppConfig>,
 ) -> Result<()> {
-    let (session, auth_method) = connect_embedded_ssh_inner(&host, 60, 0, snapshot)?;
+    // Detect a silently lost link even when the PTY receives no user input.
+    let (session, auth_method) =
+        connect_embedded_ssh_inner(&host, 60, 0, snapshot, Some(TERMINAL_KEEPALIVE_SECS))?;
+    let transport = TerminalTransport(session);
+    let session = &transport.0;
     let username = resolved_username(&host);
-    let info = connection_info(&host, &session, &auth_method);
+    let info = connection_info(&host, session, &auth_method);
     if attachment.is_none() {
         let _ = event_tx.send(TerminalEvent::Connected(info.clone()));
     }
@@ -3109,6 +3131,7 @@ fn run_terminal(
                     channel.request_pty_size(cols.max(1), rows.max(1), None, None)?;
                 }
                 TerminalCommand::Close => {
+                    session.set_timeout(TERMINAL_CLOSE_TIMEOUT_MS);
                     let _ = channel.close();
                     let _ = channel.wait_close();
                     return Ok(());
@@ -3141,6 +3164,7 @@ fn run_terminal(
         }
     }
 
+    session.set_timeout(TERMINAL_CLOSE_TIMEOUT_MS);
     let _ = channel.wait_close();
     Ok(())
 }

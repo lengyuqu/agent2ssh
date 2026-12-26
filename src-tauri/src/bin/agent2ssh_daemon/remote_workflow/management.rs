@@ -1,12 +1,16 @@
 //! Management for an explicitly selected peer and unrestricted administrator.
 use super::*;
 
+pub(crate) const PRIVATE_CAPABILITY: &str = "remote.workflow.private_management";
 pub(crate) const CAPABILITY: &str = "remote.workflow.management";
 
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
     Read,
     HostWrite,
+    PrivateHostWrite,
+    PrivateProxyWrite,
+    Keys,
     HostRemove,
     HostImport,
     ProxyWrite,
@@ -30,6 +34,11 @@ impl Operation {
                 ["approval", "mode" | "policies"] | ["approval", "policies", "editor"],
             ) => Read,
             (&Method::PUT, ["hosts"]) => HostWrite,
+            (&Method::PUT, ["protected", "hosts"]) => PrivateHostWrite,
+            (&Method::POST, ["protected", "proxies"]) => PrivateProxyWrite,
+            (&Method::GET, ["keys"] | ["keys", "default-algorithm"]) => Keys,
+            (&Method::POST, ["keys", "generate" | "import"]) => Keys,
+            (&Method::DELETE, ["keys", "by-name", name]) if stable_segment(name) => Keys,
             (&Method::POST, ["hosts", "import"]) => HostImport,
             (&Method::POST, ["host-removals"]) => HostRemove,
             (&Method::POST, ["hosts", name, "fingerprint" | "trust"]) if stable_segment(name) => {
@@ -56,12 +65,14 @@ impl Operation {
                 .any(|field| !profile[*field].is_null())
         };
         match self {
-            Self::HostWrite => {
+            Self::HostWrite | Self::PrivateHostWrite => {
                 let host = instruction_field(&data["host"], "name")?;
                 if agent2ssh::types::is_local_host(host) {
                     return Err(invalid("Expected an SSH host alias"));
                 }
-                if credentials(&data["host"]) || credentials(&data["expected"]) {
+                if (matches!(self, Self::HostWrite) && credentials(&data["host"]))
+                    || credentials(&data["expected"])
+                {
                     return Err(invalid(
                         "Host credential changes are unavailable in remote management",
                     ));
@@ -125,7 +136,29 @@ pub(super) async fn dispatch(
 ) -> Result<Response, Failure> {
     let target = registration.target()?;
     non_file::require_unrestricted(&target.scope)?;
-    access(&target.read("/remote-workflow/access", instance).await?)?;
+    let private = matches!(
+        operation,
+        Operation::PrivateHostWrite | Operation::PrivateProxyWrite | Operation::Keys
+    );
+    if private && !target.private_management_allowed() {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Private management requires HTTPS or a loopback address",
+        ));
+    }
+    let permissions = target.read("/remote-workflow/access", instance).await?;
+    access(&permissions)?;
+    if private && permissions["private_management"] != true {
+        return Err(err(
+            StatusCode::PRECONDITION_FAILED,
+            "Private management not supported by selected service",
+        ));
+    }
+    let original = match operation {
+        Operation::PrivateHostWrite => "hosts",
+        Operation::PrivateProxyWrite => "proxies",
+        _ => original,
+    };
     if uri.query().is_some() {
         return Err(err(
             StatusCode::BAD_REQUEST,

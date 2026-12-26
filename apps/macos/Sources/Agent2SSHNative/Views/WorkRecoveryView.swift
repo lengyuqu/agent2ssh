@@ -46,7 +46,7 @@ struct WorkRecoveryArea: View {
     private func presentRestoredWork() {
         if showApprovalDraft {
             showApprovalDraft = false
-            openSettings()
+            if workspace.remoteServiceName == nil { openSettings() }
         }
         guard let snapshot = workspace.recoveredSnippet else { return }
         snippet = SnippetDraft(restored: snapshot)

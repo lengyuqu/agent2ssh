@@ -1787,7 +1787,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error", "sftp.terminal.editor", "sftp.batch.bound_route",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.client_stream_recovery", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error", "sftp.terminal.editor", "sftp.batch.bound_route",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
@@ -1795,7 +1795,7 @@ async fn health() -> Json<serde_json::Value> {
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file",
-                         remote_workflow::management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers"],
+                         remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -9743,7 +9743,9 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    // Token
+    // Do not allow an offline rotation between token selection and PID
+    // publication. Release before any normal service traffic.
+    let token_guard = agent2ssh::store::lock_config_file(".daemon-token.lock")?;
     let token = load_or_create_daemon_token(&config_dir)?;
 
     // Claim the listening address before publishing a PID. A competing daemon
@@ -9768,6 +9770,7 @@ async fn main() -> anyhow::Result<()> {
         agent2ssh::daemon_control::publish_daemon_identity(std::process::id())?;
     #[cfg(all(not(windows), not(target_os = "macos")))]
     agent2ssh::daemon_control::write_daemon_pid(std::process::id())?;
+    drop(token_guard);
 
     let limits = load_execution_limits()?;
     // T2-16: Initialize the global prompt waiter for 2FA/OTP keyboard-interactive prompts
@@ -10098,6 +10101,19 @@ async fn main() -> anyhow::Result<()> {
         .route("/playbooks/{name}", delete(playbook_delete))
         .route("/playbooks/{name}/dry-run", post(dry_run_playbook_handler))
         .route("/local-environments", get(local_environments_list))
+        .route(
+            "/local-environments/editor",
+            get(remote_workflow::service_management::environment_snapshot)
+                .put(remote_workflow::service_management::environment_write),
+        )
+        .route(
+            "/local-environments/editor/preview",
+            post(remote_workflow::service_management::environment_preview),
+        )
+        .route(
+            "/remote-service/netcatty",
+            post(remote_workflow::service_management::netcatty),
+        )
         .route("/integrations/mcp", get(mcp_integrations_list))
         .route(
             "/integrations/mcp/{agentId}",

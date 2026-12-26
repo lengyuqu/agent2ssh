@@ -698,6 +698,13 @@ struct ManagedTransfersView: View {
                         .disabled(busy.contains(row.id) || snapshotRevision != workspace.hostRevision || !workspace.available)
                 }
             }
+            if row.recoveredAfterRestart == true {
+                Label(row.canResume ? L("服务已重启。请核对两端主机和路径，点击继续后重新验证。")
+                          : L("发布结果待核对。请先检查目标文件，不能直接重试。"),
+                      systemImage: "arrow.clockwise.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("managed-transfer-recovered-" + row.id.uuidString)
+            }
             if let total = row.total, total > 0 {
                 ProgressView(value: min(Double(row.bytes), Double(total)), total: Double(total))
             }

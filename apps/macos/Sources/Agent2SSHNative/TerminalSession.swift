@@ -171,7 +171,8 @@ final class TerminalSession: Identifiable {
     }
 
     func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = [],
-               expectedFileRoute: RemoteEditorRoutePayload? = nil, restoredRoute: RemoteEditorRoutePayload? = nil) {
+               expectedFileRoute: RemoteEditorRoutePayload? = nil, restoredRoute: RemoteEditorRoutePayload? = nil,
+               streamRecoveryScope: StreamRecoveryScope? = nil) {
         receiveTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -192,7 +193,7 @@ final class TerminalSession: Identifiable {
                         if !visible && !hasNewOutput && !data.isEmpty { hasNewOutput = true }
                     case let .string(json):
                         self.handleControl(json, daemon: daemon, revision: revision, capabilities: capabilities,
-                                           expectedFileRoute: expectedFileRoute)
+                                           expectedFileRoute: expectedFileRoute, streamRecoveryScope: streamRecoveryScope)
                     @unknown default:
                         break
                     }
@@ -217,7 +218,8 @@ final class TerminalSession: Identifiable {
     }
 
     private func handleControl(_ json: String, daemon: Daemon, revision: UUID?,
-                               capabilities: Set<String>, expectedFileRoute: RemoteEditorRoutePayload?) {
+                               capabilities: Set<String>, expectedFileRoute: RemoteEditorRoutePayload?,
+                               streamRecoveryScope: StreamRecoveryScope?) {
         struct Control: Decodable {
             let type: String
             let error: String?
@@ -239,7 +241,7 @@ final class TerminalSession: Identifiable {
                 files.bind(TerminalFileAPI(daemon: daemon, revision: revision, terminal: id,
                                            capabilities: capabilities,
                                            remoteHost: daemon.remoteWorkflow == nil ? nil : host,
-                                           expectedRoute: expectedFileRoute))
+                                           expectedRoute: expectedFileRoute, recoveryScope: streamRecoveryScope))
             }
             recordingId = control.recordingId
             fingerprintSha256 = control.fingerprintSha256

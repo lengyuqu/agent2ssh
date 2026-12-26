@@ -20,6 +20,7 @@ struct ManagedKeysView: View {
         var comment = ""
         var algorithm: KeyAlgorithm?
         var source: URL?
+        var peerPath: String?
     }
 
     var body: some View {
@@ -32,17 +33,25 @@ struct ManagedKeysView: View {
                 }
                 .disabled(busy || !workspace.canManageKeys)
                 .accessibilityIdentifier("keys-refresh")
-                if choose != nil {
+                if choose != nil || workspace.remoteServiceName != nil {
                     Button(L("关闭")) { dismiss() }.keyboardShortcut(.cancelAction)
                         .disabled(busy).accessibilityIdentifier("keys-close")
                 }
+            }
+            if let service = workspace.remoteServiceName {
+                Label(L("远程服务 · \(service)"), systemImage: "server.rack")
+                Text(L("生成、复制和删除在所选服务上进行。只返回密钥信息和公钥。")).font(.caption)
             }
             if let message { Text(message).font(.callout).accessibilityIdentifier("keys-message") }
             if workspace.canManageKeys {
                 HStack {
                     Button(L("生成密钥")) { draft = Draft(); message = nil }
                         .accessibilityIdentifier("keys-generate")
-                    Button(L("复制私钥文件…")) { pickingFile = true; message = nil }
+                    Button(L("复制私钥文件…")) {
+                        if workspace.remoteServiceName == nil { pickingFile = true }
+                        else { draft = Draft(peerPath: "") }
+                        message = nil
+                    }
                         .accessibilityIdentifier("keys-import")
                     Spacer()
                     if let defaultAlgorithm {
@@ -186,14 +195,18 @@ struct ManagedKeysView: View {
     private var editor: some View {
         let source = draft?.source
         return VStack(alignment: .leading, spacing: 8) {
-            Text(source == nil ? L("生成受管密钥") : L("复制到受管密钥目录")).font(.headline)
+            Text(source == nil && draft?.peerPath == nil ? L("生成受管密钥") : L("复制到受管密钥目录")).font(.headline)
+            if draft?.peerPath != nil {
+                TextField(L("远程服务上的私钥绝对路径"), text: Binding(get: { draft?.peerPath ?? "" }, set: { draft?.peerPath = $0 }))
+                    .accessibilityIdentifier("key-peer-path")
+            }
             if let source {
                 Text(source.path).font(.caption.monospaced()).textSelection(.enabled)
                 Text(L("保留原文件。")).font(.caption).foregroundStyle(.secondary)
             }
             TextField(L("密钥名称"), text: Binding(get: { draft?.name ?? "" }, set: { draft?.name = $0 }))
                 .accessibilityIdentifier("key-name")
-            if source == nil {
+            if source == nil && draft?.peerPath == nil {
                 TextField(L("备注（可选）"), text: Binding(get: { draft?.comment ?? "" }, set: { draft?.comment = $0 }))
                     .accessibilityIdentifier("key-comment")
                 Picker(L("生成算法"), selection: Binding(get: { draft?.algorithm }, set: { draft?.algorithm = $0 })) {
@@ -205,7 +218,7 @@ struct ManagedKeysView: View {
             HStack {
                 Spacer()
                 Button(L("取消")) { draft = nil }.accessibilityIdentifier("key-cancel")
-                Button(source == nil ? L("生成") : L("复制")) { submit() }
+                Button(source == nil && draft?.peerPath == nil ? L("生成") : L("复制")) { submit() }
                     .buttonStyle(.borderedProminent)
                     .disabled(!loaded || draft?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
                     .accessibilityIdentifier("key-submit")
@@ -238,7 +251,11 @@ struct ManagedKeysView: View {
         let revision = workspace.hostRevision
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let write: ManagedKey.Write
-        if let source = draft.source {
+        if let peer = draft.peerPath {
+            guard workspace.remoteServiceName != nil, !peer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            write = .copy(.init(sourcePath: peer, name: name))
+        } else if let source = draft.source {
+            guard workspace.remoteServiceName == nil else { return }
             write = .copy(.init(sourcePath: source.path, name: name))
         } else {
             write = .generate(.init(name: name, comment: draft.comment.isEmpty ? nil : draft.comment,

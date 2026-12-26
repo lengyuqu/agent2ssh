@@ -114,6 +114,19 @@ def identity_available(fingerprint, team, keychain, probe=None):
     )
 
 
+def xcode_tool_available(name):
+    try:
+        result = subprocess.run(["/usr/bin/xcrun", "--find", name], capture_output=True, text=True, timeout=10)
+        path = Path(result.stdout.strip())
+        return result.returncode == 0 and path.is_file() and os.access(path, os.X_OK)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def executable_file(path):
+    return path is not None and path.is_file() and os.access(path, os.X_OK)
+
+
 def notes_ok(path):
     if path is None:
         return False
@@ -141,32 +154,50 @@ def configuration(args, *, credential_checks, publishing):
         errors.append("Provide the 10-character Apple Developer Team ID.")
     if not args.build or (publishing and (args.previous_build is None or args.build <= args.previous_build)):
         errors.append("Provide a positive build higher than the explicit previous published build (0 for the first).")
+    mac_tools_available = (platform.system() == "Darwin" and platform.machine() == "arm64"
+                           and all(p.is_file() for p in FILE_TOOLS))
+    if not mac_tools_available:
+        errors.append("An arm64 Mac with Xcode command-line tools is required.")
     if publishing:
+        keychain_available = args.keychain is None or args.keychain.is_file()
+        if not keychain_available:
+            errors.append("The selected Keychain file is unavailable.")
         if args.identity is None or not FINGERPRINT.fullmatch(args.identity):
             errors.append("Provide the Developer ID Application certificate fingerprint.")
-        elif credential_checks and args.team_id and TEAM.fullmatch(args.team_id):
+        elif (credential_checks and mac_tools_available and keychain_available
+              and args.team_id and TEAM.fullmatch(args.team_id)):
             if not identity_available(args.identity, args.team_id, args.keychain):
                 errors.append("The specified Developer ID Application identity is unavailable for this Team.")
         if (not args.notary_profile or args.notary_profile.startswith("-")
                 or not args.notary_profile.strip() or any(ord(c) < 32 for c in args.notary_profile)):
             errors.append("Provide an existing notarytool Keychain profile name.")
-        if args.keychain is not None and not args.keychain.is_file():
-            errors.append("The selected Keychain file is unavailable.")
-        if not credential_file(args.update_private_key):
+        private_key_available = credential_file(args.update_private_key)
+        if not private_key_available:
             errors.append("Provide the original user-owned private signing key file with owner-only permissions.")
+        if args.update_tool is not None:
+            if not executable_file(args.update_tool):
+                errors.append("Provide the executable NativeUpdateFeed from this source revision.")
+            elif credential_checks and public is not None and private_key_available:
+                try:
+                    checked("Update signing key match", args.update_tool, "match-key",
+                            args.update_private_key, public, capture=True)
+                except ReleaseError:
+                    errors.append("The private signing key could not be matched to the public update key.")
         if not notes_ok(args.notes):
             errors.append("Provide a non-empty UTF-8 release-notes file of at most 32768 bytes.")
         if args.output is None or not args.output.parent.is_dir() or os.path.lexists(args.output):
             errors.append("Choose a new output directory beneath an existing directory.")
         if any(shutil.which(name) is None for name in ("git", "cargo", "swift")):
             errors.append("Make git, Cargo and Swift available on PATH.")
+        if credential_checks and mac_tools_available:
+            for name in ("notarytool", "stapler"):
+                if not xcode_tool_available(name):
+                    errors.append(f"Install or select Xcode with {name} available through xcrun.")
     else:
         if args.output is None or not args.output.is_dir():
             errors.append("Provide the local directory containing the completed release files.")
-        if args.update_tool is None or not os.access(args.update_tool, os.X_OK) or not args.update_tool.is_file():
+        if not executable_file(args.update_tool):
             errors.append("Provide the executable NativeUpdateFeed from this source revision.")
-    if platform.system() != "Darwin" or platform.machine() != "arm64" or not all(p.is_file() for p in FILE_TOOLS):
-        errors.append("An arm64 Mac with Xcode command-line tools is required.")
     return public, errors
 
 
@@ -268,8 +299,6 @@ def release(args, public):
     if checked("Clean source verification", "git", "status", "--porcelain", capture=True):
         raise ReleaseError("Build an official package from a clean worktree.")
     revision = checked("Source revision", "git", "rev-parse", "HEAD", capture=True)
-    checked("Notarization tool lookup", "/usr/bin/xcrun", "--find", "notarytool", capture=True)
-    checked("Stapler tool lookup", "/usr/bin/xcrun", "--find", "stapler", capture=True)
 
     with tempfile.TemporaryDirectory(prefix=".agent2ssh-release-", dir=args.output.parent) as work:
         scratch = Path(work)
@@ -341,7 +370,7 @@ def main():
     parser.add_argument("--keychain", type=Path, help="optional explicit Keychain file")
     parser.add_argument("--notary-profile", help="existing notarytool Keychain profile")
     parser.add_argument("--update-private-key", type=Path)
-    parser.add_argument("--update-tool", type=Path, help="NativeUpdateFeed executable for verify")
+    parser.add_argument("--update-tool", type=Path, help="NativeUpdateFeed for verify or an early local key-pair check")
     parser.add_argument("--notes", type=Path)
     parser.add_argument("--output", type=Path, help="new release directory, or existing directory for verify")
     parser.add_argument("--confirm-notary-submission", action="store_true")
