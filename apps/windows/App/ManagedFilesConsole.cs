@@ -455,6 +455,10 @@ public sealed partial class MainWindow
                 var listing = await sourceClient.ListRemoteTerminalFiles(alias, requested, CancellationToken.None);
                 if (closed || !ReferenceEquals(client, sourceClient) || HostRevision() != revision ||
                     hostBox.SelectedItem as string != alias) return;
+                // The user may have typed another directory while this read was in flight;
+                // drop the stale result instead of overwriting the path box.
+                string typed = pathBox.Text.Trim();
+                if (typed.Length > 0 && typed != requested) return;
                 chosenHost = targets.First(host => host.Name == alias);
                 chosenPath = listing.Path;
                 listingPath = listing.Path;
