@@ -797,7 +797,17 @@ impl TransferRegistry {
                 ));
             }
         }
-        let previous = self.receipts.reserve(id, auth, &host, fingerprint, true)?;
+        let previous = match self.receipts.reserve(id, auth, &host, fingerprint, true) {
+            Ok(previous) => previous,
+            Err(error) => {
+                if !records.contains_key(&id) {
+                    if let Some(stage) = &exchange_stage {
+                        stage.cleanup();
+                    }
+                }
+                return Err(error);
+            }
+        };
         transfer.require_existing_partial.store(
             matches!(previous, Some(ReceiptState::Active | ReceiptState::Unknown)),
             Ordering::SeqCst,
@@ -1172,6 +1182,15 @@ async fn run_exchange(
         stage.pin_destination(&version)?;
     }
     let saved_digest = stage.digest.lock().unwrap().clone();
+    // A crash can occur after the private rename but before the phase
+    // checkpoint. Validate the completed stage against the source below.
+    let saved_digest = if saved_digest.is_none() && local.is_file() {
+        let file = local.clone();
+        let track = transfer.clone();
+        Some(tokio::task::spawn_blocking(move || digest_reader(File::open(file)?, &track)).await??)
+    } else {
+        saved_digest
+    };
     let digest = if let Some(digest) = saved_digest {
         let (_, _session, source) =
             agent2ssh::core::open_bound_managed_sftp(&record.host, 10, record.route).await?;
@@ -1231,9 +1250,9 @@ async fn run_exchange(
         transfer.resumed_from.store(0, Ordering::Relaxed);
         transfer.bytes.store(0, Ordering::Relaxed);
         *transfer.sha256.lock().unwrap() = None;
-        *stage.digest.lock().unwrap() = Some(digest.clone());
         digest
     };
+    *stage.digest.lock().unwrap() = Some(digest.clone());
     transfer.publication_started.store(false, Ordering::SeqCst);
     transfer.published.store(false, Ordering::SeqCst);
     transfer.resumed_from.store(0, Ordering::Relaxed);
@@ -2214,7 +2233,19 @@ fn upload(
         },
         &transfer.cancelled,
         chunk,
-    )?;
+    );
+    // A cancelled write may still have data in the SFTP pipeline. Close
+    // before publishing the pause offset, then use the actual staged length.
+    if let Err(error) = copied {
+        let _ = output.close();
+        if let Ok(Some(stat)) = sftp.lstat_optional(part) {
+            if let Some(size) = stat.size {
+                transfer.bytes.store(size, Ordering::Relaxed);
+            }
+        }
+        return Err(error.into());
+    }
+    let copied = copied?;
     let after = fs::symlink_metadata(local)?;
     if after.len() != size || local_mtime(&after) != Some(source_mtime) || copied != size - offset {
         return Err(resume_rejected(
