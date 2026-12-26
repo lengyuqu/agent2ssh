@@ -12,6 +12,11 @@ case "$profile" in
     *) echo "Usage: $0 [debug|release]" >&2; exit 2 ;;
 esac
 
+if [[ -n "${AGENT2SSH_NATIVE_UPDATE_FEED:-}${AGENT2SSH_NATIVE_UPDATE_PUBLIC_KEY:-}" ]]; then
+    echo "For a configured production update feed use scripts/official-release.py." >&2
+    exit 2
+fi
+
 # Keep these binaries together so the CLI can find the daemon on startup.
 #
 # `agent2ssh-mcp` belongs in this list for a different reason: the MCP client
@@ -54,17 +59,8 @@ localization_resource_root "$resource_bundle" >/dev/null
 rm -rf "$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
 cp -R "$resource_bundle" "$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
 install -m 644 "$project/Info.plist" "$app/Contents/Info.plist"
-if [[ -n "${AGENT2SSH_NATIVE_UPDATE_FEED:-}${AGENT2SSH_NATIVE_UPDATE_PUBLIC_KEY:-}" ]]; then
-    : "${AGENT2SSH_NATIVE_UPDATE_FEED:?}" "${AGENT2SSH_NATIVE_UPDATE_PUBLIC_KEY:?}"
-    [[ "$identity" != "-" ]] || { echo "A production feed requires a signing identity" >&2; exit 1; }
-    plutil -replace NativeUpdateFeed -string "$AGENT2SSH_NATIVE_UPDATE_FEED" "$app/Contents/Info.plist"
-    plutil -replace NativeUpdatePublicKey -string "$AGENT2SSH_NATIVE_UPDATE_PUBLIC_KEY" "$app/Contents/Info.plist"
-fi
 install -m 644 "$repo/src-tauri/icons/icon.icns" "$app/Contents/Resources/icon.icns"
 install -m 644 "$project/LICENSE-Ghostty.txt" "$app/Contents/Resources/LICENSE-Ghostty.txt"
 codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
-if [[ -n "${AGENT2SSH_NATIVE_UPDATE_FEED:-}" ]]; then
-    "$swift_bin/NativeUpdateFeed" validate "$app"
-fi
 printf '%s\n' "$app"

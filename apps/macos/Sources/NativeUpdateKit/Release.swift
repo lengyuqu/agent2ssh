@@ -79,17 +79,34 @@ public struct Feed: Equatable, Sendable {
         let plist = try Data(contentsOf: app.appending(path: "Contents/Info.plist"))
         let info = try PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any]
         guard let source = info?["NativeUpdateFeed"] as? String,
-              let raw = info?["NativeUpdatePublicKey"] as? String,
-              let key = Data(base64Encoded: raw), key.count == 32, key.contains(where: { $0 != 0 }),
-              let url = URL(string: source), let host = url.host?.lowercased(),
-              url.user == nil, url.password == nil, url.fragment == nil, url.query == nil,
-              url.lastPathComponent == "native-update.json",
-              !["example.com", "example.org", "example.net", "invalid", "localhost", "test"].contains(
-                  where: { host == $0 || host.hasSuffix("." + $0) }),
-              !host.contains("placeholder"), !host.contains("your-domain"),
-              release.isFixture ? (url.scheme == "http" && host == "127.0.0.1" && url.port != nil)
-                  : (url.scheme == "https" && host.contains(".") && host != "127.0.0.1")
+              let publicKey = info?["NativeUpdatePublicKey"] as? String else {
+            throw UpdateFailure.unconfigured
+        }
+        try self.init(source: source, publicKey: publicKey, release: release)
+    }
+
+    public init(source: String, publicKey: String, release: Release) throws {
+        guard let key = Data(base64Encoded: publicKey), key.count == 32, key.contains(where: { $0 != 0 }),
+              let parts = URLComponents(string: source), let url = parts.url, let host = url.host?.lowercased(),
+              parts.user == nil, parts.password == nil, parts.fragment == nil, parts.query == nil,
+              parts.port.map({ (1...65535).contains($0) }) ?? true,
+              url.lastPathComponent == "native-update.json"
         else { throw UpdateFailure.unconfigured }
+        if release.isFixture {
+            guard url.scheme == "http", host == "127.0.0.1", url.port != nil else {
+                throw UpdateFailure.unconfigured
+            }
+        } else {
+            let reserved = ["example.com", "example.org", "example.net", "example", "invalid", "localhost", "local", "test"]
+            let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+            guard url.scheme == "https", labels.count >= 2,
+                  labels.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 63 && $0.first != "-" && $0.last != "-"
+                      && $0.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 } }),
+                  labels.last?.utf8.contains(where: { (97...122).contains($0) }) == true,
+                  !reserved.contains(where: { host == $0 || host.hasSuffix("." + $0) }),
+                  !host.contains("placeholder"), !host.contains("your-domain")
+            else { throw UpdateFailure.unconfigured }
+        }
         self.url = url
         self.key = key
     }

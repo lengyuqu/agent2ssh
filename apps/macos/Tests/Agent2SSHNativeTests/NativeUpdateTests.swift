@@ -86,6 +86,28 @@ struct NativeUpdateTests {
         #expect(next.state == .cancelled)
     }
 
+    @Test func officialFeedRejectsNonPublicAndAmbiguousConfigurations() throws {
+        let key = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString()
+        // URL validation only. No request is made to any test URL.
+        let testURL = "https://downloads.apple.com/fixtures/native-update.json"
+        let production = try Feed(source: testURL, publicKey: key, release: current)
+        #expect(production.url.absoluteString == testURL)
+        for source in [
+            "https://127.0.0.1/native-update.json", "https://172.16.1.2/native-update.json",
+            "https://updates.local/native-update.json", "https://literal.example/native-update.json",
+            "https://developer.apple.com/latest.json", "https://user@developer.apple.com/native-update.json",
+            "https://developer.apple.com/native-update.json?preview=1", "https://developer.apple.com:65536/native-update.json"
+        ] {
+            #expect(throws: UpdateFailure.unconfigured) { try Feed(source: source, publicKey: key, release: current) }
+        }
+        #expect(throws: UpdateFailure.unconfigured) {
+            try Feed(source: testURL, publicKey: Data(repeating: 0, count: 32).base64EncodedString(), release: current)
+        }
+        let fixture = Release(bundleID: id + ".fixture.synthetic", version: "0.6.0", build: 1)
+        #expect(try Feed(source: "http://127.0.0.1:8123/native-update.json", publicKey: key, release: fixture).key.count == 32)
+        #expect(throws: UpdateFailure.unconfigured) { try Feed(source: testURL, publicKey: key, release: fixture) }
+    }
+
     @Test func exchangeFailureKeepsOldApp() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
