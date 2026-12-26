@@ -2316,7 +2316,9 @@ paths:
                     type: array
                     items: { type: string }
                     description: >
-                      Optional capability negotiation. `exec.bound_routes` enables route checks
+                      Optional capability negotiation. `sftp.content.bound_route` enables the
+                      `expected_route` check and snapshot execution on `/sftp/read` and
+                      `/sftp/write`. `exec.bound_routes` enables route checks
                       for foreground execution. `exec.tasks.bound_routes` enables the same checks
                       for background jobs. `exec.tasks.batch_lookup` enables read-only batch
                       recovery. `playbooks.documents_checked` enables exact document reads and
@@ -5627,7 +5629,7 @@ paths:
   /sftp/read:
     post:
       summary: Read a bounded remote file byte range
-      description: Applies the shared execution gate, scope, risk and approval policy. Requires sftp.content capability. Base64 preserves arbitrary bytes.
+      description: Applies the shared execution gate, scope, risk and approval policy. Requires sftp.content capability. Base64 preserves arbitrary bytes. When health declares sftp.content.bound_route, optional expected_route binds the read to that full jump/proxy route before approval, re-validates it after approval (409 route_changed with zero I/O on mismatch), and executes on the validated configuration snapshot. Read offset, next_offset, truncated, size, content_base64 and encoding are raw byte-range semantics; sha256 hashes only the returned page bytes, and encoding is always base64.
       requestBody:
         required: true
         content:
@@ -5646,6 +5648,10 @@ paths:
                 line_count: { type: integer, minimum: 1 }
                 offset: { type: integer, minimum: 0, default: 0 }
                 max_bytes: { type: integer, minimum: 1, maximum: 5242880, default: 262144 }
+                expected_route:
+                  allOf: [{ $ref: "#/components/schemas/ExpectedExecRoute" }]
+                  nullable: true
+                  description: "Optional when health declares sftp.content.bound_route; mismatch returns 409 with code route_changed and no I/O."
       responses:
         "200":
           content:
@@ -5671,6 +5677,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: "expected_route no longer matches the target route (code: route_changed); rejected with zero file I/O."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "415":
           description: The body did not declare `application/json`. Rejected by the `Json` extractor before the handler runs.
           content:
@@ -5691,11 +5702,16 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: "Host configuration snapshot could not be loaded (code: route_unavailable); no file I/O was dispatched."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /sftp/write:
     post:
       summary: Create or replace a remote file directly
-      description: Applies the shared execution gate, scope, risk and approval policy. Requires sftp.content capability. Base64 preserves arbitrary bytes.
+      description: Applies the shared execution gate, scope, risk and approval policy. Requires sftp.content capability. Base64 preserves arbitrary bytes (at most 5 MiB decoded). expected_sha256 supplies the full prior byte digest to replace an existing regular file and preserves its mode and ownership; omitting it creates exclusively and never silently overwrites an existing file. append=false with expected_sha256 and verify=true performs compare-and-swap plus post-write verification (check verified and verification_error, and re-read to confirm). Content conflicts answer 400 with code sftp_conflict (status sftp_not_found for a missing read, sftp_permission_denied for denied write, sftp_connection_lost for a lost transport — none of which is automatically replayable). When health declares sftp.content.bound_route, optional expected_route is validated before preflight and re-validated after approval from a fresh config snapshot; mismatch returns 409 code route_changed and zero SSH/SFTP I/O, and the write connects using that frozen snapshot.
       requestBody:
         required: true
         content:
@@ -5712,6 +5728,10 @@ paths:
                 append: { type: boolean, default: false }
                 verify: { type: boolean, default: false }
                 expected_sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$', description: "Prior full-file SHA-256 for overwrite; omit for exclusive creation" }
+                expected_route:
+                  allOf: [{ $ref: "#/components/schemas/ExpectedExecRoute" }]
+                  nullable: true
+                  description: "Optional when health declares sftp.content.bound_route; mismatch returns 409 with code route_changed and no I/O."
       responses:
         "200":
           content:
@@ -5737,6 +5757,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: "expected_route no longer matches the target route (code: route_changed); rejected with zero file I/O."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "413":
           description: Encoded request exceeds the 8 MiB HTTP body limit.
           content:
@@ -5759,6 +5784,11 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "429":
           description: Execution limit exceeded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: "Host configuration snapshot could not be loaded (code: route_unavailable); no file I/O was dispatched."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
