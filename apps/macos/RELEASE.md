@@ -36,14 +36,26 @@ python3 -B apps/macos/scripts/official-release.py verify \
 
 ## 无生产凭据的验收
 
+运行候选包的后台验收时，使用已安装 Paramiko 的 Python 环境和同一修订版的 NativeUpdateFeed。
+
 ```sh
-python3 -B apps/macos/scripts/test-official-release.py
-swift test --package-path apps/macos --disable-automatic-resolution --jobs 3 --filter 'NativeUpdate|F43ContainerTerminal|SystemNotifier|ApprovalNotification'
-python3 -B apps/macos/scripts/official-release-smoke.py \
-  --app "$A2S_TEST_APP" --tool "$A2S_NATIVE_UPDATE_TOOL"
+swift build --package-path apps/macos --disable-automatic-resolution --jobs 3 --product NativeUpdateFeed
+A2S_NATIVE_UPDATE_TOOL="$(swift build --package-path apps/macos --show-bin-path)/NativeUpdateFeed"
+python3 -B apps/macos/scripts/m8-06-live.py --app "$A2S_TEST_APP" --tool "$A2S_NATIVE_UPDATE_TOOL"
+swift test --package-path apps/macos --disable-automatic-resolution --jobs 3 \
+  --filter 'NativeUpdateTests|ApprovalNotificationTests|PM09NotificationRouteTests'
 ```
 
-离线 smoke 使用一次性本机密钥构造两个回环夹具，验证签名清单和 ZIP，拒绝 ad hoc 正式分发包、错误清单及篡改包，并核对完整 App 交换回退。运行现有 `native-update-fixture.py --app ... --tool ... --out ... --lock-root ... --ui --quit-guard` 才能验证真实 GUI 的安装、取消、回退和侧车存活。夹具须使用 INT 的共享 UI 锁。
+后台验收用一次性密钥、独立 HOME 与 profile。在临时目录严格验签完整 ZIP，核对签名错误、篡改 ZIP 和 ad hoc 正式发行拒绝，再模拟交换失败并复验回退。回退完成后向同一 daemon PID 和 MCP 进程发请求。凭据夹具以临时替身模拟 Keychain 可用和不可用，验证原生包内的 daemon 在第一次保存及进程重启后通过密码连接回环 SSH，私有钥匙文件不可用时拒绝改写，恢复同一钥匙后重新连接。系统 Keychain 和系统通知的验收条件见下节。
+
+前台由 INT 持共享 UI 锁串行验收。使用现有的共享交接根目录及尚未创建的输出目录。
+
+```sh
+python3 -B apps/macos/scripts/m8-06-live.py --app "$A2S_TEST_APP" --tool "$A2S_NATIVE_UPDATE_TOOL" \
+  --ui --lock-root "$A2S_HANDOFF_ROOT" --out "$A2S_UPDATE_EVIDENCE"
+```
+
+如果后台验收已完成，可直接运行 `native-update-fixture.py --app ... --tool ... --out ... --lock-root ... --ui --quit-guard`。前台覆盖下载取消、安装弹窗取消、打开 SSH 终端时阻止退出、失败后重新启动旧应用、真更新重启和 daemon/MCP 存活。
 
 ## 系统终端和通知验收
 
@@ -51,6 +63,7 @@ python3 -B apps/macos/scripts/official-release-smoke.py \
 | --- | --- | --- |
 | Docker | 已由测试人员启动的独立 Docker 引擎和临时容器 | 运行 INT 的 Docker 夹具。从容器页点「在终端中打开」，在 Terminal.app 内核对临时容器标记；同名重建后旧行被拒绝；关闭窗口不修改引擎设置。 |
 | Kubernetes | 独立的临时测试集群和测试 macOS 账号 | 用一次性 kubeconfig，仅包含该测试 context。GUI 与实际 Terminal.app 中的 `kubectl config current-context` 都应返回此 context，因为终端窗口不会继承所有 GUI 环境。创建非 default 的独立 namespace 和一个双容器 Pod，为两容器分别设置不同的 `A2S_PROBE_MARKER`。 |
+| 系统 Keychain | 独立 macOS 测试账号或专用测试 Keychain | 使用一次性密码 SSH 夹具核对第一次保存、进程重启及再次连接均无需手动解锁。按实际 Keychain 访问策略记录拒绝和失联结果，清理此次测试记录。 |
 | 系统通知 | 隔离的签名包和 macOS 测试账号，已准备回环 SSH 审批夹具 | 从「设置 → 诊断」通过 `settings-notifications-toggle` 请求通知权限。分别验证系统拒绝、允许、点击只定位、锁屏需要解锁、解锁后出现人工核对，以及取消、过期或 daemon 变化时没有执行。 |
 
 Kubernetes 在「活动 → 容器」选择 Kubernetes，确认显示 context、namespace、Pod 和具体容器。分别打开两个容器，在真实 Terminal.app 中执行 `printf '%s\n' "$A2S_PROBE_MARKER"`，核对命中各自的标记。刷新前将测试 Pod 同名重建，再尝试打开旧结果，应提示目标变化。试验结束由测试人员清理此次自行创建的 namespace 和测试账号中的一次性 kubeconfig。不要依赖现有系统默认 context。

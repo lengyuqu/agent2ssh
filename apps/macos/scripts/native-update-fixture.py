@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import select
 import shutil
 import signal
 import stat
@@ -98,14 +99,23 @@ def gui_pid(app):
             return int(parts[0])
 
 
-def mcp_version(process):
-    request = dict(jsonrpc="2.0", id=1, method="initialize",
-                   params=dict(protocolVersion="2024-11-05", capabilities={}, clientInfo=dict(name="F82", version="1")))
+def mcp_request(process, request_id, method, params=None):
+    request = dict(jsonrpc="2.0", id=request_id, method=method)
+    if params is not None:
+        request["params"] = params
     process.stdin.write(json.dumps(request) + "\n")
     process.stdin.flush()
-    import select
-    assert select.select([process.stdout], [], [], 10)[0]
-    print("MCP", process.pid, json.loads(process.stdout.readline())["result"]["serverInfo"])
+    if not select.select([process.stdout], [], [], 10)[0]:
+        raise TimeoutError(f"MCP {method} timed out")
+    response = json.loads(process.stdout.readline())
+    assert response["id"] == request_id and "result" in response, response
+    return response["result"]
+
+
+def mcp_version(process):
+    result = mcp_request(process, 1, "initialize", dict(
+        protocolVersion="2024-11-05", capabilities={}, clientInfo=dict(name="F82", version="1")))
+    print("MCP", process.pid, result["serverInfo"])
 
 
 def prepare(base, tool, out, port, private):
@@ -278,11 +288,7 @@ def run(args, root, server, hashes):
         ui("check", "network")
         assert health() == daemon.pid and mcp.poll() is None
         print("Retained daemon", daemon.pid, path_of(daemon.pid), "MCP", mcp.pid, path_of(mcp.pid))
-        mcp.stdin.write('{"jsonrpc":"2.0","id":2,"method":"ping"}\n')
-        mcp.stdin.flush()
-        import select
-        assert select.select([mcp.stdout], [], [], 10)[0]
-        assert json.loads(mcp.stdout.readline())["result"] == {}
+        assert mcp_request(mcp, 2, "ping") == {}
         print("MCP ping OK")
         cli()
         os.kill(pid, signal.SIGTERM)
