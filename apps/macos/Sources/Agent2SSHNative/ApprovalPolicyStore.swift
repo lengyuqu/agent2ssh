@@ -71,6 +71,7 @@ struct ApprovalPolicyTarget: Equatable, Sendable {
     let generation: UUID
     let directory: String
     let editorSupported: Bool
+    var recoveryOrigin: String? = nil
 }
 
 struct ApprovalPolicyClient {
@@ -157,7 +158,7 @@ final class ApprovalPolicyStore {
             case .unchanged: L("服务仍返回保存前的版本。检查草稿后可再次确认保存。")
             case .conflict: L("服务端策略已改变。草稿仍保留。请核对服务端版本后重新编辑。")
             case .changedTarget: L("服务已变化。草稿仍保留。请刷新并核对当前服务。")
-            case .awaitingRecoverySource: L("已恢复本机草稿。读取原策略文件的当前版本后才可保存。")
+            case .awaitingRecoverySource: L("已恢复审批草稿。读取原策略文件的当前版本后才可保存。")
             case .unknown: L("策略写入结果待确认。刷新只会读取当前策略。")
             case .error(let detail): detail
             }
@@ -177,6 +178,7 @@ final class ApprovalPolicyStore {
     private(set) var pending: ApprovalPolicySavePlan?
     private var conflicted = false
     private var recoveredDirectory: String?
+    private var recoveredRemoteOrigin: String?
     private var unconfirmed: ApprovalPolicySavePlan?
 
     var rules: [ApprovalPolicyRule] { rows.map(\.rule) }
@@ -190,7 +192,8 @@ final class ApprovalPolicyStore {
         guard isDirtyOrWriting, let snapshot, snapshot.revision != nil,
               let directory = boundTarget?.directory ?? recoveredDirectory else { return nil }
         return ApprovalPolicyWorkDraft(directory: directory, snapshot: snapshot, rows: rows,
-                                       selected: selected, editor: editor)
+                                       selected: selected, editor: editor,
+                                       remoteOrigin: boundTarget?.recoveryOrigin ?? recoveredRemoteOrigin)
     }
 
     func restore(_ draft: ApprovalPolicyWorkDraft) {
@@ -200,6 +203,7 @@ final class ApprovalPolicyStore {
         editor = draft.editor
         boundTarget = nil
         recoveredDirectory = draft.directory
+        recoveredRemoteOrigin = draft.remoteOrigin
         pending = nil
         external = nil
         conflicted = false
@@ -280,6 +284,7 @@ final class ApprovalPolicyStore {
             boundTarget = nil
             conflicted = false
             recoveredDirectory = nil
+            recoveredRemoteOrigin = nil
             external = nil
             pending = nil
         }
@@ -353,7 +358,8 @@ final class ApprovalPolicyStore {
     }
 
     private func reconcile(_ fresh: ApprovalPolicySnapshot, on target: ApprovalPolicyTarget) {
-        guard target.directory == (boundTarget?.directory ?? recoveredDirectory) else {
+        guard target.directory == (boundTarget?.directory ?? recoveredDirectory),
+              target.recoveryOrigin == (boundTarget?.recoveryOrigin ?? recoveredRemoteOrigin) else {
             conflicted = true
             external = fresh
             status = .changedTarget
@@ -377,6 +383,7 @@ final class ApprovalPolicyStore {
             external = nil
             boundTarget = target
             recoveredDirectory = nil
+            recoveredRemoteOrigin = nil
         } else {
             conflicted = true
             external = fresh
@@ -391,6 +398,7 @@ final class ApprovalPolicyStore {
         editor = nil
         boundTarget = target
         recoveredDirectory = nil
+        recoveredRemoteOrigin = nil
         conflicted = false
         external = nil
         unconfirmed = nil

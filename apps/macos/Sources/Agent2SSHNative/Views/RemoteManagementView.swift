@@ -10,8 +10,9 @@ struct RemoteManagementView: View {
     @State private var selected: Set<String> = []
     @State private var query = ""
     @State private var gateMenu = false
+    @State private var netcattyTarget: RemoteServiceManagementTarget?
 
-    private enum Page: Hashable { case hosts, groups, proxies, review }
+    private enum Page: Hashable { case hosts, groups, proxies, environments, containers, review }
     private struct Batch: Identifiable {
         let id = UUID()
         let plan: HostBatchPlan
@@ -38,6 +39,10 @@ struct RemoteManagementView: View {
                 Text(L("主机")).tag(Page.hosts)
                 if workspace.canWriteGroups { Text(L("分组")).tag(Page.groups) }
                 if workspace.canWriteProxies { Text(L("代理")).tag(Page.proxies) }
+                if workspace.remoteServiceManagementSupported {
+                    Text(L("环境")).tag(Page.environments)
+                    Text(L("容器")).tag(Page.containers)
+                }
                 if workspace.approvalPolicyTarget != nil { Text(L("审阅")).tag(Page.review) }
             }
             .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 12)
@@ -50,12 +55,25 @@ struct RemoteManagementView: View {
                 ConnectionSettingsView(workspace: workspace, isProxy: false, revision: workspace.hostRevision)
             case .proxies:
                 ConnectionSettingsView(workspace: workspace, isProxy: true, revision: workspace.hostRevision)
+            case .environments:
+                RemoteServiceEnvironmentsView(workspace: workspace)
+            case .containers:
+                RemoteServiceContainersView(workspace: workspace)
             case .review:
                 ApprovalReviewSettingsView(workspace: workspace)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("remote-management-panel")
+        .onChange(of: workspace.remoteApprovalRecoveryRequested, initial: true) { _, requested in
+            if requested {
+                page = .review
+                workspace.remoteApprovalRecoveryRequested = false
+            }
+        }
+        .sheet(isPresented: Binding(get: { netcattyTarget != nil }, set: { if !$0 { netcattyTarget = nil } })) {
+            if let netcattyTarget { RemoteServiceNetcattyView(workspace: workspace, target: netcattyTarget) }
+        }
         .sheet(item: $hostAction) { action in
             switch action {
             case .create: HostEditor(workspace: workspace, original: nil)
@@ -105,12 +123,16 @@ struct RemoteManagementView: View {
                         Button(L("导入 SSH 配置")) { importKind = .config }
                             .accessibilityIdentifier("remote-management-import-config")
                     }
+                    if workspace.canImportNetcatty {
+                        Button(L("导入 Netcatty 备份")) { netcattyTarget = workspace.remoteServiceManagementTarget }
+                            .accessibilityIdentifier("remote-service-netcatty-open")
+                    }
                     if workspace.canImportTrust {
                         Button(L("导入应用信任")) { importKind = .knownHosts }
                             .accessibilityIdentifier("remote-management-import-trust")
                     }
                 }
-                .disabled(!workspace.canImportHosts && !workspace.canImportTrust)
+                .disabled(!workspace.canImportHosts && !workspace.canImportTrust && !workspace.canImportNetcatty)
                 .accessibilityIdentifier("remote-management-import")
                 Button(L("删除所选主机"), systemImage: "trash") {
                     batch = Batch(plan: workspace.planBatchDelete(selected: selected,
@@ -120,8 +142,10 @@ struct RemoteManagementView: View {
                 .disabled(selected.isEmpty || !workspace.canWriteHosts)
                 .accessibilityIdentifier("remote-management-batch-delete")
             }
-            Text(L("主机和代理密码、受管密钥、Netcatty 备份导入请在远程服务所在设备管理。"))
-                .font(.caption).foregroundStyle(.secondary)
+            if !workspace.remoteServiceManagementSupported {
+                Text(L("请在服务设备上管理环境、容器和 Netcatty 备份，或更新连接两端的 daemon。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             List(shownHosts) { host in
                 HStack {
                     Toggle(isOn: Binding(get: { selected.contains(host.name) }, set: { active in
