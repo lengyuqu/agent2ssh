@@ -11,7 +11,7 @@ verbatim (full body, chunked included), then applies a per-path rule:
   respond  do not contact upstream; return status/body/content_type
 
 Rules are longest-prefix matched, with exact keys taking priority. A rule may
-set `times` to apply to only the first N matching requests (later ones pass).
+filter a JSON `operation`, or set `times` to apply only to the first N matches.
 The control endpoint can switch the upstream to a second daemon (instance
 replacement), arm rules, read counters and reset them. Test-only; loopback only.
 """
@@ -42,18 +42,20 @@ class State:
             "times": spec.get("times"),
             "used": 0,
             "method": (spec.get("method") or "").upper(),
+            "operation": spec.get("operation"),
             "exact": bool(spec.get("exact", False)),
             "status": int(spec.get("status", 200)),
             "body": spec.get("body", ""),
             "content_type": spec.get("content_type", "application/json"),
         }
 
-    def action_for(self, path, method=""):
+    def action_for(self, path, method="", operation=None):
         clean = path.split("?")[0]
         method = method.upper()
         with self.lock:
             def allowed(spec):
-                return not spec.get("method") or spec["method"] == method
+                return ((not spec.get("method") or spec["method"] == method) and
+                        (spec["operation"] is None or spec["operation"] == operation))
             chosen = None
             if clean in self.rules and allowed(self.rules[clean]):
                 chosen = self.rules[clean]
@@ -267,16 +269,23 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             return
         body = self._read_body()
-        action = STATE.action_for(self.path, method)
+        operation = None
+        if method == "POST" and self.path.startswith("/sftp/terminal/"):
+            try:
+                operation = json.loads(body).get("operation")
+            except (ValueError, AttributeError):
+                pass
+        action = STATE.action_for(self.path, method, operation)
         mode = action.get("mode", "pass")
         digest = hashlib.sha256(body).hexdigest()
         semantic = None
         if STATE.semantic_trace and method == "POST" and self.path.startswith("/sftp/terminal/"):
-            try:
-                value = json.loads(body).get("operation")
-                semantic = value if value in ("list", "read") else "mutation"
-            except (ValueError, AttributeError):
-                semantic = "mutation"
+            if self.path.split("?")[0].endswith("/advanced") and operation in (
+                "stat", "search", "readlink", "resolve", "prepare_chmod", "commit_chmod"
+            ):
+                semantic = operation
+            else:
+                semantic = operation if operation in ("list", "read") else "mutation"
         if STATE.semantic_trace and method == "POST" and self.path.split("?")[0] == "/snippets/run":
             try:
                 semantic = "snippet-preview" if json.loads(body).get("preview") is True else "snippet-execute"

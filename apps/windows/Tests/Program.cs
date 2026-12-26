@@ -14,6 +14,7 @@ try
     FeatureTests.Verify();
     TerminalTransferTests.Verify();
     FileBrowserTests.Verify();
+    AdvancedSftpTests.Verify();
     LifecycleTests.Verify();
     ManagedFileBatchTests.Verify();
     CommandTests.Verify();

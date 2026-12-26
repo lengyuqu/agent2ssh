@@ -72,6 +72,7 @@ public sealed partial class MainWindow
             return;
         }
         previewRequest?.Cancel();
+        CloseAdvancedSftp(false);
         using var request = new CancellationTokenSource();
         previewRequest = request;
         previewList = list;

@@ -529,12 +529,28 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Button x:Name="FileRemoteUp" Content="↑" Tag="remote" Click="FileUp" AutomationProperties.Name="远端上一级"/>
                         <TextBox x:Name="FileRemotePath" Grid.Column="1" Tag="remote" KeyDown="FilePathKey"
                                  TextChanged="FilePathChanged" AutomationProperties.Name="远端目录"/>
                         <Button x:Name="FileRemoteGo" Grid.Column="2" Content="前往" Tag="remote" Click="FileGo"/>
                         <Button x:Name="FileTerminalDirectory" Grid.Column="3" Content="终端目录" Click="OpenTerminalDirectory"/>
+                        <Button x:Name="FileAdvancedMenu" Grid.Column="4" Content="高级…" IsEnabled="False"
+                                AutomationProperties.AutomationId="FileAdvancedMenu" AutomationProperties.Name="高级 SFTP">
+                            <Button.Flyout>
+                                <MenuFlyout>
+                                    <MenuFlyoutItem x:Name="FileAdvancedStat" Text="查看与修改权限…" Click="OpenAdvancedStat"
+                                                    AutomationProperties.AutomationId="FileAdvancedStat"/>
+                                    <MenuFlyoutItem x:Name="FileAdvancedSearch" Text="按通配符搜索…" Click="OpenAdvancedSearch"
+                                                    AutomationProperties.AutomationId="FileAdvancedSearch"/>
+                                    <MenuFlyoutItem x:Name="FileAdvancedReadlink" Text="读取符号链接" Click="OpenAdvancedLink"
+                                                    AutomationProperties.AutomationId="FileAdvancedReadlink"/>
+                                    <MenuFlyoutItem x:Name="FileAdvancedResolve" Text="解析真实路径" Click="OpenAdvancedResolve"
+                                                    AutomationProperties.AutomationId="FileAdvancedResolve"/>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
                     </Grid>
                     <Grid Grid.Row="2" ColumnSpacing="6" Margin="8,0,12,0">
                         <Grid.ColumnDefinitions>
@@ -634,6 +650,8 @@
                         <TextBlock Grid.Row="3" Grid.ColumnSpan="2" x:Name="FileStatus" TextTrimming="CharacterEllipsis"
                                    Foreground="#BAC9DB" AutomationProperties.LiveSetting="Polite"/>
                     </Grid>
+                    <Grid x:Name="AdvancedSftpOverlay" Grid.RowSpan="5" Grid.ColumnSpan="2" Visibility="Collapsed"
+                          Background="#0F1520" AutomationProperties.AutomationId="AdvancedSftpOverlay"/>
                     <!-- PW06: a read-only preview layer over the file panel. It has no editor and no
                          save action, so opening it can never change the remote file. -->
                     <Grid x:Name="FilePreview" Grid.RowSpan="5" Grid.ColumnSpan="2" Visibility="Collapsed"
