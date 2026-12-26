@@ -147,8 +147,14 @@ function Window([string]$title) {
 function Enabled($scope, [string]$id) { ($item = Find $scope $id) -and $item.Current.IsEnabled }
 function Label($scope, [string]$id) { if ($item = Find $scope $id) { $item.Current.Name } else { '' } }
 function Click($scope, [string]$id, [string]$name = '') {
-    Until { ($item = Find $scope $id $name) -and $item.Current.IsEnabled } "Missing enabled control $id $name"
-    (Find $scope $id $name).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $ready = @{ action = $null }
+    Until {
+        $item = Find $scope $id $name
+        if (!$item -or !$item.Current.IsEnabled) { return $false }
+        $ready.action = $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+        $null -ne $ready.action
+    } "Missing enabled control $id $name"
+    $ready.action.Invoke()
 }
 function Value-Pattern($scope, [string]$id) {
     $item = Find $scope $id
@@ -213,9 +219,19 @@ function Save-Draft([switch]$cancel) {
     Until { !(Find $editor LocalEnvironmentEditorSummary) } 'Save preview did not close'
 }
 function Select-Local {
+    # The catalog refresh runs asynchronously, and includes Windows shell
+    # discovery. Do not open the drop-down against its old ItemsSource.
+    Until { !(Window '本机执行环境 · Agent2SSH') -and
+        (Label $exec LocalEnvironmentNote) -like '*1 个自定义*' } 'Environment catalog did not refresh after save'
     $toggle = (Find $exec ExecutionLocalMode).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     if ($toggle.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
     Select-Combo $exec LocalTarget '*b7fixture*'
+    Until {
+        $picker = Find $exec LocalTarget
+        if (!$picker) { return $false }
+        $items = $picker.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        $items.Count -eq 1 -and $items[0].Current.Name -like '*local:b7fixture*'
+    } 'The custom environment was not selected'
 }
 function Choose-Container {
     Click $exec ExecContainerTargets
