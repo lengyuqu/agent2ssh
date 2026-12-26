@@ -306,6 +306,14 @@ function By-Prefix($Root, [string]$Prefix) {
         if ($found) { return $found }
     }
 }
+function Show-QueueAction([string]$Id) {
+    if (Visible $Id) { return }
+    $scroll = (UI WorkspaceQueueScroll).GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+    if ($scroll.Current.VerticallyScrollable) {
+        $scroll.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, 100)
+    }
+    Wait-For { Visible $Id } "visible queue action $Id"
+}
 function Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Remote-Sha([string]$Container, [string]$Path) {
     $value = (& $docker exec $Container sha256sum $Path 2>$null | Out-String).Trim()
@@ -516,6 +524,7 @@ ttl_secs = 45
     $managedCard = By-Prefix (UI WorkspaceTransferQueue) 'WorkspaceManagedDetail_'
     $managedBatch = $managedCard.Current.AutomationId -replace '^WorkspaceManagedDetail_', ''
     Assert-Workspace ($managedCard.Current.Name -like "*$ptyA*" -and $managedCard.Current.Name -like '*b4-alpha*') 'Managed detail lost origin or target'
+    Show-QueueAction "WorkspaceManagedLocate_$managedBatch"
     Click "WorkspaceManagedLocate_$managedBatch"
     Wait-For { Visible "BatchSummary_$managedBatch" } 'exact managed detail'
     $row = $script:window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) |

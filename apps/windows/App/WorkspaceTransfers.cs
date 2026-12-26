@@ -161,10 +161,14 @@ public sealed partial class MainWindow
             ? $"\n原窗格 {binding.PaneId} · PTY {binding.TerminalId:D}" +
                 (WorkspaceTransferPane(binding) == null ? " · 原窗格或会话已关闭" : "")
             : "";
+        var inProgress = run.Rows.Where(row => row.State is ManagedFileState.Submitting or ManagedFileState.Running);
+        var progress = inProgress.Select(row => $"{row.Unit.RelativePath} · {WorkspaceTransferModel.Dispatch(row)}" +
+            WorkspaceTransferModel.Bytes(row.Transfer?.Bytes, row.Transfer?.Total));
         card.Title.Text = $"{plan.Title} · {ManagedRunState(run)}";
         card.Detail.Text = $"源 {plan.Source.Title} · {plan.SourceDirectory}\n" +
             $"目标 {plan.Destination.Title} · {plan.DestinationDirectory}{origin}\n" +
-            $"批次 {plan.Id:D} · 完成 {run.Completed}/{plan.ItemCount}";
+            $"批次 {plan.Id:D} · 完成 {run.Completed}/{plan.ItemCount}" +
+            string.Concat(progress.Select(line => "\n" + line));
         card.Continue.Visibility = card.Cancel.Visibility = card.Verify.Visibility = Visibility.Collapsed;
         card.Locate.IsEnabled = true;
     }
