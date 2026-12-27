@@ -356,7 +356,8 @@ ttl_secs = 100
         } 'The first real forward did not enter the approval queue.'
         Click TunnelBatchCancel $window
         Await { (Text TunnelBatchStatus $window) -like '*正在等待当前规则回执*' } 'Cancellation did not wait for approval and receipt.'
-        $pending = @(Api '/approvals' | Where-Object { $_.status -eq 'pending' -and $_.command -like 'forward *' })
+        $pending = @(@(Api '/approvals') | ForEach-Object { $_ } |
+            Where-Object { $_.status -eq 'pending' -and $_.command -like 'forward *' })
         Check ($pending.Count -eq 1 -and $pending[0].id -eq $approval.item.id -and @(Rules).Count -eq 3) 'Cancel advanced past the pending approval.'
         Click TunnelBatchApprovals $window
         Click "Approve-$($approval.item.id)" $main
