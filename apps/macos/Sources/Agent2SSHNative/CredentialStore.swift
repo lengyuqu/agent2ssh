@@ -5,6 +5,9 @@ import Observation
 final class CredentialStore {
     private(set) var supported = false
     private(set) var canChangePassword = false
+    private(set) var canUnlock = false
+    private(set) var bindingID = UUID()
+    private var remoteAccess: (@MainActor () -> Bool)?
     private(set) var status: CredentialStatus?
     private(set) var pending: [AuthenticationPrompt] = []
     enum AnswerState {
@@ -36,23 +39,45 @@ final class CredentialStore {
 
     func bind(_ daemon: Daemon, health: Health) {
         let supported = health.supportsCredentials
-        if self.revision != health.revision || self.supported != supported {
+        if self.revision != health.revision || self.supported != supported || remoteAccess != nil {
             reset()
         }
         self.daemon = daemon
         self.revision = health.revision
         self.supported = supported
-        self.canChangePassword = supported && (health.capabilities ?? []).contains("secrets.change-password")
+        self.canUnlock = supported
+        self.canChangePassword = supported && health.supports("secrets.change-password")
+        refresh()
+    }
+
+    func bindRegistered(_ daemon: Daemon, revision: UUID, access: @escaping @MainActor () -> Bool) {
+        if self.daemon !== daemon || self.revision != revision || remoteAccess == nil {
+            reset()
+            unlockMessage = nil
+            promptMessage = nil
+            self.daemon = daemon
+            self.revision = revision
+            self.remoteAccess = access
+            self.supported = true
+        }
         refresh()
     }
 
     func reset() {
-        if unlocking { unlockMessage = L("解锁结果待确认，连接恢复后将重新读取状态。") }
-        if !answerTasks.isEmpty { promptMessage = L("应答结果待确认，请查看原 SSH 操作。") }
+        if remoteAccess != nil {
+            unlockMessage = nil
+            promptMessage = nil
+        } else {
+            if unlocking { unlockMessage = L("解锁结果待确认，连接恢复后将重新读取状态。") }
+            if !answerTasks.isEmpty { promptMessage = L("应答结果待确认，请查看原 SSH 操作。") }
+        }
+        bindingID = UUID()
+        remoteAccess = nil
         revision = nil
         daemon = nil
         supported = false
         canChangePassword = false
+        canUnlock = false
         status = nil
         pending = []
         answerStates = [:]
@@ -66,34 +91,54 @@ final class CredentialStore {
         answerTasks.values.forEach { $0.cancel() }
         answerTasks = [:]
         refreshPromptAfterSubmission?.cancel()
+        refreshPromptAfterSubmission = nil
+    }
+
+    var canRead: Bool { supported && (remoteAccess?() ?? true) }
+
+    @discardableResult
+    func invalidateRegisteredAccess(ifDenied error: any Error) -> Bool {
+        guard remoteAccess != nil, let error = error as? DaemonError,
+              error.status == 401 || error.status == 403 ||
+                error.code == "remote_registry_changed" || error.code == "remote_instance_changed" else {
+            return false
+        }
+        reset()
+        return true
     }
 
     func refresh() {
-        guard supported, let daemon, let revision, !unlocking, statusTask == nil else { return }
+        guard canRead, let daemon, let revision, !unlocking, statusTask == nil else { return }
+        let binding = bindingID
         checkingStatus = true
         statusTask = Task { [weak self] in
             guard let self else { return }
-            await self.readStatus(from: daemon, revision: revision)
-            guard self.revision == revision, !Task.isCancelled else { return }
+            await self.readStatus(from: daemon, revision: revision, binding: binding)
+            guard self.bindingID == binding, !Task.isCancelled else { return }
             self.statusTask = nil
             self.checkingStatus = false
         }
     }
 
-    private func readStatus(from daemon: Daemon, revision: UUID) async {
+    private func readStatus(from daemon: Daemon, revision: UUID, binding: UUID) async {
+        guard canRead, bindingID == binding, !Task.isCancelled else { return }
         do {
             let current = try await daemon.get(CredentialStatus.self, "/secrets/status", revision: revision)
-            guard self.revision == revision, !Task.isCancelled else { return }
+            guard canRead, bindingID == binding, !Task.isCancelled else { return }
             status = current
+            if remoteAccess != nil { unlockMessage = nil }
         } catch {
-            guard self.revision == revision, !Task.isCancelled else { return }
+            guard bindingID == binding, !Task.isCancelled else { return }
+            if invalidateRegisteredAccess(ifDenied: error) { return }
+            guard canRead else { return }
             status = nil
             if unlockMessage == nil { unlockMessage = L("凭据状态暂时无法确认，请刷新。") }
         }
     }
 
     func unlock(_ intent: UnlockIntent, password: String) {
-        guard supported, let daemon, let revision, status?.intent == intent, !unlocking else { return }
+        guard canUnlock, let daemon, let revision, status?.intent == intent, !unlocking else { return }
+        let binding = bindingID
         statusTask?.cancel()
         statusTask = nil
         checkingStatus = false
@@ -114,10 +159,10 @@ final class CredentialStore {
             } catch {
                 message = L("解锁结果待确认，正在重新读取凭据状态。")
             }
-            guard self.revision == revision, !Task.isCancelled else { return }
+            guard self.bindingID == binding, !Task.isCancelled else { return }
             self.unlockMessage = message
-            await self.readStatus(from: daemon, revision: revision)
-            guard self.revision == revision, !Task.isCancelled else { return }
+            await self.readStatus(from: daemon, revision: revision, binding: binding)
+            guard self.bindingID == binding, !Task.isCancelled else { return }
             self.unlocking = false
             self.unlockTask = nil
         }
@@ -125,6 +170,7 @@ final class CredentialStore {
 
     func changePassword(_ password: String) {
         guard canChangePassword, let daemon, let revision, status?.unlocked == true, !unlocking else { return }
+        let binding = bindingID
         statusTask?.cancel()
         statusTask = nil
         checkingStatus = false
@@ -143,42 +189,53 @@ final class CredentialStore {
             } catch {
                 message = error.localizedDescription
             }
-            guard self.revision == revision, !Task.isCancelled else { return }
+            guard self.bindingID == binding, !Task.isCancelled else { return }
             self.unlockMessage = message
-            await self.readStatus(from: daemon, revision: revision)
-            guard self.revision == revision, !Task.isCancelled else { return }
+            await self.readStatus(from: daemon, revision: revision, binding: binding)
+            guard self.bindingID == binding, !Task.isCancelled else { return }
             self.unlocking = false
             self.unlockTask = nil
         }
     }
 
     func pollPrompts() async {
-        guard supported, let daemon, let revision else { return }
-        while !Task.isCancelled, self.revision == revision {
-            await readPrompts(from: daemon, revision: revision)
+        guard canRead, let daemon, let revision else { return }
+        let binding = bindingID
+        while !Task.isCancelled, canRead, bindingID == binding {
+            await readPrompts(from: daemon, revision: revision, binding: binding)
             try? await Task.sleep(for: .milliseconds(750))
         }
     }
 
-    private func readPrompts(from daemon: Daemon, revision: UUID) async {
+    private func readPrompts(from daemon: Daemon, revision: UUID, binding: UUID) async {
+        guard canRead, bindingID == binding, !Task.isCancelled else { return }
         do {
             let current = try await daemon.get(AuthenticationPrompt.List.self, "/prompts/pending", revision: revision)
-            guard self.revision == revision, !Task.isCancelled else { return }
+            guard canRead, bindingID == binding, !Task.isCancelled else { return }
             pending = current.pending.sorted { $0.nonce < $1.nonce }
             promptReadFailed = false
         } catch {
-            guard self.revision == revision, !Task.isCancelled else { return }
+            guard bindingID == binding, !Task.isCancelled else { return }
+            if invalidateRegisteredAccess(ifDenied: error) { return }
+            guard canRead else { return }
+            if remoteAccess != nil { pending = [] }
             promptReadFailed = true
         }
     }
 
-    func answer(_ nonce: String, value: String) {
-        guard supported, let daemon, let revision, !promptReadFailed,
-              pending.contains(where: { $0.nonce == nonce }), answerStates[nonce] == nil else { return }
+    func answer(_ prompt: AuthenticationPrompt, value: String, binding: UUID) {
+        let nonce = prompt.nonce
+        guard canRead, bindingID == binding, let daemon, let revision, !promptReadFailed,
+              !value.isEmpty, pending.contains(prompt), answerStates[nonce] == nil else { return }
         answerStates[nonce] = .sending
         promptMessage = nil
         answerTasks[nonce] = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.bindingID == binding, !Task.isCancelled else { return }
+            guard self.canRead else {
+                self.answerStates.removeValue(forKey: nonce)
+                self.answerTasks.removeValue(forKey: nonce)
+                return
+            }
             let state: AnswerState
             let message: String
             do {
@@ -196,16 +253,18 @@ final class CredentialStore {
                 state = .expired
                 message = L("该提示已过期或已被处理。")
             } catch {
+                guard self.bindingID == binding, !Task.isCancelled else { return }
+                if self.invalidateRegisteredAccess(ifDenied: error) { return }
                 state = .unknown
                 message = L("应答结果待确认，请查看原 SSH 操作。")
             }
-            guard self.revision == revision, !Task.isCancelled else { return }
+            guard self.bindingID == binding, !Task.isCancelled else { return }
             self.answerStates[nonce] = state
-            self.promptMessage = message
+            if self.canRead { self.promptMessage = message }
             self.answerTasks.removeValue(forKey: nonce)
             self.refreshPromptAfterSubmission?.cancel()
             self.refreshPromptAfterSubmission = Task {
-                await self.readPrompts(from: daemon, revision: revision)
+                await self.readPrompts(from: daemon, revision: revision, binding: binding)
             }
         }
     }

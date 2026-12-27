@@ -289,6 +289,7 @@ pub(super) async fn access(
         "private_management":auth.scope.is_none(),
         "service_management": auth.scope.is_none(),
         "service_settings": auth.scope.is_none(),
+        "extended_settings": auth.scope.is_none(),
         "managed_exchange_tree": auth.scope.is_none(),
         "managed_batch_preview": auth.scope.is_none(),
         "advanced": auth.scope.is_none(),

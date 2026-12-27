@@ -87,28 +87,54 @@ struct ConfigSnapshotSettingsView: View {
     }
 }
 
-private struct ConfigSyncConfirmationView: ViewModifier {
+struct ConfigSyncConfirmationView: ViewModifier {
     let workspace: Workspace
 
     func body(content: Content) -> some View {
-        content
-        .confirmationDialog(
-            workspace.configSync.pendingConfirmation?.title ?? L("确认操作？"),
-            isPresented: Binding(
-                get: { workspace.configSync.pendingConfirmation != nil },
-                set: { if !$0 { workspace.configSync.cancelConfirmation() } }),
-            presenting: workspace.configSync.pendingConfirmation
-        ) { plan in
-            Button(plan.confirmTitle, role: plan.kind == .delete ? .destructive : nil) {
-                Task { await workspace.configSync.confirmPending() }
+        let store = workspace.configSync
+        let presented = store.pendingConfirmation?.id
+        let instance = workspace.instanceToken
+        let revision = workspace.hostRevision
+        return content.sheet(item: Binding(
+            get: { store.pendingConfirmation },
+            set: { value in
+                if value == nil, presented == store.pendingConfirmation?.id { store.cancelConfirmation() }
             }
-            .accessibilityIdentifier("config-sync-confirm")
-            Button(L("取消"), role: .cancel) {
-                workspace.configSync.cancelConfirmation()
+        )) { plan in
+            VStack(alignment: .leading, spacing: 14) {
+                Text(plan.title).font(.headline)
+                ScrollView {
+                    Text(workspace.settingsConfirmation(plan.message))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 220)
+                HStack {
+                    Spacer()
+                    Button(L("取消"), role: .cancel) {
+                        if store.pendingConfirmation?.id == plan.id { store.cancelConfirmation() }
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("config-sync-confirm-cancel")
+                    Button(plan.confirmTitle, role: plan.kind == .delete ? .destructive : nil) {
+                        Task {
+                            guard store.pendingConfirmation?.id == plan.id else { return }
+                            guard instance == workspace.instanceToken, workspace.hostRevision == revision,
+                                  workspace.isPresentedService else {
+                                store.cancelConfirmation()
+                                return
+                            }
+                            await store.confirmPending(id: plan.id)
+                        }
+                    }
+                    .accessibilityIdentifier("config-sync-confirm")
+                }
             }
-            .accessibilityIdentifier("config-sync-confirm-cancel")
-        } message: { plan in
-            Text(workspace.settingsConfirmation(plan.message))
+            .padding(20).frame(width: 490)
+        }
+        .onDisappear {
+            if presented == store.pendingConfirmation?.id { store.cancelConfirmation() }
         }
     }
 }
@@ -259,8 +285,9 @@ private struct SnapshotSectionView: View {
 
 // MARK: - Templates
 
-private struct TemplateSectionView: View {
+struct TemplateSectionView: View {
     let store: ConfigSyncStore
+    var onSelectedService = false
 
     var body: some View {
         if !store.supportsTemplates {
@@ -285,6 +312,10 @@ private struct TemplateSectionView: View {
                     NoticeLine(text: store.templateNotice, error: false, identifier: "config-template-notice")
                     NoticeLine(text: store.templateError, error: true, identifier: "config-template-error")
                     NoticeLine(text: store.templatesError, error: true, identifier: "config-template-list-error")
+                    if onSelectedService {
+                        NoticeLine(text: store.snapshotNotice, error: false, identifier: "config-template-rollback-notice")
+                        NoticeLine(text: store.snapshotError, error: true, identifier: "config-template-rollback-error")
+                    }
 
                     if let applied = store.lastTemplateApply {
                         GroupBox {
@@ -349,10 +380,13 @@ private struct TemplateSectionView: View {
 
 // MARK: - Team export / import
 
-private struct TransportSectionView: View {
+struct TransportSectionView: View {
     let store: ConfigSyncStore
+    var workspace: Workspace? = nil
 
     var body: some View {
+        let target = workspace?.registeredTeamConfigTarget
+        let epoch = store.epoch
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 GroupBox {
@@ -364,8 +398,10 @@ private struct TransportSectionView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Button(L("导出配置…")) {
                             Task {
-                                guard let payload = await store.exportConfig() else { return }
-                                saveExport(payload)
+                                guard isCurrent(target, epoch: epoch),
+                                      let payload = await store.exportConfig(),
+                                      isCurrent(target, epoch: epoch) else { return }
+                                saveExport(payload, target: target, epoch: epoch)
                             }
                         }
                         .disabled(store.busyAction != nil)
@@ -382,14 +418,15 @@ private struct TransportSectionView: View {
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button(L("选择文件并预览…")) {
-                            chooseImport()
+                            chooseImport(target: target, epoch: epoch)
                         }
                         .disabled(store.busyAction != nil)
                         .accessibilityIdentifier("config-import-choose")
 
-                        if let preview = store.importPreview {
+                        if let preview = store.importPreview, let id = store.importPreviewID,
+                           store.importTarget == target {
                             Divider()
-                            previewView(preview)
+                            previewView(preview, id: id, target: target, epoch: epoch)
                         }
                         if let result = store.importResult {
                             Divider()
@@ -405,7 +442,8 @@ private struct TransportSectionView: View {
         }
     }
 
-    @ViewBuilder private func previewView(_ preview: TeamConfigImportPreview) -> some View {
+    @ViewBuilder private func previewView(_ preview: TeamConfigImportPreview, id: UUID,
+                                         target: RemotePaletteScope?, epoch: UUID) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(L("导入预览")).font(.callout.weight(.semibold))
@@ -415,6 +453,11 @@ private struct TransportSectionView: View {
                 Spacer()
             }
             .accessibilityIdentifier("config-import-preview")
+            if let service = target?.service {
+                Text(L("导入将写入登记服务「\(service)」。"))
+                    .font(.caption.weight(.medium))
+                    .accessibilityIdentifier("remote-team-import-target")
+            }
             Text(preview.summary)
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
@@ -433,12 +476,18 @@ private struct TransportSectionView: View {
             changeRow(L("剧本变化"), preview.playbooksChange, identifier: "config-import-playbooks-change")
             HStack(spacing: 8) {
                 Button(L("确认导入")) {
-                    Task { await store.confirmImport() }
+                    Task {
+                        guard isCurrent(target, epoch: epoch) else { return }
+                        await store.confirmImport(id: id)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(store.busyAction != nil)
                 .accessibilityIdentifier("config-import-confirm")
-                Button(L("取消预览")) { store.cancelImportPreview() }
+                Button(L("取消预览")) {
+                    guard isCurrent(target, epoch: epoch) else { return }
+                    store.cancelImportPreview(id: id)
+                }
                     .disabled(store.busyAction != nil)
                     .accessibilityIdentifier("config-import-cancel")
             }
@@ -487,22 +536,35 @@ private struct TransportSectionView: View {
         }
     }
 
-    private func chooseImport() {
+    private func isCurrent(_ target: RemotePaletteScope?, epoch: UUID) -> Bool {
+        guard store.epoch == epoch else { return false }
+        guard let workspace else { return target == nil }
+        return target != nil && target == workspace.registeredTeamConfigTarget
+    }
+
+    private func chooseImport(target: RemotePaletteScope?, epoch: UUID) {
+        guard isCurrent(target, epoch: epoch) else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.message = L("选择 Agent2SSH 团队配置导出文件（JSON）")
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await store.previewImport(at: url) }
+        Task {
+            guard isCurrent(target, epoch: epoch) else { return }
+            await store.previewImport(at: url, target: target)
+        }
     }
 
-    private func saveExport(_ payload: ConfigExportPayload) {
+    private func saveExport(_ payload: ConfigExportPayload, target: RemotePaletteScope?, epoch: UUID) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "agent2ssh-team-config.json"
-        panel.message = L("保存团队配置导出（不含密码、私钥与 known_hosts）")
-        guard panel.runModal() == .OK, let url = panel.url else {
+        let message = L("保存团队配置导出（不含密码、私钥与 known_hosts）")
+        panel.message = workspace?.settingsConfirmation(message) ?? message
+        let response = panel.runModal()
+        guard isCurrent(target, epoch: epoch) else { return }
+        guard response == .OK, let url = panel.url else {
             store.noteExportCancelled()
             return
         }
@@ -517,14 +579,25 @@ private struct TransportSectionView: View {
 
 // MARK: - SSH config sync
 
-private struct SshSyncSectionView: View {
+struct SshSyncSectionView: View {
     let store: ConfigSyncStore
+    var registeredTarget: RegisteredSyncToolsTarget? = nil
+
+    private var canShowDiff: Bool { store.sshDiffTarget == registeredTarget }
+
+    private var canExport: Bool {
+        guard store.busyAction == nil, store.pendingConfirmation == nil else { return false }
+        if registeredTarget == nil { return true }
+        return canShowDiff && store.sshDiffLoaded && store.sshDiffError == nil && !store.sshDiffLoading
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text(L("比较 Agent2SSH 主机与 ~/.ssh/config 的差异。差异视图只读，不会修改任何文件。"))
+                    Text(registeredTarget == nil
+                         ? L("比较 Agent2SSH 主机与 ~/.ssh/config 的差异。差异视图只读，不会修改任何文件。")
+                         : L("比较登记服务中的 Agent2SSH 主机和该服务账户的 \(RegisteredSyncToolsTarget.sshConfig)。"))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -533,14 +606,15 @@ private struct SshSyncSectionView: View {
                     } label: {
                         Label(L("刷新差异"), systemImage: "arrow.clockwise")
                     }
-                    .disabled(store.sshDiffLoading)
+                    .disabled(store.sshDiffLoading || store.busyAction != nil)
                     .accessibilityIdentifier("ssh-sync-refresh")
                 }
                 if store.sshDiffLoading { ProgressView().controlSize(.small) }
                 NoticeLine(text: store.sshDiffError, error: true, identifier: "ssh-sync-error")
+                NoticeLine(text: store.sshError, error: true, identifier: "ssh-sync-export-error")
                 NoticeLine(text: store.sshNotice, error: false, identifier: "ssh-sync-notice")
 
-                if let diff = store.sshDiff {
+                if canShowDiff, let diff = store.sshDiff {
                     Text(diff.summary)
                         .font(.callout.weight(.medium))
                         .fixedSize(horizontal: false, vertical: true)
@@ -556,7 +630,7 @@ private struct SshSyncSectionView: View {
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("ssh-sync-matching")
-                } else if store.sshDiffLoaded {
+                } else if canShowDiff && store.sshDiffLoaded {
                     Text(L("没有可显示的差异数据。")).font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -564,11 +638,14 @@ private struct SshSyncSectionView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(L("导出 SSH 配置 include 文件"), systemImage: "doc.badge.arrow.up")
                         .font(.callout.weight(.medium))
-                    Text(L("导出写入 daemon 主机的 ~/.ssh/config.d/agent2ssh.conf（具体路径以返回为准），为每台主机生成 Host 段。不会直接覆盖 ~/.ssh/config 主文件；写入前需要确认。"))
+                    Text(registeredTarget == nil
+                         ? L("导出写入 daemon 主机的 ~/.ssh/config.d/agent2ssh.conf（具体路径以返回为准），为每台主机生成 Host 段。不会直接覆盖 ~/.ssh/config 主文件；写入前需要确认。")
+                         : L("目标文件位于登记服务账户下：\(RegisteredSyncToolsTarget.sshInclude)"))
+                        .accessibilityIdentifier("ssh-sync-export-path")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button(L("导出 include 文件…")) { store.beginSshExport() }
-                        .disabled(store.busyAction != nil)
+                    Button(L("导出 include 文件…")) { store.beginSshExport(registeredTarget: registeredTarget) }
+                        .disabled(!canExport)
                         .accessibilityIdentifier("ssh-sync-export")
                     if let result = store.lastSshExport {
                         Text(L("最近导出：\(result.path)（\(result.hostsExported) 台主机）"))

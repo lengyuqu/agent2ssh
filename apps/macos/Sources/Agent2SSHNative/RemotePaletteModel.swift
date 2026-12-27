@@ -49,6 +49,7 @@ struct RemotePaletteHost: Equatable {
 struct RemotePaletteRequest: Equatable {
     static let notification = Notification.Name("Agent2SSH.remotePalette")
     enum HostAction: Equatable { case locate, execute, files, ping, backgroundTask, remove }
+    enum HostTerminalAction: Equatable { case open, focus(UUID) }
 
     enum FileAction: Equatable {
         case properties, read, write, advanced, batch, list, upload, download, mkdir, rename, remove, rmdir, removeTree
@@ -63,6 +64,7 @@ struct RemotePaletteRequest: Equatable {
     enum Action: Equatable {
         case module(NavigationModule)
         case host(HostAction, RemotePaletteHost)
+        case hostTerminal(HostTerminalAction, RemotePaletteHost)
         case terminal(UUID, RemotePaletteHost)
         case approval(Approval, RemotePaletteHost?)
         case tasks(String?)
@@ -133,6 +135,24 @@ enum RemotePaletteModel {
                 }
                 return executionAvailability(workspace.execution.model, host: host.alias)
             }
+        case .hostTerminal(let operation, let host):
+            guard workspace.remoteServiceName != nil else { return unavailable }
+            guard workspace.available else { return offline }
+            guard host.matches(workspace), let route = host.route else { return changed }
+            guard workspace.remoteAllowsTerminal, workspace.hasSharedCapability("terminal.bound_route") else {
+                return .disabled(L("当前服务不支持打开已核对路由的 SSH 终端。"))
+            }
+            switch operation {
+            case .open:
+                guard workspace.tabs.existing(for: route.host, matching: { $0.matchesBoundRoute(route) }) == nil else {
+                    return .disabled(L("该主机已有终端或正在连接，请重新选择。"))
+                }
+            case .focus(let id):
+                guard boundPane(id, route: route, in: workspace) != nil else {
+                    return .disabled(L("目标窗格或标签已关闭，未切换焦点。"))
+                }
+            }
+            return .enabled
         case .terminal(let id, let host):
             guard workspace.remoteAllowsTerminal, host.matches(workspace),
                   let session = workspace.tabs.sessions.first(where: { $0.id == id }),
@@ -329,6 +349,10 @@ enum RemotePaletteModel {
         }
     }
 
+    static func boundPane(_ id: UUID, route: SharedHostRoute, in workspace: Workspace) -> TerminalSession? {
+        workspace.tabs.sessions.first { $0.id == id && $0.isAttached && $0.matchesBoundRoute(route) }
+    }
+
     static func executionAvailability(_ model: ExecutionModel?, host: String) -> PaletteAvailability {
         executionAvailability(model, target: .host(host))
     }
@@ -405,10 +429,18 @@ enum RemotePaletteModel {
             let target = RemotePaletteHost(host.name, workspace: workspace)
             let keywords = [host.name, host.host, host.user ?? "", host.group ?? "", host.env ?? "",
                             host.role ?? "", host.owner ?? "", "host", L("主机")] + (host.tags ?? [])
+            let pane = target.route.flatMap { route in
+                workspace.tabs.existing(for: route.host, matching: { $0.isAttached && $0.matchesBoundRoute(route) })
+            }
+            let terminalAction = pane.map { RemotePaletteRequest.HostTerminalAction.focus($0.id) } ?? .open
+            let terminalTitle = pane == nil ? L("打开主机终端：\(host.name)") : L("聚焦主机终端：\(host.name)")
             rows += [
                 row("host-locate:\(host.name)", .hosts, L("在主机栏定位：\(host.name)"),
                     host.address, "sidebar.left", keywords + ["locate", L("定位")],
                     .host(.locate, target), scope, workspace),
+                row("host-terminal:\(host.name)", .hosts, terminalTitle,
+                    host.address, "terminal", keywords + ["ssh", "terminal", L("终端")],
+                    .hostTerminal(terminalAction, target), scope, workspace),
                 row("host-execution:\(host.name)", .hosts, L("预填主机执行：\(host.name)"),
                     host.address, "play.rectangle", keywords + ["exec", L("执行")],
                     .host(.execute, target), scope, workspace),
@@ -512,12 +544,6 @@ enum RemotePaletteModel {
         [
             "ssh_load_tools": L("此工具只更改 MCP 客户端会话中加载的工具组。"),
             "ssh_events_subscribe": L("此工具维护 MCP 客户端会话的事件订阅和游标。"),
-            "ssh_config_export": L("登记服务的配置快照与团队配置导出使用不同格式。"),
-            "ssh_config_import": L("登记服务未提供团队配置包导入。"),
-            "ssh_config_import_preview": L("登记服务未提供团队配置包预览。"),
-            "ssh_sync_diff": L("SSH 配置同步需要从运行工具的主机读取 OpenSSH 配置。"),
-            "ssh_sync_export": L("SSH 配置同步需要在运行工具的主机写入 OpenSSH include。"),
-            "ssh_doctor": L("Doctor 检查运行工具的本机；登记服务请使用远程 daemon 诊断。"),
         ]
     }
 
@@ -691,6 +717,15 @@ enum RemotePaletteModel {
         case "ssh_approval_policies_list", "ssh_approval_check":
             guard argument == nil else { return unexpected }
             return (.policy(tool == "ssh_approval_check" ? .preview : .policies), nil)
+        case "ssh_config_export", "ssh_config_import", "ssh_config_import_preview":
+            return argument == nil ? (.management(.settings(.team)), nil) : unexpected
+        case "ssh_sync_diff", "ssh_sync_export":
+            return argument == nil ? (.management(.settings(.sshSync)), nil) : unexpected
+        case "ssh_doctor":
+            guard argument == nil || argument == workspace.remoteServiceName else {
+                return (.unavailable, L("请输入当前远程服务的完整别名。"))
+            }
+            return (.management(.settings(.doctor)), nil)
         case "ssh_webhook_config":
             return argument == nil ? (.management(.settings(.webhook)), nil) : unexpected
         case "ssh_redact_rule_list", "ssh_redact_rule_add", "ssh_redact_rule_update", "ssh_redact_rule_remove",

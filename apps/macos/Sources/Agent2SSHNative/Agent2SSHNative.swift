@@ -185,6 +185,7 @@ struct MainWindow: View {
     @State private var peek = PeekController()
     @State private var auditPrefill: AuditPrefill?
     @State private var approvalNotifications = ApprovalNotificationReview()
+    @State private var registeredNotificationRoute: SystemNotifier.Route?
     /// The live sidebar width during a drag. `nil` means "use the stored
     /// width"; the value is only written to the store on drop.
     @GestureState private var sidebarDrag: Double?
@@ -345,11 +346,6 @@ struct MainWindow: View {
             .onChange(of: canDockApproval) { _, allowed in
                 overlays.handleDockThresholdChange(canDockApproval: allowed)
             }
-            .onChange(of: workspace.notifier.pendingRoute, initial: true) { _, route in
-                guard route != nil, let route = workspace.notifier.takeRoute() else { return }
-                lifecycle?.showMainWindow()
-                handleApprovalNotificationRoute(route)
-            }
             .onChange(of: workspace.instanceToken) { _, _ in approvalNotifications.cancel() }
             .sheet(item: Binding(get: { approvalNotifications.plan },
                                  set: { if $0 == nil { approvalNotifications.cancel() } })) { plan in
@@ -371,11 +367,21 @@ struct MainWindow: View {
             if let remote = workspace.remoteWorkflow.active {
                 RemoteWorkflowView(workspace: remote, workflow: workspace.remoteWorkflow, layout: layout,
                                    navigationBlocked: servicePickerOpen,
-                                   revealWindowForNavigation: { lifecycle?.showMainWindow() })
+                                   revealWindowForNavigation: { lifecycle?.showMainWindow() },
+                                   notificationRoute: registeredNotificationRoute,
+                                   consumeNotificationRoute: { registeredNotificationRoute = nil },
+                                   reportNotificationIssue: reportRegisteredNotificationIssue)
                     .id(remote.instanceToken)
             } else {
                 localBody
             }
+        }
+        .onChange(of: workspace.notifier.pendingRoute, initial: true) { _, route in
+            guard route != nil, let route = workspace.notifier.takeRoute() else { return }
+            handleSystemNotificationRoute(route)
+        }
+        .onChange(of: workspace.notifier.refusedRegisteredRoute) { _, refusal in
+            if let refusal { reportRegisteredNotificationIssue(refusal.issue) }
         }
         .onChange(of: workspace.hostReveal) { _, request in
             presentInspection(request, in: workspace)
@@ -562,6 +568,29 @@ struct MainWindow: View {
                 }
             }
         }
+    }
+
+    private func handleSystemNotificationRoute(_ route: SystemNotifier.Route) {
+        guard route.registeredScope != nil else {
+            guard workspace.isPresentedService else { return }
+            lifecycle?.showMainWindow()
+            handleApprovalNotificationRoute(route)
+            return
+        }
+        do {
+            guard let remote = workspace.remoteWorkflow.active else { throw RegisteredNotificationIssue.changedService }
+            try remote.validateRegisteredNotification(route)
+            lifecycle?.showMainWindow()
+            registeredNotificationRoute = route
+        } catch {
+            reportRegisteredNotificationIssue(.verificationFailure(error))
+        }
+    }
+
+    private func reportRegisteredNotificationIssue(_ issue: RegisteredNotificationIssue) {
+        let presenting = workspace.remoteWorkflow.active ?? workspace
+        presenting.noteAction(issue.localizedDescription)
+        if issue != .locked { lifecycle?.showMainWindow() }
     }
 
     private func handleApprovalNotificationRoute(_ route: SystemNotifier.Route) {

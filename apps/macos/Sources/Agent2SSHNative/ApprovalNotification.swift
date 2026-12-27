@@ -22,6 +22,7 @@ struct ApprovalNotificationPlan: Identifiable, Equatable {
     let workspaceInstance: UUID
     let serviceName: String?
     let decision: ApprovalNotificationDecision
+    var registeredNotification: SystemNotifier.Route? = nil
 
     /// Match the exact request the user reviewed, including its command and context.
     func matches(_ fresh: Approval, revision: UUID, daemonInstance: String) -> Bool {

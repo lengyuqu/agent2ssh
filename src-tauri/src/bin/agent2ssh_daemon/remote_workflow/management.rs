@@ -136,7 +136,7 @@ fn connection_result_unknown() -> Failure {
     )
 }
 
-fn stable_segment(segment: &str) -> bool {
+pub(super) fn stable_segment(segment: &str) -> bool {
     let dots = segment.to_ascii_lowercase().replace("%2e", ".");
     path_segment(&dots) && !segment.contains('\\')
 }

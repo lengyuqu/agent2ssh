@@ -112,7 +112,24 @@ final class Workspace {
     var canWriteProxies: Bool { available && hostCapabilities.contains("proxies.write") }
     var canDeleteKeys: Bool { available && hostCapabilities.contains("keys.delete") }
     var canImportTrust: Bool { available && hostCapabilities.contains("known-hosts.import") }
-    var canForgetSystemTrust: Bool { available && hostCapabilities.contains("known-hosts.system-forget") }
+    var canForgetSystemTrust: Bool {
+        remoteServiceName == nil && available && hostCapabilities.contains("known-hosts.system-forget")
+    }
+    let systemTrustDraft = SystemTrustDraft()
+
+    @discardableResult
+    func showSystemTrust(for target: LocalSystemTrustTarget) -> Bool {
+        guard target.matches(self) else {
+            noteAction(L("主机连接配置已变化，请重新选择目标。"))
+            return false
+        }
+        if systemTrustDraft.previewHostRevision != hostRevision {
+            systemTrustDraft.setPreview(nil)
+        }
+        systemTrustDraft.reveal(target)
+        settingsSection = .trust
+        return true
+    }
     var selected: String?
     var searchFocus = UUID()
 
@@ -445,6 +462,8 @@ final class Workspace {
     private(set) var daemonHealth: Health?
     private var remoteSessionUsageProxy = false
     private var remoteEventProxy = false
+    private var registeredNotificationAccessEpoch = UUID()
+    @ObservationIgnored private weak var registeredNotifier: SystemNotifier?
     @ObservationIgnored private var remoteEventTask: Task<Void, Never>?
     private(set) var eventStreamOnline = false
     private var systemConnectionRecovery: SystemConnectionRecovery<Section>?
@@ -513,6 +532,9 @@ final class Workspace {
         recordingPlayer.attach(self)
         configSync.onConfigChanged = { [weak self] in self?.configDidChange() }
         webdav.onConfigChanged = { [weak self] in self?.configDidChange() }
+        tunnels.onConfigurationChanged = { [weak self] revision in
+            self?.noteLocalWebDavChange(revision: revision)
+        }
         rules.onHighlightRulesChanged = { [weak self] in self?.applyHighlightRulesToTerminals() }
         clipboard.redact = { [weak self] text in
             guard let self else {
@@ -565,9 +587,15 @@ final class Workspace {
 
     /// In-memory registered-service fixture for navigation and confirmation tests.
     func seedRegisteredPresentationForTest(alias: String, workflow: RemoteWorkflowStore,
-                                           settingsAllowed: Bool, trustedTransport: Bool) {
+                                           settingsAllowed: Bool, trustedTransport: Bool,
+                                           terminalAllowed: Bool = true) {
+        remoteAllowsTerminal = terminalAllowed
+        remoteRoutes = hosts.reduce(into: [:]) { routes, host in
+            routes[host.name] = SharedHostRoute(alias: host.name, hosts: hosts, proxies: proxies)
+        }
         remoteServiceName = alias
         parentWorkflow = workflow
+        extendedSettingsProxy = hasSharedCapability("remote.workflow.extended_settings")
         remoteServiceSettingsAllowed = settingsAllowed
         remoteServiceSettingsTrusted = settingsAllowed && trustedTransport
         workflow.seedActiveForTest(self)
@@ -629,7 +657,9 @@ final class Workspace {
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
         workspace.remoteSessionUsageProxy = hostCapabilities.contains("remote.workflow.session_usage")
+        workspace.extendedSettingsProxy = hostCapabilities.contains("remote.workflow.extended_settings")
         workspace.remoteEventProxy = hostCapabilities.contains("remote.workflow.events")
+        workspace.registeredNotifier = notifier
         workspace.remoteContainerPTY = binding.containerTerminal == true
         workspace.remoteContainerProxy = hostCapabilities.contains("remote.workflow.container_actions")
         workspace.remoteApprovalRewriteProxy = hostCapabilities.contains("remote.workflow.approval_rewrite")
@@ -731,7 +761,18 @@ final class Workspace {
         }
     }
 
+    private var extendedSettingsProxy = false
     private var remoteServiceSettingsAllowed = false
+
+    private var extendedSettingsNegotiated: Bool {
+        remoteServiceSettingsTrusted && extendedSettingsProxy &&
+            daemonHealth?.supports("remote.workflow.extended_settings") == true
+    }
+
+    var supportsExtendedSettings: Bool {
+        remoteServiceSettingsAvailable && isPresentedService && extendedSettingsNegotiated
+    }
+
     private(set) var remoteServiceSettingsTrusted = false
 
     var remoteServiceSettingsAvailable: Bool {
@@ -747,7 +788,11 @@ final class Workspace {
         // The stores belong to this Workspace. A service switch stops this
         // workspace and invalidates its drafts, confirmations and replays.
         let capabilities = Set(health.capabilities ?? [])
-        configSync.bind(self, revision: settingsRevision, capabilities: capabilities.intersection(["config.snapshots"]))
+        let allowedConfig: Set<String> = extendedSettingsNegotiated
+            ? ["config.snapshots", "config.templates", "remote.workflow.extended_settings"]
+            : ["config.snapshots"]
+        configSync.bind(self, revision: settingsRevision, capabilities: capabilities.intersection(allowedConfig))
+        configureRemoteCredentials(health: health)
         webdav.bind(self, revision: trustedRevision, capabilities: capabilities, requiresExpectedTarget: true)
         recordings.bind(self, revision: trustedRevision)
         rules.bind(self, revision: settingsRevision, capabilities: capabilities)
@@ -867,6 +912,7 @@ final class Workspace {
             broadcast.bind(daemon, revision: revision)
             refresh([.approvals, .gate])
         } else if previous {
+            registeredNotificationAccessEpoch = UUID()
             hostCapabilities.subtract(optionalCapabilities)
             invalidateRemoteSnapshotReads()
             snippets.reset()
@@ -931,8 +977,8 @@ final class Workspace {
         remoteServiceName != nil && available && remoteEventProxy && remoteOperationsSupported
     }
 
-    // A peer's events belong only to its review store. Do not route them through
-    // the local system notifier or refresh local service state.
+    // Each peer keeps its own review store. The shared notifier carries the
+    // selected registration with any action needing attention.
     func updateRemoteEventStream() {
         guard remoteEventsSupported, let daemon, daemon.remoteWorkflow != nil,
               parentWorkflow?.active === self else {
@@ -971,6 +1017,17 @@ final class Workspace {
 
     private func recordRemoteEvent(_ event: DaemonEvent) {
         guard review.record(event) else { return }
+        if let scope = registeredNotificationScope, isPresentedService, remoteEventsSupported,
+           let registeredNotifier, ActivityAttention.needsAttention(event) {
+            let supportsActions = canReviewApprovalNotifications
+            let routeHash = event.data?.host.flatMap { registeredNotificationHostHash($0) }
+            Task { [weak self] in
+                guard let self, self.registeredNotificationScope == scope, self.isPresentedService,
+                      self.remoteEventsSupported else { return }
+                await registeredNotifier.notifyRegisteredActivity(event, scope: scope, supportsActions: supportsActions,
+                                                                  hostRouteHash: routeHash)
+            }
+        }
         switch event.eventType {
         case "stream_connected":
             eventStreamOnline = true
@@ -980,6 +1037,101 @@ final class Workspace {
             refresh([.approvals, .gate])
         default: break
         }
+    }
+
+    var registeredNotificationScope: RegisteredNotificationScope? {
+        guard let service = remoteServiceName, let route = daemon?.remoteWorkflow, route.alias == service,
+              let hostRevision else { return nil }
+        return RegisteredNotificationScope(service: service, registry: route.registry, daemonInstance: route.instance,
+                                           workspaceInstance: instanceToken, hostRevision: hostRevision,
+                                           accessEpoch: registeredNotificationAccessEpoch)
+    }
+
+    func validateRegisteredNotification(_ route: SystemNotifier.Route) throws {
+        try RegisteredNotificationSession.requireUnlocked()
+        guard let scope = route.registeredScope else { throw RegisteredNotificationIssue.changedService }
+        try scope.requireCurrent(registeredNotificationScope, presented: isPresentedService,
+                                 available: available, permitted: remoteEventsSupported)
+        if let hash = route.registeredHostRouteHash,
+           route.host.flatMap({ registeredNotificationHostHash($0) }) != hash {
+            throw RegisteredNotificationIssue.changedAccess
+        }
+    }
+
+    private func registeredNotificationHostHash(_ alias: String) -> String? {
+        sharedHostRoute(alias).map { FileDraftRecord.routeSHA256($0) }
+    }
+
+    private func verifyRegisteredNotification(_ route: SystemNotifier.Route) async throws -> Health {
+        try validateRegisteredNotification(route)
+        guard let daemon, let revision, revision == route.revision else {
+            throw RegisteredNotificationIssue.changedService
+        }
+        let health: Health
+        do {
+            health = try await daemon.verifyReviewBinding(revision: revision)
+            let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
+            guard inventory.nonFile == true else { throw RegisteredNotificationIssue.changedAccess }
+            if let alias = route.host, let hash = route.registeredHostRouteHash {
+                guard let hostRoute = try inventory.hostRoutes()[alias],
+                      FileDraftRecord.routeSHA256(hostRoute) == hash else {
+                    throw RegisteredNotificationIssue.changedAccess
+                }
+            }
+        } catch {
+            throw RegisteredNotificationIssue.verificationFailure(error)
+        }
+        try Task.checkCancellation()
+        try validateRegisteredNotification(route)
+        return health
+    }
+
+    func locateRegisteredNotification(_ route: SystemNotifier.Route) async throws -> LocateRequest {
+        let target: LocateRequest.Target
+        switch route.kind {
+        case .approval:
+            let (_, _, rows) = try await registeredNotificationApproval(route)
+            review.replaceApprovals(rows)
+            target = .approval(route.id)
+        case .activity:
+            _ = try await verifyRegisteredNotification(route)
+            guard review.activity.contains(where: { item in
+                guard case let .event(event) = item else { return false }
+                return event.id == route.id && event.data?.host == route.host
+            }) else { throw RegisteredNotificationIssue.gone }
+            target = .event(route.id)
+        }
+        return LocateRequest(target: target, revision: route.revision)
+    }
+
+    private func registeredNotificationApproval(_ route: SystemNotifier.Route) async throws
+        -> (Approval, String, [Approval]) {
+        let health = try await verifyRegisteredNotification(route)
+        guard let daemon, let revision, revision == route.revision else {
+            throw RegisteredNotificationIssue.changedService
+        }
+        let rows: [Approval]
+        do {
+            rows = try await daemon.get([Approval].self, "/approvals", revision: revision)
+        } catch {
+            throw RegisteredNotificationIssue.verificationFailure(error)
+        }
+        try Task.checkCancellation()
+        try validateRegisteredNotification(route)
+        guard let instance = health.instanceId,
+              UUID(uuidString: instance) == route.registeredScope?.daemonInstance else {
+            throw RegisteredNotificationIssue.changedService
+        }
+        if route.decision != nil && (!canReviewApprovalNotifications || !health.supports("approval.notification_instance")) {
+            throw RegisteredNotificationIssue.changedAccess
+        }
+        // Local decision tombstones may know a request has resolved even while
+        // a snapshot read was in flight. Compare the exact current pending row.
+        let requests = rows.map { $0.withStatus(review.status(of: $0)) }
+        let request = try RegisteredNotificationApproval.pending(
+            route: route, in: requests, busy: decisions.union(checkingApprovals), uncertain: uncertainApprovals
+        )
+        return (request, instance, rows)
     }
 
     private func stopRemoteEventStream() {
@@ -993,6 +1145,7 @@ final class Workspace {
     func markRemoteOffline(preserveTerminals: Bool) {
         guard remoteServiceName != nil else { return }
         available = false
+        credentials.reset()
         stopRemoteEventStream()
         invalidateRemoteConnections()
         connections.removeAll()
@@ -1453,7 +1606,12 @@ final class Workspace {
         integrations.bind(daemon, revision: revision, capabilities: hostCapabilities)
         if let revision {
             configSync.bind(self, revision: revision, capabilities: hostCapabilities)
-            webdav.bind(self, revision: revision, capabilities: hostCapabilities)
+            let instance = instanceToken
+            webdav.bind(self, revision: revision, capabilities: hostCapabilities,
+                        autoBackupDirectory: remoteServiceName == nil ? health.configDir : nil) { [weak self] in
+                guard let self else { return false }
+                return self.instanceToken == instance && self.isCurrentLocalWebDavBinding(revision: revision)
+            }
             recordings.bind(self, revision: revision)
             containers.bind(self, revision: revision, capabilities: hostCapabilities)
             rules.bind(self, revision: revision, capabilities: hostCapabilities)
@@ -1567,7 +1725,7 @@ final class Workspace {
 
     func refreshOverview() {
         if remoteServiceName != nil, !isPresentedService { return }
-        if remoteServiceName == nil { credentials.refresh() }
+        credentials.refresh()
         if remoteServiceName == nil || remoteOperationsSupported { refresh([.approvals, .gate]) }
         refreshTopology()
         refreshOverviewAudit()
@@ -1914,6 +2072,7 @@ final class Workspace {
               let expiresAt = request.expiresAt, expiresAt > .now,
               decisions.insert(id).inserted else { return false }
         perform {
+            if let route = confirmed?.registeredNotification { try self.validateRegisteredNotification(route) }
             let result = try await daemon.submitApproval(id, approve: approve, revision: revision,
                                                         expectedInstance: confirmed?.daemonInstance)
             try Self.acknowledge(result)
@@ -2125,10 +2284,16 @@ final class Workspace {
             throw DaemonError(message: L("无法确认通知对应的 daemon 实例。"))
         }
         let workspaceInstance = instanceToken
-        let (request, instance) = try await verifyNotificationApproval(id: route.id, revision: revision)
+        let request: Approval
+        let instance: String
+        if route.registeredScope != nil {
+            (request, instance, _) = try await registeredNotificationApproval(route)
+        } else {
+            (request, instance) = try await verifyNotificationApproval(id: route.id, revision: revision)
+        }
         return ApprovalNotificationPlan(request: request, revision: revision, daemonInstance: instance,
                                         workspaceInstance: workspaceInstance, serviceName: remoteServiceName,
-                                        decision: decision)
+                                        decision: decision, registeredNotification: route.registeredScope == nil ? nil : route)
     }
 
     func confirmApprovalNotification(_ confirmed: ApprovalNotificationPlan) async throws {
@@ -2139,8 +2304,14 @@ final class Workspace {
         guard confirmed.workspaceInstance == instanceToken, confirmed.serviceName == remoteServiceName else {
             throw DaemonError(message: L("审批所属服务已变化，请重新打开该请求。"))
         }
-        let (fresh, instance) = try await verifyNotificationApproval(id: confirmed.request.id,
+        let fresh: Approval
+        let instance: String
+        if let route = confirmed.registeredNotification {
+            (fresh, instance, _) = try await registeredNotificationApproval(route)
+        } else {
+            (fresh, instance) = try await verifyNotificationApproval(id: confirmed.request.id,
                                                                     revision: confirmed.revision)
+        }
         try Task.checkCancellation()
         guard sourceIsOpen(), confirmed.workspaceInstance == instanceToken,
               confirmed.matches(fresh, revision: confirmed.revision, daemonInstance: instance),
@@ -2942,8 +3113,9 @@ final class Workspace {
             self.execution.launch(host: session.host, command: text)
         }
         let expectedFileRoute = remoteServiceName == nil ? nil : sharedHostRoute(session.host).map(RemoteEditorRoutePayload.init)
+        let terminalRoute = restoredRoute ?? (hasSharedCapability("terminal.bound_route") ? expectedFileRoute : nil)
         session.start(on: daemon, revision: revision, capabilities: hostCapabilities,
-                      expectedFileRoute: expectedFileRoute, restoredRoute: restoredRoute,
+                      expectedFileRoute: expectedFileRoute, restoredRoute: terminalRoute,
                       streamRecoveryScope: streamRecoveryScope)
     }
 
@@ -3128,21 +3300,34 @@ final class Workspace {
         return try await daemon.post(HostGroup.self, "/host-groups", body: group, revision: revision)
     }
 
+    private func isCurrentLocalWebDavBinding(revision: UUID) -> Bool {
+        remoteServiceName == nil && available && isPresentedService
+            && daemon != nil && hostRevision == revision && self.revision == revision
+    }
+
+    private func noteLocalWebDavChange(revision: UUID) {
+        if isCurrentLocalWebDavBinding(revision: revision) { webdav.noteAutoBackupChange() }
+    }
+
     func saveProxy(_ proxy: ProxyWrite, revision: UUID?) async throws -> HostProxy {
         let (daemon, revision) = try managementService(canWriteProxies, revision: revision)
         defer { refresh([.hosts, .connections]) }
         let sensitive = remoteServiceName != nil && proxy.password != nil
         guard !sensitive || canEditCredentials else { throw Self.bindingChangedForDeletion }
-        return try await daemon.post(HostProxy.self, sensitive ? "/protected/proxies" : "/proxies",
-                                     body: proxy, revision: revision)
+        let saved = try await daemon.post(HostProxy.self, sensitive ? "/protected/proxies" : "/proxies",
+                                          body: proxy, revision: revision)
+        noteLocalWebDavChange(revision: revision)
+        return saved
     }
 
     func removeChoice(_ id: String, proxy: Bool, revision: UUID?) async throws -> Bool {
         let (daemon, revision) = try managementService(proxy ? canWriteProxies : canWriteGroups, revision: revision)
         defer { refresh([.hosts, .connections, .groups]) }
         let resource = proxy ? "proxies" : "host-groups"
-        return try await daemon.mutate(RemovedResponse.self, "/\(resource)/\(DaemonSettings.pathSegment(id))",
-                                       method: "DELETE", revision: revision).removed
+        let removed = try await daemon.mutate(RemovedResponse.self, "/\(resource)/\(DaemonSettings.pathSegment(id))",
+                                              method: "DELETE", revision: revision).removed
+        if removed && proxy { noteLocalWebDavChange(revision: revision) }
+        return removed
     }
 
     func removeKey(_ name: String, revision: UUID?) async throws {
@@ -3151,6 +3336,7 @@ final class Workspace {
             let result = try await daemon.mutate(RemovedResponse.self, "/keys/by-name/\(DaemonSettings.pathSegment(name))",
                                                  method: "DELETE", revision: revision)
             guard result.removed else { throw DaemonError(message: L("密钥未删除。")) }
+            noteLocalWebDavChange(revision: revision)
         } catch let error as DaemonError where error.kind == .resultUnknown {
             let keys = try? await managedKeys(revision: revision)
             let status = keys.map {
@@ -3173,10 +3359,21 @@ final class Workspace {
                                      body: TrustImport(path: path, preview: preview), revision: revision)
     }
 
-    func systemTrust(_ request: SystemTrustRequest, revision: UUID?) async throws -> SystemTrustResult {
+    func systemTrust(_ request: SystemTrustRequest, revision: UUID?,
+                     target: LocalSystemTrustTarget? = nil) async throws -> SystemTrustResult {
         let (daemon, revision) = try managementService(canForgetSystemTrust, revision: revision)
+        if let target {
+            guard target.matches(self), request.hostName == target.hostName, request.port == target.port else {
+                throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
+            }
+            _ = try await daemon.verifyReviewBinding(revision: revision)
+            let current = try await daemon.get([Host].self, "/hosts", revision: revision)
+            guard target.matches(hosts: current), target.matches(self) else {
+                throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
+            }
+        }
         return try await daemon.post(SystemTrustResult.self, "/known-hosts/system/forget",
-                                     body: request, revision: revision)
+                                     body: request, revision: revision, bindLocalInstance: target != nil)
     }
 
     private func readHosts(from daemon: Daemon, revision: UUID) async throws -> [Host] {
@@ -3213,6 +3410,7 @@ final class Workspace {
                 hosts.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 selected = saved.name
                 actionNotice = L("已保存主机 \(saved.name)。")
+                noteLocalWebDavChange(revision: revision)
             }
         } catch let error as DaemonError where error.kind == .resultUnknown {
             let refreshed = try? await readHosts(from: daemon, revision: revision)
@@ -3544,6 +3742,7 @@ final class Workspace {
                 hosts.removeAll { $0.name == host.name }
                 if selected == host.name { selected = nil }
                 actionNotice = L("已删除主机 \(host.name)。")
+                noteLocalWebDavChange(revision: revision)
             }
         } catch let error as DaemonError where error.kind == .resultUnknown {
             _ = try? await readHosts(from: daemon, revision: revision)
@@ -3560,6 +3759,7 @@ final class Workspace {
         do {
             let added = try await daemon.post([Host].self, "/hosts/import",
                                               body: url.map { HostImport(path: $0.path) }, revision: revision)
+            if !added.isEmpty { noteLocalWebDavChange(revision: revision) }
             _ = try? await readHosts(from: daemon, revision: revision)
             return added
         } catch let error as DaemonError where error.kind == .resultUnknown {
@@ -3739,12 +3939,15 @@ final class Workspace {
     func writeKey(_ write: ManagedKey.Write, revision: UUID?) async throws -> ManagedKey {
         let (daemon, revision) = try managementService(canManageKeys, revision: revision)
         do {
+            let saved: ManagedKey
             switch write {
             case let .generate(body):
-                return try await daemon.post(ManagedKey.self, "/keys/generate", body: body, revision: revision, timeout: 45)
+                saved = try await daemon.post(ManagedKey.self, "/keys/generate", body: body, revision: revision, timeout: 45)
             case let .copy(body):
-                return try await daemon.post(ManagedKey.self, "/keys/import", body: body, revision: revision)
+                saved = try await daemon.post(ManagedKey.self, "/keys/import", body: body, revision: revision)
             }
+            noteLocalWebDavChange(revision: revision)
+            return saved
         } catch let error as DaemonError where error.kind == .resultUnknown {
             let keys = try? await managedKeys(revision: revision)
             let status = keys.map {
@@ -3757,14 +3960,85 @@ final class Workspace {
         }
     }
 
+    func configureRemoteCredentials(health: Health) {
+        guard let service = remoteServiceName else { return }
+        guard supportsExtendedSettings, health.supports("remote.workflow.extended_settings"),
+              let daemon, daemon.remoteWorkflow?.alias == service, let revision else {
+            if credentials.revision != nil { credentials.reset() }
+            return
+        }
+        let instance = instanceToken
+        credentials.bindRegistered(daemon, revision: revision) { [weak self] in
+            guard let self else { return false }
+            return self.supportsExtendedSettings && self.instanceToken == instance
+                && self.hostRevision == revision
+        }
+    }
+
+    var remoteCredentialContext: RemoteCredentialContext? {
+        guard supportsExtendedSettings, credentials.canRead, let service = remoteServiceName,
+              let hostRevision, credentials.revision == hostRevision else { return nil }
+        return .init(service: service, instance: instanceToken, revision: hostRevision, binding: credentials.bindingID)
+    }
+
+    var canCacheRegisteredPassphrase: Bool {
+        remoteCredentialContext != nil && daemonHealth?.supports("passphrase-cache.write") == true
+    }
+
+    func passphraseCacheHost(_ alias: String) -> PassphraseCacheHost? {
+        guard hosts.contains(where: { $0.canUsePath && $0.name.utf8.elementsEqual(alias.utf8) }) else { return nil }
+        if remoteServiceName == nil { return .init(id: alias, route: nil) }
+        guard canCacheRegisteredPassphrase, let route = sharedHostRoute(alias),
+              route.host.name.utf8.elementsEqual(alias.utf8) else { return nil }
+        return .init(id: alias, route: RemoteEditorRoutePayload(route: route))
+    }
+
     enum PassphraseChange {
         case remember(host: String, value: String)
         case forget(host: String)
         case clear
+
+        var host: String? {
+            switch self {
+            case let .remember(host, _), let .forget(host): host
+            case .clear: nil
+            }
+        }
     }
 
     func changePassphrase(_ change: PassphraseChange, revision: UUID?) async throws {
-        let (daemon, revision) = try managementService(canCachePassphrase, revision: revision)
+        let (daemon, revision) = try managementService(remoteServiceName == nil && canCachePassphrase,
+                                                       revision: revision)
+        try await sendPassphraseChange(change, to: daemon, revision: revision)
+    }
+
+    func changeRegisteredPassphrase(_ change: PassphraseChange, target: PassphraseCacheHost?,
+                                    context: RemoteCredentialContext) async throws {
+        let changed = DaemonError(message: L("服务或主机访问已变化，请重新选择目标。"))
+        guard remoteCredentialContext == context, canCacheRegisteredPassphrase,
+              let daemon, daemon.remoteWorkflow?.alias == context.service,
+              target?.id == change.host else { throw changed }
+        do {
+            let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: context.revision)
+            guard remoteCredentialContext == context, canCacheRegisteredPassphrase else { throw changed }
+            guard inventory.serviceSettings == true, inventory.trustedServiceManagement == true else {
+                credentials.reset()
+                throw changed
+            }
+            if let alias = change.host {
+                guard let target, passphraseCacheHost(alias) == target,
+                      let route = try inventory.hostRoutes()[alias],
+                      target.matches(alias, route: route) else { throw changed }
+            }
+            try Task.checkCancellation()
+            try await sendPassphraseChange(change, to: daemon, revision: context.revision)
+        } catch {
+            if remoteCredentialContext == context { credentials.invalidateRegisteredAccess(ifDenied: error) }
+            throw error
+        }
+    }
+
+    private func sendPassphraseChange(_ change: PassphraseChange, to daemon: Daemon, revision: UUID) async throws {
         let reply: Acknowledgment
         switch change {
         case let .remember(host, value):
@@ -4158,50 +4432,108 @@ extension Workspace: ConfigSyncService {
         return result.deleted
     }
 
+    var registeredTeamConfigTarget: RemotePaletteScope? {
+        guard supportsExtendedSettings, hostRevision != nil else { return nil }
+        return RemotePaletteScope(self)
+    }
+
     func listTemplates() async throws -> [ConfigTemplateInfo] {
-        let (daemon, revision) = try configSyncService()
-        return try await daemon.get([ConfigTemplateInfo].self, "/config/templates", revision: revision)
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        return try await daemon.get([ConfigTemplateInfo].self, "/config/templates", revision: revision,
+                                    timeout: settingsRequestTimeout(8))
     }
 
     func applyTemplate(id: String) async throws -> ConfigTemplateApplyResponse {
-        let (daemon, revision) = try configSyncService()
-        // `templateId` is the primary wire name; `postJSON` keeps the key
-        // exactly as written instead of snake-casing it.
-        return try await daemon.postJSON(
-            ConfigTemplateApplyResponse.self, "/config/templates/apply",
-            body: .object(["templateId": .string(id)]), revision: revision, timeout: 30,
-            preserveHTTPError: true)
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        // Keep the primary wire name as written instead of snake-casing it.
+        let body = JSONValue.object(["templateId": .string(id)])
+        if remoteServiceName == nil {
+            return try await daemon.postJSON(
+                ConfigTemplateApplyResponse.self, "/config/templates/apply",
+                body: body, revision: revision, timeout: 30, preserveHTTPError: true)
+        }
+        return try await registeredConfigWrite {
+            try await daemon.postJSON(
+                ConfigTemplateApplyResponse.self, "/config/templates/apply",
+                body: body, revision: revision, timeout: settingsRequestTimeout(30))
+        }
     }
 
     func exportTeamConfig() async throws -> Data {
-        let (daemon, revision) = try configSyncService()
-        return try await daemon.getRaw("/config/export", revision: revision, timeout: 30)
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        return try await daemon.getRaw("/config/export", revision: revision, timeout: settingsRequestTimeout(30))
     }
 
     func previewTeamImport(_ bundle: Data) async throws -> TeamConfigImportPreview {
-        let (daemon, revision) = try configSyncService()
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
         return try await daemon.postRaw(TeamConfigImportPreview.self, "/config/import/preview",
-                                        body: bundle, revision: revision, timeout: 30,
+                                        body: bundle, revision: revision, timeout: settingsRequestTimeout(30),
                                         preserveHTTPError: true)
     }
 
     func importTeamConfig(_ bundle: Data) async throws -> TeamConfigImportResult {
-        let (daemon, revision) = try configSyncService()
-        return try await daemon.postRaw(TeamConfigImportResult.self, "/config/import",
-                                        body: bundle, revision: revision, timeout: 60,
-                                        preserveHTTPError: true)
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        let local = remoteServiceName == nil
+        return try await registeredConfigWrite {
+            try await daemon.postRaw(TeamConfigImportResult.self, "/config/import",
+                                     body: bundle, revision: revision, timeout: settingsRequestTimeout(60),
+                                     preserveHTTPError: local)
+        }
+    }
+
+    private func registeredConfigWrite<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch var error as DaemonError where error.code == "remote_service_receipt_unknown" {
+            error.kind = .resultUnknown
+            throw error
+        }
+    }
+
+    var registeredSyncToolsTarget: RegisteredSyncToolsTarget? {
+        guard supportsExtendedSettings, let remoteServiceName, let hostRevision else { return nil }
+        return .init(serviceName: remoteServiceName, instance: instanceToken, hostRevision: hostRevision)
     }
 
     func sshSyncDiff() async throws -> SshSyncDiff {
-        let (daemon, revision) = try configSyncService()
-        return try await daemon.get(SshSyncDiff.self, "/ssh-sync/diff", revision: revision)
+        let target = registeredSyncToolsTarget
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        let diff = try await daemon.get(SshSyncDiff.self, "/ssh-sync/diff", revision: revision,
+                                        timeout: settingsRequestTimeout(8))
+        guard revision == self.revision, target == registeredSyncToolsTarget else {
+            throw DaemonError(message: L("登记服务或主机配置已变化。请重新读取 SSH 差异并确认。"))
+        }
+        return diff
     }
 
     func sshSyncExport() async throws -> SshSyncExportResult {
         let (daemon, revision) = try configSyncService()
-        return try await daemon.mutateDefinitive(
-            SshSyncExportResult.self, "/ssh-sync/export", method: "POST",
+        return try await settingsMutation(
+            SshSyncExportResult.self, "/ssh-sync/export", daemon: daemon, method: "POST",
             revision: revision, timeout: 20)
+    }
+
+    func sshSyncExport(expected target: RegisteredSyncToolsTarget) async throws -> SshSyncExportResult {
+        guard target == registeredSyncToolsTarget else {
+            throw DaemonError(message: L("登记服务或主机配置已变化。请重新读取 SSH 差异并确认。"))
+        }
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        return try await settingsMutation(
+            SshSyncExportResult.self, "/ssh-sync/export", daemon: daemon, method: "POST",
+            revision: revision, timeout: 20)
+    }
+
+    func registeredServiceDoctor(target: RegisteredSyncToolsTarget) async throws -> RegisteredServiceDoctorReport {
+        guard target == registeredSyncToolsTarget else {
+            throw DaemonError(message: L("登记服务已变化。请重新运行 Doctor。"))
+        }
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        let report = try await daemon.get(RegisteredServiceDoctorReport.self, "/doctor", revision: revision,
+                                          timeout: settingsRequestTimeout(8))
+        guard revision == self.revision, target == registeredSyncToolsTarget else {
+            throw DaemonError(message: L("登记服务已变化。请重新运行 Doctor。"))
+        }
+        return report
     }
 }
 

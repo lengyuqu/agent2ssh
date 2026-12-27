@@ -14,9 +14,24 @@ protocol ConfigSyncService: AnyObject {
     func applyTemplate(id: String) async throws -> ConfigTemplateApplyResponse
     func exportTeamConfig() async throws -> Data
     func previewTeamImport(_ bundle: Data) async throws -> TeamConfigImportPreview
+    var registeredTeamConfigTarget: RemotePaletteScope? { get }
     func importTeamConfig(_ bundle: Data) async throws -> TeamConfigImportResult
+    var registeredSyncToolsTarget: RegisteredSyncToolsTarget? { get }
     func sshSyncDiff() async throws -> SshSyncDiff
     func sshSyncExport() async throws -> SshSyncExportResult
+    func sshSyncExport(expected target: RegisteredSyncToolsTarget) async throws -> SshSyncExportResult
+}
+
+extension ConfigSyncService {
+    var registeredSyncToolsTarget: RegisteredSyncToolsTarget? { nil }
+
+    func sshSyncExport(expected target: RegisteredSyncToolsTarget) async throws -> SshSyncExportResult {
+        throw DaemonError(message: L("当前登记服务不提供 SSH 配置导出。"))
+    }
+}
+
+extension ConfigSyncService {
+    var registeredTeamConfigTarget: RemotePaletteScope? { nil }
 }
 
 /// A confirmation frozen against one daemon instance and one concrete object.
@@ -32,6 +47,7 @@ struct ConfigSyncConfirmation: Identifiable, Equatable, Sendable {
         case delete
         case applyTemplate
         case sshExport
+        case registeredSshExport(RegisteredSshSyncDraft)
     }
 
     let id: UUID
@@ -50,7 +66,7 @@ struct ConfigSyncConfirmation: Identifiable, Equatable, Sendable {
             return L("删除配置快照？")
         case .applyTemplate:
             return L("应用配置模板？")
-        case .sshExport:
+        case .sshExport, .registeredSshExport:
             return L("导出 SSH 配置 include 文件？")
         }
     }
@@ -70,6 +86,10 @@ struct ConfigSyncConfirmation: Identifiable, Equatable, Sendable {
             guard let template else { return "" }
             let files = template.files.isEmpty ? L("模板列出的文件") : template.files.joined(separator: L("、"))
             return L("应用模板「\(template.name)」？\n\n将覆盖：\(files)。\n应用前 daemon 会自动创建 pre-template 快照用于撤销。policy.toml 立即生效；execution_limits.toml 需重启 daemon 后才生效。")
+        case .registeredSshExport(let draft):
+            let path = RegisteredSyncToolsTarget.sshInclude
+            let summary = draft.diff.summary
+            return L("将为登记服务账户生成 SSH Host 段并替换该服务上的文件 \(path)。\n\n已核对的差异：\(summary)。")
         case .sshExport:
             return L("将把 Agent2SSH 主机写入 SSH 配置 include 文件（默认 ~/.ssh/config.d/agent2ssh.conf，具体路径以 daemon 返回为准）。\n\n按当前策略为每台主机生成 Host 段并替换该 include 文件；不会直接覆盖 ~/.ssh/config 主文件。确认后才会写入。")
         }
@@ -81,7 +101,7 @@ struct ConfigSyncConfirmation: Identifiable, Equatable, Sendable {
         case .undoRestore: return L("撤销恢复")
         case .delete: return L("删除快照")
         case .applyTemplate: return L("应用模板")
-        case .sshExport: return L("导出 include")
+        case .sshExport, .registeredSshExport: return L("导出 include")
         }
     }
 }
@@ -158,6 +178,8 @@ final class ConfigSyncStore {
     private(set) var transportNotice: String?
     private(set) var transportError: String?
     private(set) var importPreview: TeamConfigImportPreview?
+    private(set) var importPreviewID: UUID?
+    private(set) var importTarget: RemotePaletteScope?
     private(set) var importSourceName: String?
     private(set) var importDigest: String?
     private(set) var importResult: TeamConfigImportResult?
@@ -167,6 +189,7 @@ final class ConfigSyncStore {
     // MARK: SSH config sync
 
     private(set) var sshDiff: SshSyncDiff?
+    private(set) var sshDiffTarget: RegisteredSyncToolsTarget?
     private(set) var sshDiffLoaded = false
     private(set) var sshDiffLoading = false
     private(set) var sshDiffError: String?
@@ -220,13 +243,10 @@ final class ConfigSyncStore {
         lastTemplateApply = nil
         transportNotice = nil
         transportError = nil
-        importPreview = nil
-        importSourceName = nil
-        importDigest = nil
+        clearImportPreview()
         importResult = nil
-        importSourceURL = nil
-        importData = nil
         sshDiff = nil
+        sshDiffTarget = nil
         sshDiffLoaded = false
         sshDiffLoading = false
         sshDiffError = nil
@@ -288,7 +308,7 @@ final class ConfigSyncStore {
             templatesLoaded = true
             templatesError = nil
             if let plan = pendingConfirmation, let template = plan.template,
-               !rows.contains(where: { $0.id == template.id }) {
+               !rows.contains(template) {
                 pendingConfirmation = nil
                 setError(for: plan, L("模板列表已变化，旧确认已失效，未发送请求。请重新选择。"))
             }
@@ -357,7 +377,7 @@ final class ConfigSyncStore {
 
     func beginApplyTemplate(_ template: ConfigTemplateInfo) {
         guard supportsTemplates, bound, busyAction == nil, pendingConfirmation == nil else { return }
-        guard templates.contains(where: { $0.id == template.id }) else {
+        guard templates.contains(template) else {
             templateError = L("模板「\(template.name)」不在当前列表中，请刷新后再试。")
             return
         }
@@ -372,9 +392,9 @@ final class ConfigSyncStore {
     }
 
     @discardableResult
-    func confirmPending() async -> Bool {
+    func confirmPending(id: UUID? = nil) async -> Bool {
         guard busyAction == nil else { return false }
-        guard let plan = pendingConfirmation else { return false }
+        guard let plan = pendingConfirmation, id == nil || id == plan.id else { return false }
         pendingConfirmation = nil
         guard plan.epoch == epoch else {
             setError(for: plan, L("daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。"))
@@ -411,7 +431,7 @@ final class ConfigSyncStore {
                 setError(for: plan, L("当前 daemon 不支持配置模板，未发送请求。"))
                 return false
             }
-            guard templates.contains(where: { $0.id == template.id }) else {
+            guard templates.contains(template) else {
                 setError(for: plan, L("模板列表已变化，旧确认已失效，未发送请求。请刷新后重新选择。"))
                 return false
             }
@@ -420,6 +440,8 @@ final class ConfigSyncStore {
         case .sshExport:
             await performSshExport()
             return true
+        case .registeredSshExport(let draft):
+            return await performRegisteredSshExport(draft)
         }
     }
 
@@ -429,7 +451,7 @@ final class ConfigSyncStore {
             snapshotError = message
         case .applyTemplate:
             templateError = message
-        case .sshExport:
+        case .sshExport, .registeredSshExport:
             sshError = message
         }
     }
@@ -566,26 +588,31 @@ final class ConfigSyncStore {
 
     // MARK: - Import
 
-    func previewImport(at url: URL) async {
-        guard bound, let service, let current = begin(.previewImport) else { return }
+    func previewImport(at url: URL, target: RemotePaletteScope? = nil) async {
+        guard let service, target == service.registeredTeamConfigTarget,
+              let current = begin(.previewImport) else { return }
         transportNotice = nil
         transportError = nil
-        importPreview = nil
-        importSourceName = nil
-        importDigest = nil
+        clearImportPreview()
         importResult = nil
-        importSourceURL = nil
-        importData = nil
         defer { finish(current, .previewImport) }
         do {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let data = try Data(contentsOf: url)
+            let data = try readImportFile(at: url)
             let hostCount = try TeamConfigExportSafety.validateImport(data)
+            if target != nil {
+                do {
+                    try TeamConfigExportSafety.validate(data)
+                } catch {
+                    throw TeamConfigExportSafety.UnsafeExport(
+                        reason: L("登记服务仅接受不含凭据的团队配置包。请选择由团队配置导出生成的文件。"))
+                }
+            }
             let digest = P3Digest.sha256(data)
             let preview = try await service.previewTeamImport(data)
-            guard current == epoch else { return }
+            guard current == epoch, target == service.registeredTeamConfigTarget else { return }
             importPreview = preview
+            importPreviewID = UUID()
+            importTarget = target
             importSourceName = url.lastPathComponent
             importDigest = digest
             importSourceURL = url
@@ -606,47 +633,49 @@ final class ConfigSyncStore {
         }
     }
 
-    func cancelImportPreview() {
-        guard busyAction == nil else { return }
-        importPreview = nil
-        importSourceName = nil
-        importDigest = nil
-        importSourceURL = nil
-        importData = nil
+    func cancelImportPreview(id: UUID? = nil) {
+        guard busyAction == nil, id == nil || id == importPreviewID else { return }
+        clearImportPreview()
         transportNotice = L("已取消导入预览，未写入任何配置。")
         transportError = nil
     }
 
     @discardableResult
-    func confirmImport() async -> Bool {
-        guard busyAction == nil else { return false }
-        guard let url = importSourceURL, let digest = importDigest,
-              let frozen = importData, importPreview != nil else { return false }
-        guard bound, let service else {
-            transportError = L("daemon 未连接，未发送导入请求。")
-            return false
-        }
-        // The confirmation must correspond to the bytes that were previewed.
-        let currentData: Data
-        do {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            currentData = try Data(contentsOf: url)
-        } catch {
-            clearImportPreview()
-            transportError = L("无法重新读取导入文件：\(error.localizedDescription)。旧预览已作废，未写入任何配置。请重新选择并预览。")
-            return false
-        }
-        guard P3Digest.sha256(currentData) == digest else {
-            clearImportPreview()
-            transportError = L("导入文件在预览后发生变化，旧预览已作废，未写入任何配置。请重新选择文件并预览。")
-            return false
-        }
+    func confirmImport(id: UUID? = nil) async -> Bool {
+        guard busyAction == nil, pendingConfirmation == nil,
+              let preview = importPreview, let previewID = importPreviewID,
+              id == nil || id == previewID,
+              let url = importSourceURL, let digest = importDigest, let frozen = importData else { return false }
+        guard let service, importTarget == service.registeredTeamConfigTarget else { return false }
+        let target = importTarget
         guard let current = begin(.importConfig) else { return false }
         transportNotice = nil
         transportError = nil
         importResult = nil
         defer { finish(current, .importConfig) }
+
+        guard importFileMatches(at: url, digest: digest) else { return false }
+        if let target {
+            do {
+                let latest = try await service.previewTeamImport(frozen)
+                guard current == epoch, !Task.isCancelled,
+                      target == service.registeredTeamConfigTarget else { return false }
+                guard latest == preview else {
+                    clearImportPreview()
+                    transportError = L("登记服务的导入预览已变化。请重新选择文件并核对预览。")
+                    return false
+                }
+                guard importFileMatches(at: url, digest: digest) else { return false }
+            } catch {
+                guard current == epoch, target == service.registeredTeamConfigTarget else { return false }
+                let failure = P3RequestFailure.classify(error)
+                transportError = failure.isUnknown
+                    ? L("读取导入预览时连接中断，未写入任何配置，请重试。")
+                    : failure.message(context: L("读取导入预览"))
+                return false
+            }
+        }
+
         do {
             let result = try await service.importTeamConfig(frozen)
             guard current == epoch else { return true }
@@ -671,8 +700,27 @@ final class ConfigSyncStore {
         return true
     }
 
+    private func importFileMatches(at url: URL, digest: String) -> Bool {
+        do {
+            if P3Digest.sha256(try readImportFile(at: url)) == digest { return true }
+            transportError = L("导入文件在预览后发生变化，旧预览已作废，未写入任何配置。请重新选择文件并预览。")
+        } catch {
+            transportError = L("无法重新读取导入文件：\(error.localizedDescription)。旧预览已作废，未写入任何配置。请重新选择并预览。")
+        }
+        clearImportPreview()
+        return false
+    }
+
+    private func readImportFile(at url: URL) throws -> Data {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try Data(contentsOf: url)
+    }
+
     private func clearImportPreview() {
         importPreview = nil
+        importPreviewID = nil
+        importTarget = nil
         importSourceName = nil
         importDigest = nil
         importSourceURL = nil
@@ -683,26 +731,68 @@ final class ConfigSyncStore {
 
     func loadSshSyncDiff(force: Bool = false) async {
         guard bound, let service, !sshDiffLoading else { return }
-        if sshDiffLoaded && !force { return }
+        let target = service.registeredSyncToolsTarget
+        if sshDiffLoaded && !force && sshDiffTarget == target { return }
         let current = epoch
         sshDiffLoading = true
         defer { if current == epoch { sshDiffLoading = false } }
         do {
             let diff = try await service.sshSyncDiff()
-            guard current == epoch else { return }
+            guard current == epoch, target == service.registeredSyncToolsTarget else { return }
             sshDiff = diff
+            sshDiffTarget = target
             sshDiffLoaded = true
             sshDiffError = nil
         } catch {
-            guard current == epoch else { return }
+            guard current == epoch, target == service.registeredSyncToolsTarget else { return }
             sshDiffError = describe(error, context: L("读取 SSH 配置差异"))
         }
     }
 
-    func beginSshExport() {
-        guard bound, busyAction == nil, pendingConfirmation == nil else { return }
+    func beginSshExport(registeredTarget: RegisteredSyncToolsTarget? = nil) {
+        guard bound, let service, busyAction == nil, pendingConfirmation == nil,
+              registeredTarget == service.registeredSyncToolsTarget else { return }
+        let kind: ConfigSyncConfirmation.Kind
+        if let registeredTarget {
+            guard let sshDiff, sshDiffTarget == registeredTarget, sshDiffError == nil, !sshDiffLoading else { return }
+            kind = .registeredSshExport(.init(target: registeredTarget, diff: sshDiff))
+        } else {
+            kind = .sshExport
+        }
         pendingConfirmation = ConfigSyncConfirmation(
-            id: UUID(), kind: .sshExport, epoch: epoch, snapshot: nil, template: nil)
+            id: UUID(), kind: kind, epoch: epoch, snapshot: nil, template: nil)
+    }
+
+    private func performRegisteredSshExport(_ draft: RegisteredSshSyncDraft) async -> Bool {
+        guard let service, let current = begin(.sshExport) else { return false }
+        sshNotice = nil
+        sshError = nil
+        defer { finish(current, .sshExport) }
+        guard draft.target == service.registeredSyncToolsTarget else {
+            sshError = L("登记服务或主机配置已变化。请重新读取 SSH 差异并确认。")
+            return false
+        }
+        do {
+            let latest = try await service.sshSyncDiff()
+            guard current == epoch else { return false }
+            guard !Task.isCancelled, draft.target == service.registeredSyncToolsTarget else {
+                sshError = L("登记服务或主机配置已变化。请重新读取 SSH 差异并确认。")
+                return false
+            }
+            sshDiff = latest
+            sshDiffTarget = draft.target
+            sshDiffError = nil
+            guard draft.diff.matchesReviewedDiff(latest) else {
+                sshError = L("SSH 差异已变化。请核对最新差异并重新确认。")
+                return false
+            }
+        } catch {
+            guard current == epoch else { return false }
+            sshError = describe(error, context: L("复查 SSH 配置差异"))
+            return false
+        }
+        await sendSshExport(current: current, service: service, target: draft.target)
+        return true
     }
 
     private func performSshExport() async {
@@ -710,14 +800,28 @@ final class ConfigSyncStore {
         sshNotice = nil
         sshError = nil
         defer { finish(current, .sshExport) }
+        await sendSshExport(current: current, service: service, target: nil)
+    }
+
+    private func sendSshExport(current: UUID, service: any ConfigSyncService,
+                               target: RegisteredSyncToolsTarget?) async {
         do {
-            let result = try await service.sshSyncExport()
-            guard current == epoch else { return }
+            let result: SshSyncExportResult
+            if let target {
+                result = try await service.sshSyncExport(expected: target)
+            } else {
+                result = try await service.sshSyncExport()
+            }
+            guard current == epoch, target == service.registeredSyncToolsTarget else { return }
             lastSshExport = result
-            sshNotice = L("已导出 \(result.hostsExported) 台主机到 SSH include 文件：\(result.path)。未改写 ~/.ssh/config 主文件。")
+            if target != nil {
+                sshNotice = L("已在登记服务上导出 \(result.hostsExported) 台主机。")
+            } else {
+                sshNotice = L("已导出 \(result.hostsExported) 台主机到 SSH include 文件：\(result.path)。未改写 ~/.ssh/config 主文件。")
+            }
             await loadSshSyncDiff(force: true)
         } catch {
-            guard current == epoch else { return }
+            guard current == epoch, target == service.registeredSyncToolsTarget else { return }
             let failure = P3RequestFailure.classify(error)
             sshError = failure.message(context: L("导出 SSH 配置"))
             if failure.isUnknown {

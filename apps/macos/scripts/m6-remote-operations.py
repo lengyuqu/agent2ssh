@@ -214,8 +214,17 @@ def review(local, peer, prefix):
 
 
 def restrictions(local, peer, prefix):
-    for operation in ("/shutdown", "/gate/pause", "/secrets/status"):
+    for operation in ("/shutdown", "/gate/pause", "/secrets/unlock", "/secrets/change-password"):
         request(local, prefix + operation, method="GET", status=404)
+    for operation in ("/secrets/unlock", "/secrets/change-password"):
+        request(local, prefix + operation, {}, method="POST", status=404)
+    if "remote.workflow.extended_settings" in peer.health["capabilities"]:
+        status = request(local, prefix + "/secrets/status")
+        assert status == request(peer, "/secrets/status")
+        assert isinstance(status["unlocked"], bool)
+        assert request(local, prefix + "/prompts/pending")["count"] == 0
+    else:
+        request(local, prefix + "/secrets/status", status=404)
     request(local, prefix + "/audit?token=ignored", status=400)
     request(local, prefix + "/audit?host=poc&host=poc-b", status=400)
 
@@ -243,6 +252,10 @@ def restrictions(local, peer, prefix):
         assert not binding["non_file"]
         assert len(binding["hosts"]) == 1
         assert request(local, scoped_prefix + "/audit", status=403)["code"] == "remote_workflow_scoped"
+        if "remote.workflow.extended_settings" in peer.health["capabilities"]:
+            for operation in ("/secrets/status", "/prompts/pending", "/doctor", "/config/export"):
+                refused = request(local, scoped_prefix + operation, status=403)
+                assert refused["code"] == "remote_workflow_scoped"
         assert not request(local, scoped_prefix + "/access")["non_file"]
     assert request(local, prefix + "/approvals", status=409)["code"] == "remote_registry_changed"
     assert local.process.poll() is None and peer.process.poll() is None

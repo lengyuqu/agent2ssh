@@ -4,6 +4,8 @@ use super::*;
 
 pub(crate) const CAPABILITY: &str = "remote.workflow.service_settings";
 
+pub(crate) const EXTENDED: &str = "remote.workflow.extended_settings";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Operation {
     WebDavConfig,
@@ -25,6 +27,14 @@ pub(super) enum Operation {
     RuleList,
     RuleWrite,
     Algorithms,
+    TeamConfig,
+    Templates,
+    SshSync,
+    Doctor,
+    CredentialStatus,
+    PendingPrompts,
+    PromptAnswer,
+    PassphraseCache,
 }
 
 impl Operation {
@@ -94,8 +104,51 @@ impl Operation {
                     None,
                     None,
                 ) => Self::Algorithms,
+                (&Method::GET, "config", Some("export"), None, None, None)
+                | (&Method::POST, "config", Some("import"), None | Some("preview"), None, None) => {
+                    Self::TeamConfig
+                }
+                (&Method::GET, "config", Some("templates"), None, None, None)
+                | (&Method::POST, "config", Some("templates"), Some("apply"), None, None) => {
+                    Self::Templates
+                }
+                (&Method::GET, "ssh-sync", Some("diff"), None, None, None)
+                | (&Method::POST, "ssh-sync", Some("export"), None, None, None) => Self::SshSync,
+                (&Method::GET, "doctor", None, None, None, None) => Self::Doctor,
+                (&Method::GET, "secrets", Some("status"), None, None, None) => {
+                    Self::CredentialStatus
+                }
+                (&Method::GET, "prompts", Some("pending"), None, None, None) => {
+                    Self::PendingPrompts
+                }
+                (&Method::POST, "prompts", Some("respond"), None, None, None) => Self::PromptAnswer,
+                (&Method::DELETE, "passphrase-cache", None, None, None, None) => {
+                    Self::PassphraseCache
+                }
+                (
+                    &Method::PUT | &Method::DELETE,
+                    "passphrase-cache",
+                    Some(host),
+                    None,
+                    None,
+                    None,
+                ) if management::stable_segment(host) => Self::PassphraseCache,
                 _ => return None,
             },
+        )
+    }
+
+    fn extended(self) -> bool {
+        matches!(
+            self,
+            Self::TeamConfig
+                | Self::Templates
+                | Self::SshSync
+                | Self::Doctor
+                | Self::CredentialStatus
+                | Self::PendingPrompts
+                | Self::PromptAnswer
+                | Self::PassphraseCache
         )
     }
 
@@ -197,6 +250,13 @@ pub(super) async fn dispatch(
         }
     }
 
+    if operation.extended() && access["extended_settings"] != true {
+        return Err(coded(
+            StatusCode::PRECONDITION_FAILED,
+            "remote_settings_upgrade_required",
+            "Update the selected service for this operation.",
+        ));
+    }
     let data = parse_body(body)?;
     validate_request(operation, query, &data)?;
     let path = match query {
