@@ -165,7 +165,8 @@ internal sealed partial class IndependentFilesWindow : Window
         if (!owner.IndependentHostTransferBusy) Activate();
     }
 
-    internal string? RedirectHost(DaemonClient source, SharedHostRoute route, (long Navigation, long Draft) rightNavigation)
+    internal string? RedirectHost(DaemonClient source, SharedHostRoute route, (long Navigation, long Draft) rightNavigation,
+        HostEntry[] entries, HostProxy[] proxies)
     {
         var pane = left.HasHost(source, route) ? left : right.HasHost(source, route) ? right : null;
         if (pane != null)
@@ -182,6 +183,11 @@ internal sealed partial class IndependentFilesWindow : Window
         if (right.NavigationVersion != rightNavigation) return "核对期间右栏已变化，请重新选择主机。";
         if (ReferenceEquals(editorPane, right)) editor?.ForceClose();
         hostSelectionVersion++;
+        // The preceding refresh may have been superseded. Publish the verified
+        // choices to both panes while keeping the left directory and selection.
+        var routes = IndependentFileHostTarget.Routes(entries, proxies);
+        left.SetHosts(routes, source);
+        right.SetHosts(routes, source);
         right.UseHost(source, route);
         status.Text = $"查看文件 · 已切换右栏 · {route.Host.Name}";
         Activate();
