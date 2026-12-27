@@ -225,7 +225,7 @@ function Drag([string]$From, [string]$Name, [string]$To) {
         Start-Sleep -Milliseconds 170
     } finally { [B11DragDesktop]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
 }
-function CancelPicker([string]$Id) {
+function OpenPicker([string]$Id) {
     $ownerWindow = PanelHandle
     $null = [B11DragDesktop]::SetForegroundWindow($ownerWindow)
     Click $Id
@@ -234,9 +234,34 @@ function CancelPicker([string]$Id) {
         $foreground -ne [IntPtr]::Zero -and $foreground -ne $ownerWindow -and
             [B11DragDesktop]::GetWindow($foreground, 4) -eq $ownerWindow
     } "Owned system picker never appeared for $Id." 10
+    [System.Windows.Automation.AutomationElement]::FromHandle([B11DragDesktop]::GetForegroundWindow())
+}
+function CancelPicker([string]$Id) {
+    $ownerWindow = PanelHandle
+    $null = OpenPicker $Id
     [B11DragDesktop]::keybd_event(0x1b, 0, 0, [UIntPtr]::Zero)
     [B11DragDesktop]::keybd_event(0x1b, 0, 2, [UIntPtr]::Zero)
     Await { [B11DragDesktop]::GetForegroundWindow() -eq $ownerWindow } "System picker did not close for $Id." 10
+}
+function PickFiles([string]$Id, [string[]]$Paths) {
+    $picker = OpenPicker $Id
+    $element = [System.Windows.Automation.AutomationElement]
+    $scope = [System.Windows.Automation.TreeScope]::Descendants
+    $edit = [System.Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Edit)
+    $name = $picker.FindAll($scope, $edit) | Where-Object {
+        $_.Current.Name -match 'File name|文件名' -or $_.Current.AutomationId -eq '1148'
+    } | Select-Object -First 1
+    Check ($null -ne $name) 'Native picker filename field is unavailable.'
+    $selection = ($Paths | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($selection)
+    $primary = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Button),
+        [System.Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty, '1'))
+    $button = $picker.FindFirst($scope, $primary)
+    Check ($null -ne $button) 'Native picker Open button is unavailable.'
+    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 function Writes {
     @(Trace | Where-Object { $_.method -eq 'POST' -and $_.path -in '/sftp/mkdir','/transfers','/sftp/batch' }).Count
@@ -309,6 +334,23 @@ try {
             !(Find ManagedBatchSummary) -and (Writes) -eq $before) "Cancellation changed the plan for $id."
     }
     Pass 'native folder and multi-file pickers cancel without a plan or write' @{ mutationPosts = (Writes) }
+
+    $localOne = Join-Path $homeDir 'picked-one.txt'
+    $localTwo = Join-Path $homeDir 'picked-two.txt'
+    [IO.File]::WriteAllText($localOne, 'picked-one')
+    [IO.File]::WriteAllText($localTwo, 'picked-two')
+    $ids = @(ReceiptIds)
+    $before = Writes
+    PickFiles "$($left)PickFiles" @($localOne, $localTwo)
+    PreviewText '*上传*2 个文件*0 个目录*'
+    $picked = Label ManagedBatchPickedSources
+    Check ($picked -like "*$homeDir*" -and $picked -like '*picked-one.txt*' -and $picked -like '*picked-two.txt*' -and
+        (Writes) -eq $before) 'System selection lost source details or submitted writes before confirmation.'
+    ExitPreview '开始批次'
+    $rows = WaitTransfers $ids 2
+    Check ((RemoteText $a 'target/picked-one.txt') -ceq 'picked-one' -and
+        (RemoteText $a 'target/picked-two.txt') -ceq 'picked-two' -and (Writes) -eq ($before + 2)) 'Picker upload differed.'
+    Pass 'native multi-file selection, grouped source preview and Windows to SSH upload' @{ ids = @($rows.transfer_id) }
 
     Choose $left $a.profile.name
     Navigate $left $folder
