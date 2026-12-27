@@ -10,7 +10,8 @@ import Testing
             .map { Host(name: $0, host: "peer.example") }
         let scope = scope("peer", hosts: hosts)
         var snapshot = RemoteConnectionSnapshot()
-        let read = try #require(snapshot.begin(scope))
+        let readRequest = snapshot.begin(scope)
+        let read = try #require(readRequest)
         let rows = try Daemon.decode([Connection].self, from: Data(#"""
         [
             {"host":"same","connected":true,"healthy":true,"reconnecting":false},
@@ -29,7 +30,8 @@ import Testing
         ]
         """#.utf8))
 
-        #expect(snapshot.finish(read, current: scope, result: .success(rows)))
+        let readApplied = snapshot.finish(read, current: scope, result: .success(rows))
+        #expect(readApplied)
         #expect(snapshot.state == .loaded([
             "same": .retained, "retry": .reconnecting, "idle": .automatic("idle"),
             "active": .automatic("active"), "starting": .automatic("connecting"),
@@ -55,14 +57,20 @@ import Testing
         let retained = connection("same", connected: true)
         for current in [b, restarted, revised, rerouted] {
             var snapshot = RemoteConnectionSnapshot()
-            let delayed = try #require(snapshot.begin(a))
-            #expect(snapshot.begin(a) == nil)
-            #expect(!snapshot.finish(delayed, current: current, result: .success([retained])))
+            let delayedRequest = snapshot.begin(a)
+            let delayed = try #require(delayedRequest)
+            let repeated = snapshot.begin(a)
+            #expect(repeated == nil)
+            let delayedApplied = snapshot.finish(delayed, current: current, result: .success([retained]))
+            #expect(!delayedApplied)
             #expect(snapshot.state == .unknown)
-            let next = try #require(snapshot.begin(current))
-            #expect(snapshot.finish(next, current: current, result: .success([connection("same")])))
+            let nextRequest = snapshot.begin(current)
+            let next = try #require(nextRequest)
+            let nextApplied = snapshot.finish(next, current: current, result: .success([connection("same")]))
+            #expect(nextApplied)
             #expect(snapshot.state.statuses["same"] == .unretained)
-            #expect(!snapshot.finish(delayed, current: a, result: .success([retained])))
+            let replayApplied = snapshot.finish(delayed, current: a, result: .success([retained]))
+            #expect(!replayApplied)
             #expect(snapshot.state.statuses["same"] == .unretained)
         }
     }
@@ -77,17 +85,23 @@ import Testing
 
         let scope = scope("peer", hosts: [Host(name: "same", host: "peer.example")])
         var snapshot = RemoteConnectionSnapshot()
-        let first = try #require(snapshot.begin(scope))
-        #expect(snapshot.finish(first, current: scope, result: .success([connection("same", connected: true)])))
+        let firstRequest = snapshot.begin(scope)
+        let first = try #require(firstRequest)
+        let firstApplied = snapshot.finish(first, current: scope, result: .success([connection("same", connected: true)]))
+        #expect(firstApplied)
 
-        let refused = try #require(snapshot.begin(scope))
-        #expect(snapshot.finish(refused, current: scope,
-                                result: .failure(DaemonError(message: "forbidden", status: 403))))
+        let refusedRequest = snapshot.begin(scope)
+        let refused = try #require(refusedRequest)
+        let refusedApplied = snapshot.finish(refused, current: scope,
+                                result: .failure(DaemonError(message: "forbidden", status: 403)))
+        #expect(refusedApplied)
         #expect(snapshot.state == .permissionRequired)
         #expect(snapshot.state.statuses.isEmpty)
-        let legacy = try #require(snapshot.begin(scope))
-        #expect(snapshot.finish(legacy, current: scope,
-                                result: .failure(DaemonError(message: "missing route", status: 404))))
+        let legacyRequest = snapshot.begin(scope)
+        let legacy = try #require(legacyRequest)
+        let legacyApplied = snapshot.finish(legacy, current: scope,
+                                result: .failure(DaemonError(message: "missing route", status: 404)))
+        #expect(legacyApplied)
         #expect(snapshot.state == .unsupported)
         #expect(snapshot.state.statuses.isEmpty)
     }
@@ -95,21 +109,29 @@ import Testing
     @Test func lostServiceInvalidatesPendingReadAndCanRecoverAtTheSameRevision() throws {
         let scope = scope("peer", hosts: [Host(name: "same", host: "peer.example")])
         var snapshot = RemoteConnectionSnapshot()
-        let first = try #require(snapshot.begin(scope))
-        #expect(snapshot.finish(first, current: scope, result: .success([connection("same", connected: true)])))
+        let firstRequest = snapshot.begin(scope)
+        let first = try #require(firstRequest)
+        let firstApplied = snapshot.finish(first, current: scope, result: .success([connection("same", connected: true)]))
+        #expect(firstApplied)
 
-        let offline = try #require(snapshot.begin(scope))
-        #expect(snapshot.finish(offline, current: scope,
-                                result: .failure(DaemonError(message: "offline", code: "remote_unavailable"))))
+        let offlineRequest = snapshot.begin(scope)
+        let offline = try #require(offlineRequest)
+        let offlineApplied = snapshot.finish(offline, current: scope,
+                                result: .failure(DaemonError(message: "offline", code: "remote_unavailable")))
+        #expect(offlineApplied)
         #expect(snapshot.state == .offline)
         #expect(snapshot.state.statuses.isEmpty)
 
-        let delayed = try #require(snapshot.begin(scope))
+        let delayedRequest = snapshot.begin(scope)
+        let delayed = try #require(delayedRequest)
         snapshot.invalidate()
-        let recovered = try #require(snapshot.begin(scope))
-        #expect(!snapshot.finish(delayed, current: scope, result: .success([connection("same", connected: true)])))
+        let recoveredRequest = snapshot.begin(scope)
+        let recovered = try #require(recoveredRequest)
+        let lateApplied = snapshot.finish(delayed, current: scope, result: .success([connection("same", connected: true)]))
+        #expect(!lateApplied)
         #expect(snapshot.state.statuses.isEmpty)
-        #expect(snapshot.finish(recovered, current: scope, result: .success([connection("same")])))
+        let recoveredApplied = snapshot.finish(recovered, current: scope, result: .success([connection("same")]))
+        #expect(recoveredApplied)
         #expect(snapshot.state.statuses["same"] == .unretained)
     }
 

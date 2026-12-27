@@ -2803,7 +2803,15 @@ final class Workspace {
         let (daemon, revision) = try managementService(canWriteHosts, revision: revision)
         async let groups = daemon.get([HostGroup].self, "/host-groups", revision: revision)
         async let proxies = daemon.get([HostProxy].self, "/proxies", revision: revision)
-        return try await (groups, proxies)
+        let choices = try await (groups, proxies)
+        guard !Task.isCancelled, self.revision == revision else { throw CancellationError() }
+        // The local route builder uses the same proxy snapshot as the list.
+        // A registered service provides its own routes via /access.
+        if remoteServiceName == nil {
+            self.proxies = choices.1
+            proxiesLoaded = true
+        }
+        return choices
     }
 
     func managementHosts(revision: UUID?) async throws {
