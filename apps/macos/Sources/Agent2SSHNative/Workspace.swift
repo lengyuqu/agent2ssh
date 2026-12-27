@@ -2182,8 +2182,8 @@ final class Workspace {
     }
 
     private func quickTerminalRoute(_ host: String) -> SharedHostRoute? {
-        guard available, remoteAllowsTerminal, daemon != nil, revision != nil,
-              remoteWorkflow.active == nil, !remoteWorkflow.busy,
+        guard available, remoteAllowsTerminal, hostCapabilities.contains("terminal.bound_route"),
+              daemon != nil, revision != nil, remoteWorkflow.active == nil, !remoteWorkflow.busy,
               quickTerminal.session == nil, host != "local", !host.hasPrefix("local:"),
               let route = sharedHostRoute(host),
               route.host.initCommand?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
@@ -2192,6 +2192,18 @@ final class Workspace {
     }
 
     func canOpenQuickTerminal(host: String) -> Bool { quickTerminalRoute(host) != nil }
+
+    func quickTerminalHelp(host: String) -> String {
+        if available && !hostCapabilities.contains("terminal.bound_route") {
+            return L("当前 daemon 不支持这项功能。更新 daemon 后可用，其他功能不受影响。")
+        }
+        if let command = hosts.first(where: { $0.name == host })?.initCommand,
+           !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return L("此主机配置了登录后自动执行命令。请使用主终端连接。")
+        }
+        if quickTerminal.session != nil { return L("请先关闭或移入已打开的快捷终端。") }
+        return L("快捷终端使用当前服务中的 SSH 主机。")
+    }
 
     func canOpenApprovalQuickTerminal(_ request: Approval) -> Bool {
         guard approvals.contains(request), let route = quickTerminalRoute(request.host) else { return false }

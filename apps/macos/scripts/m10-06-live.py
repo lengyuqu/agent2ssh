@@ -90,7 +90,19 @@ requires_approval = true
 ttl_secs = 90
 ''')
     (root / "m10-state").mkdir()
-    config.write_text(config.read_text() + "LogLevel VERBOSE\nSubsystem sftp internal-sftp\n")
+    (root / "m10-state" / "remote-state.txt").write_text("M10 attached file\n")
+    shell = root / "fixture-shell"
+    shell.write_text(
+        "#!/bin/sh\n"
+        f"cd {shlex.quote(str(root))} || exit 1\n"
+        f"export HOME={shlex.quote(str(root / 'home'))} LC_ALL=en_US.UTF-8 PS1='poc> '\n"
+        'case "$SSH_ORIGINAL_COMMAND" in\n'
+        '  /usr/libexec/sftp-server) exec /usr/libexec/sftp-server ;;\n'
+        '  "") exec /bin/sh -i ;;\n'
+        '  *) exec /bin/sh -c "$SSH_ORIGINAL_COMMAND" ;;\n'
+        'esac\n'
+    )
+    config.write_text(config.read_text() + "LogLevel VERBOSE\nSubsystem sftp /usr/libexec/sftp-server\n")
     ssh_log = root / "sshd.log"
     sshd = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", config], env=service.env,
                             stdout=stack.enter_context(ssh_log.open("w")), stderr=subprocess.STDOUT,
@@ -132,6 +144,13 @@ def start_approval(service, pool, stack):
     return row["id"]
 
 
+def attached_files(service, terminal, root):
+    directory = root / "m10-state"
+    listing = service.request(f"/sftp/terminal/{terminal}", {"operation": "list", "path": str(directory)})
+    assert listing["path"] == str(directory.resolve())
+    return [entry["name"] for entry in listing["entries"]]
+
+
 def connection_is_gone(service, shell_pid):
     if service.terminal_ids():
         return False
@@ -146,6 +165,7 @@ def baseline(service, root, ssh_log):
         hello = json.loads(socket.recv())
         terminal = active_terminal(service)
         assert hello["terminal_id"] == terminal
+        assert attached_files(service, terminal, root) == ["remote-state.txt"]
         start = accepted(ssh_log)
         socket.send_binary(b"cd m10-state; echo $$ > ../pid-before; printf 'BASE_%s\\n' BEFORE\r")
         wait_for("baseline shell PID", (root / "pid-before").exists)
@@ -154,9 +174,10 @@ def baseline(service, root, ssh_log):
         pid = (root / "pid-before").read_text().strip()
         assert (root / "pid-after").read_text().strip() == pid
         assert (root / "cwd-after").read_text().strip() == str(root.resolve() / "m10-state")
+        assert attached_files(service, terminal, root) == ["remote-state.txt"]
         assert service.terminal_ids() == [terminal] and start == accepted(ssh_log) == 1
     wait_for("baseline closed SSH channel", lambda: connection_is_gone(service, pid))
-    print(f"PASS baseline terminal_id={terminal} pid={pid}, directory and one OpenSSH connection; close reclaims both")
+    print(f"PASS baseline terminal_id={terminal} pid={pid}, directory and bound SFTP on one OpenSSH connection; close reclaims both")
 
 
 def isolated_app(app, root):
@@ -171,12 +192,15 @@ def isolated_app(app, root):
     return copy
 
 
-def drive_app(service, sshd, ssh_log, root, app, stack, peer, language):
-    pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+def seed_audit(service, root):
     result = service.request("/exec", {"host": "poc", "command": AUDIT_COMMAND})
     assert result["exit_code"] == 0 and (root / "audit-runs").read_text().splitlines() == ["A2S_M10_AUDIT"]
-    audit_id = next(row["id"] for row in service.request("/audit?host=poc&limit=50")
-                    if row["command"] == AUDIT_COMMAND)
+    return next(row["id"] for row in service.request("/audit?host=poc&limit=50") if row["command"] == AUDIT_COMMAND)
+
+
+def drive_app(service, sshd, ssh_log, root, app, stack, peer, language):
+    pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+    audit_id = seed_audit(service, root)
     approval_id = start_approval(service, pool, stack)
     initial = accepted(ssh_log)
     driver = root / "m10-06-ui"
@@ -196,11 +220,13 @@ def drive_app(service, sshd, ssh_log, root, app, stack, peer, language):
     wait_for("quick shell PID", (root / "pid-before").exists)
     pid = (root / "pid-before").read_text().strip()
     assert service.pending()["id"] == approval_id and not (root / "approval-runs").exists()
+    assert attached_files(service, terminal, root) == ["remote-state.txt"]
     assert accepted(ssh_log) == initial + 1
     stage("move")
     wait_for("shell continued after move", (root / "cwd-after").exists)
     assert (root / "pid-after").read_text().strip() == pid
     assert (root / "cwd-after").read_text().strip() == str(root.resolve() / "m10-state")
+    assert attached_files(service, terminal, root) == ["remote-state.txt"]
     assert service.terminal_ids() == [terminal] and accepted(ssh_log) == initial + 1
     stage("close-main")
     wait_for("main tab closes original SSH channel", lambda: connection_is_gone(service, pid))
@@ -258,6 +284,11 @@ def main():
                 service, sshd, ssh_log = loopback(stack, root, helpers)
                 if args.protocol_only:
                     baseline(service, root, ssh_log)
+                    seed_audit(service, root)
+                    pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+                    pending = start_approval(service, pool, stack)
+                    assert service.pending()["id"] == pending and not (root / "approval-runs").exists()
+                    print("PASS isolated audit row and real pending approval without execution")
                 else:
                     peer_root = root / "peer"
                     peer_root.mkdir(mode=0o700)

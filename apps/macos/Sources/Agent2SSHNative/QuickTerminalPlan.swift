@@ -1,7 +1,7 @@
 import Foundation
 
 /// The audit confirmation freezes both the route and the exact command shown
-/// to the user. Opening this plan only creates an editable terminal draft.
+/// to the user. Opening this plan only creates a local terminal draft.
 struct QuickTerminalPlan: Identifiable {
     let id = UUID()
     let route: SharedHostRoute

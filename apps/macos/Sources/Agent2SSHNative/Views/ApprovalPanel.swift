@@ -698,6 +698,7 @@ struct ApprovalPanel: View {
                 .buttonStyle(.link)
                 .font(.caption)
                 .disabled(!workspace.canOpenApprovalQuickTerminal(request))
+                .help(workspace.quickTerminalHelp(host: request.host))
                 .accessibilityIdentifier("approval-quick-terminal-\(request.id)")
                 decisionButtons(request)
             } else {

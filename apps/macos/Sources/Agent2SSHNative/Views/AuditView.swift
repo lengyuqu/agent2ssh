@@ -910,6 +910,7 @@ struct AuditView: View {
     ///    visibility, focus, connection and the input method, and never appends
     ///    a line terminator.
     private func insertIntoTerminal(_ entry: AuditEntry) {
+        pendingQuickTerminal = nil
         let replay = AuditReplay.of(entry)
         guard let text = replay.insertableText else {
             copyNotice = replay.refusal
@@ -1199,6 +1200,7 @@ struct AuditView: View {
                 }
                 .buttonStyle(.link)
                 .disabled(workspace.prepareAuditQuickTerminal(entry) == nil)
+                .help(replay.refusal ?? workspace.quickTerminalHelp(host: entry.host))
                 .accessibilityIdentifier("audit-quick-terminal")
                 if let refusal = replay.refusal {
                     Text(refusal).font(.caption2).foregroundStyle(.secondary)
