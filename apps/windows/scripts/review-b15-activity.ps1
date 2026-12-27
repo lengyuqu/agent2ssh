@@ -21,6 +21,14 @@ $PSNativeCommandUseErrorActionPreference = $false
 if (!$FixtureOnly) {
     if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { throw 'Use pwsh -STA for WinUI checks.' }
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class ActivityReviewWindow {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
 }
 $packageRoot = (Resolve-Path -LiteralPath $Package).Path
 $appPath = Join-Path $packageRoot 'Agent2SSHNative.exe'
@@ -284,7 +292,9 @@ function Open-Activity([switch]$reuse) {
         } 'WinUI did not connect to the isolated broker.'
     } else {
         # Process.MainWindowHandle can now point to the connections window.
-        $main.SetFocus()
+        $handle = [IntPtr]$main.Current.NativeWindowHandle
+        [void][ActivityReviewWindow]::SetForegroundWindow($handle)
+        $null = Await { [ActivityReviewWindow]::GetForegroundWindow() -eq $handle } 'Cannot activate the original console.'
     }
     Activate-Control (Await { Find $main 'PageMenu' } 'Main navigation menu unavailable.')
     Activate-Control (Await { Windows | ForEach-Object { Find $_ 'MenuRegisteredActivity' } | Select-Object -First 1 } 'Registered activity menu unavailable.')
