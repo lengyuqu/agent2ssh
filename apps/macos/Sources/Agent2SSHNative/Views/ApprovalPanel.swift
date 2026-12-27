@@ -690,6 +690,15 @@ struct ApprovalPanel: View {
                 if request.context?.riskDetails?.riskUnclassified == true { Text(L("当前命令语言未经过风险分类")) }
             }.font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             if status == "pending" {
+                Button(L("打开快捷终端")) {
+                    if workspace.canOpenApprovalQuickTerminal(request) {
+                        workspace.openQuickTerminal(host: request.host, command: nil)
+                    }
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                .disabled(!workspace.canOpenApprovalQuickTerminal(request))
+                .accessibilityIdentifier("approval-quick-terminal-\(request.id)")
                 decisionButtons(request)
             } else {
                 // Decision, delivery and execution result are three separate

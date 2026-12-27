@@ -27,6 +27,7 @@ enum TerminalClosePrompt {
     static func summarize(_ workspace: Workspace) -> CloseProtectionSummary {
         var live = workspace.tabs.live
         if let session = workspace.containerTerminal, !session.isClosed { live.append(session) }
+        if let session = workspace.quickTerminal.session, !session.isClosed { live.append(session) }
         let model = workspace.execution.model
         return CloseProtectionSummary(
             sessionTitles: live.map { session in workspace.remoteServiceName.map { $0 + " / " + session.title } ?? session.title },
