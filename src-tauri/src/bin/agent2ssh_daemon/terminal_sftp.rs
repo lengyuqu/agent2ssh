@@ -174,6 +174,8 @@ pub(super) enum Operation {
         replace: bool,
         #[serde(default)]
         resume: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        large_file: bool,
     },
     Exchange {
         path: String,
@@ -237,8 +239,16 @@ impl Operation {
                 format!("sftp upload {local_path} -> {path}")
             }
             Self::Download {
-                path, local_path, ..
+                path,
+                local_path,
+                large_file,
+                resume,
+                ..
             } => {
+                ensure!(
+                    !large_file || *resume,
+                    "large downloads require resumable staging"
+                );
                 validate_entry(path)?;
                 ensure!(
                     Path::new(local_path).is_absolute(),
@@ -269,6 +279,11 @@ impl Operation {
 
     fn resumable(mut self) -> Result<Self> {
         match &mut self {
+            Self::Download {
+                large_file: true, ..
+            } => {
+                bail!("large_file is only supported for terminal downloads")
+            }
             Self::Upload { resume, .. } | Self::Download { resume, .. } => *resume = true,
             Self::Exchange { .. } => {}
             _ => bail!("managed transfers require upload, download or exchange"),
@@ -1237,6 +1252,7 @@ async fn run_exchange(
                     transfer_id: id,
                     replace: false,
                     resume: true,
+                    large_file: false,
                 },
                 Some(&track),
             );
@@ -1560,6 +1576,7 @@ fn run(
             transfer_id,
             replace,
             resume,
+            large_file,
         } => {
             let track = transfer.context("no active transfer")?;
             let bytes = agent2ssh::core::with_sftp_destination_lock(
@@ -1579,6 +1596,7 @@ fn run(
                         track,
                         resume,
                         transfer_id,
+                        large_file || track.managed_exchange.load(Ordering::Relaxed),
                     )
                 },
             )?;
@@ -1586,6 +1604,7 @@ fn run(
                 "ok": true,
                 "bytes": bytes,
                 "resumed_from": track.resumed_from.load(Ordering::Relaxed),
+                "sha256": track.sha256.lock().unwrap().as_deref(),
             }));
         }
         Operation::Exchange { .. } => bail!("exchange requires a managed transfer"),
@@ -2297,6 +2316,7 @@ fn upload(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn download(
     attachment: &Attachment,
     sftp: &Sftp,
@@ -2306,6 +2326,7 @@ fn download(
     transfer: &Transfer,
     resume: bool,
     transfer_id: Uuid,
+    allow_large: bool,
 ) -> Result<u64> {
     const MAX_DOWNLOAD: u64 = 100 * 1024 * 1024;
     attachment.check()?;
@@ -2325,7 +2346,7 @@ fn download(
             .context("could not determine remote file size")?
     };
     ensure!(
-        size <= MAX_DOWNLOAD || transfer.managed_exchange.load(Ordering::Relaxed),
+        size <= MAX_DOWNLOAD || allow_large,
         "SFTP download is capped at 100 MiB per file"
     );
     *transfer.total.lock().unwrap() = Some(size);
