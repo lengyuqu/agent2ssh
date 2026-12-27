@@ -13,7 +13,8 @@ import Testing
     private func plan(_ request: Approval, revision: UUID = UUID(),
                       instance: String = "fixture-daemon") -> ApprovalNotificationPlan {
         ApprovalNotificationPlan(request: request, revision: revision,
-                                 daemonInstance: instance, decision: .approve)
+                                 daemonInstance: instance, workspaceInstance: UUID(),
+                                 serviceName: nil, decision: .approve)
     }
 
     @Test func confirmationConsumesOnePlanEvenIfSubmissionFails() async throws {

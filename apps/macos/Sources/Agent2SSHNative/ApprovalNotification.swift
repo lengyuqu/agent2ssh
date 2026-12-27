@@ -19,6 +19,8 @@ struct ApprovalNotificationPlan: Identifiable, Equatable {
     let request: Approval
     let revision: UUID
     let daemonInstance: String
+    let workspaceInstance: UUID
+    let serviceName: String?
     let decision: ApprovalNotificationDecision
 
     /// Match the exact request the user reviewed, including its command and context.
