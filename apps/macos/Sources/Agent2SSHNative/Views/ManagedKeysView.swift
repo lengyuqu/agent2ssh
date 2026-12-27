@@ -3,8 +3,8 @@ import UniformTypeIdentifiers
 
 struct ManagedKeysView: View {
     let workspace: Workspace
-    var onLocated: (() -> Void)? = nil
     var choose: ((ManagedKey) -> Void)?
+    var onLocated: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var keys: [ManagedKey] = []
     @State private var defaultAlgorithm: KeyAlgorithm?
