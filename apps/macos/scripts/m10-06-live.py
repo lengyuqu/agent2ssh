@@ -246,7 +246,7 @@ def drive_app(service, sshd, ssh_log, root, app, stack, peer, language):
     print("PASS audit confirmation/cancel, prefill and input-line insert without repeating execution; window close releases ID",
           flush=True)
 
-    stage("approval-open", approval_id)
+    stage("audit-open", audit_id)
     switching_terminal = active_terminal(service)
     stage("switch-cancel")
     assert service.terminal_ids() == [switching_terminal]
