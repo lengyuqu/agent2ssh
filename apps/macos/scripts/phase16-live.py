@@ -14,10 +14,72 @@ observe = M14["observe"]
 request = M14["OPERATIONS"]["request"]
 
 
+def setup_prompt(peer):
+    """Use the existing synthetic SSH challenge fixture with isolated loopback profiles."""
+    from types import SimpleNamespace
+    import socket
+    import threading
+    import paramiko
+    challenge = runpy.run_path(str(HERE / "credential-smoke.py"))["Challenges"]
+    inputs = SimpleNamespace(passwords={"manual": "fixture16"}, answers={"manual": ["fixture16", "fixture16"]})
+    key = paramiko.RSAKey.generate(2048)
+    server = peer.stack.enter_context(socket.socket())
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    server.settimeout(.25)
+    closing_server = threading.Event()
+
+    def serve():
+        while not closing_server.is_set():
+            try:
+                sock, _ = server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            with paramiko.Transport(sock) as transport:
+                transport.add_server_key(key)
+                transport.start_server(server=challenge(inputs))
+                channel = transport.accept(35)
+                if channel:
+                    while transport.is_active() and not channel.closed and not closing_server.wait(.05):
+                        pass
+    threading.Thread(target=serve, daemon=True).start()
+    peer.stack.callback(closing_server.set)
+    path = peer.profile / "hosts.json"
+    data = json.loads(path.read_text())
+    data["hosts"].append(dict(name="manual", host="127.0.0.1", port=server.getsockname()[1], user="manual"))
+    path.write_text(json.dumps(data))
+
+
+@contextmanager
+def prompts(root, local, peer):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        requests = []
+
+        def launch():
+            assert peer.request("/prompts/pending")["count"] == 0
+            requests.append(executor.submit(peer.request, "/exec", dict(
+                host="manual", command="printf fixture-ok", timeout_secs=25)))
+
+        def completed():
+            result = requests[0].result(timeout=10)
+            assert result["exit_code"] == 0 and result["stdout"] == "fixture-ok"
+            assert peer.request("/prompts/pending")["count"] == local.request("/prompts/pending")["count"] == 0
+            print("PASS three synthetic SSH responses on the selected daemon, no remaining prompts", flush=True)
+
+        with observe(root, [("prompt-start", launch), ("prompt-finished", completed)]):
+            yield
+
+
 def setup(case, endpoints):
     local, _, peer, secondary = endpoints
     if case.startswith("auto-"):
         local.env["AGENT2SSH_AUTO_UNLOCK"] = "0"
+    if case == "peer-prompt":
+        setup_prompt(peer)
     if case == "peer-terminal":
         script = secondary.root / "fixture-shell"
         script.write_text(script.read_text().replace("touch shell-opened", "echo launch >> shell-opened"))
@@ -93,6 +155,9 @@ def check(case, endpoints):
         original = (homes[0] / "known_hosts").read_bytes()
     if case.startswith("auto-"):
         with automatic(root, local, case):
+            yield
+    elif case == "peer-prompt":
+        with prompts(root, local, peer):
             yield
     elif case == "peer-ssh":
         def cancelled():

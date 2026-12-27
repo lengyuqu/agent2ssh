@@ -58,6 +58,32 @@ func automatic() {
     }
 }
 
+func answerPrompts() {
+    checkpoint("prompt-start")
+    var seen = Set<String>()
+    for _ in 0..<3 {
+        let button = until("new synthetic challenge") {
+            find { item in
+                guard let name = attribute(item, kAXIdentifierAttribute) as? String,
+                      name.hasPrefix("prompt-answer-"), !seen.contains(name) else { return false }
+                return true
+            }
+        }
+        guard let name = attribute(button, kAXIdentifierAttribute) as? String else { fail("Missing prompt identifier") }
+        seen.insert(name)
+        press(button)
+        let field = wait("secret-primary")
+        click(field)
+        settleUI()
+        guard attribute(field, kAXFocusedAttribute) as? Bool == true else { fail("No focus in fixture prompt") }
+        key(0, text: "fixture16")
+        tap("secret-submit")
+        gone("secret-primary")
+    }
+    checkpoint("prompt-finished")
+    _ = wait("prompts-empty")
+}
+
 func credentials() {
     tap("remote-workflow-dashboard")
     tap("overview-action-credentials")
@@ -66,6 +92,7 @@ func credentials() {
     _ = wait("prompts-empty")
     ensureAbsent("credential-open")
     ensureAbsent("credential-change-password")
+    if phase == "peer-prompt" { answerPrompts(); return }
     tap("remote-cache-host")
     labeled("poc-b")
     tap("cache-remember")
@@ -128,7 +155,7 @@ case "peer-doctor":
     tap("registered-doctor-refresh")
     _ = wait("registered-doctor-version")
     ensureAbsent("registered-doctor-error")
-case "peer-credentials":
+case "peer-credentials", "peer-prompt":
     credentials()
 case "peer-terminal":
     openTerminal()
