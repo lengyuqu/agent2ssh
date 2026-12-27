@@ -170,6 +170,32 @@ function Click($scope, [string]$id, [string]$property = 'Id') {
     $element = Await { $candidate = Find $scope $id $property; if ($candidate -and $candidate.Current.IsEnabled) { $candidate } } "UI control $id did not enable."
     $element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
+function Dialog-Visible([string]$marker) {
+    $element = Find $main $marker
+    $element -and !$element.Current.IsOffscreen
+}
+function Dialog-Button([string]$marker, [string]$id, [string]$label) {
+    if (!(Dialog-Visible $marker)) { return }
+    $exactId = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+    $exactName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $label)
+    $match = [Windows.Automation.AndCondition]::new($exactId, $exactName)
+    $element = $main.FindFirst([Windows.Automation.TreeScope]::Descendants, $match)
+    if ($element -and !$element.Current.IsOffscreen) { $element }
+}
+function Click-Dialog([string]$marker, [string]$id, [string]$label) {
+    $button = Await {
+        $candidate = Dialog-Button $marker $id $label
+        if ($candidate -and $candidate.Current.IsEnabled) { $candidate }
+    } "Dialog $marker button $id ($label) did not enable."
+    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Close-Prefill {
+    Click-Dialog ManagementDialogBody CloseButton '取消'
+    $null = Await { !(Dialog-Visible ManagementDialogBody) } 'Cancelled prefill dialog stayed open.'
+}
+function Rewrite-Primary {
+    Await { Dialog-Button ApprovalRewriteCommand PrimaryButton '批准改写命令' } 'Rewrite dialog did not expose its primary button.'
+}
 function Value($scope, [string]$id) {
     (Control $scope $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
 }
@@ -179,14 +205,14 @@ function Set-Value($scope, [string]$id, [string]$value) {
 function Text($scope, [string]$id) { [string]((Find $scope $id)?.Current.Name) }
 function Editor($row) {
     Click $main "RewriteApproval-$($row.id)"
-    $null = Control $main ApprovalRewriteCommand
+    $null = Rewrite-Primary
     Check ((Text $main ApprovalRewriteOriginal) -ceq $row.command) 'Editor original text mismatch.'
 }
 function Set-Rewrite([string]$value) { Set-Value $main ApprovalRewriteCommand $value }
-function Submit-Rewrite { Click $main '批准改写命令' Name }
+function Submit-Rewrite { Click-Dialog ApprovalRewriteCommand PrimaryButton '批准改写命令' }
 function Close-Editor([string]$button = '取消') {
-    Click $main $button Name
-    $null = Await { !(Find $main ApprovalRewriteCommand) } 'Rewrite editor did not close.'
+    Click-Dialog ApprovalRewriteCommand CloseButton $button
+    $null = Await { !(Dialog-Visible ApprovalRewriteCommand) } 'Rewrite editor did not close.'
 }
 
 $address = "127.0.0.1:$(Port)"
@@ -313,15 +339,19 @@ default_tag_per_minute = 100
         $other = Probe 'other'
         $otherJob = Begin-Exec $hostB $other.Original
         $otherRow = Pending $other.Original
-        Click $main "PrefillApproval-$($otherRow.id)"
-        Click $main '取消' Name
-        $null = Await { !(Find $main ManagementDialogBody) } 'Cancelled prefill dialog stayed open.'
+        $prefillId = "PrefillApproval-$($otherRow.id)"
+        Click $main $prefillId
+        $null = Await { Dialog-Button ManagementDialogBody PrimaryButton '替换草稿' } 'Prefill replacement confirmation did not appear.'
+        Check (!((Find $main $prefillId)?.Current.IsEnabled) -and
+            !((Find $main "Approve-$($otherRow.id)")?.Current.IsEnabled)) 'Approval actions remained available during prefill confirmation.'
+        Close-Prefill
         Check ((Value $exec ExecutionCommand) -ceq 'draft before prefill' -and
             (Value $exec ExecStdinManual) -ceq 'stdin before prefill') 'Cancelling replaced the draft or stdin.'
-        Click $main "PrefillApproval-$($otherRow.id)"
-        Click $main '替换草稿' Name
+        $null = Await { $candidate = Find $main $prefillId; $candidate -and $candidate.Current.IsEnabled } 'Prefill did not become ready again after cancellation.'
+        Click $main $prefillId
+        Click-Dialog ManagementDialogBody PrimaryButton '替换草稿'
         $null = Await { (Value $exec ExecutionCommand) -ceq $other.Original } 'Confirmed prefill did not replace the draft.'
-        $null = Await { !(Find $main ManagementDialogBody) } 'Confirmed prefill dialog stayed open.'
+        $null = Await { !(Dialog-Visible ManagementDialogBody) } 'Confirmed prefill dialog stayed open.'
         $selected = (Control $exec SingleTarget).GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
         Check ($selected[0].Current.Name -ceq $hostB -and (Value $exec ExecStdinManual) -ceq '' -and
             @(Trace).Count -eq $before -and (Approval $goodRow.id).status -eq 'pending' -and
@@ -330,11 +360,27 @@ default_tag_per_minute = 100
         Check ((Send-Decision $otherRow.id reject '' $instance $admin) -eq 200) 'Cleanup rejection failed.'
         $null = Result $otherJob $false
 
+        $stale = Probe 'stale'
+        $staleJob = Begin-Exec $hostA $stale.Original
+        $staleRow = Pending $stale.Original
+        Set-Value $exec ExecStdinManual 'retain stdin after stale approval'
+        Click $main "PrefillApproval-$($staleRow.id)"
+        $null = Await { Dialog-Button ManagementDialogBody PrimaryButton '替换草稿' } 'Stale-approval prefill confirmation did not appear.'
+        Check ((Send-Decision $staleRow.id reject '' $instance $admin) -eq 200) 'External rejection of stale fixture approval failed.'
+        $null = Result $staleJob $false
+        Click-Dialog ManagementDialogBody PrimaryButton '替换草稿'
+        $null = Await { (Text $main ManagementDialogMessage) -like '*审批*变化*' } 'Stale prefill did not surface the changed approval.'
+        Close-Prefill
+        Check ((Value $exec ExecutionCommand) -ceq $other.Original -and
+            (Value $exec ExecStdinManual) -ceq 'retain stdin after stale approval' -and @(Trace).Count -eq $before -and
+            !(File-Exists $stale.Path)) 'A decided approval replaced the draft or dispatched a write.'
+        Stage 'stale-approval-preserves-execution-draft' @{ approval = $staleRow.id; writes = @(Trace).Count - $before }
+
         Editor $goodRow
-        $primary = Find $main '批准改写命令' Name
+        $primary = Rewrite-Primary
         Check ($primary -and !$primary.Current.IsEnabled) 'Identical original was submittable.'
         Set-Rewrite ' '
-        Check (!(Find $main '批准改写命令' Name).Current.IsEnabled) 'Blank rewrite was submittable.'
+        Check (!(Rewrite-Primary).Current.IsEnabled) 'Blank rewrite was submittable.'
         Set-Rewrite $good.Rewrite
         $null = Await { (Text $main ApprovalRewriteDiff) -like '*B10_REWRITTEN_good*' } 'Diff missed replacement.'
         Close-Editor
@@ -343,7 +389,7 @@ default_tag_per_minute = 100
         Editor $goodRow
         Set-Rewrite $good.Rewrite
         Submit-Rewrite
-        $null = Await { !(Find $main ApprovalRewriteCommand) } 'Acknowledged rewrite did not close.'
+        $null = Await { !(Dialog-Visible ApprovalRewriteCommand) } 'Acknowledged rewrite did not close.'
     } else { Check ((Send-Decision $goodRow.id approve $good.Rewrite) -eq 200) 'Fixture rewrite approval failed.' }
     $result = Result $job $true
     $goodWrite = Prove-Write $goodRow.id approve $good.Rewrite 200
@@ -360,7 +406,7 @@ default_tag_per_minute = 100
         Set-Rewrite $blocked
         Submit-Rewrite
         $null = Await { (Text $main ApprovalRewriteStatus) -like '*blocked by risk policy*' } 'Daemon refusal was not displayed.'
-        Check ((Value $main ApprovalRewriteCommand) -ceq $blocked -and !(Find $main '批准改写命令' Name).Current.IsEnabled) 'Refused rewrite was lost or remained immediately submittable.'
+        Check ((Value $main ApprovalRewriteCommand) -ceq $blocked -and !(Rewrite-Primary).Current.IsEnabled) 'Refused rewrite was lost or remained immediately submittable.'
         Close-Editor
     } else { Check ((Send-Decision $row.id approve $blocked) -eq 400) 'Daemon did not reject the isolated blocked rewrite.' }
     $deniedWrite = Prove-Write $row.id approve $blocked 400
@@ -379,7 +425,7 @@ default_tag_per_minute = 100
     if (!$FixtureOnly) { Editor $row; Set-Rewrite $expired.Rewrite }
     $null = Await { (Approval $row.id).status -ceq 'timed_out' } 'Fixture approval never timed out.'
     if (!$FixtureOnly) {
-        Check (!(Find $main '批准改写命令' Name).Current.IsEnabled) 'Expired approval was still submittable.'
+        Check (!(Rewrite-Primary).Current.IsEnabled) 'Expired approval was still submittable.'
         Close-Editor
     }
     $null = Result $job $false
@@ -395,7 +441,7 @@ default_tag_per_minute = 100
     if (!$FixtureOnly) {
         Submit-Rewrite
         $null = Await { (Text $main ApprovalRewriteStatus) -like '改写结果待确认*' } 'Lost reply did not display uncertainty.'
-        Check (!(Find $main '批准改写命令' Name).Current.IsEnabled) 'Unknown result could be resubmitted.'
+        Check (!(Rewrite-Primary).Current.IsEnabled) 'Unknown result could be resubmitted.'
     } else {
         $lostError = $null
         try { $null = Send-Decision $row.id approve $lost.Rewrite }
@@ -432,7 +478,17 @@ default_tag_per_minute = 100
     if (!$FixtureOnly) {
         Click $main CloseReviewSidebar
         Click $main ActivityTab
-        Click $main '审计' Name
+        $auditName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, '审计')
+        $auditTab = Await {
+            foreach ($candidate in $main.FindAll([Windows.Automation.TreeScope]::Descendants, $auditName)) {
+                $selection = $null
+                if ($candidate.Current.IsEnabled -and !$candidate.Current.IsOffscreen -and
+                    $candidate.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+                    return $selection
+                }
+            }
+        } 'Audit pivot header did not expose SelectionItemPattern.'
+        $auditTab.Select()
         Set-Value $main AuditHost $hostA
         Set-Value $main AuditSearch 'B10_REWRITTEN_good'
         $null = Await {
