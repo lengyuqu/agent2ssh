@@ -222,7 +222,11 @@ function Control-Text([string]$id) {
     $item = Control $id
     if ($item) { if ($item.Current.HelpText) { $item.Current.HelpText } else { $item.Current.Name } }
 }
-function Invoke-Control($item) { $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+function Invoke-Control($item) {
+    $pattern = $null
+    if ($item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) { $pattern.Invoke() }
+    else { $item.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle() }
+}
 function Click([string]$id) {
     Invoke-Control (Await { $item = Control $id; if ($item -and $item.Current.IsEnabled) { $item } } "Control $id unavailable.")
 }
