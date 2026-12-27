@@ -53,7 +53,7 @@ internal sealed partial class RegisteredPaletteOperation
                 ReadAction("metrics", "查看实时指标");
                 return true;
             case "ssh_metrics_trend":
-                Choice("Period", "指标周期", ["24h", "7d", "30d", "all"], "24h");
+                Choice("Period", "指标周期", new[] { "24h", "7d", "30d", "all" }, "24h");
                 ActionButton("查询趋势", "Read", ct => Inspect(RegisteredPaletteCall.Get(
                     "metrics/trend?period=" + Required("Period")), ct));
                 return true;
@@ -137,7 +137,7 @@ internal sealed partial class RegisteredPaletteOperation
             ActionButton("检查匹配", "Preview", async ct =>
             {
                 string host = Required("Host");
-                await Recheck(ct, [host]);
+                await Recheck(ct, new[] { host });
                 var current = await Read(route, ct);
                 var body = new { host, command = Required("Command"), rules = Member(current, "rules") };
                 await Inspect(new(HttpMethod.Post, "approval/policies/preview", body, Approval: true), ct, [host]);
@@ -190,7 +190,7 @@ internal sealed partial class RegisteredPaletteOperation
         }
         ActionButton("查询记录", "Read", ct => Inspect(RegisteredPaletteCall.Get(Filter().Path()), ct));
         if (tool.Name != "ssh_audit_export") return;
-        Choice("Format", "导出格式", ["JSON Lines", "CSV"], "JSON Lines");
+        Choice("Format", "导出格式", new[] { "JSON Lines", "CSV" }, "JSON Lines");
         ActionButton("另存筛选结果…", "Export", async ct =>
         {
             bool csv = Value("Format") == "CSV";
@@ -390,9 +390,9 @@ internal sealed partial class RegisteredPaletteOperation
         {
             Text("Name", "名称");
             Text("Color", "颜色", "#FFAA00");
-            Choice("Enabled", "状态", ["启用", "禁用"], "启用");
-            Choice("Regex", "匹配", ["文本", "正则"], "文本");
-            Choice("Sensitive", "大小写", ["忽略", "区分"], "忽略");
+            Choice("Enabled", "状态", new[] { "启用", "禁用" }, "启用");
+            Choice("Regex", "匹配", new[] { "文本", "正则" }, "文本");
+            Choice("Sensitive", "大小写", new[] { "忽略", "区分" }, "忽略");
         }
         if (pick)
         {

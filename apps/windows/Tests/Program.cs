@@ -23,6 +23,9 @@ try
     TerminalTabOrderTests.Verify();
     RegisteredDirectoryTests.Verify();
     RegisteredActivityTests.Verify();
+    RegisteredPaletteTests.Verify();
+    RegisteredManagementTests.Verify();
+    Console.WriteLine("PASS B16 registered tool catalog, management and settings");
     Console.WriteLine("PASS B15 SSH tab order, registered directory and activity models");
     RegisteredKeyTests.Verify();
     WebDavQuickSyncTests.Verify();

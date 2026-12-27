@@ -41,7 +41,14 @@ public sealed partial class MainWindow
         return registeredFiles = window;
     }
 
-    private void OpenRegisteredPalette() { if (MayOpenServiceTools) PaletteWorkspace().Activate(); }
+    private async void OpenRegisteredPalette()
+    {
+        if (!MayOpenServiceTools) return;
+        bool first = registeredPalette == null;
+        var window = PaletteWorkspace();
+        window.Activate();
+        if (first) await window.OpenAsync();
+    }
     private void OpenRegisteredManagement() { if (MayOpenServiceTools) ManagementWorkspace().Activate(); }
     private void OpenRegisteredFiles() { if (MayOpenServiceTools) FilesWorkspace().Activate(); }
     private void OpenRegisteredPaletteClick(object sender, RoutedEventArgs e) => OpenRegisteredPalette();
