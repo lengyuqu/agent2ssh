@@ -23,6 +23,8 @@ try
     TerminalTabOrderTests.Verify();
     RegisteredDirectoryTests.Verify();
     RegisteredActivityTests.Verify();
+    AutoBackupTests.Verify();
+    Console.WriteLine("PASS B17 auto backup scheduling and preference isolation");
     RegisteredTeamTests.Verify();
     RegisteredSyncTests.Verify();
     Console.WriteLine("PASS B17 team and sync models");
