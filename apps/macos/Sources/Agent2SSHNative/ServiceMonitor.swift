@@ -374,6 +374,25 @@ final class ServiceMonitorStore {
         }
     }
 
+    func refreshRegistered(_ service: ServiceMonitorService, binding: ServiceMonitorBinding?,
+                           isCurrent: @MainActor () -> Bool) async {
+        guard isCurrent() else { return }
+        let id = UUID()
+        reading = id
+        selected = [service]
+        busy = true
+        defer { if reading == id { busy = false } }
+        let window = period
+        let result: ServiceMonitorRead<ServiceMonitorSample>
+        if let binding {
+            result = await ServiceMonitorAPI.sample(binding, period: window, clock: clock)
+        } else {
+            result = .failed(.offline)
+        }
+        guard !Task.isCancelled, reading == id, window == period, isCurrent() else { return }
+        records[service, default: ServiceMonitorRecord()].update(result)
+    }
+
     func refresh(_ local: ServiceMonitorBinding?) async {
         let id = UUID()
         reading = id
@@ -453,6 +472,28 @@ final class ServiceMonitorStore {
             collection[service] = .failed(.changed)
             return
         }
+        await collect(plan, service: service) { true }
+    }
+
+    func collectRegistered(_ plan: HealthCollectionPlan, current: HealthCollectionOptions?,
+                           isCurrent: @MainActor () -> Bool) async {
+        let service = plan.options.service
+        guard isCurrent(), selected.contains(service), collecting[service] == nil,
+              let current, current.service == service else { return }
+        guard current.binding.revision == plan.options.binding.revision,
+              current.registry == plan.options.registry,
+              plan.targets.allSatisfy({ target in
+                  current.targets.contains { $0.id == target.id
+                    && RemoteEditorRoutePayload(route: $0.route) == RemoteEditorRoutePayload(route: target.route) }
+              }) else {
+            collection[service] = .failed(.changed)
+            return
+        }
+        await collect(plan, service: service, isCurrent: isCurrent)
+    }
+
+    private func collect(_ plan: HealthCollectionPlan, service: ServiceMonitorService,
+                         isCurrent: @MainActor () -> Bool) async {
         let id = UUID()
         collecting[service] = id
         collection.removeValue(forKey: service)
@@ -464,7 +505,7 @@ final class ServiceMonitorStore {
         }
         guard collecting[service] == id else { return }
         collecting.removeValue(forKey: service)
-        collection[service] = outcome
+        if isCurrent() { collection[service] = outcome }
     }
 
     func resetCollection() {

@@ -150,7 +150,8 @@ struct M1306RemotePaletteTests {
         }
         #expect(try request(">ssh_session_read partial", in: workspace).action == .unavailable)
         #expect(try request(">ssh_playbook_status partial", in: workspace).action == .unavailable)
-        #expect(try request(">ssh_sftp_rm Peer", in: workspace).action == .unavailable)
+        let removal = try request(">ssh_sftp_rm Peer", in: workspace)
+        #expect(!RemotePaletteModel.availability(of: removal.action, in: workspace).isEnabled)
         #expect(try request(">ssh_session_usage", in: workspace).action == .unavailable)
         let missingEnv = try request(">resident_session_open local:missing", in: workspace)
         #expect(!RemotePaletteModel.availability(of: missingEnv.action, in: workspace).isEnabled)

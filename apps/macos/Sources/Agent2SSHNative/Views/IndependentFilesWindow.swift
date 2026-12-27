@@ -9,6 +9,7 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
     @ObservationIgnored private var left: IndependentFilePaneModel?
     @ObservationIgnored private var right: IndependentFilePaneModel?
     private(set) var targetError: String?
+    private(set) var paletteLocation: RemotePaletteFileLocation?
     private(set) var transfer: BrowserStreamTransfer?
     private(set) var editor: RemoteDraftModel?
     private(set) var openingEditor = false
@@ -126,6 +127,34 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
     func open(_ workspace: Workspace, host: String) {
         open(workspace, target: IndependentFileHostTarget(workspace: workspace, alias: host))
     }
+
+    func openFromPalette(_ workspace: Workspace, host: String, path: String?,
+                         transfer: RemotePaletteFileLocation.Transfer?) {
+        guard workspace.fileBrowser === self, workspace.isPresentedService else { return }
+        let target = IndependentFileHostTarget(workspace: workspace, alias: host)
+        if let issue = targetIssue(target, workspace: workspace) {
+            refuse(issue, workspace: workspace)
+            return
+        }
+        if window != nil, self.transfer != nil || editor != nil || openingEditor
+            || right?.busy == true || left?.busy == true || workspace.sharedFiles.hasBrowserBatchPreview
+            || NativeKeyboardInput.hasMarkedText(window?.firstResponder) {
+            refuse(L("请先处理当前文件草稿，再使用命令面板导航。"), workspace: workspace)
+            return
+        }
+        if transfer != nil, let left, left.choice != .local {
+            guard selectEndpoint(.local, host: nil, in: left) else { return }
+        }
+        open(workspace, target: target)
+        guard right?.hostTarget == target else { return }
+        if path != nil || transfer != nil {
+            paletteLocation = .init(target: target, path: path, transfer: transfer, scope: RemotePaletteScope(workspace))
+        } else {
+            paletteLocation = nil
+        }
+    }
+
+    func clearPaletteLocation() { paletteLocation = nil }
 
     func open(_ workspace: Workspace, target: IndependentFileHostTarget) {
         guard workspace.fileBrowser === self else { return }
@@ -293,6 +322,40 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
         left = nil
         right = nil
         targetError = nil
+        paletteLocation = nil
+    }
+}
+
+struct RemotePaletteFileLocation: Equatable {
+    enum Transfer: Equatable { case upload, download }
+    let target: IndependentFileHostTarget
+    let path: String?
+    let transfer: Transfer?
+    let scope: RemotePaletteScope
+
+    var directory: String? {
+        path.map { transfer == .download ? FilePath.parent($0) : $0 }
+    }
+
+    @MainActor
+    func isCurrent(_ pane: IndependentFilePaneModel) -> Bool {
+        scope.matches(pane.workspace) && pane.hostTarget == target && target.resolve(in: pane.workspace) != nil
+    }
+
+    @MainActor
+    func intent(left: IndependentFilePaneModel, right: IndependentFilePaneModel) -> IndependentFileTransferIntent? {
+        guard isCurrent(right), left.choice == .local, let transfer else { return nil }
+        if let directory, !right.directory.utf8.elementsEqual(directory.utf8) { return nil }
+        switch transfer {
+        case .upload:
+            return IndependentFileTransferIntent(from: left, to: right, includingAppended: true)
+        case .download:
+            let matches = path.map { path in
+                right.visibleEntries.filter { FilePath.join(right.directory, $0.name).utf8.elementsEqual(path.utf8) }
+            }
+            if let matches, matches.count != 1 { return nil }
+            return IndependentFileTransferIntent(from: right, to: left, entries: matches)
+        }
     }
 }
 

@@ -11,6 +11,7 @@ NAVIGATION = M14["NAVIGATION"]
 SHELLS = {
     "tab-order": ["local", "beta"],
     "peer-tab-order": ["peer", "remote-beta"],
+    "mcp-usage": ["peer"],
     "peer-batch": ["remote-beta"],
     "peer-download": ["remote-beta"],
     "peer-upload": ["remote-beta"],
@@ -66,7 +67,12 @@ def check(case, endpoints):
             handle.write(f'\n[[remotes]]\nalias = "restricted"\nurl = "{peer.url}"\ntoken = "{peer._token}"\n'
                          '[remotes.scope]\nallowed_hosts = ["poc"]\n')
     before = [(item.profile / "hosts.json").read_bytes() for item in (local, peer)]
-    if case in ("peer-upload", "peer-download"):
+    if case == "mcp-usage":
+        with M14["existing_session"](root, peer, True):
+            yield
+        # The persistent session was intentionally opened by the fixture.
+        assert not local.request("/sessions")
+    elif case in ("peer-upload", "peer-download"):
         with M14["observe"](root, [("preview", unchanged), ("copied", copied)]):
             yield
     elif case == "peer-batch":

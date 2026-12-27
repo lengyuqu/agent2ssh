@@ -1267,6 +1267,7 @@ private struct ExecutionBatchPane: View {
                         }
                         .disabled(!(model.canRunBatch) || (try? model.makeBatchRequest().strategy) != nil || (try? model.makeBatchRequest().changeId) != nil ||
                             model.selectedBatchTargets.contains { workspace.sharedHostRoute($0) == nil })
+                        .tint(model.paletteBatchAction == .background ? Color.accentColor : nil)
                         .accessibilityIdentifier("exec-batch-background")
                     }
                     if model.batchBusy { ProgressView().controlSize(.small) }

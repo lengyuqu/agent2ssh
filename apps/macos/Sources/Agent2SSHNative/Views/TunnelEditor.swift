@@ -121,6 +121,7 @@ struct TunnelEditor: View {
             HStack(spacing: 10) {
                 Text(L("主机")).font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
                 Picker("", selection: $host) {
+                    if host.isEmpty { Text(L("请选择主机")).tag("") }
                     ForEach(workspace.hosts) { item in
                         Text(item.name).tag(item.name)
                     }

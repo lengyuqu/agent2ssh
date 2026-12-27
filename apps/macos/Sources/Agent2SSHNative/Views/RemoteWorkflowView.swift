@@ -112,6 +112,7 @@ struct RemoteWorkflowView: View {
     var revealWindowForNavigation: () -> Void = {}
     @State private var page: Page = .terminal
     @State private var operationDetails: OperationDetailsDestination?
+    @State private var paletteForm: RemotePaletteForm?
     @State private var auditPrefill: AuditPrefill?
     @State private var binaryFiles = BinaryFileWindowCoordinator()
     @State private var orderedSFTP = OrderedSFTPBatchWindowCoordinator()
@@ -170,6 +171,9 @@ struct RemoteWorkflowView: View {
         .background(NativeAppColors.canvas)
         .modifier(FileDraftRecoveryPresentation(store: workspace.remoteEditors))
         .sheet(item: $operationDetails) { $0.view(in: workspace) }
+        .sheet(item: $paletteForm) { form in
+            form.view(workspace: workspace, layout: layout)
+        }
         .confirmationDialog(L("插入多行片段「\(workspace.pendingSnippet?.snippet.name ?? "")」？"),
                             isPresented: Binding(get: { workspace.pendingSnippet != nil },
                                                  set: { if !$0 { workspace.cancelSnippet() } }),
@@ -343,7 +347,8 @@ struct RemoteWorkflowView: View {
     private func navigatePalette(_ request: RemotePaletteRequest) {
         guard workflow.active === workspace, !workflow.busy, !workflow.needsReselection,
               workspace.isPresentedService, !navigationBlocked, !workspace.isCommandPaletteOpen,
-              operationDetails == nil, !workspace.broadcastPresented, !workspace.remoteSnippetsPresented,
+              operationDetails == nil, paletteForm == nil,
+              !workspace.broadcastPresented, !workspace.remoteSnippetsPresented,
               workspace.pendingSnippet == nil, ModuleNavigationInput.allowsNavigation() else { return }
         if let reason = request.availability(in: workspace).reason {
             workspace.noteAction(reason)
@@ -364,6 +369,8 @@ struct RemoteWorkflowView: View {
         case .host(.locate, let host):
             guard let route = host.route else { return }
             navigatingHosts = workspace.navigateToInspectedHost(host.alias, openTerminal: false, expectedRoute: route)
+        case .host(.remove, let host):
+            paletteForm = .removeHost(host, request.scope)
         case .host(.execute, let host), .host(.backgroundTask, let host):
             let target = SingleTarget.host(host.alias)
             if let model = workspace.execution.model, model.mode == .single, model.singleTarget == target {
@@ -399,14 +406,56 @@ struct RemoteWorkflowView: View {
             operationDetails = .file(host: host.alias, path: path)
         case .file(.read, let host, let path):
             binaryFiles.openFromPalette(host: host.alias, path: path, workspace: workspace)
+        case .file(.write, let host, let path):
+            binaryFiles.openFromPalette(.write, host: host.alias, path: path, workspace: workspace)
+        case .file(.list, let host, let path):
+            workspace.fileBrowser.openFromPalette(workspace, host: host.alias, path: path, transfer: nil)
+        case .file(.upload, let host, let path):
+            workspace.fileBrowser.openFromPalette(workspace, host: host.alias, path: path, transfer: .upload)
+        case .file(.download, let host, let path):
+            workspace.fileBrowser.openFromPalette(workspace, host: host.alias, path: path, transfer: .download)
         case .file(let action, let host, let path):
-            let operation: OrderedSFTPAction?
-            switch action {
-            case .properties: operation = .stat
-            case .advanced: operation = .checksum
-            case .batch, .read: operation = nil
+            let operation: OrderedSFTPAction? = switch action {
+            case .properties: .stat
+            case .advanced: .checksum
+            case .mkdir: .mkdir
+            case .rename: .rename
+            case .remove: .rm
+            case .rmdir: .rmdir
+            case .removeTree: .removeTree
+            case .batch, .list, .upload, .download, .read, .write: nil
             }
             orderedSFTP.openFromPalette(workspace: workspace, host: host.alias, operation: operation, path: path)
+        case .addHost:
+            paletteForm = .addHost(request.scope)
+        case .connection(let action, let host):
+            paletteForm = .connection(action, host, request.scope)
+        case .batch(let action, let host):
+            workspace.execution.openBatchFromPalette(action, host: host?.alias)
+        case .localExecution(let target):
+            if let model = workspace.execution.model, model.mode == .single, model.singleTarget == target {
+                workspace.execution.showWindow()
+            } else {
+                workspace.execution.launch(target: target)
+            }
+        case .risk(let host):
+            operationDetails = .risk(command: nil, host: host?.alias)
+        case .addTunnel(let host):
+            paletteForm = .addTunnel(host, request.scope)
+        case .tunnel(let operation, let rule):
+            paletteForm = .tunnel(operation, rule, request.scope)
+        case .snippetEditor(let operation, let snippet):
+            paletteForm = .snippet(operation, snippet, request.scope)
+        case .management(let destination):
+            openRemoteManagement(destination)
+        case .policy(let tab):
+            if openRemoteManagement(.review) { workspace.approvalPolicies.tab = tab }
+        case .auditExport:
+            paletteForm = .auditExport(request.scope)
+        case .monitor(let section):
+            paletteForm = .monitor(section, request.scope)
+        case .serviceRegistry(let action):
+            paletteForm = .registry(action, request.scope)
         case .playbooks(let section, let name):
             workspace.playbooks.openFromPalette(section, name: name, scope: request.scope)
         case .playbookRuns(let id):

@@ -51,6 +51,10 @@ struct IndependentFilesView: View {
             }
             .padding(10)
             Divider()
+            if let location = workspace.fileBrowser.paletteLocation {
+                paletteControls(location)
+                Divider()
+            }
             HSplitView {
                 IndependentFilePane(model: left, other: right, drag: drag, id: "independent-files-left")
                 IndependentFilePane(model: right, other: left, drag: drag, id: "independent-files-right")
@@ -67,6 +71,38 @@ struct IndependentFilesView: View {
             workspace.fileBrowser.refreshDestination(left)
             workspace.fileBrowser.refreshDestination(right)
         }
+    }
+
+    private func paletteControls(_ location: RemotePaletteFileLocation) -> some View {
+        HStack {
+            Text(location.target.alias).fontWeight(.medium)
+            if let path = location.path { Text(path).textSelection(.enabled) }
+            Spacer()
+            if let directory = location.directory {
+                Button(L("打开远端目录")) {
+                    guard location.isCurrent(right) else { return }
+                    right.navigate(to: directory)
+                }
+                .disabled(!location.isCurrent(right) || right.busy)
+                .accessibilityIdentifier("remote-mcp-file-locate")
+            }
+            if let transfer = location.transfer {
+                let from = transfer == .upload ? left : right
+                let to = transfer == .upload ? right : left
+                let intent = location.intent(left: left, right: right)
+                Button(transfer == .upload ? L("预览上传…") : L("预览下载…")) {
+                    guard let intent, location.isCurrent(right) else { return }
+                    Task { await from.previewTransfer(to: to, intent: intent) }
+                }
+                .disabled(intent == nil)
+                .accessibilityIdentifier(transfer == .upload ? "remote-mcp-upload-preview" : "remote-mcp-download-preview")
+            }
+            Button(L("关闭")) { workspace.fileBrowser.clearPaletteLocation() }
+                .accessibilityIdentifier("remote-mcp-file-close")
+        }
+        .padding(8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("remote-mcp-file-target")
     }
 
     private func transferButton(_ title: String, symbol: String, id: String,

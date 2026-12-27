@@ -143,6 +143,9 @@ if phase != "tab-order" && phase != "peer-scope" { usePeer() }
 switch phase {
 case "tab-order", "peer-tab-order":
     reorderTabs(peer: phase.hasPrefix("peer-"))
+case "mcp-usage":
+    tool("ssh_session_usage")
+    text("session-occupancy-count", is: "当前占用 1 个会话")
 case "mcp-connect":
     tool("ssh_connect poc-b")
     _ = wait("remote-mcp-connection-form")

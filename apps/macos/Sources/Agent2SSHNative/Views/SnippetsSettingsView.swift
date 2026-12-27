@@ -4,6 +4,8 @@ import SwiftUI
 /// and deleted; the terminal's own menu only inserts them.
 struct SnippetsSettingsView: View {
     let workspace: Workspace
+    var paletteAction: RemotePaletteRequest.SnippetAction?
+    var paletteSnippet: Snippet?
     @State private var draft: SnippetDraft?
     @State private var deletion: Snippet?
     @State private var deletionRevision: UUID?
@@ -21,6 +23,8 @@ struct SnippetsSettingsView: View {
                 Text(L("本地服务未提供片段存储，请先更新 daemon。"))
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("snippet-unsupported")
+            } else if let paletteAction {
+                paletteContent(paletteAction)
             } else if store.loading && !store.loaded {
                 ProgressView().controlSize(.small)
             } else if store.loaded && store.snippets.isEmpty {
@@ -68,11 +72,42 @@ struct SnippetsSettingsView: View {
         }
     }
 
+    @ViewBuilder private func paletteContent(_ action: RemotePaletteRequest.SnippetAction) -> some View {
+        if store.loading {
+            ProgressView().controlSize(.small)
+        } else if let snippet = paletteSnippet {
+            if store.snippets.filter({ $0.name == snippet.name }) == [snippet] {
+                Text(snippet.name).font(.headline)
+                    .accessibilityIdentifier("remote-mcp-snippet-target")
+                Text(SnippetInsertion.summary(snippet.command, limit: 120)).textSelection(.enabled)
+                if action == .delete {
+                    Button(L("删除…"), role: .destructive) {
+                        deletionRevision = store.bindingRevision
+                        deletion = snippet
+                    }
+                    .disabled(store.mutating || store.uncertain)
+                    .accessibilityIdentifier("remote-mcp-snippet-delete")
+                } else {
+                    Button(L("编辑")) { draft = SnippetDraft(snippet: snippet) }
+                        .disabled(workspace.recoveredSnippet != nil || store.mutating || store.uncertain)
+                        .accessibilityIdentifier("remote-mcp-snippet-edit")
+                }
+            } else {
+                Text(L("该命令片段已不存在。")).foregroundStyle(.orange)
+            }
+        } else if action == .save {
+            Button(L("新增片段…")) { draft = SnippetDraft() }
+                .disabled(workspace.recoveredSnippet != nil || store.mutating || store.uncertain)
+                .accessibilityIdentifier("remote-mcp-snippet-new")
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
             Text(L("命令片段")).font(.headline)
             Text(store.snippets.count.formatted()).font(.caption).foregroundStyle(.secondary)
             Spacer()
+            if paletteAction == nil {
             TextField(L("搜索名称、命令或说明"), text: Binding(get: { store.query },
                                                     set: { store.query = $0 }))
                 .textFieldStyle(.roundedBorder)
@@ -88,6 +123,7 @@ struct SnippetsSettingsView: View {
             }
             .disabled(!store.supported || workspace.recoveredSnippet != nil)
             .accessibilityIdentifier("snippet-new")
+            }
         }
     }
 
@@ -168,7 +204,9 @@ struct SnippetsSettingsView: View {
         let revision = deletionRevision
         deletion = nil
         deletionRevision = nil
-        guard let revision, revision == workspace.hostRevision else { return }
+        guard let revision, revision == workspace.hostRevision,
+              paletteAction == nil || (workspace.isPresentedService && !store.uncertain
+                  && store.snippets.filter({ $0.name == snippet.name }) == [snippet]) else { return }
         store.delete(snippet.name, expectedRevision: revision) { result in
             switch result {
             case .success(let removed):

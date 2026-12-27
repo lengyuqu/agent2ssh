@@ -103,7 +103,7 @@ struct OrderedSFTPBatchWindow: View {
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if !model.workspace.isPresentedService {
+            if !model.workspace.isPresentedService || !model.workspace.canUseIndependentFileTools {
                 Text(L("请在当前远程服务的终端文件面板操作。"))
                     .font(.callout).foregroundStyle(.orange)
             } else if !model.workspace.supportsShared(OrderedSFTPBatchModel.boundRoute) {
