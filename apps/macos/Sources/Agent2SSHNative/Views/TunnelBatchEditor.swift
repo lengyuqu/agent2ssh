@@ -26,7 +26,7 @@ struct TunnelBatchEditor: View {
                 Text(L("远程服务 · \(service)")).font(.caption).foregroundStyle(.secondary)
             }
             if model.stage == .editing {
-                Picker(L("主机"), selection: Binding(get: { model.host }, set: model.chooseHost)) {
+                Picker(L("主机"), selection: Binding(get: { model.host }, set: { model.chooseHost($0) })) {
                     ForEach(workspace.hosts) { Text($0.name).tag($0.name) }
                 }
                 .accessibilityIdentifier("tunnel-batch-host")
