@@ -512,12 +512,6 @@ enum RemotePaletteModel {
         [
             "ssh_load_tools": L("此工具只更改 MCP 客户端会话中加载的工具组。"),
             "ssh_events_subscribe": L("此工具维护 MCP 客户端会话的事件订阅和游标。"),
-            "ssh_config_export": L("登记服务的配置快照与团队配置导出使用不同格式。"),
-            "ssh_config_import": L("登记服务未提供团队配置包导入。"),
-            "ssh_config_import_preview": L("登记服务未提供团队配置包预览。"),
-            "ssh_sync_diff": L("SSH 配置同步需要从运行工具的主机读取 OpenSSH 配置。"),
-            "ssh_sync_export": L("SSH 配置同步需要在运行工具的主机写入 OpenSSH include。"),
-            "ssh_doctor": L("Doctor 检查运行工具的本机；登记服务请使用远程 daemon 诊断。"),
         ]
     }
 
@@ -691,6 +685,15 @@ enum RemotePaletteModel {
         case "ssh_approval_policies_list", "ssh_approval_check":
             guard argument == nil else { return unexpected }
             return (.policy(tool == "ssh_approval_check" ? .preview : .policies), nil)
+        case "ssh_config_export", "ssh_config_import", "ssh_config_import_preview":
+            return argument == nil ? (.management(.settings(.team)), nil) : unexpected
+        case "ssh_sync_diff", "ssh_sync_export":
+            return argument == nil ? (.management(.settings(.sshSync)), nil) : unexpected
+        case "ssh_doctor":
+            guard argument == nil || argument == workspace.remoteServiceName else {
+                return (.unavailable, L("请输入当前远程服务的完整别名。"))
+            }
+            return (.management(.settings(.doctor)), nil)
         case "ssh_webhook_config":
             return argument == nil ? (.management(.settings(.webhook)), nil) : unexpected
         case "ssh_redact_rule_list", "ssh_redact_rule_add", "ssh_redact_rule_update", "ssh_redact_rule_remove",

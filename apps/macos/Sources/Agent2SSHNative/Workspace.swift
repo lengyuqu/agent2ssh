@@ -568,6 +568,7 @@ final class Workspace {
                                            settingsAllowed: Bool, trustedTransport: Bool) {
         remoteServiceName = alias
         parentWorkflow = workflow
+        extendedSettingsProxy = hasSharedCapability("remote.workflow.extended_settings")
         remoteServiceSettingsAllowed = settingsAllowed
         remoteServiceSettingsTrusted = settingsAllowed && trustedTransport
         workflow.seedActiveForTest(self)
@@ -629,6 +630,7 @@ final class Workspace {
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
         workspace.remoteSessionUsageProxy = hostCapabilities.contains("remote.workflow.session_usage")
+        workspace.extendedSettingsProxy = hostCapabilities.contains("remote.workflow.extended_settings")
         workspace.remoteEventProxy = hostCapabilities.contains("remote.workflow.events")
         workspace.remoteContainerPTY = binding.containerTerminal == true
         workspace.remoteContainerProxy = hostCapabilities.contains("remote.workflow.container_actions")
@@ -731,7 +733,18 @@ final class Workspace {
         }
     }
 
+    private var extendedSettingsProxy = false
     private var remoteServiceSettingsAllowed = false
+
+    private var extendedSettingsNegotiated: Bool {
+        remoteServiceSettingsTrusted && extendedSettingsProxy &&
+            daemonHealth?.supports("remote.workflow.extended_settings") == true
+    }
+
+    var supportsExtendedSettings: Bool {
+        remoteServiceSettingsAvailable && isPresentedService && extendedSettingsNegotiated
+    }
+
     private(set) var remoteServiceSettingsTrusted = false
 
     var remoteServiceSettingsAvailable: Bool {
@@ -747,7 +760,11 @@ final class Workspace {
         // The stores belong to this Workspace. A service switch stops this
         // workspace and invalidates its drafts, confirmations and replays.
         let capabilities = Set(health.capabilities ?? [])
-        configSync.bind(self, revision: settingsRevision, capabilities: capabilities.intersection(["config.snapshots"]))
+        let allowedConfig: Set<String> = extendedSettingsNegotiated
+            ? ["config.snapshots", "config.templates", "remote.workflow.extended_settings"]
+            : ["config.snapshots"]
+        configSync.bind(self, revision: settingsRevision, capabilities: capabilities.intersection(allowedConfig))
+        configureRemoteCredentials(health: health)
         webdav.bind(self, revision: trustedRevision, capabilities: capabilities, requiresExpectedTarget: true)
         recordings.bind(self, revision: trustedRevision)
         rules.bind(self, revision: settingsRevision, capabilities: capabilities)
