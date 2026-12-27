@@ -88,6 +88,8 @@ internal static class ManagedCopyTests
             [1] = ManagedConflictChoice.Replace
         };
         var confirmed = await ManagedFilePlanner.ConfirmAsync(api, draft, choices, ct);
+        Check(confirmed.Files.Select(file => file.Id).SequenceEqual(draft.Preview.Steps.Where(row => row.Entry.Regular).Select(row => row.Id)),
+            "confirmation preserves the frozen preview ids");
         var keep = confirmed.Files[0].Request;
         var replace = confirmed.Files[1].Request;
         Check(!keep.Replace && keep.ExpectedRoutes!.Length == 1 && keep.Path == "/src/tree/same.txt" &&
