@@ -49,13 +49,13 @@ internal sealed partial class DaemonClient
 
 internal static class LocalEnvironmentEditorApi
 {
-    private static readonly JsonSerializerOptions Json = new(DaemonClient.ReviewJson)
+    internal static readonly JsonSerializerOptions EditorJson = new(DaemonClient.ReviewJson)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
     private sealed record Reply(bool Ok, LocalEnvironmentSnapshot? Snapshot, string? Code, string? Message);
-    internal static string SerializeEdit(LocalEnvironmentEdit edit) => JsonSerializer.Serialize(edit, Json);
+    internal static string SerializeEdit(LocalEnvironmentEdit edit) => JsonSerializer.Serialize(edit, EditorJson);
 
     internal static async Task<LocalEnvironmentSnapshot> Edit(LocalEnvironmentEditorProfile profile,
         LocalEnvironmentEdit edit, CancellationToken ct)
@@ -99,7 +99,7 @@ internal static class LocalEnvironmentEditorApi
         }
         if (process.ExitCode != 0)
             throw new IOException($"本机环境 CLI 返回退出码 {process.ExitCode}。");
-        var reply = JsonSerializer.Deserialize<Reply>(await output.ConfigureAwait(false), Json);
+        var reply = JsonSerializer.Deserialize<Reply>(await output.ConfigureAwait(false), EditorJson);
         if (reply is { Ok: true, Snapshot: { } snapshot }) return snapshot;
         if (reply is { Ok: false, Code: { } code })
             throw new LocalEnvironmentEditException(code, reply.Message ?? "包内 CLI 拒绝了请求。");
