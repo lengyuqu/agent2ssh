@@ -5010,3 +5010,12 @@
 "已安装版本：%@（构建 %@）" = "Installed version: %@ (build %@)";
 "源码提交" = "Source commit";
 "%@（含本地修改）" = "%@ (with local changes)";
+
+"主机排序" = "Sort Hosts";
+"默认顺序" = "Default Order";
+"别名升序" = "Alias (Ascending)";
+"别名降序" = "Alias (Descending)";
+"地址升序" = "Address (Ascending)";
+"地址降序" = "Address (Descending)";
+"连接状态升序" = "Connection Status (Ascending)";
+"连接状态降序" = "Connection Status (Descending)";

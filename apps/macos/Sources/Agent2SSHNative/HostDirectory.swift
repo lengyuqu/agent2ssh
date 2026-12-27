@@ -11,7 +11,8 @@ struct HostDirectory {
     var matches: [Host] { sections.flatMap(\.hosts) }
 
     init(hosts: [Host], groups: [HostGroup], query: String,
-         attributeFilter: HostAttributeFilter = HostAttributeFilter()) {
+         attributeFilter: HostAttributeFilter = HostAttributeFilter(),
+         sortOrder: HostSortOrder = .defaultOrder, retainedHosts: Set<String>? = nil) {
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         let buckets = Dictionary(grouping: hosts) { $0.group ?? "default" }
         let missing = buckets.keys.filter { key in !groups.contains { $0.id == key } }.sorted()
@@ -26,7 +27,8 @@ struct HostDirectory {
                 }
             }
             guard !members.isEmpty else { return nil }
-            return HostSection(id: id, title: title, hosts: members)
+            return HostSection(id: id, title: title,
+                               hosts: sortOrder.sorted(members, retainedHosts: retainedHosts))
         }
     }
 
@@ -38,6 +40,13 @@ struct HostDirectory {
         let items = matches
         guard let index = items.firstIndex(where: { $0.name == selection }) else { return items.first?.name }
         return items[min(max(0, index + offset), items.count - 1)].name
+    }
+
+    /// A Shift selection is limited to the current members of one section.
+    static func range(from anchor: String, through host: String, in section: [Host]) -> [String]? {
+        guard let from = section.firstIndex(where: { $0.name == anchor }),
+              let to = section.firstIndex(where: { $0.name == host }) else { return nil }
+        return section[min(from, to)...max(from, to)].map(\.name)
     }
 
     static func hasSearch(_ query: String) -> Bool {
