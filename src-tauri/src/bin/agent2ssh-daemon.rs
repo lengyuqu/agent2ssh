@@ -418,6 +418,7 @@ struct AppState {
     /// Live interactive terminals addressable by authenticated broadcast calls.
     /// Entries exist only for the lifetime of their owning WebSocket.
     terminal_inputs: Arc<Mutex<HashMap<Uuid, TerminalEndpoint>>>,
+    file_links: Arc<Mutex<HashMap<Uuid, remote_workflow::file_link::Link>>>,
     /// T2-15: Shutdown token for propagating graceful shutdown to WS handlers.
     shutdown: agent2ssh::ws_drain::ShutdownToken,
     /// T2-15: Registry for draining active WS connections on shutdown.
@@ -1789,7 +1790,7 @@ async fn health() -> Json<serde_json::Value> {
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
                          "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.client_stream_recovery", "sftp.terminal.resume", "sftp.terminal.large_download", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.managed_exchange_tree", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error", "sftp.terminal.editor", "sftp.batch.bound_route",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
-                         "playbooks.dry_run_expected", "redact.clipboard", "sftp.terminal.directory_copy", "sftp.terminal.client_directory",
+                         "playbooks.dry_run_expected", "redact.clipboard", "sftp.terminal.directory_copy", "sftp.terminal.client_directory", "sftp.browser.attach",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "containers.capture-target", "integrations.mcp",
                          "integrations.skills", "cli.path",
@@ -9903,6 +9904,7 @@ async fn main() -> anyhow::Result<()> {
         limiter: Arc::new(Mutex::new(ExecutionLimiter::new(limits))),
         session_input_buffers: Arc::new(Mutex::new(HashMap::new())),
         terminal_inputs: Arc::new(Mutex::new(HashMap::new())),
+        file_links: Default::default(),
         shutdown,
         drain_registry: agent2ssh::ws_drain::DrainRegistry::new(),
         prompt_waiter,
@@ -10258,6 +10260,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/daemons", get(list_daemons))
         .route("/daemons/view", get(daemons_view))
         .route("/daemons/{alias}/exec", post(proxy_exec))
+        .route(
+            "/remote-service/sftp-attachment",
+            get(remote_workflow::file_link::attach),
+        )
+        .route(
+            "/remote-workflow/{alias}/{registry}/{instance}/sftp-attachment",
+            get(remote_workflow::terminal),
+        )
         .route("/remote-workflow/bind", post(remote_workflow::bind))
         .route("/remote-workflow/access", get(remote_workflow::access))
         .route(
@@ -11027,6 +11037,7 @@ mod tests {
             limiter: Arc::new(tokio::sync::Mutex::new(ExecutionLimiter::new(config))),
             session_input_buffers: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             terminal_inputs: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            file_links: Default::default(),
             shutdown: agent2ssh::ws_drain::ShutdownToken::new(),
             drain_registry: agent2ssh::ws_drain::DrainRegistry::new(),
             prompt_waiter: agent2ssh::prompt_waiter::PromptWaiter::new(),

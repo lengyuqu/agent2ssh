@@ -1456,6 +1456,15 @@ pub(super) async fn attachment(
     auth: &AuthContext,
     id: Uuid,
 ) -> Result<Arc<Attachment>, Failure> {
+    if let Some(link) = s
+        .file_links
+        .lock()
+        .await
+        .get(&id)
+        .filter(|item| item.principal == auth.principal)
+    {
+        return Ok(link.files.clone());
+    }
     s.terminal_inputs
         .lock()
         .await
