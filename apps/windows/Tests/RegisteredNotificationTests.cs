@@ -16,7 +16,8 @@ internal static class RegisteredNotificationTests
         const string privateMarker = "notice-private-fixture";
         var approval = RegisteredActivityEvent.Parse($$"""
             {"id":"{{eventId:D}}","event_type":"approval_requested","timestamp":"{{now:O}}",
-             "data":{"id":"{{requestId:D}}","host":"host","command":"{{privateMarker}}","reason":"{{privateMarker}}"}}
+             "data":{"id":"{{requestId:D}}","host":"host","command":"{{privateMarker}}","reason":"{{privateMarker}}"}
+            }
             """)!;
         var route = RegisteredNotification.From(source, selection, approval)!;
         Check(route.Key.Id == requestId && route.Key.Kind == RegisteredNotificationKind.Approval, "Approval route uses data.id.");
