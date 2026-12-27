@@ -240,6 +240,7 @@ internal sealed partial class RegisteredManagementWindow : Window
         {
             if (await navigate(target.Connection, tool, arguments) is { } error)
                 throw new InvalidOperationException(error);
+            if (NavigationCurrent(target.Connection)) status.Text = $"已定位登记服务「{target.Connection.Alias}」。";
             return;
         }
         var args = RegisteredManagementModel.Arguments(arguments);

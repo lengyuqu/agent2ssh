@@ -133,6 +133,7 @@ internal sealed class RegisteredCredentialsWindow : Window
     internal async Task<string?> OpenAsync(RegisteredConnectionBinding binding, string tool, string arguments)
     {
         if (closed || Busy || HasUnknown) return "登记凭据窗口正在处理操作或仍有结果待核对。";
+        if (HasDraft) return "登记凭据窗口有未提交的输入，请先处理或清空。";
         return await Run(async ct =>
         {
             bool openPrompts = RegisteredCredentialsModel.OpenPrompts(tool, arguments);

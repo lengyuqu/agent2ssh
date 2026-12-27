@@ -441,7 +441,7 @@ public sealed partial class MainWindow
             open.Text = existing ? "返回终端" : "打开终端";
             open.IsEnabled = existing || CanOpenNewTerminal();
             newTab.IsEnabled = CanOpenNewTerminal();
-            right.IsEnabled = below.IsEnabled = newTab.IsEnabled && currentPane != null;
+            right.IsEnabled = below.IsEnabled = newTab.IsEnabled && currentPane is { IsLocal: true };
             tunnel.IsEnabled = TunnelCapable && !tunnelBusy;
             execute.IsEnabled = ExecutionCapable;
             trust.IsEnabled = original != null && original == client && original.Endpoint.IsLoopback &&

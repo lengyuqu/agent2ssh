@@ -61,6 +61,7 @@ Wait-Until {
 B16-Click Activity
 Wait-Until { (Label RegisteredActivityStatus) -like "*$peerAlias*" -and (Label RegisteredActivityEventStatus) -like '*事件流在线*' } 'Management did not subscribe to peer events' 25
 B16-CheckSelection
+& "$PSScriptRoot/review-b18-links.ps1"
 Close-Tool RegisteredActivityService
 Pass 'Bound activity reads and keys remain on the chosen service'
 
