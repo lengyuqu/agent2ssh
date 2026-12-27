@@ -111,8 +111,10 @@ func button(_ id: String) {
               (attribute(candidate, kAXEnabledAttribute) as? Bool) != false else { return nil }
         return candidate
     }
-    if id.hasPrefix("audit-quick-terminal-"),
-       AXUIElementPerformAction(element, kAXPressAction as CFString) == .success { return }
+    if id.hasPrefix("audit-quick-terminal-") || id.hasPrefix("remote-workflow-") {
+        let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+        if result == .success || result == .cannotComplete { return }
+    }
     click(element)
 }
 
