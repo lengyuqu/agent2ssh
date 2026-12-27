@@ -2053,8 +2053,19 @@
                 </Button>
             </Grid>
             <StackPanel Grid.Row="1" Spacing="4">
-                <TextBox x:Name="Search" PlaceholderText="搜索主机、分组或标签" TextChanged="FilterHosts"
-                         PreviewKeyDown="HostSearchKey" AutomationProperties.Name="搜索主机"/>
+                <Grid ColumnSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="Search" PlaceholderText="搜索主机、分组或标签" TextChanged="FilterHosts"
+                             PreviewKeyDown="HostSearchKey" AutomationProperties.Name="搜索主机"/>
+                    <Button Grid.Column="1" x:Name="HostSortButton" Width="34" Padding="0" VerticalAlignment="Stretch"
+                            Click="ShowHostSort" Loaded="BindHostSortRefresh" Unloaded="UnbindHostSortRefresh"
+                            AutomationProperties.Name="主机排序" AutomationProperties.AutomationId="HostSortButton">
+                        <FontIcon Glyph="&#xE8CB;" FontSize="16"/>
+                    </Button>
+                </Grid>
                 <StackPanel Orientation="Horizontal" Spacing="4">
                     <Button x:Name="HostFilterButton" Content="筛选" Padding="4,3" Click="ShowHostFilters"
                             AutomationProperties.AutomationId="HostFilterButton"/>

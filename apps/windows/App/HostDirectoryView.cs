@@ -1,8 +1,33 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace Agent2SSHNative;
+
+internal enum HostSortOrder
+{
+    Default, AliasAscending, AliasDescending, AddressAscending, AddressDescending, StatusAscending, StatusDescending
+}
+
+internal static class HostSortOrders
+{
+    internal static bool UsesStatus(this HostSortOrder order) =>
+        order is HostSortOrder.StatusAscending or HostSortOrder.StatusDescending;
+
+    internal static string Title(this HostSortOrder order) => order switch
+    {
+        HostSortOrder.AliasAscending => "别名升序",
+        HostSortOrder.AliasDescending => "别名降序",
+        HostSortOrder.AddressAscending => "地址升序",
+        HostSortOrder.AddressDescending => "地址降序",
+        HostSortOrder.StatusAscending => "保持连接状态升序",
+        HostSortOrder.StatusDescending => "保持连接状态降序",
+        _ => "默认顺序"
+    };
+
+    internal static bool IsKept(Retained connection) => connection.Connected || connection.Reconnecting;
+}
 
 internal enum HostAttribute { Env, Role, Owner, Tags }
 
@@ -95,9 +120,18 @@ internal sealed record HostDirectoryView(HostSidebarGroup[] Groups, int MatchCou
         !string.IsNullOrWhiteSpace(query) || filter.ActiveCount > 0;
 
     internal static HostDirectoryView Build(HostEntry[] hosts, Func<string, string> groupName, Func<string, int> groupOrder,
-        string query, HostAttributeFilter filter, IReadOnlyDictionary<string, bool> collapsedGroups, string? locatedHost)
+        string query, HostAttributeFilter filter, IReadOnlyDictionary<string, bool> collapsedGroups, string? locatedHost,
+        HostSortOrder sortOrder = HostSortOrder.Default, ILookup<string, Retained>? connections = null)
     {
         bool filtering = IsFiltering(query, filter);
+        var culture = CultureInfo.CurrentCulture.CompareInfo;
+        var natural = Comparer<string>.Create((left, right) =>
+            culture.Compare(left, right, CompareOptions.IgnoreCase | CompareOptions.NumericOrdering));
+        var aliases = Comparer<string>.Create((left, right) =>
+        {
+            int comparison = natural.Compare(left, right);
+            return comparison == 0 ? string.CompareOrdinal(left, right) : comparison;
+        });
         var matches = hosts.Where(host => host.Matches(query, groupName(host.Group)) && filter.Matches(host)).ToArray();
         var located = hosts.FirstOrDefault(host => host.Name == locatedHost);
         var rows = located != null && !matches.Contains(located) ? matches.Append(located) : matches;
@@ -106,10 +140,29 @@ internal sealed record HostDirectoryView(HostSidebarGroup[] Groups, int MatchCou
             .ThenBy(group => groupName(group.Key), StringComparer.CurrentCulture)
             .ThenBy(group => group.Key, StringComparer.Ordinal)
             .Select(group => new HostSidebarGroup(group.Key, groupName(group.Key),
-                group.OrderBy(host => host.Name, StringComparer.CurrentCulture).ToArray(),
+                SortGroup(group, sortOrder, natural, aliases, connections).ToArray(),
                 filtering || !collapsedGroups.GetValueOrDefault(group.Key) || group.Any(host => host.Name == locatedHost)))
             .ToArray();
         return new HostDirectoryView(groups, matches.Length);
+    }
+
+    private static IEnumerable<HostEntry> SortGroup(IEnumerable<HostEntry> group, HostSortOrder order,
+        IComparer<string> natural, IComparer<string> aliases, ILookup<string, Retained>? connections) => order switch
+    {
+        HostSortOrder.AliasAscending => group.OrderBy(host => host.Name, aliases),
+        HostSortOrder.AliasDescending => group.OrderByDescending(host => host.Name, aliases),
+        HostSortOrder.AddressAscending => group.OrderBy(host => host.Address, natural).ThenBy(host => host.Name, aliases),
+        HostSortOrder.AddressDescending => group.OrderByDescending(host => host.Address, natural).ThenBy(host => host.Name, aliases),
+        HostSortOrder.StatusAscending or HostSortOrder.StatusDescending when connections is { Count: > 0 } =>
+            group.OrderBy(host => RetentionRank(connections[host.Name].FirstOrDefault(), order))
+                .ThenBy(host => host.Name, aliases),
+        _ => group.OrderBy(host => host.Name, StringComparer.CurrentCulture)
+    };
+
+    private static int RetentionRank(Retained? connection, HostSortOrder order)
+    {
+        if (connection == null) return 2; // Unknown follows the known states in either direction.
+        return HostSortOrders.IsKept(connection) == (order == HostSortOrder.StatusDescending) ? 0 : 1;
     }
 
     internal static string[] HiddenSelection(IEnumerable<string> selected, IEnumerable<HostEntry> visible)

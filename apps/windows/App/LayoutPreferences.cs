@@ -166,6 +166,9 @@ internal sealed class LayoutPreferences
 
     public HashSet<HostAttribute> HostDisplayFields { get; set; } = new();
 
+    [JsonConverter(typeof(HostSortOrderConverter))]
+    public HostSortOrder HostSidebarSortOrder { get; set; }
+
     [JsonIgnore] internal bool Recovered { get; set; }
     [JsonIgnore] internal string? Notice { get; set; }
 
@@ -226,6 +229,21 @@ internal sealed class LayoutPreferences
         Compact.Clamp();
         Focus.Clamp();
     }
+}
+
+internal sealed class HostSortOrderConverter : JsonConverter<HostSortOrder>
+{
+    public override HostSortOrder Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String && reader.GetString() is { } name &&
+            Enum.TryParse<HostSortOrder>(name, out var order) && Enum.IsDefined(order) && name == order.ToString())
+            return order;
+        reader.Skip();
+        return HostSortOrder.Default;
+    }
+
+    public override void Write(Utf8JsonWriter writer, HostSortOrder value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value.ToString());
 }
 
 /// <summary>
