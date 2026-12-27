@@ -51,6 +51,11 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
     internal bool HasDraft => editing && dirty;
     internal bool HasUnconfirmedWrite => writing || unconfirmed != null;
 
+    internal void RefreshOwnerState()
+    {
+        if (!closed) Paint();
+    }
+
     internal LocalEnvironmentEditorWindow(MainWindow owner)
     {
         this.owner = owner;

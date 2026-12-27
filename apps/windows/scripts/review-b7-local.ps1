@@ -180,9 +180,18 @@ function Selection-Item($scope, [string]$pattern) {
     }
 }
 function Select-Combo($scope, [string]$id, [string]$pattern) {
-    Until { Enabled $scope $id } "Missing combo $id"
-    $combo = Find $scope $id
-    $expanded = $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $ready = @{}
+    Until {
+        $comboNode = Find $scope $id
+        $expand = $null
+        if (!$comboNode -or !$comboNode.Current.IsEnabled -or $comboNode.Current.IsOffscreen -or
+            !$comboNode.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) { return $false }
+        $ready.node = $comboNode
+        $ready.pattern = $expand
+        return $true
+    } "Missing combo $id"
+    $combo = $ready.node
+    $expanded = $ready.pattern
     $expanded.Expand()
     Until { (Selection-Item $combo $pattern) -or (Selection-Item $scope $pattern) } "Missing combo item $pattern in $id"
     $item = Selection-Item $combo $pattern

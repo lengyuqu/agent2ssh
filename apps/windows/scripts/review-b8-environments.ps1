@@ -327,6 +327,7 @@ token = "$($peer.token)"
         [void][EnvironmentReviewWindow]::PostMessage([IntPtr]$main.Current.NativeWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
         Await { (Ui $main ExitSummaryText).Current.Name -like "*登记服务*$aliasName*执行环境*" } 'Exit summary did not identify the service owning the draft.'
         Dialog '取消' $main
+        Await { !(Ui $main ExitSummaryText) -and (Ui $editor ($envId + 'Save')).Current.IsEnabled } 'Cancelling exit did not restore environment editing.'
         Check ((Field Description).Current.Value -ceq 'persisted peer change') 'Cancelling main-window exit discarded the remote draft.'
         Preview
         Dialog '确认保存'
