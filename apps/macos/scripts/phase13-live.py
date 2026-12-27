@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Real native host references and remote palette using disposable SSH services."""
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import runpy
+import shutil
+
+FIXTURE = runpy.run_path(str(Path(__file__).resolve().with_name("phase12-live.py")))
+
+
+def setup(case, endpoints):
+    local, beta, peer, remote_beta = endpoints
+    for owner, other in [(local, beta), (peer, remote_beta)]:
+        config = owner.profile / "hosts.json"
+        hosts = json.loads(config.read_text())
+        if "proxy" in case:
+            proxy = hosts["proxies"][0]
+            hosts["proxies"].append(proxy | {"id": "different", "port": 9912})
+            hosts["hosts"][0]["proxy_id"] = "different"
+            hosts["hosts"][1]["proxy_id"] = proxy["id"]
+            for n in range(1, 7):
+                hosts["hosts"].append(hosts["hosts"][1] | {"name": f"z{n}"})
+        if "key" in case:
+            keys = owner.profile / "keys"
+            keys.mkdir(mode=0o700, exist_ok=True)
+            for suffix in ["", ".pub"]:
+                shutil.copy2(other.root / ("client" + suffix), keys / ("fixture-key" + suffix))
+            hosts["hosts"][1]["key_path"] = str(keys / "fixture-key")
+        config.write_text(json.dumps(hosts))
+
+
+@contextmanager
+def check(case, endpoints):
+    local, _, peer, _ = endpoints
+    root = local.root.parent
+    service = peer if case.startswith("remote-") else local
+    if "tunnel" in case:
+        for host, port in [("poc", 8123), ("poc-b", 8123), ("poc-b", 8124)]:
+            service.request("/forwards", {"host": host, "direction": "local", "bind_port": 0,
+                                          "target_host": "127.0.0.1", "target_port": port})
+        rows = service.request("/forwards")
+        assert len(rows) == 3
+        (root / "rules.json").write_text(json.dumps(rows))
+    if case == "state":
+        local.request("/connections/poc/connect", {})
+        peer.request("/connections/poc-b/connect", {})
+        assert {row["host"] for row in peer.request("/connections") if row["connected"]} == {"poc-b"}
+        assert {row["host"] for row in local.request("/connections") if row["connected"]} == {"poc"}
+    if case == "snippet":
+        peer.request("/snippets", {"name": "fetch-demo", "command": "echo SHOULD_NOT_RUN >> events"})
+    before = [service.request("/forwards") for service in (local, peer)]
+    configs = [(endpoint.profile / "hosts.json").read_bytes() for endpoint in (local, peer)]
+    yield
+    assert before == [service.request("/forwards") for service in (local, peer)]
+    assert configs == [(endpoint.profile / "hosts.json").read_bytes() for endpoint in (local, peer)]
+    print("PASS unchanged host configuration and tunnel rules", case, flush=True)
+
+
+if __name__ == "__main__":
+    FIXTURE["main"](suite="phase13", setup=setup, check=check)
