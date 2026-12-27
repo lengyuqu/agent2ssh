@@ -12,6 +12,7 @@ param(
     [Parameter(Mandatory)][string]$Package,
     [string]$OutputDirectory,
     [switch]$FixtureOnly,
+    [switch]$B19Operations,
     [string]$DockerPath = 'docker.exe'
 )
 
@@ -291,6 +292,20 @@ try {
     }
     Check (@($response)[0].host -ceq $hostAlias -and @($response)[0].reachable) 'Bound SSH ping failed.'
     Pass 'Real dual-daemon bind, execution preview and SSH ping preserved the exact spaced alias.'
+    if ($B19Operations) {
+        $execution = Api $broker "$primaryPath/exec" POST @{
+            host = $hostAlias; expected_route = $route; command = 'printf B19-fixture-exec'; timeout_secs = 10
+            request_id = [Guid]::NewGuid().ToString('D')
+        }
+        Check ($execution.host -ceq $hostAlias -and $execution.stdout -ceq 'B19-fixture-exec' -and $execution.exit_code -eq 0) `
+            'Bound execution returned another target or result.'
+        $encodedHost = [Uri]::EscapeDataString($hostAlias)
+        $audit = Api $broker "$primaryPath/audit?host=$encodedHost&limit=100"
+        $approvals = Api $broker "$primaryPath/approvals" -raw
+        Check (($audit | ConvertTo-Json -Depth 12 -Compress) -match 'B19-fixture-exec' -and
+            [int]$approvals.StatusCode -eq 200 -and $approvals.Content -match '^\s*\[') 'Default review reads did not return the selected service.'
+        Pass 'Real bound command receipt, matching host-filtered audit and approval inventory.'
+    }
 
     $start = Api $broker "$primaryPath/tasks" POST @{
         host = $hostAlias; expected_route = $route; command = 'printf b16-task'; timeout_secs = 15; force = $false
@@ -383,6 +398,59 @@ try {
         Click Read
         $null = Await { (Text-Value Output) -match [regex]::Escape($digest) } 'Explicit WinUI read did not verify the actual peer file.'
         Pass 'WinUI scoped refusal, unknown alias, exact prefill and an explicit peer read were exercised.'
+        if ($B19Operations) {
+            $uiFile = "$file WinUI"
+            Click Back
+            function Pick-Confirmation([string]$name) {
+                $element = [Windows.Automation.AutomationElement]
+                $condition = [Windows.Automation.AndCondition]::new(
+                    [Windows.Automation.PropertyCondition]::new($element::NameProperty, $name),
+                    [Windows.Automation.PropertyCondition]::new($element::IsInvokePatternAvailableProperty, $true))
+                Activate-Control (Await {
+                    Windows | ForEach-Object { $_.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition) } |
+                        Select-Object -First 1
+                } "Palette confirmation '$name' unavailable.")
+            }
+            Pick-Confirmation '舍弃草稿'
+            Set-Text Query ">ssh_exec $hostAlias"
+            Click Open
+            $null = Await { (Read-Label Target) -like '*· ssh_exec' } 'Missing exact execution form.'
+            Check ((Text-Value Command) -eq '' -and (Mutation-Count) -eq $before) 'Opening the execution form dispatched work.'
+            Set-Text Command 'printf B19-WinUI-exec'
+            Click Preview
+            $null = Await { (Text-Value Output) -match 'overall_risk' } 'Missing execution preview.'
+            Check ((Mutation-Count) -eq $before) 'Preview dispatched the command.'
+            Click Submit
+            Pick-Confirmation '取消'
+            $null = Await { (Control Submit).Current.IsEnabled } 'Canceled execution did not restore the form.'
+            Check ((Mutation-Count) -eq $before) 'Cancelling execution dispatched work.'
+            Click Submit
+            Pick-Confirmation '确认'
+            $null = Await { (Text-Value Output) -match '"stdout"\s*:\s*"B19-WinUI-exec"' } 'Missing real execution result.'
+            $null = Await { (Control Back).Current.IsEnabled } 'Execution did not settle.'
+            Check ((Mutation-Count) -eq ($before + 1)) 'Execution was submitted more than once.'
+            Click Back
+            Set-Text Query ">ssh_sftp_write $hostAlias $uiFile"
+            Click Open
+            $null = Await { (Text-Value Path) -ceq $uiFile } 'Missing exact SFTP write form.'
+            Set-Text Base64 $payload
+            Click Submit
+            Pick-Confirmation '确认'
+            $null = Await { (Text-Value Output) -match '"verified"\s*:\s*true' } 'Missing verified SFTP write receipt.'
+            $uiReadRequest = $readRequest.Clone()
+            $uiReadRequest.path = $uiFile
+            $uiRead = Api $broker "$primaryPath/sftp/read" POST $uiReadRequest
+            Check ($uiRead.path -ceq $uiFile -and $uiRead.content_base64 -ceq $payload -and
+                (Mutation-Count) -eq ($before + 2)) 'Confirmed SFTP write did not match its one dispatch and peer bytes.'
+            $before += 2
+            Pass 'WinUI explicit command preview, cancel, confirmed command, and confirmed SFTP create returned real peer receipts.'
+            Evidence 'b19-ui-actions' @{
+                readback_path_matches = $uiRead.path -ceq $uiFile
+                readback_sha256 = $uiRead.sha256
+                expected_mutations = 2
+                preflight_mutations = 0
+            }
+        }
     }
     $after = Mutation-Count
     Check ($before -eq $after) 'Navigation issued an unexpected write or command.'

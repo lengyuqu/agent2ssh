@@ -17,6 +17,7 @@ test.GetAwaiter().GetResult();
 static async Task Verify(string[] args)
 {
     RegisteredFilesTests.Verify();
+    RegisteredOperationsTests.Verify();
     Pass("pure binding, ordered batch, and client stream tests");
     string tools = args[0], input = args[1], output = args[2], remoteRoot = args[3];
     using var ct = new CancellationTokenSource(TimeSpan.FromMinutes(5));
@@ -117,11 +118,13 @@ static async Task Verify(string[] args)
         "cancelled files were not published");
 
     string[] paths = [RegisteredFilesPath.Join(remoteDir, "2.bin"), RegisteredFilesPath.Join(remoteDir, "0.bin")];
-    var batch = RegisteredBatchRequest.Build(target, paths, "stat", _ => false);
+    var batch = RegisteredBatchRequest.Build(target, [(paths[0], "stat"), (paths[1], "checksum")], _ => false);
     queue.SubmitBatch(source, target, batch);
     await Idle();
-    Check(queue.Batch?.Report is { Finished: true, Successful: 2 } && queue.Batch.Request.Items.Select(row => row.Path).SequenceEqual(paths),
-        "live registered ordered stat batch · " + queue.Batch?.Message);
+    Check(queue.Batch?.Report is { Finished: true, Successful: 2 } report &&
+        report.Results.Select(row => row.Operation).SequenceEqual(["stat", "file"]) &&
+        queue.Batch.Request.Items.Select(row => row.Path).SequenceEqual(paths),
+        "live registered ordered stat and checksum batch · " + queue.Batch?.Message);
     await queue.QueryBatch();
     Check(queue.Batch?.Report?.BatchId == batch.BatchId && !queue.HasUnknown, "GET rereads same ordered batch receipt");
 

@@ -173,6 +173,7 @@ internal sealed partial class RegisteredPaletteWindow : Window
         try
         {
             var target = RegisteredPaletteModel.OperationTarget(tool, raw);
+            if (tool == "ssh_exec" && expectedRoute == null) throw new DaemonInstanceChangedException();
             if (tool == "ssh_forward_control")
             {
                 if (expectedRule == null || expectedRule.Id.ToString("D") != target.Object || expectedRoute == null)
