@@ -242,17 +242,64 @@ struct TerminalFilesView: View {
             workspace.hosts.contains { $0.name == session.host && session.matches($0) }
     }
 
-    private func prepareBatch() {
-        guard canUseSharedFiles, files.remote.settled, let revision = workspace.hostRevision,
-              let route = workspace.sharedHostRoute(session.host) else { return }
-        let entries = files.remote.selected
-        guard !entries.isEmpty, entries.count <= 32 else { return }
-        let selection = BatchFileSelection(route: route, revision: revision,
-            directory: files.remote.path, entries: entries)
-        workspace.sharedFiles.openBatch(workspace: workspace, selection: selection) { [weak session] in
-            guard let session, session.canUseFiles else { return }
-            session.files.navigate(.remote, session.files.remote.path)
+    private var canOpenSelectedBatch: Bool {
+        if workspace.remoteServiceName != nil {
+            return workspace.isPresentedService && workspace.canUseIndependentFileTools &&
+                workspace.supportsShared(OrderedSFTPBatchModel.boundRoute)
         }
+        return workspace.supportsShared("sftp.batch")
+    }
+
+    private var canUseBackgroundTransfers: Bool {
+        if workspace.remoteServiceName != nil { return BackgroundFileTransfers.available(workspace) }
+        return workspace.supportsShared("sftp.managed_transfers")
+    }
+
+    private var parallelPreference: Binding<Bool> {
+        if workspace.remoteServiceName == nil { return $parallelTransfers }
+        return Bindable(workspace.backgroundFileTransfers).parallel
+    }
+
+    private func prepareBatch() {
+        guard canOpenSelectedBatch, canUseSharedFiles, files.remote.settled,
+              let revision = workspace.hostRevision, let route = workspace.sharedHostRoute(session.host) else { return }
+        let entries = files.remote.selected
+        guard !entries.isEmpty, entries.count <= OrderedSFTPRequest.itemLimit else { return }
+        let directory = files.remote.path
+        let refresh: () -> Void = { [weak session] in
+            guard let session, session.canUseFiles, session.files.revision == revision,
+                  session.files.remote.path.utf8.elementsEqual(directory.utf8) else { return }
+            session.files.navigate(.remote, directory)
+        }
+        if workspace.remoteServiceName != nil {
+            guard let scope = RemoteTerminalFileScope(workspace: workspace, route: route, revision: revision),
+                  let selection = OrderedSFTPSelection(scope: scope, directory: directory, entries: entries) else {
+                files.report(IndependentFileAPI.directoryChanged)
+                return
+            }
+            workspace.sharedFiles.openSelectedBatch(workspace: workspace, selection: selection, refresh: refresh)
+        } else {
+            let selection = BatchFileSelection(route: route, revision: revision, directory: directory, entries: entries)
+            workspace.sharedFiles.openBatch(workspace: workspace, selection: selection, refresh: refresh)
+        }
+    }
+
+    private func prepareBackground(_ plan: FileTransferPlan) {
+        guard canUseSharedFiles, let revision = files.revision,
+              let route = workspace.sharedHostRoute(session.host),
+              let scope = RemoteTerminalFileScope(workspace: workspace, route: route, revision: revision) else {
+            files.report(DirectoryQueueIssue.stale)
+            return
+        }
+        let targetSide = plan.direction.other
+        do {
+            try workspace.backgroundFileTransfers.prepare(plan, scope: scope, workspace: workspace) { [weak session] in
+                guard let session, session.canUseFiles, session.files.revision == revision,
+                      !session.files.running, session.files.browser(targetSide).settled,
+                      session.files.browser(targetSide).path.utf8.elementsEqual(plan.destination.utf8) else { return }
+                session.files.navigate(targetSide, plan.destination)
+            }
+        } catch { files.report(error) }
     }
 
     private func prepareManaged(_ plan: FileTransferPlan) {
@@ -315,22 +362,26 @@ struct TerminalFilesView: View {
                     .accessibilityIdentifier("terminal-transfer-recovery")
             }
             if preparingManagedBatch { ProgressView().controlSize(.small) }
-            if parallelTransfers && workspace.supportsShared("sftp.managed_transfers") {
+            if useParallelTransfers {
                 Text(L("并行传输")).font(.caption).foregroundStyle(.secondary)
             }
-            if workspace.supportsShared("sftp.batch") || workspace.supportsShared("sftp.managed_transfers") {
+            if canOpenSelectedBatch || canUseBackgroundTransfers || workspace.supportsShared("sftp.managed_exchange") {
                 Menu {
-                    if workspace.remoteServiceName == nil && workspace.supportsShared("sftp.batch") {
+                    if canOpenSelectedBatch {
                         Button(L("所选远程文件批处理…")) { prepareBatch() }
-                            .disabled(!canUseSharedFiles || !files.remote.settled || files.remote.selected.isEmpty || files.remote.selected.count > 32)
+                            .disabled(!canUseSharedFiles || !files.remote.settled || files.remote.selected.isEmpty ||
+                                      files.remote.selected.count > OrderedSFTPRequest.itemLimit)
+                            .accessibilityIdentifier("file-selected-remote-batch")
                     }
-                    if workspace.remoteServiceName == nil && workspace.supportsShared("sftp.managed_transfers") {
-                        Toggle(L("并行传输"), isOn: $parallelTransfers)
+                    if canUseBackgroundTransfers {
+                        Toggle(L("并行传输"), isOn: parallelPreference)
                             .accessibilityIdentifier("file-parallel-toggle")
                         Button(L("后台上传所选文件…")) { prepareTransfer(.local, managed: true) }
-                            .disabled(!canUseSharedFiles || files.local.selected.isEmpty || !files.local.settled || !files.remote.settled)
+                            .disabled(!canPrepareBackground(from: .local))
+                            .accessibilityIdentifier("file-background-upload")
                         Button(L("后台下载所选文件…")) { prepareTransfer(.remote, managed: true) }
-                            .disabled(!canUseSharedFiles || files.remote.selected.isEmpty || !files.remote.settled || !files.local.settled)
+                            .disabled(!canPrepareBackground(from: .remote))
+                            .accessibilityIdentifier("file-background-download")
                     }
                     if workspace.supportsShared("sftp.managed_exchange") {
                         Button(L("复制到其他主机…")) { prepareExchange() }
@@ -1239,7 +1290,12 @@ struct TerminalFilesView: View {
     }
 
     private var useParallelTransfers: Bool {
-        workspace.remoteServiceName == nil && parallelTransfers && workspace.supportsShared("sftp.managed_transfers")
+        canUseBackgroundTransfers && parallelPreference.wrappedValue
+    }
+
+    private func canPrepareBackground(from side: FileSide) -> Bool {
+        canUseSharedFiles && files.local.settled && files.remote.settled && !files.browser(side).selected.isEmpty &&
+            (workspace.remoteServiceName == nil || workspace.backgroundFileTransfers.canPrepare)
     }
 
     /// A drop already has a validated source and destination. The receiving
@@ -1247,7 +1303,8 @@ struct TerminalFilesView: View {
     private func dispatchTransfer(_ plan: FileTransferPlan, managed: Bool = false) {
         guard !preparingManagedBatch else { return }
         if managed {
-            prepareManaged(plan)
+            if workspace.remoteServiceName == nil { prepareManaged(plan) }
+            else { prepareBackground(plan) }
         } else if files.canMergeDirectories, plan.entries.contains(where: \.isDirectory) {
             files.transfer(plan, host: session.host)
         } else if plan.replacing.isEmpty {

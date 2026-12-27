@@ -5136,3 +5136,9 @@
 "请等待当前 WebDAV 操作完成。" = "Wait for the current WebDAV operation to finish.";
 "请先完成当前 WebDAV 确认。" = "Finish the current WebDAV confirmation first.";
 "未能确认 WebDAV 上传结果。" = "The WebDAV upload result could not be confirmed.";
+"后台文件传输" = "Background File Transfers";
+"串行传输" = "Serial Transfer";
+"并行传输 %@–%@/%@ 项" = "Transferring items %@–%@ of %@ in parallel";
+"已完成 %@/%@ 个文件" = "%@ of %@ files completed";
+"可继续" = "Can Resume";
+"请先完成或取消当前后台传输。" = "Finish or cancel the current background transfer first.";

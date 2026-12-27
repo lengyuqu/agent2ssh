@@ -78,11 +78,12 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
     }
 
     @MainActor static func build(plan: FileTransferPlan, host: String, terminal: UUID, revision: UUID,
-                                 targetNames: DirectoryTargetNames,
+                                 targetNames: DirectoryTargetNames, matchSelectedVersion: Bool = false,
                                  list: (FileSide, String) async throws -> FileListing,
                                  fingerprint: (FileSide, String) async throws -> String) async throws -> Self {
         let tree = try await buildTree(source: plan.source, destination: plan.destination, side: plan.direction,
-            selected: plan.entries, targetNames: targetNames, sourceRoots: plan.sourceRoots,
+            selected: plan.entries, targetNames: targetNames, matchSelectedVersion: matchSelectedVersion,
+            sourceRoots: plan.sourceRoots,
             list: list, fingerprint: fingerprint)
         return Self(plan: plan, host: host, revision: revision, terminal: terminal, targetNames: targetNames, tree: tree)
     }

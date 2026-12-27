@@ -404,6 +404,7 @@ final class Workspace {
     @ObservationIgnored let execution = ExecutionCoordinator()
     @ObservationIgnored let sharedFiles = SharedFileWindows()
     @ObservationIgnored let fileBrowser = IndependentFilesWindow()
+    @ObservationIgnored let backgroundFileTransfers = BackgroundFileTransfers()
     var browserRecoveryScope: StreamRecoveryScope? { streamRecoveryScope }
     /// F27: remote text editor drafts owned by Workspace, so pane switches,
     /// collapsed drawers and main-window hiding never drop unsaved drafts.
@@ -1039,6 +1040,7 @@ final class Workspace {
 
     func stop() {
         hostReveal = nil
+        backgroundFileTransfers.stop()
         fileBrowser.close()
         quickTerminal.close()
         closeContainerTerminal()

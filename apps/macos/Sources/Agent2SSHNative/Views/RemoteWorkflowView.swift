@@ -37,6 +37,13 @@ struct RemoteWorkflowPicker: View {
             }
             .disabled(workflow.busy || workflow.needsReselection)
             .accessibilityIdentifier("open-independent-files")
+            if let service = workflow.active, service.backgroundFileTransfers.transfer != nil {
+                Button(L("后台文件传输"), systemImage: "tray.full") {
+                    service.backgroundFileTransfers.show(service)
+                }
+                .disabled(workflow.busy || workflow.needsReselection)
+                .accessibilityIdentifier("file-background-open")
+            }
             if let error = workflow.error {
                 Text(error).foregroundStyle(.orange)
                     .lineLimit(2)
