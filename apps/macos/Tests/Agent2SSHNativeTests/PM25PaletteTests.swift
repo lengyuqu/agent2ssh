@@ -92,7 +92,7 @@ struct PM25PaletteTests {
                  .riskCheck, .fileProperties, .snippetRun,
                  .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .binaryFile, .orderedSFTPBatch, .executionForm, .jobs, .session, .openBroadcast,
                  .insertSnippet, .searchHosts, .toggleSidebar, .toggleApprovals, .layoutPalette,
-                 .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .approvalReview, .remoteServices, .monitor:
+                 .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .approvalReview, .remoteServices, .remoteVersionCheck, .monitor:
                 break
             }
             #expect(command.destination != .approval("x") || command.isEnabled)
@@ -456,6 +456,14 @@ struct PM25PaletteTests {
         for forbidden in ["call", "invoke", "execute", "stop", "delete", "write", "approve"] {
             #expect(!enumText.contains(forbidden), "MCP 目标不得包含执行语义 \(forbidden)")
         }
+    }
+
+    @Test func remoteVersionCheckMapsToTheRequestedService() {
+        let commands = PaletteModel.mcpCommands(query: ">ssh_daemon_version_check qa-peer")
+        #expect(commands.count == 1)
+        #expect(commands.first?.destination == .remoteVersionCheck(alias: "qa-peer"))
+        let generic = PaletteModel.mcpCommands(query: ">ssh_daemon_version_check")
+        #expect(generic.first?.destination == .remoteVersionCheck(alias: nil))
     }
 
     @Test func dedicatedMcpDirectoryKeepsModeWhileTypingAndClearing() throws {

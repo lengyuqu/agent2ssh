@@ -14,8 +14,10 @@ struct SecuritySettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 redactionSection
-                Divider()
-                clipboardSection
+                if workspace.remoteServiceName == nil {
+                    Divider()
+                    clipboardSection
+                }
             }
             .padding(14)
         }
@@ -43,7 +45,7 @@ struct SecuritySettingsView: View {
             Button(L("取消"), role: .cancel) { store.cancelConfirmation() }
                 .accessibilityIdentifier("security-redact-cancel")
         } message: { plan in
-            Text(plan.message)
+            Text(workspace.settingsConfirmation(plan.message))
         }
     }
 

@@ -192,6 +192,77 @@ struct ExecutionTests {
         #expect(Set(riskKeys.keys) == ["command"])
     }
 
+    @Test("Selected UTF-8 stdin freezes exact bytes and separates empty from absent")
+    func stdinFileAndExactOutputLimit() async throws {
+        let model = ExecutionModel(service: MockExecutionService(), hosts: [host("a")])
+        model.setSingleCommand("cat")
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let bytes = Data([0xEF, 0xBB, 0xBF]) + Data("中文\r\nsecond\n\n".utf8)
+        try bytes.write(to: file)
+        await model.loadStdinFile(file)
+        #expect(model.stdinFile?.byteCount == bytes.count)
+        model.setOutputLimitUnit(.bytes)
+        model.maxOutputBytesText = "17"
+        let request = try model.makeSingleRequest()
+        #expect(request.stdin.map { Data($0.utf8) } == bytes)
+        #expect(request.maxOutputBytes == 17)
+        let wire = try encodeKeys(request)
+        // JSONSerialization bridges a leading U+FEFF out of the nested
+        // NSString on macOS. Inspect the encoder's actual wire bytes as well
+        // as the exact UTF-8 bytes recovered by the typed JSON decoder.
+        struct StdinWire: Decodable { let stdin: String }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let body = try encoder.encode(request)
+        #expect(body.range(of: Data([0xEF, 0xBB, 0xBF])) != nil)
+        let decoded = try JSONDecoder().decode(StdinWire.self, from: body)
+        #expect(Data(decoded.stdin.utf8) == bytes)
+        #expect(wire["max_output_bytes"] as? Int == 17)
+
+        // The file changes after preview. Neither submission entry point may
+        // silently use stale data or fall back to typed text.
+        try Data("replacement".utf8).write(to: file)
+        #expect(model.prepareSingleRequest() == nil)
+        #expect(model.stdinFileError != nil)
+        #expect(!model.runSingle())
+
+        try Data().write(to: file)
+        await model.loadStdinFile(file)
+        let empty = try encodeKeys(model.makeSingleRequest())
+        #expect(empty["stdin"] as? String == "")
+        model.clearStdin()
+        let absent = try encodeKeys(model.makeSingleRequest())
+        #expect(absent["stdin"] == nil)
+
+        model.setOutputLimitUnit(.mebibytes)
+        model.maxOutputMiBText = "2"
+        #expect(try model.makeSingleRequest().maxOutputBytes == 2 * 1024 * 1024)
+        model.setOutputLimitUnit(.bytes)
+        #expect(model.maxOutputBytesText == "2097152")
+        model.maxOutputBytesText = "0"
+        #expect(!model.canRunSingle)
+        model.maxOutputBytesText = "4294967297"
+        #expect(!model.canRunSingle)
+    }
+
+    @Test("Unreadable and non-UTF-8 files block single submission until cleared")
+    func unusableStdinFiles() async throws {
+        let model = ExecutionModel(service: MockExecutionService(), hosts: [host("a")])
+        model.setSingleCommand("cat")
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        await model.loadStdinFile(file)
+        #expect(model.stdinFileError != nil)
+        #expect(!model.canRunSingle)
+        try Data([0xFF]).write(to: file)
+        await model.loadStdinFile(file)
+        #expect(model.stdinFileError != nil)
+        #expect(!model.canRunSingle)
+        model.clearStdin()
+        #expect(try model.makeSingleRequest().stdin == nil)
+    }
+
     @Test("Execution request timeouts are not the 8 second default")
     func requestTimeoutsRespectExecution() {
         #expect(ExecutionModel.singleRequestTimeout(5) >= 120)

@@ -220,6 +220,24 @@ pub(super) fn recheck_authorized_route(host: &str) -> Result<(), Failure> {
         .unwrap_or(Ok(()))
 }
 
+/// Keep the authorized route snapshot in scope through the SSH operation.
+pub(super) async fn with_bound_route<T>(
+    host: &str,
+    expected: Option<agent2ssh::route_binding::ExpectedRoute>,
+    operation: impl std::future::Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    if let Some(route) = expected {
+        let config = load_bound_config(host, &route)?;
+        return BOUND_ITEM
+            .scope(
+                (host.to_owned(), route),
+                agent2ssh::core::with_sftp_batch_config(config, operation),
+            )
+            .await;
+    }
+    operation.await
+}
+
 async fn execute_bound_item(
     s: &AppState,
     auth: &AuthContext,
@@ -231,15 +249,7 @@ async fn execute_bound_item(
     if !matches!(operation, "read" | "write") {
         if let Some(expected) = value.get("expected_route").filter(|route| !route.is_null()) {
             let route = serde_json::from_value(expected.clone()).map_err(invalid)?;
-            let config = load_bound_config(host, &route)?;
-            return BOUND_ITEM
-                .scope(
-                    (host.to_owned(), route),
-                    agent2ssh::core::with_sftp_batch_config(
-                        config,
-                        execute_item(s, auth, operation, value),
-                    ),
-                )
+            return with_bound_route(host, Some(route), execute_item(s, auth, operation, value))
                 .await;
         }
     }

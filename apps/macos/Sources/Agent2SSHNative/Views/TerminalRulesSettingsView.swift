@@ -58,7 +58,7 @@ struct TerminalRulesSettingsView: View {
             Button(L("取消"), role: .cancel) { store.cancelConfirmation() }
                 .accessibilityIdentifier("highlight-cancel")
         } message: { plan in
-            Text(plan.message)
+            Text(workspace.settingsConfirmation(plan.message))
         }
     }
 

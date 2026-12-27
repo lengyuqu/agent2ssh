@@ -102,6 +102,6 @@ Base64 走当前服务 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_metrics_trend` | `diagnostics` | 专用 | 服务监控 → 指标趋势，选择窗口与粒度。 |
 | `ssh_health_snapshot` | `diagnostics` | 专用 | 服务监控 → 健康快照，可读缓存或指定主机与超时后确认采集。 |
 | `ssh_daemon_diagnose` | `diagnostics` | 专用 | 服务监控 → 诊断或设置 → 远程服务，对所选服务运行检查。 |
-| `ssh_daemon_version_check` | `diagnostics` | 仅导航 | 设置远程服务展示本地及对端版本，结构化兼容性结果由协议返回。 |
+| `ssh_daemon_version_check` | `diagnostics` | 专用 | 在远程服务页选择服务并确认检查，查看版本、兼容性、差异及后续操作。工具名后可附服务别名定位。 |
 | `ssh_daemons_view` | `diagnostics` | 专用 | 设置 → 远程服务，查看本地和远程服务摘要。 |
 | `ssh_events_subscribe` | `diagnostics` | 协议 | 活动 → 事件显示实时流，协议游标按客户端会话维护。 |

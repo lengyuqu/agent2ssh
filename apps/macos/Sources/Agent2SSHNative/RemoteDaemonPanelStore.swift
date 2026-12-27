@@ -13,7 +13,7 @@ struct RemoteDaemonExecutionPlan: Identifiable, Equatable, Sendable {
 @MainActor @Observable
 final class RemoteDaemonPanelStore {
     enum Read: Equatable {
-        case catalog, summary, diagnostics, hosts
+        case catalog, summary, diagnostics, hosts, version
     }
 
     struct Receipt {
@@ -32,6 +32,8 @@ final class RemoteDaemonPanelStore {
     private(set) var hostProfiles: [Host]?
     private(set) var summary: RemoteDaemonSummary?
     private(set) var diagnostics: RemoteDaemonDiagnostic?
+    private(set) var versionError: RemoteDaemonIssue?
+    private(set) var versionLocationError: String?
     private(set) var pending: RemoteDaemonExecutionPlan?
     private(set) var submitting: RemoteDaemonExecutionPlan?
     private(set) var checking = false
@@ -52,12 +54,14 @@ final class RemoteDaemonPanelStore {
     var host: Host? { hostProfiles?.first { $0.name == hostAlias } }
     var busy: Bool { checking || submitting != nil }
     var commandFits: Bool { command.utf8.count <= 16 * 1024 && !command.contains("\0") }
+    var canExecute: Bool { versionError == nil && service?.canExecute == true }
     var canPreview: Bool {
-        service?.canExecute == true && host != nil && !busy && reading == nil && commandFits
+        canExecute && host != nil && !busy && reading == nil && commandFits
             && !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func selectService(_ alias: String?) {
+        versionLocationError = nil
         guard alias != serviceAlias else { return }
         serviceAlias = alias
         clearServiceData()
@@ -68,6 +72,17 @@ final class RemoteDaemonPanelStore {
         guard alias != hostAlias else { return }
         hostAlias = alias
         invalidatePreview()
+    }
+
+    func locateVersion(alias: String?) async {
+        if alias != nil || !loaded { await read(.catalog) }
+        guard !Task.isCancelled, let alias, loaded else { return }
+        guard remoteServices.contains(where: { $0.alias == alias }) else {
+            selectService(nil)
+            versionLocationError = L("找不到远程服务「\(alias)」。请从服务列表选择。")
+            return
+        }
+        selectService(alias)
     }
 
     func read(_ action: Read) async {
@@ -92,6 +107,8 @@ final class RemoteDaemonPanelStore {
             hostAlias = nil
             summary = nil
             diagnostics = nil
+            versionError = nil
+            versionLocationError = nil
             invalidatePreview()
         case .hosts:
             hostProfiles = nil
@@ -99,6 +116,7 @@ final class RemoteDaemonPanelStore {
             invalidatePreview()
         case .summary: summary = nil
         case .diagnostics: diagnostics = nil
+        case .version: versionError = nil
         }
         defer {
             if readToken == token {
@@ -128,10 +146,25 @@ final class RemoteDaemonPanelStore {
                 let value = try await cli.diagnostics(for: target, revision: revision)
                 guard readToken == token else { return }
                 diagnostics = value
+            case .version:
+                guard let target, let catalog else { return }
+                let value = try await cli.version(for: target, revision: revision)
+                guard readToken == token else { return }
+                self.catalog = RemoteDaemonCLI.Catalog(
+                    services: catalog.services.map { $0.alias == target.alias ? $0.withCompatibility(value) : $0 },
+                    revision: catalog.revision
+                )
+                if target.versionCompatibility != value { invalidatePreview() }
             }
         } catch {
             guard readToken == token else { return }
-            report(error)
+            let issue = error as? RemoteDaemonIssue ?? .unavailable
+            if action == .version && issue != .configurationChanged && issue != .configurationUnreadable {
+                versionError = issue
+                invalidatePreview()
+            } else {
+                report(issue)
+            }
         }
     }
 
@@ -215,6 +248,8 @@ final class RemoteDaemonPanelStore {
         hostAlias = nil
         summary = nil
         diagnostics = nil
+        versionError = nil
+        versionLocationError = nil
         invalidatePreview()
     }
 

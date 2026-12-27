@@ -760,9 +760,9 @@ final class RulesStore {
             guard current == epoch else { return }
             let wasDirty = webhookDirty
             webhook = WebhookConfig(url: loaded.url, events: loaded.events,
-                                    secret: nil, revision: loaded.revision)
+                                    secret: nil, revision: loaded.revision, secretConfigured: loaded.secretConfigured)
             savedWebhookSecret = loaded.secret
-            webhookSecretConfigured = !(loaded.secret ?? "").isEmpty
+            webhookSecretConfigured = loaded.secretConfigured ?? !(loaded.secret ?? "").isEmpty
             webhookLoaded = true
             webhookStatus = .ready
             webhookError = nil
@@ -835,21 +835,22 @@ final class RulesStore {
         } else if !webhookSecretInput.isEmpty {
             secret = webhookSecretInput
         } else {
-            // Blank input keeps the saved secret. The daemon's PUT replaces the
-            // whole config, so the retained secret is sent back internally and
-            // never shown in the UI.
             secret = savedWebhookSecret
         }
-        let payload = WebhookConfig(url: urlText.isEmpty ? nil : urlText,
-                                    events: webhookEvents.sorted(), secret: secret)
+        // A bound peer keeps the secret itself. Older local routes return
+        // the value and expect a full replacement on PUT.
+        let peerManagesSecret = webhook?.secretConfigured != nil
+        let payload = WebhookConfig(url: urlText.isEmpty ? nil : urlText, events: webhookEvents.sorted(),
+                                    secret: secret, revision: webhook?.revision,
+                                    retainSecret: peerManagesSecret ? !webhookClearSecret && webhookSecretInput.isEmpty : nil)
         do {
             let saved = try await service.saveWebhookConfig(payload)
             guard current == epoch else { return true }
-            let savedSecret = saved.secret ?? secret
+            let savedSecret = saved.secretConfigured == nil ? (saved.secret ?? secret) : nil
             savedWebhookSecret = savedSecret
-            webhookSecretConfigured = !(savedSecret ?? "").isEmpty
+            webhookSecretConfigured = saved.secretConfigured ?? !(savedSecret ?? "").isEmpty
             webhook = WebhookConfig(url: saved.url, events: saved.events,
-                                    secret: nil, revision: saved.revision)
+                                    secret: nil, revision: saved.revision, secretConfigured: saved.secretConfigured)
             webhookURL = saved.url ?? ""
             webhookEvents = Set(saved.events)
             webhookSecretInput = ""
@@ -864,7 +865,10 @@ final class RulesStore {
         } catch {
             guard current == epoch else { return true }
             let failure = P3RequestFailure.classify(error)
-            if failure.isUnknown {
+            if (error as? DaemonError)?.code == "webhook_config_changed" {
+                await loadWebhook(force: true)
+                webhookError = L("Webhook 配置已被其他客户端更改。请核对后重新保存。")
+            } else if failure.isUnknown {
                 await loadWebhook(force: true)
                 webhookNotice = L("保存结果待确认：已重新读取服务端配置供核对，未自动重发；未保存的草稿仍保留。")
             } else {

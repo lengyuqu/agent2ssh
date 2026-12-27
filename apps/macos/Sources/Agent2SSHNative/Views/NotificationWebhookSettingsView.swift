@@ -4,9 +4,8 @@ import SwiftUI
 /// status (F57 / M04).
 ///
 /// The saved secret is never displayed: the editor starts blank, leaving it
-/// blank keeps the stored secret (sent back internally because `PUT
-/// /webhook/config` replaces the whole file), typing replaces it and an
-/// explicit toggle clears it. `webhook.test` and `webhook.status` are
+/// blank keeps the stored secret, typing replaces it and an explicit toggle
+/// clears it. `webhook.test` and `webhook.status` are
 /// negotiated independently, so an older daemon can still edit its saved
 /// configuration. The macOS in-app notification switch remains on the 诊断
 /// page; this page is the daemon's outbound webhook.
@@ -53,7 +52,7 @@ struct NotificationWebhookSettingsView: View {
         )) { plan in
             VStack(alignment: .leading, spacing: 16) {
                 Text(plan.title).font(.headline)
-                Text(plan.message).fixedSize(horizontal: false, vertical: true)
+                Text(workspace.settingsConfirmation(plan.message)).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
                     Button(L("取消"), role: .cancel) { store.cancelConfirmation() }

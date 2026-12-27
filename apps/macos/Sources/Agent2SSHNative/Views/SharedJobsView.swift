@@ -640,9 +640,17 @@ struct ManagedTransfersView: View {
             Text("→ " + plan.destination.title + " · " + plan.destinationDirectory)
                 .font(.caption.monospaced()).textSelection(.enabled)
             Text(L("\(plan.files.count) 个文件，\(plan.directories.count) 个目录")).font(.caption)
+            if plan.dispatchGroupCount > 1 {
+                Text(L("文件将分成 \(plan.dispatchGroupCount) 批，每批最多 32 个。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if workspace.remoteServiceName != nil {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(plan.directories.indices, id: \.self) { index in
+                            Label(plan.directories[index], systemImage: "folder")
+                                .font(.caption.monospaced()).textSelection(.enabled)
+                        }
                         ForEach(plan.files) { file in
                             Text(file.request.path + " → " + (file.request.destinationPath ?? ""))
                                 .font(.caption.monospaced()).textSelection(.enabled)
@@ -799,8 +807,12 @@ private struct ManagedFileBatchCard: View {
                     .font(.headline)
                 Spacer()
                 if run.running {
-                    Button(L("暂停批次")) { run.pause() }.disabled(run.pauseRequested)
+                    Button(L("暂停批次")) { run.pause() }
+                        .disabled(run.pauseRequested)
+                        .accessibilityIdentifier("managed-batch-pause")
                     Button(L("取消未开始项")) { run.cancelRemaining() }
+                        .disabled(run.cancelRequested)
+                        .accessibilityIdentifier("managed-batch-cancel-remaining")
                 } else {
                     if run.hasUnknown {
                         Button(L("查询状态")) { Task { await run.reconcile(workspace: workspace) } }
@@ -809,6 +821,7 @@ private struct ManagedFileBatchCard: View {
                     if run.canContinue {
                         Button(L("继续未完成")) { run.start(workspace: workspace) }
                             .disabled(workspace.hostRevision != run.plan.revision || !workspace.available)
+                            .accessibilityIdentifier("managed-batch-continue")
                     }
                     Button(L("移除记录")) { workspace.managedFileBatches.remove(run) }
                         .disabled(run.reconciling)
@@ -821,6 +834,11 @@ private struct ManagedFileBatchCard: View {
             }
             Text(L("完成 \(run.completed)/\(run.plan.itemCount) · 并发 \(run.activeCount)/\(run.concurrency)"))
                 .font(.caption).foregroundStyle(.secondary)
+            if run.dispatchGroup > 0 && run.plan.dispatchGroupCount > 1 {
+                Text(L("文件批次 \(run.dispatchGroup)/\(run.plan.dispatchGroupCount)"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("managed-batch-group")
+            }
             if run.pauseRequested && run.running { Text(L("正在请求暂停")).font(.caption).foregroundStyle(.orange) }
             if let error = run.error { Text(error).font(.caption).foregroundStyle(.orange) }
             ForEach(run.rows) { row in

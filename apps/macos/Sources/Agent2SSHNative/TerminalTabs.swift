@@ -26,9 +26,12 @@ final class TerminalTabs {
     }
 
     @discardableResult
-    func insert(_ profile: Host, reopening old: TerminalSession? = nil) -> TerminalSession {
+    func insert(_ profile: Host, reopening old: TerminalSession? = nil,
+                directoryRoute: String? = nil) -> TerminalSession {
         if let old, old.isClosed, old.matches(profile), let tab = containing(old) {
-            let pane = TerminalSession(profile: profile, number: old.number)
+            let resume = directoryRoute != nil && old.recoveryRouteDigest == directoryRoute
+                && old.files.directoryRun.map { $0.remaining > 0 } == true
+            let pane = TerminalSession(profile: profile, number: old.number, files: resume ? old.files : nil)
             recentPanes.removeAll { $0 == old.id }
             tab.replace(old, with: .pane(pane))
             tab.reveal(pane, replacing: old)

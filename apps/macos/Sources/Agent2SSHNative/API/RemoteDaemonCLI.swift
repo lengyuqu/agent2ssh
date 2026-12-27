@@ -3,15 +3,60 @@ import Foundation
 
 struct RemoteDaemonService: Decodable, Identifiable, Equatable, Sendable {
     struct Compatibility: Decodable, Equatable, Sendable {
+        enum Status: String, Sendable {
+            case matchingProtocol = "matching_protocol"
+            case minorDifference = "minor_difference"
+            case majorMismatch = "major_mismatch"
+            case invalidRemoteVersion = "invalid_remote_version"
+            case unknownRemoteVersion = "unknown_remote_version"
+        }
+
         let localVersion: String
         let remoteVersion: String?
         let compatible: Bool
+        // An older helper or a newer, unrecognized outcome can still report
+        // its original compatible flag. Swift never reclassifies version parts.
+        private let status: String?
+
+        var outcome: Status? { status.flatMap(Status.init(rawValue:)) }
+
+        var decision: String {
+            switch outcome {
+            case .matchingProtocol, .minorDifference: L("版本兼容")
+            case .majorMismatch, .invalidRemoteVersion: L("版本不兼容")
+            case .unknownRemoteVersion: L("远程版本未知")
+            case nil:
+                if remoteVersion == nil { L("远程版本未知") }
+                else { compatible ? L("版本兼容") : L("版本不兼容") }
+            }
+        }
+
+        var difference: String {
+            switch outcome {
+            case .matchingProtocol: L("主版本和次版本一致。")
+            case .minorDifference: L("次版本不同，部分功能可能有差异。")
+            case .majorMismatch: L("主版本不同，协议不兼容。")
+            case .invalidRemoteVersion: L("远程服务返回的版本格式无效。")
+            case .unknownRemoteVersion: L("健康端点没有返回版本。")
+            case nil: L("当前 CLI 未提供版本差异详情。")
+            }
+        }
+
+        var nextStep: String {
+            switch outcome {
+            case .matchingProtocol: L("可以继续使用该服务。")
+            case .minorDifference: L("如需使用某项功能，请检查服务能力或统一次版本。")
+            case .majorMismatch: L("请将远程服务和本机 CLI 更新到相同主版本。")
+            case .invalidRemoteVersion, .unknownRemoteVersion: L("请检查远程服务的健康端点并重试。")
+            case nil: L("请更新本机应用及随附 CLI 后重新检查。")
+            }
+        }
     }
 
     let alias: String
     let origin: String?
     let connected: Bool
-    let versionCompatibility: Compatibility?
+    private(set) var versionCompatibility: Compatibility?
 
     var id: String { alias }
     var isLocal: Bool { alias == "localhost" }
@@ -19,6 +64,12 @@ struct RemoteDaemonService: Decodable, Identifiable, Equatable, Sendable {
     var canExecute: Bool {
         canReadRemoteHosts && versionCompatibility?.compatible == true
             && RemoteDaemonCLI.displayVersion(versionCompatibility?.remoteVersion) != nil
+    }
+
+    func withCompatibility(_ compatibility: Compatibility) -> Self {
+        var updated = self
+        updated.versionCompatibility = compatibility
+        return updated
     }
 
     private enum CodingKeys: String, CodingKey { case alias, url, connected, versionCompatibility }
@@ -191,6 +242,14 @@ struct RemoteDaemonCLI: Sendable {
         )
         guard result.alias == target.alias else { throw RemoteDaemonIssue.targetChanged }
         return result
+    }
+
+    func version(for target: RemoteDaemonService, revision: RemoteDaemonRegistryRevision?) async throws
+        -> RemoteDaemonService.Compatibility {
+        try requireRemote(target)
+        return try await read(
+            ["daemon", "version-check", "--alias=\(target.alias)", "--json"], revision: revision
+        )
     }
 
     func hosts(for target: RemoteDaemonService, revision: RemoteDaemonRegistryRevision?) async throws -> [Host] {

@@ -50,6 +50,33 @@ final class Workspace {
     var hosts: [Host] = []
     private(set) var remoteServiceName: String?
     private(set) var remoteAllowsTerminal = true
+    private var remoteContainerProxy = false
+    private(set) var remoteContainerPTY = false
+    private(set) var containerTerminal: TerminalSession?
+
+    var remoteContainerActions: Bool {
+        remoteContainerProxy && remoteServiceManagementSupported && remoteServiceTransportTrusted &&
+            daemonHealth?.supports("remote.workflow.container_actions") == true
+    }
+
+    func openContainerTerminal(_ target: ContainerDiscoveryTarget) {
+        guard containerTerminal == nil, remoteContainerActions, remoteContainerPTY,
+              let daemon, let revision, remoteServiceName != nil, remoteAllowsTerminal,
+              containers.containers.contains(target), !target.isStopped else { return }
+        let identity = ContainerCaptureTarget(target)
+        let session = TerminalSession(profile: Host(name: identity.host, host: target.containerName), number: 1)
+        session.view.copyCenter = clipboard
+        session.allowsClipboardOffers = false
+        session.view.setAccessibilityLabel(L("容器终端") + " " + target.containerName)
+        session.view.activatePane = { [weak session] in session?.focus() }
+        containerTerminal = session
+        session.start(on: daemon, revision: revision, container: identity)
+    }
+
+    func closeContainerTerminal() {
+        containerTerminal?.close()
+        containerTerminal = nil
+    }
     private var remoteOperationsUpgradeRequired = false
     private(set) var remoteTaskRequests = 0
     let remoteWorkflow = RemoteWorkflowStore()
@@ -221,6 +248,11 @@ final class Workspace {
     private(set) var available = false
     private(set) var daemonHealth: Health?
     private(set) var eventStreamOnline = false
+    private var systemConnectionRecovery: SystemConnectionRecovery<Section>?
+    var systemConnectionRecoveryTitle: String? { systemConnectionRecovery?.title }
+    var systemConnectionNeedsCheck: Bool {
+        systemConnectionRecovery.map { $0.phase != .verified } ?? false
+    }
     private(set) var status = L("正在查找本地 daemon…")
     /// The last successful `/health` this window bound to. Diagnostics shows
     /// its version/PID/config dir even when an old daemon omits capabilities.
@@ -354,6 +386,8 @@ final class Workspace {
         workspace.remoteServiceName = alias
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
+        workspace.remoteContainerPTY = binding.containerTerminal == true
+        workspace.remoteContainerProxy = hostCapabilities.contains("remote.workflow.container_actions")
         try workspace.adoptRemote(binding)
         let origin = remoteWorkflow.registry?.entries.first { $0.alias == alias }?.origin ?? registry
         let recoverySource = [alias, origin, binding.health.configDir].joined(separator: "\u{0}")
@@ -390,10 +424,15 @@ final class Workspace {
             binding.health.capabilities?.contains("remote.workflow.non_file") != true
         configureRemoteOperations(binding.nonFile == true)
         configureRemoteManagement(binding.management == true, sensitive: binding.privateManagement == true, health: binding.health)
+        remoteExchangeTreeAllowed = binding.managedExchangeTree == true
         configureAdvancedWorkflow(binding.advanced == true)
         configureRemoteServiceManagement(binding.serviceManagement == true,
                                          trusted: binding.trustedServiceManagement == true, health: binding.health)
+        configureRemoteServiceSettings(binding.serviceSettings == true,
+                                       trusted: binding.trustedServiceManagement == true, health: binding.health)
     }
+
+    private var remoteExchangeTreeAllowed = false
 
     private func configureAdvancedWorkflow(_ permitted: Bool) {
         let capabilities = Set(daemonHealth?.capabilities ?? [])
@@ -402,11 +441,13 @@ final class Workspace {
             "sftp.batch", "sftp.batch.bound_route", "sftp.batch.stop_on_error",
         ]
         let transfers: Set<String> = ["sftp.managed_transfers", "sftp.managed_exchange"]
-        var refreshed = hostCapabilities.subtracting(filesAndExecution.union(transfers))
+        let tree = "sftp.managed_exchange_tree"
+        var refreshed = hostCapabilities.subtracting(filesAndExecution.union(transfers).union([tree]))
         if permitted, capabilities.contains("remote.workflow.advanced") {
             refreshed.formUnion(capabilities.intersection(filesAndExecution))
             if capabilities.contains("remote.workflow.managed_transfers") {
                 refreshed.formUnion(capabilities.intersection(transfers))
+                if remoteExchangeTreeAllowed, capabilities.contains(tree) { refreshed.insert(tree) }
             }
         }
         if refreshed != hostCapabilities { hostCapabilities = refreshed }
@@ -434,6 +475,54 @@ final class Workspace {
             containers.bind(self, revision: revision, capabilities: updated)
         } else {
             containers.reset()
+        }
+    }
+
+    private var remoteServiceSettingsAllowed = false
+    private(set) var remoteServiceSettingsTrusted = false
+
+    var remoteServiceSettingsAvailable: Bool {
+        remoteServiceName != nil && available && remoteServiceSettingsAllowed
+    }
+
+    private func configureRemoteServiceSettings(_ allowed: Bool, trusted: Bool, health: Health) {
+        let warmHighlights = !remoteServiceSettingsTrusted
+        remoteServiceSettingsAllowed = allowed && health.supports("remote.workflow.service_settings")
+        remoteServiceSettingsTrusted = remoteServiceSettingsAllowed && trusted
+        let settingsRevision = remoteServiceSettingsAllowed ? revision : nil
+        let trustedRevision = remoteServiceSettingsTrusted ? revision : nil
+        // The stores belong to this Workspace. A service switch stops this
+        // workspace and invalidates its drafts, confirmations and replays.
+        let capabilities = Set(health.capabilities ?? [])
+        configSync.bind(self, revision: settingsRevision, capabilities: capabilities.intersection(["config.snapshots"]))
+        webdav.bind(self, revision: trustedRevision, capabilities: capabilities, requiresExpectedTarget: true)
+        recordings.bind(self, revision: trustedRevision)
+        rules.bind(self, revision: settingsRevision, capabilities: capabilities)
+        if remoteServiceSettingsTrusted && warmHighlights {
+            Task { [weak self] in await self?.rules.loadHighlightRulesForRendering() }
+        }
+    }
+
+    func settingsConfirmation(_ message: String) -> String {
+        guard let service = remoteServiceName else { return message }
+        return L("所选远程服务：\(service)") + "\n\n" + message
+    }
+
+    private func settingsRequestTimeout(_ timeout: TimeInterval) -> TimeInterval {
+        remoteServiceName == nil ? timeout : max(timeout + 10, 55)
+    }
+
+    private func settingsMutation<T: Decodable & Sendable>(
+        _ type: T.Type, _ path: String, daemon: Daemon, method: String,
+        body: (any Encodable & Sendable)? = nil, query: [URLQueryItem] = [],
+        revision: UUID, timeout: TimeInterval
+    ) async throws -> T {
+        do {
+            return try await daemon.mutateDefinitive(type, path, method: method, body: body, query: query,
+                                                    revision: revision, timeout: settingsRequestTimeout(timeout))
+        } catch var error as DaemonError where error.code == "remote_service_receipt_unknown" {
+            error.kind = .resultUnknown
+            throw error
         }
     }
 
@@ -517,6 +606,8 @@ final class Workspace {
         configureRemoteManagement(inventory.management == true, sensitive: inventory.privateManagement == true, health: current)
         configureRemoteServiceManagement(inventory.serviceManagement == true,
                                          trusted: inventory.trustedServiceManagement == true, health: current)
+        configureRemoteServiceSettings(inventory.serviceSettings == true,
+                                       trusted: inventory.trustedServiceManagement == true, health: current)
         syncedAt = .now
         lastOnlineAt = .now
     }
@@ -571,12 +662,38 @@ final class Workspace {
         guard lifecycle == nil else { return }
         let id = UUID()
         lifecycleID = id
-        lifecycle = Task { [weak self] in await self?.run(lifecycleID: id, skipInitialPrepare: true) }
+        let revalidate = systemConnectionNeedsCheck
+        lifecycle = Task { [weak self] in
+            await self?.run(lifecycleID: id, skipInitialPrepare: true, revalidate: revalidate)
+        }
         ensurePeriodicRefresh()
+    }
+
+    func recoverSystemConnection(_ trigger: SystemConnectionTrigger) {
+        // A deliberate daemon stop clears the periodic lifecycle. A wake must
+        // not start it again or use the startup path that can start a daemon.
+        guard periodicTask != nil, daemon != nil, !discovering, !lifecycleBusy else { return }
+        systemConnectionRecovery = SystemConnectionRecovery(trigger: trigger)
+        if eventStreamOnline { review.markGap() }
+        eventStreamOnline = false
+        eventError = nil
+        lifecycle?.cancel()
+        let id = UUID()
+        lifecycleID = id
+        lifecycle = Task { [weak self] in
+            await self?.run(lifecycleID: id, skipInitialPrepare: true, revalidate: true)
+        }
+        for session in tabs.live { session.probeAfterSystemChange() }
+        if let remote = remoteWorkflow.active {
+            for session in remote.tabs.live { session.probeAfterSystemChange() }
+            remote.containerTerminal?.probeAfterSystemChange()
+            Task { [weak self] in await self?.remoteWorkflow.refreshActive() }
+        }
     }
 
     func retry() {
         if available {
+            if !eventStreamOnline { ensureEventStreamRunning() }
             refresh()
         } else if !discovering {
             lifecycle?.cancel()
@@ -691,6 +808,7 @@ final class Workspace {
                 periodicTask?.cancel()
                 periodicTask = nil
                 eventError = nil
+                systemConnectionRecovery = nil
                 lifecycleError = nil
                 recovery.resolved(.serviceUnavailable)
                 recovery.resolved(.eventStreamDisconnected)
@@ -700,6 +818,8 @@ final class Workspace {
     }
 
     func stop() {
+        closeContainerTerminal()
+        systemConnectionRecovery = nil
         if remoteServiceName != nil {
             playbooks.closeWindow()
             available = false
@@ -732,7 +852,7 @@ final class Workspace {
         if let daemon { Task { await daemon.cancel() } }
     }
 
-    private func run(lifecycleID: UUID, skipInitialPrepare: Bool) async {
+    private func run(lifecycleID: UUID, skipInitialPrepare: Bool, revalidate: Bool = false) async {
         defer {
             if self.lifecycleID == lifecycleID {
                 self.lifecycle = nil
@@ -768,48 +888,58 @@ final class Workspace {
             discovering = false
         }
         var delay = 500
+        var prepareBeforeStream = revalidate
         while !Task.isCancelled {
-            do {
-                let bytes = try await daemon.eventBytes()
-                var parser = EventStreamParser()
-                for try await byte in bytes {
-                    guard !Task.isCancelled else { return }
-                    if let event = try parser.consume(byte) {
-                        if event.eventType == "stream_connected" { delay = 500 }
-                        accept(event)
+            let ready = prepareBeforeStream ? await revalidateDaemon(daemon) : true
+            if ready && !Task.isCancelled {
+                do {
+                    let bytes = try await daemon.eventBytes()
+                    defer { bytes.task.cancel() }
+                    var parser = EventStreamParser()
+                    for try await byte in bytes {
+                        guard !Task.isCancelled else { return }
+                        if let event = try parser.consume(byte) {
+                            if event.eventType == "stream_connected" { delay = 500 }
+                            accept(event)
+                        }
                     }
+                    throw DaemonError(message: L("事件流已断开。"))
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if eventStreamOnline { review.markGap() }
+                    eventStreamOnline = false
+                    eventError = error.localizedDescription
+                    if systemConnectionNeedsCheck { systemConnectionRecovery?.reconnect() }
+                    recovery.capture(.eventStreamDisconnected, status: (error as? DaemonError)?.status)
                 }
-                throw DaemonError(message: L("事件流已断开。"))
-            } catch {
-                guard !Task.isCancelled else { return }
-                if eventStreamOnline { review.markGap() }
-                eventStreamOnline = false
-                eventError = error.localizedDescription
-                recovery.capture(.eventStreamDisconnected, status: (error as? DaemonError)?.status)
             }
-
+            prepareBeforeStream = true
             try? await Task.sleep(for: .milliseconds(delay))
-            guard !Task.isCancelled else { return }
-            do {
-                let health = try await daemon.prepare()
-                guard !Task.isCancelled else { return }
-                updateDaemon(health)
-            } catch {
-                guard !Task.isCancelled else { return }
-                if available {
-                    available = false
-                    daemonHealth = nil
-                    // A reconnect must re-read the host list before first-use
-                    // onboarding can appear again; old data is not "loaded".
-                    hostsLoaded = false
-                    hostsReadError = nil
-                    invalidateInFlight()
-                    tabs.endAll()
-                }
-                recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
-                status = error.localizedDescription
-            }
             delay = min(delay * 2, 8_000)
+        }
+    }
+
+    private func revalidateDaemon(_ daemon: Daemon) async -> Bool {
+        do {
+            let health = try await daemon.prepare()
+            guard !Task.isCancelled else { return false }
+            updateDaemon(health)
+            return true
+        } catch {
+            guard !Task.isCancelled else { return false }
+            if available {
+                available = false
+                daemonHealth = nil
+                // The next snapshot must establish the current inventory
+                // before onboarding can appear.
+                hostsLoaded = false
+                hostsReadError = nil
+                invalidateInFlight()
+                tabs.endAll()
+            }
+            recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
+            status = error.localizedDescription
+            return false
         }
     }
 
@@ -993,6 +1123,7 @@ final class Workspace {
             recovery.resolved(.eventStreamDisconnected)
             eventStreamOnline = true
             eventError = nil
+            systemConnectionRecovery?.begin(Set(Section.allCases))
             refresh()
         case "approval_requested", "approval_responded":
             refresh([.approvals])
@@ -1079,6 +1210,7 @@ final class Workspace {
         defer { if self.generation == generation { refreshTask = nil } }
         while !pendingRefresh.isEmpty, generation == self.generation, !Task.isCancelled {
             let requested = pendingRefresh
+            let recoveryPass = systemConnectionRecovery?.pass
             pendingRefresh.removeAll()
             for section in Section.allCases where requested.contains(section) {
                 do {
@@ -1125,8 +1257,6 @@ final class Workspace {
                             guard generation == self.generation else { return }
                             proxies = []
                             proxiesLoaded = true
-                            readErrors.removeValue(forKey: section)
-                            continue
                         }
                     case .approvals:
                         let result = try await daemon.get([Approval].self, "/approvals", revision: revision)
@@ -1149,8 +1279,12 @@ final class Workspace {
                         }
                     }
                     readErrors.removeValue(forKey: section)
+                    if !pendingRefresh.contains(section) {
+                        systemConnectionRecovery?.record(section, pass: recoveryPass, succeeded: true)
+                    }
                 } catch {
                     guard generation == self.generation else { return }
+                    systemConnectionRecovery?.record(section, pass: recoveryPass, succeeded: false)
                     readErrors[section] = error.localizedDescription
                     recovery.capture(.snapshotReadFailed, status: (error as? DaemonError)?.status)
                     if section == .hosts { hostsReadError = error.localizedDescription }
@@ -2053,7 +2187,8 @@ final class Workspace {
             guard reopening.isClosed, reopening.matches(profile), tabs.containing(reopening) != nil else { return }
         }
         selected = host
-        let session = tabs.insert(profile, reopening: reopening)
+        let directoryRoute = remoteServiceName == nil ? sharedHostRoute(host).map(FileDraftRecord.routeSHA256) : nil
+        let session = tabs.insert(profile, reopening: reopening, directoryRoute: directoryRoute)
         startTerminal(session, on: daemon, revision: revision)
     }
 
@@ -3246,7 +3381,10 @@ extension Workspace: PlaybookService {
 // MARK: - Configuration management (PM18)
 
 extension Workspace: ConfigSyncService {
-    private func configSyncService() throws -> (Daemon, UUID) {
+    private func configSyncService(allowRemote: Bool = false) throws -> (Daemon, UUID) {
+        if remoteServiceName != nil {
+            return try managementService(allowRemote && remoteServiceSettingsAvailable, revision: revision)
+        }
         guard available, let daemon, let revision, revision == self.revision else {
             throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
@@ -3254,31 +3392,29 @@ extension Workspace: ConfigSyncService {
     }
 
     func listSnapshots() async throws -> [ConfigSnapshotInfo] {
-        let (daemon, revision) = try configSyncService()
-        return try await daemon.get([ConfigSnapshotInfo].self, "/config/snapshots", revision: revision)
+        let (daemon, revision) = try configSyncService(allowRemote: true)
+        return try await daemon.get([ConfigSnapshotInfo].self, "/config/snapshots", revision: revision, timeout: settingsRequestTimeout(8))
     }
 
     func createSnapshot(label: String?) async throws -> ConfigSnapshotInfo {
-        let (daemon, revision) = try configSyncService()
-        return try await daemon.mutateDefinitive(
-            ConfigSnapshotInfo.self, "/config/snapshots", method: "POST",
+        let (daemon, revision) = try configSyncService(allowRemote: true)
+        return try await settingsMutation(
+            ConfigSnapshotInfo.self, "/config/snapshots", daemon: daemon, method: "POST",
             body: ConfigSnapshotCreateRequest(label: label), revision: revision, timeout: 30)
     }
 
     func restoreSnapshot(id: String) async throws -> ConfigSnapshotRestoreResponse {
-        let (daemon, revision) = try configSyncService()
-        return try await daemon.mutateDefinitive(
+        let (daemon, revision) = try configSyncService(allowRemote: true)
+        return try await settingsMutation(
             ConfigSnapshotRestoreResponse.self,
-            "/config/snapshots/\(DaemonSettings.pathSegment(id))/restore",
-            method: "POST", revision: revision, timeout: 60)
+            "/config/snapshots/\(DaemonSettings.pathSegment(id))/restore", daemon: daemon, method: "POST", revision: revision, timeout: 60)
     }
 
     func deleteSnapshot(id: String) async throws -> Bool {
-        let (daemon, revision) = try configSyncService()
-        let result = try await daemon.mutateDefinitive(
+        let (daemon, revision) = try configSyncService(allowRemote: true)
+        let result = try await settingsMutation(
             ConfigSnapshotDeleteResponse.self,
-            "/config/snapshots/\(DaemonSettings.pathSegment(id))",
-            method: "DELETE", revision: revision, timeout: 30)
+            "/config/snapshots/\(DaemonSettings.pathSegment(id))", daemon: daemon, method: "DELETE", revision: revision, timeout: 30)
         return result.deleted
     }
 
@@ -3333,6 +3469,10 @@ extension Workspace: ConfigSyncService {
 
 extension Workspace: WebDavService {
     private func webDavService() throws -> (Daemon, UUID) {
+        if remoteServiceName != nil {
+            return try managementService(remoteServiceSettingsAvailable && remoteServiceSettingsTrusted,
+                                         revision: revision)
+        }
         guard available, let daemon, let revision, revision == self.revision else {
             throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
@@ -3342,36 +3482,49 @@ extension Workspace: WebDavService {
     func config() async throws -> DesktopWebDavConfigView {
         let (daemon, revision) = try webDavService()
         return try await daemon.get(DesktopWebDavConfigView.self, "/webdav/config",
-                                    revision: revision)
+                                    revision: revision, timeout: settingsRequestTimeout(8))
     }
 
     func update(_ request: DesktopWebDavUpdateRequest) async throws -> DesktopWebDavConfigView {
         let (daemon, revision) = try webDavService()
-        return try await daemon.mutateDefinitive(
-            DesktopWebDavConfigView.self, "/webdav/config",
-            method: "PUT", body: request, revision: revision, timeout: 30)
+        return try await settingsMutation(
+            DesktopWebDavConfigView.self, "/webdav/config", daemon: daemon, method: "PUT", body: request, revision: revision, timeout: 30)
     }
 
     func test() async throws -> DesktopWebDavStatus {
         let (daemon, revision) = try webDavService()
-        return try await daemon.mutateDefinitive(
-            DesktopWebDavStatus.self, "/webdav/test", method: "POST",
+        return try await settingsMutation(
+            DesktopWebDavStatus.self, "/webdav/test", daemon: daemon, method: "POST",
             revision: revision, timeout: 45)
+    }
+
+    func test(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus {
+        let (daemon, revision) = try webDavService()
+        return try await settingsMutation(
+            DesktopWebDavStatus.self, "/webdav/test", daemon: daemon, method: "POST",
+            body: DesktopWebDavTargetRequest(expectedTarget: expected), revision: revision, timeout: 45)
     }
 
     func push(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus {
         let (daemon, revision) = try webDavService()
-        return try await daemon.mutateDefinitive(
-            DesktopWebDavStatus.self, "/webdav/push", method: "POST",
-            body: DesktopWebDavPushRequest(expectedTarget: expected),
+        return try await settingsMutation(
+            DesktopWebDavStatus.self, "/webdav/push", daemon: daemon, method: "POST",
+            body: DesktopWebDavTargetRequest(expectedTarget: expected),
             revision: revision, timeout: 90)
     }
 
     func pull() async throws -> DesktopWebDavPullResult {
         let (daemon, revision) = try webDavService()
-        return try await daemon.mutateDefinitive(
-            DesktopWebDavPullResult.self, "/webdav/pull", method: "POST",
+        return try await settingsMutation(
+            DesktopWebDavPullResult.self, "/webdav/pull", daemon: daemon, method: "POST",
             revision: revision, timeout: 90)
+    }
+
+    func pull(expected: DesktopWebDavTarget) async throws -> DesktopWebDavPullResult {
+        let (daemon, revision) = try webDavService()
+        return try await settingsMutation(
+            DesktopWebDavPullResult.self, "/webdav/pull", daemon: daemon, method: "POST",
+            body: DesktopWebDavTargetRequest(expectedTarget: expected), revision: revision, timeout: 90)
     }
 
     func restore(downloadId: String?, expected: DesktopWebDavTarget?) async throws -> DesktopWebDavRestoreResult {
@@ -3380,9 +3533,8 @@ extension Workspace: WebDavService {
         guard downloadId != nil || expected != nil else {
             throw DaemonError(message: L("缺少已确认的 WebDAV 目标。"), kind: .diagnostic)
         }
-        return try await daemon.mutateDefinitive(
-            DesktopWebDavRestoreResult.self, "/webdav/restore",
-            method: "POST", body: DesktopWebDavRestoreRequest(expectedTarget: expected, downloadId: downloadId),
+        return try await settingsMutation(
+            DesktopWebDavRestoreResult.self, "/webdav/restore", daemon: daemon, method: "POST", body: DesktopWebDavRestoreRequest(expectedTarget: expected, downloadId: downloadId),
             revision: revision, timeout: 120)
     }
 }
@@ -3391,6 +3543,10 @@ extension Workspace: WebDavService {
 
 extension Workspace: RecordingService {
     private func recordingService() throws -> (Daemon, UUID) {
+        if remoteServiceName != nil {
+            return try managementService(remoteServiceSettingsAvailable && remoteServiceSettingsTrusted,
+                                         revision: revision)
+        }
         guard available, let daemon, let revision, revision == self.revision else {
             throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
@@ -3400,35 +3556,34 @@ extension Workspace: RecordingService {
     func recordingConfig() async throws -> RecordingConfig {
         let (daemon, revision) = try recordingService()
         return try await daemon.get(RecordingConfig.self, "/recordings/config",
-                                    revision: revision, timeout: 15)
+                                    revision: revision, timeout: settingsRequestTimeout(15))
     }
 
     func setRecordingEnabled(_ enabled: Bool) async throws -> RecordingConfig {
         let (daemon, revision) = try recordingService()
-        return try await daemon.mutateDefinitive(
-            RecordingConfig.self, "/recordings/config", method: "PUT",
+        return try await settingsMutation(
+            RecordingConfig.self, "/recordings/config", daemon: daemon, method: "PUT",
             body: RecordingConfig(enabled: enabled), revision: revision, timeout: 15)
     }
 
     func listRecordings() async throws -> [RecordingInfo] {
         let (daemon, revision) = try recordingService()
         return try await daemon.get([RecordingInfo].self, "/recordings",
-                                    revision: revision, timeout: 20)
+                                    revision: revision, timeout: settingsRequestTimeout(20))
     }
 
     func readRecording(id: String) async throws -> RecordingContent {
         let (daemon, revision) = try recordingService()
         return try await daemon.get(RecordingContent.self,
                                     "/recordings/\(DaemonSettings.pathSegment(id))",
-                                    revision: revision, timeout: 60)
+                                    revision: revision, timeout: settingsRequestTimeout(60))
     }
 
     func deleteRecording(id: String) async throws -> RecordingInfo {
         let (daemon, revision) = try recordingService()
         // The daemon requires `confirm=delete`; without it the DELETE is refused.
-        return try await daemon.mutateDefinitive(
-            RecordingInfo.self, "/recordings/\(DaemonSettings.pathSegment(id))",
-            method: "DELETE", query: [URLQueryItem(name: "confirm", value: "delete")],
+        return try await settingsMutation(
+            RecordingInfo.self, "/recordings/\(DaemonSettings.pathSegment(id))", daemon: daemon, method: "DELETE", query: [URLQueryItem(name: "confirm", value: "delete")],
             revision: revision, timeout: 20)
     }
 }
@@ -3471,7 +3626,11 @@ extension Workspace: ContainerService {
 // MARK: - Settings rules and webhook (PM22)
 
 extension Workspace: RulesService {
-    private func rulesService() throws -> (Daemon, UUID) {
+    private func rulesService(containsSensitiveData: Bool = true) throws -> (Daemon, UUID) {
+        if remoteServiceName != nil {
+            return try managementService(remoteServiceSettingsAvailable && (!containsSensitiveData || remoteServiceSettingsTrusted),
+                                         revision: revision)
+        }
         guard available, let daemon, let revision, revision == self.revision else {
             throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
@@ -3479,31 +3638,30 @@ extension Workspace: RulesService {
     }
 
     func algoPrefs() async throws -> AlgoPrefsState {
-        let (daemon, revision) = try rulesService()
-        return try await daemon.get(AlgoPrefsState.self, "/algo/prefs", revision: revision)
+        let (daemon, revision) = try rulesService(containsSensitiveData: false)
+        return try await daemon.get(AlgoPrefsState.self, "/algo/prefs", revision: revision, timeout: settingsRequestTimeout(8))
     }
 
     func saveAlgoPrefs(_ prefs: SshAlgoPrefs) async throws -> AlgoPrefsState {
-        let (daemon, revision) = try rulesService()
-        return try await daemon.mutateDefinitive(AlgoPrefsState.self, "/algo/prefs", method: "PUT",
+        let (daemon, revision) = try rulesService(containsSensitiveData: false)
+        return try await settingsMutation(AlgoPrefsState.self, "/algo/prefs", daemon: daemon, method: "PUT",
                                        body: prefs, revision: revision, timeout: 15)
     }
 
     func resetAlgoPrefs() async throws -> AlgoPrefsState {
-        let (daemon, revision) = try rulesService()
-        return try await daemon.mutateDefinitive(AlgoPrefsState.self, "/algo/prefs", method: "DELETE",
+        let (daemon, revision) = try rulesService(containsSensitiveData: false)
+        return try await settingsMutation(AlgoPrefsState.self, "/algo/prefs", daemon: daemon, method: "DELETE",
                                        revision: revision, timeout: 15)
     }
 
     func redactRules() async throws -> [RedactRuleInfo] {
         let (daemon, revision) = try rulesService()
-        return try await daemon.get([RedactRuleInfo].self, "/redact/rules", revision: revision)
+        return try await daemon.get([RedactRuleInfo].self, "/redact/rules", revision: revision, timeout: settingsRequestTimeout(8))
     }
 
     func addRedactRule(pattern: String, replacement: String) async throws -> [RedactRuleInfo] {
         let (daemon, revision) = try rulesService()
-        return try await daemon.mutateDefinitive([RedactRuleInfo].self, "/redact/rules",
-                                     method: "POST",
+        return try await settingsMutation([RedactRuleInfo].self, "/redact/rules", daemon: daemon, method: "POST",
             body: RedactRuleCreateBody(pattern: pattern, replacement: replacement),
             revision: revision, timeout: 15)
     }
@@ -3511,84 +3669,76 @@ extension Workspace: RulesService {
     func updateRedactRule(pattern: String, replacement: String,
                           newPattern: String?) async throws -> [RedactRuleInfo] {
         let (daemon, revision) = try rulesService()
-        return try await daemon.mutateDefinitive(
-            [RedactRuleInfo].self, "/redact/rules/update",
-            method: "POST",
+        return try await settingsMutation(
+            [RedactRuleInfo].self, "/redact/rules/update", daemon: daemon, method: "POST",
             body: RedactRuleUpdateBody(pattern: pattern, replacement: replacement, newPattern: newPattern),
             revision: revision, timeout: 15)
     }
 
     func deleteRedactRule(pattern: String) async throws -> [RedactRuleInfo] {
         let (daemon, revision) = try rulesService()
-        return try await daemon.mutateDefinitive(
-            [RedactRuleInfo].self, "/redact/rules/delete",
-            method: "POST",
+        return try await settingsMutation(
+            [RedactRuleInfo].self, "/redact/rules/delete", daemon: daemon, method: "POST",
             body: RedactRuleDeleteBody(pattern: pattern, force: true),
             revision: revision, timeout: 15)
     }
 
     func resetRedactRules() async throws -> [RedactRuleInfo] {
         let (daemon, revision) = try rulesService()
-        return try await daemon.mutateDefinitive([RedactRuleInfo].self, "/redact/rules/reset",
-                                     method: "POST", revision: revision, timeout: 15)
+        return try await settingsMutation([RedactRuleInfo].self, "/redact/rules/reset", daemon: daemon, method: "POST", revision: revision, timeout: 15)
     }
 
     func highlightRules() async throws -> [HighlightRule] {
         let (daemon, revision) = try rulesService()
-        return try await daemon.get([HighlightRule].self, "/highlight/rules", revision: revision)
+        return try await daemon.get([HighlightRule].self, "/highlight/rules", revision: revision, timeout: settingsRequestTimeout(8))
     }
 
     func addHighlightRule(_ rule: HighlightRule) async throws -> [HighlightRule] {
         let (daemon, revision) = try rulesService()
-        return try await daemon.mutateDefinitive([HighlightRule].self, "/highlight/rules",
-                                     method: "POST", body: rule, revision: revision, timeout: 15)
+        return try await settingsMutation([HighlightRule].self, "/highlight/rules", daemon: daemon, method: "POST", body: rule, revision: revision, timeout: 15)
     }
 
     func updateHighlightRule(keyword: String, rule: HighlightRule) async throws -> [HighlightRule] {
         let (daemon, revision) = try rulesService()
-        return try await daemon.mutateDefinitive([HighlightRule].self, "/highlight/rules/update",
-                                     method: "POST",
+        return try await settingsMutation([HighlightRule].self, "/highlight/rules/update", daemon: daemon, method: "POST",
             body: HighlightRuleUpdateBody(keyword: keyword, rule: rule),
             revision: revision, timeout: 15)
     }
 
     func deleteHighlightRule(keyword: String) async throws -> [HighlightRule] {
         let (daemon, revision) = try rulesService()
-        return try await daemon.mutateDefinitive([HighlightRule].self, "/highlight/rules/delete",
-                                     method: "POST",
+        return try await settingsMutation([HighlightRule].self, "/highlight/rules/delete", daemon: daemon, method: "POST",
             body: HighlightRuleDeleteBody(keyword: keyword, force: true),
             revision: revision, timeout: 15)
     }
 
     func resetHighlightRules() async throws -> [HighlightRule] {
         let (daemon, revision) = try rulesService()
-        return try await daemon.mutateDefinitive([HighlightRule].self, "/highlight/rules/reset",
-                                     method: "POST", revision: revision, timeout: 15)
+        return try await settingsMutation([HighlightRule].self, "/highlight/rules/reset", daemon: daemon, method: "POST", revision: revision, timeout: 15)
     }
 
     func webhookConfig() async throws -> WebhookConfig {
         let (daemon, revision) = try rulesService()
-        return try await daemon.get(WebhookConfig.self, "/webhook/config", revision: revision)
+        return try await daemon.get(WebhookConfig.self, "/webhook/config", revision: revision, timeout: settingsRequestTimeout(8))
     }
 
     func saveWebhookConfig(_ config: WebhookConfig) async throws -> WebhookConfig {
         let (daemon, revision) = try rulesService()
-        return try await daemon.mutateDefinitive(WebhookConfig.self, "/webhook/config", method: "PUT",
+        return try await settingsMutation(WebhookConfig.self, "/webhook/config", daemon: daemon, method: "PUT",
                                        body: config.updateBody, revision: revision, timeout: 15)
     }
 
     /// Read-only delivery results; never sends anything to the receiver.
     func webhookStatus() async throws -> WebhookStatusView {
         let (daemon, revision) = try rulesService()
-        return try await daemon.get(WebhookStatusView.self, "/webhook/status", revision: revision, timeout: 15)
+        return try await daemon.get(WebhookStatusView.self, "/webhook/status", revision: revision, timeout: settingsRequestTimeout(15))
     }
 
     /// One explicitly confirmed synthetic delivery. The daemon checks
     /// `expected_revision` against the saved configuration before sending.
     func testWebhook(expectedRevision: String) async throws -> WebhookTestResponse {
         let (daemon, revision) = try rulesService()
-        return try await daemon.mutateDefinitive(WebhookTestResponse.self, "/webhook/test",
-                                       method: "POST", body: WebhookTestBody(expectedRevision: expectedRevision),
+        return try await settingsMutation(WebhookTestResponse.self, "/webhook/test", daemon: daemon, method: "POST", body: WebhookTestBody(expectedRevision: expectedRevision),
                                        revision: revision, timeout: 20)
     }
 }

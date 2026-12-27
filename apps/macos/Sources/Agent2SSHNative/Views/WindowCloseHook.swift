@@ -25,7 +25,8 @@ struct CloseProtectionSummary: Equatable, Sendable {
 @MainActor
 enum TerminalClosePrompt {
     static func summarize(_ workspace: Workspace) -> CloseProtectionSummary {
-        let live = workspace.tabs.live
+        var live = workspace.tabs.live
+        if let session = workspace.containerTerminal, !session.isClosed { live.append(session) }
         let model = workspace.execution.model
         return CloseProtectionSummary(
             sessionTitles: live.map { session in workspace.remoteServiceName.map { $0 + " / " + session.title } ?? session.title },

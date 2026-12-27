@@ -1,6 +1,9 @@
 //! File operations on an authenticated terminal's own SSH transport.
 #[path = "terminal_client_stream.rs"]
 pub(super) mod client_stream;
+#[path = "terminal_directory_copy.rs"]
+mod directory_copy;
+pub(super) use directory_copy::TerminalOperationBody;
 
 use super::work_receipts::{ReceiptState, Receipts};
 use super::{err, AppState, AuthContext, ErrorBody};
@@ -124,14 +127,33 @@ impl Attachment {
         result
     }
 
-    pub(super) fn run(&self, body: Operation, reservation: Option<Reservation>) -> Result<Value> {
+    pub(super) fn run(
+        &self,
+        body: Operation,
+        reservation: Option<Reservation>,
+        condition: Option<directory_copy::DirectoryCopy>,
+    ) -> Result<Value> {
         let track = reservation.as_ref().map(|r| r.transfer.as_ref());
         self.check()?;
         if let Some(track) = track {
             check_cancelled(track)?;
         }
         let sftp = self.session.open_sftp_attachment()?;
-        let result = run(self, &sftp, body, track);
+        let result = (|| {
+            if let Some(condition) = condition {
+                condition.validate(&body)?;
+                match &body {
+                    Operation::Mkdir { path } => {
+                        directory_copy::remote_parent(&sftp, Path::new(path))?
+                    }
+                    _ => {
+                        let transfer = track.context("no active transfer")?;
+                        let _ = transfer.directory_copy.set(condition);
+                    }
+                };
+            }
+            run(self, &sftp, body, track)
+        })();
         let _ = sftp.close();
         result
     }
@@ -174,6 +196,8 @@ pub(super) enum Operation {
         replace: bool,
         #[serde(default)]
         resume: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        large_file: bool,
     },
     Exchange {
         path: String,
@@ -182,12 +206,23 @@ pub(super) enum Operation {
         transfer_id: Uuid,
         #[serde(default)]
         replace: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_destination: Option<ExchangeDestinationHint>,
+    },
+    DirectoryFingerprint {
+        path: String,
     },
     Read {
         path: String,
         #[serde(default, rename = "maxBytes", alias = "max_bytes")]
         max_bytes: Option<u64>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ExchangeDestinationHint {
+    size: Option<u64>,
+    modified_unix: Option<u64>,
 }
 
 impl Operation {
@@ -237,8 +272,16 @@ impl Operation {
                 format!("sftp upload {local_path} -> {path}")
             }
             Self::Download {
-                path, local_path, ..
+                path,
+                local_path,
+                large_file,
+                resume,
+                ..
             } => {
+                ensure!(
+                    !large_file || *resume,
+                    "large downloads require resumable staging"
+                );
                 validate_entry(path)?;
                 ensure!(
                     Path::new(local_path).is_absolute(),
@@ -250,8 +293,14 @@ impl Operation {
                 path,
                 destination_host,
                 destination_path,
+                replace,
+                expected_destination,
                 ..
             } => {
+                ensure!(
+                    *replace || expected_destination.is_none(),
+                    "destination expectation requires replacement"
+                );
                 validate_entry(path)?;
                 validate_entry(destination_path)?;
                 ensure!(
@@ -259,6 +308,10 @@ impl Operation {
                     "destination host required"
                 );
                 format!("sftp download {path} -> {destination_host}:{destination_path}")
+            }
+            Self::DirectoryFingerprint { path } => {
+                validate_entry(path)?;
+                format!("sftp read {path}")
             }
             Self::Read { path, .. } => {
                 validate_entry(path)?;
@@ -269,6 +322,11 @@ impl Operation {
 
     fn resumable(mut self) -> Result<Self> {
         match &mut self {
+            Self::Download {
+                large_file: true, ..
+            } => {
+                bail!("large_file is only supported for terminal downloads")
+            }
             Self::Upload { resume, .. } | Self::Download { resume, .. } => *resume = true,
             Self::Exchange { .. } => {}
             _ => bail!("managed transfers require upload, download or exchange"),
@@ -303,16 +361,23 @@ impl Operation {
                 destination_host,
                 destination_path,
                 replace,
+                expected_destination,
                 ..
-            } => super::work_receipts::fingerprint(&(
-                "exchange",
-                route.source,
-                route.destination,
-                path,
-                destination_host,
-                destination_path,
-                replace,
-            )),
+            } => {
+                let identity = (
+                    "exchange",
+                    route.source,
+                    route.destination,
+                    path,
+                    destination_host,
+                    destination_path,
+                    replace,
+                );
+                match expected_destination {
+                    Some(version) => super::work_receipts::fingerprint(&(identity, version)),
+                    None => super::work_receipts::fingerprint(&identity),
+                }
+            }
             _ => Err(err(StatusCode::BAD_REQUEST, "transfer operation required")),
         }
     }
@@ -452,6 +517,7 @@ pub(super) struct Transfer {
     publication_started: AtomicBool,
     publishing_marker: Mutex<Option<PathBuf>>,
     managed_exchange: AtomicBool,
+    directory_copy: std::sync::OnceLock<directory_copy::DirectoryCopy>,
     published: AtomicBool,
     sha256: Mutex<Option<String>>,
 }
@@ -1168,6 +1234,7 @@ async fn run_exchange(
         destination_path,
         transfer_id,
         replace,
+        expected_destination,
     } = operation
     else {
         bail!("exchange operation required");
@@ -1184,8 +1251,17 @@ async fn run_exchange(
             agent2ssh::core::open_bound_managed_sftp(destination_host, 10, dest_route).await?;
         let destination = destination_path.clone();
         let track = transfer.clone();
+        let expected = expected_destination.clone();
         let version = tokio::task::spawn_blocking(move || {
-            remote_destination_version(&sftp, Path::new(&destination), true, &track)
+            let actual = remote_destination_version(&sftp, Path::new(&destination), true, &track)?;
+            if let Some(expected) = expected {
+                ensure!(
+                    matches!(&actual, DestinationVersion::Existing { size, modified, .. }
+                        if *size == expected.size && modified.map(|(seconds, _)| seconds) == expected.modified_unix),
+                    "the remote destination changed since preview"
+                );
+            }
+            Ok::<_, anyhow::Error>(actual)
         })
         .await??;
         stage.pin_destination(&version)?;
@@ -1237,6 +1313,7 @@ async fn run_exchange(
                     transfer_id: id,
                     replace: false,
                     resume: true,
+                    large_file: false,
                 },
                 Some(&track),
             );
@@ -1560,6 +1637,7 @@ fn run(
             transfer_id,
             replace,
             resume,
+            large_file,
         } => {
             let track = transfer.context("no active transfer")?;
             let bytes = agent2ssh::core::with_sftp_destination_lock(
@@ -1579,6 +1657,7 @@ fn run(
                         track,
                         resume,
                         transfer_id,
+                        large_file || track.managed_exchange.load(Ordering::Relaxed),
                     )
                 },
             )?;
@@ -1586,9 +1665,14 @@ fn run(
                 "ok": true,
                 "bytes": bytes,
                 "resumed_from": track.resumed_from.load(Ordering::Relaxed),
+                "sha256": track.sha256.lock().unwrap().as_deref(),
             }));
         }
         Operation::Exchange { .. } => bail!("exchange requires a managed transfer"),
+        Operation::DirectoryFingerprint { path } => {
+            let sha256 = directory_copy::fingerprint(sftp, Path::new(&path))?;
+            return Ok(json!({"ok": true, "sha256": sha256}));
+        }
         Operation::Read { path, max_bytes } => {
             return read_preview(sftp, Path::new(&path), max_bytes);
         }
@@ -2067,7 +2151,14 @@ fn upload(
     transfer_id: Uuid,
 ) -> Result<u64> {
     attachment.check()?;
+    let condition = transfer.directory_copy.get();
+    if condition.is_some() {
+        directory_copy::parents(sftp, remote, local)?;
+    }
     let destination_version = remote_destination_version(sftp, remote, replace, transfer)?;
+    if let Some(condition) = condition {
+        condition.destination(&destination_version)?;
+    }
     if let Some(path) = transfer.publishing_marker.lock().unwrap().as_ref() {
         if replace {
             let pinned = fs::read(path.with_file_name("destination.json"))?;
@@ -2083,6 +2174,9 @@ fn upload(
         source_meta.is_file(),
         "upload source must be a regular file"
     );
+    if let Some(condition) = condition {
+        condition.local_source(&source_meta)?;
+    }
     let size = source_meta.len();
     let mut input = File::open(local)?;
     *transfer.total.lock().unwrap() = Some(size);
@@ -2130,6 +2224,9 @@ fn upload(
             output.close()?;
             attachment.check()?;
             check_cancelled(transfer)?;
+            if condition.is_some() {
+                directory_copy::parents(sftp, remote, local)?;
+            }
             transfer.publication_started.store(true, Ordering::SeqCst);
             if replace {
                 sftp.replace_file(stage, remote)?;
@@ -2285,6 +2382,9 @@ fn upload(
     if let Some(marker) = transfer.publishing_marker.lock().unwrap().as_ref() {
         agent2ssh::store::write_private_json(marker, &transfer.id)?;
     }
+    if condition.is_some() {
+        directory_copy::parents(sftp, remote, local)?;
+    }
     transfer.publication_started.store(true, Ordering::SeqCst);
     if replace {
         sftp.replace_file(part, remote)?;
@@ -2297,6 +2397,7 @@ fn upload(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn download(
     attachment: &Attachment,
     sftp: &Sftp,
@@ -2306,10 +2407,19 @@ fn download(
     transfer: &Transfer,
     resume: bool,
     transfer_id: Uuid,
+    allow_large: bool,
 ) -> Result<u64> {
     const MAX_DOWNLOAD: u64 = 100 * 1024 * 1024;
     attachment.check()?;
+    let condition = transfer.directory_copy.get();
+    if let Some(condition) = condition {
+        directory_copy::parents(sftp, remote, local)?;
+        condition.remote_source(sftp, remote)?;
+    }
     let destination_version = local_destination_version(local, replace, transfer)?;
+    if let Some(condition) = condition {
+        condition.destination(&destination_version)?;
+    }
     ensure!(
         sftp.lstat_optional(remote)?
             .is_some_and(|stat| kind(&stat) == EntryKind::Regular),
@@ -2325,7 +2435,7 @@ fn download(
             .context("could not determine remote file size")?
     };
     ensure!(
-        size <= MAX_DOWNLOAD || transfer.managed_exchange.load(Ordering::Relaxed),
+        size <= MAX_DOWNLOAD || allow_large,
         "SFTP download is capped at 100 MiB per file"
     );
     *transfer.total.lock().unwrap() = Some(size);
@@ -2361,6 +2471,9 @@ fn download(
         }
         attachment.check()?;
         check_cancelled(transfer)?;
+        if condition.is_some() {
+            directory_copy::parents(sftp, remote, local)?;
+        }
         transfer.publication_started.store(true, Ordering::SeqCst);
         if replace {
             stage.persist(local)?;
@@ -2501,6 +2614,9 @@ fn download(
     }
     attachment.check()?;
     check_cancelled(transfer)?;
+    if condition.is_some() {
+        directory_copy::parents(sftp, remote, local)?;
+    }
     transfer.publication_started.store(true, Ordering::SeqCst);
     if replace {
         agent2ssh::store::replace_file_atomic(&part, local)?;

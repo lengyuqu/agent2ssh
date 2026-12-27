@@ -157,6 +157,28 @@ private struct TerminalSplitPane: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) {
+            if active, let request = session.clipboardRequest {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("终端请求写入剪贴板")).font(.callout.bold())
+                    Text(L("「\(session.title)」请求复制 \(request.byteCount) 字节。确认后将脱敏并替换剪贴板中的内容。"))
+                        .font(.caption)
+                    HStack {
+                        Button(L("拒绝")) { session.denyClipboardRequest(request.id) }
+                            .accessibilityIdentifier("terminal-osc52-deny")
+                        Button(L("脱敏并复制")) {
+                            Task { await session.confirmClipboardRequest(request.id) }
+                        }
+                        .accessibilityIdentifier("terminal-osc52-allow")
+                    }
+                }
+                .padding(8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .padding(6)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("terminal-osc52-request")
+            }
+        }
         .onHover { hovering = $0 }
     }
 

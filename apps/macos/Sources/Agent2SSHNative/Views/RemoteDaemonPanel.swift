@@ -5,21 +5,27 @@ import SwiftUI
 final class RemoteDaemonPanelNavigation {
     fileprivate static let shared = RemoteDaemonPanelNavigation()
 
-    @ObservationIgnored private weak var workspace: Workspace?
-    private var requestID: UUID?
-
-    static func request(for workspace: Workspace) {
-        workspace.settingsSection = .diagnostics
-        shared.workspace = workspace
-        shared.requestID = UUID()
+    struct Request {
+        let id = UUID()
+        var showVersion = false
+        var alias: String?
     }
 
-    fileprivate func isRequested(for workspace: Workspace) -> Bool {
-        requestID != nil && self.workspace === workspace
+    @ObservationIgnored private weak var workspace: Workspace?
+    private var request: Request?
+
+    static func request(for workspace: Workspace, showVersion: Bool = false, alias: String? = nil) {
+        workspace.settingsSection = .diagnostics
+        shared.workspace = workspace
+        shared.request = Request(showVersion: showVersion, alias: alias)
+    }
+
+    fileprivate func request(for workspace: Workspace) -> Request? {
+        self.workspace === workspace ? request : nil
     }
 
     fileprivate func clear(for workspace: Workspace) {
-        if isRequested(for: workspace) { requestID = nil }
+        if self.workspace === workspace { request = nil }
     }
 }
 
@@ -38,7 +44,7 @@ struct RemoteDaemonPanelEntry: View {
     }
 
     var body: some View {
-        let requested = RemoteDaemonPanelNavigation.shared.isRequested(for: workspace)
+        let request = RemoteDaemonPanelNavigation.shared.request(for: workspace)
         GroupBox {
             HStack {
                 Label(L("远程服务"), systemImage: "server.rack")
@@ -48,17 +54,18 @@ struct RemoteDaemonPanelEntry: View {
                     .accessibilityIdentifier("remote-daemon-open")
             }
         }
-        .sheet(isPresented: presentation(requested: requested), onDismiss: { store.cancelPreview() }) {
-            RemoteDaemonPanel(store: store)
+        .sheet(isPresented: presentation(requested: request != nil), onDismiss: { store.cancelPreview() }) {
+            RemoteDaemonPanel(store: store, navigation: request)
         }
     }
 }
 
 private struct RemoteDaemonPanel: View {
-    private enum Section: Hashable { case preview, progress, receipt, error }
+    private enum Section: Hashable { case version, preview, progress, receipt, error }
 
     @Environment(\.dismiss) private var dismiss
     @Bindable var store: RemoteDaemonPanelStore
+    let navigation: RemoteDaemonPanelNavigation.Request?
     @State private var registry = RemoteRegistryStore()
 
     var body: some View {
@@ -81,6 +88,7 @@ private struct RemoteDaemonPanel: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         services.disabled(registry.busy)
+                        versionDetails.disabled(registry.busy).id(Section.version)
                         RemoteRegistryManagementView(registry: registry, onChange: { store.invalidateRegistry() })
                             .disabled(store.busy)
                         if let service = store.service {
@@ -98,6 +106,12 @@ private struct RemoteDaemonPanel: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
+                }
+                .task(id: navigation?.id) {
+                    guard let navigation, navigation.showVersion else { return }
+                    await store.locateVersion(alias: navigation.alias)
+                    guard !Task.isCancelled else { return }
+                    scroll.scrollTo(Section.version, anchor: .center)
                 }
                 .onChange(of: store.pending?.id) { _, id in
                     if id != nil { scroll.scrollTo(Section.preview, anchor: .center) }
@@ -162,6 +176,53 @@ private struct RemoteDaemonPanel: View {
         }
     }
 
+    private var versionDetails: some View {
+        GroupBox(L("版本兼容性")) {
+            VStack(alignment: .leading, spacing: 6) {
+                if let service = store.service {
+                    HStack {
+                        Text(service.alias).foregroundStyle(.secondary)
+                        Spacer()
+                        if store.reading == .version { ProgressView().controlSize(.small) }
+                        Button(L("检查 daemon 版本兼容性")) { Task { await store.read(.version) } }
+                            .disabled(store.reading != nil || store.busy || service.origin == nil)
+                            .accessibilityIdentifier("remote-daemon-version-check")
+                    }
+                    versionReport(service.versionCompatibility)
+                } else {
+                    Text(store.versionLocationError ?? L("选择远程服务后检查版本。"))
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("remote-daemon-version-status")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("remote-daemon-version")
+    }
+
+    @ViewBuilder
+    private func versionReport(_ report: RemoteDaemonService.Compatibility?) -> some View {
+        if let failure = store.versionError {
+            Text(failure.message).foregroundStyle(.orange)
+                .accessibilityIdentifier("remote-daemon-version-status")
+        } else if let report {
+            let remote = RemoteDaemonCLI.displayVersion(report.remoteVersion) ?? L("未知")
+            let local = RemoteDaemonCLI.displayVersion(report.localVersion) ?? L("未知")
+            Text(report.decision).font(.callout.weight(.medium))
+                .accessibilityIdentifier("remote-daemon-version-status")
+            Text(L("远程版本 \(remote) · CLI 版本 \(local)"))
+                .accessibilityIdentifier("remote-daemon-version-values")
+            Text(report.difference).foregroundStyle(.secondary)
+                .accessibilityIdentifier("remote-daemon-version-difference")
+            Text(report.nextStep).foregroundStyle(.secondary)
+                .accessibilityIdentifier("remote-daemon-version-next")
+        } else {
+            Text(L("远程服务版本未核实。")).foregroundStyle(.secondary)
+                .accessibilityIdentifier("remote-daemon-version-status")
+        }
+    }
+
     private func remoteDetails(_ service: RemoteDaemonService) -> some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
@@ -171,16 +232,6 @@ private struct RemoteDaemonPanel: View {
                     Spacer()
                     if let origin = service.origin { Text(origin).foregroundStyle(.secondary) }
                     connection(store.summary?.connected ?? service.connected)
-                }
-                if let compatibility = service.versionCompatibility {
-                    let remote = RemoteDaemonCLI.displayVersion(compatibility.remoteVersion) ?? L("未知")
-                    let local = RemoteDaemonCLI.displayVersion(compatibility.localVersion) ?? L("未知")
-                    Text(L("远程版本 \(remote) · CLI 版本 \(local)"))
-                    if !compatibility.compatible {
-                        Text(L("远程服务版本不兼容。")).foregroundStyle(.orange)
-                    }
-                } else {
-                    Text(L("远程服务版本未核实。")).foregroundStyle(.secondary)
                 }
                 if let summary = store.summary?.health,
                    let version = RemoteDaemonCLI.displayVersion(summary.version),
@@ -242,7 +293,7 @@ private struct RemoteDaemonPanel: View {
                         .accessibilityIdentifier("remote-daemon-host-picker")
                     }
                 }
-                if !service.canExecute {
+                if !store.canExecute {
                     Text(L("执行前需要确认远程服务版本兼容。")).foregroundStyle(.secondary)
                 }
                 if store.host != nil {

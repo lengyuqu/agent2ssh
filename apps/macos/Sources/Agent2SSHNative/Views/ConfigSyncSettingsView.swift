@@ -62,6 +62,27 @@ struct ConfigSyncSettingsView: View {
             await workspace.configSync.loadIfNeeded()
             await workspace.webdav.loadIfNeeded()
         }
+        .modifier(ConfigSyncConfirmationView(workspace: workspace))
+    }
+}
+
+struct ConfigSnapshotSettingsView: View {
+    let workspace: Workspace
+
+    var body: some View {
+        SnapshotSectionView(store: workspace.configSync, onSelectedService: workspace.remoteServiceName != nil)
+            .task(id: workspace.instanceToken) {
+                await workspace.configSync.loadSnapshots()
+            }
+            .modifier(ConfigSyncConfirmationView(workspace: workspace))
+    }
+}
+
+private struct ConfigSyncConfirmationView: ViewModifier {
+    let workspace: Workspace
+
+    func body(content: Content) -> some View {
+        content
         .confirmationDialog(
             workspace.configSync.pendingConfirmation?.title ?? L("确认操作？"),
             isPresented: Binding(
@@ -78,25 +99,7 @@ struct ConfigSyncSettingsView: View {
             }
             .accessibilityIdentifier("config-sync-confirm-cancel")
         } message: { plan in
-            Text(plan.message)
-        }
-        .confirmationDialog(
-            workspace.webdav.pendingConfirmation?.title ?? L("确认操作？"),
-            isPresented: Binding(
-                get: { workspace.webdav.pendingConfirmation != nil },
-                set: { if !$0 { workspace.webdav.cancelConfirmation() } }),
-            presenting: workspace.webdav.pendingConfirmation
-        ) { plan in
-            Button(plan.confirmTitle, role: plan.kind == .push ? nil : .destructive) {
-                Task { await workspace.webdav.confirmPending() }
-            }
-            .accessibilityIdentifier("webdav-confirm")
-            Button(L("取消"), role: .cancel) {
-                workspace.webdav.cancelConfirmation()
-            }
-            .accessibilityIdentifier("webdav-confirm-cancel")
-        } message: { plan in
-            Text(plan.message)
+            Text(workspace.settingsConfirmation(plan.message))
         }
     }
 }
@@ -138,6 +141,7 @@ private struct CapabilityNote: View {
 
 private struct SnapshotSectionView: View {
     let store: ConfigSyncStore
+    var onSelectedService = false
 
     var body: some View {
         if !store.supportsSnapshots {
@@ -145,7 +149,9 @@ private struct SnapshotSectionView: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(L("本地配置快照不依赖 WebDAV。恢复前 daemon 会自动创建 pre-restore 快照；快照保存在配置目录的备份区，不影响 SSH 私钥、known_hosts 与终端录制。"))
+                    Text(onSelectedService
+                         ? L("快照存放在所选服务的配置目录中。恢复前会自动创建一份回退快照。")
+                         : L("本地配置快照不依赖 WebDAV。恢复前 daemon 会自动创建 pre-restore 快照；快照保存在配置目录的备份区，不影响 SSH 私钥、known_hosts 与终端录制。"))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
