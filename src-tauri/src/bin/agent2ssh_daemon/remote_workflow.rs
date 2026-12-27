@@ -33,6 +33,9 @@ pub(super) mod management;
 #[path = "remote_workflow/service_management.rs"]
 pub(super) mod service_management;
 
+#[path = "remote_workflow/service_settings.rs"]
+pub(super) mod service_settings;
+
 pub(super) const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
 const HOST_HEADER: &str = "x-agent2ssh-workflow-host";
 const SOURCE: &str = "native-remote";
@@ -274,6 +277,7 @@ pub(super) async fn access(
         "management": auth.scope.is_none(),
         "private_management":auth.scope.is_none(),
         "service_management": auth.scope.is_none(),
+        "service_settings": auth.scope.is_none(),
         "advanced": auth.scope.is_none(),
     })))
 }
@@ -336,6 +340,8 @@ pub(super) async fn bind(
             && has_capability(&health, management::CAPABILITY),
         "service_management": target.scope.is_none() && permissions["service_management"] == true
             && has_capability(&health, service_management::CAPABILITY),
+        "service_settings": target.scope.is_none() && permissions["service_settings"] == true
+            && has_capability(&health, service_settings::CAPABILITY),
         "trusted_service_management": service_management::trusted_transport(&target),
         "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
         "health": health,
@@ -375,6 +381,18 @@ pub(super) async fn require_binding(
                 management::require_management_admin(auth, request.method(), request.uri().path())
             {
                 return error.into_response();
+            }
+        }
+        if service_settings::Operation::parse(
+            request.method(),
+            request.uri().path().trim_start_matches('/'),
+        )
+        .is_some()
+        {
+            if let Some(auth) = request.extensions().get::<AuthContext>() {
+                if let Err(error) = non_file::require_unrestricted(&auth.scope) {
+                    return error.into_response();
+                }
             }
         }
         if advanced::Operation::parse(
@@ -717,6 +735,19 @@ pub(super) async fn dispatch(
         )
         .await;
     }
+    if let Some(operation) = service_settings::Operation::parse(&method, original) {
+        return service_settings::dispatch(
+            operation,
+            Registration { alias, registry },
+            instance,
+            method,
+            original,
+            uri.query(),
+            &headers,
+            &body,
+        )
+        .await;
+    }
     if let Some(operation) = management::Operation::parse(&method, original) {
         return management::dispatch(
             operation,
@@ -800,6 +831,7 @@ pub(super) async fn dispatch(
             "private_management":target.scope.is_none() && target.private_management_allowed() && access["private_management"] == true,
             "management": target.scope.is_none() && access["management"] == true,
             "service_management": target.scope.is_none() && access["service_management"] == true,
+            "service_settings": target.scope.is_none() && access["service_settings"] == true,
             "trusted_service_management": service_management::trusted_transport(&target),
             "advanced": target.scope.is_none() && access["advanced"] == true,
         }))
