@@ -5136,3 +5136,5 @@
 "请等待当前 WebDAV 操作完成。" = "Wait for the current WebDAV operation to finish.";
 "请先完成当前 WebDAV 确认。" = "Finish the current WebDAV confirmation first.";
 "未能确认 WebDAV 上传结果。" = "The WebDAV upload result could not be confirmed.";
+
+"匹配 %@ / 共 %@ 台主机" = "Matched %@ of %@ hosts";

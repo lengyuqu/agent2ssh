@@ -116,18 +116,7 @@ struct RemoteWorkflowView: View {
     @State private var sessionDraftActive = false
 
     private enum Page { case terminal, tasks, playbookRuns, sessions, containers, tunnels, audit, approvals, management }
-    @State private var hostQuery = ""
-    @State private var connectionConfirmation: RemoteConnectionPlan?
-    @AppStorage(HostSortOrder.remoteWorkflowDefaultsKey) private var hostSortOrder: HostSortOrder = .defaultOrder
     @FocusState private var searching: Bool
-
-    private var shownHosts: [Host] {
-        let query = hostQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = query.isEmpty ? workspace.hosts : workspace.hosts.filter {
-            $0.name.localizedCaseInsensitiveContains(query) || $0.address.localizedCaseInsensitiveContains(query)
-        }
-        return hostSortOrder.sorted(matches, connectionRanks: workspace.remoteConnectionState.statuses.mapValues(\.rank))
-    }
 
     var body: some View {
         let scope = navigationScope
@@ -142,8 +131,15 @@ struct RemoteWorkflowView: View {
             BroadcastStatusBanner(workspace: workspace, model: workspace.broadcast)
             FileDraftRecoveryBanner(store: workspace.remoteEditors)
             HStack(spacing: 0) {
-                hosts
-                Divider()
+                if let service = workspace.remoteServiceName {
+                    RemoteHostSidebar(workspace: workspace, service: service, searching: $searching,
+                                      openTerminalPage: { page = .terminal },
+                                      onReveal: { request in
+                        if request.openTerminal { page = .terminal }
+                        else { navigatingHosts = true }
+                    })
+                    Divider()
+                }
                 ZStack {
                     terminal
                         .opacity(page == .terminal ? 1 : 0)
@@ -514,108 +510,6 @@ struct RemoteWorkflowView: View {
                 .padding(8)
                 .accessibilityIdentifier("remote-workflow-non-file-unavailable")
         }
-    }
-
-    private var hosts: some View {
-        let connectionState = workspace.remoteConnectionState
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                TextField(L("搜索主机"), text: $hostQuery)
-                    .focused($searching)
-                    .accessibilityIdentifier("remote-workflow-host-search")
-                HostSortMenu(order: $hostSortOrder, identifier: "remote-workflow-host-sort")
-                Button(L("刷新连接状态"), systemImage: "arrow.clockwise") { workspace.refreshRemoteConnections() }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless)
-                    .disabled(!workspace.available || !workspace.isPresentedService)
-                    .help(L("刷新连接状态"))
-                    .accessibilityIdentifier("remote-workflow-connections-refresh")
-            }
-            .padding(6)
-            if let summary = connectionState.summary {
-                Text(summary)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .accessibilityIdentifier("remote-workflow-host-status-summary")
-            }
-            if let issue = workspace.remoteConnectionControlIssue, issue != connectionState.summary {
-                Text(issue).font(.caption).foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .accessibilityIdentifier("remote-workflow-connection-controls-unavailable")
-            }
-            if let plan = connectionConfirmation {
-                RemoteConnectionConfirmation(plan: plan, cancel: { connectionConfirmation = nil }) {
-                    connectionConfirmation = nil
-                    workspace.submitRemoteConnection(plan)
-                }
-                .padding(.horizontal, 6)
-            }
-            ScrollViewReader { reader in
-                List(shownHosts) { host in
-                    let filesTarget = IndependentFileHostTarget(workspace: workspace, alias: host.name, matching: host)
-                    HStack(spacing: 6) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Button {
-                                workspace.selected = host.name
-                                if workspace.remoteAllowsTerminal {
-                                    page = .terminal
-                                    workspace.openTerminal(for: host.name)
-                                }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(host.name)
-                                        .fontWeight(workspace.selected == host.name ? .semibold : .regular)
-                                    Text(host.address).font(.caption).foregroundStyle(.secondary)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!workspace.available)
-                            .accessibilityIdentifier("remote-workflow-host-\(host.name)")
-                            Text(connectionState.statuses[host.name]?.title ?? L("状态未知"))
-                                .font(.caption).foregroundStyle(.secondary)
-                                .accessibilityIdentifier("remote-workflow-host-status-\(host.name)")
-                            RemoteConnectionControls(workspace: workspace, host: host,
-                                                     confirming: connectionConfirmation != nil) { plan in
-                                if plan.action.confirmationTitle == nil {
-                                    workspace.submitRemoteConnection(plan)
-                                } else {
-                                    connectionConfirmation = plan
-                                }
-                            }
-                        }
-                        Button(L("打开文件管理"), systemImage: "folder") {
-                            workspace.fileBrowser.open(workspace, target: filesTarget)
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help(L("打开文件管理"))
-                        .disabled(workflow.busy)
-                        .accessibilityIdentifier("remote-host-open-files-\(host.name)")
-                    }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("remote-workflow-host-row-\(host.name)")
-                    .id(host.name)
-                }
-                .onChange(of: workspace.hostReveal) { _, request in
-                    guard let request, workspace.isPresentedService, request.alias == workspace.selected else { return }
-                    page = .terminal
-                    if !shownHosts.contains(where: { $0.name == request.alias }) { hostQuery = "" }
-                    Task { @MainActor in
-                        await Task.yield()
-                        guard workspace.hostReveal == request, workspace.isPresentedService else { return }
-                        reader.scrollTo(request.alias, anchor: .center)
-                    }
-                }
-            }
-            if !workspace.remoteAllowsTerminal {
-                Text(L("此服务的命令范围允许受控执行。交互终端需要允许交互的登记及令牌。"))
-                    .font(.caption).foregroundStyle(.secondary).padding(6)
-            }
-        }
-        .frame(width: 205)
-        .onChange(of: workspace.instanceToken) { _, _ in connectionConfirmation = nil }
-        .onDisappear { connectionConfirmation = nil }
     }
 
     @ViewBuilder private var terminal: some View {

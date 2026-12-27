@@ -1,6 +1,6 @@
 import Foundation
 
-enum HostSortOrder: String, CaseIterable, Identifiable {
+enum HostSortOrder: String, CaseIterable, Codable, Identifiable {
     case defaultOrder = "default"
     case aliasAscending = "alias-ascending"
     case aliasDescending = "alias-descending"
