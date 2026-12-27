@@ -35,6 +35,10 @@ struct SystemConnectionRecovery<Snapshot: Hashable> {
     private(set) var pass: UUID?
     private var outstanding = Set<Snapshot>()
 
+    init(trigger: SystemConnectionTrigger) {
+        self.trigger = trigger
+    }
+
     var title: String { "\(trigger.title) · \(phase.title)" }
 
     mutating func reconnect() {

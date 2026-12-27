@@ -293,8 +293,9 @@ struct OrderedSFTPBatchWindow: View {
                 if report.finished, report.completed < report.total, let submitted = model.submitted {
                     ForEach(report.completed..<report.total, id: \.self) { index in
                         let item = submitted.items[index]
-                        Text(L("第 \(index + 1) 项") + " · " + submitted.actions[index].title +
-                             " · " + item.host + " · " + item.path + " · " + L("已跳过"))
+                        let parts = [L("第 \(index + 1) 项"), submitted.actions[index].title,
+                                     item.host, item.path, L("已跳过")]
+                        Text(parts.joined(separator: " · "))
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("sftp-ordered-batch-result-\(index)")
                     }
@@ -319,10 +320,10 @@ struct OrderedSFTPBatchWindow: View {
         let action = model.submitted?.actions[row.index]
         let status = row.ok ? (row.result?["verified"] == .bool(false) ? L("操作结果待核对") : L("操作成功"))
             : row.error?.text ?? "HTTP \(row.status)"
+        let parts = [L("第 \(row.index + 1) 项"), action?.title ?? row.operation, row.host ?? "—", status]
         return GroupBox {
             VStack(alignment: .leading, spacing: 4) {
-                Text(L("第 \(row.index + 1) 项") + " · " + (action?.title ?? row.operation) +
-                     " · " + (row.host ?? "—") + " · " + status)
+                Text(parts.joined(separator: " · "))
                     .fontWeight(.medium)
                     .foregroundStyle(row.ok ? Color.primary : Color.orange)
                 if let item = model.submitted?.items[row.index] { Text(item.path) }
