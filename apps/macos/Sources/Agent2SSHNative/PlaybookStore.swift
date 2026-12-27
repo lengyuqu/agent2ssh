@@ -28,10 +28,11 @@ final class PlaybookStore {
     }
 
     var workDraft: PlaybookWorkDraft? {
-        guard let draft, hasUnsavedChanges else { return nil }
+        guard let draft, hasDraftToDiscard else { return nil }
         return PlaybookWorkDraft(draft: draft, loadedName: loadedName, yamlMode: editorMode == .yaml,
                                  yamlText: yamlText, yamlBaseline: yamlBaseline,
-                                 yamlError: yamlError, yamlErrorLine: yamlErrorLine)
+                                 yamlError: yamlError, yamlErrorLine: yamlErrorLine,
+                                 yamlSourceDocument: yamlSourceDocument)
     }
 
     func restoreWorkDraft(_ restored: PlaybookWorkDraft) {
@@ -40,6 +41,7 @@ final class PlaybookStore {
         editorMode = restored.yamlMode ? .yaml : .form
         yamlText = restored.yamlText
         yamlBaseline = restored.yamlBaseline
+        yamlSourceDocument = restored.yamlSourceDocument
         yamlError = restored.yamlError
         yamlErrorLine = restored.yamlErrorLine
         pending = nil
@@ -110,6 +112,14 @@ final class PlaybookStore {
     /// YAML edit**: it is unsaved work, it invalidates the preview and the run
     /// plan, and it must be protected exactly like a dirty form draft.
     private(set) var yamlBaseline = ""
+    /// The form definition last applied from user-authored YAML. A later form
+    /// edit or daemon normalization can make the source diverge from the draft.
+    private var yamlSourceDocument: PlaybookDocument?
+
+    var yamlSourceDiverged: Bool {
+        guard let yamlSourceDocument else { return false }
+        return yamlSourceDocument != draft?.document
+    }
     /// Why the YAML text could not be applied to the draft. The text stays as the
     /// user typed it; nothing is overwritten.
     private(set) var yamlError: String?
@@ -142,8 +152,10 @@ final class PlaybookStore {
         /// Saving under a new name that already exists: overwriting the target
         /// needs its own explicit consent.
         case saveAsOverwrite(from: String, to: String, targetDescription: String)
-        /// Regenerating YAML from the form would drop unapplied YAML text.
+        /// Regenerating YAML from the form would discard previously authored text.
         case regenerateYAML
+        /// Applying edits to older YAML would replace a more recent form draft.
+        case replaceFormFromYAML
         /// The daemon's copy changed since it was loaded.
         case conflict(name: String, storedDescription: String)
         /// Confirming a run of the frozen plan.
@@ -158,6 +170,7 @@ final class PlaybookStore {
             case .renameKeepsOriginal(let from, let to): "rename-\(from)-\(to)"
             case .saveAsOverwrite(let from, let to, _): "save-as-overwrite-\(from)-\(to)"
             case .regenerateYAML: "regenerate-yaml"
+            case .replaceFormFromYAML: "replace-form-from-yaml"
             case .conflict(let name, _): "conflict-\(name)"
             case .run(let plan): "run-\(plan.id.uuidString)"
             }
@@ -171,7 +184,8 @@ final class PlaybookStore {
             case .delete(let name): L("删除剧本「\(name)」？")
             case .renameKeepsOriginal(let from, let to): L("「\(from)」改名后如何处理原剧本？")
             case .saveAsOverwrite(_, let to, _): L("另存为「\(to)」会覆盖已有剧本")
-            case .regenerateYAML: L("丢弃 YAML 中尚未应用的修改？")
+            case .regenerateYAML: L("替换当前 YAML 原文？")
+            case .replaceFormFromYAML: L("用 YAML 替换当前表单？")
             case .conflict(let name, _): L("「\(name)」已被其他客户端修改")
             case .run: L("确认运行这个剧本？")
             }
@@ -192,7 +206,9 @@ final class PlaybookStore {
             case .saveAsOverwrite(let from, let to, let targetDescription):
                 L("daemon 上已经存在名为「\(to)」的剧本\(targetDescription.isEmpty ? "" : L("（当前描述：\(targetDescription)）"))。\n继续保存会用当前编辑内容整体替换它：这是覆盖，不是合并，它原有的步骤和字段会被取代。\n原剧本「\(from)」会保留，不会被修改或删除。\n取消则不会写入任何内容，草稿和原文都会保留。")
             case .regenerateYAML:
-                L("按表单内容重新生成 YAML 会覆盖编辑器中尚未应用的文本。不会写入 daemon，也不会改变已保存的剧本。取消则保留当前 YAML 文本。")
+                L("重新生成会用当前表单替换 YAML 原文，丢弃原文中的注释、锚点和别名。此操作只修改编辑器。")
+            case .replaceFormFromYAML:
+                L("表单已与这份 YAML 原文不同。继续会用 YAML 展开的内容替换当前表单草稿。此操作只修改编辑器。")
             case .conflict(let name, let stored):
                 L("daemon 上的「\(name)」已经不是你打开时的那一份了。\n当前服务端描述：\(stored)\n\n继续保存会用你的草稿覆盖它。取消则保留草稿，不会写入。")
             case .run(let plan):
@@ -281,6 +297,7 @@ final class PlaybookStore {
         loadedName = nil
         yamlText = ""
         yamlBaseline = ""
+        yamlSourceDocument = nil
         yamlError = nil
         yamlErrorLine = nil
         pending = nil
@@ -345,8 +362,9 @@ final class PlaybookStore {
     @discardableResult
     func select(name: String) -> Bool {
         guard let document = documents.first(where: { $0.name == name }) else { return false }
-        if hasUnsavedChanges {
-            if loadedName == name { return true }
+        if loadedName == name, draft?.original == document { return true }
+        if hasDraftToDiscard {
+            if loadedName == name, hasUnsavedChanges { return true }
             pending = .discardDraft(target: name)
             return false
         }
@@ -355,7 +373,8 @@ final class PlaybookStore {
     }
 
     private func load(_ document: PlaybookDocument) {
-        draft = PlaybookDraft(document: document)
+        draft = PlaybookDraft(document: document, preservingFields: true)
+        yamlSourceDocument = nil
         loadedName = document.name
         editorMode = .form
         yamlError = nil
@@ -372,14 +391,20 @@ final class PlaybookStore {
     /// Start a new, unsaved playbook.
     @discardableResult
     func createNew() -> Bool {
-        if hasUnsavedChanges {
+        if hasDraftToDiscard {
             pending = .discardDraft(target: L("新建剧本"))
             return false
         }
+        startNew()
+        return true
+    }
+
+    private func startNew() {
         var fresh = PlaybookDraft()
         fresh.name = ""
         fresh.stepDrafts = [PlaybookStepDraft()]
         draft = fresh
+        yamlSourceDocument = nil
         loadedName = nil
         editorMode = .form
         yamlError = nil
@@ -391,18 +416,23 @@ final class PlaybookStore {
         runUncertain = false
         notice = nil
         refreshYAMLFromDraft()
-        return true
     }
 
     /// Whether the YAML editor holds text that has not been applied to the
     /// form. This is a real draft state: it makes the window dirty, blocks
     /// preview/run and forces the close/switch protection to ask.
     var hasUnappliedYAMLChanges: Bool {
-        editorMode == .yaml && draft != nil && yamlText != yamlBaseline
+        editorMode == .yaml && draft != nil && !yamlText.utf8.elementsEqual(yamlBaseline.utf8)
     }
 
     /// Anything unsaved: a dirty form draft or unapplied YAML text.
     var hasUnsavedChanges: Bool { (draft?.isDirty ?? false) || hasUnappliedYAMLChanges }
+
+    private var hasDraftToDiscard: Bool { hasUnsavedChanges || yamlSourceDocument != nil }
+
+    var yamlEditorShowsOlderSource: Bool { editorMode == .yaml && yamlSourceDiverged }
+
+    var hasYAMLSource: Bool { yamlSourceDocument != nil }
 
     var currentName: String { draft?.name ?? loadedName ?? "" }
 
@@ -548,23 +578,23 @@ final class PlaybookStore {
     // MARK: - YAML mode
 
     func setEditorMode(_ mode: PlaybookEditorMode) {
-        guard editorMode != mode else { return }
+        guard !busy, editorMode != mode else { return }
         switch mode {
         case .yaml:
-            // Render from the draft, so the YAML view always starts as exactly
-            // what the form holds. Switching views with nothing changed must
-            // not look like an edit.
             refreshYAMLFromDraft()
             editorMode = .yaml
         case .form:
-            // Leaving YAML applies what the editor holds. On failure the mode
-            // stays on YAML so the text and the error line remain visible.
-            applyYAML(switchingToForm: true)
+            if hasUnappliedYAMLChanges {
+                applyYAML(switchingToForm: true)
+            } else {
+                editorMode = .form
+            }
         }
     }
 
     /// Re-render the YAML text from the draft and make that the clean baseline.
     private func refreshYAMLFromDraft() {
+        guard yamlSourceDocument == nil, !hasUnappliedYAMLChanges else { return }
         guard let draft else {
             yamlText = ""
             yamlBaseline = ""
@@ -585,7 +615,7 @@ final class PlaybookStore {
     }
 
     func setYAMLText(_ text: String) {
-        guard editorMode == .yaml, yamlText != text else { return }
+        guard !busy, editorMode == .yaml, !yamlText.utf8.elementsEqual(text.utf8) else { return }
         yamlText = text
         // The old error described the previous text; it no longer applies.
         yamlError = nil
@@ -604,10 +634,26 @@ final class PlaybookStore {
     /// document must never become a saved playbook.
     @discardableResult
     func applyYAML(switchingToForm: Bool = false) -> Bool {
+        guard !busy else { return false }
+        if !hasUnappliedYAMLChanges {
+            if switchingToForm { editorMode = .form }
+            return true
+        }
+        if yamlSourceDiverged {
+            pending = .replaceFormFromYAML
+            return false
+        }
+        return applyYAMLText(switchingToForm: switchingToForm)
+    }
+
+    private func applyYAMLText(switchingToForm: Bool) -> Bool {
         do {
             let parsed = try PlaybookYAML.parse(yamlText)
+            if let refusal = parsed.document.formRefusal {
+                throw PlaybookYAML.Failure.shape(reason: refusal)
+            }
             let previousDocument = draft?.document
-            var next = PlaybookDraft(document: parsed.document)
+            var next = PlaybookDraft(document: parsed.document, preservingFields: true)
             // A parse must not lose the identity of what is open: the name it was
             // loaded under is what decides "rename" vs "overwrite". A brand-new
             // playbook keeps `original == nil` so applying YAML does not turn it
@@ -619,7 +665,8 @@ final class PlaybookStore {
             yamlErrorLine = nil
             // The text now agrees with the draft, even if it differs in
             // formatting from the canonical render.
-            yamlBaseline = yamlText
+            yamlBaseline = parsed.text
+            yamlSourceDocument = next.document
             if changed {
                 invalidatePreview(clearResult: false)
             }
@@ -639,7 +686,7 @@ final class PlaybookStore {
     /// Asks first when there is unapplied text; cancelling keeps the text.
     func requestRegenerateYAML() {
         guard draft != nil else { return }
-        if hasUnappliedYAMLChanges {
+        if hasUnappliedYAMLChanges || yamlSourceDocument != nil {
             pending = .regenerateYAML
             return
         }
@@ -647,6 +694,8 @@ final class PlaybookStore {
     }
 
     private func regenerateYAMLFromDraft() {
+        yamlSourceDocument = nil
+        yamlText = yamlBaseline
         refreshYAMLFromDraft()
     }
 
@@ -663,7 +712,7 @@ final class PlaybookStore {
 
     /// Whether the stored preview still describes the current draft.
     var previewIsCurrent: Bool {
-        guard !hasUnappliedYAMLChanges, !dryRunUnverified else { return false }
+        guard !hasUnappliedYAMLChanges, !yamlEditorShowsOlderSource, !dryRunUnverified else { return false }
         return dryRun != nil && dryRunFingerprint == currentFingerprint
     }
 
@@ -764,7 +813,7 @@ final class PlaybookStore {
     var previewNeedsSave: Bool {
         guard let draft else { return true }
         if loadedName == nil { return true }
-        if hasUnappliedYAMLChanges { return true }
+        if hasUnappliedYAMLChanges || yamlEditorShowsOlderSource { return true }
         return draft.isDirty
     }
 
@@ -779,6 +828,11 @@ final class PlaybookStore {
             dryRunError = L("这个剧本还没有保存。预演只能针对 daemon 上已保存的定义，请先保存。")
             dryRun = nil
             dryRunUnverified = false
+            return
+        }
+        if yamlEditorShowsOlderSource {
+            cancelActiveDryRun()
+            dryRunError = L("请先返回表单，或明确应用 YAML 原文后再预演。")
             return
         }
         if hasUnappliedYAMLChanges {
@@ -872,20 +926,24 @@ final class PlaybookStore {
     /// Whether a save can proceed right now.
     var canSave: Bool {
         guard canWrite, !busy, let draft else { return false }
-        return draft.validationError == nil
+        if editorMode == .yaml && yamlSourceDiverged { return false }
+        return hasUnappliedYAMLChanges || draft.validationError == nil
     }
 
     var saveBlockedReason: String? {
         if !canWrite {
             return L("当前 daemon 没有 playbooks.write 能力，无法保存。列表、预演与运行仍可用。")
         }
-        return draft?.validationError
+        if editorMode == .yaml && yamlSourceDiverged {
+            return L("请先返回表单，或明确应用 YAML 原文后再保存。")
+        }
+        return hasUnappliedYAMLChanges ? nil : draft?.validationError
     }
 
     /// Start a save. Parks a question when one is needed; nothing is written
     /// until the user answers.
     func requestSave() {
-        guard draft != nil else { return }
+        guard draft != nil, !busy else { return }
         // The capability gate comes first: without `playbooks.write` there is
         // nothing to confirm, and asking "overwrite?" would imply a write this
         // client cannot make.
@@ -895,6 +953,7 @@ final class PlaybookStore {
             return
         }
         if editorMode == .yaml {
+            guard !yamlSourceDiverged else { return }
             // A save from the YAML view must parse first: saving text that does
             // not parse would write the *previous* draft under the new name.
             guard applyYAML() else { return }
@@ -962,7 +1021,7 @@ final class PlaybookStore {
     }
 
     private func performSave(overwriteConfirmation: OverwriteConfirmation? = nil) async {
-        guard let service, let revision, let draft else { return }
+        guard !busy, !hasUnappliedYAMLChanges, let service, let revision, let draft else { return }
         guard canWrite else {
             notice = L("当前 daemon 没有 playbooks.write 能力，无法保存。")
             noticeIsError = true
@@ -996,7 +1055,7 @@ final class PlaybookStore {
                let current = stored.first(where: { $0.name == name }),
                current != original {
                 busy = false
-                pendingTargetFingerprint = nil
+                pendingTargetFingerprint = current.raw.fingerprint
                 pending = .conflict(name: name, storedDescription: current.detail.isEmpty
                                     ? L("（无描述）") : current.detail)
                 return
@@ -1020,7 +1079,8 @@ final class PlaybookStore {
                     return
                 }
             }
-            let saved = try await service.savePlaybook(document)
+            let destination = stored.first { $0.name == document.name }
+            let saved = try await service.savePlaybook(document, expected: destination)
             guard expected == generation, self.revision == revision else { return }
             // The daemon's answer is what is shown, and the list is re-read so
             // every other row is current too.
@@ -1030,7 +1090,7 @@ final class PlaybookStore {
             guard expected == generation, self.revision == revision else { return }
             documents = rows
             let normalized = rows.first { $0.name == saved.name } ?? saved
-            self.draft = PlaybookDraft(document: normalized)
+            self.draft = PlaybookDraft(document: normalized, preservingFields: true)
             workRecovery?.clear(.playbook)
             self.loadedName = normalized.name
             busy = false
@@ -1070,7 +1130,7 @@ final class PlaybookStore {
                stored == draft?.document {
                 notice = L("核对结果：daemon 上「\(name)」的内容与草稿一致，保存实际已生效。")
                 noticeIsError = false
-                self.draft = PlaybookDraft(document: stored)
+                self.draft = PlaybookDraft(document: stored, preservingFields: true)
                 workRecovery?.clear(.playbook)
                 loadedName = stored.name
                 refreshYAMLFromDraft()
@@ -1388,8 +1448,8 @@ final class PlaybookStore {
         switch prompt {
         case .discardDraft(let target):
             pending = nil
-            if target == "新建剧本" {
-                _ = createNew()
+            if target == L("新建剧本") {
+                startNew()
             } else if let document = documents.first(where: { $0.name == target }) {
                 load(document)
             }
@@ -1401,11 +1461,21 @@ final class PlaybookStore {
         case .regenerateYAML:
             pending = nil
             regenerateYAMLFromDraft()
+        case .replaceFormFromYAML:
+            pending = nil
+            if hasUnappliedYAMLChanges { _ = applyYAMLText(switchingToForm: true) }
         case .delete:
             await confirmDelete()
-        case .conflict:
+        case .conflict(let name, _):
             pending = nil
-            await forceSaveAfterConflict()
+            let target = documents.first { $0.name == name }
+            let fingerprint = pendingTargetFingerprint
+            pendingTargetFingerprint = nil
+            guard let target, target.raw.fingerprint == fingerprint else {
+                requestSave()
+                return
+            }
+            await forceSaveAfterConflict(expected: target)
         case .run:
             await confirmRun()
         }
@@ -1418,19 +1488,20 @@ final class PlaybookStore {
     }
 
     /// The user accepted an overwrite of a playbook another client changed.
-    private func forceSaveAfterConflict() async {
-        guard let draft, let service, let revision else { return }
+    private func forceSaveAfterConflict(expected target: PlaybookDocument) async {
+        guard !busy, !hasUnappliedYAMLChanges, let draft, let service, let revision else { return }
         let document = draft.document
+        guard document.name == target.name else { return }
         let expected = generation
         busy = true
         do {
-            let saved = try await service.savePlaybook(document)
+            let saved = try await service.savePlaybook(document, expected: target)
             guard expected == generation, self.revision == revision else { return }
             let rows = (try? await service.listPlaybooks()) ?? documents
             guard expected == generation else { return }
             documents = rows
             let normalized = rows.first { $0.name == saved.name } ?? saved
-            self.draft = PlaybookDraft(document: normalized)
+            self.draft = PlaybookDraft(document: normalized, preservingFields: true)
             workRecovery?.clear(.playbook)
             loadedName = normalized.name
             busy = false
@@ -1454,6 +1525,7 @@ final class PlaybookStore {
         loadedName = nil
         yamlText = ""
         yamlBaseline = ""
+        yamlSourceDocument = nil
         yamlError = nil
         yamlErrorLine = nil
         pendingTargetFingerprint = nil
@@ -1468,7 +1540,7 @@ final class PlaybookStore {
     /// Returns true when the window may close now. A dirty draft parks a question
     /// instead, so closing cannot silently throw work away.
     func requestClose() -> Bool {
-        if hasUnsavedChanges {
+        if hasDraftToDiscard {
             pending = .closeWithDraft(name: currentName.isEmpty ? L("（未命名剧本）") : currentName)
             return false
         }

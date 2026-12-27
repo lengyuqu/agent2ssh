@@ -264,12 +264,20 @@ struct PlaybooksWindow: View {
             Text(L("目标「\(to)」会被整体替换；原剧本「\(from)」保留。"))
         case .regenerateYAML:
             Button(L("丢弃并重新生成"), role: .destructive) { confirm(prompt) }
+                .accessibilityIdentifier("playbook-yaml-regenerate-confirm")
             Button(L("取消"), role: .cancel) { store.cancelPending() }
+                .accessibilityIdentifier("playbook-yaml-regenerate-cancel")
+        case .replaceFormFromYAML:
+            Button(L("用 YAML 替换表单"), role: .destructive) { confirm(prompt) }
+                .accessibilityIdentifier("playbook-yaml-replace-form-confirm")
+            Button(L("取消"), role: .cancel) { store.cancelPending() }
+                .accessibilityIdentifier("playbook-yaml-replace-form-cancel")
         case .conflict:
             Button(L("用我的草稿覆盖"), role: .destructive) { confirm(prompt) }
             Button(L("取消并保留草稿"), role: .cancel) { store.cancelPending() }
         case .run(let plan):
             Button(L("运行（只发送一次）")) { confirm(prompt) }
+                .accessibilityIdentifier("playbook-run-confirm")
             Button(L("取消"), role: .cancel) { store.cancelPending() }
             Text(L("目标：\(plan.host)"))
         }
@@ -446,8 +454,8 @@ private struct PlaybookDetailPane: View {
                 VStack(alignment: .leading, spacing: 14) {
                     header(draft)
                     if !store.canWrite { readOnlyBanner }
-                    metadata(draft)
-                    editor(draft)
+                    metadata(draft).disabled(store.busy)
+                    editor(draft).disabled(store.busy)
                     PlaybookPreviewSection(store: store)
                     PlaybookRunSection(workspace: workspace, store: store)
                 }
@@ -482,6 +490,7 @@ private struct PlaybookDetailPane: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .disabled(store.busy)
             .frame(width: 150)
             .accessibilityIdentifier("playbook-editor-mode")
 
@@ -508,7 +517,8 @@ private struct PlaybookDetailPane: View {
         if store.hasUnappliedYAMLChanges {
             return store.yamlError != nil ? L("YAML 有语法错误，尚未应用") : L("YAML 有未应用的修改")
         }
-        return store.hasUnsavedChanges ? L("有未保存的修改") : L("与服务端一致")
+        if store.hasUnsavedChanges { return L("有未保存的修改") }
+        return store.hasYAMLSource ? L("展开后的剧本与服务端一致，YAML 原文仅在客户端保留") : L("与服务端一致")
     }
 
     private var readOnlyBanner: some View {
@@ -849,14 +859,12 @@ private struct PlaybookYAMLEditor: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("YAML").font(.headline)
-                Text(L("这是客户端的编辑形式；保存仍然通过 daemon 的 JSON 接口，不会直接写 playbooks.toml。"))
-                    .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 Button(L("从表单重新生成")) {
                     store.requestRegenerateYAML()
                 }
                 .buttonStyle(.borderless).font(.caption)
-                .help(L("丢弃 YAML 里尚未应用的改动，按当前表单内容重新生成"))
+                .help(L("从当前表单生成 YAML，替换原文"))
                 .accessibilityIdentifier("playbook-yaml-regenerate")
                 Button(L("应用到表单")) {
                     _ = store.applyYAML(switchingToForm: true)
@@ -864,10 +872,20 @@ private struct PlaybookYAMLEditor: View {
                 .buttonStyle(.borderless).font(.caption)
                 .accessibilityIdentifier("playbook-yaml-apply")
             }
+            Text(L("别名按值展开，序列作为列表值使用。保存提交展开后的剧本，注释、锚点和别名仅保留在当前编辑器。"))
+                .font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("playbook-yaml-expansion")
+            if store.yamlEditorShowsOlderSource {
+                Label(L("表单内容已变化。这里仍保留之前的 YAML 原文。切回表单可继续操作，或确认重新生成。"),
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+                    .accessibilityIdentifier("playbook-yaml-source-warning")
+            }
             ZStack(alignment: .topLeading) {
                 PlaybookYAMLTextView(text: Binding(get: { store.yamlText },
                                                    set: { store.setYAMLText($0) }),
-                                     identifier: "playbook-yaml")
+                                     identifier: "playbook-yaml",
+                                     editable: !store.busy)
                     .frame(minHeight: 240)
                 if store.yamlText.isEmpty {
                     Text(L("在这里编辑 YAML。语法错误会保留原文并给出行列。"))
@@ -900,6 +918,7 @@ private struct PlaybookYAMLEditor: View {
 struct PlaybookYAMLTextView: NSViewRepresentable {
     @Binding var text: String
     let identifier: String
+    let editable: Bool
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: PlaybookYAMLTextView
@@ -936,7 +955,7 @@ struct PlaybookYAMLTextView: NSViewRepresentable {
         textView.isContinuousSpellCheckingEnabled = false
         textView.isGrammarCheckingEnabled = false
         textView.allowsUndo = true
-        textView.isEditable = true
+        textView.isEditable = editable
         textView.isSelectable = true
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
@@ -958,7 +977,8 @@ struct PlaybookYAMLTextView: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scroll.documentView as? NSTextView else { return }
-        guard textView.string != text else { return }
+        textView.isEditable = editable
+        guard !textView.string.utf8.elementsEqual(text.utf8) else { return }
         let selection = textView.selectedRange()
         textView.string = text
         let length = (text as NSString).length
@@ -995,9 +1015,11 @@ private struct PlaybookPreviewSection: View {
                 .accessibilityIdentifier("playbook-dry-run")
             }
             if store.previewNeedsSave, store.draft != nil {
-                Label(store.hasUnappliedYAMLChanges
-                      ? L("YAML 中有尚未应用的修改。预演只针对已保存的定义，请先应用到表单并保存。")
-                      : L("草稿有未保存的修改或尚未保存。预演只针对已保存的定义，请先保存。"),
+                Label(store.yamlEditorShowsOlderSource
+                      ? L("请先返回表单，或明确应用 YAML 原文后再预演。")
+                      : (store.hasUnappliedYAMLChanges
+                         ? L("YAML 中有尚未应用的修改。预演只针对已保存的定义，请先应用到表单并保存。")
+                         : L("草稿有未保存的修改或尚未保存。预演只针对已保存的定义，请先保存。")),
                       systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("playbook-preview-needs-save")
