@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
@@ -25,7 +26,7 @@ public sealed partial class MainWindow
     private bool filesShown => filesOpen || overlay.Region == LayoutRegion.Files;
 
     private TerminalFileApi? FileApi(TerminalPane tab) =>
-        !tab.Files.Closed && tab.Session.Writable && tab.Session.Id is Guid id && client == tab.Source &&
+        tab.IsLocal && !tab.Files.Closed && tab.Session.Writable && tab.Session.Id is Guid id && client == tab.Source &&
         tab.Source.Supports("sftp.terminal") ? new TerminalFileApi(tab.Source, id) : null;
 
     private FileTransferBinding? CurrentFileBinding(TerminalPane tab) =>
@@ -41,9 +42,25 @@ public sealed partial class MainWindow
         return CurrentFileBinding(tab) is { } binding && task.Binding.Matches(binding);
     }
 
-    private void ToggleFiles(object sender, RoutedEventArgs e)
+    private async void ToggleFiles(object sender, RoutedEventArgs e)
     {
-        if (currentPane == null || remotePage) return;
+        if (currentPane is not { } pane || remotePage) return;
+        if (pane.RegisteredTarget is { } registered)
+        {
+            try
+            {
+                if (!IsCurrentRegisteredPane(pane) || !MayOpenServiceTools) return;
+                string arguments = JsonSerializer.Serialize(new { host = registered.Host.Name });
+                string? error = await FilesWorkspace().OpenAsync(registered.Binding, "ssh_sftp_ls", arguments,
+                    registered.Route, () => IsCurrentRegisteredPane(pane) && !remotePage);
+                if (error != null && IsCurrentRegisteredPane(pane)) WarnTab(pane, error);
+            }
+            catch (Exception error)
+            {
+                if (IsCurrentRegisteredPane(pane)) WarnTab(pane, RegisteredTerminalError(error));
+            }
+            return;
+        }
         // The file panel is a layout region; its switch and this button share one preference.
         bool open = !filesOpen;
         ToggleRegion(LayoutRegion.Files, open);
@@ -67,15 +84,16 @@ public sealed partial class MainWindow
         if (closed) return;
         int transfers = Panes.Count(tab => tab.Files.Transfer != null);
         PaintWorkspaceTransfers();
-        FilesToggle.IsEnabled = currentPane != null && !remotePage;
-        FilesToggle.Content = transfers == 0 ? "文件" : $"文件 ({transfers})";
+        FilesToggle.IsEnabled = !remotePage && currentPane is { } active && (active.IsLocal || active.CanReturn);
+        FilesToggle.Content = currentPane is { IsLocal: false } ? "登记服务文件" :
+            transfers == 0 ? "文件" : $"文件 ({transfers})";
         // The transfer summary stays reachable after the panel or the strip collapses.
         if (ResidentTransfer != null && mode == LayoutMode.Focus)
         {
             ResidentTransfer.Text = transfers == 0 ? "" : $"传输 {transfers}";
             ResidentTransfer.Visibility = transfers == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
-        if (currentPane is not { } tab || remotePage || !filesShown)
+        if (currentPane is not { IsLocal: true } tab || remotePage || !filesShown)
         {
             FilesPanel.Visibility = Visibility.Collapsed;
             if (paintedFileTab != null) filePanelRevision++;

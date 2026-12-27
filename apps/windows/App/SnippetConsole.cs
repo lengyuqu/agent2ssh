@@ -61,7 +61,7 @@ public sealed partial class MainWindow
     /// <summary>The terminal toolbar menu: one item per snippet plus the way to the store.</summary>
     private async void OpenSnippetMenu(object sender, RoutedEventArgs e)
     {
-        if (currentPane is not { Session.Writable: true } pane || remotePage) return;
+        if (currentPane is not { IsLocal: true, Session.Writable: true } pane || remotePage) return;
         var menu = new MenuFlyout();
         var heading = new MenuFlyoutItem { Text = "插入到当前窗格（不回车）", IsEnabled = false };
         AutomationProperties.SetAutomationId(heading, "SnippetMenuHeading");
@@ -110,7 +110,7 @@ public sealed partial class MainWindow
     /// </summary>
     private void InsertSnippet(Snippet snippet, TerminalPane? expectedPane = null)
     {
-        if (closed || composing || remotePage || currentPane is not { } tab || !tab.Session.Writable) return;
+        if (closed || composing || remotePage || currentPane is not { IsLocal: true, Session.Writable: true } tab) return;
         if (expectedPane != null && expectedPane != tab)
         {
             ReportSnippet("插入前活动窗格已变化，请重新选择片段。");
@@ -187,7 +187,7 @@ public sealed partial class MainWindow
         var chosen = SnippetList.SelectedItem as Snippet;
         SnippetEdit.IsEnabled = ready && chosen != null;
         SnippetDelete.IsEnabled = ready && chosen != null;
-        SnippetInsertSelected.IsEnabled = chosen != null && currentPane is { Session.Writable: true };
+        SnippetInsertSelected.IsEnabled = chosen != null && currentPane is { IsLocal: true, Session.Writable: true };
         SnippetRunSelected.Visibility = Supports("snippets.params") ? Visibility.Visible : Visibility.Collapsed;
         SnippetRunSelected.IsEnabled = ready && chosen != null && Supports("snippets.params");
         SnippetRunRegistered.Visibility = Supports("remote.workflow") ? Visibility.Visible : Visibility.Collapsed;
@@ -196,7 +196,7 @@ public sealed partial class MainWindow
         SnippetStatus.Text = snippetNotice ?? (snippetsUnavailable ? "当前 daemon 没有命令片段接口" :
             snippets.Length == 0 ? "暂无片段。新建一条即可在终端工具栏的「片段」中插入。" :
             query.Length == 0 ? $"{snippets.Length} 条片段" : $"{visible.Length} / {snippets.Length} 条匹配");
-        SnippetInsertHint.Text = currentPane is { Session.Writable: true } pane
+        SnippetInsertHint.Text = currentPane is { IsLocal: true, Session.Writable: true } pane
             ? $"插入到「{pane.Host.Name}」的当前窗格，不会自动回车。"
             : "先打开一个 SSH 终端窗格，才能插入片段。";
     }
@@ -210,7 +210,7 @@ public sealed partial class MainWindow
 
     private void InsertSelectedSnippet(object sender, RoutedEventArgs e)
     {
-        if (SnippetList.SelectedItem is not Snippet chosen || currentPane is not { Session.Writable: true } pane) return;
+        if (SnippetList.SelectedItem is not Snippet chosen || currentPane is not { IsLocal: true, Session.Writable: true } pane) return;
         Page(TerminalPage);
         InsertSnippet(chosen, pane);
     }

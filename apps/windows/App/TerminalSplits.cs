@@ -79,8 +79,10 @@ public sealed partial class MainWindow
 
     private void SplitCurrentHost(object sender, RoutedEventArgs e)
     {
-        if (currentPane is { } pane)
-            SplitPane(inventory?.Hosts.FirstOrDefault(host => host.Name == pane.Host.Name), Equals((sender as FrameworkElement)?.Tag, "right"));
+        if (currentPane is not { } pane) return;
+        bool right = Equals((sender as FrameworkElement)?.Tag, "right");
+        if (!pane.IsLocal) _ = OpenAnotherRegisteredPane(pane, split: true, right: right);
+        else SplitPane(inventory?.Hosts.FirstOrDefault(host => host.Name == pane.Host.Name), right);
     }
 
     private void SplitSelectedHost(object sender, RoutedEventArgs e)
@@ -91,7 +93,7 @@ public sealed partial class MainWindow
 
     private void SplitPane(HostEntry? host, bool right)
     {
-        if (currentPane is not { } pane || host == null || !CanOpenNewTerminal()) return;
+        if (currentPane is not { IsLocal: true } pane || host == null || !CanOpenNewTerminal()) return;
         CreatePane(host, pane, right);
     }
 

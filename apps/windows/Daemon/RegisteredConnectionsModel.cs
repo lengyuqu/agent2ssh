@@ -18,6 +18,8 @@ internal sealed record RegisteredConnectionBinding(string Alias, MonitorRegistry
     internal const string ControlCapability = "remote.workflow.connection_control";
     internal string Prefix => $"remote-workflow/{Uri.EscapeDataString(Alias)}/{Registry.Revision}/{Peer.InstanceId:D}/";
     internal string Label => $"登记服务「{Alias}」 · {Peer.ConfigDir}";
+    internal bool? Terminal { get; init; }
+    internal bool? TerminalBoundRoute { get; init; }
     internal bool CanReadStatus => Management == true && SupportsBoth(ManagementCapability);
     internal bool CanControl => CanReadStatus && SupportsBoth(ControlCapability);
 
@@ -140,7 +142,7 @@ internal sealed record RegisteredConnectionSnapshot(RegisteredConnectionBinding 
         return values.MoveNext() ? null : first;
     }
 
-    private static bool ValidRoute(ExpectedExecRoute? route) =>
+    internal static bool ValidRoute(ExpectedExecRoute? route) =>
         route is { Profiles.Length: >= 1 and <= 5, Proxies: not null } &&
         route.Profiles.All(host => host is { Name.Length: > 0, Host.Length: > 0 }) &&
         route.Proxies.All(proxy => proxy is { Id.Length: > 0, Host.Length: > 0, Protocol.Length: > 0 });

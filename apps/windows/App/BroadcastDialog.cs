@@ -33,7 +33,7 @@ public sealed partial class MainWindow
     }
 
     private BroadcastChoice[] BroadcastChoices() => Panes
-        .Where(pane => pane.Session.Writable && pane.Session.Id is Guid)
+        .Where(pane => pane.IsLocal && pane.Source == client && pane.Session.Writable && pane.Session.Id is Guid)
         .Select(pane => new BroadcastChoice(pane.Session.Id!.Value.ToString(), pane.Host.Name, pane.Label, pane))
         .ToArray();
 

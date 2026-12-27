@@ -32,8 +32,12 @@ public sealed partial class MainWindow
         internal int ViewId { get; } = id;
         internal DaemonClient Source { get; } = source;
         internal TopologyHostBinding? TopologyRoute { get; init; }
+        internal RegisteredTerminalTarget? RegisteredTarget { get; init; }
+        internal bool IsLocal => RegisteredTarget == null;
+        internal string TargetLabel => RegisteredTarget is { } registered ?
+            $"{registered.Binding.Alias} / {Host.Name}" : Host.Name;
         internal TerminalFileWorkspace Files { get; } = new();
-        internal string Label => $"{Host.Name} · {Number}";
+        internal string Label => $"{TargetLabel} · {Number}";
         internal bool CanReturn => Session.State is PtyState.Connecting or PtyState.Connected or PtyState.Streaming;
         internal Task Pump = Task.CompletedTask;
         internal (ushort Columns, ushort Rows, uint CellWidth, uint CellHeight) Size;
@@ -64,7 +68,7 @@ public sealed partial class MainWindow
     }
 
     private TerminalPane? FindTerminalTab(HostEntry host) => Panes
-        .Where(tab => tab.CanReturn && !host.ChangesConnection(tab.Host))
+        .Where(tab => tab.IsLocal && tab.CanReturn && !host.ChangesConnection(tab.Host))
         .MaxBy(tab => tab.LastActive);
 
     private void DoubleOpen(object sender, DoubleTappedRoutedEventArgs e)
@@ -93,7 +97,20 @@ public sealed partial class MainWindow
     {
         NewTerminalMenu.Items.Clear();
         bool canOpen = CanOpenNewTerminal();
-        if (currentPane is { } tab &&
+        if (currentPane is { RegisteredTarget: not null } registered)
+        {
+            var currentItem = new MenuFlyoutItem
+            {
+                Text = $"为 {registered.TargetLabel} 新建终端",
+                Icon = new FontIcon { Glyph = "\uE710" },
+                IsEnabled = registered.CanReturn
+            };
+            AutomationProperties.SetAutomationId(currentItem, "NewTerminalCurrentHost");
+            currentItem.Click += async (_, _) => await OpenAnotherRegisteredPane(registered, split: false);
+            NewTerminalMenu.Items.Add(currentItem);
+            NewTerminalMenu.Items.Add(new MenuFlyoutSeparator());
+        }
+        else if (currentPane is { } tab &&
             inventory?.Hosts.FirstOrDefault(host => host.Name == tab.Host.Name) is { } currentProfile)
         {
             var currentItem = new MenuFlyoutItem
@@ -167,6 +184,11 @@ public sealed partial class MainWindow
         if (closeDialog || exiting) return;
         if (currentPane is { } tab && TerminalPage.Visibility == Visibility.Visible)
         {
+            if (!tab.IsLocal)
+            {
+                _ = OpenAnotherRegisteredPane(tab, split: false);
+                return;
+            }
             // Use the current saved profile if the host changed since opening.
             var profile = inventory?.Hosts.FirstOrDefault(host => host.Name == tab.Host.Name);
             if (profile != null)
@@ -204,6 +226,17 @@ public sealed partial class MainWindow
             return;
         }
 
+        try { MountTerminalPane(source, profile, split, right, topologyRoute, topologyInstance); }
+        catch (Exception ex)
+        {
+            if (sidebarOpen) HostManagementNotice.Text = ex.Message;
+            else Bytes.Text = ex.Message;
+        }
+    }
+
+    private void MountTerminalPane(DaemonClient source, HostEntry profile, TerminalPane? split = null, bool right = false,
+        TopologyHostBinding? topologyRoute = null, Guid? topologyInstance = null, RegisteredTerminalTarget? registered = null)
+    {
         VtSession? vt = null;
         try
         {
@@ -213,11 +246,14 @@ public sealed partial class MainWindow
             vt.Resize(columns, rows, px, py);
             var session = new PtySession(profile.Name, vt, columns, rows);
             var group = split?.Group ?? new TerminalTabGroup(CreateTerminalTab());
-            int number = Panes.Where(tab => tab.Host.Name == profile.Name).Select(tab => tab.Number).DefaultIfEmpty().Max() + 1;
+            var sameHost = Panes.Where(tab => tab.Host.Name == profile.Name &&
+                tab.RegisteredTarget?.Binding.Alias == registered?.Binding.Alias);
+            int number = sameHost.Select(tab => tab.Number).DefaultIfEmpty().Max() + 1;
             var created = new TerminalPane(profile, number, ++nextPaneId, session, group, source)
             {
                 Size = (columns, rows, px, py),
-                TopologyRoute = topologyRoute
+                TopologyRoute = topologyRoute,
+                RegisteredTarget = registered
             };
             created.View.Visibility = Visibility.Collapsed;
             BindSurface(created.View, created);
@@ -250,12 +286,7 @@ public sealed partial class MainWindow
             SelectTerminalTab(created);
             PresentTabs();
         }
-        catch (Exception ex)
-        {
-            vt?.Dispose();
-            if (sidebarOpen) HostManagementNotice.Text = ex.Message;
-            else Bytes.Text = ex.Message;
-        }
+        finally { vt?.Dispose(); }
     }
 
     private async Task ObserveTab(TerminalPane tab, DaemonClient source, TopologyHostBinding? topologyRoute,
@@ -271,7 +302,7 @@ public sealed partial class MainWindow
                 if (!topologyRoute.Matches(TopologyHostBinding.Capture(tab.Host.Name, await hosts, await proxies)))
                     throw new System.IO.IOException("连接配置已变化，请在拓扑中刷新并重新选择主机。");
             }, topologyRoute == null ? null : new ExpectedExecRoute(topologyRoute.Profiles, topologyRoute.Proxies),
-                topologyInstance));
+                topologyInstance, tab.RegisteredTarget));
         }
         catch (Exception ex)
         {
@@ -279,13 +310,17 @@ public sealed partial class MainWindow
             var status = tab.Session.HttpStatus;
             WarnTab(tab, status switch
             {
+                HttpStatusCode.Conflict when !tab.IsLocal => RegisteredTerminalTarget.Changed,
+                HttpStatusCode.PreconditionFailed or HttpStatusCode.NotFound when !tab.IsLocal =>
+                    RegisteredTerminalTarget.Unavailable,
+                HttpStatusCode.Unauthorized when !tab.IsLocal => "登记终端认证已失效，请刷新登记服务后重新选择。",
                 HttpStatusCode.Conflict when topologyRoute != null => "主机路由或 daemon 实例已变化，请重新选择主机。",
                 HttpStatusCode.Unauthorized => "认证已失效，正在重新发现。请手动重开终端。",
                 HttpStatusCode.TooManyRequests => "达到速率或会话上限，请稍后再试",
                 HttpStatusCode.Forbidden => "请求被拒绝，请检查执行暂停状态与主机权限",
                 _ => $"连接中断，未确认的输入不会重发 · {ex.Message}"
             });
-            if (status == HttpStatusCode.Unauthorized && client == source) _ = DiscoverHosts();
+            if (tab.IsLocal && status == HttpStatusCode.Unauthorized && client == source) _ = DiscoverHosts();
         }
         finally
         {
@@ -364,7 +399,7 @@ public sealed partial class MainWindow
     private void SyncTerminalControls()
     {
         bool offline = currentPane == null;
-        TitleLabel.Text = currentPane?.Host.Name ?? "离线终端";
+        TitleLabel.Text = currentPane?.TargetLabel ?? "离线终端";
         BytesLabel.Text = offline ? "输入字节" : "SSH";
         Reload.Visibility = Alternate.Visibility = Events.Visibility = offline ? Visibility.Visible : Visibility.Collapsed;
         SplitTerminal.Visibility = Disconnect.Visibility = offline ? Visibility.Collapsed : Visibility.Visible;
@@ -410,9 +445,10 @@ public sealed partial class MainWindow
         string title = TabTitle(group, activePane, count);
         if (unread) title += " •";
         if (!Equals(group.Item.Header, title)) group.Item.Header = title;
+        string endpoint = activePane.IsLocal ? activePane.Host.Address : $"{activePane.TargetLabel} · {activePane.Host.Address}";
         ToolTipService.SetToolTip(group.Item, tabNames.TryGetValue(group, out var named) && named.Length > 0
-            ? $"{named} · {activePane.Host.Name} · {activePane.Host.Address} · {TabStatus(activePane)}"
-            : $"{activePane.Host.Address} · {TabStatus(activePane)}");
+            ? $"{named} · {activePane.Host.Name} · {endpoint} · {TabStatus(activePane)}"
+            : $"{endpoint} · {TabStatus(activePane)}");
         PaintPaneHeader(tab);
     }
 

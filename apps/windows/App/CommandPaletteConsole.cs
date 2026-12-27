@@ -266,7 +266,7 @@ public sealed partial class MainWindow
             list.AddRange(CommandPaletteModel.HostEntries(host));
         foreach (var group in tabs)
         {
-            foreach (var pane in group.Layout.Panes.Where(pane => client == pane.Source))
+            foreach (var pane in group.Layout.Panes.Where(pane => pane.IsLocal && client == pane.Source))
             {
                 string tabTitle = group.Item.Header as string ?? pane.Label;
                 list.Add(new PaletteEntry("pane:" + pane.ViewId, $"切换窗格：{pane.Label}",
@@ -369,7 +369,7 @@ public sealed partial class MainWindow
         if (id.StartsWith("pane:", StringComparison.Ordinal))
         {
             if (!int.TryParse(id["pane:".Length..], out int viewId)) return;
-            var pane = Panes.FirstOrDefault(item => item.ViewId == viewId && item.Source == client);
+            var pane = Panes.FirstOrDefault(item => item.IsLocal && item.ViewId == viewId && item.Source == client);
             if (pane == null)
             {
                 ShowPaletteMessage("该终端窗格已关闭。");
@@ -590,7 +590,7 @@ public sealed partial class MainWindow
     private string? OpenPaletteInput(DaemonClient source, HostEntry[] hosts)
     {
         var selected = (HostList.SelectedItem as Item)?.Host ??
-            (currentPane is { } pane && pane.Source == source ? pane.Host : null);
+            (currentPane is { IsLocal: true } pane && pane.Source == source ? pane.Host : null);
         if (selected != null && !hosts.Any(host => !host.ChangesConnection(selected)))
             return "当前主机连接配置已变化，请重新选择。";
         var window = ExecutionWindow.Show(source, hosts, selected?.Name);
@@ -603,7 +603,7 @@ public sealed partial class MainWindow
         if (client is not { } source || inventory is not { } snapshot)
             return "正在核对本地 daemon 与主机目录，请稍后重新选择。";
         var selected = (HostList.SelectedItem as Item)?.Host ??
-            (currentPane is { } pane && pane.Source == source ? pane.Host : null);
+            (currentPane is { IsLocal: true } pane && pane.Source == source ? pane.Host : null);
         if (id == "open-execution-local") selected = null;
         if (selected != null && !snapshot.Hosts.Any(host => !host.ChangesConnection(selected)))
             return "当前主机连接配置已变化，请重新选择。";
@@ -651,7 +651,7 @@ public sealed partial class MainWindow
             ShowPaletteMessage($"片段「{name}」已不存在，请刷新后重试。");
             return;
         }
-        if (remotePage || currentPane is not { Session.Writable: true })
+        if (remotePage || currentPane is not { IsLocal: true, Session.Writable: true })
         {
             ShowPaletteMessage("先打开一个 SSH 终端窗格，再插入片段。");
             return;

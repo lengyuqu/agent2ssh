@@ -69,7 +69,7 @@ public sealed partial class MainWindow
     private void UpdateActivity()
     {
         SessionInfo.Text = remote == null ? "离线样例 · 未打开 SSH" :
-            $"{remote.Alias}   ·   {Phase(remote.State)}\nPTY  {remote.Id?.ToString() ?? "—"}\n" +
+            $"{currentPane!.TargetLabel}   ·   {Phase(remote.State)}\nPTY  {remote.Id?.ToString() ?? "—"}\n" +
             $"接收  {remote.Received:N0} B   ·   {columns} × {rows}\n{currentPane?.Warning}";
         SessionHistory.Text = history.Count == 0 ? "暂无连接记录" : string.Join("\n", history.Reverse());
     }
@@ -202,8 +202,8 @@ public sealed partial class MainWindow
         // the user is about to delete.
         OpenHost.IsEnabled = !batchMode && selected != null && (current || CanOpenNewTerminal());
         OpenHostNewTab.IsEnabled = !batchMode && selected != null && CanOpenNewTerminal();
-        OpenHostSplit.IsEnabled = !batchMode && selected != null && currentPane != null && CanOpenNewTerminal();
-        SplitTerminal.IsEnabled = currentPane != null && CanOpenNewTerminal();
+        OpenHostSplit.IsEnabled = !batchMode && selected != null && currentPane is { IsLocal: true } && CanOpenNewTerminal();
+        SplitTerminal.IsEnabled = currentPane is { } pane && (pane.IsLocal ? CanOpenNewTerminal() : pane.CanReturn);
         UpdateBatchBar();
         UpdateManagementActions();
     }
