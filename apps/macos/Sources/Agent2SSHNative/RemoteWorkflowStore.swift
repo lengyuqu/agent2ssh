@@ -33,13 +33,29 @@ final class RemoteWorkflowStore {
     func select(_ entry: RemoteRegistrySnapshot.Entry, from local: Workspace,
                 confirmLeaving: (Workspace) -> Bool) async {
         guard !busy, let registry, registry.entries.contains(entry) else { return }
-        if let active, !confirmLeaving(active) { return }
+        let leaving = active
+        let current = leaving ?? local
+        let confirmedQuickSession = current.quickTerminal.session?.id
+        let confirmedFileTransfer = current.fileBrowser.transfer?.id
+        if leaving != nil || current.fileBrowser.transferring {
+            guard confirmLeaving(current) else { return }
+        } else {
+            guard local.quickTerminal.confirmClosing(closeLabel: L("切换服务")) else { return }
+        }
         busy = true
         selectionError = nil
         defer { busy = false }
         do {
             let workspace = try await local.remoteWorkspace(alias: entry.alias, registry: registry.revision)
-            active?.stop()
+            let quickChanged = current.quickTerminal.session.map { $0.id != confirmedQuickSession } ?? false
+            let newTransfer = current.fileBrowser.transfer.map { $0.id != confirmedFileTransfer } ?? false
+            if (quickChanged || newTransfer), !confirmLeaving(current) {
+                workspace.stop()
+                return
+            }
+            leaving?.stop()
+            local.fileBrowser.close()
+            local.quickTerminal.close()
             local.tabs.displayed = false
             self.active = workspace
             needsReselection = false

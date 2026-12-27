@@ -27,11 +27,12 @@ enum TerminalClosePrompt {
     static func summarize(_ workspace: Workspace) -> CloseProtectionSummary {
         var live = workspace.tabs.live
         if let session = workspace.containerTerminal, !session.isClosed { live.append(session) }
+        if let session = workspace.quickTerminal.session, !session.isClosed { live.append(session) }
         let model = workspace.execution.model
         return CloseProtectionSummary(
             sessionTitles: live.map { session in workspace.remoteServiceName.map { $0 + " / " + session.title } ?? session.title },
             sessionAddress: live.count == 1 ? live.first?.address : nil,
-            activeTransfers: live.filter { $0.files.transferring }.count,
+            activeTransfers: live.filter { $0.files.transferring }.count + (workspace.fileBrowser.transferring ? 1 : 0),
             broadcastInFlight: workspace.broadcast.phase == .submitting,
             executionInFlight: (model?.singleBusy == true) || (model?.batchBusy == true) || workspace.remoteTaskRequests > 0,
             playbookDirty: workspace.playbooks.store?.hasUnsavedChanges == true,

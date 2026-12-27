@@ -121,7 +121,7 @@ final class SharedFileWindows: NSObject, NSWindowDelegate {
     }
 
     func openExchange(workspace: Workspace, source: ManagedFileBatchSource) {
-        let window = makeWindow(title: L("跨主机复制"), width: 680, height: 620)
+        let window = makeWindow(title: L("SSH 文件复制"), width: 680, height: 620)
         window.contentView = NSHostingView(rootView: CrossHostCopyView(workspace: workspace, source: source) {
             [weak window] in window?.performClose(nil)
         }.nativeAppTheme())

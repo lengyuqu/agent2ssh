@@ -90,7 +90,7 @@ struct PM25PaletteTests {
             switch command.destination {
             case .approval, .approvalQueue, .hostLocate, .hostConnect, .selectSession, .openExecution, .openPlaybooks,
                  .riskCheck, .fileProperties, .snippetRun,
-                 .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .binaryFile, .orderedSFTPBatch, .executionForm, .jobs, .session, .openBroadcast,
+                 .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .independentFiles, .binaryFile, .orderedSFTPBatch, .executionForm, .jobs, .session, .openBroadcast,
                  .insertSnippet, .searchHosts, .toggleSidebar, .toggleApprovals, .layoutPalette,
                  .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .approvalReview, .remoteServices, .remoteVersionCheck, .monitor:
                 break

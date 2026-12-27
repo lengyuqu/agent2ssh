@@ -340,7 +340,7 @@ pub fn connection_identity(host: &HostProfile) -> Result<[u8; 32]> {
     connection_key_for_config(host, &load_config()?)
 }
 
-pub(crate) fn connection_key_for_config(
+pub fn connection_key_for_config(
     host: &HostProfile,
     config: &crate::types::AppConfig,
 ) -> Result<[u8; 32]> {

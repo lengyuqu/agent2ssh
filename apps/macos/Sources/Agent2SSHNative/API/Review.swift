@@ -26,6 +26,7 @@ struct Approval: Decodable, Identifiable, Equatable {
         let reason: String?
         let changeId: String?
         let riskDetails: RiskDetails?
+        let rewritable: Bool?
     }
     let id: String
     let host: String
@@ -61,6 +62,31 @@ struct Approval: Decodable, Identifiable, Equatable {
                  context: context, rewrittenCommand: rewrittenCommand,
                  revokedAt: revokedAt)
     }
+}
+
+struct ApprovalRewritePlan: Identifiable, Equatable {
+    let id = UUID()
+    let request: Approval
+    let workspaceInstance: UUID
+    let revision: UUID
+    let daemonInstance: String
+    let serviceName: String?
+
+    func replacement(_ draft: String) -> String? {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let original = request.command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard request.context?.rewritable == true, !trimmed.isEmpty, trimmed != original else { return nil }
+        return trimmed
+    }
+
+    func matches(_ current: Approval, workspaceInstance: UUID, revision: UUID, daemonInstance: String) -> Bool {
+        request == current && self.workspaceInstance == workspaceInstance &&
+            self.revision == revision && self.daemonInstance == daemonInstance
+    }
+}
+
+struct ApprovalRewriteBody: Encodable, Sendable {
+    let command: String
 }
 
 struct Gate: Decodable {

@@ -68,6 +68,7 @@ struct TerminalPage: View {
                 if !tab.hasMultipleSlots, session.isClosed || session.error != nil {
                     sessionNotice(session)
                 }
+                QuickTerminalPrefillView(session: session, pageDisplayed: workspace.tabs.displayed)
                 TerminalSplitView(tab: tab, workspace: workspace, layout: layout)
                     .id(tab.id)
                     .frame(minHeight: 138, maxHeight: .infinity)

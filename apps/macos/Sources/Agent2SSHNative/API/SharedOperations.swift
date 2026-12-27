@@ -161,7 +161,7 @@ struct ManagedTransfer: Decodable, Sendable, Identifiable, Equatable {
 struct ManagedTransferList: Decodable, Sendable { let transfers: [ManagedTransfer] }
 
 struct ManagedTransferRequest: Encodable, Sendable, Equatable {
-    struct DestinationHint: Encodable, Sendable, Equatable {
+    struct DestinationHint: Codable, Sendable, Equatable {
         let size: UInt64?
         let modifiedUnix: UInt64?
 
@@ -181,6 +181,7 @@ struct ManagedTransferRequest: Encodable, Sendable, Equatable {
     var destinationPath: String? = nil
     var expectedRoutes: [RemoteEditorRoutePayload]? = nil
     var expectedDestination: DestinationHint? = nil
+    var directoryCopy: DirectoryCopyCondition? = nil
     let source = "native"
 }
 

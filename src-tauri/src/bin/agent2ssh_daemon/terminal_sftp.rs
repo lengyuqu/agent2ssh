@@ -382,6 +382,18 @@ impl Operation {
         }
     }
 
+    fn managed_receipt_identity(
+        &self,
+        routes: TransferRoutes,
+        preview: Option<&directory_copy::DirectoryCopy>,
+    ) -> Result<[u8; 32], Failure> {
+        let identity = self.receipt_identity(routes)?;
+        match preview {
+            Some(preview) => super::work_receipts::fingerprint(&(identity, preview)),
+            None => Ok(identity),
+        }
+    }
+
     fn is_resumable(&self) -> bool {
         matches!(
             self,
@@ -467,19 +479,22 @@ impl TransferRoutes {
         })
     }
 
-    fn bound(host: &str, destination: &str, expected: &[ExpectedRoute]) -> Result<Self, Failure> {
+    fn bound(
+        host: &str,
+        destination: Option<&str>,
+        expected: &[ExpectedRoute],
+    ) -> Result<Self, Failure> {
         let config = agent2ssh::store::load_config().map_err(|error| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ErrorBody::coded("route_unavailable", error)),
             )
         })?;
-        validate_routes(
-            &config,
-            &[host.to_owned(), destination.to_owned()],
-            expected,
-        )
-        .map_err(|error| {
+        let names: Vec<String> = std::iter::once(host)
+            .chain(destination.filter(|other| *other != host))
+            .map(str::to_owned)
+            .collect();
+        validate_routes(&config, &names, expected).map_err(|error| {
             (
                 StatusCode::CONFLICT,
                 Json(ErrorBody::coded("route_changed", error)),
@@ -491,7 +506,7 @@ impl TransferRoutes {
         };
         Ok(Self {
             source: identity(host)?,
-            destination: Some(identity(destination)?),
+            destination: destination.map(identity).transpose()?,
         })
     }
 }
@@ -776,7 +791,8 @@ impl TransferRegistry {
                 "transfer routing changed during authorization; no transfer dispatched",
             ));
         }
-        let fingerprint = operation.receipt_identity(routes)?;
+        let fingerprint =
+            operation.managed_receipt_identity(routes, transfer.directory_copy.get())?;
         records.retain(|_, record| record.retain_or_cleanup());
         let attempt = match records.get(&id) {
             Some(previous) => {
@@ -785,6 +801,8 @@ impl TransferRegistry {
                     || (remote && previous.owner != auth.principal)
                     || previous.host != host
                     || !previous.operation.same_transfer(&operation)
+                    || terminal_id.is_none()
+                        && previous.transfer.directory_copy.get() != transfer.directory_copy.get()
                 {
                     return Err(err(
                         StatusCode::CONFLICT,
@@ -996,6 +1014,7 @@ pub(super) struct ManagedTransferBody {
     operation: Operation,
     source: Option<String>,
     expected_routes: Option<Vec<ExpectedRoute>>,
+    directory_copy: Option<directory_copy::DirectoryCopy>,
 }
 
 pub(super) fn managed_preflight_error((status, mut body): Failure) -> Failure {
@@ -1031,11 +1050,19 @@ async fn start_managed_on_route(
         .command()
         .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
     let host = body.host;
-    if operation.destination_host() == Some(host.as_str()) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "choose a different destination host for exchange",
-        ));
+    let same_host = operation.destination_host() == Some(host.as_str());
+    if let Operation::Exchange {
+        path,
+        destination_path,
+        ..
+    } = &operation
+    {
+        if same_host && path == destination_path {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "source and destination are the same file",
+            ));
+        }
     }
     if let Some(routes) = resume_routes {
         if TransferRoutes::resolve(&host, &operation)? != routes {
@@ -1045,25 +1072,31 @@ async fn start_managed_on_route(
             ));
         }
     }
-    let expected_routes = if remote {
-        let destination = operation.destination_host().ok_or_else(|| {
+    if let Some(preview) = &body.directory_copy {
+        preview
+            .validate_managed(&operation)
+            .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
+    }
+    let destination = operation.destination_host();
+    if remote {
+        let peer = destination.ok_or_else(|| {
             err(
                 StatusCode::BAD_REQUEST,
                 "Remote managed transfers require two SSH endpoints",
             )
         })?;
-        if agent2ssh::types::is_local_host(&host) || agent2ssh::types::is_local_host(destination) {
+        if agent2ssh::types::is_local_host(&host) || agent2ssh::types::is_local_host(peer) {
             return Err(err(StatusCode::BAD_REQUEST, "Select two SSH hosts"));
         }
-        if let Some(routes) = resume_routes {
-            routes
-        } else {
-            let expected = body
-                .expected_routes
-                .as_deref()
-                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Expected both SSH routes"))?;
-            TransferRoutes::bound(&host, destination, expected)?
-        }
+    }
+    let expected_routes = if let Some(routes) = resume_routes {
+        routes
+    } else if remote || same_host || body.directory_copy.is_some() {
+        let expected = body
+            .expected_routes
+            .as_deref()
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Expected the selected SSH routes"))?;
+        TransferRoutes::bound(&host, destination, expected)?
     } else {
         TransferRoutes::resolve(&host, &operation)?
     };
@@ -1116,6 +1149,9 @@ async fn start_managed_on_route(
         id,
         ..Default::default()
     });
+    if let Some(preview) = body.directory_copy {
+        let _ = transfer.directory_copy.set(preview);
+    }
     let drain = s.drain_registry.register().await;
     let reservation = s.transfers.begin(
         &auth,
@@ -1223,6 +1259,26 @@ async fn start_managed_on_route(
     Ok(Json(response))
 }
 
+fn verify_same_host_exchange_paths(sftp: &Sftp, source: &Path, destination: &Path) -> Result<()> {
+    let source = sftp.canonicalize(source)?;
+    let parent = destination
+        .parent()
+        .context("missing destination directory")?;
+    let canonical_parent = sftp.canonicalize(parent)?;
+    ensure!(
+        Path::new(&canonical_parent) == parent,
+        "exchange destination directory changed since preview"
+    );
+    let name = destination
+        .file_name()
+        .context("missing destination filename")?;
+    ensure!(
+        Path::new(&source) != Path::new(&canonical_parent).join(name),
+        "source and destination are the same file"
+    );
+    Ok(())
+}
+
 async fn run_exchange(
     record: &TransferRecord,
     operation: &Operation,
@@ -1246,14 +1302,26 @@ async fn run_exchange(
     let local = stage.path()?;
     transfer.managed_exchange.store(true, Ordering::Relaxed);
     let dest_route = record.destination_route.context("missing exchange route")?;
+    let same_host = record.host == *destination_host;
     if *replace && !stage.directory.join("destination.json").exists() {
         let (_, _session, sftp) =
             agent2ssh::core::open_bound_managed_sftp(destination_host, 10, dest_route).await?;
         let destination = destination_path.clone();
         let track = transfer.clone();
         let expected = expected_destination.clone();
+        let source = path.clone();
         let version = tokio::task::spawn_blocking(move || {
-            let actual = remote_destination_version(&sftp, Path::new(&destination), true, &track)?;
+            let path = Path::new(&destination);
+            if same_host {
+                verify_same_host_exchange_paths(&sftp, Path::new(&source), path)?;
+            }
+            if track.directory_copy.get().is_some() {
+                directory_copy::remote_parent(&sftp, path)?;
+            }
+            let actual = remote_destination_version(&sftp, path, true, &track)?;
+            if let Some(preview) = track.directory_copy.get() {
+                preview.destination(&actual)?;
+            }
             if let Some(expected) = expected {
                 ensure!(
                     matches!(&actual, DestinationVersion::Existing { size, modified, .. }
@@ -1282,7 +1350,12 @@ async fn run_exchange(
         let check = transfer.clone();
         let source_path = path.clone();
         let actual = tokio::task::spawn_blocking(move || {
-            digest_reader(source.open(Path::new(&source_path))?, &check)
+            let path = Path::new(&source_path);
+            if let Some(preview) = check.directory_copy.get() {
+                directory_copy::remote_parent(&source, path)?;
+                preview.remote_source(&source, path)?;
+            }
+            digest_reader(source.open(path)?, &check)
         })
         .await??;
         ensure!(
@@ -1359,6 +1432,7 @@ async fn run_exchange(
     );
     let track = transfer.clone();
     let destination_path = destination_path.clone();
+    let source_path = path.clone();
     let id = *transfer_id;
     let replace = *replace;
     tokio::task::spawn_blocking(move || {
@@ -1366,6 +1440,13 @@ async fn run_exchange(
             digest_reader(File::open(&local)?, &track)? == digest,
             "exchange staging changed"
         );
+        if same_host {
+            verify_same_host_exchange_paths(
+                &sftp,
+                Path::new(&source_path),
+                Path::new(&destination_path),
+            )?;
+        }
         let attachment = Attachment::new(profile, session, route);
         let result = run(
             &attachment,
@@ -1414,6 +1495,7 @@ pub(super) async fn resume_managed(
             operation: record.operation.clone(),
             source: Some(record.source.clone()),
             expected_routes: None,
+            directory_copy: record.transfer.directory_copy.get().cloned(),
         },
         record.remote,
         Some(routes),
@@ -1456,6 +1538,15 @@ pub(super) async fn attachment(
     auth: &AuthContext,
     id: Uuid,
 ) -> Result<Arc<Attachment>, Failure> {
+    if let Some(link) = s
+        .file_links
+        .lock()
+        .await
+        .get(&id)
+        .filter(|item| item.principal == auth.principal)
+    {
+        return Ok(link.files.clone());
+    }
     s.terminal_inputs
         .lock()
         .await
@@ -2152,8 +2243,9 @@ fn upload(
 ) -> Result<u64> {
     attachment.check()?;
     let condition = transfer.directory_copy.get();
+    let exchange = transfer.managed_exchange.load(Ordering::Relaxed);
     if condition.is_some() {
-        directory_copy::parents(sftp, remote, local)?;
+        directory_copy::transfer_parents(sftp, remote, local, exchange)?;
     }
     let destination_version = remote_destination_version(sftp, remote, replace, transfer)?;
     if let Some(condition) = condition {
@@ -2174,7 +2266,7 @@ fn upload(
         source_meta.is_file(),
         "upload source must be a regular file"
     );
-    if let Some(condition) = condition {
+    if let Some(condition) = condition.filter(|_| !exchange) {
         condition.local_source(&source_meta)?;
     }
     let size = source_meta.len();
@@ -2225,7 +2317,7 @@ fn upload(
             attachment.check()?;
             check_cancelled(transfer)?;
             if condition.is_some() {
-                directory_copy::parents(sftp, remote, local)?;
+                directory_copy::transfer_parents(sftp, remote, local, exchange)?;
             }
             transfer.publication_started.store(true, Ordering::SeqCst);
             if replace {
@@ -2383,7 +2475,7 @@ fn upload(
         agent2ssh::store::write_private_json(marker, &transfer.id)?;
     }
     if condition.is_some() {
-        directory_copy::parents(sftp, remote, local)?;
+        directory_copy::transfer_parents(sftp, remote, local, exchange)?;
     }
     transfer.publication_started.store(true, Ordering::SeqCst);
     if replace {
@@ -2412,12 +2504,13 @@ fn download(
     const MAX_DOWNLOAD: u64 = 100 * 1024 * 1024;
     attachment.check()?;
     let condition = transfer.directory_copy.get();
+    let exchange = transfer.managed_exchange.load(Ordering::Relaxed);
     if let Some(condition) = condition {
-        directory_copy::parents(sftp, remote, local)?;
+        directory_copy::transfer_parents(sftp, remote, local, exchange)?;
         condition.remote_source(sftp, remote)?;
     }
     let destination_version = local_destination_version(local, replace, transfer)?;
-    if let Some(condition) = condition {
+    if let Some(condition) = condition.filter(|_| !exchange) {
         condition.destination(&destination_version)?;
     }
     ensure!(
@@ -2472,7 +2565,7 @@ fn download(
         attachment.check()?;
         check_cancelled(transfer)?;
         if condition.is_some() {
-            directory_copy::parents(sftp, remote, local)?;
+            directory_copy::transfer_parents(sftp, remote, local, exchange)?;
         }
         transfer.publication_started.store(true, Ordering::SeqCst);
         if replace {
@@ -2615,7 +2708,7 @@ fn download(
     attachment.check()?;
     check_cancelled(transfer)?;
     if condition.is_some() {
-        directory_copy::parents(sftp, remote, local)?;
+        directory_copy::transfer_parents(sftp, remote, local, exchange)?;
     }
     transfer.publication_started.store(true, Ordering::SeqCst);
     if replace {

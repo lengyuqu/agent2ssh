@@ -1,8 +1,8 @@
-//! Preconditions frozen by the local terminal's ordinary directory preview.
+//! Preconditions frozen by a directory transfer preview.
 use super::{digest_reader, kind, local_mtime, DestinationVersion, EntryKind, Operation, Transfer};
 use agent2ssh::transport::Sftp;
 use anyhow::{ensure, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
 #[derive(Deserialize)]
@@ -12,13 +12,15 @@ pub(crate) struct TerminalOperationBody {
     pub directory_copy: Option<DirectoryCopy>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub(crate) struct DirectoryCopy {
     source: Option<Version>,
     overwrite_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<Version>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 struct Version {
     size: Option<u64>,
     modified_unix: Option<f64>,
@@ -26,16 +28,39 @@ struct Version {
 
 impl DirectoryCopy {
     pub(super) fn validate(&self, operation: &Operation) -> Result<()> {
+        self.validate_on(operation, false)
+    }
+
+    pub(super) fn validate_managed(&self, operation: &Operation) -> Result<()> {
+        ensure!(
+            !matches!(operation, Operation::Mkdir { .. }),
+            "managed file operation required"
+        );
+        self.validate_on(operation, true)
+    }
+
+    fn validate_on(&self, operation: &Operation, managed: bool) -> Result<()> {
         match operation {
             Operation::Mkdir { .. } => ensure!(
-                self.source.is_none() && self.overwrite_hash.is_none(),
+                self.source.is_none()
+                    && self.overwrite_hash.is_none()
+                    && self.destination.is_none(),
                 "directory creation must not carry file preconditions"
             ),
-            Operation::Upload { replace, .. } | Operation::Download { replace, .. } => {
+            Operation::Exchange { .. } if !managed => {
+                anyhow::bail!("unsupported directory copy operation")
+            }
+            Operation::Upload { replace, .. }
+            | Operation::Download { replace, .. }
+            | Operation::Exchange { replace, .. } => {
                 ensure!(self.source.is_some(), "a source version is required");
                 ensure!(
                     *replace == self.overwrite_hash.is_some(),
                     "replacement requires the file contents pinned by the preview"
+                );
+                ensure!(
+                    !managed || *replace == self.destination.is_some(),
+                    "managed replacement requires the destination version pinned by the preview"
                 );
             }
             _ => anyhow::bail!("unsupported directory copy operation"),
@@ -47,10 +72,7 @@ impl DirectoryCopy {
         self.source
             .as_ref()
             .context("source version required")?
-            .check(
-                Some(meta.len()),
-                local_mtime(meta).map(|(secs, nanos)| secs as f64 + f64::from(nanos) / 1e9),
-            )
+            .check(Some(meta.len()), local_mtime(meta).map(as_unix))
     }
 
     pub(super) fn remote_source(&self, sftp: &Sftp, path: &Path) -> Result<()> {
@@ -67,7 +89,20 @@ impl DirectoryCopy {
     pub(super) fn destination(&self, version: &DestinationVersion) -> Result<()> {
         match (&self.overwrite_hash, version) {
             (None, DestinationVersion::Missing) => Ok(()),
-            (Some(expected), DestinationVersion::Existing { sha256, .. }) if expected == sha256 => {
+            (
+                Some(expected),
+                DestinationVersion::Existing {
+                    size,
+                    modified,
+                    sha256,
+                    ..
+                },
+            ) if expected == sha256
+                && self
+                    .destination
+                    .as_ref()
+                    .is_none_or(|version| version.matches(*size, modified.map(as_unix))) =>
+            {
                 Ok(())
             }
             _ => Err(super::resume_rejected(
@@ -77,14 +112,22 @@ impl DirectoryCopy {
     }
 }
 
+fn as_unix((secs, nanos): (u64, u32)) -> f64 {
+    secs as f64 + f64::from(nanos) / 1e9
+}
+
 impl Version {
-    fn check(&self, size: Option<u64>, modified: Option<f64>) -> Result<()> {
+    fn matches(&self, size: Option<u64>, modified: Option<f64>) -> bool {
         let same_mtime = match (self.modified_unix, modified) {
             (Some(expected), Some(actual)) => (expected - actual).abs() < 0.000_002,
             (None, None) => true,
             _ => false,
         };
-        if same_mtime && self.size == size {
+        same_mtime && self.size == size
+    }
+
+    fn check(&self, size: Option<u64>, modified: Option<f64>) -> Result<()> {
+        if self.matches(size, modified) {
             Ok(())
         } else {
             Err(super::resume_rejected(
@@ -114,6 +157,19 @@ pub(super) fn parents(sftp: &Sftp, remote: &Path, local: &Path) -> Result<()> {
         parent.display()
     );
     Ok(())
+}
+
+pub(super) fn transfer_parents(
+    sftp: &Sftp,
+    remote: &Path,
+    local: &Path,
+    exchange: bool,
+) -> Result<()> {
+    if exchange {
+        remote_parent(sftp, remote)
+    } else {
+        parents(sftp, remote, local)
+    }
 }
 
 pub(super) fn fingerprint(sftp: &Sftp, path: &Path) -> Result<String> {

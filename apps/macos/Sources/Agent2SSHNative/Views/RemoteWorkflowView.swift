@@ -30,6 +30,12 @@ struct RemoteWorkflowPicker: View {
                 .disabled(workflow.busy)
                 .accessibilityIdentifier("remote-workflow-local")
             }
+            Button(L("文件管理"), systemImage: "folder") {
+                let selected = workflow.active ?? local
+                selected.fileBrowser.open(selected)
+            }
+            .disabled(workflow.busy || workflow.needsReselection)
+            .accessibilityIdentifier("open-independent-files")
             if let error = workflow.error {
                 Text(error).foregroundStyle(.orange)
                     .lineLimit(2)
@@ -149,6 +155,12 @@ struct RemoteWorkflowView: View {
         }
         .onChange(of: workspace.remoteApprovalRecoveryRequested) { _, requested in
             if requested { page = .management }
+        }
+        .onChange(of: workspace.mainPageRequest) { _, request in
+            guard request == .terminal else { return }
+            workspace.mainPageRequest = nil
+            page = .terminal
+            workspace.terminal?.focus()
         }
         .onChange(of: page) { _, page in
             workspace.tabs.displayed = page == .terminal

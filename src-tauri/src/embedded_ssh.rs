@@ -2416,7 +2416,7 @@ pub fn connect_embedded_ssh(host: &HostProfile, timeout_secs: u64) -> Result<Ses
 
 /// Retained connections are identified by the same immutable routing profile
 /// used by every jump and proxy lookup during their connection establishment.
-pub(crate) fn connect_embedded_ssh_with_config(
+pub fn connect_embedded_ssh_with_config(
     host: &HostProfile,
     timeout_secs: u64,
     config: &crate::types::AppConfig,

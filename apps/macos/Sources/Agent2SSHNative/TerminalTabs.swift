@@ -8,6 +8,7 @@ final class TerminalTabs {
     private(set) var currentTab: TerminalTab?
     private var recentTabs: [UUID] = []
     private var recentPanes: [UUID] = []
+    @ObservationIgnored private weak var quickPane: TerminalSession?
     var viewport = CGSize(width: 445, height: 215)
     var current: TerminalSession? { currentTab?.active }
     var sessions: [TerminalSession] { tabs.flatMap(\.sessions) }
@@ -39,9 +40,7 @@ final class TerminalTabs {
             return pane
         }
         let pane = makePane(for: profile)
-        let tab = TerminalTab(pane)
-        tabs.append(tab)
-        activate(pane, in: tab)
+        appendTab(for: pane)
         return pane
     }
 
@@ -58,10 +57,31 @@ final class TerminalTabs {
         return pane
     }
 
+    func makeQuickTerminal(for profile: Host) -> TerminalSession {
+        let pane = makePane(for: profile)
+        quickPane = pane
+        return pane
+    }
+
     private func makePane(for profile: Host) -> TerminalSession {
         let tabNumbers = tabs.filter { $0.originHost == profile.name }.map(\.originNumber)
         let paneNumbers = sessions.filter { $0.host == profile.name }.map(\.number)
-        return TerminalSession(profile: profile, number: ((tabNumbers + paneNumbers).max() ?? 0) + 1)
+        let quickNumbers = quickPane.flatMap { $0.host == profile.name ? [$0.number] : nil } ?? []
+        return TerminalSession(profile: profile, number: ((tabNumbers + paneNumbers + quickNumbers).max() ?? 0) + 1)
+    }
+
+    private func appendTab(for pane: TerminalSession) {
+        let tab = TerminalTab(pane)
+        tabs.append(tab)
+        activate(pane, in: tab)
+    }
+
+    /// The caller has already released the old host view. Only the layout
+    /// changes here. The session keeps its renderer and daemon attachment.
+    func adoptQuickTerminal(_ session: TerminalSession) {
+        precondition(quickPane === session && containing(session) == nil)
+        quickPane = nil
+        appendTab(for: session)
     }
 
     func containing(_ session: TerminalSession) -> TerminalTab? {

@@ -391,6 +391,26 @@ final class TerminalSession: Identifiable {
         }
     }
 
+    private(set) var quickPrefill: SnippetInsertion?
+    private(set) var quickPrefillOutcome: SnippetInsertionOutcome?
+
+    func prepareQuickPrefill(_ insertion: SnippetInsertion?) {
+        quickPrefill = insertion
+    }
+
+    func discardQuickPrefill() {
+        quickPrefill = nil
+        quickPrefillOutcome = nil
+    }
+
+    func insertQuickPrefill(pageDisplayed: Bool) {
+        guard let quickPrefill else { return }
+        if !view.isComposing { focus() }
+        let outcome = insertSnippet(quickPrefill, pageDisplayed: pageDisplayed)
+        if outcome.isSuccess { discardQuickPrefill() }
+        else { quickPrefillOutcome = outcome }
+    }
+
     static let inputQueueLimit = 1_048_576
 
     private static func outcome(_ rejection: SnippetTarget.Rejection) -> SnippetInsertionOutcome {

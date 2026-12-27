@@ -24,6 +24,8 @@ actor RemoteStreamFiles {
         var size: UInt64? = nil
         var expectedRoute: RemoteEditorRoutePayload? = nil
         var expectedVersion: FileVersionHint? = nil
+        struct DirectoryPlan: Encodable, Sendable { let overwriteHash: String? }
+        var directoryPlan: DirectoryPlan? = nil
         var offset: UInt64? = nil
         var contentBase64: String? = nil
         var sha256: String? = nil
@@ -118,7 +120,10 @@ actor RemoteStreamFiles {
                 reply = try await exchange(Request(operation: .begin, transferId: id, direction: request.operation,
                                                    path: request.path, replace: local.upload && request.replace == true,
                                                    size: local.size, expectedRoute: route,
-                                                   expectedVersion: local.upload ? request.destinationVersion : request.sourceVersion)).checked()
+                                                   expectedVersion: local.upload ? request.destinationVersion : request.sourceVersion,
+                                                   directoryPlan: request.directoryCopy.map {
+                                                       .init(overwriteHash: local.upload ? $0.overwriteHash : nil)
+                                                   })).checked()
             } catch {
                 if let refused = error as? DaemonError, let status = refused.status,
                    refused.kind != .resultUnknown, (400..<500).contains(status), status != 409 {
@@ -288,6 +293,7 @@ private final class LocalFile {
     private let replace: Bool
     private let parentID: (dev_t, ino_t)
     private let version: Version?
+    private let localOverwriteHash: String?
     private let staging: URL?
     private let descriptorID: (dev_t, ino_t)
     private let handle: FileHandle
@@ -311,6 +317,12 @@ private final class LocalFile {
         replace = request.replace == true
         upload = request.operation == .upload
         version = try RemoteClientFile.version(self.path)
+        localOverwriteHash = saved?.localOverwriteHash ?? (upload ? nil : request.directoryCopy?.overwriteHash)
+        if let localOverwriteHash {
+            guard replace, !upload, try DirectoryLocalFingerprint.read(self.path.path) == localOverwriteHash else {
+                throw RemoteClientFile.destinationChanged
+            }
+        }
         checkpoint = saved
         if let saved {
             guard (saved.parentDevice, saved.parentInode) == parentID, saved.localVersion == version else {
@@ -409,7 +421,8 @@ private final class LocalFile {
                                      localPath: original.path, remotePath: String(decoding: remotePath, as: UTF8.self),
                                      upload: upload, replace: replace, parentDevice: parentID.0, parentInode: parentID.1,
                                      localVersion: version, stageDevice: descriptorID.0, stageInode: descriptorID.1,
-                                     confirmed: .init(offset: 0, digest: prefix), total: size)
+                                     confirmed: .init(offset: 0, digest: prefix), total: size,
+                                     localOverwriteHash: localOverwriteHash)
         try scope.disk.write(saved)
         checkpoint = saved
     }
@@ -499,6 +512,9 @@ private final class LocalFile {
         guard let staging else { throw RemoteClientFile.invalidReply }
         try check()
         if replace {
+            if let localOverwriteHash, try DirectoryLocalFingerprint.read(path.path) != localOverwriteHash {
+                throw RemoteClientFile.destinationChanged
+            }
             guard rename(staging.path, path.path) == 0 else { throw Self.posix }
         } else {
             guard renameatx_np(AT_FDCWD, staging.path, AT_FDCWD, path.path, UInt32(RENAME_EXCL)) == 0 else {

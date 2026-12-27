@@ -106,13 +106,15 @@ struct NativeRecoveryDisk<Record: NativeRecoveryRecord>: Sendable {
 
     private let directory: URL
     private static var keyName: String { "key-v1" }
-    private static var suffix: String { ".draft-v1" }
+    private let suffix: String
     private let maxEnvelope: Int
     private let maxRecords: Int
 
     init(profile: URL, folder: String = "native-editor-drafts",
-         maxEnvelope: Int = 8 * 1024 * 1024, maxRecords: Int = .max) {
+         maxEnvelope: Int = 8 * 1024 * 1024, maxRecords: Int = .max,
+         suffix: String = ".draft-v1") {
         directory = profile.resolvingSymlinksInPath().appending(path: folder, directoryHint: .isDirectory)
+        self.suffix = suffix
         self.maxEnvelope = maxEnvelope
         self.maxRecords = maxRecords
     }
@@ -128,7 +130,7 @@ struct NativeRecoveryDisk<Record: NativeRecoveryRecord>: Sendable {
         contents.unreadable = max(0, names.count - maxRecords)
         for name in names.prefix(maxRecords) {
             do {
-                guard let id = UUID(uuidString: String(name.dropLast(Self.suffix.count))) else {
+                guard let id = UUID(uuidString: String(name.dropLast(suffix.count))) else {
                     throw FileDraftRecoveryError.corrupt
                 }
                 let envelope = try read(name, in: descriptor, maximum: maxEnvelope)
@@ -155,7 +157,9 @@ struct NativeRecoveryDisk<Record: NativeRecoveryRecord>: Sendable {
         if exists(Self.keyName, in: descriptor) {
             key = try readKey(in: descriptor)
         } else {
-            guard try recordNames().isEmpty else { throw FileDraftRecoveryError.corrupt }
+            guard try diskNames().allSatisfy({ $0.hasPrefix(".staged-") }) else {
+                throw FileDraftRecoveryError.corrupt
+            }
             let generated = SymmetricKey(size: .bits256)
             do {
                 try writeAtomic(generated.withUnsafeBytes { Data($0) }, to: Self.keyName,
@@ -186,12 +190,15 @@ struct NativeRecoveryDisk<Record: NativeRecoveryRecord>: Sendable {
         guard fsync(descriptor) == 0 else { throw FileDraftRecoveryError.writeFailed }
     }
 
-    private func fileName(_ id: UUID) -> String { id.uuidString + Self.suffix }
+    private func fileName(_ id: UUID) -> String { id.uuidString + suffix }
 
     private func recordNames() throws -> [String] {
+        try diskNames().filter { $0.hasSuffix(suffix) }
+    }
+
+    private func diskNames() throws -> [String] {
         do {
             return try FileManager.default.contentsOfDirectory(atPath: directory.path)
-                .filter { $0.hasSuffix(Self.suffix) }
         } catch {
             throw FileDraftRecoveryError.readFailed
         }
