@@ -106,7 +106,7 @@ func press(_ element: AXUIElement) {
     if AXUIElementPerformAction(element, kAXPressAction as CFString) != .success { click(element) }
 }
 
-func pause(_ seconds: Double = 0.25) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
+func settleUI(_ seconds: Double = 0.25) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
 
 func tap(_ identifier: String) {
     print("Tap", identifier)
@@ -115,7 +115,7 @@ func tap(_ identifier: String) {
     }
     if attribute(control, kAXRoleAttribute) as? String == "AXMenuButton" { click(control) }
     else { press(control) }
-    pause()
+    settleUI()
 }
 
 func key(_ code: CGKeyCode, _ flags: CGEventFlags = [], text: String? = nil) {
@@ -131,7 +131,7 @@ func key(_ code: CGKeyCode, _ flags: CGEventFlags = [], text: String? = nil) {
         }
         event.postToPid(pid)
     }
-    pause()
+    settleUI()
 }
 
 func readText(_ element: AXUIElement) -> String {
@@ -154,7 +154,7 @@ func setText(_ id: String, _ value: String) {
         fail("Cannot set " + id)
     }
     text(id, is: value)
-    pause()
+    settleUI()
 }
 
 func labeled(_ title: String, in root: AXUIElement = app) {
@@ -168,7 +168,7 @@ func labeled(_ title: String, in root: AXUIElement = app) {
         }
     }
     press(item)
-    pause()
+    settleUI()
 }
 
 func fileTarget(_ name: String, _ marker: String) {
@@ -182,7 +182,7 @@ func usePeer() {
     tap("remote-workflow-picker")
     tap("remote-workflow-select-qa-peer")
     _ = wait("remote-workflow-host-poc-b")
-    pause()
+    settleUI()
 }
 
 func bringMainForward() {
@@ -190,10 +190,11 @@ func bringMainForward() {
         (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first { byID("toggle-hosts", root: $0) != nil }
     }
     _ = AXUIElementPerformAction(main, kAXRaiseAction as CFString)
-    pause()
+    settleUI()
 }
 
 func exerciseYAML() {
+    tap("host-row-poc-b")
     key(35, [.maskCommand, .maskAlternate])
     tap("playbooks-new")
     labeled("YAML", in: wait("playbook-editor-mode"))
@@ -202,7 +203,7 @@ func exerciseYAML() {
     tap("playbook-yaml-apply")
     _ = wait("playbook-yaml-error")
     text("playbook-yaml", is: invalid)
-    let yaml = "name: phase12\n# keep this comment\nsteps:\n  - &cmd echo ALIAS >> events\n  - *cmd"
+    let yaml = "name: phase12\n# keep this comment\nx_phase: &stamp preserved\ndescription: *stamp\nsteps:\n  - &cmd echo ALIAS >> events\n  - *cmd"
     setText("playbook-yaml", yaml)
     tap("playbook-yaml-apply")
     _ = wait("playbook-step-1")
@@ -213,13 +214,17 @@ func exerciseYAML() {
     text("playbook-yaml", is: yaml)
     tap("playbook-dry-run")
     _ = wait("playbook-dry-run-step-1")
+    tap("playbook-run")
+    _ = wait("playbook-run-confirm")
+    tap("playbook-run-confirm")
+    _ = wait("playbook-run-outcome")
     print("PASS alias expansion, source retention, invalid alias refusal, save and preview")
 }
 
 setbuf(stdout, nil)
 AXUIElementSetMessagingTimeout(app, 1.5)
 _ = wait("host-row-poc")
-pause(0.7)
+settleUI(0.7)
 switch phase {
 case "files":
     tap("host-row-poc-b")
@@ -242,7 +247,44 @@ case "peer-files":
     fileTarget("poc-b", "remote-beta")
 case "yaml":
     exerciseYAML()
-case "probe":
+case "ping", "peer-ping":
+    if phase == "peer-ping" {
+        usePeer()
+        tap("remote-workflow-execution")
+    } else {
+        setText("host-search", "poc-manual")
+        key(14, [.maskCommand, .maskShift])
+    }
+    labeled("连通性", in: wait("exec-mode"))
+    tap("exec-ping-all")
+    _ = wait("exec-ping-latency-poc-b")
+    tap("m12-ping-locate-poc-b")
+    if phase == "ping" { _ = wait("selected-host-open-files-poc-b") }
+    else { _ = wait("remote-workflow-host-poc-b") }
+    ensureAbsent("terminal")
+    tap("m12-ping-terminal-poc-b")
+    _ = wait("terminal")
+    settleUI(1.4)
+case "navigation":
+    for (code, expected) in [(18, "approval-count"), (19, "overview"), (20, "new-terminal-tab"),
+                             (21, "execution-window"), (23, "host-search"), (22, "independent-files"),
+                             (26, "tunnel-new"), (28, "audit-columns-menu"), (25, "activity-list")] {
+        key(CGKeyCode(code), [.maskCommand, .maskControl])
+        _ = wait(expected)
+        print("PASS navigation", expected)
+        if expected == "execution-window" || expected == "independent-files" {
+            key(13, .maskCommand)
+            gone(expected)
+        }
+    }
+    tap("related-navigation-audit")
+    _ = wait("audit-columns-menu")
+    tap("related-navigation-hosts")
+    _ = wait("host-search")
+    tap("host-row-poc-b")
+    tap("related-navigation-files-sessions")
+    fileTarget("poc-b", "beta")
+case "probe", "topology":
     key(35, [.maskCommand, .maskShift])
     setText("palette-search", "topology")
     tap("palette-row-tool:topology")

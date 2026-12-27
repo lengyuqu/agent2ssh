@@ -73,10 +73,12 @@ def drive(args, driver, case):
         else:
             assert not shells, shells
         if case == "yaml":
-            saved = next(book for book in local.request("/playbooks") if book["name"] == "phase12")
+            saved = next(book for book in local.request("/playbooks/documents") if book["name"] == "phase12")
             assert saved["steps"] == ["echo ALIAS >> events"] * 2, saved["steps"]
+            assert saved["x_phase"] == saved["description"] == "preserved"
         for item in endpoints:
-            assert not item.markers(), item.label
+            expected = ["ALIAS", "ALIAS"] if case == "yaml" and item is beta else []
+            assert item.markers() == expected, (item.label, len(item.markers()))
         print("PASS", case, "verified SSH target and no unintended dispatch", flush=True)
 
 
