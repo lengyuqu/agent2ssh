@@ -930,6 +930,7 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
@@ -970,7 +971,7 @@
                                         IsEnabled="False" AutomationProperties.AutomationId="TunnelBatch">
                                     <Button.Flyout>
                                         <MenuFlyout>
-                                            <MenuFlyoutItem x:Name="TunnelSelectAll" Text="全选" Click="SelectAllTunnels"
+                                            <MenuFlyoutItem x:Name="TunnelSelectAll" Text="全选可见规则" Click="SelectAllTunnels"
                                                             AutomationProperties.AutomationId="TunnelSelectAll"/>
                                             <MenuFlyoutItem x:Name="TunnelSelectNone" Text="清空选择" Click="ClearTunnelSelection"
                                                             AutomationProperties.AutomationId="TunnelSelectNone"/>
@@ -1000,9 +1001,26 @@
                             </Grid>
                             <TextBlock Grid.Row="2" x:Name="TunnelStats" FontSize="12" Foreground="#8A99B0"
                                        TextWrapping="Wrap" AutomationProperties.AutomationId="TunnelStats"/>
-                            <ListView Grid.Row="3" x:Name="TunnelList" SelectionMode="Extended"
+                            <StackPanel Grid.Row="3" Spacing="4">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <ComboBox x:Name="TunnelHostFilter" MinWidth="130" MaxWidth="200"
+                                              SelectionChanged="TunnelHostFilterChanged"
+                                              AutomationProperties.Name="按主机筛选"
+                                              AutomationProperties.AutomationId="TunnelHostFilter"/>
+                                    <Button x:Name="TunnelClearHostFilter" Content="清除筛选" Click="ClearTunnelHostFilter"
+                                            AutomationProperties.AutomationId="TunnelClearHostFilter"/>
+                                    <TextBlock x:Name="TunnelFilterCount" Foreground="#B9C7D9" VerticalAlignment="Center"
+                                               AutomationProperties.AutomationId="TunnelFilterCount"/>
+                                    <Button x:Name="TunnelLocateHost" Content="定位主机" Click="LocateTunnelHost"
+                                            AutomationProperties.AutomationId="TunnelLocateHost"/>
+                                </StackPanel>
+                                <TextBlock x:Name="TunnelNotice" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite"
+                                           AutomationProperties.AutomationId="TunnelNotice"/>
+                            </StackPanel>
+                            <ListView Grid.Row="4" x:Name="TunnelList" SelectionMode="Extended"
                                       SelectionChanged="TunnelSelectionChanged"
-                                      AutomationProperties.Name="隧道规则列表">
+                                      AutomationProperties.Name="隧道规则列表" AutomationProperties.AutomationId="TunnelList">
                                 <ListView.ItemTemplate>
                                     <DataTemplate>
                                         <StackPanel Spacing="2" Margin="0,2">
@@ -1013,7 +1031,7 @@
                                     </DataTemplate>
                                 </ListView.ItemTemplate>
                             </ListView>
-                            <TextBlock Grid.Row="4" x:Name="TunnelDetail" FontFamily="Cascadia Mono" FontSize="12"
+                            <TextBlock Grid.Row="5" x:Name="TunnelDetail" FontFamily="Cascadia Mono" FontSize="12"
                                        Foreground="#BAC9DB" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                                        AutomationProperties.AutomationId="TunnelDetail"/>
                         </Grid>

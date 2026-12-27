@@ -21,10 +21,13 @@ public sealed partial class MainWindow
 {
     private const int TunnelPaneIndex = 2;
 
-    private ForwardRule[] tunnels = [];
-    private ForwardStatus[] tunnelStatuses = [];
-    private bool tunnelBusy, tunnelsUnavailable, tunnelStatsUnavailable, paintingTunnels;
-    private string? tunnelNotice, tunnelBatchNotice;
+    private TunnelPageSnapshot? tunnelSnapshot;
+    private ForwardRule[] tunnels => tunnelSnapshot?.Rules ?? [];
+    private ForwardStatus[] tunnelStatuses => tunnelSnapshot?.Statuses ?? [];
+    private bool tunnelBusy, tunnelsUnavailable, tunnelSnapshotUnknown = true, paintingTunnels;
+    private string? tunnelNotice, tunnelBatchNotice, tunnelHostNotice, tunnelHostFilter;
+    private string[]? tunnelAliases;
+    private int tunnelHostRequest;
     private readonly Dictionary<Guid, string> tunnelBatchResults = new();
     private int tunnelRead;
     private TunnelBatchWindow? tunnelBatchWindow;
@@ -33,15 +36,18 @@ public sealed partial class MainWindow
 
     private void ResetTunnels()
     {
-        tunnels = [];
-        tunnelStatuses = [];
+        tunnelSnapshot = null;
         tunnelBusy = false;
         tunnelsUnavailable = false;
-        tunnelStatsUnavailable = false;
+        tunnelSnapshotUnknown = true;
         paintingTunnels = false;
         tunnelNotice = null;
         tunnelBatchNotice = null;
         tunnelBatchResults.Clear();
+        tunnelHostNotice = null;
+        tunnelHostFilter = null;
+        tunnelAliases = null;
+        tunnelHostRequest++;
         tunnelRead++;
         if (closed) return;
         TunnelList.ItemsSource = null;
@@ -60,6 +66,114 @@ public sealed partial class MainWindow
         if (client is { } source) _ = LoadTunnels(source);
     }
 
+    /// <summary>Opens the local tunnel list scoped to an exact configured alias.</summary>
+    internal async void OpenTunnelsForHost(HostEntry host)
+    {
+        if (closed || exiting) return;
+        ShowTunnelPage();
+        if (client is not { } source || tunnelBusy)
+        {
+            tunnelHostNotice = "本机隧道服务正在刷新或处理操作，请稍后重试。";
+            PaintTunnels();
+            return;
+        }
+        int request = ++tunnelHostRequest;
+        try
+        {
+            var current = await source.ReadTunnelPage(CancellationToken.None);
+            if (!TunnelNavigationCurrent(source, request)) return;
+            var matched = current.Hosts?.FirstOrDefault(item => item.Name == host.Name);
+            if (current.Hosts == null)
+                tunnelHostNotice = "主机快照未知，请刷新后重试。";
+            else if (matched == null)
+                tunnelHostNotice = $"主机「{host.Name}」已缺失，请刷新主机目录。";
+            else if (host.ChangesConnection(matched))
+                tunnelHostNotice = $"主机「{host.Name}」的定义已变化，请刷新后重新选择。";
+            else
+            {
+                ApplyTunnelHostFilter(host.Name);
+                tunnelHostNotice = null;
+            }
+        }
+        catch (Exception error)
+        {
+            if (!TunnelNavigationCurrent(source, request)) return;
+            tunnelHostNotice = $"无法核对主机快照 · {SharedCoreModel.ErrorText(error)}";
+        }
+        PaintTunnels();
+    }
+
+    private bool TunnelNavigationCurrent(DaemonClient source, int request) =>
+        !closed && !exiting && !tunnelBusy && client == source && request == tunnelHostRequest &&
+        ActivityPage.Visibility == Visibility.Visible && ReviewTabs.SelectedIndex == TunnelPaneIndex;
+
+    private async void LocateTunnelHost(object sender, RoutedEventArgs e)
+    {
+        if (client is not { } source || tunnelBusy || SelectedTunnels() is not [var chosen]) return;
+        if (tunnelSnapshot is not { } displayed || tunnelSnapshotUnknown)
+        {
+            tunnelHostNotice = "主机快照未知，请刷新后再定位。";
+            PaintTunnels();
+            return;
+        }
+        if (batchMode)
+        {
+            tunnelHostNotice = "请先退出主机多选，再定位主机。";
+            PaintTunnels();
+            return;
+        }
+        int request = ++tunnelHostRequest;
+        try
+        {
+            var current = await source.ReadTunnelPage(CancellationToken.None, displayed.Instance);
+            if (!TunnelNavigationCurrent(source, request)) return;
+            if (!TunnelFilterModel.MatchesSelection([chosen], SelectedTunnels()))
+                tunnelHostNotice = "选中的隧道已变化，请重新选择后再定位。";
+            else if (tunnelSnapshotUnknown || batchMode || inventory == null)
+                tunnelHostNotice = "主机或隧道选择状态未知，请刷新后再定位。";
+            else
+            {
+                tunnelHostNotice = TunnelFilterModel.LocateHost(displayed, current, chosen, out var host);
+                if (host != null)
+                {
+                    inventory = inventory with { Hosts = current.Hosts! };
+                    LocatePaletteHost(host);
+                    tunnelHostNotice = $"已在侧栏定位「{host.Name}」";
+                }
+            }
+        }
+        catch (Exception error)
+        {
+            if (!TunnelNavigationCurrent(source, request)) return;
+            tunnelHostNotice = $"无法核对主机快照 · {SharedCoreModel.ErrorText(error)}";
+        }
+        PaintTunnels();
+    }
+
+    private void TunnelHostFilterChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (paintingTunnels || tunnelBusy || TunnelHostFilter.SelectedItem is not ComboBoxItem item) return;
+        ApplyTunnelHostFilter(item.Tag as string);
+    }
+
+    private void ClearTunnelHostFilter(object sender, RoutedEventArgs e)
+    {
+        if (!tunnelBusy) ApplyTunnelHostFilter(null);
+    }
+
+    private void ApplyTunnelHostFilter(string? alias)
+    {
+        tunnelHostRequest++;
+        tunnelHostFilter = alias;
+        tunnelHostNotice = null;
+        tunnelBatchNotice = null;
+        PaintTunnels();
+    }
+
+    private ForwardRule[] VisibleTunnels() => TunnelFilterModel.Visible(tunnels, tunnelHostFilter);
+
+    private ForwardRule[] SelectedTunnels() => TunnelList.SelectedItems.OfType<ForwardRule>().ToArray();
+
     private void CreateTunnelBatch(object sender, RoutedEventArgs e) => OpenTunnelBatchEditor();
 
     internal void OpenTunnelBatchEditor()
@@ -72,7 +186,7 @@ public sealed partial class MainWindow
             return;
         }
         if (client is not { } source || tunnelBusy || closeDialog || editDialogOpen || gateDialog != null) return;
-        var editor = new TunnelBatchWindow(source, (HostList.SelectedItem as Item)?.Host?.Name,
+        var editor = new TunnelBatchWindow(source, tunnelHostFilter ?? (HostList.SelectedItem as Item)?.Host?.Name,
             () => !closed && !exiting && client == source, () =>
             {
                 ShowApprovals(this, new RoutedEventArgs());
@@ -102,13 +216,14 @@ public sealed partial class MainWindow
         {
             if (closed || client != source || request != tunnelRead) return;
             tunnelsUnavailable = true;
-            tunnels = [];
-            tunnelStatuses = [];
+            tunnelSnapshot = null;
+            tunnelSnapshotUnknown = true;
             tunnelNotice = "当前 daemon 没有隧道接口";
         }
         catch (Exception ex)
         {
             if (closed || client != source || request != tunnelRead) return;
+            tunnelSnapshotUnknown = true;
             tunnelNotice = $"读取隧道失败 · {SharedCoreModel.ErrorText(ex)}";
         }
         finally
@@ -120,18 +235,17 @@ public sealed partial class MainWindow
     private async Task<bool> ReloadTunnelData(DaemonClient source, int? revision = null)
     {
         int request = revision ?? ++tunnelRead;
-        var rules = await source.Forwards(CancellationToken.None);
-        ForwardStatus[] statuses = [];
-        bool unavailable = !source.Supports("forwards.stats");
-        if (!unavailable)
-        {
-            try { statuses = await source.ForwardStats(CancellationToken.None); }
-            catch (Exception) { unavailable = true; }
-        }
+        var snapshot = await source.ReadTunnelPage(CancellationToken.None);
         if (closed || client != source || request != tunnelRead) return false;
-        tunnels = rules;
-        tunnelStatuses = statuses;
-        tunnelStatsUnavailable = unavailable;
+        if (tunnelSnapshot?.Instance != snapshot.Instance)
+        {
+            paintingTunnels = true;
+            try { TunnelList.SelectedItems.Clear(); }
+            finally { paintingTunnels = false; }
+            tunnelBatchResults.Clear();
+        }
+        tunnelSnapshot = snapshot;
+        tunnelSnapshotUnknown = false;
         return true;
     }
 
@@ -141,28 +255,40 @@ public sealed partial class MainWindow
         paintingTunnels = true;
         try
         {
-            if (TunnelList.ItemsSource is not ForwardRule[] current || !current.SequenceEqual(tunnels))
+            PaintTunnelHostFilter();
+            var visible = VisibleTunnels();
+            if (TunnelList.ItemsSource is not ForwardRule[] current || !current.SequenceEqual(visible))
             {
-                var previousSelection = TunnelList.SelectedItems.OfType<ForwardRule>().Select(item => item.Id).ToHashSet();
-                var ordered = tunnels.OrderBy(item => item.Host).ThenBy(item => item.BindPort).ToArray();
-                TunnelList.ItemsSource = ordered;
-                foreach (var rule in ordered)
-                    if (previousSelection.Contains(rule.Id)) TunnelList.SelectedItems.Add(rule);
+                var ids = SelectedTunnels().Select(item => item.Id).ToArray();
+                TunnelList.ItemsSource = visible;
+                foreach (var rule in TunnelFilterModel.RestoreSelection(visible, ids))
+                    TunnelList.SelectedItems.Add(rule);
             }
         }
         finally { paintingTunnels = false; }
         bool ready = client != null && !tunnelBusy && tunnelBatchWindow == null && !tunnelsUnavailable;
-        var selected = TunnelList.SelectedItems.OfType<ForwardRule>().ToArray();
+        bool canAct = ready && !tunnelSnapshotUnknown && tunnelSnapshot?.Instance != null;
+        var selected = SelectedTunnels();
         var chosen = selected.Length == 1 ? selected[0] : null;
+        int visibleCount = TunnelList.Items.Count;
+        TunnelHostFilter.IsEnabled = !tunnelBusy;
+        TunnelClearHostFilter.IsEnabled = !tunnelBusy && tunnelHostFilter != null;
+        TunnelFilterCount.Text = $"可见 {visibleCount} / 共 {tunnels.Length} 条";
+        TunnelList.IsEnabled = !tunnelBusy;
+        TunnelLocateHost.IsEnabled = !tunnelBusy && chosen != null;
+        TunnelNotice.Text = tunnelHostNotice ?? (ready && !canAct && visibleCount > 0
+            ? "隧道快照或本机服务实例未知，请刷新后再操作。" : "");
+        AutomationProperties.SetHelpText(TunnelNotice, TunnelNotice.Text);
+        AutomationProperties.SetHelpText(TunnelFilterCount, TunnelFilterCount.Text);
         TunnelCreate.IsEnabled = ready;
         TunnelCreateBatch.IsEnabled = ready || tunnelBatchWindow != null;
-        TunnelStart.IsEnabled = ready && chosen != null;
-        TunnelStop.IsEnabled = ready && chosen != null;
-        TunnelEdit.IsEnabled = ready && chosen != null;
-        TunnelDelete.IsEnabled = ready && chosen != null;
-        bool control = ready && Supports("forwards.control");
+        TunnelStart.IsEnabled = canAct && chosen != null;
+        TunnelStop.IsEnabled = canAct && chosen != null;
+        TunnelEdit.IsEnabled = canAct && chosen != null;
+        TunnelDelete.IsEnabled = canAct && chosen != null;
+        bool control = canAct && Supports("forwards.control");
         TunnelBatchButton.IsEnabled = control;
-        TunnelSelectAll.IsEnabled = ready && tunnels.Length > 0;
+        TunnelSelectAll.IsEnabled = ready && visibleCount > 0;
         TunnelSelectNone.IsEnabled = ready && selected.Length > 0;
         foreach (var item in new[] { TunnelBatchStart, TunnelBatchStop, TunnelBatchRestart, TunnelBatchProbe })
             item.IsEnabled = control && selected.Length > 0;
@@ -171,14 +297,16 @@ public sealed partial class MainWindow
         TunnelSaveAutoStart.Visibility = canSave ? Visibility.Visible : Visibility.Collapsed;
         var chosenStatus = chosen == null ? null : tunnelStatuses.FirstOrDefault(item => item.Id == chosen.Id);
         bool stopped = chosenStatus?.State is "stopped" or "error" or "stopping_error";
-        TunnelSaveCurrent.IsEnabled = canSave && ready && chosen != null && stopped;
-        TunnelSaveAutoStart.IsEnabled = canSave && ready && chosen != null && stopped;
+        TunnelSaveCurrent.IsEnabled = canSave && canAct && chosen != null && stopped;
+        TunnelSaveAutoStart.IsEnabled = canSave && canAct && chosen != null && stopped;
         TunnelStatus.Text = tunnelNotice ?? (tunnelsUnavailable ? "当前 daemon 没有隧道接口" :
             tunnels.Length == 0 ? "暂无隧道。可以新建单条或批量创建。" :
-            selected.Length > 1 ? $"{tunnels.Length} 条隧道规则 · 已选 {selected.Length} 条" : $"{tunnels.Length} 条隧道规则");
+            visibleCount == 0 ? "当前筛选没有隧道规则。" :
+            selected.Length > 0 ? $"已选 {selected.Length} 条" : "");
+        AutomationProperties.SetHelpText(TunnelStatus, TunnelStatus.Text);
         TunnelBatchNotice.Text = tunnelBatchNotice ?? "";
         AutomationProperties.SetHelpText(TunnelBatchNotice, TunnelBatchNotice.Text);
-        TunnelStats.Text = tunnels.Length == 0 ? "" : tunnelStatsUnavailable
+        TunnelStats.Text = tunnels.Length == 0 ? "" : tunnelSnapshot?.Statuses == null
             ? "连接数与流量：当前 daemon 未提供只读统计接口，因此不显示推断值。"
             : "连接数与流量来自 /forwards/stats；绑定端口只在该隧道实际监听时显示。";
         string detail = chosen != null ? $"{chosen.Label}\n{chosen.Detail}\n规则 ID · {chosen.Id:D}{DetailFor(chosen)}"
@@ -193,10 +321,29 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(TunnelDetail, detail);
     }
 
+    private void PaintTunnelHostFilter()
+    {
+        var aliases = TunnelFilterModel.Aliases(tunnels, tunnelSnapshot?.Hosts, tunnelHostFilter);
+        if (tunnelAliases == null || !tunnelAliases.SequenceEqual(aliases))
+        {
+            tunnelAliases = aliases;
+            TunnelHostFilter.Items.Clear();
+            void AddOption(string? alias)
+            {
+                var item = new ComboBoxItem { Content = alias ?? "全部主机", Tag = alias };
+                AutomationProperties.SetAutomationId(item, alias == null ? "TunnelHostFilterAll" : $"TunnelHostFilter:{alias}");
+                TunnelHostFilter.Items.Add(item);
+            }
+            AddOption(null);
+            foreach (var alias in aliases) AddOption(alias);
+        }
+        TunnelHostFilter.SelectedIndex = tunnelHostFilter == null ? 0 : Array.IndexOf(aliases, tunnelHostFilter) + 1;
+    }
+
     /// <summary>The live half of a rule's detail, or an explicit "unknown" when there is no contract.</summary>
     private string DetailFor(ForwardRule rule)
     {
-        if (tunnelStatsUnavailable) return "\n状态：无只读统计接口，不显示推断值";
+        if (tunnelSnapshot?.Statuses == null) return "\n状态：无只读统计接口，不显示推断值";
         var status = tunnelStatuses.FirstOrDefault(item => item.Id == rule.Id);
         if (status == null) return "\n状态：daemon 未报告这条规则（可能已被移除）";
         string port = status.Listening && status.EffectivePort is { } live
@@ -218,7 +365,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Creates a rule for one host, pre-selecting the host the sidebar is showing.</summary>
-    private async void CreateTunnel(object sender, RoutedEventArgs e) => await TunnelForm(null, null);
+    private async void CreateTunnel(object sender, RoutedEventArgs e) => await TunnelForm(null, tunnelHostFilter);
 
     private async void CreateTunnelForHost(object sender, RoutedEventArgs e)
     {
@@ -228,12 +375,14 @@ public sealed partial class MainWindow
 
     private async void EditTunnel(object sender, RoutedEventArgs e)
     {
-        if (TunnelList.SelectedItems.OfType<ForwardRule>().ToArray() is [var chosen]) await TunnelForm(chosen, chosen.Host);
+        if (SelectedTunnels() is [var chosen]) await TunnelForm(chosen, chosen.Host);
     }
 
     private async Task TunnelForm(ForwardRule? original, string? hostName)
     {
-        if (client is not { } source || tunnelBusy || closeDialog || tunnelBatchWindow != null) return;
+        if (client is not { } source || tunnelBusy || closeDialog || editDialogOpen || tunnelBatchWindow != null) return;
+        var instance = original == null ? null : SelectedTunnelInstance(source, [original]);
+        if (original != null && instance == null) return;
         var hosts = inventory?.Hosts.Select(item => item.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray() ?? [];
         if (hosts.Length == 0)
         {
@@ -261,6 +410,7 @@ public sealed partial class MainWindow
         PaintTunnels();
         try
         {
+            if (original != null) await VerifyTunnelSelection(source, instance!.Value, [original]);
             await EditDialog(original == null ? "新建隧道" : $"编辑 {original.Label}", original == null ? "创建" : "保存",
                 Form(new TextBlock
                 {
@@ -280,90 +430,155 @@ public sealed partial class MainWindow
                     if (forward == "remote" && !LoopbackTarget(remote))
                         throw new ArgumentException("远端转发的目标主机必须是回环地址（127.0.0.1 或 ::1）");
                     string? jump = Selected(via);
+                    if (original != null) await VerifyTunnelSelection(source, instance!.Value, [original]);
                     var created = await source.AddForward(
                         new ForwardRequest(Guid.NewGuid(), alias, forward, bindPort, remote, target,
-                            string.IsNullOrWhiteSpace(name.Text) ? null : name.Text.Trim()), jump, CancellationToken.None);
+                            string.IsNullOrWhiteSpace(name.Text) ? null : name.Text.Trim()), jump, CancellationToken.None, instance);
                     tunnelNotice = $"已创建 {created.Arrow}";
                     if (original != null && original.Id != created.Id)
                     {
                         try
                         {
-                            await source.RemoveForward(original.Id, CancellationToken.None);
+                            await VerifyTunnelSelection(source, instance!.Value, [original]);
+                            await source.RemoveForward(original.Id, CancellationToken.None, instance);
                             tunnelNotice = $"已替换 {original.Label}：新规则已建立，旧规则已删除";
                         }
                         catch (Exception error)
                         {
-                            tunnelNotice = $"新规则已建立，但删除旧规则失败 · {SharedCoreModel.ErrorText(error)}。两条规则同时存在，请手动删除 {original.Label}。";
+                            tunnelNotice = $"新规则已建立；请刷新核对旧规则「{original.Label}」· {SharedCoreModel.ErrorText(error)}";
                         }
                     }
-                    await ReloadTunnelData(source);
+                    await RefreshTunnelAfterAction(source);
                 }, CancellationToken.None);
         }
         catch (Exception error) when (error is HttpRequestException or InvalidOperationException or ArgumentException or IOException)
         {
-            tunnelNotice = error.Message;
+            if (client == source) tunnelNotice = error.Message;
         }
         finally
         {
-            tunnelBusy = false;
-            if (!closed) PaintTunnels();
+            if (!closed && client == source)
+            {
+                tunnelBusy = false;
+                PaintTunnels();
+            }
         }
     }
 
-    /// <summary>Runs one lifecycle request and re-reads the list and live state.</summary>
-    private async Task RunTunnel(string action, Func<DaemonClient, CancellationToken, Task> operation)
+    private Guid? SelectedTunnelInstance(DaemonClient source, ForwardRule[] selected)
     {
-        if (client is not { } source || tunnelBusy) return;
+        if (!closed && client == source && !tunnelSnapshotUnknown && tunnelSnapshot?.Instance is { } instance &&
+            TunnelFilterModel.ContainsDefinitions(VisibleTunnels(), selected)) return instance;
+        tunnelNotice = "可见规则或本机服务已变化，请刷新后重新选择。";
+        PaintTunnels();
+        return null;
+    }
+
+    private static DaemonApiException TunnelSelectionChangedError() =>
+        new("可见规则或本机服务已变化，请刷新后重新选择。", System.Net.HttpStatusCode.Conflict);
+
+    private async Task VerifyTunnelSelection(DaemonClient source, Guid instance, ForwardRule[] expected)
+    {
+        bool SelectionMatches() => !closed && !exiting && client == source && !tunnelSnapshotUnknown &&
+            tunnelSnapshot?.Instance == instance && TunnelFilterModel.MatchesSelection(expected, SelectedTunnels()) &&
+            TunnelFilterModel.ContainsDefinitions(VisibleTunnels(), expected);
+        if (!SelectionMatches()) throw TunnelSelectionChangedError();
+        var ct = DaemonClient.DialogCancellation.Value;
+        var current = await source.ReadTunnelPage(ct, instance, includeContext: false);
+        if (!SelectionMatches() ||
+            !TunnelFilterModel.ContainsDefinitions(TunnelFilterModel.Visible(current.Rules, tunnelHostFilter), expected))
+            throw TunnelSelectionChangedError();
+    }
+
+    private async Task RefreshTunnelAfterAction(DaemonClient source)
+    {
+        if (closed || client != source) return;
+        try { await ReloadTunnelData(source); }
+        catch (Exception error)
+        {
+            if (closed || client != source) return;
+            tunnelSnapshotUnknown = true;
+            tunnelNotice = $"{tunnelNotice} · 刷新失败：{SharedCoreModel.ErrorText(error)}";
+        }
+    }
+
+    /// <summary>Binds the visible selection before confirmation and again immediately before sending.</summary>
+    private async Task RunTunnelSelection(string label, ForwardRule[] selected,
+        Func<DaemonClient, Guid, Task> apply, string? confirm = null)
+    {
+        if (client is not { } source || tunnelBusy || editDialogOpen || closeDialog || tunnelBatchWindow != null ||
+            SelectedTunnelInstance(source, selected) is not { } instance) return;
         tunnelBusy = true;
+        tunnelNotice = null;
+        tunnelBatchNotice = null;
+        tunnelHostNotice = null;
+        foreach (var rule in selected) tunnelBatchResults.Remove(rule.Id);
         PaintTunnels();
         try
         {
-            await operation(source, CancellationToken.None);
-            await ReloadTunnelData(source);
-            tunnelNotice = $"已请求{action}";
+            async Task Apply()
+            {
+                await VerifyTunnelSelection(source, instance, selected);
+                await apply(source, instance);
+            }
+
+            if (confirm == null) await Apply();
+            else
+            {
+                await VerifyTunnelSelection(source, instance, selected);
+                await ConfirmManagement($"{label}？", "确认", confirm, Apply, CancellationToken.None);
+            }
         }
-        catch (Exception ex) { tunnelNotice = $"{action}失败 · {SharedCoreModel.ErrorText(ex)}"; }
+        catch (ManagementResultUnknownException)
+        {
+            if (client == source) tunnelNotice = $"{label}结果待确认；请刷新核对规则状态。";
+        }
+        catch (Exception error)
+        {
+            if (client == source) tunnelNotice = $"{label}失败 · {SharedCoreModel.ErrorText(error)}";
+        }
         finally
         {
-            tunnelBusy = false;
-            if (!closed) PaintTunnels();
+            if (!closed && client == source)
+            {
+                await RefreshTunnelAfterAction(source);
+                if (!closed && client == source)
+                {
+                    tunnelBusy = false;
+                    PaintTunnels();
+                }
+            }
         }
     }
 
     private async void StartTunnel(object sender, RoutedEventArgs e)
     {
-        if (TunnelList.SelectedItems.OfType<ForwardRule>().ToArray() is not [var chosen]) return;
-        await RunTunnel($"启动 {chosen.Label}", async (source, ct) => await source.StartForward(chosen.Id, ct));
+        if (SelectedTunnels() is not [var chosen]) return;
+        await RunTunnelSelection($"启动 {chosen.Label}", [chosen], async (source, instance) =>
+        {
+            await source.StartForward(chosen.Id, CancellationToken.None, instance);
+            if (client == source) tunnelNotice = $"已启动 {chosen.Label}";
+        });
     }
 
     private async void StopTunnel(object sender, RoutedEventArgs e)
     {
-        if (TunnelList.SelectedItems.OfType<ForwardRule>().ToArray() is not [var chosen]) return;
-        await RunTunnel($"停止 {chosen.Label}", async (source, ct) => await source.StopForward(chosen.Id, ct));
+        if (SelectedTunnels() is not [var chosen]) return;
+        await RunTunnelSelection($"停止 {chosen.Label}", [chosen], async (source, instance) =>
+        {
+            await source.StopForward(chosen.Id, CancellationToken.None, instance);
+            if (client == source) tunnelNotice = $"已停止 {chosen.Label}";
+        });
     }
 
     private async void DeleteTunnel(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || tunnelBusy || TunnelList.SelectedItems.OfType<ForwardRule>().ToArray() is not [var chosen]) return;
-        tunnelBusy = true;
-        PaintTunnels();
-        try
+        if (SelectedTunnels() is not [var chosen]) return;
+        await RunTunnelSelection($"删除隧道 {chosen.Label}", [chosen], async (source, instance) =>
         {
-            await ConfirmManagement($"删除隧道 {chosen.Label}？", "删除",
-                $"{chosen.Detail}\n删除会关闭这条转发。使用它的本地连接会中断。",
-                async () =>
-                {
-                    await source.RemoveForward(chosen.Id, CancellationToken.None);
-                    tunnelNotice = $"已删除 {chosen.Label}";
-                    tunnelBatchResults.Remove(chosen.Id);
-                    await ReloadTunnelData(source);
-                }, CancellationToken.None);
-        }
-        finally
-        {
-            tunnelBusy = false;
-            if (!closed) PaintTunnels();
-        }
+            await source.RemoveForward(chosen.Id, CancellationToken.None, instance);
+            if (client == source) tunnelNotice = $"已删除 {chosen.Label}";
+        }, $"{chosen.Detail}\n删除会关闭这条转发。使用它的本地连接会中断。");
     }
 
     private void SelectAllTunnels(object sender, RoutedEventArgs e)
@@ -395,57 +610,37 @@ public sealed partial class MainWindow
 
     private async void TunnelBatchAction(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || tunnelBusy || !source.Supports("forwards.control") ||
-            sender is not FrameworkElement { Tag: string action }) return;
-        var selected = TunnelList.SelectedItems.OfType<ForwardRule>().ToArray();
-        if (selected.Length == 0) { tunnelBatchNotice = "请先选择至少一条规则"; PaintTunnels(); return; }
-        tunnelBusy = true;
-        tunnelBatchNotice = null;
-        foreach (var rule in selected) tunnelBatchResults.Remove(rule.Id);
-        PaintTunnels();
-        try
+        if (!Supports("forwards.control") || sender is not FrameworkElement { Tag: string action }) return;
+        var selected = SelectedTunnels();
+        if (selected.Length == 0) return;
+        string title = $"批量{TunnelActionLabel(action)}";
+        string targets = $"对所选 {selected.Length} 条可见规则执行操作？\n" +
+            string.Join("\n", selected.Select(rule => $"· {rule.Label} · {rule.Detail}"));
+        await RunTunnelSelection(title, selected, async (source, instance) =>
         {
-            var report = await source.ForwardControl(action, selected.Select(rule => rule.Id).ToArray(), CancellationToken.None);
+            var ids = selected.Select(rule => rule.Id).ToArray();
+            var report = await source.ForwardControl(action, ids, CancellationToken.None, instance);
             if (closed || client != source) return;
-            foreach (var rule in selected) tunnelBatchResults[rule.Id] = "结果待确认";
-            foreach (var row in report.Results) tunnelBatchResults[row.Id] = row.Outcome;
-            int failed = report.Results.Count(row => row.Error != null);
-            tunnelBatchNotice = $"批量{TunnelActionLabel(action)}：{report.Results.Length} 条" +
-                (failed > 0 ? $" · 失败 {failed} 条（详情见所选规则）" : " · 操作已确认（目标探测以逐条结果为准）");
-            tunnelNotice = tunnelBatchNotice;
-        }
-        catch (ManagementResultUnknownException)
-        {
-            if (!closed) tunnelBatchNotice = "批量操作结果待确认；不会自动重发，请刷新核对规则状态。";
-        }
-        catch (Exception ex) { if (!closed) tunnelBatchNotice = $"批量操作失败 · {SharedCoreModel.ErrorText(ex)}"; }
-        finally
-        {
-            tunnelBusy = false;
-            if (!closed)
-            {
-                try { await ReloadTunnelData(source); }
-                catch (Exception ex) { tunnelBatchNotice = $"操作后刷新失败 · {SharedCoreModel.ErrorText(ex)}"; }
-                PaintTunnels();
-            }
-        }
+            var results = report.Results.Where(row => ids.Contains(row.Id)).ToLookup(row => row.Id);
+            foreach (var id in ids)
+                tunnelBatchResults[id] = results[id].Count() == 1 ? results[id].First().Outcome : "结果待确认";
+            int unknown = ids.Count(id => tunnelBatchResults[id] == "结果待确认");
+            int failed = ids.Count(id => results[id].Count() == 1 && results[id].First().Error != null);
+            tunnelBatchNotice = $"{title}：{ids.Length} 条" +
+                (failed > 0 ? $" · 失败 {failed} 条" : "") +
+                (unknown > 0 ? $" · {unknown} 条结果待确认，请刷新核对" : " · 已收到逐条结果");
+        }, targets);
     }
 
     private async void SaveCurrentTunnel(object sender, RoutedEventArgs e) => await SaveDisplayedTunnel(autoStart: false);
-
     private async void SaveTunnelAutoStart(object sender, RoutedEventArgs e) => await SaveDisplayedTunnel(autoStart: true);
 
     private async Task SaveDisplayedTunnel(bool autoStart)
     {
-        if (client is not { } source || tunnelBusy || !source.Supports("forwards.control.save_current") ||
-            TunnelList.SelectedItems.OfType<ForwardRule>().ToArray() is not [var rule]) return;
-        tunnelBusy = true;
-        tunnelBatchNotice = null;
-        tunnelBatchResults.Remove(rule.Id);
-        PaintTunnels();
-        try
+        if (!Supports("forwards.control.save_current") || SelectedTunnels() is not [var rule]) return;
+        await RunTunnelSelection("保存规则", [rule], async (source, instance) =>
         {
-            var report = await source.SaveCurrentForward(rule, autoStart, CancellationToken.None);
+            var report = await source.SaveCurrentForward(rule, autoStart, CancellationToken.None, instance);
             if (closed || client != source) return;
             bool confirmed = report.Rule == rule && report.AutoStart == autoStart;
             tunnelBatchResults[rule.Id] = confirmed
@@ -453,25 +648,7 @@ public sealed partial class MainWindow
                 : "保存回复与显示的规则不一致，结果待确认；请刷新核对";
             tunnelBatchNotice = tunnelBatchResults[rule.Id];
             tunnelNotice = tunnelBatchNotice;
-        }
-        catch (ManagementResultUnknownException)
-        {
-            if (!closed) tunnelBatchNotice = "保存规则结果待确认；不会自动重发，请刷新核对是否已保存。";
-        }
-        catch (Exception ex)
-        {
-            if (!closed) tunnelBatchNotice = $"保存规则失败 · {SharedCoreModel.ErrorText(ex)}";
-        }
-        finally
-        {
-            tunnelBusy = false;
-            if (!closed)
-            {
-                try { await ReloadTunnelData(source); }
-                catch (Exception ex) { tunnelBatchNotice = $"保存后刷新失败 · {SharedCoreModel.ErrorText(ex)}"; }
-                PaintTunnels();
-            }
-        }
+        });
     }
 
     private static int ParsePort(string text, string label, bool allowZero)

@@ -12,6 +12,9 @@ namespace Agent2SSHNative;
 internal sealed record TunnelBatchSnapshot(Guid Instance, HostEntry[] Hosts, HostProxy[] Proxies,
     ForwardRule[] Rules, ForwardStatus[] Statuses);
 
+internal sealed record TunnelPageSnapshot(Guid? Instance, ForwardRule[] Rules, ForwardStatus[]? Statuses = null,
+    HostEntry[]? Hosts = null, HostProxy[]? Proxies = null);
+
 /// <summary>
 /// One port-forward rule as the daemon stores it. <see cref="BindPort"/> is the port the rule
 /// was created with, not the port it listens on: a rule created with 0 keeps the 0 after the OS
@@ -91,15 +94,55 @@ internal sealed partial class DaemonClient
             throw new DaemonInstanceChangedException();
         }
     }
+    private async Task<Guid?> TunnelInstance(CancellationToken ct)
+    {
+        var health = await VerifyHealth(ct).ConfigureAwait(false);
+        return Supports("remote.workflow") && health.TryGetProperty("instance_id", out var field) &&
+            field.ValueKind == JsonValueKind.String && field.TryGetGuid(out var id) && id != Guid.Empty ? id : null;
+    }
+
+    /// <summary>Brackets read-back with the local service identity, including when an optional read fails.</summary>
+    internal async Task<TunnelPageSnapshot> ReadTunnelPage(CancellationToken ct, Guid? expected = null,
+        bool includeContext = true)
+    {
+        var instance = await TunnelInstance(ct).ConfigureAwait(false);
+        if (expected is { } binding && instance != binding) throw new DaemonInstanceChangedException();
+
+        async Task<T?> Optional<T>(string path) where T : class
+        {
+            try { return await MonitorGet<T>(path, instance, ct).ConfigureAwait(false); }
+            catch (Exception error) when (!ct.IsCancellationRequested &&
+                error is not HttpRequestException { StatusCode: HttpStatusCode.Conflict }) { return null; }
+        }
+
+        try
+        {
+            var rules = MonitorGet<ForwardRule[]>("forwards", instance, ct);
+            var statuses = includeContext && Supports("forwards.stats") ? Optional<ForwardStatus[]>("forwards/stats")
+                : Task.FromResult<ForwardStatus[]?>(null);
+            var hosts = includeContext && instance != null ? Optional<HostEntry[]>("hosts")
+                : Task.FromResult<HostEntry[]?>(null);
+            var proxies = includeContext && instance != null ? Optional<HostProxy[]>("proxies")
+                : Task.FromResult<HostProxy[]?>(null);
+            await Task.WhenAll(rules, statuses, hosts, proxies).ConfigureAwait(false);
+            if (await TunnelInstance(ct).ConfigureAwait(false) != instance) throw new DaemonInstanceChangedException();
+            return new(instance, rules.Result, statuses.Result, hosts.Result, proxies.Result);
+        }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Conflict)
+        {
+            throw new DaemonInstanceChangedException();
+        }
+    }
+
     internal Task<ForwardStatus[]> ReadTunnelBatchStatuses(Guid instance, CancellationToken ct) =>
         MonitorGet<ForwardStatus[]>("forwards/stats", instance, ct);
 
-    internal Task<JsonElement> StartForward(Guid id, CancellationToken ct) =>
-        Manage<JsonElement>(HttpMethod.Post, $"forwards/{id:D}/start", null, ct);
+    internal Task<JsonElement> StartForward(Guid id, CancellationToken ct, Guid? expectedInstance = null) =>
+        Manage<JsonElement>(HttpMethod.Post, $"forwards/{id:D}/start", null, ct, workflowInstance: expectedInstance);
 
-    internal Task<JsonElement> StopForward(Guid id, CancellationToken ct) =>
-        Manage<JsonElement>(HttpMethod.Post, $"forwards/{id:D}/stop", null, ct);
+    internal Task<JsonElement> StopForward(Guid id, CancellationToken ct, Guid? expectedInstance = null) =>
+        Manage<JsonElement>(HttpMethod.Post, $"forwards/{id:D}/stop", null, ct, workflowInstance: expectedInstance);
 
-    internal Task<JsonElement> RemoveForward(Guid id, CancellationToken ct) =>
-        Manage<JsonElement>(HttpMethod.Delete, $"forwards/{id:D}", null, ct);
+    internal Task<JsonElement> RemoveForward(Guid id, CancellationToken ct, Guid? expectedInstance = null) =>
+        Manage<JsonElement>(HttpMethod.Delete, $"forwards/{id:D}", null, ct, workflowInstance: expectedInstance);
 }
