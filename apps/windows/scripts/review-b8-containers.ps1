@@ -370,6 +370,13 @@ try {
     $app = Spawn $exe @() $local -viaRelay
     Until { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not start'
     $main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+    # Initial host discovery can reset the selected activity pane. Wait for both
+    # the inventory and the first review reads before selecting Containers.
+    Until {
+        $paths = @((Relay $local stats).requests.path)
+        $paths -contains '/hosts' -and $paths -contains '/approval/mode' -and
+            $paths -contains '/gate' -and $paths -contains '/connections'
+    } 'Initial host inventory and service reads did not finish'
     Open-ContainerPane
     Until { Enabled $main ContainerSearch } 'Local container discovery did not finish'
     Set-Text $main ContainerSearch $containerName
