@@ -26,7 +26,6 @@ public sealed partial class MainWindow
 
     private void OpenRegisteredCredentials() { if (MayOpenServiceTools) CredentialsWorkspace().Activate(); }
     private void OpenRegisteredCredentialsClick(object sender, RoutedEventArgs e) => OpenRegisteredCredentials();
-    private void OpenRegisteredNotificationsClick(object sender, RoutedEventArgs e) => OpenRegisteredNotifications();
 
     internal Task<string?> ShowActivityCredentials(RegisteredConnectionBinding binding, Func<bool> current) =>
         NavigateRegistered(binding, "credentials", "", current);

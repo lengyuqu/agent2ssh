@@ -23,6 +23,9 @@ try
     TerminalTabOrderTests.Verify();
     RegisteredDirectoryTests.Verify();
     RegisteredActivityTests.Verify();
+    RegisteredNotificationTests.Verify();
+    RegisteredCredentialsTests.Verify();
+    Console.WriteLine("PASS B18 registered notifications and credentials");
     RegisteredTerminalTests.Verify();
     Console.WriteLine("PASS B18 registered PTY route and reuse checks");
     AutoBackupTests.Verify();
