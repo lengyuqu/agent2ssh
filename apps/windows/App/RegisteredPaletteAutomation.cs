@@ -319,7 +319,7 @@ internal sealed partial class RegisteredPaletteOperation
             var call = RegisteredPaletteCall.Post("transfers", new
             {
                 host, path, operation = "exchange", destination_host = destinationHost,
-                destination_path = destinationPath, transfer_id = id, expected_routes = Routes([host, destinationHost])
+                destination_path = destinationPath, transfer_id = id, expected_routes = Routes(new[] { host, destinationHost })
             }, mutation: true);
             await Change(call, $"{id:D}\n{host} · {path}\n→ {destinationHost} · {destinationPath}", ct, [host, destinationHost]);
         }, mutation: true);

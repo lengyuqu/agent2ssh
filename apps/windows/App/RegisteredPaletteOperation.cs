@@ -36,7 +36,7 @@ internal sealed partial class RegisteredPaletteOperation
     private readonly Dictionary<string, (string Path, string Field, string? Envelope, JsonElement Row)> selected = new(StringComparer.Ordinal);
     private readonly HashSet<string> referenceHosts = new(StringComparer.Ordinal);
     private ContentDialog? dialog;
-    private bool loaded, dirty, busy, sent, unknown;
+    private bool loaded, dirty, busy, sent, unknown, retired;
 
     internal FrameworkElement View { get; }
     internal bool Busy => busy || dialog != null;
@@ -62,6 +62,7 @@ internal sealed partial class RegisteredPaletteOperation
         {
             if (!await Confirm("结束结果待确认状态？", "请核对原服务上的实际结果。结束后须重新打开表单。")) return;
             unknown = false;
+            retired = true;
             status.Text = "已结束待确认状态。";
         });
 
@@ -257,7 +258,7 @@ internal sealed partial class RegisteredPaletteOperation
 
     private async Task Run(Func<CancellationToken, Task> action, bool mutation = false)
     {
-        if (Busy || (unknown && mutation)) return;
+        if (retired || Busy || (unknown && mutation)) return;
         busy = true;
         sent = false;
         UpdateActions();
@@ -282,8 +283,8 @@ internal sealed partial class RegisteredPaletteOperation
 
     private void UpdateActions()
     {
-        foreach (var (button, mutation) in actions) button.IsEnabled = !busy && (!mutation || !unknown);
-        fields.IsHitTestVisible = !busy;
+        foreach (var (button, mutation) in actions) button.IsEnabled = !retired && !busy && (!mutation || !unknown);
+        fields.IsHitTestVisible = !retired && !busy;
         clearUnknown.Visibility = unknown ? Visibility.Visible : Visibility.Collapsed;
         clearUnknown.IsEnabled = !busy;
         window.OperationStateChanged();
@@ -338,13 +339,14 @@ internal sealed partial class RegisteredPaletteOperation
         await Recheck(ct, hosts, reference);
         if (validateTarget != null) await validateTarget(ct);
         var result = await Request(call, ct);
+        Show(result);
         if (receipt != null && !receipt(result))
             throw new ManagementResultUnknownException(new InvalidDataException("服务回执与预期结果不符。"));
         if (Member(result, "outcome_unknown").ValueKind == JsonValueKind.True ||
-            RowsSafe(Member(result, "results")).Any(row => Member(Member(row, "error_details"), "outcome_unknown").ValueKind == JsonValueKind.True))
+            RowsSafe(Member(result, "results")).Any(row => Member(Member(row, "error_details"), "outcome_unknown").ValueKind == JsonValueKind.True ||
+                Field(Member(row, "error"), "code") == "sftp_write_unverified"))
             throw new ManagementResultUnknownException(new InvalidDataException("服务报告了不确定的执行结果。"));
         window.RequireBroker(source);
-        Show(result);
         status.Text = "已收到所选服务的回执。";
         dirty = false;
     }
