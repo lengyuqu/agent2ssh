@@ -231,6 +231,8 @@ final class Workspace {
     var recoveredSnippet: SnippetWorkDraft?
     @ObservationIgnored let execution = ExecutionCoordinator()
     @ObservationIgnored let sharedFiles = SharedFileWindows()
+    @ObservationIgnored let fileBrowser = IndependentFilesWindow()
+    var browserRecoveryScope: StreamRecoveryScope? { streamRecoveryScope }
     /// F27: remote text editor drafts owned by Workspace, so pane switches,
     /// collapsed drawers and main-window hiding never drop unsaved drafts.
     @ObservationIgnored let remoteEditors = RemoteEditorStore()
@@ -818,6 +820,7 @@ final class Workspace {
     }
 
     func stop() {
+        fileBrowser.close()
         closeContainerTerminal()
         systemConnectionRecovery = nil
         if remoteServiceName != nil {

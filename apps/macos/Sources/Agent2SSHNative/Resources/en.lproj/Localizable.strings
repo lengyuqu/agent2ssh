@@ -4916,3 +4916,8 @@
 "选择远程服务后检查版本。" = "Select a remote service to check its version.";
 "定位远程服务的版本诊断" = "Open version diagnostics for a remote service";
 "符号链接" = "Symbolic link";
+"文件管理" = "Files";
+"文件管理…" = "Files…";
+"无需终端，独立浏览本机和 SSH 文件" = "Browse local and SSH files without opening a terminal";
+"此服务未就绪或不支持独立文件传输，请核对服务和主机后重试。" = "The service is unavailable or does not support independent file transfers. Check the service and host.";
+"独立文件连接已中断，请重新核对服务和目录。" = "File connection interrupted. Check the service and directory.";

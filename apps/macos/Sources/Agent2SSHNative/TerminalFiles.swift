@@ -916,6 +916,11 @@ final class TerminalFiles {
 
     // MARK: - Ordinary directory transfer
 
+    func previewBrowserTransfer(_ plan: FileTransferPlan, host: String) {
+        guard let api, connected, canMergeDirectories, !running, !plan.entries.isEmpty else { return }
+        prepareDirectory(plan, host: host, api: api)
+    }
+
     private func prepareDirectory(_ plan: FileTransferPlan, host: String, api: any TerminalFileTransport) {
         transferring = true
         start { [weak self] in

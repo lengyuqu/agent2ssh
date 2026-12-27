@@ -725,6 +725,9 @@ struct MainWindow: View {
             workspace.sessions.navigate(to: destination)
             workspace.activitySection = .sessions
             page = .activity
+        case .independentFiles:
+            let selected = workspace.remoteWorkflow.active ?? workspace
+            selected.fileBrowser.open(selected)
         case .openFiles:
             page = .terminal
             workspace.tabs.displayed = true

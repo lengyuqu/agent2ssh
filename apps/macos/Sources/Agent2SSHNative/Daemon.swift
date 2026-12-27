@@ -849,6 +849,19 @@ actor Daemon {
         return bytes
     }
 
+    func fileAttachmentRequest(host: String, revision: UUID, route: RemoteEditorRoutePayload) throws -> URLRequest {
+        try requireRevision(revision)
+        guard remoteWorkflow != nil, route.profiles.first?.name == host else { throw Self.bindingChanged }
+        var request = try authenticated("/sftp-attachment?host=\(DaemonSettings.pathSegment(host))")
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        request.setValue(try encoder.encode(route).base64EncodedString(), forHTTPHeaderField: "X-Agent2SSH-Terminal-Route")
+        var components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+        components.scheme = "ws"
+        request.url = components.url
+        return request
+    }
+
     func terminalRequest(host: String, revision: UUID? = nil,
                          restoredRoute: RemoteEditorRoutePayload? = nil, container: ContainerCaptureTarget? = nil) throws -> URLRequest {
         try requireRevision(revision ?? credentials?.health.revision)

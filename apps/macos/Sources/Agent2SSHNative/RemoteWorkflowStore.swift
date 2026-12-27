@@ -34,12 +34,14 @@ final class RemoteWorkflowStore {
                 confirmLeaving: (Workspace) -> Bool) async {
         guard !busy, let registry, registry.entries.contains(entry) else { return }
         if let active, !confirmLeaving(active) { return }
+        if active == nil, local.fileBrowser.transferring, !confirmLeaving(local) { return }
         busy = true
         selectionError = nil
         defer { busy = false }
         do {
             let workspace = try await local.remoteWorkspace(alias: entry.alias, registry: registry.revision)
             active?.stop()
+            local.fileBrowser.close()
             local.tabs.displayed = false
             self.active = workspace
             needsReselection = false

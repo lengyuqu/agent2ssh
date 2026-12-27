@@ -56,6 +56,7 @@ enum PaletteDestination: Equatable {
     case newHost
     case importConfig
     case newTunnel(host: String?)
+    case independentFiles
     case openFiles
     case binaryFile(BinaryFileEntry, host: String?, path: String? = nil)
     case orderedSFTPBatch(host: String?, checksumPath: String? = nil)
@@ -790,6 +791,11 @@ enum PaletteModel {
             keywords: ["tunnel", "forward", L("隧道"), L("转发")],
             availability: online ? .enabled : .disabled(offlineReason),
             destination: .newTunnel(host: selectedHost)))
+        items.append(PaletteCommand(
+            id: "tool:independent-files", group: .tools, title: L("文件管理"),
+            detail: L("无需终端，独立浏览本机和 SSH 文件"), shortcut: nil,
+            systemImage: "folder", keywords: ["files", "SFTP", L("文件管理")],
+            availability: .enabled, destination: .independentFiles))
         items.append(PaletteCommand(
             id: "tool:files", group: .tools, title: L("打开文件面板"),
             detail: L("在当前终端窗格打开 SFTP 文件面板"), shortcut: "⌘⇧F",
