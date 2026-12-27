@@ -167,6 +167,9 @@ class DavServer:
                 elif method == "PUT":
                     with state.lock:
                         state.objects[path] = body
+                    if getattr(state, "drop_put_receipt", False):
+                        self.close_connection = True
+                        return
                     self._send(201, b"")
                 elif method == "GET":
                     with state.lock:

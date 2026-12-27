@@ -91,24 +91,50 @@ struct ConfigSyncConfirmationView: ViewModifier {
     let workspace: Workspace
 
     func body(content: Content) -> some View {
-        content
-        .confirmationDialog(
-            workspace.configSync.pendingConfirmation?.title ?? L("确认操作？"),
-            isPresented: Binding(
-                get: { workspace.configSync.pendingConfirmation != nil },
-                set: { if !$0 { workspace.configSync.cancelConfirmation() } }),
-            presenting: workspace.configSync.pendingConfirmation
-        ) { plan in
-            Button(plan.confirmTitle, role: plan.kind == .delete ? .destructive : nil) {
-                Task { await workspace.configSync.confirmPending(id: plan.id) }
+        let store = workspace.configSync
+        let presented = store.pendingConfirmation?.id
+        let instance = workspace.instanceToken
+        let revision = workspace.hostRevision
+        return content.sheet(item: Binding(
+            get: { store.pendingConfirmation },
+            set: { value in
+                if value == nil, presented == store.pendingConfirmation?.id { store.cancelConfirmation() }
             }
-            .accessibilityIdentifier("config-sync-confirm")
-            Button(L("取消"), role: .cancel) {
-                workspace.configSync.cancelConfirmation()
+        )) { plan in
+            VStack(alignment: .leading, spacing: 14) {
+                Text(plan.title).font(.headline)
+                ScrollView {
+                    Text(workspace.settingsConfirmation(plan.message))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 220)
+                HStack {
+                    Spacer()
+                    Button(L("取消"), role: .cancel) {
+                        if store.pendingConfirmation?.id == plan.id { store.cancelConfirmation() }
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("config-sync-confirm-cancel")
+                    Button(plan.confirmTitle, role: plan.kind == .delete ? .destructive : nil) {
+                        Task {
+                            guard store.pendingConfirmation?.id == plan.id else { return }
+                            guard instance == workspace.instanceToken, workspace.hostRevision == revision,
+                                  workspace.isPresentedService else {
+                                store.cancelConfirmation()
+                                return
+                            }
+                            await store.confirmPending(id: plan.id)
+                        }
+                    }
+                    .accessibilityIdentifier("config-sync-confirm")
+                }
             }
-            .accessibilityIdentifier("config-sync-confirm-cancel")
-        } message: { plan in
-            Text(workspace.settingsConfirmation(plan.message))
+            .padding(20).frame(width: 490)
+        }
+        .onDisappear {
+            if presented == store.pendingConfirmation?.id { store.cancelConfirmation() }
         }
     }
 }

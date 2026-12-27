@@ -259,6 +259,21 @@ struct M1601AutoWebDavTests {
         #expect(!f.store.autoBackupEnabled)
     }
 
+    @Test func missingUpstreamPutReceiptRequiresReview() async throws {
+        let f = try M1601Fixture()
+        defer { f.cleanUp() }
+        await f.bind()
+        try await f.enable()
+        f.webdav.error = DaemonError(message: "WebDAV upload failed: error sending request",
+                                     status: 502, kind: .response, code: "webdav_remote_error")
+        f.store.noteAutoBackupChange()
+        try await f.debounce()
+        try await M1601Fixture.waitFor { f.store.autoBackupState == .outcomeUnknown }
+        f.store.noteAutoBackupChange()
+        #expect(!f.store.autoBackupEnabled)
+        #expect(f.webdav.pushes.count == 1)
+    }
+
     @Test func failuresAreVisibleAndAnUnknownOutcomeSurvivesRebinding() async throws {
         let f = try M1601Fixture()
         defer { f.cleanUp() }

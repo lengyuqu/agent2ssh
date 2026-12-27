@@ -669,6 +669,17 @@ final class WebDavStore {
         }
     }
 
+    // A completed HTTP exchange with the daemon does not prove whether the
+    // DAV server accepted its PUT. A lost upstream response must pause the
+    // scheduler just like a lost response from the daemon itself.
+    private func uploadUncertain(_ error: any Error) -> Bool {
+        if P3RequestFailure.classify(error).isUnknown || error is URLError || error is CancellationError { return true }
+        guard let failure = error as? DaemonError, failure.status == 502,
+              failure.code == "webdav_remote_error" else { return false }
+        return !failure.message.hasPrefix("WebDAV upload failed: HTTP ")
+            && !failure.message.hasPrefix("WebDAV upload failed: connection failed")
+    }
+
     private func performPush(target: DesktopWebDavTarget, service: any WebDavService) async {
         guard let current = begin(.pushing) else { return }
         actionNotice = nil
@@ -694,8 +705,8 @@ final class WebDavStore {
                 return
             }
             let failure = P3RequestFailure.classify(error)
-            if failure.isUnknown && autoBackupEnabled { suspendAutoBackup(.outcomeUnknown) }
-            actionError = failure.isUnknown
+            if uploadUncertain(error) && autoBackupEnabled { suspendAutoBackup(.outcomeUnknown) }
+            actionError = uploadUncertain(error)
                 ? L("上传结果待确认：请求可能已送达，未自动重发。已重新读取状态供核对。")
                 : failure.message(context: L("上传备份"),
                                   locked: L("凭据库已锁定：无法读取同步加密口令。请先解锁凭据库后重试。"))
@@ -927,7 +938,7 @@ final class WebDavStore {
                     let changed = try await service.config()
                     if current == epoch { adoptConfig(changed) }
                 } catch { return }
-            } else if P3RequestFailure.classify(error).isUnknown || error is URLError || error is CancellationError {
+            } else if uploadUncertain(error) {
                 suspendAutoBackup(.outcomeUnknown)
             } else {
                 _ = writeAutoBackupConsent(consent)
