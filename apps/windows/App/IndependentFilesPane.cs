@@ -12,7 +12,7 @@ using Windows.System;
 
 namespace Agent2SSHNative;
 
-internal sealed class IndependentFilesPane
+internal sealed partial class IndependentFilesPane
 {
     private sealed record HostChoice(string Label, ManagedFileEndpoint Endpoint, DaemonClient? Client);
 
@@ -69,6 +69,7 @@ internal sealed class IndependentFilesPane
         refresh = Button("刷新", "Refresh");
         open = Button("打开", "Open");
         preview = Button("预览", "Preview");
+        editButton = Button("编辑", "Edit");
         mkdir = Button("新建目录", "Mkdir");
         rename = Button("重命名", "Rename");
         delete = Button("删除", "Delete");
@@ -80,7 +81,7 @@ internal sealed class IndependentFilesPane
         Add(address);
         Add(path);
         Add(IndependentFilesWindow.Bar(go, up, refresh, search, sort));
-        Add(IndependentFilesWindow.Bar(open, preview, mkdir, rename, delete, lookup));
+        Add(IndependentFilesWindow.Bar(open, preview, editButton, mkdir, rename, delete, lookup));
         Add(status);
         Add(rows, fills: true);
         endpoint.ItemsSource = new[] { active };
@@ -135,6 +136,7 @@ internal sealed class IndependentFilesPane
         };
         open.Click += async (_, _) => await OpenDirectory();
         preview.Click += async (_, _) => await Preview();
+        editButton.Click += (_, _) => EditSelected();
         mkdir.Click += async (_, _) => await Change(IndependentFileChange.Mkdir);
         rename.Click += async (_, _) => await Change(IndependentFileChange.Rename);
         delete.Click += async (_, _) => await Change(IndependentFileChange.Delete);
@@ -326,6 +328,7 @@ internal sealed class IndependentFilesPane
             selected.All(item => item.Transferable);
         lookup.Visibility = pendingReceipt == null ? Visibility.Collapsed : Visibility.Visible;
         lookup.IsEnabled = pendingReceipt != null && !activeChange;
+        UpdateEditButton(settled, selected);
         window.UpdateCopyButtons();
     }
 

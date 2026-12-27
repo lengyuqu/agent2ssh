@@ -51,7 +51,7 @@ public sealed partial class MainWindow
     internal void CloseIndependentFiles() => independentFiles?.ForceClose();
 }
 
-internal sealed class IndependentFilesWindow : Window
+internal sealed partial class IndependentFilesWindow : Window
 {
     private readonly MainWindow owner;
     private readonly CancellationTokenSource stopping = new();
@@ -110,6 +110,16 @@ internal sealed class IndependentFilesWindow : Window
                 status.Text = "请先完成或取消当前文件操作。";
                 return;
             }
+            if (editor is { } editing)
+            {
+                args.Cancel = true;
+                if (!await editing.ConfirmClose() || closed || HasWork) return;
+                if (!HasUnknown)
+                {
+                    ForceClose();
+                    return;
+                }
+            }
             if (!HasUnknown) return;
             args.Cancel = true;
             if (await ShowPrompt(new ContentDialog
@@ -136,6 +146,7 @@ internal sealed class IndependentFilesWindow : Window
         if (closed) return;
         forceClose = true;
         prompt?.Hide();
+        editor?.ForceClose();
         Close();
     }
 
