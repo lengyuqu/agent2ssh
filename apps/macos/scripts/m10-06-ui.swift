@@ -123,7 +123,11 @@ func alertButton(_ titles: [String]) {
             }
         }.first
     }
-    click(item)
+    // A freshly displayed modal can expose AX coordinates before its window
+    // has finished moving. Use the native action for AppKit alert buttons.
+    Thread.sleep(forTimeInterval: 0.35)
+    let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
+    if result != .success && result != .cannotComplete { click(item) }
 }
 
 func key(_ code: CGKeyCode) {

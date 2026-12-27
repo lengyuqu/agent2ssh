@@ -228,10 +228,10 @@ def drive_app(service, sshd, ssh_log, root, app, stack, peer, language):
     assert (root / "cwd-after").read_text().strip() == str(root.resolve() / "m10-state")
     assert attached_files(service, terminal, root) == ["remote-state.txt"]
     assert service.terminal_ids() == [terminal] and accepted(ssh_log) == initial + 1
-    stage("close-main")
-    wait_for("main tab closes original SSH channel", lambda: connection_is_gone(service, pid))
     print(f"PASS approval stays pending; same terminal_id={terminal}, PID={pid}, cwd and one SSH connection after move",
           flush=True)
+    stage("close-main")
+    wait_for("main tab closes original SSH channel", lambda: connection_is_gone(service, pid))
 
     stage("audit-cancel", audit_id)
     assert service.terminal_ids() == [] and accepted(ssh_log) == initial + 1
