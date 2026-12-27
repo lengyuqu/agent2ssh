@@ -4,6 +4,58 @@ using System.Linq;
 
 namespace Agent2SSHNative;
 
+internal sealed class IndependentFileHostTarget
+{
+    private readonly DaemonClient source;
+    private readonly HostEntry[] presented;
+    private readonly string alias;
+
+    private IndependentFileHostTarget(DaemonClient source, HostEntry[] presented, string alias)
+    {
+        this.source = source;
+        this.presented = presented;
+        this.alias = alias;
+    }
+
+    internal static IndependentFileHostTarget? Capture(DaemonClient source, HostEntry[]? hosts, HostEntry displayed) =>
+        hosts != null && hosts.Count(host => host.Name == displayed.Name) == 1 &&
+        hosts.Any(host => ReferenceEquals(host, displayed)) ? new(source, hosts, displayed.Name) : null;
+
+    internal SharedHostRoute? Resolve(DaemonClient? current, HostEntry[]? visible, HostEntry[] hosts, HostProxy[] proxies)
+    {
+        if (!ReferenceEquals(source, current) || visible == null) return null;
+        var route = UniqueRoute(alias, presented, proxies);
+        var latest = UniqueRoute(alias, hosts, proxies);
+        var visibleRoute = UniqueRoute(alias, visible, proxies);
+        return route != null && latest != null && visibleRoute != null &&
+            SameRoute(route, latest) && SameRoute(route, visibleRoute) ? latest : null;
+    }
+
+    internal static bool SameRoute(SharedHostRoute previous, SharedHostRoute current) =>
+        previous.Host.Name == current.Host.Name && previous.Matches(current.Profiles, current.Proxies) &&
+        previous.Proxies.SequenceEqual(current.Proxies);
+
+    internal static SharedHostRoute[] Routes(HostEntry[] hosts, HostProxy[] proxies) =>
+        hosts.Select(host => host.Name).Distinct(StringComparer.Ordinal)
+            .Select(alias => UniqueRoute(alias, hosts, proxies)).OfType<SharedHostRoute>()
+            .OrderBy(route => route.Host.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+
+    private static SharedHostRoute? UniqueRoute(string alias, HostEntry[] hosts, HostProxy[] proxies)
+    {
+        var route = SharedHostRoute.Create(alias, hosts, proxies);
+        return route != null && route.Profiles.All(profile => hosts.Count(host => host.Name == profile.Name) == 1) &&
+            route.Proxies.All(proxy => proxies.Count(item => item.Id == proxy.Id) == 1) ? route : null;
+    }
+
+    internal static string? RedirectIssue(IndependentEditorExitState? editor, bool editorBusy, bool transferBusy,
+        bool mutationUnknown, bool operationBusy) =>
+        editor is { Unknown: true } || mutationUnknown ? "文件写入结果待确认，请先核对回执或原文件。" :
+        editor is { Writing: true } ? "正在保存文件，请等待保存结果后再切换。" :
+        editor is { Dirty: true } ? "存在未保存的文件草稿，请先保存或关闭编辑器。" :
+        transferBusy ? "请先完成或取消当前文件传输及传输确认。" :
+        editorBusy || operationBusy ? "请先完成或取消当前文件操作。" : null;
+}
+
 internal sealed record IndependentFileLocation(DaemonClient? Client, ManagedFileEndpoint Endpoint,
     string Directory, long Navigation, long DraftVersion)
 {
