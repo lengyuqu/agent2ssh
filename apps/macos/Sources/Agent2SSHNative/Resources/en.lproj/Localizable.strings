@@ -5005,3 +5005,4 @@
 "已追加 %lld 个本机文件" = "%lld local files added";
 "多个来源使用同一个目标文件名。" = "Multiple source files have the same destination name.";
 "预览权限变更" = "Preview Permission Changes";
+"复制并预填到执行窗口…" = "Copy and Prefill Execution…";
