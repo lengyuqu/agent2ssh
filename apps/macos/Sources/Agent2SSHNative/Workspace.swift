@@ -300,6 +300,17 @@ final class Workspace {
     /// it empty rather than failing the refresh.
     private(set) var proxies: [HostProxy] = []
     private(set) var proxiesLoaded = false
+    @ObservationIgnored private var remoteSnapshotReadID = UUID()
+    private(set) var remoteOverviewApprovalsLoaded = false
+
+    var remoteObservationAddress: String? {
+        guard let remoteServiceName else { return nil }
+        return parentWorkflow?.registry?.entries.first { $0.alias == remoteServiceName }?.origin
+    }
+
+    var remoteOverviewAuditAvailable: Bool {
+        remoteServiceName != nil && available && isPresentedService && remoteOperationsSupported
+    }
     /// Activity page segment requested through navigation (palette, overview
     /// cards). The page still renders the same segments; this only selects one.
     var activitySection: TunnelSection = .events
@@ -739,6 +750,7 @@ final class Workspace {
         ]
         let privateCapabilities: Set<String> = ["remote.workflow.private_management", "keys.manage", "keys.delete"]
         let advertised = Set(health.capabilities ?? [])
+        let previouslyManaged = remoteManagementSupported
         var next = hostCapabilities.subtracting(capabilities.union(privateCapabilities))
         next.remove(RemoteConnectionAction.capability)
         if allowed == true {
@@ -751,6 +763,12 @@ final class Workspace {
             }
         }
         if next != hostCapabilities { hostCapabilities = next }
+        if previouslyManaged && !remoteManagementSupported {
+            invalidateRemoteSnapshotReads()
+            proxies = []
+            proxiesLoaded = false
+            if remoteOperationsSupported { refresh([.approvals, .gate]) }
+        }
         let connectionIssue = RemoteConnectionSnapshot.State.accessIssue(
             proxySupported: remoteConnectionProxySupported,
             peerSupported: advertised.contains("remote.workflow.management"), permitted: allowed)
@@ -758,7 +776,7 @@ final class Workspace {
             invalidateRemoteConnections()
             remoteConnectionAccessIssue = connectionIssue
         }
-        guard allowed == true else { return }
+        guard remoteManagementSupported else { return }
         refresh([.groups, .proxies])
     }
 
@@ -790,11 +808,15 @@ final class Workspace {
             refresh([.approvals, .gate])
         } else if previous {
             hostCapabilities.subtract(optionalCapabilities)
+            invalidateRemoteSnapshotReads()
             snippets.reset()
             sessions.reset()
             tunnels.reset()
             broadcast.shutdown()
             review.reset()
+            overviewAudit.reset()
+            topology.clearReveal()
+            remoteOverviewApprovalsLoaded = false
             gate = nil
         }
     }
@@ -846,6 +868,14 @@ final class Workspace {
         available = false
         invalidateRemoteConnections()
         connections.removeAll()
+        invalidateRemoteSnapshotReads()
+        remoteOverviewApprovalsLoaded = false
+        proxies = []
+        proxiesLoaded = false
+        gate = nil
+        overviewAudit.reset()
+        topology.clearReveal()
+        tunnels.invalidateSnapshot()
         if !preserveTerminals {
             quickTerminal.session?.close()
             tabs.endAll()
@@ -1050,6 +1080,9 @@ final class Workspace {
             hostRevision = nil
             invalidateRemoteConnections()
             connections.removeAll()
+            remoteOverviewApprovalsLoaded = false
+            overviewAudit.reset()
+            topology.clearReveal()
         }
         lifecycle?.cancel()
         lifecycle = nil
@@ -1403,23 +1436,36 @@ final class Workspace {
     }
 
     func refreshOverview() {
-        credentials.refresh()
-        refresh([.approvals, .gate])
+        if remoteServiceName != nil, !isPresentedService { return }
+        if remoteServiceName == nil { credentials.refresh() }
+        if remoteServiceName == nil || remoteOperationsSupported { refresh([.approvals, .gate]) }
         refreshTopology()
         refreshOverviewAudit()
     }
 
     func refreshTopology() {
-        refresh([.hosts, .connections, .proxies])
+        if remoteServiceName == nil {
+            refresh([.hosts, .connections, .proxies])
+        } else {
+            guard available, isPresentedService else { return }
+            refreshRemoteConnections()
+            if remoteManagementSupported { refresh([.proxies]) }
+            if remoteOperationsSupported, tunnels.capability != .unsupported, !tunnels.loading { tunnels.reload() }
+            return
+        }
         if tunnels.capability != .unsupported, !tunnels.loaded { tunnels.reload() }
         if tunnels.capability == .live { tunnels.refreshStats() }
     }
 
     func fetchOverviewAudit(_ window: OverviewAuditWindow, revision: UUID) async throws -> OverviewAuditSample {
-        let (daemon, revision) = try managementService(available, revision: revision)
+        let allowed = remoteServiceName == nil ? available : remoteOverviewAuditAvailable
+        let (daemon, revision) = try managementService(allowed, revision: revision)
         let generation = self.generation
+        let remoteReadID = remoteSnapshotReadID
         let sample = try await OverviewAuditAPI.fetch(daemon: daemon, revision: revision, window: window)
-        guard generation == self.generation, revision == self.revision else { throw CancellationError() }
+        guard generation == self.generation, revision == self.revision, !Task.isCancelled,
+              remoteServiceName == nil || (remoteReadID == remoteSnapshotReadID && remoteOverviewAuditAvailable)
+        else { throw CancellationError() }
         return sample
     }
 
@@ -1436,18 +1482,40 @@ final class Workspace {
         guard !sections.isEmpty else { return }
         pendingRefresh.formUnion(sections)
         guard refreshTask == nil else { return }
-        refreshTask = Task { [weak self, generation] in
-            await self?.readSnapshots(from: daemon, revision: revision, generation: generation)
+        refreshTask = Task { [weak self, generation, remoteSnapshotReadID] in
+            await self?.readSnapshots(from: daemon, revision: revision, generation: generation,
+                                      remoteReadID: remoteSnapshotReadID)
         }
     }
 
-    private func readSnapshots(from daemon: Daemon, revision: UUID, generation: UUID) async {
-        defer { if self.generation == generation { refreshTask = nil } }
-        while !pendingRefresh.isEmpty, generation == self.generation, !Task.isCancelled {
+    private func invalidateRemoteSnapshotReads() {
+        remoteSnapshotReadID = UUID()
+        refreshTask?.cancel()
+        refreshTask = nil
+        pendingRefresh.removeAll()
+        readErrors.removeAll()
+    }
+
+    private func canReadSnapshot(_ section: Section) -> Bool {
+        guard remoteServiceName != nil else { return true }
+        guard available else { return false }
+        switch section {
+        case .groups, .proxies: return remoteManagementSupported
+        case .approvals, .gate: return remoteOperationsSupported
+        case .hosts, .connections: return true
+        }
+    }
+
+    private func readSnapshots(from daemon: Daemon, revision: UUID, generation: UUID, remoteReadID: UUID) async {
+        var current: Bool { self.generation == generation && remoteSnapshotReadID == remoteReadID }
+        defer { if current { refreshTask = nil } }
+        while !pendingRefresh.isEmpty, current, !Task.isCancelled {
             let requested = pendingRefresh
             let recoveryPass = systemConnectionRecovery?.pass
             pendingRefresh.removeAll()
             for section in Section.allCases where requested.contains(section) {
+                guard current, !Task.isCancelled else { return }
+                guard canReadSnapshot(section) else { continue }
                 do {
                     switch section {
                     case .hosts:
@@ -1456,7 +1524,8 @@ final class Workspace {
                             break
                         }
                         let result = try await daemon.get([Host].self, "/hosts", revision: revision)
-                        guard generation == self.generation else { return }
+                        guard current, !Task.isCancelled else { return }
+                        guard canReadSnapshot(section) else { continue }
                         if !pendingRefresh.contains(section) {
                             hosts = result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                             if let selected, !hosts.contains(where: { $0.name == selected }) { self.selected = nil }
@@ -1466,14 +1535,16 @@ final class Workspace {
                     case .groups:
                         if canWriteHosts {
                             let groups = try await daemon.get([HostGroup].self, "/host-groups", revision: revision)
-                            guard generation == self.generation else { return }
+                            guard current, !Task.isCancelled else { return }
+                            guard canReadSnapshot(section) else { continue }
                             if !pendingRefresh.contains(section) { hostGroups = groups }
                         } else {
                             hostGroups = []
                         }
                     case .connections:
                         let result = try await daemon.get([Connection].self, "/connections", revision: revision)
-                        guard generation == self.generation else { return }
+                        guard current, !Task.isCancelled else { return }
+                        guard canReadSnapshot(section) else { continue }
                         if !pendingRefresh.contains(section) {
                             connections = result
                             connectionsLoaded = true
@@ -1481,7 +1552,8 @@ final class Workspace {
                     case .proxies:
                         do {
                             let result = try await daemon.get([HostProxy].self, "/proxies", revision: revision)
-                            guard generation == self.generation else { return }
+                            guard current, !Task.isCancelled else { return }
+                            guard canReadSnapshot(section) else { continue }
                             if !pendingRefresh.contains(section) {
                                 proxies = result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                                 proxiesLoaded = true
@@ -1489,22 +1561,26 @@ final class Workspace {
                         } catch let error as DaemonError where error.status == 404 {
                             // A daemon predating the proxy route has no proxies
                             // to show; this is not a refresh failure.
-                            guard generation == self.generation else { return }
+                            guard current, !Task.isCancelled else { return }
+                            guard canReadSnapshot(section) else { continue }
                             proxies = []
                             proxiesLoaded = true
                         }
                     case .approvals:
                         let result = try await daemon.get([Approval].self, "/approvals", revision: revision)
-                        guard generation == self.generation else { return }
+                        guard current, !Task.isCancelled else { return }
+                        guard canReadSnapshot(section) else { continue }
                         if !pendingRefresh.contains(section) {
                             review.replaceApprovals(result)
+                            if remoteServiceName != nil { remoteOverviewApprovalsLoaded = true }
                             uncertainApprovals.subtract(checkingApprovals)
                             uncertainApprovals.formIntersection(Set(review.pending.map(\.id)))
                             checkingApprovals.removeAll()
                         }
                     case .gate:
                         let result = try await daemon.get(Gate.self, "/gate", revision: revision)
-                        guard generation == self.generation else { return }
+                        guard current, !Task.isCancelled else { return }
+                        guard canReadSnapshot(section) else { continue }
                         if !pendingRefresh.contains(section) {
                             gate = result
                             if gateAwaitingSnapshot {
@@ -1518,13 +1594,17 @@ final class Workspace {
                         systemConnectionRecovery?.record(section, pass: recoveryPass, succeeded: true)
                     }
                 } catch {
-                    guard generation == self.generation else { return }
+                    guard current, !Task.isCancelled else { return }
+                    guard canReadSnapshot(section) else { continue }
                     systemConnectionRecovery?.record(section, pass: recoveryPass, succeeded: false)
                     readErrors[section] = error.localizedDescription
                     recovery.capture(.snapshotReadFailed, status: (error as? DaemonError)?.status)
                     if section == .hosts { hostsReadError = error.localizedDescription }
                     if section == .connections { connectionsLoaded = false }
-                    if section == .approvals { checkingApprovals.removeAll() }
+                    if section == .approvals {
+                        checkingApprovals.removeAll()
+                        if remoteServiceName != nil { remoteOverviewApprovalsLoaded = false }
+                    }
                 }
             }
             refreshError = Section.allCases.compactMap { readErrors[$0] }.first

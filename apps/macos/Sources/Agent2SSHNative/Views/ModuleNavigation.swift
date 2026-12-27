@@ -85,6 +85,7 @@ enum NavigationModule: String, CaseIterable, Identifiable {
         if workspace.remoteServiceName != nil {
             switch self {
             case .terminal, .hosts: return true
+            case .dashboard, .activity, .topology: return workspace.isPresentedService
             case .files: return workspace.available
             case .execute:
                 return workspace.available &&

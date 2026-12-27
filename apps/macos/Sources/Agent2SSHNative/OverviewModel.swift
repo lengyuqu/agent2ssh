@@ -57,6 +57,12 @@ struct OverviewCard: Identifiable, Equatable, Sendable {
     let actionTitle: String
 
     var id: OverviewKind { kind }
+
+    static func unavailable(_ kind: OverviewKind, route: OverviewRoute,
+                            detail: String = L("当前登记无法读取此摘要。")) -> Self {
+        Self(kind: kind, value: L("未知"), detail: detail, state: .unknown(L("不可用")),
+             scope: nil, route: route, actionTitle: "")
+    }
 }
 
 struct OverviewSnapshot: Equatable, Sendable {
@@ -69,6 +75,11 @@ struct OverviewSnapshot: Equatable, Sendable {
 
 /// Plain inputs, so the summary arithmetic is testable without a daemon.
 struct OverviewInputs {
+    var remoteService: String?
+    var remoteOperationsAllowed = false
+    var remoteApprovalsKnown = false
+    var remoteConnectionsKnown = false
+    var remoteEventsSupported = false
     var available = false
     var hostsLoaded = false
     var hostsReadError: String?
@@ -101,7 +112,16 @@ enum OverviewModel {
     @MainActor
     static func snapshot(_ workspace: Workspace) -> OverviewSnapshot {
         var inputs = OverviewInputs()
-        inputs.available = workspace.available
+        inputs.remoteService = workspace.remoteServiceName
+        if inputs.remoteService != nil {
+            inputs.available = workspace.available && workspace.isPresentedService
+            inputs.remoteOperationsAllowed = workspace.remoteOverviewAuditAvailable
+            inputs.remoteApprovalsKnown = workspace.remoteOverviewApprovalsLoaded
+            inputs.remoteConnectionsKnown = workspace.connectionsLoaded
+            inputs.remoteEventsSupported = workspace.remoteEventsSupported
+        } else {
+            inputs.available = workspace.available
+        }
         inputs.hostsLoaded = workspace.hostsLoaded
         inputs.hostsReadError = workspace.hostsReadError
         inputs.hosts = workspace.hosts
@@ -128,31 +148,46 @@ enum OverviewModel {
     }
 
     static func build(_ inputs: OverviewInputs) -> OverviewSnapshot {
-        OverviewSnapshot(cards: [
+        let remote = inputs.remoteService != nil
+        return OverviewSnapshot(cards: [
             hostsCard(inputs),
-            approvalsCard(inputs),
-            anomaliesCard(inputs),
-            executionsCard(inputs),
-            credentialsCard(inputs),
+            remote && (!inputs.available || !inputs.remoteOperationsAllowed || !inputs.remoteApprovalsKnown)
+                ? .unavailable(.approvals, route: .approvals) : approvalsCard(inputs),
+            remote && !inputs.remoteOperationsAllowed && !inputs.remoteConnectionsKnown
+                ? .unavailable(.anomalies, route: .anomalies) : anomaliesCard(inputs),
+            remote && !inputs.remoteOperationsAllowed
+                ? .unavailable(.executions, route: .audit) : executionsCard(inputs),
+            remote
+                ? .unavailable(.credentials, route: .credentials, detail: L("登记服务概览未提供凭据状态。"))
+                : credentialsCard(inputs),
             daemonCard(inputs)
-        ], online: inputs.available, generatedAt: inputs.syncedAt ?? inputs.lastOnlineAt)
+        ], online: inputs.available, generatedAt: (remote && !inputs.available) ? nil : inputs.syncedAt ?? inputs.lastOnlineAt)
     }
 
     // MARK: Cards
 
     private static func hostsCard(_ inputs: OverviewInputs) -> OverviewCard {
+        let remote = inputs.remoteService != nil
         let connected = inputs.connections.filter { $0.connected && $0.healthy }
         let reconnecting = inputs.connections.filter { $0.reconnecting }
         let withError = inputs.connections.filter { $0.lastError != nil }
         let terminals = inputs.openTerminalCount
         var detail = L("保持连接 \(connected.count) 台 · 重连中 \(reconnecting.count) 台 · 终端会话 \(terminals) 个")
-        if !withError.isEmpty { detail += L(" · 最近出错 \(withError.count) 台") }
+        if remote, !inputs.remoteConnectionsKnown {
+            detail = L("连接状态未知 · 终端会话 \(terminals) 个")
+        } else if !withError.isEmpty {
+            detail += L(" · 最近出错 \(withError.count) 台")
+        }
         // A host with no active connection is simply not connected; it is never
         // reported as offline. "离线" belongs to the daemon, not to a host.
         detail += L("。未连接的主机不计为异常。")
         let state: OverviewCardState
         let value: String
-        if !inputs.available {
+        if !inputs.available && remote {
+            value = L("未知")
+            detail = L("登记服务离线，主机与连接状态无法确认。")
+            state = .offline
+        } else if !inputs.available {
             value = inputs.hostsLoaded ? L("\(inputs.hosts.count) 台主机") : L("未知")
             detail = inputs.hostsLoaded ? L("离线 · 最后快照：\(detail)") : L("离线，尚未取得主机快照。")
             state = .offline
@@ -198,7 +233,9 @@ enum OverviewModel {
         let audit = !inputs.auditLoading && inputs.auditError == nil ? inputs.audit : nil
         let failedAudit = audit?.failed ?? 0
         let failedTunnels = inputs.tunnels.filter { $0.stats?.state.isFailure == true || $0.stats?.state == .error }
-        let brokenConnections = inputs.connections.filter { $0.lastError != nil || $0.reconnecting }
+        let connectionsKnown = inputs.remoteService == nil || inputs.remoteConnectionsKnown
+        let brokenConnections = connectionsKnown
+            ? inputs.connections.filter { $0.lastError != nil || $0.reconnecting } : []
         var parts: [String] = []
         if failedAudit > 0 { parts.append(L("审计中失败执行 \(failedAudit) 条")) }
         if !failedTunnels.isEmpty { parts.append(L("隧道失败 \(failedTunnels.count) 条")) }
@@ -212,7 +249,8 @@ enum OverviewModel {
             value = L("离线")
             detail = L("daemon 离线，异常状态无法确认。")
             state = .offline
-        } else if audit == nil && !inputs.tunnelsLoaded {
+        } else if total == 0 && audit == nil && !inputs.tunnelsLoaded &&
+                    (inputs.remoteService == nil || !inputs.remoteConnectionsKnown) {
             value = L("未知")
             detail = L("审计与隧道状态尚未读取。")
             state = .unknown(L("尚未读取"))
@@ -306,21 +344,27 @@ enum OverviewModel {
             value = L("运行中") + (inputs.daemonVersion.map { " · \($0)" } ?? "")
             var parts: [String] = []
             if let pid = inputs.daemonPID { parts.append("PID \(pid)") }
-            parts.append(inputs.eventStreamOnline ? L("事件流在线") : L("事件流离线"))
+            if inputs.remoteService != nil && !inputs.remoteEventsSupported {
+                parts.append(L("当前登记的实时活动不可用。"))
+            } else {
+                parts.append(inputs.eventStreamOnline ? L("事件流在线") : L("事件流离线"))
+            }
             if let sync = inputs.syncedAt { parts.append(L("最近同步 \(OverviewModel.time(sync))")) }
             detail = parts.joined(separator: " · ")
-            state = inputs.eventStreamOnline ? .ready : .failed(L("事件流离线"))
+            state = (inputs.remoteService != nil || inputs.eventStreamOnline)
+                ? .ready : .failed(L("事件流离线"))
         } else {
             value = L("离线")
             if let last = inputs.lastOnlineAt {
                 detail = L("最后一次在线：\(OverviewModel.time(last))")
             } else {
-                detail = L("尚未连接到本地 daemon。")
+                detail = inputs.remoteService == nil ? L("尚未连接到本地 daemon。") : L("尚未连接到登记服务。")
             }
             state = .offline
         }
         return OverviewCard(kind: .daemon, value: value, detail: detail, state: state,
-                            scope: nil, route: .diagnostics, actionTitle: L("打开诊断"))
+                            scope: nil, route: inputs.remoteService == nil ? .diagnostics : .topology,
+                            actionTitle: inputs.remoteService == nil ? L("打开诊断") : L("连接拓扑"))
     }
 
     static func time(_ date: Date) -> String {

@@ -27,11 +27,13 @@ struct ActivityView: View {
     /// Overview card navigation, supplied by the window that owns the page and
     /// the approval sidebar. It only selects existing pages and panels.
     var navigateOverview: (OverviewRoute) -> Void = { _ in }
+    var registeredEventsOnly = false
     @State private var localSection = TunnelSection.events
 
     private var section: TunnelSection {
-        get { workspace?.activitySection ?? localSection }
+        get { registeredEventsOnly ? .events : workspace?.activitySection ?? localSection }
         nonmutating set {
+            guard !registeredEventsOnly else { return }
             if let workspace { workspace.activitySection = newValue } else { localSection = newValue }
         }
     }
@@ -43,6 +45,7 @@ struct ActivityView: View {
     @State private var expanded: Set<String> = []
     /// The event a tapped notification asked for, highlighted until the user acts.
     @State private var revealed: String?
+    @State private var revealTask: Task<Void, Never>?
     /// The filter in force before a reveal had to lift it, restored afterwards.
     @State private var filterBeforeReveal: ActivityFilter?
     @State private var filteringBeforeReveal: Bool?
@@ -81,11 +84,27 @@ struct ActivityView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(L("实时活动")).font(.headline)
+                if registeredEventsOnly, let service = workspace?.remoteServiceName {
+                    Text(service).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("remote-activity-service")
+                }
                 Spacer()
-                if !online { Text(L("事件流离线")).font(.caption).foregroundStyle(.secondary) }
+                if registeredEventsOnly {
+                    Text(online ? L("事件流在线") : L("事件流离线"))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier(online ? "remote-activity-stream-online" : "activity-stream-offline")
+                } else if !online {
+                    Text(L("事件流离线")).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("activity-stream-offline")
+                }
             }
             .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
-            if let workspace {
+            if registeredEventsOnly, let error = workspace?.eventError, !online {
+                Text(error).font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).padding(.bottom, 4)
+                    .accessibilityIdentifier("remote-activity-error")
+            }
+            if !registeredEventsOnly, let workspace {
                 Picker("", selection: Binding(get: { section }, set: { section = $0 })) {
                     Text(L("概览")).tag(TunnelSection.overview)
                     Text(L("事件")).tag(TunnelSection.events)
@@ -121,6 +140,11 @@ struct ActivityView: View {
             }
         }
         .background(.background)
+        .onDisappear {
+            revealTask?.cancel()
+            revealTask = nil
+            endReveal()
+        }
         .onChange(of: workspace?.locateRequest, initial: true) { _, request in
             guard let request else { return }
             reveal(request)
@@ -146,8 +170,11 @@ struct ActivityView: View {
     /// the row, and while the row's details are collapsed. All four are handled;
     /// the highlight fades out without pulling the user away from the event.
     private func reveal(_ request: LocateRequest) {
-        guard let workspace else { return }
-        guard let id = request.eventID else { return }
+        guard let workspace, let id = request.eventID else { return }
+        if registeredEventsOnly && (!workspace.isPresentedService || !workspace.remoteEventsSupported) {
+            workspace.finishLocate(.staleInstance)
+            return
+        }
         guard request.revision == nil || request.revision == workspace.hostRevision else {
             workspace.finishLocate(.staleInstance)
             return
@@ -160,6 +187,8 @@ struct ActivityView: View {
             workspace.finishLocate(.gone)
             return
         }
+        revealTask?.cancel()
+        endReveal()
         var clearedFilter = false
         // The event is only reachable on the events segment.
         if section != .events {
@@ -177,16 +206,21 @@ struct ActivityView: View {
         expanded.insert(id)
         revealed = id
         workspace.finishLocate(clearedFilter ? .revealedAfterClearingFilter : .revealed)
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.5))
-            if revealed == id { revealed = nil }
-            if let previous = filterBeforeReveal, filter == ActivityFilter() {
-                filter = previous
-                if let wasOpen = filteringBeforeReveal { filtering = wasOpen }
-            }
-            filterBeforeReveal = nil
-            filteringBeforeReveal = nil
+        revealTask = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+            endReveal()
+            revealTask = nil
         }
+    }
+
+    private func endReveal() {
+        revealed = nil
+        if let previous = filterBeforeReveal, filter == ActivityFilter() {
+            filter = previous
+            if let wasOpen = filteringBeforeReveal { filtering = wasOpen }
+        }
+        filterBeforeReveal = nil
+        filteringBeforeReveal = nil
     }
 
     @ViewBuilder private var eventsSection: some View {
