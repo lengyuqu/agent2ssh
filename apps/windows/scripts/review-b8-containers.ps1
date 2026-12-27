@@ -377,8 +377,13 @@ try {
     Click $main ContainerServiceRefresh
     Until { Enabled $main ContainerServiceRefresh } 'Service registry refresh did not finish'
     Select-Combo $main ContainerServiceTarget $alias
-    Until { Enabled $main ContainerRefresh } 'Peer container discovery did not finish'
+    Until { (Enabled $main ContainerRefresh) -and (Container-Row) } 'Peer container discovery did not finish'
     Select-Combo $main ContainerRuntimeFilter 'docker'
+    Until {
+        @((Relay $local stats).requests | Where-Object {
+            $_.method -eq 'GET' -and $_.path -like "/remote-workflow/$alias/*/containers?*runtime=docker*"
+        }).Count -gt 0
+    } 'The runtime filter did not reach the selected service'
     Prefill $target
     Check (!(Enabled $main ContainerCopyExec) -and !(Enabled $main ContainerStartService)) 'Local-only actions remained enabled for peer'
     Verify-Count 0

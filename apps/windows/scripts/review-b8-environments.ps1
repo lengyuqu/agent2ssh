@@ -175,8 +175,8 @@ function Click($scope, [string]$id) { Invoke-Element (Ready $scope $id) }
 function Dialog([string]$label, $scope = $editor) {
     $found = @{}
     $id = if ($label -in '取消', '继续编辑') { 'CloseButton' } else { 'PrimaryButton' }
-    $condition = [Windows.Automation.AndCondition]::new((Property name $label), (Property id $id))
-    Await { $found.node = Find $scope $condition; $found.node -and $found.node.Current.IsEnabled } "Missing dialog action $label"
+    $dialogButton = [Windows.Automation.AndCondition]::new((Property name $label), (Property id $id))
+    Await { $found.node = Find $scope $dialogButton; $found.node -and $found.node.Current.IsEnabled } "Missing dialog action $label"
     Invoke-Element $found.node
 }
 function Field([string]$id) {
@@ -325,6 +325,7 @@ token = "$($peer.token)"
         Dialog '继续编辑'
         Check ((Field Description).Current.Value -ceq 'persisted peer change') 'Cancelling close discarded the draft.'
         [void][EnvironmentReviewWindow]::PostMessage([IntPtr]$main.Current.NativeWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+        Await { (Ui $main ExitSummaryText).Current.Name -like "*登记服务*$aliasName*执行环境*" } 'Exit summary did not identify the service owning the draft.'
         Dialog '取消' $main
         Check ((Field Description).Current.Value -ceq 'persisted peer change') 'Cancelling main-window exit discarded the remote draft.'
         Preview

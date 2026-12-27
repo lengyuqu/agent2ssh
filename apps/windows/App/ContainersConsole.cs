@@ -381,10 +381,11 @@ public sealed partial class MainWindow
 
     private void ContainerSearchChanged(object sender, TextChangedEventArgs e) => PaintContainers();
 
-    private async void ContainerFilterChanged(object sender, RoutedEventArgs e)
+    private void ContainerFilterChanged(object sender, RoutedEventArgs e)
     {
         if (containerUiLoading || client is not { } source) return;
-        await LoadContainers(source);
+        // Finish the ComboBox selection before discovery disables the filter.
+        ContainerRuntimeFilter.DispatcherQueue.TryEnqueue(async () => await LoadContainers(source));
     }
 
     private async void ContainerIncludeStoppedChanged(object sender, RoutedEventArgs e)

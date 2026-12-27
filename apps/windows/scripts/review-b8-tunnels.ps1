@@ -360,6 +360,9 @@ ttl_secs = 100
             Where-Object { $_.status -eq 'pending' -and $_.command -like 'forward *' })
         Check ($pending.Count -eq 1 -and $pending[0].id -eq $approval.item.id -and @(Rules).Count -eq 3) 'Cancel advanced past the pending approval.'
         Click TunnelBatchApprovals $window
+        Set-Field ApprovalLocateId "$($approval.item.id)" $main
+        Click ApprovalLocate $main
+        Await { (Text ApprovalLocateStatus $main) -like "已定位*$($approval.item.id)*" } 'Current tunnel approval was not located.'
         Click "Approve-$($approval.item.id)" $main
         Await { (Text TunnelBatchReceipt1 $window) -like '已创建*' -and (Text TunnelBatchReceipt2 $window) -like '未发送*' } 'Cancel lost the first row or sent the remainder.'
         Close-Editor $window

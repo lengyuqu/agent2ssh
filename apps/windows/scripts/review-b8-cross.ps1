@@ -24,7 +24,10 @@ Assert-Target 0
 Pass 'Opening and closing the batch editor did not create a rule or start SSH'
 
 Choose-Navigation '远程环境' 'nav-environments'
-Wait-Until { (Visible LocalEnvironmentEditorSource) -and (Visible LocalEnvironmentEditorAdd) } 'Environment service selector unavailable'
+Wait-Until {
+    (Visible LocalEnvironmentEditorSource) -and (Ui LocalEnvironmentEditorAdd -popup).Current.IsEnabled -and
+        (Label LocalEnvironmentEditorStatus) -like '已读取本机环境*'
+} 'Environment service selector unavailable'
 Close-Tool LocalEnvironmentEditorSource
 Assert-Unchanged
 Assert-Target 0
