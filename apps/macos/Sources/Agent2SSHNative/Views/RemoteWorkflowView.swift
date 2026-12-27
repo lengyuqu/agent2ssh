@@ -112,6 +112,7 @@ struct RemoteWorkflowView: View {
 
     private enum Page { case terminal, tasks, sessions, tunnels, audit, approvals, management }
     @State private var hostQuery = ""
+    @State private var connectionConfirmation: RemoteConnectionPlan?
     @AppStorage(HostSortOrder.remoteWorkflowDefaultsKey) private var hostSortOrder: HostSortOrder = .defaultOrder
     @FocusState private var searching: Bool
 
@@ -469,6 +470,11 @@ struct RemoteWorkflowView: View {
                     .focused($searching)
                     .accessibilityIdentifier("remote-workflow-host-search")
                 HostSortMenu(order: $hostSortOrder, identifier: "remote-workflow-host-sort")
+                Button(L("刷新连接状态"), systemImage: "arrow.clockwise") { workspace.refreshRemoteConnections() }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .disabled(!workspace.available || !workspace.isPresentedService)
+                    .help(L("刷新连接状态"))
+                    .accessibilityIdentifier("remote-workflow-connections-refresh")
             }
             .padding(6)
             if let summary = connectionState.summary {
@@ -476,6 +482,18 @@ struct RemoteWorkflowView: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
                     .accessibilityIdentifier("remote-workflow-host-status-summary")
+            }
+            if let issue = workspace.remoteConnectionControlIssue, issue != connectionState.summary {
+                Text(issue).font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .accessibilityIdentifier("remote-workflow-connection-controls-unavailable")
+            }
+            if let plan = connectionConfirmation {
+                RemoteConnectionConfirmation(plan: plan, cancel: { connectionConfirmation = nil }) {
+                    connectionConfirmation = nil
+                    workspace.submitRemoteConnection(plan)
+                }
+                .padding(.horizontal, 6)
             }
             ScrollViewReader { reader in
                 List(shownHosts) { host in
@@ -503,6 +521,14 @@ struct RemoteWorkflowView: View {
                             Text(connectionState.statuses[host.name]?.title ?? L("状态未知"))
                                 .font(.caption).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("remote-workflow-host-status-\(host.name)")
+                            RemoteConnectionControls(workspace: workspace, host: host,
+                                                     confirming: connectionConfirmation != nil) { plan in
+                                if plan.action.confirmationTitle == nil {
+                                    workspace.submitRemoteConnection(plan)
+                                } else {
+                                    connectionConfirmation = plan
+                                }
+                            }
                         }
                         Button(L("打开文件管理"), systemImage: "folder") {
                             workspace.fileBrowser.open(workspace, target: filesTarget)
@@ -513,6 +539,8 @@ struct RemoteWorkflowView: View {
                         .disabled(workflow.busy)
                         .accessibilityIdentifier("remote-host-open-files-\(host.name)")
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("remote-workflow-host-row-\(host.name)")
                     .id(host.name)
                 }
                 .onChange(of: workspace.hostReveal) { _, request in
@@ -532,6 +560,8 @@ struct RemoteWorkflowView: View {
             }
         }
         .frame(width: 205)
+        .onChange(of: workspace.instanceToken) { _, _ in connectionConfirmation = nil }
+        .onDisappear { connectionConfirmation = nil }
     }
 
     @ViewBuilder private var terminal: some View {
