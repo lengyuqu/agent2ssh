@@ -70,7 +70,7 @@ private final class FakeConfigSyncService: ConfigSyncService {
     var sshExport = SshSyncExportResult(path: "/tmp/home/.ssh/config.d/agent2ssh.conf",
                                         hostsExported: 1)
     var errors: [String: any Error] = [:]
-    var delayMs = 0
+    var replyGate: TestReplyGate?
     var calls: [String] = []
     var importBodies: [Data] = []
     var previewBodies: [Data] = []
@@ -81,7 +81,7 @@ private final class FakeConfigSyncService: ConfigSyncService {
 
     private func record(_ name: String) async throws {
         calls.append(name)
-        if delayMs > 0 { try? await Task.sleep(for: .milliseconds(delayMs)) }
+        await replyGate?.pause()
         if let error = errors[name] { throw error }
     }
 
@@ -170,7 +170,7 @@ private final class FakeWebDavService: WebDavService {
     var current: DesktopWebDavConfigView
     var status: DesktopWebDavStatus
     var errors: [String: any Error] = [:]
-    var delayMs = 0
+    var replyGate: TestReplyGate?
     var calls: [String] = []
     var updateRequests: [DesktopWebDavUpdateRequest] = []
     var pushTargets: [DesktopWebDavTarget] = []
@@ -189,7 +189,7 @@ private final class FakeWebDavService: WebDavService {
 
     private func record(_ name: String) async throws {
         calls.append(name)
-        if delayMs > 0 { try? await Task.sleep(for: .milliseconds(delayMs)) }
+        await replyGate?.pause()
         if let error = errors[name] { throw error }
     }
 
@@ -255,16 +255,6 @@ private final class FakeWebDavService: WebDavService {
         status = davStatus(lastAction: "restore", lastSuccess: true, lastMessage: "restored",
                            bytes: nil)
         return result
-    }
-}
-
-@MainActor
-private func waitUntil(_ timeout: Duration = .seconds(2),
-                       _ condition: @MainActor () -> Bool) async throws {
-    let deadline = ContinuousClock.now + timeout
-    while !condition() {
-        if ContinuousClock.now > deadline { throw DaemonError(message: "wait timed out") }
-        try await Task.sleep(for: .milliseconds(10))
     }
 }
 
@@ -419,12 +409,16 @@ private func waitUntil(_ timeout: Duration = .seconds(2),
 
     @Test func doubleClickOnCreateSendsOneRequest() async throws {
         let service = FakeConfigSyncService()
-        service.delayMs = 80
+        let gate = TestReplyGate()
+        defer { gate.release() }
+        service.replyGate = gate
         let store = boundStore(service: service)
         let first = Task { await store.createSnapshot() }
-        try await waitUntil { service.calls.contains("createSnapshot") }
+        try await gate.waitForRequest()
+        #expect(service.calls.contains("createSnapshot"))
         #expect(store.busyAction == .createSnapshot)
         await store.createSnapshot()
+        gate.release()
         await first.value
         #expect(service.calls.filter { $0 == "createSnapshot" }.count == 1)
     }
@@ -724,11 +718,15 @@ struct M14WebDavPaletteTests {
         let service = FakeWebDavService()
         let workspace = await workspace(service)
         let request = WebDavPaletteRequest(workspace)
-        service.delayMs = 80
+        let gate = TestReplyGate()
+        defer { gate.release() }
+        service.replyGate = gate
         let save = Task { await workspace.webdav.save() }
-        try await waitUntil { workspace.webdav.busy == .saving }
+        try await gate.waitForRequest()
+        #expect(workspace.webdav.busy == .saving)
         #expect(!request.prepare(in: workspace))
         #expect(workspace.webdav.pendingConfirmation == nil)
+        gate.release()
         #expect(await save.value)
 
         service.current = davConfig(remotePath: "external/backup.json")
@@ -945,13 +943,17 @@ struct M14WebDavPaletteTests {
         #expect(await store.confirmPending() == false)
         #expect(service.calls.filter { $0 == "push" }.isEmpty, "取消上传零请求")
 
-        service.delayMs = 80
+        let gate = TestReplyGate()
+        defer { gate.release() }
+        service.replyGate = gate
         store.beginPush()
         let run = Task { await store.confirmPending() }
-        try await waitUntil { store.busy == .pushing }
+        try await gate.waitForRequest()
+        #expect(store.busy == .pushing)
         store.beginPush()
         #expect(store.pendingConfirmation == nil, "写进行中不得开始新的确认")
         #expect(await store.confirmPending() == false)
+        gate.release()
         let confirmed = await run.value
         #expect(confirmed)
         #expect(store.busy == nil)
@@ -1017,14 +1019,18 @@ struct M14WebDavPaletteTests {
 
     @Test func busySaveBlocksSecondPress() async throws {
         let service = FakeWebDavService()
-        service.delayMs = 80
         let store = boundStore(service)
         await store.loadConfig()
+        let gate = TestReplyGate()
+        defer { gate.release() }
+        service.replyGate = gate
         store.setURL("https://a.example/dav")
         let first = Task { await store.save() }
-        try await waitUntil { service.calls.filter { $0 == "update" }.count == 1 }
+        try await gate.waitForRequest()
+        #expect(service.calls.filter { $0 == "update" }.count == 1)
         #expect(store.busy == .saving)
         #expect(await store.save() == false)
+        gate.release()
         #expect(await first.value)
         #expect(service.updateRequests.count == 1)
     }

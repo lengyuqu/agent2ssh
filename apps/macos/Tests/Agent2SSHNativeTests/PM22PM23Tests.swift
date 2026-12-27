@@ -738,9 +738,19 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
         board.setString("KEEP", forType: .string)
         var writes = 0
         let center = ClipboardCopyCenter()
+        let oldReply = TestReplyGate()
+        let closedReply = TestReplyGate()
+        defer {
+            oldReply.release()
+            closedReply.release()
+        }
         center.redact = { text in
             if text == "SLOW" {
-                try? await Task.sleep(for: .milliseconds(120))
+                await oldReply.pause()
+                return "OLD-RESULT"
+            }
+            if text == "CLOSE" {
+                await closedReply.pause()
                 return "OLD-RESULT"
             }
             return "NEW-RESULT"
@@ -752,9 +762,10 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
         }
 
         let old = Task { await center.copy(text: "SLOW", sourceId: UUID()) }
-        try await Task.sleep(for: .milliseconds(15))
+        try await oldReply.waitForRequest()
         let newer = await center.copy(text: "FAST", sourceId: UUID())
         #expect(newer == .copied(originalBytes: 4, redactedBytes: 10))
+        oldReply.release()
         let oldResult = await old.value
         #expect(oldResult == .superseded, "旧响应不得覆盖新复制结果")
         #expect(writes == 1)
@@ -762,9 +773,10 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
 
         // Closing the source pane while its copy is in flight cancels it.
         let closedSource = UUID()
-        let pending = Task { await center.copy(text: "SLOW", sourceId: closedSource) }
-        try await Task.sleep(for: .milliseconds(15))
+        let pending = Task { await center.copy(text: "CLOSE", sourceId: closedSource) }
+        try await closedReply.waitForRequest()
         center.cancel(sourceId: closedSource)
+        closedReply.release()
         let pendingResult = await pending.value
         #expect(pendingResult == .superseded)
         #expect(board.string(forType: .string) == "NEW-RESULT", "窗格关闭后不得更新剪贴板")
