@@ -136,12 +136,20 @@ final class Workspace {
 
     /// Callers revalidate their snapshot before this synchronous handoff.
     @discardableResult
-    func navigateToInspectedHost(_ alias: String, openTerminal: Bool) -> Bool {
+    func navigateToInspectedHost(_ alias: String, openTerminal: Bool,
+                                 expectedRoute: SharedHostRoute? = nil) -> Bool {
         guard isPresentedService, hosts.contains(where: { $0.name == alias }) else { return false }
+        if let expectedRoute {
+            guard let actual = sharedHostRoute(alias), actual.profiles == expectedRoute.profiles,
+                  actual.proxies == expectedRoute.proxies else { return false }
+        }
         if openTerminal {
             guard available, remoteAllowsTerminal, sharedHostRoute(alias) != nil else { return false }
+            if expectedRoute != nil {
+                guard daemon != nil, revision != nil, hasSharedCapability("terminal.bound_route") else { return false }
+            }
             tabs.displayed = true
-            self.openTerminal(for: alias)
+            self.openTerminal(for: alias, expectedRoute: expectedRoute)
         }
         selected = alias
         hostReveal = HostReveal(alias: alias, openTerminal: openTerminal)
@@ -2488,13 +2496,15 @@ final class Workspace {
         broadcastLiveDidChange()
     }
 
-    func openTerminal(for host: String, newTab: Bool = false, reopening: TerminalSession? = nil) {
+    func openTerminal(for host: String, newTab: Bool = false, reopening: TerminalSession? = nil,
+                      expectedRoute: SharedHostRoute? = nil) {
         if let reopening, reopening.recoveryIntent != nil {
             reconnectRestoredPane(reopening)
             return
         }
         guard remoteAllowsTerminal, let profile = hosts.first(where: { $0.name == host }) else { return }
-        if !newTab, reopening == nil, let existing = tabs.existing(for: profile) {
+        if !newTab, reopening == nil, let existing = tabs.existing(for: profile),
+           expectedRoute == nil || existing.recoveryRouteDigest == expectedRoute.map(FileDraftRecord.routeSHA256) {
             selectTerminal(existing)
             return
         }
@@ -2505,7 +2515,8 @@ final class Workspace {
         selected = host
         let directoryRoute = remoteServiceName == nil ? sharedHostRoute(host).map(FileDraftRecord.routeSHA256) : nil
         let session = tabs.insert(profile, reopening: reopening, directoryRoute: directoryRoute)
-        startTerminal(session, on: daemon, revision: revision)
+        startTerminal(session, on: daemon, revision: revision,
+                      restoredRoute: expectedRoute.map(RemoteEditorRoutePayload.init))
     }
 
     func canSplit(_ direction: TerminalSplitDirection, host: String? = nil) -> Bool {
@@ -3470,7 +3481,7 @@ extension Workspace: ExecutionService {
             }
         }
         return try await daemon.post([PingResult].self, "/ping", body: request,
-                                     revision: revision, timeout: timeout)
+                                     revision: revision, timeout: timeout, bindLocalInstance: request.expectedRoutes != nil)
     }
 
     func previewExecution(_ request: ExecPreviewRequest) async throws -> ExecPreview {
