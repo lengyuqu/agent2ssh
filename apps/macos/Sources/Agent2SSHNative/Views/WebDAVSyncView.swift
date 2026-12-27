@@ -32,28 +32,42 @@ struct WebDAVSyncView: View {
             if !presented { store.cancelConfirmation() }
         }
         .onDisappear { store.cancelConfirmation() }
-        .confirmationDialog(
-            confirmation?.title ?? L("确认操作？"),
-            isPresented: Binding(
-                get: { store.pendingConfirmation != nil && workspace.isPresentedService },
-                set: { if !$0, let confirmation { store.cancelConfirmation(id: confirmation.id) } }),
-            presenting: confirmation
-        ) { plan in
-            Button(plan.confirmTitle, role: plan.kind == .push ? nil : .destructive) {
-                Task {
-                    guard workspace.instanceToken == instance, workspace.hostRevision == revision,
-                          workspace.isPresentedService else {
-                        store.cancelConfirmation(id: plan.id)
-                        return
+        // An automatic confirmationDialog dismissal can clear the plan
+        // before the asynchronous button handler consumes it. A sheet
+        // stays bound until confirmPending or explicit cancellation wins.
+        .sheet(item: Binding(
+            get: { workspace.isPresentedService ? store.pendingConfirmation : nil },
+            set: { if $0 == nil, let confirmation { store.cancelConfirmation(id: confirmation.id) } }
+        )) { plan in
+            VStack(alignment: .leading, spacing: 14) {
+                Text(plan.title).font(.headline)
+                ScrollView {
+                    Text(confirmationMessage(plan.message))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 225)
+                HStack {
+                    Spacer()
+                    Button(L("取消"), role: .cancel) { store.cancelConfirmation(id: plan.id) }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("webdav-confirm-cancel")
+                    Button(plan.confirmTitle, role: plan.kind == .push ? nil : .destructive) {
+                        Task {
+                            guard workspace.instanceToken == instance, workspace.hostRevision == revision,
+                                  workspace.isPresentedService else {
+                                store.cancelConfirmation(id: plan.id)
+                                return
+                            }
+                            await store.confirmPending(id: plan.id)
+                        }
                     }
-                    await store.confirmPending(id: plan.id)
+                    .accessibilityIdentifier("webdav-confirm")
                 }
             }
-            .accessibilityIdentifier("webdav-confirm")
-            Button(L("取消"), role: .cancel) { store.cancelConfirmation(id: plan.id) }
-                .accessibilityIdentifier("webdav-confirm-cancel")
-        } message: { plan in
-            Text(confirmationMessage(plan.message))
+            .padding(20)
+            .frame(width: 480)
         }
     }
 

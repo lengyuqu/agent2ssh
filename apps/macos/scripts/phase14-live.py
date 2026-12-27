@@ -112,8 +112,12 @@ def webdav(case, root, local):
                 yield
             check_puts(0)
         else:
-            with observe(root, [("cancelled", lambda: check_puts(0))]):
-                yield
+            try:
+                with observe(root, [("cancelled", lambda: check_puts(0))]):
+                    yield
+            finally:
+                with dav.state.lock:
+                    print("Observed encrypted backup PUTs", sum(method == "PUT" for method, _ in dav.state.requests))
             check_puts(1)
             blob = dav.object("/m14.a2s")
             assert blob and sync_password.encode() not in blob and b"127.0.0.1" not in blob
