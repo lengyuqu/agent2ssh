@@ -15,6 +15,7 @@ struct IndependentFilesView: View {
             return false
         }
     }
+    @State private var drag = IndependentFileDragSession()
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -57,8 +58,8 @@ struct IndependentFilesView: View {
             .padding(10)
             Divider()
             HSplitView {
-                IndependentFilePane(model: left, id: "independent-files-left")
-                IndependentFilePane(model: right, id: "independent-files-right")
+                IndependentFilePane(model: left, other: right, drag: drag, id: "independent-files-left")
+                IndependentFilePane(model: right, other: left, drag: drag, id: "independent-files-right")
             }
         }
         .frame(minWidth: 660, minHeight: 370)
@@ -82,7 +83,8 @@ struct IndependentFilesView: View {
     private func transferButton(_ title: String, symbol: String, id: String,
                                 from: IndependentFilePaneModel, to: IndependentFilePaneModel) -> some View {
         Button(title, systemImage: symbol) {
-            Task { await from.previewTransfer(to: to) }
+            guard let intent = IndependentFileTransferIntent(from: from, to: to) else { return }
+            Task { await from.previewTransfer(to: to, intent: intent) }
         }
         .disabled(!from.canPreviewTransfer(to: to))
         .accessibilityIdentifier("independent-files-" + id)
@@ -92,6 +94,9 @@ struct IndependentFilesView: View {
 @MainActor
 private struct IndependentFilePane: View {
     @Bindable var model: IndependentFilePaneModel
+    let other: IndependentFilePaneModel
+    let drag: IndependentFileDragSession
+    @State private var dropTargeted = false
     let id: String
     @State private var pending: IndependentFilePaneModel.PendingChange?
     @State private var name = ""
@@ -120,6 +125,16 @@ private struct IndependentFilePane: View {
                     }, close: model.preview.close)
             } else {
                 listing
+                    .independentFileDrop(drag, from: other, to: model, isTargeted: $dropTargeted)
+                    .overlay {
+                        if dropTargeted {
+                            RoundedRectangle(cornerRadius: 5)
+                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                                .padding(2)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
             }
         }
         .frame(minWidth: 310, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -223,7 +238,9 @@ private struct IndependentFilePane: View {
         @Bindable var browser = browser
         return List(selection: $browser.selection) {
             ForEach(browser.visible) { entry in
-                row(entry).tag(entry.id)
+                row(entry)
+                    .independentFileDrag(drag, entry: entry, from: model, to: other)
+                    .tag(entry.id)
             }
         }
         .listStyle(.inset(alternatesRowBackgrounds: true))

@@ -17,6 +17,34 @@ enum ManagedFileEndpoint: Sendable {
     }
 }
 
+enum ManagedFileCopyLocation {
+    static let sameHostCapability = "sftp.managed_exchange_same_host"
+
+    static func sameHost(_ source: ManagedFileEndpoint, _ destination: ManagedFileEndpoint) -> Bool {
+        guard let from = source.route, let to = destination.route else { return false }
+        return from.host.name == to.host.name
+    }
+
+    static func routes(_ source: ManagedFileEndpoint, _ destination: ManagedFileEndpoint) -> [SharedHostRoute] {
+        if let from = source.route, let to = destination.route,
+           RemoteEditorRoutePayload(route: from) == RemoteEditorRoutePayload(route: to) { return [from] }
+        return [source.route, destination.route].compactMap { $0 }
+    }
+
+    static func validateSameHostPaths(source: String, entries: [FileEntry], destination: String) throws {
+        guard !source.utf8.elementsEqual(destination.utf8) else {
+            throw DaemonError(message: L("源和目标是同一个目录。"))
+        }
+        for entry in entries where entry.isDirectory {
+            let directory = FilePath.join(source, entry.name)
+            guard !destination.utf8.elementsEqual(directory.utf8),
+                  !destination.utf8.starts(with: (directory + "/").utf8) else {
+                throw DaemonError(message: L("不能将目录复制到自身或其子目录。"))
+            }
+        }
+    }
+}
+
 struct ManagedFileBatchSource: Sendable {
     let endpoint: ManagedFileEndpoint
     let directory: String
@@ -57,7 +85,8 @@ struct ManagedFileBatchPlan: Identifiable, Sendable {
         self.preview = preview
     }
 
-    var routes: [SharedHostRoute] { [source.route, destination.route].compactMap { $0 } }
+    var routes: [SharedHostRoute] { ManagedFileCopyLocation.routes(source, destination) }
+    var isSameHostCopy: Bool { ManagedFileCopyLocation.sameHost(source, destination) }
     var replacements: [ManagedFileUnit] { files.filter { $0.request.replace } }
     var isExchange: Bool { source.route != nil && destination.route != nil }
     var itemCount: Int { directories.count + files.count }
@@ -184,15 +213,19 @@ enum ManagedFilePlanner {
               workspace.remoteServiceName == nil || (source.endpoint.route != nil && destination.route != nil) else {
             throw DaemonError(message: L("请选择远端传输目标。"))
         }
-        if let origin = source.endpoint.route, origin.host.name == destination.route?.host.name {
-            throw DaemonError(message: L("请选择另一台主机作为复制目标。"))
+        let sameHost = ManagedFileCopyLocation.sameHost(source.endpoint, destination)
+        guard !sameHost || workspace.supportsShared(ManagedFileCopyLocation.sameHostCapability) else {
+            throw DaemonError(message: L("请更新所选服务以支持同主机复制。"))
         }
-        let routes = [source.endpoint.route, destination.route].compactMap { $0 }
+        let routes = ManagedFileCopyLocation.routes(source.endpoint, destination)
         try await workspace.verifySharedHostRoutes(routes, revision: source.revision)
         let from = try await list(workspace: workspace, endpoint: source.endpoint, path: source.directory,
                                   revision: source.revision, resolve: true)
         let to = try await list(workspace: workspace, endpoint: destination, path: destinationPath,
                                 revision: source.revision, resolve: true)
+        if sameHost {
+            try ManagedFileCopyLocation.validateSameHostPaths(source: from.path, entries: source.entries, destination: to.path)
+        }
         var names = DirectoryTargetNames(local: destination.route == nil)
         if names.local {
             let url = URL(fileURLWithPath: to.path, isDirectory: true)

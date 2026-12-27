@@ -491,7 +491,7 @@ impl TransferRoutes {
             )
         })?;
         let names: Vec<String> = std::iter::once(host)
-            .chain(destination)
+            .chain(destination.filter(|other| *other != host))
             .map(str::to_owned)
             .collect();
         validate_routes(&config, &names, expected).map_err(|error| {
@@ -1050,11 +1050,19 @@ async fn start_managed_on_route(
         .command()
         .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
     let host = body.host;
-    if operation.destination_host() == Some(host.as_str()) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "choose a different destination host for exchange",
-        ));
+    let same_host = operation.destination_host() == Some(host.as_str());
+    if let Operation::Exchange {
+        path,
+        destination_path,
+        ..
+    } = &operation
+    {
+        if same_host && path == destination_path {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "source and destination are the same file",
+            ));
+        }
     }
     if let Some(routes) = resume_routes {
         if TransferRoutes::resolve(&host, &operation)? != routes {
@@ -1083,7 +1091,7 @@ async fn start_managed_on_route(
     }
     let expected_routes = if let Some(routes) = resume_routes {
         routes
-    } else if remote || body.directory_copy.is_some() {
+    } else if remote || same_host || body.directory_copy.is_some() {
         let expected = body
             .expected_routes
             .as_deref()
@@ -1251,6 +1259,26 @@ async fn start_managed_on_route(
     Ok(Json(response))
 }
 
+fn verify_same_host_exchange_paths(sftp: &Sftp, source: &Path, destination: &Path) -> Result<()> {
+    let source = sftp.canonicalize(source)?;
+    let parent = destination
+        .parent()
+        .context("missing destination directory")?;
+    let canonical_parent = sftp.canonicalize(parent)?;
+    ensure!(
+        Path::new(&canonical_parent) == parent,
+        "exchange destination directory changed since preview"
+    );
+    let name = destination
+        .file_name()
+        .context("missing destination filename")?;
+    ensure!(
+        Path::new(&source) != Path::new(&canonical_parent).join(name),
+        "source and destination are the same file"
+    );
+    Ok(())
+}
+
 async fn run_exchange(
     record: &TransferRecord,
     operation: &Operation,
@@ -1274,14 +1302,19 @@ async fn run_exchange(
     let local = stage.path()?;
     transfer.managed_exchange.store(true, Ordering::Relaxed);
     let dest_route = record.destination_route.context("missing exchange route")?;
+    let same_host = record.host == *destination_host;
     if *replace && !stage.directory.join("destination.json").exists() {
         let (_, _session, sftp) =
             agent2ssh::core::open_bound_managed_sftp(destination_host, 10, dest_route).await?;
         let destination = destination_path.clone();
         let track = transfer.clone();
         let expected = expected_destination.clone();
+        let source = path.clone();
         let version = tokio::task::spawn_blocking(move || {
             let path = Path::new(&destination);
+            if same_host {
+                verify_same_host_exchange_paths(&sftp, Path::new(&source), path)?;
+            }
             if track.directory_copy.get().is_some() {
                 directory_copy::remote_parent(&sftp, path)?;
             }
@@ -1399,6 +1432,7 @@ async fn run_exchange(
     );
     let track = transfer.clone();
     let destination_path = destination_path.clone();
+    let source_path = path.clone();
     let id = *transfer_id;
     let replace = *replace;
     tokio::task::spawn_blocking(move || {
@@ -1406,6 +1440,13 @@ async fn run_exchange(
             digest_reader(File::open(&local)?, &track)? == digest,
             "exchange staging changed"
         );
+        if same_host {
+            verify_same_host_exchange_paths(
+                &sftp,
+                Path::new(&source_path),
+                Path::new(&destination_path),
+            )?;
+        }
         let attachment = Attachment::new(profile, session, route);
         let result = run(
             &attachment,

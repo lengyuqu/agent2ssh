@@ -454,7 +454,8 @@ final class Workspace {
             "remote.workflow.advanced", "sftp.content", "sftp.content.bound_route",
             "sftp.batch", "sftp.batch.bound_route", "sftp.batch.stop_on_error",
         ]
-        let transfers: Set<String> = ["sftp.managed_transfers", "sftp.managed_exchange"]
+        let transfers: Set<String> = ["sftp.managed_transfers", "sftp.managed_exchange",
+                                      ManagedFileCopyLocation.sameHostCapability]
         let tree = "sftp.managed_exchange_tree"
         let preview = ManagedFilePlanner.previewCapability
         var refreshed = hostCapabilities.subtracting(filesAndExecution.union(transfers).union([tree, preview]))

@@ -781,7 +781,7 @@ private struct ManagedBatchPreviewSection: View {
         let replacements = resolution?.filter { $0.overwriteSHA256 != nil }.count ?? plan.replacements.count
         let batches = (fileCount + ManagedFileBatchPlan.dispatchGroupSize - 1) / ManagedFileBatchPlan.dispatchGroupSize
         VStack(alignment: .leading, spacing: 8) {
-            Text(plan.isExchange ? L("跨主机复制") : L("并行传输")).font(.headline)
+            Text(plan.isSameHostCopy ? L("同主机复制") : plan.isExchange ? L("跨主机复制") : L("并行传输")).font(.headline)
             Text(plan.source.title + " · " + plan.sourceDirectory)
                 .font(.caption.monospaced()).textSelection(.enabled)
             Text("→ " + plan.destination.title + " · " + plan.destinationDirectory)
@@ -931,7 +931,7 @@ private struct ManagedFileBatchCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Label(run.plan.isExchange ? L("跨主机复制") : L("并行传输"), systemImage: "square.stack.3d.up")
+                Label(run.plan.isSameHostCopy ? L("同主机复制") : run.plan.isExchange ? L("跨主机复制") : L("并行传输"), systemImage: "square.stack.3d.up")
                     .font(.headline)
                 Spacer()
                 if run.running {

@@ -4956,3 +4956,11 @@
 "没有可继续的项目，请核对待确认的文件。" = "No items can continue. Check the files awaiting verification.";
 "已取消未开始项" = "Undispatched items cancelled";
 "无法核对目录队列" = "Unable to verify directory queue";
+"SSH 文件复制" = "Copy SSH files";
+"同主机复制" = "Copy on the same host";
+"源和目标是同一个目录。" = "The source and destination are the same directory.";
+"不能将目录复制到自身或其子目录。" = "Choose a destination outside the folder being copied.";
+"请更新所选服务以支持同主机复制。" = "Update the selected service to copy between folders on the same host.";
+"此服务仅支持无覆盖复制。更新服务后可在预览中选择覆盖。" = "This service supports copying without overwriting. Update it to enable overwrite choices in the preview.";
+"请选择 SSH 主机、绝对目录和有效的文件或目录名。" = "Choose SSH hosts, absolute directories, and valid file or folder names.";
+"请选择 SSH 主机、绝对目录和最多 32 个普通文件名。" = "Choose SSH hosts, absolute directories, and up to 32 regular file names.";

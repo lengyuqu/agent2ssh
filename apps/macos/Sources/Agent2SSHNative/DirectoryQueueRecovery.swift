@@ -78,7 +78,7 @@ struct SavedManagedDirectory: Codable, Sendable {
             let request = ManagedTransferRequest(host: host, operation: operation, path: path,
                 localPath: localPath, transferId: id, replace: replace, destinationHost: destinationHost,
                 destinationPath: destinationPath,
-                expectedRoutes: operation == "exchange" ? routes.map(RemoteEditorRoutePayload.init) : nil,
+                expectedRoutes: operation == "exchange" || directoryCopy != nil ? routes.map(RemoteEditorRoutePayload.init) : nil,
                 expectedDestination: expectedDestination, directoryCopy: directoryCopy)
             return ManagedFileUnit(request: request, relativePath: relativePath, size: size)
         }
@@ -105,7 +105,7 @@ struct SavedManagedDirectory: Codable, Sendable {
     @MainActor func resolve(id: UUID, workspace: Workspace, revision: UUID) throws -> ManagedFileBatchPlan {
         let from = try source.resolve(workspace)
         let to = try destination.resolve(workspace)
-        let routes = [from.route, to.route].compactMap { $0 }
+        let routes = ManagedFileCopyLocation.routes(from, to)
         return ManagedFileBatchPlan(id: id, source: from, sourceDirectory: sourceDirectory,
             destination: to, destinationDirectory: destinationDirectory, revision: revision,
             directories: directories, files: files.map { $0.unit(routes: routes) })
