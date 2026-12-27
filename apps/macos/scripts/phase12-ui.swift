@@ -195,15 +195,18 @@ func bringMainForward() {
 
 func exerciseYAML() {
     tap("host-row-poc-b")
-    key(35, [.maskCommand, .maskAlternate])
+    tap("host-more-poc-b")
+    labeled("运行剧本…")
     tap("playbooks-new")
     labeled("YAML", in: wait("playbook-editor-mode"))
     let invalid = "name: phase12\nsteps: [*missing]"
-    setText("playbook-yaml", invalid)
-    tap("playbook-yaml-apply")
-    _ = wait("playbook-yaml-error")
-    text("playbook-yaml", is: invalid)
-    let yaml = "name: phase12\n# keep this comment\nx_phase: &stamp preserved\ndescription: *stamp\nsteps:\n  - &cmd echo ALIAS >> events\n  - *cmd"
+    for rejected in [invalid, "name: phase12\nsteps: &recursive [*recursive]"] {
+        setText("playbook-yaml", rejected)
+        tap("playbook-yaml-apply")
+        _ = wait("playbook-yaml-error")
+        text("playbook-yaml", is: rejected)
+    }
+    let yaml = "name: phase12\n# keep this comment\nx_phase: &stamp preserved\ndescription: *stamp\nx_map: &meta {number: 12, retained: true}\nx_copy: {<<: *meta, number: 13}\nx_commands: &list [&cmd echo ALIAS >> events, *cmd]\nsteps: *list"
     setText("playbook-yaml", yaml)
     tap("playbook-yaml-apply")
     _ = wait("playbook-step-1")
@@ -265,10 +268,19 @@ case "ping", "peer-ping":
     tap("m12-ping-terminal-poc-b")
     _ = wait("terminal")
     settleUI(1.4)
+case "peer-nav":
+    usePeer()
+    tap("remote-host-open-files-poc-b")
+    fileTarget("poc-b", "remote-beta")
+    key(13, .maskCommand)
+    gone("independent-files")
+    key(22, [.maskCommand, .maskControl])
+    fileTarget("poc-b", "remote-beta")
 case "navigation":
-    for (code, expected) in [(18, "approval-count"), (19, "overview"), (20, "new-terminal-tab"),
+    tap("host-row-poc-b")
+    for (code, expected) in [(18, "approval-count"), (19, "overview"), (20, "welcome-connect"),
                              (21, "execution-window"), (23, "host-search"), (22, "independent-files"),
-                             (26, "tunnel-new"), (28, "audit-columns-menu"), (25, "activity-list")] {
+                             (26, "tunnel-new"), (28, "audit-columns-menu"), (25, "activity-filter-toggle")] {
         key(CGKeyCode(code), [.maskCommand, .maskControl])
         _ = wait(expected)
         print("PASS navigation", expected)
@@ -284,11 +296,56 @@ case "navigation":
     tap("host-row-poc-b")
     tap("related-navigation-files-sessions")
     fileTarget("poc-b", "beta")
-case "probe", "topology":
+case "sort", "peer-sort":
+    let remote = phase == "peer-sort"
+    if remote { usePeer() }
+    let prefix = remote ? "remote-workflow-host-" : "host-row-"
+    let menu = remote ? "remote-workflow-host-sort-menu" : "host-sort-menu"
+    func rows(_ expected: [String]) {
+        _ = until("host order " + expected.joined(separator: ", ")) {
+            var result: [String] = []
+            _ = find { node in
+                if let id = attribute(node, kAXIdentifierAttribute) as? String,
+                   id.hasPrefix(prefix + "poc") {
+                    let name = String(id.dropFirst(prefix.count))
+                    if !result.contains(name) { result.append(name) }
+                }
+                return false
+            }
+            return result == expected ? true : nil
+        }
+    }
+    let aliases = ["poc", "poc-b", "poc-manual"]
+    rows(aliases)
+    if !remote { tap("host-row-poc-b") }
+    tap(menu)
+    labeled("别名降序")
+    rows(aliases.reversed())
+    if !remote { _ = wait("selected-host-open-files-poc-b") }
+    tap(menu)
+    labeled("默认顺序")
+    rows(aliases)
+case "probe", "topology", "topology-proxy", "topology-tunnel":
     key(35, [.maskCommand, .maskShift])
     setText("palette-search", "topology")
     tap("palette-row-tool:topology")
     _ = wait("topology-list-daemon")
+    switch phase {
+    case "topology":
+        tap("topology-list-daemon")
+        tap("topology-open-activity")
+        _ = wait("activity-section")
+    case "topology-proxy":
+        tap("topology-list-proxy:fixture-proxy")
+        tap("topology-open-proxy-management")
+        _ = wait("topology-proxy-reveal")
+    case "topology-tunnel":
+        tap("topology-list-endpoint:127.0.0.1:8222")
+        tap("topology-open-endpoint-tunnels")
+        _ = wait("topology-tunnel-reveal")
+    default:
+        break
+    }
 default:
     fail("Unexpected phase")
 }

@@ -75,6 +75,8 @@ def drive(args, driver, case):
         if case == "yaml":
             saved = next(book for book in local.request("/playbooks/documents") if book["name"] == "phase12")
             assert saved["steps"] == ["echo ALIAS >> events"] * 2, saved["steps"]
+            assert saved["x_copy"] == {"number": 13, "retained": True}
+            assert saved["x_commands"] == saved["steps"]
             assert saved["x_phase"] == saved["description"] == "preserved"
         for item in endpoints:
             expected = ["ALIAS", "ALIAS"] if case == "yaml" and item is beta else []
