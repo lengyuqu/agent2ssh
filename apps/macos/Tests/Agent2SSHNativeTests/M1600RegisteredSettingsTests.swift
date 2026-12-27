@@ -41,7 +41,7 @@ struct M1600RegisteredSettingsTests {
         ]
         for (tool, section) in destinations {
             let row = try #require(RemotePaletteModel.mcpCommands(query: ">" + tool, workspace: workspace).first)
-            guard case .remote(let request) = row.destination else { Issue.record("Missing registered route for " + tool); continue }
+            guard case .remote(let request) = row.destination else { Issue.record("Missing registered route for \(tool)"); continue }
             #expect(request.action == .management(.settings(section)))
             #expect(row.availability.isEnabled)
             #expect(workspace.configSync.pendingConfirmation == nil)
