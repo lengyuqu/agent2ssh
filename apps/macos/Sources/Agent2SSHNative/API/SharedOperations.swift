@@ -181,6 +181,7 @@ struct ManagedTransferRequest: Encodable, Sendable, Equatable {
     var destinationPath: String? = nil
     var expectedRoutes: [RemoteEditorRoutePayload]? = nil
     var expectedDestination: DestinationHint? = nil
+    var directoryCopy: DirectoryCopyCondition? = nil
     let source = "native"
 }
 

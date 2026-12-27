@@ -445,7 +445,8 @@ final class TerminalFiles {
         }
     }
 
-    func plan(_ side: FileSide, entries: [FileEntry]? = nil, source: String? = nil) throws -> FileTransferPlan {
+    func plan(_ side: FileSide, entries: [FileEntry]? = nil, source: String? = nil,
+              managedPreview: Bool = false) throws -> FileTransferPlan {
         let selected = entries ?? browser(side).selected
         let target = browser(side.other)
         guard connected, browser(side).settled, target.settled, !selected.isEmpty else {
@@ -456,7 +457,7 @@ final class TerminalFiles {
         }
         var replacing = Set<Data>()
         var destinationVersions: [Data: FileVersionHint] = [:]
-        for entry in selected {
+        for entry in selected where !managedPreview {
             guard let existing = target.entries.first(where: { $0.id == entry.id }) else { continue }
             guard existing.kind == .regular, entry.kind == .regular else {
                 if canMergeDirectories && selected.contains(where: \.isDirectory) { continue }
@@ -483,7 +484,7 @@ final class TerminalFiles {
     /// Validates a dropped payload against the *current* pane state and then
     /// uses the existing `plan` route, so overwrite confirmation, conflict
     /// handling, resumable transfers and the serial queue are shared verbatim.
-    func planDrop(_ payload: FileDragPayload, targetSide: FileSide) throws -> FileTransferPlan {
+    func planDrop(_ payload: FileDragPayload, targetSide: FileSide, managedPreview: Bool = false) throws -> FileTransferPlan {
         let source = payload.side
         let gate = FileDropEvaluator.Context(
             payload: payload,
@@ -502,7 +503,7 @@ final class TerminalFiles {
         case .rejected(let message):
             throw DaemonError(message: message)
         case .accepted(let side, let entries):
-            return try plan(side, entries: entries)
+            return try plan(side, entries: entries, managedPreview: managedPreview)
         }
     }
 
