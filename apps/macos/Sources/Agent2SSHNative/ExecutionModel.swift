@@ -328,7 +328,24 @@ final class ExecutionModel {
     private(set) var singleCommand = ""
     private(set) var singleTimeoutText = "60"
     var stdinText = ""
+    private(set) var stdinFileURL: URL?
+    private(set) var stdinFile: ExecutionStdinFile?
+    private(set) var stdinFileLoading = false
+    private(set) var stdinFileError: String?
+    @ObservationIgnored private var stdinFileReadID: UUID?
     var maxOutputMiBText = "4"
+    var maxOutputBytesText: String?
+    var outputLimitUnit: ExecutionOutputUnit {
+        maxOutputBytesText == nil ? .mebibytes : .bytes
+    }
+    var outputLimitError: String? {
+        do { _ = try parsedOutputLimit(); return nil }
+        catch { return error.localizedDescription }
+    }
+    var effectiveOutputBytes: Int? {
+        do { return try parsedOutputLimit() ?? 4 * 1024 * 1024 }
+        catch { return nil }
+    }
     var reasonText = ""
     var changeIdText = ""
     var sideEffectText = ""
@@ -387,9 +404,11 @@ final class ExecutionModel {
     }
 
     var singleWorkSnapshot: SingleWorkDraft? {
-        guard !singleCommand.isEmpty || singleTimeoutText != "60" || maxOutputMiBText != "4" else { return nil }
+        guard !singleCommand.isEmpty || singleTimeoutText != "60" || maxOutputMiBText != "4"
+                || maxOutputBytesText != nil else { return nil }
         let state = SingleWorkDraft(command: singleCommand, targetHint: singleTarget.hostField ?? previousSingleTarget,
-                                    timeout: singleTimeoutText, maxOutputMiB: maxOutputMiBText)
+                                    timeout: singleTimeoutText, maxOutputMiB: maxOutputMiBText,
+                                    maxOutputBytes: maxOutputBytesText)
         return state == submittedSingleDraft ? nil : state
     }
 
@@ -411,7 +430,8 @@ final class ExecutionModel {
         singleCommand = draft.command
         singleTimeoutText = draft.timeout
         maxOutputMiBText = draft.maxOutputMiB
-        stdinText = ""
+        maxOutputBytesText = draft.maxOutputBytes
+        clearStdin()
         force = false
         reasonText = ""
         changeIdText = ""
@@ -535,7 +555,9 @@ final class ExecutionModel {
                 return L("当前无法启动此执行环境。")
             }
         case .container:
-            if !stdinText.isEmpty { return L("容器捕获执行不接收标准输入，请清空 stdin。") }
+            if stdinFileURL != nil || !stdinText.isEmpty {
+                return L("容器捕获执行不接收标准输入，请清空 stdin。")
+            }
         case .namedEnvironment(let id):
             // The environment is the daemon's, so the client cannot vouch for it
             // from memory: a deleted, renamed or invalid definition has to stop
@@ -546,8 +568,9 @@ final class ExecutionModel {
             }
         }
         if let error = Self.validateTimeout(singleTimeoutText, label: L("超时时间")) { return error }
-        if let error = Self.validateMaxOutput(maxOutputMiBText) { return error }
-        return nil
+        if stdinFileLoading { return L("正在读取标准输入文件…") }
+        if let stdinFileError { return stdinFileError }
+        return outputLimitError
     }
 
     var batchValidationError: String? {
@@ -1127,27 +1150,95 @@ final class ExecutionModel {
         return trimmed.isEmpty ? nil : Int(trimmed)
     }
 
-    private static func validateMaxOutput(_ text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard let mib = Int(trimmed), mib > 0, mib <= 4096 else {
-            return L("输出上限必须是 1–4096 之间的整数 MiB。")
+    func setOutputLimitUnit(_ unit: ExecutionOutputUnit) {
+        guard outputLimitUnit != unit else { return }
+        switch unit {
+        case .bytes:
+            maxOutputBytesText = effectiveOutputBytes.map(String.init) ?? ""
+        case .mebibytes:
+            if let bytes = try? parsedOutputLimit(), bytes.isMultiple(of: 1024 * 1024) {
+                maxOutputMiBText = String(bytes / (1024 * 1024))
+            }
+            maxOutputBytesText = nil
         }
-        return nil
+        singleFormError = nil
     }
 
-    private static func parseMaxOutputBytes(_ text: String) throws -> Int? {
-        if let error = validateMaxOutput(text) { throw ValidationError(error) }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let mib = Int(trimmed) else { return nil }
-        let (bytes, overflow) = mib.multipliedReportingOverflow(by: 1024 * 1024)
-        if overflow { throw ValidationError(L("输出上限过大。")) }
-        return bytes
+    private func parsedOutputLimit() throws -> Int? {
+        let text = (maxOutputBytesText ?? maxOutputMiBText).trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return nil }
+        if outputLimitUnit == .bytes {
+            guard let bytes = Int(text), (1...4_294_967_296).contains(bytes) else {
+                throw ValidationError(L("输出上限必须是 1–4,294,967,296 之间的整数字节。"))
+            }
+            return bytes
+        }
+        guard let mib = Int(text), (1...4096).contains(mib) else {
+            throw ValidationError(L("输出上限必须是 1–4096 之间的整数 MiB。"))
+        }
+        return mib * 1024 * 1024
     }
 
     private static func parsedOptional(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func loadStdinFile(_ url: URL) async {
+        let id = UUID()
+        stdinFileReadID = id
+        stdinFileURL = url
+        stdinFile = nil
+        stdinFileLoading = true
+        stdinFileError = nil
+        singleFormError = nil
+        let result = await Task.detached(priority: .userInitiated) {
+            Result { try ExecutionStdinFile.load(url) }
+        }.value
+        guard stdinFileReadID == id else { return }
+        stdinFileReadID = nil
+        stdinFileLoading = false
+        switch result {
+        case .success(let file): stdinFile = file
+        case .failure(let error): stdinFileError = error.localizedDescription
+        }
+    }
+
+    func reportStdinPickerError() {
+        clearStdin()
+        stdinFileError = L("无法选择标准输入文件。请重新选择。")
+    }
+
+    func clearStdin() {
+        stdinFileReadID = nil
+        stdinFileURL = nil
+        stdinFile = nil
+        stdinFileLoading = false
+        stdinFileError = nil
+        stdinText = ""
+        singleFormError = nil
+    }
+
+    private func verifiedStdin() throws -> String? {
+        guard let stdinFile else { return stdinText.isEmpty ? nil : stdinText }
+        guard let url = stdinFileURL, let current = try? ExecutionStdinFile.read(url),
+              current.elementsEqual(stdinFile.text.utf8) else {
+            let message = L("标准输入文件已变化或不可读取。请重新载入文件或清除。")
+            stdinFileError = message
+            throw ValidationError(message)
+        }
+        return stdinFile.text
+    }
+
+    func prepareSingleRequest() -> ExecutionRequest? {
+        do {
+            let request = try makeSingleRequest()
+            singleFormError = nil
+            return request
+        } catch {
+            singleFormError = error.localizedDescription
+            return nil
+        }
     }
 
     func makeSingleRequest() throws -> ExecutionRequest {
@@ -1161,13 +1252,13 @@ final class ExecutionModel {
         if sshOnly && !singleTarget.isLocal && route == nil {
             throw ValidationError(L("远程主机路由不可用。请刷新服务并重新选择主机。"))
         }
-        return ExecutionRequest(
+        let request = ExecutionRequest(
             host: host,
             command: singleCommand,
             force: force && !(sshOnly && singleTarget.isLocal),
             timeoutSecs: try Self.parseTimeout(singleTimeoutText),
-            stdin: stdinText.isEmpty ? nil : stdinText,
-            maxOutputBytes: try Self.parseMaxOutputBytes(maxOutputMiBText),
+            stdin: try verifiedStdin(),
+            maxOutputBytes: try parsedOutputLimit(),
             reason: Self.parsedOptional(reasonText),
             changeId: Self.parsedOptional(changeIdText),
             sideEffect: Self.parsedOptional(sideEffectText),
@@ -1175,6 +1266,14 @@ final class ExecutionModel {
             expectedRoute: route,
             containerTarget: singleTarget.containerTarget
         )
+        if stdinFile != nil {
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            if try encoder.encode(request).count > ExecutionStdinFile.requestBodyLimit {
+                throw ValidationError(L("标准输入文件与命令构成的请求超过 2 MiB。请选择更小的文件。"))
+            }
+        }
+        return request
     }
 
     func makeBatchRequest() throws -> ExecMultiRequest {
@@ -1222,13 +1321,7 @@ final class ExecutionModel {
     @discardableResult
     func runSingle() -> Bool {
         guard !singleBusy else { return false }
-        let request: ExecutionRequest
-        do { request = try makeSingleRequest() }
-        catch {
-            singleFormError = (error as? ValidationError)?.message ?? error.localizedDescription
-            return false
-        }
-        singleFormError = nil
+        guard let request = prepareSingleRequest() else { return false }
         let predicted = !request.force && singleRisk.requiresApproval
         let run = SingleRun(target: singleTarget, request: request, startedAt: Date(),
                             phase: predicted ? .awaitingApproval : .running,
