@@ -749,6 +749,15 @@ final class Workspace {
 
     var remoteManagementSupported: Bool { hostCapabilities.contains("remote.workflow.management") }
 
+    var canReadRegisteredHostGroups: Bool {
+        remoteServiceName != nil && available && isPresentedService && remoteManagementSupported
+    }
+
+    func refreshRegisteredHostGroups() {
+        guard canReadRegisteredHostGroups else { return }
+        refresh([.groups])
+    }
+
     var remoteManagementUnavailableMessage: String {
         if daemonHealth?.supports("remote.workflow.management") != true {
             return L("请更新远程服务后使用远程管理。")
@@ -1617,7 +1626,19 @@ final class Workspace {
                             hostsReadError = nil
                         }
                     case .groups:
-                        if canWriteHosts {
+                        if remoteServiceName != nil {
+                            // Registered inventory always has the group ids. Names are
+                            // optional and may be unavailable on an older or scoped peer.
+                            guard canReadRegisteredHostGroups else {
+                                hostGroups = []
+                                break
+                            }
+                            let groups = try? await daemon.get([HostGroup].self, "/host-groups", revision: revision)
+                            guard generation == self.generation else { return }
+                            if !pendingRefresh.contains(section) {
+                                hostGroups = canReadRegisteredHostGroups ? groups ?? [] : []
+                            }
+                        } else if canWriteHosts {
                             let groups = try await daemon.get([HostGroup].self, "/host-groups", revision: revision)
                             guard current, !Task.isCancelled else { return }
                             guard canReadSnapshot(section) else { continue }

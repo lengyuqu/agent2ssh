@@ -5167,3 +5167,4 @@
 "登记服务环境（%@）" = "Registered Service Environment (%@)";
 "向左移动标签页" = "Move Tab Left";
 "向右移动标签页" = "Move Tab Right";
+"匹配 %@ / 共 %@ 台主机" = "Matched %@ of %@ hosts";
