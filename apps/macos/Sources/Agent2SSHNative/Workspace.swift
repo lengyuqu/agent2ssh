@@ -365,8 +365,9 @@ final class Workspace {
             hostRevision = UUID()
             daemonHealth = Health(ok: true, version: version, pid: 4242,
                                   configDir: recoveryIdentity?.profile ?? "/tmp/agent2ssh-seed",
-                                  capabilities: Array(capabilities), instanceId: recoveryIdentity?.instance)
-            if recoveryIdentity != nil { revision = daemonHealth?.revision }
+                                  capabilities: Array(capabilities), revision: recoveryIdentity.map { _ in UUID() },
+                                  instanceId: recoveryIdentity?.instance)
+            revision = daemonHealth?.revision
             lastOnlineAt = .now
             syncedAt = .now
         } else {

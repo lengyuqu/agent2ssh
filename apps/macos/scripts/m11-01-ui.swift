@@ -127,7 +127,7 @@ func key(_ code: CGKeyCode, _ flags: CGEventFlags = [], text: String? = nil) {
 
 func readText(_ element: AXUIElement) -> String {
     for name in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
-        if let text = attribute(element, name) as? String, !text.isEmpty { return text }
+        if let text = attribute(element, name) as? String, !text.isEmpty || name == kAXValueAttribute { return text }
     }
     return ""
 }
@@ -141,6 +141,12 @@ func text(_ identifier: String, is expected: String) {
 func enter(_ value: String, into identifier: String) {
     let field = wait(identifier)
     click(field)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+    if AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, value as CFString) == .success {
+        text(identifier, is: value)
+        key(124, .maskCommand)
+        return
+    }
     key(0, .maskCommand) // A
     if value.isEmpty {
         key(51)
@@ -225,7 +231,13 @@ case "navigation":
     tap("approval-filter-toggle")
     let search = wait("approval-search")
     click(search)
-    key(0, text: "M11")
+    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+    guard AXUIElementSetAttributeValue(search, kAXValueAttribute as CFString, "M11" as CFString) == .success else {
+        fail("Cannot focus search field")
+    }
+    text("approval-search", is: "M11")
+    key(124, .maskCommand)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.15))
     key(51)
     text("approval-search", is: "M1")
     key(36, .maskCommand)
