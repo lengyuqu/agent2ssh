@@ -329,8 +329,16 @@ try {
         $app = Spawn $appPath @() $proxyAddress
         $main = Await { AppWindow TerminalTab } 'The main WinUI window did not start.'
         (Control $main TerminalTab).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-        Invoke-Control $main ExecuteButton
-        $exec = Await { AppWindow ExecutionCommand } 'The execution window did not open.'
+        # A visible main window may still be discovering its inventory. Only
+        # repeat navigation to the singleton, never an execution action.
+        $exec = Await {
+            $window = AppWindow ExecutionCommand
+            if ($window) { return $window }
+            $button = Find $main ExecuteButton
+            if ($button -and $button.Current.IsEnabled) {
+                $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            }
+        } 'The execution window did not open.'
         Select-Item $exec SingleTarget $primary
         (Control $exec ExecInputOptions).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         Set-Value $exec ExecutionCommand $digestCommand
