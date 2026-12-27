@@ -1,0 +1,217 @@
+using System;
+using System.Linq;
+using System.Net;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+
+namespace Agent2SSHNative;
+
+public sealed partial class MainWindow
+{
+    private Action? refreshApprovalRewrite;
+
+    private async Task OpenApprovalRewrite(Approval item)
+    {
+        if (closed || exiting || closeDialog || editDialogOpen || gateDialog != null ||
+            review is not { SnapshotError: null, Snapshot: { ApprovalInstance: Guid instance } snapshot } connection)
+            return;
+        var plan = new ApprovalRewritePlan(item, instance);
+        if (!plan.Matches(snapshot, DateTimeOffset.UtcNow) || snapshot.Gate.Paused ||
+            connection.Decisions.ContainsKey(item.Id) || connection.UncertainRewrites.Contains(item.Id))
+            return;
+
+        var draft = Field("ApprovalRewriteCommand", "改写命令", item.Command);
+        draft.AcceptsReturn = true;
+        draft.TextWrapping = TextWrapping.Wrap;
+        draft.MinHeight = 92;
+        draft.MaxHeight = 135;
+        draft.FontFamily = new FontFamily("Cascadia Mono");
+        var target = Label(Join(item.Host, item.Context?.HostAddress,
+            $"本机 daemon · {item.ExpiresAt.ToLocalTime():HH:mm:ss} 到期"), strong: true);
+        var original = Label(item.Command, command: true);
+        var diff = Label(plan.Difference(draft.Text), command: true);
+        var status = Label("");
+        var recheck = new Button { Content = "重新核对", Visibility = Visibility.Collapsed };
+        AutomationProperties.SetAutomationId(target, "ApprovalRewriteTarget");
+        AutomationProperties.SetAutomationId(original, "ApprovalRewriteOriginal");
+        AutomationProperties.SetAutomationId(diff, "ApprovalRewriteDiff");
+        AutomationProperties.SetAutomationId(status, "ApprovalRewriteStatus");
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        AutomationProperties.SetAutomationId(recheck, "ApprovalRewriteRecheck");
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = "改写审批", PrimaryButtonText = "批准改写命令",
+            CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+            Content = new ScrollViewer { MaxHeight = 430, Content = Form(target, Label("请求原文"), original,
+                draft, Label("差异"), diff, status, recheck) }
+        };
+        AutomationProperties.SetAutomationId(dialog, "ApprovalRewriteEditor");
+        var lifetime = connection.Token;
+        bool busy = false, invalidated = false;
+        string? failure = null, unknownCommand = null, refusedCommand = null;
+
+        string? Refusal()
+        {
+            if (!IsCurrentReview(connection) || lifetime.IsCancellationRequested) return "审批所属 daemon 已变化。";
+            if (invalidated || item.ExpiresAt <= DateTimeOffset.UtcNow) return "审批已变化或过期，请重新定位该请求。";
+            if (connection.SnapshotError != null) return "暂时无法核对审批列表。";
+            if (connection.Snapshot is not { } latest || !plan.Matches(latest, DateTimeOffset.UtcNow))
+                return "审批内容或状态已变化，请重新核对。";
+            if (latest.Gate.Paused) return "执行已暂停。";
+            if (connection.Decisions.ContainsKey(item.Id)) return "审批正在处理中。";
+            return null;
+        }
+
+        void Paint()
+        {
+            string? replacement = plan.Replacement(draft.Text);
+            string? refusal = Refusal();
+            bool unknown = unknownCommand != null;
+            draft.IsReadOnly = busy || unknown;
+            recheck.Visibility = unknown ? Visibility.Visible : Visibility.Collapsed;
+            recheck.IsEnabled = unknown && !busy && IsCurrentReview(connection) && !lifetime.IsCancellationRequested;
+            dialog.IsPrimaryButtonEnabled = !busy && !unknown && refusal == null &&
+                replacement != null && replacement != refusedCommand;
+            dialog.CloseButtonText = unknown ? "关闭" : "取消";
+            status.Text = busy ? "正在核对 daemon…" : failure ?? refusal ?? "";
+            AutomationProperties.SetName(status, status.Text);
+        }
+
+        async Task CheckReceipt()
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+            budget.CancelAfter(TimeSpan.FromSeconds(6));
+            try
+            {
+                var fresh = await connection.Client.Review(budget.Token, instance);
+                if (plan.Confirmed(fresh, unknownCommand!))
+                {
+                    failure = "已从 daemon 核对到改写审批回执。可在审计中查看执行结果。";
+                    connection.UncertainDecisions.Remove(item.Id);
+                }
+                else
+                {
+                    var decided = fresh.Approvals.FirstOrDefault(request => request.Id == item.Id && request.Status != "pending");
+                    failure = decided == null
+                        ? "改写结果待确认。daemon 尚未提供匹配的回执。"
+                        : $"改写结果待确认。daemon 当前状态为「{DecisionLabel(decided.Status)}」，未找到匹配的改写回执。";
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = $"改写结果待确认 · {SharedCoreModel.ErrorText(ex)}";
+            }
+            ApprovalLocateStatus.Text = failure;
+            if (IsCurrentReview(connection))
+            {
+                _ = ReadReview(connection);
+                if (ActivityPage.Visibility == Visibility.Visible && ReviewTabs.SelectedIndex == AuditPaneIndex)
+                    _ = ReadAudit(connection);
+            }
+        }
+
+        draft.TextChanged += (_, _) =>
+        {
+            diff.Text = plan.Difference(draft.Text);
+            if (!busy && unknownCommand == null && !invalidated) failure = null;
+            Paint();
+        };
+        recheck.Click += async (_, _) =>
+        {
+            if (busy || unknownCommand == null || !IsCurrentReview(connection)) return;
+            busy = true;
+            Paint();
+            try { await CheckReceipt(); }
+            finally { busy = false; Paint(); }
+        };
+        dialog.Closing += (_, args) => args.Cancel = busy;
+        dialog.PrimaryButtonClick += async (sender, args) =>
+        {
+            args.Cancel = true;
+            string? replacement = plan.Replacement(draft.Text);
+            if (busy || unknownCommand != null || replacement == null || replacement == refusedCommand ||
+                Refusal() != null || !connection.Decisions.TryAdd(item.Id, WriteStage.Sending)) return;
+            var deferral = args.GetDeferral();
+            bool sending = false;
+            busy = true;
+            failure = null;
+            managementDialogSubmitting = true;
+            RenderReview();
+            try
+            {
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+                budget.CancelAfter(TimeSpan.FromSeconds(12));
+                var fresh = await connection.Client.Review(budget.Token, instance);
+                if (!IsCurrentReview(connection) || !plan.Matches(fresh, DateTimeOffset.UtcNow))
+                {
+                    invalidated = true;
+                    failure = "审批内容、状态或实例已变化。";
+                    return;
+                }
+                if (fresh.Gate.Paused)
+                {
+                    failure = "执行已暂停。";
+                    return;
+                }
+                await connection.Client.RewriteApproval(item.Id, replacement, instance, budget.Token, () =>
+                {
+                    if (item.ExpiresAt <= DateTimeOffset.UtcNow)
+                        throw new InvalidOperationException("审批已过期。");
+                    sending = true;
+                });
+                connection.Decisions[item.Id] = WriteStage.Acknowledged;
+                ApprovalLocateStatus.Text = "改写审批已提交。请在审计中查看执行结果。";
+                args.Cancel = false;
+            }
+            catch (DaemonApiException ex) when (ex.StatusCode is >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError
+                and not HttpStatusCode.RequestTimeout)
+            {
+                refusedCommand = replacement;
+                failure = $"daemon 拒绝改写 · {ex.Message}";
+                invalidated |= ex.Code == "approval_instance_changed";
+            }
+            catch (Exception) when (sending)
+            {
+                unknownCommand = replacement;
+                connection.UncertainRewrites.Add(item.Id);
+                connection.UncertainDecisions.Add(item.Id);
+                await CheckReceipt();
+            }
+            catch (Exception ex)
+            {
+                invalidated |= IdentityFailure(ex);
+                failure = $"未能核对审批 · {SharedCoreModel.ErrorText(ex)}";
+            }
+            finally
+            {
+                if (args.Cancel) connection.Decisions.Remove(item.Id);
+                busy = false;
+                managementDialogSubmitting = false;
+                if (IsCurrentReview(connection))
+                {
+                    RenderReview();
+                    _ = ReadReview(connection);
+                }
+                else Paint();
+                deferral.Complete();
+            }
+        };
+
+        editDialogOpen = true;
+        refreshApprovalRewrite = Paint;
+        Paint();
+        try { await dialog.ShowAsync(); }
+        catch (Exception ex) { ApprovalLocateStatus.Text = $"无法打开审批改写 · {ex.Message}"; }
+        finally
+        {
+            refreshApprovalRewrite = null;
+            editDialogOpen = false;
+        }
+    }
+}

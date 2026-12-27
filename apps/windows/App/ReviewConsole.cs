@@ -34,6 +34,7 @@ public sealed partial class MainWindow
         internal DateTimeOffset NextRead;
         internal readonly Dictionary<Guid, WriteStage> Decisions = new();
         internal readonly HashSet<Guid> UncertainDecisions = new();
+        internal readonly HashSet<Guid> UncertainRewrites = new();
         internal string? GateMessage;
         internal readonly Queue<Guid> EventOrder = new();
         internal readonly HashSet<Guid> EventIds = new();
@@ -50,7 +51,8 @@ public sealed partial class MainWindow
     }
 
     private sealed record ActivityLine(string Text, DaemonEvent? Event);
-    private sealed record ApprovalCard(Approval Approval, Border View, TextBlock Status, Button Approve, Button Reject);
+    private sealed record ApprovalCard(Approval Approval, Border View, TextBlock Status, Button Approve, Button Reject,
+        Button Rewrite, Button Prefill);
     private readonly Dictionary<Guid, ApprovalCard> cards = new();
     private readonly DispatcherTimer reviewClock = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly Brush cardBackground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 35, 48));
@@ -483,17 +485,26 @@ public sealed partial class MainWindow
             if (approval.Status != "pending") continue;
             bool expired = approval.ExpiresAt <= now;
             WriteStage? stage = connection != null && connection.Decisions.TryGetValue(approval.Id, out var write) ? write : null;
-            card.Approve.IsEnabled = card.Reject.IsEnabled = !expired && stage == null && connection?.SnapshotError == null;
+            bool unknownRewrite = connection?.UncertainRewrites.Contains(approval.Id) == true;
+            bool available = connection is { SnapshotError: null } && !expired && stage == null;
+            card.Approve.IsEnabled = card.Reject.IsEnabled = available && !unknownRewrite;
+            bool rewritable = connection?.Snapshot?.ApprovalInstance != null && approval.Context?.Rewritable == true;
+            card.Rewrite.Visibility = rewritable ? Visibility.Visible : Visibility.Collapsed;
+            card.Rewrite.IsEnabled = available && rewritable && !unknownRewrite && connection?.Snapshot?.Gate.Paused == false;
+            card.Prefill.IsEnabled = available && connection?.Snapshot?.ApprovalInstance != null &&
+                inventory is { } hosts && ApprovalPrefillTarget.Resolve(approval, hosts.Hosts) != null;
             card.Status.Text = stage switch
             {
                 WriteStage.Sending => "正在提交…",
                 WriteStage.Acknowledged => "决定已提交，正在回查…",
                 WriteStage.AwaitingConfirmation => "结果待确认，正在回查…",
+                _ when unknownRewrite => "改写结果待确认 · 刷新审批与审计",
                 _ when expired => "有效期已过，等待 daemon 确认",
                 _ when connection?.UncertainDecisions.Contains(approval.Id) == true => "上次回复未确认，daemon 仍报告待审批",
                 _ => $"待审批 · {approval.ExpiresAt.ToLocalTime():HH:mm:ss} 到期"
             };
         }
+        refreshApprovalRewrite?.Invoke();
         // The rail shows a bare count; the established "审批 (N)" text stays available so the
         // existing approval-count assertions keep their meaning.
         string tab = pending == 0 ? "审批" : $"审批 ({pending})";
@@ -599,6 +610,7 @@ public sealed partial class MainWindow
         if (review is not { SnapshotError: null, Snapshot: { } snapshot } connection || closeDialog) return;
         var targets = snapshot.Approvals
             .Where(item => item.Status == "pending" && item.ExpiresAt > DateTimeOffset.UtcNow)
+            .Where(item => !connection.UncertainRewrites.Contains(item.Id))
             .Where(MatchesApprovalFilter)
             .DistinctBy(item => item.Id)
             .OrderBy(item => item.ExpiresAt)
@@ -638,7 +650,8 @@ public sealed partial class MainWindow
                 skipped++;
                 continue;
             }
-            if (!connection.Decisions.TryAdd(target.Id, WriteStage.Sending))
+            if (connection.UncertainRewrites.Contains(target.Id) ||
+                !connection.Decisions.TryAdd(target.Id, WriteStage.Sending))
             {
                 skipped++;
                 continue;
@@ -700,17 +713,26 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(card, $"Approval-{item.Id:D}");
         content.Children.Add(Label(Join(item.Host, item.Context?.HostAddress, item.Context?.Source,
             RiskLabel(item.RiskLevel), item.Context?.RiskDetails?.MatchedPolicy), strong: true));
-        var command = Label(item.Command, command: true);
+        var command = Label(item.RewrittenCommand == null ? item.Command : $"请求原文 · {item.Command}", command: true);
         AutomationProperties.SetAutomationId(command, $"Command-{item.Id:D}");
         content.Children.Add(command);
+        if (item.RewrittenCommand is { } replacement)
+        {
+            var rewritten = Label($"批准改写 · {replacement}", command: true);
+            AutomationProperties.SetAutomationId(rewritten, $"RewrittenCommand-{item.Id:D}");
+            content.Children.Add(rewritten);
+        }
         string details = Join(item.Context?.Reason, item.Context?.ChangeId,
             item.Context?.RiskDetails?.RiskUnclassified == true ? "命令语言未经风险分类" : null);
         if (details.Length > 0) content.Children.Add(Label(details));
-        var status = Label(DecisionLabel(item.Status));
+        var status = Label(DecisionLabel(item.Status == "approved" && item.RewrittenCommand != null
+            ? "approved_rewritten" : item.Status));
         AutomationProperties.SetAutomationId(status, $"Decision-{item.Id:D}");
         content.Children.Add(status);
         var approve = new Button { Content = "批准", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
         var reject = new Button { Content = "拒绝" };
+        var rewrite = new Button { Content = "改写审批", Visibility = Visibility.Collapsed };
+        var prefill = new Button { Content = "预填执行", IsEnabled = false };
         if (item.Status == "pending")
         {
             AutomationProperties.SetAutomationId(approve, $"Approve-{item.Id:D}");
@@ -721,14 +743,21 @@ public sealed partial class MainWindow
             actions.Children.Add(approve);
             actions.Children.Add(reject);
             content.Children.Add(actions);
+            AutomationProperties.SetAutomationId(rewrite, $"RewriteApproval-{item.Id:D}");
+            AutomationProperties.SetAutomationId(prefill, $"PrefillApproval-{item.Id:D}");
+            rewrite.Click += async (_, _) => await OpenApprovalRewrite(item);
+            prefill.Click += async (_, _) => await PrefillApprovalExecution(item);
+            content.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8,
+                Children = { rewrite, prefill } });
         }
-        return new(item, card, status, approve, reject);
+        return new(item, card, status, approve, reject, rewrite, prefill);
     }
 
     private async Task Decide(Approval item, bool approve)
     {
         if (review is not { SnapshotError: null, Snapshot: { } snapshot } connection || item.ExpiresAt <= DateTimeOffset.UtcNow ||
             !snapshot.Approvals.Any(current => current.Id == item.Id && current.Status == "pending") ||
+            connection.UncertainRewrites.Contains(item.Id) ||
             !connection.Decisions.TryAdd(item.Id, WriteStage.Sending)) return;
         connection.UncertainDecisions.Remove(item.Id);
         RenderReview();

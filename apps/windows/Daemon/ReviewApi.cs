@@ -14,10 +14,10 @@ namespace Agent2SSHNative;
 internal sealed class DaemonInstanceChangedException() : IOException("daemon 实例、配置目录或版本不一致，请重新发现");
 
 internal sealed record ApprovalContext(string? HostAddress, string? Source, string? Reason, string? ChangeId,
-    ApprovalRisk? RiskDetails);
+    ApprovalRisk? RiskDetails, bool? Rewritable = null);
 internal sealed record ApprovalRisk(string? MatchedPolicy, bool RiskUnclassified);
 internal sealed record Approval(Guid Id, string Host, string Command, string RiskLevel, DateTimeOffset RequestedAt,
-    long TtlSecs, string Status, ApprovalContext? Context)
+    long TtlSecs, string Status, ApprovalContext? Context, string? RewrittenCommand = null)
 {
     internal DateTimeOffset ExpiresAt => RequestedAt.AddSeconds(TtlSecs);
 }
@@ -51,7 +51,7 @@ internal sealed record DaemonEvent(Guid Id, string EventType, DateTimeOffset Tim
     private Guid? DetailId(string key) => Guid.TryParse(Detail(key), out var id) && id != Guid.Empty ? id : null;
 }
 
-internal sealed record ReviewSnapshot(Approval[] Approvals, GateStatus Gate);
+internal sealed record ReviewSnapshot(Approval[] Approvals, GateStatus Gate, Guid? ApprovalInstance = null);
 
 /// <summary>Keep request identity for the lifetime of a review connection, including SSE reconnects.</summary>
 internal sealed class ApprovalArrivals
@@ -98,14 +98,22 @@ internal sealed partial class DaemonClient
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
     };
 
-    internal async Task<ReviewSnapshot> Review(CancellationToken ct)
+    internal async Task<ReviewSnapshot> Review(CancellationToken ct, Guid? expectedInstance = null)
     {
-        await Verify(ct).ConfigureAwait(false);
+        var instance = ApprovalInstance(await VerifyHealth(ct).ConfigureAwait(false));
+        if (expectedInstance != null && instance != expectedInstance) throw new DaemonInstanceChangedException();
         var approvals = ReadReview<Approval[]>("approvals", ct);
         var gate = ReadReview<GateStatus>("gate", ct);
         await Task.WhenAll(approvals, gate).ConfigureAwait(false);
-        return new(await approvals.ConfigureAwait(false), await gate.ConfigureAwait(false));
+        if (expectedInstance != null &&
+            ApprovalInstance(await VerifyHealth(ct).ConfigureAwait(false)) != expectedInstance)
+            throw new DaemonInstanceChangedException();
+        return new(await approvals.ConfigureAwait(false), await gate.ConfigureAwait(false), instance);
     }
+
+    private Guid? ApprovalInstance(JsonElement health) =>
+        Supports("approval.notification_instance") && health.TryGetProperty("instance_id", out var value) &&
+        value.ValueKind == JsonValueKind.String && value.TryGetGuid(out var id) && id != Guid.Empty ? id : null;
 
     internal async Task<AuditEntry[]> Audit(AuditQuery query, CancellationToken ct)
     {
@@ -128,6 +136,16 @@ internal sealed partial class DaemonClient
 
     internal Task Decide(Guid id, bool approve, CancellationToken ct) =>
         Write($"approvals/{id:D}/{(approve ? "approve" : "reject")}", new ByteArrayContent([]), ct);
+
+    private sealed record ApprovalAcknowledgment(bool Ok);
+
+    internal async Task RewriteApproval(Guid id, string command, Guid instance, CancellationToken ct, Action sending)
+    {
+        var ack = await Manage<ApprovalAcknowledgment>(HttpMethod.Post, $"approvals/{id:D}/approve",
+            new { command }, ct, approvalInstance: instance, sending: sending).ConfigureAwait(false);
+        if (!ack.Ok)
+            throw new ManagementResultUnknownException(new InvalidDataException("daemon 未确认审批改写"));
+    }
 
     // Approval history can be unavailable even when the Gate is healthy. Retry only the
     // independent reads, within one deadline, and reject a daemon switch during the read.

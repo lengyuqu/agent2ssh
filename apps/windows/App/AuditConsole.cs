@@ -248,8 +248,16 @@ public sealed partial class MainWindow
             Field("来源", entry.Source), Field("风险", entry.RiskUnclassified ? "命令语言未经风险分类" : RiskLabel(entry.RiskLevel))), strong: true);
         if (auditColumns.Contains("命令"))
         {
-            Add(entry.Command, command: true);
-            if (entry.OriginalCommand is { } original) Add($"原始命令 · {original}", command: true);
+            if (entry.OriginalCommand is { } original)
+            {
+                var requested = Label($"请求原文 · {original}", command: true);
+                var actual = Label($"执行命令 · {entry.Command}", command: true);
+                AutomationProperties.SetAutomationId(requested, $"AuditOriginalCommand-{id}");
+                AutomationProperties.SetAutomationId(actual, $"AuditExecutedCommand-{id}");
+                content.Children.Add(requested);
+                content.Children.Add(actual);
+            }
+            else Add(entry.Command, command: true);
         }
         Add(Join(Field("授权", Join($"授权 · {DecisionLabel(entry.Decision)}", entry.DecidedBy)),
             Field("结果", $"结果 · {ExecutionLabel(entry)}"), Field("退出码",
