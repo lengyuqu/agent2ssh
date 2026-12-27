@@ -478,7 +478,7 @@ final class TunnelStore {
                                 stats: Dictionary(uniqueKeysWithValues: joined.map { ($0.id, $0) }),
                                 statsAvailable: true)
         } catch {
-            guard !Task.isCancelled else { return }
+            try Task.checkCancellation()
             // A statistics read that fails leaves the live state unknown, which
             // the planner handles by stopping first rather than guessing.
             return LiveSnapshot(rules: list, stats: [:], statsAvailable: false)
