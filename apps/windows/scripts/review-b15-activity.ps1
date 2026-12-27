@@ -163,7 +163,7 @@ function Start-ServiceFixture([string]$side, $ssh, [switch]$relay) {
         $service.control = "127.0.0.1:$(Port)"
         $null = Run-Process $python @('-u',(Join-Path $PSScriptRoot 'fixture-proxy.py'),
             '--listen',$service.relay.Split(':')[1],'--upstream',$service.address,
-            '--control',$service.control.Split(':')[1]) -pipe
+            '--control',$service.control.Split(':')[1],'--semantic-trace') -pipe
         $null = Await { Invoke-RestMethod "http://$($service.control)/stats" -NoProxy -TimeoutSec 2 } "Peer relay not ready."
     }
     $service
@@ -273,14 +273,19 @@ function Event-Visible([string]$text) {
     $list -and @($list.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
         Where-Object { $_.Current.Name.Contains($text) }).Count -gt 0
 }
-function Open-Activity {
-    $script:app = Run-Process $appPath @() $broker
-    $null = Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not start.'
-    $script:main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    $null = Await {
-        $info = Get-Content -LiteralPath (Join-Path $broker.config 'app.log') -Tail 100 -ErrorAction SilentlyContinue
-        $info -match 'event stream client connected'
-    } 'WinUI did not connect to the isolated broker.'
+function Open-Activity([switch]$reuse) {
+    if (!$reuse) {
+        $script:app = Run-Process $appPath @() $broker
+        $null = Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not start.'
+        $script:main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+        $null = Await {
+            $info = Get-Content -LiteralPath (Join-Path $broker.config 'app.log') -Tail 100 -ErrorAction SilentlyContinue
+            $info -match 'event stream client connected'
+        } 'WinUI did not connect to the isolated broker.'
+    } else {
+        # Process.MainWindowHandle can now point to the connections window.
+        $main.SetFocus()
+    }
     Activate-Control (Await { Find $main 'PageMenu' } 'Main navigation menu unavailable.')
     Activate-Control (Await { Windows | ForEach-Object { Find $_ 'MenuRegisteredActivity' } | Select-Object -First 1 } 'Registered activity menu unavailable.')
     $script:activity = Await { Windows | Where-Object { Find $_ 'RegisteredActivityService' } | Select-Object -First 1 } 'Registered activity window did not open.'
@@ -410,6 +415,24 @@ try {
         Click RefreshServices
         Select-Service $fullAlias
         $null = Await { (Read-Label EventStatus) -like '*事件流在线*' } 'Refreshed stream did not open.'
+        # Verify live cancellation separately from peer shutdown. Match the exact
+        # broker socket that sent the SSE request to this fixture's relay.
+        $streamCall = Trace $peer | Where-Object path -CEQ '/events/stream' | Select-Object -Last 1
+        $streamPort = $streamCall.semantic.client_port
+        function Stream-Connected {
+            [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpConnections() |
+                Where-Object { $_.State -eq 'Established' -and $_.LocalEndPoint.Port -eq $streamPort -and
+                    $_.RemoteEndPoint.ToString() -ceq $peer.relay }
+        }
+        Check ($streamPort -and (Stream-Connected)) 'No live broker subscription found.'
+        Click Close
+        $null = Await { !(Windows | Where-Object { Find $_ 'RegisteredActivityService' }) } 'Activity window still open.'
+        $null = Await { !(Stream-Connected) } 'The broker subscription outlived its window.'
+        Check ((Api $peer '/health').ok -and !$app.HasExited) 'Peer or desktop stopped during subscription cleanup.'
+        Pass 'Closing the activity window released its live SSE socket while the peer and app stayed online.'
+        Open-Activity -reuse
+        Select-Service $fullAlias
+        $null = Await { (Read-Label EventStatus) -like '*事件流在线*' } 'New activity window did not subscribe.'
         Fixture-Cli $peer @('daemon','stop') -lifecycle
         $peer.started = $false
         $null = Await { (Read-Label EventStatus) -like '*事件流已断开*' -or (Read-Label Status) -like '*离线*' } 'Stopped peer did not produce a visible stream or service interruption.'

@@ -300,6 +300,8 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, AttributeError):
                 semantic = "snippet-invalid"
         if mode == "pass" and self.path.split("?")[0] == "/events/stream":
+            if STATE.semantic_trace:
+                semantic = {"client_port": self.client_address[1]}
             STATE.record(method, self.path, len(body), digest, action, semantic)
             try:
                 self._tunnel_stream()

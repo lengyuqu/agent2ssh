@@ -234,7 +234,10 @@ Pass 'Host reuse preserves activation order and keyboard traversal follows the r
 $buttonCondition = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
 $close = (Ui $one).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition)
-Check ($null -ne $close) 'The moved tab lost its close button'
+foreach ($id in $one, $two, $three) {
+    $button = (Ui $id).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition)
+    Check ($button -and !$button.Current.IsOffscreen -and !$button.Current.BoundingRectangle.IsEmpty) "Missing native tab template or close button on $id"
+}
 $close.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 Invoke-Ui PrimaryButton
 Wait-Until { !(Visible $one) } 'Closing the moved group did not remove it'
