@@ -8,31 +8,29 @@ namespace Agent2SSHNative;
 
 internal enum TopologyAction { Locate, Prefill, Terminal }
 
-internal sealed record TopologySnapshot(DaemonClient Source, HostEntry[] Hosts, HostProxy[] Proxies,
-    TopologyGraph Graph, DateTimeOffset ReadAt, string[] RuntimeNotes)
+internal sealed record TopologySnapshot(DaemonClient Source, Guid? Instance, HostEntry[] Hosts, HostProxy[] Proxies,
+    ForwardRule[] Rules, TopologyGraph Graph, DateTimeOffset ReadAt, string[] RuntimeNotes)
 {
     internal static async Task<TopologySnapshot> Read(DaemonClient source, CancellationToken ct)
     {
-        await source.Verify(ct);
-        var health = source.Health(ct);
-        var hosts = source.Hosts(ct);
-        var proxies = source.Proxies(ct);
-        var rules = source.Forwards(ct);
+        var instance = await source.ReadTopologyInstance(ct);
+        var hosts = source.ReadTopologyRows<HostEntry>("hosts", instance, ct);
+        var proxies = source.ReadTopologyRows<HostProxy>("proxies", instance, ct);
+        var rules = source.ReadTopologyRows<ForwardRule>("forwards", instance, ct);
         var connections = RuntimeRead(source.Connections(ct), "连接状态读取失败", ct);
         var stats = source.Supports("forwards.stats")
             ? RuntimeRead(source.ForwardStats(ct), "隧道状态读取失败", ct)
             : Task.FromResult<(ForwardStatus[]?, string?)>((null, "当前 daemon 未提供隧道状态"));
-        await Task.WhenAll(health, hosts, proxies, rules, connections, stats);
-        await source.Verify(ct);
-        var service = await health;
-        if (service.Pid != source.Pid) throw new DaemonInstanceChangedException();
+        await Task.WhenAll(hosts, proxies, rules, connections, stats);
+        if (await source.ReadTopologyInstance(ct) != instance) throw new DaemonInstanceChangedException();
         var hostRows = await hosts;
         var proxyRows = await proxies;
         var (connectionRows, connectionNote) = await connections;
         var (statRows, statsNote) = await stats;
-        return new(source, hostRows, proxyRows,
-            TopologyModel.Build($"{source.Endpoint.Authority} · {service.Version} · PID {service.Pid}",
-                hostRows, proxyRows, await rules, connectionRows, statRows),
+        var ruleRows = await rules;
+        return new(source, instance, hostRows, proxyRows, ruleRows,
+            TopologyModel.Build($"{source.Endpoint.Authority} · {source.DaemonVersion} · PID {source.Pid}",
+                hostRows, proxyRows, ruleRows, connectionRows, statRows),
             DateTimeOffset.Now, new[] { connectionNote, statsNote }.OfType<string>().ToArray());
     }
 
@@ -67,7 +65,7 @@ public sealed partial class MainWindow
             topologyWindow = window;
         }
         topologyWindow.Activate();
-        _ = topologyWindow.Refresh();
+        _ = topologyWindow.Refresh(supersedeNavigation: true);
     }
 
     internal async Task<string> ApplyTopologyAction(DaemonClient source, TopologyHostBinding binding,

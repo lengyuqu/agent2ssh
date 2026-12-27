@@ -53,6 +53,9 @@ internal static class TopologyModel
     internal const double NodeWidth = 184, NodeHeight = 62;
     internal static readonly TopologyId DaemonId = new(TopologyKind.Daemon, "daemon");
 
+    internal static TopologyId EndpointId(ForwardRule rule) =>
+        new(TopologyKind.Endpoint, Address(rule.TargetHost, rule.TargetPort).ToLowerInvariant());
+
     internal static string Title(TopologyKind kind) => kind switch
     {
         TopologyKind.Daemon => "服务", TopologyKind.Host => "主机", TopologyKind.Proxy => "代理",
@@ -152,7 +155,7 @@ internal static class TopologyModel
             if (rule.Via is { Length: > 0 } via)
                 Reference(id, via, TopologyKind.Host, hostRows.Contains(via), TopologyRelation.TunnelVia,
                     "缺少隧道跳板", edges, issues);
-            var endpoint = new TopologyId(TopologyKind.Endpoint, Address(rule.TargetHost, rule.TargetPort).ToLowerInvariant());
+            var endpoint = EndpointId(rule);
             endpoints.TryAdd(endpoint, endpoint.Key);
             edges.Add(new(id, endpoint, TopologyRelation.TunnelTarget));
             var status = statusRows[rule.Id].SingleOrDefaultSafe();
