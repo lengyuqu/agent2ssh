@@ -289,6 +289,11 @@ public sealed partial class MainWindow
             var step = run.Steps[run.Next];
             var row = run.Plan.Rows[step.Row];
             if (run.Excluded.Contains(step.Row)) continue;
+            if (DirectoryMergeRecovery.IsFinalized(task.Items[run.Next]))
+            {
+                run.Completed++;
+                continue;
+            }
             string label = $"{task.Action} {run.Next + 1}/{run.Steps.Count} · {row.Relative}";
             ReportFileStatus(tab, label);
             job.ActiveDirectory = task.Items[run.Next] as TransferDirectory;
@@ -338,7 +343,12 @@ public sealed partial class MainWindow
                         dispatching = true;
                         file.BeginAttempt(file.Attempts > 0);
                         var condition = new DirectoryCopyCondition(row.Version, file.Replace ? row.OverwriteHash : null);
-                        await CopyFile(tab, api, job, file, label, condition);
+                        try { await CopyFile(tab, api, job, file, label, condition); }
+                        catch (Exception error)
+                        {
+                            DirectoryMergeRecovery.RecordCopyRejection(file, error);
+                            throw;
+                        }
                     }
                 });
                 run.Completed++;
@@ -382,11 +392,13 @@ public sealed partial class MainWindow
         string targetParent = WindowsTerminalFiles.Parent(upload, step.Destination);
         var targetListing = await CheckedMergeList(upload, targetParent, api, ct);
         RequireTransfer(tab, job);
-        if (!sourceListing.Entries.Any(entry => entry.Name == row.Entry.Name && entry.Kind == row.Entry.Kind))
+        var source = sourceListing.Entries.FirstOrDefault(entry => entry.Name == row.Entry.Name);
+        if (source?.Kind != row.Entry.Kind || (row.Entry.Directory && source.ModifiedUnix != row.Entry.ModifiedUnix))
             throw DirectoryMergePlan.Changed(row.Source);
         var target = targetListing.Entries.FirstOrDefault(entry => DirectoryMergePlan.Comparer(upload).Equals(entry.Name,
             upload ? step.Destination[(step.Destination.LastIndexOf('/') + 1)..] : Path.GetFileName(step.Destination)));
-        if (step.Expected == null ? target != null : target?.Kind != step.Expected.Kind || target?.Name != step.Expected.Name)
+        if (step.Expected == null ? target != null : target?.Kind != step.Expected.Kind || target?.Name != step.Expected.Name ||
+            (row.ReusesDirectory && target.ModifiedUnix != step.Expected.ModifiedUnix))
             throw DirectoryMergePlan.Changed(step.Destination);
         if (step.Choice == DirectoryMergeChoice.Overwrite)
         {
@@ -398,47 +410,21 @@ public sealed partial class MainWindow
         if (row.Entry.Regular)
         {
             var version = upload ? await Task.Run(() => DirectoryMergeLocal.Version(row.Source), ct) :
-                DirectoryMergePlan.Version(sourceListing.Entries.Single(entry => entry.Name == row.Entry.Name));
+                DirectoryMergePlan.Version(source);
             if (version != row.Version) throw DirectoryMergePlan.Changed(row.Source);
         }
     }
 
-    private static async Task InspectMergeReceipt(TerminalFileApi api, TransferFile file, CancellationToken ct)
-    {
-        var found = await api.LookupTransfer(file.Id, ct);
-        var receipt = found.Transfer;
-        if (receipt != null && (receipt.TransferId != file.Id || receipt.TerminalId != file.Binding.TerminalId ||
-            receipt.Host != file.Binding.Host || receipt.Operation.Path != file.RemotePath ||
-            receipt.Operation.LocalPath != file.LocalPath || receipt.Operation.Operation != (file.Upload ? "upload" : "download")))
-        {
-            file.State = TransferFileState.Unconfirmed;
-            file.Reason = "daemon 回执的目标绑定与原合并不一致";
-            return;
-        }
-        string? status = receipt?.Status ?? found.PreviousStatus;
-        switch (status)
-        {
-            case "succeeded":
-                file.Complete(0, receipt?.Bytes ?? file.KnownSize);
-                return;
-            case "failed":
-            case "paused":
-                file.State = file.ResumeCapable ? TransferFileState.Resumable : TransferFileState.Failed;
-                file.Reason = "daemon 已确认上次写入未完成";
-                return;
-            case null when !found.Unavailable && file.State != TransferFileState.Unconfirmed:
-                return;
-            default:
-                file.State = TransferFileState.Unconfirmed;
-                file.Reason = status is "running" or "active" ? "上次写入仍在进行，请稍后核对" : "无法确认上次写入";
-                return;
-        }
-    }
+    private static async Task InspectMergeReceipt(TerminalFileApi api, TransferFile file, CancellationToken ct) =>
+        DirectoryMergeRecovery.ApplyReceipt(file, await api.LookupTransfer(file.Id, ct));
 
     private async Task ReconcileDirectoryMerge(TransferTask task, TerminalFileApi api, CancellationToken ct)
     {
         foreach (var file in task.Files.Where(file => file.State == TransferFileState.Unconfirmed && file.Attempts > 0))
-            await InspectMergeReceipt(api, file, ct);
+        {
+            try { await InspectMergeReceipt(api, file, ct); }
+            catch (Exception error) { file.Reason = $"核对失败 · {error.Message}"; }
+        }
         if (!directoryMerges.TryGetValue(task, out var run)) return;
         foreach (int row in run.UnknownDirectories)
         {
@@ -446,11 +432,15 @@ public sealed partial class MainWindow
             if (index < 0 || task.Items[index] is not TransferDirectory directory) continue;
             var step = run.Steps[index];
             string parent = WindowsTerminalFiles.Parent(task.Upload, step.Destination);
-            var listing = await CheckedMergeList(task.Upload, parent, api, ct);
-            string name = task.Upload ? step.Destination[(step.Destination.LastIndexOf('/') + 1)..] : Path.GetFileName(step.Destination);
-            var entry = listing.Entries.FirstOrDefault(entry => DirectoryMergePlan.Comparer(task.Upload).Equals(entry.Name, name));
-            directory.Reason = entry == null ? "目标尚未出现，目录创建结果仍待确认" :
-                $"目前目标为{MergeKind(entry)}，目录创建结果仍待确认";
+            try
+            {
+                var listing = await CheckedMergeList(task.Upload, parent, api, ct);
+                string name = task.Upload ? step.Destination[(step.Destination.LastIndexOf('/') + 1)..] : Path.GetFileName(step.Destination);
+                var entry = listing.Entries.FirstOrDefault(entry => DirectoryMergePlan.Comparer(task.Upload).Equals(entry.Name, name));
+                directory.Reason = entry == null ? "目标尚未出现，目录创建结果仍待确认" :
+                    $"目前目标为{MergeKind(entry)}，目录创建结果仍待确认";
+            }
+            catch (Exception error) { directory.Reason = $"核对失败 · {error.Message}"; }
         }
     }
 }

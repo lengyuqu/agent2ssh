@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -207,4 +208,53 @@ internal static partial class DirectoryMergeLocal
 
     [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode)]
     private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, [Out] char[] path, uint length, uint flags);
+}
+
+internal static class DirectoryMergeRecovery
+{
+    internal static bool IsFinalized(TransferItem item) => item switch
+    {
+        TransferFile file => file.IsDone,
+        TransferDirectory directory => directory.IsCreated || directory.State == TransferDirectoryState.Skipped,
+        _ => false
+    };
+
+    internal static void RecordCopyRejection(TransferFile file, Exception error)
+    {
+        // These responses precede the copy worker. Every other attempt must have its
+        // outcome reconciled before the original id can be submitted again.
+        if (error is TerminalFileRateLimitException or DaemonApiException
+            { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.Locked })
+            file.Attempts--;
+    }
+
+    internal static void ApplyReceipt(TransferFile file, TerminalTransferLookup found)
+    {
+        if (file.IsDone) return;
+        var receipt = found.Transfer;
+        if (receipt != null && (receipt.TransferId != file.Id || receipt.TerminalId != file.Binding.TerminalId ||
+            receipt.Host != file.Binding.Host || receipt.Operation.Path != file.RemotePath ||
+            receipt.Operation.LocalPath != file.LocalPath || receipt.Operation.Operation != (file.Upload ? "upload" : "download")))
+        {
+            file.State = TransferFileState.Unconfirmed;
+            file.Reason = "daemon 回执的目标绑定与原合并不一致";
+            return;
+        }
+        string? status = receipt?.Status ?? found.PreviousStatus;
+        switch (status)
+        {
+            case "succeeded":
+                file.Complete(0, receipt?.Bytes ?? file.KnownSize);
+                return;
+            case "failed":
+            case "paused":
+                file.State = file.ResumeCapable ? TransferFileState.Resumable : TransferFileState.Failed;
+                file.Reason = "daemon 已确认上次写入未完成";
+                return;
+            default:
+                file.State = TransferFileState.Unconfirmed;
+                file.Reason = status is "running" or "active" ? "上次写入仍在进行，请稍后核对" : "无法确认上次写入";
+                return;
+        }
+    }
 }
