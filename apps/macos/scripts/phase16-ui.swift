@@ -129,6 +129,51 @@ case "peer-team", "peer-import", "peer-preview":
     _ = wait("remote-service-settings-content-team")
     _ = wait("config-export")
     _ = wait("config-import-choose")
+    if phase == "peer-import" {
+        let path = bundle.deletingLastPathComponent().appending(path: "m16-team.json").path
+        guard FileManager.default.fileExists(atPath: path) else { fail("Missing synthetic import") }
+        // The fixture app runs NSOpenPanel in a nested modal loop.
+        click(wait("config-import-choose"))
+        let open = until("fixture open panel") {
+            find { node in
+                attribute(node, kAXRoleAttribute) as? String == kAXButtonRole &&
+                    ["Open", "打开"].contains(attribute(node, kAXTitleAttribute) as? String ?? "")
+            }
+        }
+        // The file picker runs in a separate system process. Let the front
+        // window handle Go to Folder, then verify the path before accepting.
+        func pickerKey(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
+            foreground()
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+                event?.flags = flags
+                event?.post(tap: .cghidEventTap)
+            }
+            settleUI(0.35)
+        }
+        pickerKey(5, [.maskCommand, .maskShift])
+        let field = until("file picker location") {
+            find { node in
+                let role = attribute(node, kAXRoleAttribute) as? String
+                return (role == kAXTextFieldRole || role == kAXComboBoxRole)
+                    && attribute(node, kAXFocusedAttribute) as? Bool == true
+            }
+        }
+        guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, path as CFString) == .success,
+              readText(field) == path else { fail("Fixture path not accepted") }
+        settleUI(0.6)
+        pickerKey(36)
+        settleUI(0.7)
+        if byID("remote-team-import-target") == nil {
+            guard attribute(open, kAXEnabledAttribute) as? Bool == true else { fail("Open panel did not select the fixture") }
+            press(open)
+        }
+        _ = wait("remote-team-import-target")
+        _ = wait("config-import-add")
+        checkpoint("preview")
+        tap("config-import-confirm")
+        _ = wait("config-import-result")
+    }
 case "peer-template":
     tool("ssh_config_export")
     switchTo("配置模板")

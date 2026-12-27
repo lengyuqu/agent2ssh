@@ -147,6 +147,9 @@ def check(case, endpoints):
     host_files = [x.profile / "hosts.json" for x in (local, peer)]
     before = [f.read_bytes() for f in host_files]
     include = homes[1] / "config.d/agent2ssh.conf"
+    if case == "peer-import":
+        (root / "m16-team.json").write_text(json.dumps({"hosts": [
+            {"name": "import-marker", "host": "192.0.2.20", "port": 22, "user": "test"}]}))
     if case == "peer-limited":
         with (local.profile / "remotes.toml").open("a") as handle:
             handle.write(f'\n[[remotes]]\nalias = "restricted"\nurl = "{peer.url}"\ntoken = "{peer._token}"\n'
@@ -156,6 +159,13 @@ def check(case, endpoints):
     if case.startswith("auto-"):
         with automatic(root, local, case):
             yield
+    elif case == "peer-import":
+        def before_confirmation():
+            assert [f.read_bytes() for f in host_files] == before
+        with observe(root, [("preview", before_confirmation)]):
+            yield
+        assert [item["host"] for item in peer.request("/hosts") if item["name"] == "import-marker"] == ["192.0.2.20"]
+        print("PASS preview was read-only and import updated only the selected service")
     elif case == "peer-prompt":
         with prompts(root, local, peer):
             yield
@@ -187,7 +197,8 @@ def check(case, endpoints):
         print("PASS one registered shell for two terminal shortcuts")
     if not case.startswith("auto-"):
         assert host_files[0].read_bytes() == before[0]
-    assert host_files[1].read_bytes() == before[1]
+    if case != "peer-import":
+        assert host_files[1].read_bytes() == before[1]
     assert not local.request("/sessions") and not peer.request("/sessions")
     print("PASS verified profile and service isolation", case, flush=True)
 
