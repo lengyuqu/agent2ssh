@@ -2,6 +2,7 @@
 """Real native windows against private daemons, SSH endpoints and loopback WebDAV."""
 from contextlib import contextmanager
 import json
+import time
 from pathlib import Path
 import runpy
 
@@ -35,6 +36,28 @@ def setup(case, endpoints):
 def check(case, endpoints):
     local, _, peer, second = endpoints
     root = local.root.parent
+    if case in ("peer-upload", "peer-download", "peer-batch"):
+        client = local.root / "home/exchange"
+        server = second.files / "exchange"
+        client.mkdir()
+        server.mkdir()
+        source, destination = (client, server) if case == "peer-upload" else (server, client)
+        expected = {"first.bin": local.payload * 173, "second.bin": second.payload * 249}
+        for name, data in expected.items():
+            (source / name).write_bytes(data)
+
+        def unchanged():
+            assert not list(destination.iterdir()), "Preview wrote to disk"
+
+        def copied():
+            for _ in range(130):
+                if all((destination / name).is_file() and (destination / name).read_bytes() == data
+                       for name, data in expected.items()):
+                    assert set(path.name for path in destination.iterdir()) == expected.keys()
+                    print("PASS two distinct multi-chunk files matched byte for byte", case, flush=True)
+                    return
+                time.sleep(0.1)
+            raise AssertionError("Copy did not reach the selected endpoint")
     if case == "peer-topology-tunnel":
         peer.request("/forwards", {"host": "poc", "direction": "local", "bind_port": 0,
                                     "target_host": "127.0.0.1", "target_port": 8222})
@@ -43,7 +66,13 @@ def check(case, endpoints):
             handle.write(f'\n[[remotes]]\nalias = "restricted"\nurl = "{peer.url}"\ntoken = "{peer._token}"\n'
                          '[remotes.scope]\nallowed_hosts = ["poc"]\n')
     before = [(item.profile / "hosts.json").read_bytes() for item in (local, peer)]
-    if case == "peer-events":
+    if case in ("peer-upload", "peer-download"):
+        with M14["observe"](root, [("preview", unchanged), ("copied", copied)]):
+            yield
+    elif case == "peer-batch":
+        yield
+        unchanged()
+    elif case == "peer-events":
         def send_events():
             local.request("/gate/pause", {"reason": "broker-only"})
             peer.request("/gate/pause", {"reason": "selected-only"})

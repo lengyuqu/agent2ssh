@@ -27,7 +27,7 @@ func shell(_ label: String) {
 func reorderTabs(peer: Bool) {
     func open(_ name: String) {
         if peer { tap("remote-workflow-host-" + name) }
-        else { tap("host-row-" + name); key(36) }
+        else { tap("host-row-" + name); tap("open-terminal") }
     }
     open("poc-b")
     shell(peer ? "remote-beta" : "beta")
@@ -44,6 +44,84 @@ func reorderTabs(peer: Bool) {
     shell(peer ? "remote-beta" : "beta")
 }
 
+func selectRows(_ ids: [String]) {
+    let rows: [AXUIElement] = ids.map { id in
+        var row = wait(id)
+        for _ in 0..<8 {
+            if attribute(row, kAXRoleAttribute) as? String == kAXRowRole { return row }
+            guard let parent = attribute(row, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID()
+            else { break }
+            row = parent as! AXUIElement
+        }
+        fail("No file row for " + id)
+    }
+    guard let table = attribute(rows[0], kAXParentAttribute),
+          AXUIElementSetAttributeValue(table as! AXUIElement, kAXSelectedRowsAttribute as CFString, rows as CFArray) == .success
+    else { fail("Cannot select file rows") }
+    settleUI()
+}
+
+func files() {
+    let base = bundle.deletingLastPathComponent()
+    let upload = phase == "peer-upload"
+    tap("remote-workflow-host-poc-b")
+    shell("remote-beta")
+    if byID("file-local-path") == nil { tap("toggle-terminal-files") }
+    let paths = ["local": base.appendingPathComponent("local/home/exchange").path,
+                 "remote": base.appendingPathComponent("remote-beta/files/exchange").path]
+    for side in ["local", "remote"] {
+        setText("file-" + side + "-path", paths[side]!)
+        tap("file-" + side + "-go")
+    }
+    let names = ["first.bin", "second.bin"]
+    let source = upload ? "local" : "remote"
+    let ids = names.map { "file-" + source + "-entry-" + $0 }
+    selectRows(ids)
+    tap("file-shared-operations")
+    if phase == "peer-batch" {
+        tap("file-selected-remote-batch")
+        for (index, name) in names.enumerated() {
+            text("sftp-ordered-batch-path-" + String(index), is: paths["remote"]! + "/" + name)
+        }
+        _ = wait("sftp-ordered-batch-preview")
+        ensureAbsent("sftp-ordered-batch-confirm")
+        return
+    }
+    tap("file-parallel-toggle")
+    tap("file-shared-operations")
+    tap(upload ? "file-background-upload" : "file-background-download")
+    _ = wait("file-background-queue")
+    _ = wait("file-directory-preview")
+    checkpoint("preview")
+    tap("file-directory-confirm")
+    checkpoint("copied")
+    ensureAbsent("file-background-error")
+}
+
+func webdav() {
+    func begin() {
+        key(35, [.maskCommand, .maskShift])
+        setText("palette-search", "Sync now")
+        let item = wait("palette-row-tool:webdav-sync")
+        settleUI(0.4)
+        click(item)
+        gone("palette-search")
+        _ = wait("remote-service-settings-content-webdav")
+        settleUI(0.6)
+    }
+    begin()
+    if phase == "peer-dav" {
+        labeled("取消")
+        checkpoint("cancelled")
+        bringMainForward()
+        begin()
+    } else {
+        checkpoint("target-change")
+    }
+    labeled("上传备份")
+    _ = wait(phase == "peer-dav" ? "webdav-notice" : "webdav-error")
+}
+
 setbuf(stdout, nil)
 AXUIElementSetMessagingTimeout(app, 1.5)
 _ = wait("host-row-poc")
@@ -52,6 +130,15 @@ if phase != "tab-order" && phase != "peer-scope" { usePeer() }
 switch phase {
 case "tab-order", "peer-tab-order":
     reorderTabs(peer: phase.hasPrefix("peer-"))
+case "peer-upload", "peer-download", "peer-batch":
+    files()
+case "peer-dav", "peer-dav-changed":
+    webdav()
+case "peer-oneshot":
+    tool("resident_session_exec")
+    tap("remote-resident-one-shot")
+    text("remote-workflow-execution-source", is: "远程服务 · qa-peer")
+    _ = wait("exec-single-target")
 case "peer-overview":
     key(19, [.maskCommand, .maskControl])
     _ = wait("overview-value-hosts")
