@@ -84,6 +84,47 @@ struct IndependentFilePaneTests {
         #expect(model.browser.visible.isEmpty)
     }
 
+    @Test func appendedFilesKeepPhysicalPathsAndPlanVisibleNameConflicts() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directories = ["first", "second", "destination"].map { root.appending(path: $0) }
+        for directory in directories {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+        let first = directories[0].appending(path: "same.txt")
+        let second = directories[1].appending(path: "same.txt")
+        try Data("first".utf8).write(to: first)
+        try Data("second".utf8).write(to: second)
+
+        let pane = IndependentFilePaneModel(workspace: Workspace(), localPath: directories[0].path)
+        pane.synchronize()
+        try await independentFilesUntil { pane.currentLocation != nil }
+        let initialLocation = try #require(pane.currentLocation)
+        pane.typeFilter = .directories
+        #expect(pane.visibleEntries.isEmpty)
+        pane.typeFilter = .files
+        #expect(pane.visibleEntries.map(\.name) == ["same.txt"])
+        await pane.appendLocalFiles([first], at: initialLocation)
+        pane.navigate(to: directories[1].path)
+        try await independentFilesUntil { pane.currentLocation?.directory != initialLocation.directory && pane.currentLocation != nil }
+        await pane.appendLocalFiles([first, second], at: try #require(pane.currentLocation))
+        let roots = pane.appendedFiles
+        #expect(roots.map(\.path) == [first.path, second.path])
+
+        let destination = directories[2].path
+        let tree = try await DirectoryTransferPreview.buildTree(source: pane.directory, destination: destination,
+            side: .local, selected: roots.map(\.entry), targetNames: .init(local: false), sourceRoots: roots,
+            list: { _, path in try LocalFiles.list(path) }, fingerprint: { _, _ in "unused" })
+        let conflict = try #require(tree.conflicts.first)
+        #expect(tree.conflicts.count == 1)
+        #expect(conflict.sourcePath == second.path && conflict.duplicateSource == first.path)
+        #expect(conflict.options == [.skip, .keepBoth])
+        #expect(try tree.resolve([:]).steps.map(\.source) == [first.path])
+        let resolved = try tree.resolve([conflict.id: .keepBoth]).steps
+        #expect(resolved.map(\.source) == [first.path, second.path])
+        #expect(resolved.map(\.destination) == [destination + "/same.txt", destination + "/same (1).txt"])
+    }
+
     private func makeDirectory() throws -> URL {
         let parent = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
         let root = parent.appending(path: "a2s-file-pane-" + UUID().uuidString)
