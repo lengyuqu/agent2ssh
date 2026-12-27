@@ -32,7 +32,7 @@ LABEL = "m904-ui-snapshot"
 
 
 class Service:
-    def __init__(self, stack, root, label, app):
+    def __init__(self, stack, root, evidence, label, app):
         directory = root / label
         directory.mkdir(mode=0o700)
         self.profile = directory / "profile"
@@ -49,7 +49,7 @@ class Service:
         token_file.touch(mode=0o600)
         token_file.write_text(self.token)
         (self.profile / "hosts.json").write_text('{"hosts": [], "proxies": [], "groups": []}')
-        self.log = stack.enter_context((root.parent / f"{label}.log").open("wb"))
+        self.log = stack.enter_context((evidence / f"{label}.log").open("wb"))
         self.stack = stack
 
     def start(self):
@@ -300,12 +300,12 @@ def main():
     (options.evidence / "candidate.json").write_text(json.dumps(
         {"candidate": str(options.app), "old_peer": str(options.old_app), "api_only": options.api_only}, indent=2))
 
-    with tempfile.TemporaryDirectory(dir=options.evidence, prefix="profiles-") as path, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="a2s-m904-") as path, ExitStack() as stack:
         root = Path(path)
-        gateway = Service(stack, root, "gateway", options.app)
-        first = Service(stack, root, "first", options.app)
-        second = Service(stack, root, "second", options.app)
-        legacy = Service(stack, root, "legacy", options.old_app)
+        gateway = Service(stack, root, options.evidence, "gateway", options.app)
+        first = Service(stack, root, options.evidence, "first", options.app)
+        second = Service(stack, root, options.evidence, "second", options.app)
+        legacy = Service(stack, root, options.evidence, "legacy", options.old_app)
         scope_token = secrets.token_hex(32)
         (first.profile / "daemon_tokens.toml").write_text(f'''[[tokens]]
 name = "scoped"

@@ -6630,7 +6630,7 @@ fn webhook_settings_reply(config: &WebhookConfig, bound: bool) -> WebhookConfigV
 async fn get_webhook_config(
     State(_s): State<AppState>,
     Extension(_auth): Extension<AuthContext>,
-    headers: HeaderMap,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<WebhookConfigView>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let config = load_webhook_config().unwrap_or_default();
@@ -6652,7 +6652,7 @@ struct WebhookConfigPutBody {
 async fn set_webhook_config(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    headers: HeaderMap,
+    headers: axum::http::HeaderMap,
     Json(body): Json<WebhookConfigPutBody>,
 ) -> Result<Json<WebhookConfigView>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
