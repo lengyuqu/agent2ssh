@@ -111,6 +111,8 @@ func button(_ id: String) {
               (attribute(candidate, kAXEnabledAttribute) as? Bool) != false else { return nil }
         return candidate
     }
+    if id.hasPrefix("audit-quick-terminal-"),
+       AXUIElementPerformAction(element, kAXPressAction as CFString) == .success { return }
     click(element)
 }
 
@@ -164,6 +166,7 @@ func seen(_ marker: String, in element: AXUIElement) {
 }
 
 func selectAudit() {
+    if find("close-approval-overlay") != nil { button("close-approval-overlay") }
     if find("audit-list") == nil { button("page-audit") }
     let table = known("audit-list")
     let row = awaitValue("audit record " + recordID) {
