@@ -171,18 +171,33 @@ function Ready($window, [string]$id) {
     $node = Shown $window $id
     if ($node -and $node.Current.IsEnabled) { $node }
 }
-function Invoke-Node($node) { $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+function Wait-Pattern([scriptblock]$lookup, $pattern, [string]$message) {
+    # WinUI can rebuild the popup between two UIA lookups. Retain the ready
+    # pattern, then perform the single action outside the polling loop.
+    $result = @{}
+    Await {
+        $element = & $lookup
+        $value = $null
+        if ($element -and $element.TryGetCurrentPattern($pattern, [ref]$value)) {
+            $result.pattern = $value
+            return $true
+        }
+        return $false
+    } $message
+    return $result.pattern
+}
 function Click($window, [string]$id) {
-    Await { Ready $window $id } "Control $id did not become ready."
-    Invoke-Node (Ready $window $id)
+    $invoke = Wait-Pattern { Ready $window $id } ([Windows.Automation.InvokePattern]::Pattern) "Control $id did not become ready."
+    $invoke.Invoke()
 }
 function Popup([string]$id) {
     App-Windows | ForEach-Object { Ready $_ $id } | Select-Object -First 1
 }
 function Menu([string]$button, [string]$id) {
     Click $main $button
-    Await { Popup $id } "Menu item $id did not appear."
-    Invoke-Node (Popup $id)
+    $invoke = Wait-Pattern { Popup $id } ([Windows.Automation.InvokePattern]::Pattern) "Menu item $id did not appear."
+    $invoke.Invoke()
+    Await { !(Popup $id) } "Menu item $id did not close."
 }
 function Text($window, [string]$id) {
     $node = Ui $window $id
@@ -197,8 +212,8 @@ function Selected($window, [string]$id) {
 function Select-Filter([string]$alias) {
     $drop = (Ready $main TunnelHostFilter).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
     $drop.Expand()
-    Await { Popup "TunnelHostFilter:$alias" } "Missing host filter $alias."
-    (Popup "TunnelHostFilter:$alias").GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $choice = Wait-Pattern { Popup "TunnelHostFilter:$alias" } ([Windows.Automation.SelectionItemPattern]::Pattern) "Missing host filter $alias."
+    $choice.Select()
     if ($drop.Current.ExpandCollapseState -eq 'Expanded') { $drop.Collapse() }
 }
 function Open-Topology {
@@ -214,8 +229,8 @@ function Select-Node([string]$kind, [string]$id) {
     [void][B13TopologyWindow]::SetForegroundWindow([IntPtr]$topology.Current.NativeWindowHandle)
     (Ui $topology TopologySearch).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($id)
     $row = "TopologyRow-$($kind):$id"
-    Await { Ready $topology $row } "Topology row $row was absent."
-    (Ui $topology $row).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $choice = Wait-Pattern { Ready $topology $row } ([Windows.Automation.SelectionItemPattern]::Pattern) "Topology row $row was absent."
+    $choice.Select()
     Await { (Text $topology TopologyDetails).Contains("ID $id") } "Topology row $row did not become active."
 }
 function Count-Is([int]$visible, [int]$total) { (Text $main TunnelFilterCount) -ceq "可见 $visible / 共 $total 条" }
@@ -328,8 +343,21 @@ try {
     Check-TunnelRows @($first.id, $second.id, $cross.id) @($other.id)
     Check (@(Selected $main TunnelList).Count -eq 0) 'Read-only navigation unexpectedly selected mutable rules.'
     Menu TunnelBatch TunnelSelectAll
-    Await { @(Selected $main TunnelList).Count -eq 3 } 'Select all did not select the three visible rules.'
-    $selectedIds = @((Selected $main TunnelList) | ForEach-Object { $_.Current.AutomationId })
+    $observed = @{}
+    Await {
+        $observed.ids = @((Selected $main TunnelList) | ForEach-Object { $_.Current.AutomationId })
+        if ($observed.ids.Count -ne 3) { return $false }
+        foreach ($rule in $first, $second, $cross) {
+            $id = "TunnelRule-$($rule.id)"
+            $row = Shown $main $id
+            if ($id -cnotin $observed.ids -or !$row -or
+                !$row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+                return $false
+            }
+        }
+        return $true
+    } 'Select all did not select exactly the three visible rules.'
+    $selectedIds = $observed.ids
     foreach ($rule in $first, $second, $cross) {
         Check ("TunnelRule-$($rule.id)" -cin $selectedIds) "Visible rule $($rule.id) was absent from selection."
     }
@@ -352,13 +380,22 @@ try {
     # Fixture mutation via the direct daemon URL. Application requests are observed separately through the relay.
     $null = Api "/forwards/$($cross.id)" DELETE $null $health.instance_id
     $afterRemove = Fixture-State
-    if ($oldAction = Ready $topology TopologyOpenRelatedTunnels) { Invoke-Node $oldAction }
+    if ($oldAction = Ready $topology TopologyOpenRelatedTunnels) {
+        $oldAction.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
     Await { (Text $topology TopologyActionStatus) -like '*已变化*' } 'The stale endpoint selection was not refused.'
     Check (!(Shown $main TunnelTopologyScope)) 'The stale endpoint reopened the tunnel filter.'
     Assert-State '05-stale-endpoint-refused' $afterRemove @{ fixture_removed_rule = $cross.id }
     $null = Relay reset
 
     Click $topology TopologyRefresh
+    # A completed refresh deliberately drops selection after the rule set changes.
+    # Wait for that invalidation before selecting the surviving endpoint again.
+    Await {
+        !(Text $topology TopologyDetails).Contains("ID $endpoint") -and
+            (Text $topology TopologyStatus) -like '实时快照*' -and
+            @((Relay stats).requests | Where-Object path -ceq '/forwards').Count -gt 0
+    } 'Refresh did not invalidate the stale endpoint selection.'
     Select-Node Endpoint $endpoint
     Click $topology TopologyOpenRelatedTunnels
     Await { (Scope-Is 2) -and (Count-Is 2 3) } 'Refreshing and reselecting did not open the surviving rules.'
@@ -392,6 +429,8 @@ try {
 }
 catch {
     $failure = $_.Exception.Message
+    if ($observed) { Write-Host "Selection at failure: $($observed.ids -join ',')" }
+    Write-Host $_.ScriptStackTrace
     throw
 }
 finally {
