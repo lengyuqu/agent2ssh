@@ -110,8 +110,14 @@ struct RemoteWorkflowView: View {
     @State private var orderedSFTP = OrderedSFTPBatchWindowCoordinator()
     @State private var navigatingHosts = false
 
-    private enum Page { case terminal, tasks, sessions, tunnels, audit, approvals, management }
+    @State private var playbookRunID: UUID?
+    @State private var playbookRunScope: RemotePaletteScope?
+    @State private var playbookRunNavigation = UUID()
+    @State private var sessionDraftActive = false
+
+    private enum Page { case terminal, tasks, playbookRuns, sessions, containers, tunnels, audit, approvals, management }
     @State private var hostQuery = ""
+    @State private var connectionConfirmation: RemoteConnectionPlan?
     @AppStorage(HostSortOrder.remoteWorkflowDefaultsKey) private var hostSortOrder: HostSortOrder = .defaultOrder
     @FocusState private var searching: Bool
 
@@ -215,7 +221,8 @@ struct RemoteWorkflowView: View {
         switch page {
         case .terminal:
             return workspace.terminal == nil || workspace.selected != workspace.terminal?.host ? .hosts : .terminal
-        case .tasks: return .execute
+        case .tasks, .playbookRuns: return .execute
+        case .containers: return .containers
         case .sessions: return .residentSessions
         case .tunnels: return .tunnels
         case .audit: return .audit
@@ -271,10 +278,18 @@ struct RemoteWorkflowView: View {
     }
 
     private func navigatePalette(_ request: RemotePaletteRequest) {
-        guard workspace.isPresentedService, !navigationBlocked, !workspace.isCommandPaletteOpen,
+        guard workflow.active === workspace, !workflow.busy, !workflow.needsReselection,
+              workspace.isPresentedService, !navigationBlocked, !workspace.isCommandPaletteOpen,
               operationDetails == nil, !workspace.broadcastPresented, !workspace.remoteSnippetsPresented,
-              workspace.pendingSnippet == nil, ModuleNavigationInput.allowsNavigation(),
-              request.availability(in: workspace).isEnabled else { return }
+              workspace.pendingSnippet == nil, ModuleNavigationInput.allowsNavigation() else { return }
+        if let reason = request.availability(in: workspace).reason {
+            workspace.noteAction(reason)
+            return
+        }
+        if page == .sessions, sessionDraftActive {
+            workspace.noteAction(L("请先处理当前会话草稿，再使用命令面板导航。"))
+            return
+        }
 
         switch request.action {
         case .module(.hosts):
@@ -286,12 +301,19 @@ struct RemoteWorkflowView: View {
         case .host(.locate, let host):
             guard let route = host.route else { return }
             navigatingHosts = workspace.navigateToInspectedHost(host.alias, openTerminal: false, expectedRoute: route)
-        case .host(.execute, let host):
+        case .host(.execute, let host), .host(.backgroundTask, let host):
             let target = SingleTarget.host(host.alias)
             if let model = workspace.execution.model, model.mode == .single, model.singleTarget == target {
                 workspace.execution.showWindow()
             } else {
                 workspace.execution.launch(target: target)
+            }
+        case .host(.ping, let host):
+            if let model = workspace.execution.model, model.mode == .ping, model.pingSelection == [host.alias] {
+                workspace.execution.showWindow()
+            } else {
+                workspace.execution.launchForm(mode: .ping, host: nil)
+                workspace.execution.model?.setPingSelection([host.alias])
             }
         case .host(.files, let host):
             let target = IndependentFileHostTarget(workspace: workspace, alias: host.alias)
@@ -308,6 +330,32 @@ struct RemoteWorkflowView: View {
         case .tasks(let id):
             page = .tasks
             workspace.mcpTaskLocation = id.map { McpTaskLocation(id: $0, revision: request.scope.revision) }
+        case .transfers:
+            workspace.sharedFiles.openTransferHistory(workspace: workspace)
+        case .file(.properties, let host, let path) where RemotePaletteModel.canInspectProperties(host, in: workspace):
+            operationDetails = .file(host: host.alias, path: path)
+        case .file(.read, let host, let path):
+            binaryFiles.openFromPalette(host: host.alias, path: path, workspace: workspace)
+        case .file(let action, let host, let path):
+            let operation: OrderedSFTPAction?
+            switch action {
+            case .properties: operation = .stat
+            case .advanced: operation = .checksum
+            case .batch, .read: operation = nil
+            }
+            orderedSFTP.openFromPalette(workspace: workspace, host: host.alias, operation: operation, path: path)
+        case .playbooks(let section, let name):
+            workspace.playbooks.openFromPalette(section, name: name, scope: request.scope)
+        case .playbookRuns(let id):
+            playbookRunID = id
+            playbookRunScope = request.scope
+            playbookRunNavigation = UUID()
+            page = .playbookRuns
+        case .session(let target, _):
+            workspace.sessions.navigate(to: target, paletteScope: request.scope)
+            page = .sessions
+        case .containerRuntime:
+            page = .containers
         case .snippets:
             workspace.remoteSnippetsPresented = true
         case .snippet(let snippet, _):
@@ -407,8 +455,15 @@ struct RemoteWorkflowView: View {
             SharedTasksView(workspace: workspace, locateFromMCP: true)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("remote-workflow-task-list")
+        case .playbookRuns where workspace.supportsShared("playbooks.runs"):
+            BackgroundPlaybooksView(workspace: workspace, initialRun: playbookRunID, paletteScope: playbookRunScope)
+                .id(playbookRunNavigation)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("remote-palette-playbook-runs")
+        case .containers where workspace.supportsShared("containers.discover"):
+            RemoteServiceContainersView(workspace: workspace)
         case .sessions where workspace.remoteOperationsSupported:
-            SessionsView(workspace: workspace, layout: layout)
+            SessionsView(workspace: workspace, layout: layout) { sessionDraftActive = $0 }
         case .tunnels where workspace.remoteOperationsSupported:
             TunnelsView(workspace: workspace, layout: layout)
         case .audit where workspace.remoteOperationsSupported:
@@ -469,6 +524,11 @@ struct RemoteWorkflowView: View {
                     .focused($searching)
                     .accessibilityIdentifier("remote-workflow-host-search")
                 HostSortMenu(order: $hostSortOrder, identifier: "remote-workflow-host-sort")
+                Button(L("刷新连接状态"), systemImage: "arrow.clockwise") { workspace.refreshRemoteConnections() }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .disabled(!workspace.available || !workspace.isPresentedService)
+                    .help(L("刷新连接状态"))
+                    .accessibilityIdentifier("remote-workflow-connections-refresh")
             }
             .padding(6)
             if let summary = connectionState.summary {
@@ -476,6 +536,18 @@ struct RemoteWorkflowView: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
                     .accessibilityIdentifier("remote-workflow-host-status-summary")
+            }
+            if let issue = workspace.remoteConnectionControlIssue, issue != connectionState.summary {
+                Text(issue).font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .accessibilityIdentifier("remote-workflow-connection-controls-unavailable")
+            }
+            if let plan = connectionConfirmation {
+                RemoteConnectionConfirmation(plan: plan, cancel: { connectionConfirmation = nil }) {
+                    connectionConfirmation = nil
+                    workspace.submitRemoteConnection(plan)
+                }
+                .padding(.horizontal, 6)
             }
             ScrollViewReader { reader in
                 List(shownHosts) { host in
@@ -503,6 +575,14 @@ struct RemoteWorkflowView: View {
                             Text(connectionState.statuses[host.name]?.title ?? L("状态未知"))
                                 .font(.caption).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("remote-workflow-host-status-\(host.name)")
+                            RemoteConnectionControls(workspace: workspace, host: host,
+                                                     confirming: connectionConfirmation != nil) { plan in
+                                if plan.action.confirmationTitle == nil {
+                                    workspace.submitRemoteConnection(plan)
+                                } else {
+                                    connectionConfirmation = plan
+                                }
+                            }
                         }
                         Button(L("打开文件管理"), systemImage: "folder") {
                             workspace.fileBrowser.open(workspace, target: filesTarget)
@@ -513,6 +593,8 @@ struct RemoteWorkflowView: View {
                         .disabled(workflow.busy)
                         .accessibilityIdentifier("remote-host-open-files-\(host.name)")
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("remote-workflow-host-row-\(host.name)")
                     .id(host.name)
                 }
                 .onChange(of: workspace.hostReveal) { _, request in
@@ -532,6 +614,8 @@ struct RemoteWorkflowView: View {
             }
         }
         .frame(width: 205)
+        .onChange(of: workspace.instanceToken) { _, _ in connectionConfirmation = nil }
+        .onDisappear { connectionConfirmation = nil }
     }
 
     @ViewBuilder private var terminal: some View {

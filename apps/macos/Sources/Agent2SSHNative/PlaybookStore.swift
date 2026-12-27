@@ -76,6 +76,7 @@ final class PlaybookStore {
     private(set) var listFailed = false
     var searchText = ""
     var tagFilter: String?
+    var paletteFocus: PlaybookPaletteFocus?
 
     var tags: [String] {
         Array(Set(documents.flatMap(\.tags))).sorted()
@@ -369,6 +370,25 @@ final class PlaybookStore {
             return false
         }
         load(document)
+        return true
+    }
+
+    func applyPaletteNavigation(_ section: RemotePaletteRequest.PlaybookSection, name: String?) -> Bool {
+        guard !busy, !running, !dryRunning, pending == nil, runPlan == nil else { return false }
+        if let name {
+            if hasDraftToDiscard {
+                guard loadedName == name else { return false }
+            } else {
+                guard select(name: name) else { return false }
+            }
+            if !visibleDocuments.contains(where: { $0.name == name }) {
+                searchText = ""
+                tagFilter = nil
+            }
+        } else if section == .edit, draft == nil {
+            guard createNew() else { return false }
+        }
+        paletteFocus = PlaybookPaletteFocus(section: section)
         return true
     }
 
@@ -1665,4 +1685,10 @@ extension JSONValue {
             return "o{\(pairs.joined(separator: ","))}"
         }
     }
+}
+
+
+struct PlaybookPaletteFocus: Equatable {
+    let id = UUID()
+    let section: RemotePaletteRequest.PlaybookSection
 }

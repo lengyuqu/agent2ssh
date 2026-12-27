@@ -57,6 +57,7 @@ final class PlaybooksWindowController: NSWindowController, NSWindowDelegate {
 final class PlaybooksCoordinator {
     private weak var workspace: Workspace?
     private var controller: PlaybooksWindowController?
+    private var paletteTask: Task<Void, Never>?
     private(set) var store: PlaybookStore?
 
     init() {}
@@ -99,6 +100,44 @@ final class PlaybooksCoordinator {
         showWindow()
     }
 
+    func openFromPalette(_ section: RemotePaletteRequest.PlaybookSection, name: String?, scope: RemotePaletteScope) {
+        guard let workspace, scope.matches(workspace),
+              RemotePaletteModel.availability(of: .playbooks(section, name: name), in: workspace).isEnabled else { return }
+        if store == nil {
+            let created = PlaybookStore()
+            created.bind(workspace, revision: scope.revision, canWrite: workspace.canWritePlaybooks)
+            created.attachWorkRecovery(workspace.workRecovery)
+            store = created
+        }
+        guard let store else { return }
+        paletteTask?.cancel()
+        let sourceWindow = NSApp.keyWindow
+        paletteTask = Task { [weak self, weak workspace, weak store, weak sourceWindow] in
+            guard let self, let workspace, let store else { return }
+            while store.loading, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(30)) }
+            guard !Task.isCancelled, scope.matches(workspace) else { return }
+            if name.map({ wanted in !store.documents.contains(where: { $0.name == wanted }) })
+                ?? store.documents.isEmpty {
+                await store.reload()
+            }
+            guard !Task.isCancelled, scope.matches(workspace),
+                  RemotePaletteModel.availability(of: .playbooks(section, name: name), in: workspace).isEnabled,
+                  NSApp.keyWindow === sourceWindow, ModuleNavigationInput.allowsNavigation(),
+                  !NativeKeyboardInput.hasMarkedText(controller?.window?.firstResponder),
+                  controller?.window?.attachedSheet == nil,
+                  controller?.window?.childWindows?.contains(where: \.isVisible) != true else { return }
+            if let name, !store.documents.contains(where: { $0.name == name }) {
+                workspace.noteAction(store.listError ?? L("当前服务找不到该剧本。"))
+                return
+            }
+            guard store.applyPaletteNavigation(section, name: name) else {
+                workspace.noteAction(L("请先处理当前剧本草稿，再使用命令面板导航。"))
+                return
+            }
+            showWindow()
+        }
+    }
+
     func restore(_ record: WorkRecoveryRecord, show: Bool) -> Bool {
         guard let workspace, case .playbook(let draft) = record.payload else { return false }
         if store == nil {
@@ -138,6 +177,7 @@ final class PlaybooksCoordinator {
 
     func playbooksWindowClosed(_ closed: PlaybooksWindowController) {
         guard controller === closed else { return }
+        paletteTask?.cancel()
         controller = nil
     }
 }
@@ -450,16 +490,22 @@ private struct PlaybookDetailPane: View {
 
     var body: some View {
         if let draft = store.draft {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    header(draft)
-                    if !store.canWrite { readOnlyBanner }
-                    metadata(draft).disabled(store.busy)
-                    editor(draft).disabled(store.busy)
-                    PlaybookPreviewSection(store: store)
-                    PlaybookRunSection(workspace: workspace, store: store)
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        header(draft).id(RemotePaletteRequest.PlaybookSection.edit)
+                        if !store.canWrite { readOnlyBanner }
+                        metadata(draft).disabled(store.busy)
+                        editor(draft).disabled(store.busy)
+                        PlaybookPreviewSection(store: store).id(RemotePaletteRequest.PlaybookSection.preview)
+                        PlaybookRunSection(workspace: workspace, store: store).id(RemotePaletteRequest.PlaybookSection.run)
+                    }
+                    .padding(16)
                 }
-                .padding(16)
+                .onChange(of: store.paletteFocus, initial: true) { _, focus in
+                    guard let focus, focus.section != .list else { return }
+                    reader.scrollTo(focus.section, anchor: .top)
+                }
             }
             .accessibilityIdentifier("playbook-detail")
         } else {

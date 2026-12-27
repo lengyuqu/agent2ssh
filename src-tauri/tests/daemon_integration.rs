@@ -5883,9 +5883,21 @@ async fn daemon_honors_configured_listen_address_end_to_end() {
 
 // ── The guide's action-string list vs the daemon's ──────────────────────────
 
+#[test]
+fn connection_action_names_follow_the_policy_mapping() {
+    let source = include_str!("../src/bin/agent2ssh-daemon.rs");
+    let changed = source.replace(
+        r#"Self::Disconnect => "disconnect""#,
+        r#"Self::Disconnect => "release-test""#,
+    );
+    let actions = fixed_action_strings(&changed);
+    assert!(actions.contains("release-test"));
+    assert!(!actions.contains("disconnect"));
+}
+
 /// Action strings in `agent2ssh-daemon.rs`: every string literal handed to
 /// `check_daemon_scope` as its fourth argument, plus the `RESIDENT_*_COMMAND`
-/// constants.
+/// constants and the policy commands selected by `ConnectionAction`.
 ///
 /// The constants are in the set because those two reach the same check through
 /// `preflight_guarded_request` → `authorize_command_with_approval`
@@ -5915,6 +5927,25 @@ fn fixed_action_strings(source: &str) -> BTreeSet<String> {
     }
 
     let mut actions: BTreeSet<String> = consts.values().cloned().collect();
+    // The three connection handlers share one preflight. Derive its policy
+    // strings from the match arms, including future actions.
+    let control = item_body_of(source, "control_connection").expect("connection preflight");
+    assert!(control.contains("action.policy_command()"));
+    let (_, mapping) = source
+        .split_once("fn policy_command")
+        .expect("connection actions");
+    let open = opening_brace(mapping).expect("start of connection actions");
+    let close = closing_brace(mapping, open).expect("end of connection actions");
+    for arm in mapping[open..close].lines() {
+        if let Some((_, value)) = arm.split_once("=>") {
+            let literal = value.trim().trim_end_matches(',').trim();
+            let command = literal
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .expect("update fixed_action_strings for a nonliteral connection action");
+            actions.insert(command.to_owned());
+        }
+    }
     let call = "check_daemon_scope";
     let mut search = 0usize;
     while let Some(relative) = source[search..].find(call) {

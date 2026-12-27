@@ -100,10 +100,13 @@ struct SharedJobsView: View {
     }
 }
 
-private struct BackgroundPlaybooksView: View {
+struct BackgroundPlaybooksView: View {
     let workspace: Workspace
+    var initialRun: UUID? = nil
+    var paletteScope: RemotePaletteScope? = nil
     @State private var rows: [BackgroundPlaybookSummary] = []
     @State private var selected: UUID?
+    @State private var followInitial = true
     @State private var detail: BackgroundPlaybookRun?
     @State private var error: String?
 
@@ -111,14 +114,22 @@ private struct BackgroundPlaybooksView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L("剧本运行")).font(.headline)
             if let error { Text(error).font(.caption).foregroundStyle(.orange) }
-            List(rows, selection: $selected) { row in
+            List(rows, selection: Binding(get: { selected }, set: {
+                followInitial = false
+                selected = $0
+                detail = nil
+            })) { row in
                 VStack(alignment: .leading) {
                     Text(row.playbook).fontWeight(.medium)
                     Text(row.host + " · " + (row.finished ? L("已结束") : L("运行中"))).font(.caption)
-                }.tag(row.id)
+                }
+                .accessibilityIdentifier("playbook-run-row-\(row.id.uuidString.lowercased())")
+                .tag(row.id)
             }
+            .accessibilityIdentifier("playbook-run-history")
             if let detail {
                 Text(detail.runId.uuidString).font(.caption2.monospaced()).textSelection(.enabled)
+                    .accessibilityIdentifier("playbook-run-history-id")
                 ScrollView {
                     VStack(alignment: .leading) {
                         if let result = detail.outcome?.result { PlaybookRunResultView(result: result) }
@@ -139,17 +150,25 @@ private struct BackgroundPlaybooksView: View {
             let revision = workspace.hostRevision
             rows = []
             selected = nil
-            while !Task.isCancelled && workspace.hasSharedCapability("playbooks.runs") {
+            detail = nil
+            guard paletteScope?.matches(workspace) != false else {
+                error = L("导航来源已变化，请重新选择。")
+                return
+            }
+            while !Task.isCancelled && workspace.supportsShared("playbooks.runs")
+                && paletteScope?.matches(workspace) != false {
                 do {
                     let list = try await workspace.sharedGet(BackgroundPlaybookList.self, "/playbooks/runs",
                         capability: "playbooks.runs", revision: revision)
-                    guard !Task.isCancelled, revision == workspace.hostRevision else { return }
+                    guard !Task.isCancelled, revision == workspace.hostRevision,
+                          paletteScope?.matches(workspace) != false else { return }
                     rows = list.runs
-                    if let id = selected {
+                    if let id = followInitial ? initialRun : selected {
                         let snapshot = try await workspace.sharedGet(BackgroundPlaybookRun.self, "/playbooks/runs/" + id.uuidString,
                             capability: "playbooks.runs", revision: revision)
-                        guard !Task.isCancelled, revision == workspace.hostRevision else { return }
-                        if selected == id { detail = snapshot }
+                        guard !Task.isCancelled, revision == workspace.hostRevision,
+                              paletteScope?.matches(workspace) != false else { return }
+                        if (followInitial ? initialRun : selected) == id, snapshot.runId == id { detail = snapshot }
                     }
                     error = nil
                 } catch {
@@ -159,7 +178,6 @@ private struct BackgroundPlaybooksView: View {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
-        .onChange(of: selected) { _, _ in detail = nil }
     }
 }
 

@@ -38,6 +38,113 @@ fn response(reply: Response, status: u16) -> Value {
     reply.json().unwrap()
 }
 
+#[cfg(unix)]
+#[test]
+fn managed_key_inventory_and_delete_agree_on_service_paths() {
+    use std::os::unix::fs::symlink;
+
+    let daemon = TestDaemon::start("managed-key-references");
+    let key = response(
+        admin(&daemon, "POST", "/keys/generate", json!({"name":"fixture"})),
+        200,
+    );
+    let private = std::path::Path::new(key["private_path"].as_str().unwrap());
+    let other_dir = daemon.dir.join("other");
+    fs::create_dir(&other_dir).unwrap();
+    let same_basename = other_dir.join("fixture");
+    fs::copy(private, &same_basename).unwrap();
+    let link = daemon.dir.join("key-link");
+    symlink(private, &link).unwrap();
+
+    // Start from the daemon's home while keeping all files in its fixture dir.
+    let home = dirs::home_dir().expect("test runner home");
+    let tilde = format!(
+        "~/{}{}",
+        "../".repeat(home.ancestors().count() - 1),
+        private.strip_prefix("/").unwrap().display()
+    );
+    let canary = "synthetic-fixture-passphrase";
+    let make_host = |alias: &str, path: &str| {
+        response(
+            admin(
+                &daemon,
+                "PUT",
+                "/hosts",
+                json!({"intent":"create","host":{"name":alias,"host":"127.0.0.1","key_path":path}}),
+            ),
+            200,
+        )
+    };
+    make_host("symlink-host", link.to_str().unwrap());
+    let original = make_host("tilde-host", &tilde);
+    make_host("different-directory", same_basename.to_str().unwrap());
+    response(
+        admin(
+            &daemon,
+            "PUT",
+            "/passphrase-cache/tilde-host",
+            json!({"passphrase":canary}),
+        ),
+        200,
+    );
+
+    let inventory = || response(admin(&daemon, "GET", "/keys", Value::Null), 200);
+    let first = inventory();
+    assert_eq!(
+        first[0]["host_references"],
+        json!([
+            {"alias":"symlink-host","key_path":link},
+            {"alias":"tilde-host","key_path":tilde}
+        ])
+    );
+    assert!(!first.to_string().contains(canary));
+    assert!(!first.to_string().contains("BEGIN OPENSSH PRIVATE KEY"));
+    let scoped = "fixture-observer";
+    fs::write(
+        daemon.dir.join("daemon_tokens.toml"),
+        format!("[[tokens]]\ntoken = \"{scoped}\"\n[tokens.scope]\nallowed_hosts = [\"different-directory\"]\n"),
+    )
+    .unwrap();
+    let denied = response(
+        request(&daemon, "GET", "/keys", Some(scoped), Value::Null),
+        403,
+    );
+    assert!(denied["error"]
+        .as_str()
+        .unwrap()
+        .contains("unrestricted admin"));
+    assert!(!denied.to_string().contains("symlink-host"));
+    assert!(!denied.to_string().contains("tilde-host"));
+
+    let delete = || admin(&daemon, "DELETE", "/keys/by-name/fixture", Value::Null);
+    assert!(response(delete(), 409)["error"]
+        .as_str()
+        .unwrap()
+        .contains("referenced by symlink-host, tilde-host"));
+
+    fs::remove_file(&link).unwrap();
+    symlink(&same_basename, &link).unwrap();
+    assert_eq!(
+        inventory()[0]["host_references"],
+        json!([{"alias":"tilde-host","key_path":tilde}])
+    );
+    let mut updated = original.clone();
+    updated["key_path"] = json!(same_basename);
+    response(
+        admin(
+            &daemon,
+            "PUT",
+            "/hosts",
+            json!({"intent":"update","original_name":"tilde-host","expected":original,"host":updated}),
+        ),
+        200,
+    );
+    assert_eq!(inventory()[0]["host_references"], json!([]));
+    assert_eq!(response(delete(), 200), json!({"removed":true}));
+    assert_eq!(inventory(), json!([]));
+    assert!(same_basename.is_file());
+}
+
 #[test]
 fn managed_inventory_uses_public_metadata_and_never_overwrites_a_destination() {
     let daemon = TestDaemon::start("managed-keys");

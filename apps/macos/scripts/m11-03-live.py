@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 
 TOOL = Path(__file__).with_name("native-local-upgrade.py").resolve()
+RELEASE_VERIFY = TOOL.with_name("m14-06-verify.py")
 SPEC = importlib.util.spec_from_file_location("native_upgrade", TOOL)
 UPGRADE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(UPGRADE)
@@ -91,7 +92,11 @@ def invoke(action, common, candidate_args, env, *, reason=None):
     args = [action, *common]
     if action in ("preflight", "backup", "swap"):
         args.extend(candidate_args)
-    completed = subprocess.run([sys.executable, "-B", TOOL, *args], env=env,
+    return invoke_report(TOOL, args, env, reason=reason)
+
+
+def invoke_report(tool, args, env, *, reason=None):
+    completed = subprocess.run([sys.executable, "-B", tool, *args], env=env,
                                capture_output=True, text=True, timeout=120)
     assert not completed.stderr, completed.stderr
     assert TOKEN not in completed.stdout, "token disclosed in report"
@@ -103,14 +108,36 @@ def invoke(action, common, candidate_args, env, *, reason=None):
     return report
 
 
+def fixture_interpreter():
+    framework_executable = Path(sys.base_prefix) / "Resources/Python.app/Contents/MacOS/Python"
+    return framework_executable if framework_executable.is_file() else Path(sys.executable).resolve()
+
+
+def verify_gui_guard(root, installed, common, candidate_args, env):
+    fixture_app = root / "RunningMainExecutable.app"
+    UPGRADE.copy_tree(installed, fixture_app)
+    executable = fixture_app / UPGRADE.EXECUTABLE
+    executable.unlink()
+    shutil.copy2(fixture_interpreter(), executable)
+    fixture_args = ["--installed", str(fixture_app), *common[2:]]
+    mapping = UPGRADE.bundle(fixture_app)
+    # Hold the bundle's main executable inode with Python without starting an AppKit GUI.
+    with fixture_process([executable, "-I", "-B", "-c", "import time; time.sleep(60)"], env) as process:
+        wait_for(lambda: any(row["pid"] == process.pid
+                             for row in UPGRADE.matching_processes(fixture_app, [mapping])))
+        reason = f"Agent2SSHNative PID {process.pid} still maps the installed bundle"
+        invoke("preflight", fixture_args, candidate_args, env, reason=reason)
+        invoke("backup", fixture_args, candidate_args, env, reason=reason)
+        assert process.poll() is None
+    print("PASS running main executable blocks preflight and backup without a quit or signal", flush=True)
+
+
 def verify_activity(root, installed, common, candidate_args, profile, env):
     fixture_app = root / "Activity.app"
     UPGRADE.copy_tree(installed, fixture_app)
     fixture_binary = fixture_app / UPGRADE.DAEMON
     fixture_binary.unlink()
-    framework_executable = Path(sys.base_prefix) / "Resources/Python.app/Contents/MacOS/Python"
-    interpreter = framework_executable if framework_executable.is_file() else Path(sys.executable).resolve()
-    shutil.copy2(interpreter, fixture_binary)
+    shutil.copy2(fixture_interpreter(), fixture_binary)
     fixture_args = list(common)
     fixture_args[fixture_args.index("--installed") + 1] = str(fixture_app)
     pid_file, token_file = profile / "daemon.pid", profile / "daemon.token"
@@ -172,7 +199,11 @@ def verify_activity(root, installed, common, candidate_args, profile, env):
     print("PASS legacy PID, process and activity evidence; live, missing PID, config and malformed activity refusal", flush=True)
 
 
-def verify_transactions(root, installed, common, candidate_args, snapshot, profile, env):
+def verify_transactions(root, installed, common, candidate_args, snapshot, profile, env, release_args):
+    def verify_release(*, expected="candidate", state="offline", reason=None, extra=()):
+        return invoke_report(RELEASE_VERIFY, [*common, *release_args, "--expected", expected,
+                                             "--daemon-state", state, *extra], env, reason=reason)
+
     marker = profile / "test-config.json"
     marker.write_text('{"fixture":"original"}\n')
     (profile / "linked-marker").symlink_to(marker.name)
@@ -234,9 +265,32 @@ def verify_transactions(root, installed, common, candidate_args, snapshot, profi
         old_processes = [row for row in result["daemon"]["mapped_processes"] if row["pid"] == client.pid]
         assert old_processes and not old_processes[0]["matches_installed"], result
         assert any("still maps" in warning for warning in result["warnings"]), result
+        if release_args:
+            release = verify_release()
+            assert release["installed_source_verified"] and release["backup"]["previous_app_sha256"] == current["sha256"]
+            assert release["daemon"]["mapped_processes"] == result["daemon"]["mapped_processes"], release
+            verify_release(extra=("--require-gui",), reason="expected one GUI process")
+            verify_release(state="matched", reason="daemon state is offline")
         assert client.poll() is None
     assert UPGRADE.bundle(installed)["sha256"] == candidate["sha256"]
     print("PASS candidate swap and old MCP inode detected without stopping the fixture client", flush=True)
+
+    if release_args:
+        previous_app = snapshot / UPGRADE.SNAPSHOT_APP / "Contents/Resources"
+        unexpected = previous_app / "m14-06-unexpected"
+        unexpected.write_text("candidate data outside the recorded snapshot\n")
+        verify_release(reason="previous app backup differs")
+        unexpected.unlink()
+        (saved_profile / marker.name).write_text("damaged snapshot\n")
+        verify_release(reason="profile backup differs")
+        (saved_profile / marker.name).write_bytes(original)
+        verify_release(extra=("--source-revision", "0" * 40), reason="package build-info differs")
+        wrong_manifest = root / "wrong-build-info.json"
+        manifest = json.loads(Path(release_args[1]).read_bytes())
+        manifest["binary_sha256"][UPGRADE.DAEMON] = "0" * 64
+        wrong_manifest.write_text(json.dumps(manifest))
+        verify_release(extra=("--build-info", str(wrong_manifest)), reason="package build-info differs")
+        print("PASS package source, all executable hashes and both actual backup copies checked", flush=True)
 
     endpoint = UPGRADE.address(env["AGENT2SSH_DAEMON_ADDR"])
     with fixture_process([installed / UPGRADE.DAEMON], env) as daemon:
@@ -249,6 +303,9 @@ def verify_transactions(root, installed, common, candidate_args, snapshot, profi
         result = invoke("verify", common, candidate_args, env)
         assert result["daemon"]["state"] == "matched" and result["daemon"]["recorded_pid"] == daemon.pid, result
         assert len(result["daemon"]["activity"]) == 8 and not any(result["daemon"]["activity"].values()), result
+        if release_args:
+            release = verify_release(state="matched")
+            assert release["daemon"]["health"]["pid"] == daemon.pid and not release["daemon"]["activity_errors"]
         invoke("rollback", common, candidate_args, env, reason="still maps the installed bundle")
     print("PASS actual staged daemon PID, port, profile and current activity API; running daemon prevents rollback", flush=True)
 
@@ -259,6 +316,9 @@ def verify_transactions(root, installed, common, candidate_args, snapshot, profi
     assert marker.read_bytes() == before and (saved_profile / marker.name).read_bytes() == original
     invoke("rollback", common, candidate_args, env)
     assert invoke("verify", common, candidate_args, env)["installed_revision"] == "previous"
+    if release_args:
+        verify_release(expected="previous")
+        verify_release(reason="installed revision is previous, expected candidate")
     assert UPGRADE.bundle(installed)["sha256"] == current["sha256"]
     print("PASS explicit rollback restores old app and keeps both current profile and its private snapshot", flush=True)
 
@@ -270,9 +330,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--baseline", type=Path, help="compare against a previously built native package")
+    parser.add_argument("--preserve-baseline", action="store_true", help="exercise rollback to the exact signed baseline")
+    parser.add_argument("--build-info", type=Path, help="also exercise M14 acceptance with package-local.py build-info.json")
+    parser.add_argument("--source-revision", help="the accepted Git revision, required with --build-info")
     args = parser.parse_args()
     if not __debug__ or sys.platform != "darwin":
         parser.error("requires macOS and enabled assertions")
+    if bool(args.build_info) != bool(args.source_revision):
+        parser.error("--build-info and --source-revision must be supplied together")
+    if args.preserve_baseline and not args.baseline:
+        parser.error("--preserve-baseline requires an explicit --baseline")
+    release_args = (["--build-info", str(args.build_info.resolve(strict=True)), "--source-revision", args.source_revision]
+                    if args.build_info else [])
     candidate = args.app.resolve(strict=True)
     baseline = (args.baseline or args.app).resolve(strict=True)
     with (candidate / "Contents/Info.plist").open("rb") as handle:
@@ -284,11 +353,12 @@ def main():
             item.mkdir(mode=0o700)
         installed = apps / "Agent2SSH Native.app"
         UPGRADE.copy_tree(baseline, installed)
-        (installed / UPGRADE.INSTALLER).unlink(missing_ok=True)
-        installed_info = installed / "Contents/Info.plist"
-        installed_metadata = plistlib.loads(installed_info.read_bytes())
-        installed_metadata.pop("NativeUpdateChannel", None)
-        installed_info.write_bytes(plistlib.dumps(installed_metadata))
+        if not args.preserve_baseline:
+            (installed / UPGRADE.INSTALLER).unlink(missing_ok=True)
+            installed_info = installed / "Contents/Info.plist"
+            installed_metadata = plistlib.loads(installed_info.read_bytes())
+            installed_metadata.pop("NativeUpdateChannel", None)
+            installed_info.write_bytes(plistlib.dumps(installed_metadata))
         snapshot = backups / "snapshot"
         with available_listener() as available:
             address = f"127.0.0.1:{available.getsockname()[1]}"
@@ -299,8 +369,13 @@ def main():
         env = {key: value for key, value in os.environ.items() if not key.startswith("AGENT2SSH_")}
         env.update(HOME=str(home), AGENT2SSH_CONFIG_DIR=str(profile), AGENT2SSH_DAEMON_ADDR=address,
                    AGENT2SSH_QUIET="1")
+        verify_gui_guard(root, installed, common, candidate_args, env)
         verify_activity(root, installed, common, candidate_args, profile, env)
-        verify_transactions(root, installed, common, candidate_args, snapshot, profile, env)
+        verify_transactions(root, installed, common, candidate_args, snapshot, profile, env, release_args)
+        if args.preserve_baseline:
+            assert UPGRADE.tree_digest(installed)["sha256"] == UPGRADE.tree_digest(baseline)["sha256"]
+            UPGRADE.command("/usr/bin/codesign", "--verify", "--deep", "--strict", installed)
+            print("PASS rollback exactly restored the signed baseline package", flush=True)
 
 
 if __name__ == "__main__":

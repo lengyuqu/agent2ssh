@@ -58,12 +58,15 @@ struct ConfigSyncSettingsView: View {
                 case .templates: TemplateSectionView(store: workspace.configSync)
                 case .transport: TransportSectionView(store: workspace.configSync)
                 case .sshSync: SshSyncSectionView(store: workspace.configSync)
-                case .webdav: WebDAVSyncView(store: workspace.webdav)
+                case .webdav: WebDAVSyncView(workspace: workspace)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(.background)
+        .onChange(of: workspace.webdav.pendingConfirmation?.id, initial: true) { _, confirmation in
+            if confirmation != nil, workspace.isPresentedService { section = .webdav }
+        }
         .task(id: workspace.instanceToken) {
             await workspace.configSync.loadIfNeeded()
             await workspace.webdav.loadIfNeeded()

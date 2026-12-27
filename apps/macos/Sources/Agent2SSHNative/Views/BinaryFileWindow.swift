@@ -7,6 +7,26 @@ final class BinaryFileWindowCoordinator {
     private var model: BinaryFileModel?
     private weak var workspace: Workspace?
 
+    func openFromPalette(host: String, path: String?, workspace: Workspace) {
+        if let model, self.workspace === workspace,
+           controller?.window?.isVisible == true || model.busy || model.uncertain != nil {
+            let sameTarget = model.entry == .read && model.host == host
+                && (path == nil || model.path.utf8.elementsEqual((path ?? "").utf8))
+            let hasDraft = model.busy || model.uncertain != nil || model.preview != nil
+                || !model.input.isEmpty || !model.path.isEmpty
+            let isComposing = NativeKeyboardInput.hasMarkedText(controller?.window?.firstResponder)
+            guard !isComposing, sameTarget || !hasDraft else {
+                workspace.noteAction(L("请先处理当前文件草稿，再使用命令面板导航。"))
+                return
+            }
+            if sameTarget {
+                controller?.window?.makeKeyAndOrderFront(nil)
+                return
+            }
+        }
+        open(.read, host: host, path: path, workspace: workspace)
+    }
+
     func open(_ entry: BinaryFileEntry, host: String?, path: String?, workspace: Workspace) {
         if let controller, let model, self.workspace === workspace,
            controller.window?.isVisible == true || model.busy || model.uncertain != nil {

@@ -20,6 +20,7 @@ enum HostAction: Identifiable {
 struct HostEditor: View {
     let workspace: Workspace
     let revision: UUID?
+    private let instance: UUID
     @Environment(\.dismiss) private var dismiss
     @State private var draft: HostDraft
     @State private var groups: [HostGroup] = []
@@ -32,14 +33,28 @@ struct HostEditor: View {
     @State private var advanced = false
     @State private var choosingKey = false
     @State private var choosingManagedKey = false
-    @State private var managedKey: ManagedKey?
+    @State private var managedKeys: [ManagedKey] = []
     @State private var unlock: UnlockIntent?
     @State private var confirmed = false
 
     init(workspace: Workspace, original: Host?) {
         self.workspace = workspace
         revision = workspace.hostRevision
+        instance = workspace.instanceToken
         _draft = State(initialValue: HostDraft(original))
+    }
+
+    private var keyContext: ManagedKeyServiceContext? {
+        guard let context = ManagedKeyServiceContext(workspace),
+              context.revision == revision, context.instance == instance else { return nil }
+        return context
+    }
+
+    private var selectedManagedKey: ManagedKey? {
+        let remote = workspace.remoteServiceName != nil
+        let path = draft.profile.keyPath
+        return managedKeys.first { $0.matchesConfiguredPath(path, remote: remote) }
+            ?? managedKeys.first { $0.matchesDraftPath(path, original: draft.original, remote: remote) }
     }
 
     private var switchingTarget: Bool {
@@ -80,11 +95,9 @@ struct HostEditor: View {
                             Button(L("引用文件…")) { choosingKey = true }.accessibilityIdentifier("editor-pick-key")
                         }
                     }
-                    if workspace.canManageKeys {
+                    if keyContext != nil {
                         HStack {
-                            if let managedKey, HostReferenceSource.keyMatches(
-                                managedKey, path: draft.profile.keyPath, remote: workspace.remoteServiceName != nil
-                            ) {
+                            if let managedKey = selectedManagedKey {
                                 Label(managedKey.name, systemImage: "key").font(.caption)
                                     .accessibilityIdentifier("editor-selected-key")
                             }
@@ -199,12 +212,8 @@ struct HostEditor: View {
             do { (groups, proxies) = try await workspace.hostChoices(revision: revision) }
             catch { notice = error.localizedDescription }
         }
-        .task(id: workspace.canManageKeys ? revision : nil) {
-            guard workspace.canManageKeys else { return }
-            managedKey = try? await workspace.managedKeys(revision: revision).first {
-                HostReferenceSource.keyMatches($0, path: draft.profile.keyPath,
-                                               remote: workspace.remoteServiceName != nil)
-            }
+        .task(id: keyContext) {
+            await refreshManagedKeys()
         }
         .onChange(of: draft.profile) { _, _ in confirmed = false }
         .onChange(of: draft.port) { _, _ in confirmed = false }
@@ -214,7 +223,9 @@ struct HostEditor: View {
         .fileDialogDefaultDirectory(DaemonSettings.sshDirectory)
         .sheet(isPresented: $choosingManagedKey) {
             ManagedKeysView(workspace: workspace) { key in
-                managedKey = key
+                guard keyContext != nil else { return }
+                managedKeys.removeAll { $0.id == key.id }
+                managedKeys.append(key)
                 draft.profile.keyPath = key.privatePath
             }
             .frame(width: 555, height: 415)
@@ -225,6 +236,16 @@ struct HostEditor: View {
                 workspace.credentials.unlock(intent, password: $0)
             }
         }
+    }
+
+    private func refreshManagedKeys() async {
+        guard let context = keyContext else {
+            managedKeys = []
+            return
+        }
+        let keys = try? await workspace.managedKeys(revision: context.revision)
+        guard !Task.isCancelled, keyContext == context else { return }
+        managedKeys = keys ?? []
     }
 
     private func comparison(_ host: Host) -> String {
