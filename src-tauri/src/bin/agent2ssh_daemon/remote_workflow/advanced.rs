@@ -3,6 +3,9 @@ use super::*;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Operation {
     Content,
+    TreeEntries,
+    TreeResolve,
+    TreeMkdir,
     Batch,
     BatchResult,
     Ping,
@@ -17,6 +20,9 @@ impl Operation {
     pub(super) fn parse(method: &Method, path: &str) -> Option<Self> {
         match (method, path) {
             (&Method::POST, "sftp/read" | "sftp/write") => Some(Self::Content),
+            (&Method::POST, "sftp/entries") => Some(Self::TreeEntries),
+            (&Method::POST, "sftp/file") => Some(Self::TreeResolve),
+            (&Method::POST, "sftp/mkdir") => Some(Self::TreeMkdir),
             (&Method::POST, "sftp/batch") => Some(Self::Batch),
             (&Method::POST, "ping") => Some(Self::Ping),
             (&Method::POST, "local-exec") => Some(Self::LocalExec),
@@ -57,7 +63,21 @@ impl Operation {
             return Err(invalid("Expected a workflow request object"));
         }
         match self {
-            Self::Content => file_target(body, hosts)?,
+            Self::Content | Self::TreeEntries => file_target(body, hosts)?,
+            Self::TreeResolve => {
+                file_target(body, hosts)?;
+                if body["action"] != "resolve" {
+                    return Err(invalid(
+                        "Only path resolution is available through the tree route",
+                    ));
+                }
+            }
+            Self::TreeMkdir => {
+                file_target(body, hosts)?;
+                if body["exclusive"] != true {
+                    return Err(invalid("Remote tree creation requires an exclusive mkdir"));
+                }
+            }
             Self::Batch => {
                 let items = array(body, "items", 32)?;
                 for item in items {
@@ -170,10 +190,26 @@ pub(super) fn check_scope(scope: &Option<DaemonScope>) -> Result<(), Failure> {
     ))
 }
 
-async fn check_access(target: &Target, instance: Uuid) -> Result<(), Failure> {
+async fn check_access(
+    target: &Target,
+    instance: Uuid,
+    operation: &Operation,
+) -> Result<(), Failure> {
     check_scope(&target.scope)?;
     let access = target.read("/remote-workflow/access", instance).await?;
     match access["advanced"].as_bool() {
+        Some(true)
+            if matches!(
+                operation,
+                Operation::TreeEntries | Operation::TreeResolve | Operation::TreeMkdir
+            ) && access["managed_exchange_tree"] != true =>
+        {
+            Err(coded(
+                StatusCode::PRECONDITION_FAILED,
+                "remote_exchange_tree_unsupported",
+                "Update the selected daemon before previewing a directory exchange.",
+            ))
+        }
         Some(true) => Ok(()),
         Some(false) => Err(coded(
             StatusCode::FORBIDDEN,
@@ -199,7 +235,7 @@ pub(super) async fn dispatch(
     headers: &HeaderMap,
     bytes: &[u8],
 ) -> Result<Response, Failure> {
-    check_access(&target, instance).await?;
+    check_access(&target, instance, &operation).await?;
     if uri.query().is_some() {
         return Err(invalid(
             "This remote operation does not accept query parameters",

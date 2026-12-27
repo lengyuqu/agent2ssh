@@ -89,7 +89,7 @@ struct DesktopWebDavTarget: Encodable, Equatable, Sendable {
     }
 }
 
-struct DesktopWebDavPushRequest: Encodable, Sendable {
+struct DesktopWebDavTargetRequest: Encodable, Sendable {
     let expectedTarget: DesktopWebDavTarget
 }
 

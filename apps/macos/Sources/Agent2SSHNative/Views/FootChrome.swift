@@ -161,6 +161,15 @@ struct FootChrome: View {
                     .foregroundStyle(.orange)
                     .help(workspace.eventError ?? L("事件订阅正在重连"))
                     .accessibilityIdentifier("events-status")
+            }
+            if let recovery = workspace.systemConnectionRecoveryTitle {
+                Text(recovery)
+                    .lineLimit(1)
+                    .foregroundStyle(workspace.systemConnectionNeedsCheck ? Color.orange : .secondary)
+                    .help(workspace.refreshError ?? recovery)
+                    .accessibilityIdentifier("system-connection-recovery")
+            }
+            if !workspace.eventStreamOnline || workspace.systemConnectionNeedsCheck {
                 Button(L("刷新"), action: retry)
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("refresh")

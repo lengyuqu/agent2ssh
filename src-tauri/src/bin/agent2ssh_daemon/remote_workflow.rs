@@ -30,8 +30,15 @@ mod non_file;
 #[path = "remote_workflow/management.rs"]
 pub(super) mod management;
 
+#[cfg(unix)]
+#[path = "remote_workflow/container_pty.rs"]
+pub(super) mod container_pty;
 #[path = "remote_workflow/service_management.rs"]
 pub(super) mod service_management;
+const CONTAINER_HEADER: &str = "x-agent2ssh-container-target";
+
+#[path = "remote_workflow/service_settings.rs"]
+pub(super) mod service_settings;
 
 pub(super) const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
 const HOST_HEADER: &str = "x-agent2ssh-workflow-host";
@@ -267,6 +274,7 @@ pub(super) async fn access(
         })
         .collect::<Vec<_>>();
     Ok(Json(json!({
+        "container_terminal": cfg!(unix) && auth.scope.is_none(),
         "terminal": !command_limited(&auth.scope),
         "files": auth.scope.is_none(),
         "routes": routes,
@@ -274,6 +282,8 @@ pub(super) async fn access(
         "management": auth.scope.is_none(),
         "private_management":auth.scope.is_none(),
         "service_management": auth.scope.is_none(),
+        "service_settings": auth.scope.is_none(),
+        "managed_exchange_tree": auth.scope.is_none(),
         "advanced": auth.scope.is_none(),
     })))
 }
@@ -336,8 +346,14 @@ pub(super) async fn bind(
             && has_capability(&health, management::CAPABILITY),
         "service_management": target.scope.is_none() && permissions["service_management"] == true
             && has_capability(&health, service_management::CAPABILITY),
+        "service_settings": target.scope.is_none() && permissions["service_settings"] == true
+            && has_capability(&health, service_settings::CAPABILITY),
         "trusted_service_management": service_management::trusted_transport(&target),
+        "container_terminal": target.scope.is_none() && permissions["container_terminal"] == true
+            && service_management::trusted_transport(&target) && has_capability(&health, "remote.workflow.container_actions"),
         "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
+        "managed_exchange_tree": target.scope.is_none() && permissions["advanced"] == true && permissions["managed_exchange_tree"] == true
+            && has_capability(&health, "sftp.managed_exchange_tree"),
         "health": health,
         "hosts": hosts,
         "routes": permissions["routes"],
@@ -375,6 +391,18 @@ pub(super) async fn require_binding(
                 management::require_management_admin(auth, request.method(), request.uri().path())
             {
                 return error.into_response();
+            }
+        }
+        if service_settings::Operation::parse(
+            request.method(),
+            request.uri().path().trim_start_matches('/'),
+        )
+        .is_some()
+        {
+            if let Some(auth) = request.extensions().get::<AuthContext>() {
+                if let Err(error) = non_file::require_unrestricted(&auth.scope) {
+                    return error.into_response();
+                }
             }
         }
         if advanced::Operation::parse(
@@ -717,6 +745,19 @@ pub(super) async fn dispatch(
         )
         .await;
     }
+    if let Some(operation) = service_settings::Operation::parse(&method, original) {
+        return service_settings::dispatch(
+            operation,
+            Registration { alias, registry },
+            instance,
+            method,
+            original,
+            uri.query(),
+            &headers,
+            &body,
+        )
+        .await;
+    }
     if let Some(operation) = management::Operation::parse(&method, original) {
         return management::dispatch(
             operation,
@@ -800,6 +841,7 @@ pub(super) async fn dispatch(
             "private_management":target.scope.is_none() && target.private_management_allowed() && access["private_management"] == true,
             "management": target.scope.is_none() && access["management"] == true,
             "service_management": target.scope.is_none() && access["service_management"] == true,
+            "service_settings": target.scope.is_none() && access["service_settings"] == true,
             "trusted_service_management": service_management::trusted_transport(&target),
             "advanced": target.scope.is_none() && access["advanced"] == true,
         }))
@@ -961,6 +1003,7 @@ pub(super) async fn terminal(
     }
     let registration = Registration { alias, registry };
     let target = registration.target()?;
+    let container = headers.get(CONTAINER_HEADER);
     let host = query_host(&uri)?;
     if command_limited(&target.scope) {
         return Err(err(
@@ -968,15 +1011,31 @@ pub(super) async fn terminal(
             "Command-scoped registrations cannot open an interactive terminal",
         ));
     }
-    allow_command(&target, &target.hosts(instance).await?, &host, "terminal")?;
+    let endpoint = if container.is_some() {
+        non_file::require_unrestricted(&target.scope)?;
+        if !service_management::trusted_transport(&target) {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "Container terminal requires HTTPS or loopback",
+            ));
+        }
+        "/remote-service/container-terminal"
+    } else {
+        allow_command(&target, &target.hosts(instance).await?, &host, "terminal")?;
+        "/terminal"
+    };
     let key = websocket::handshake::client::generate_key();
     let request = target
-        .bound_request(Method::GET, "/terminal", instance)?
+        .bound_request(Method::GET, endpoint, instance)?
         .query(&[("host", host)])
         .header(header::CONNECTION, "Upgrade")
         .header(header::UPGRADE, "websocket")
         .header(header::SEC_WEBSOCKET_VERSION, "13")
         .header(header::SEC_WEBSOCKET_KEY, &key);
+    let request = match container {
+        Some(value) => request.header(CONTAINER_HEADER, value),
+        None => request,
+    };
     let request = match headers.get(super::TERMINAL_ROUTE_HEADER) {
         Some(route) => request.header(super::TERMINAL_ROUTE_HEADER, route),
         None => request,

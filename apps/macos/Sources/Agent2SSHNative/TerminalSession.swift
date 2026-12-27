@@ -26,7 +26,7 @@ final class TerminalSession: Identifiable {
         recoveryIntent == nil && !host.changesConnection(from: profile)
     }
     let view: TerminalInputView
-    let files = TerminalFiles()
+    let files: TerminalFiles
     private(set) var commandBlocks: [TerminalCommandBlockInfo] = []
     private(set) var commandFolds: [UUID: TerminalCommandFoldState] = [:]
     private(set) var commandHistory: [TerminalHistoryEntry] = []
@@ -70,6 +70,78 @@ final class TerminalSession: Identifiable {
         guard let insertion = SnippetInsertion.prepare(entry.text) else { return .emptySnippet }
         return insertSnippet(insertion, pageDisplayed: pageDisplayed)
     }
+    struct ClipboardRequest: Identifiable {
+        let id = UUID()
+        let byteCount: Int
+        fileprivate let text: String
+
+        init(_ text: String) {
+            self.text = text
+            byteCount = text.utf8.count
+        }
+    }
+    private(set) var clipboardRequest: ClipboardRequest?
+    @ObservationIgnored var allowsClipboardOffers = true {
+        didSet { if !allowsClipboardOffers { discardClipboardRequest() } }
+    }
+    @ObservationIgnored private var copyingClipboardRequest: UUID?
+    @ObservationIgnored private let clipboardWindowReady: (TerminalInputView, Bool) -> Bool
+
+    private var canConfirmClipboard: Bool {
+        allowsClipboardOffers && isAttached && visible && clipboardWindowReady(view, false)
+    }
+
+    private func receiveOutput(_ data: Data) {
+        if let path = directoryParser.consume(data) { cwd = path }
+        let canOffer = allowsClipboardOffers && isAttached && visible && clipboardWindowReady(view, true)
+            && view.copyCenter != nil && clipboardRequest == nil && copyingClipboardRequest == nil
+        if canOffer {
+            view.feed(data) { [self] text in
+                if clipboardRequest == nil { clipboardRequest = ClipboardRequest(text) }
+            }
+            if clipboardRequest != nil { view.terminal.discardClipboardOSC() }
+        } else {
+            view.feed(data)
+        }
+        if !visible && !hasNewOutput && !data.isEmpty { hasNewOutput = true }
+    }
+
+    func denyClipboardRequest(_ id: UUID) {
+        guard clipboardRequest?.id == id else { return }
+        clipboardRequest = nil
+    }
+
+    func confirmClipboardRequest(_ id: UUID) async {
+        guard let request = clipboardRequest, request.id == id else { return }
+        clipboardRequest = nil
+        guard canConfirmClipboard, let center = view.copyCenter else { return }
+        copyingClipboardRequest = id
+        defer {
+            if copyingClipboardRequest == id { copyingClipboardRequest = nil }
+        }
+        let result = await center.copy(text: request.text, sourceId: id, allowsEmpty: true) { [weak self] redacted in
+            guard let self, canConfirmClipboard, copyingClipboardRequest == id else { return false }
+            return center.writeClipboard(redacted)
+        }
+        switch result {
+        case let .copied(original, redacted):
+            view.copyReport?(L("已复制脱敏后的文本到剪贴板（原文 \(original) 字节 → 脱敏后 \(redacted) 字节）。"), false)
+        case let .failed(message):
+            view.copyReport?(message, true)
+        case .superseded:
+            break
+        }
+    }
+
+    private func discardClipboardRequest() {
+        view.terminal.discardClipboardOSC()
+        clipboardRequest = nil
+        if let id = copyingClipboardRequest {
+            view.copyCenter?.cancel(sourceId: id)
+            copyingClipboardRequest = nil
+        }
+    }
+
     private(set) var cwd: String?
     /// The working directory as the pane header shows it. Only an OSC 7 report
     /// supplies it — nothing is probed, and no path is invented.
@@ -100,7 +172,10 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored var visible = true {
         didSet {
             if visible { hasNewOutput = false }
-            else { dismissCommandPanel() }
+            else {
+                dismissCommandPanel()
+                discardClipboardRequest()
+            }
             if !visible, let window = view.window, window.firstResponder === view {
                 window.makeFirstResponder(nil)
             }
@@ -120,16 +195,23 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
     @ObservationIgnored private var receiveTask: Task<Void, Never>?
     @ObservationIgnored private var sendTask: Task<Void, Never>?
+    @ObservationIgnored private var recoveryProbe: (id: UUID, timeout: Task<Void, Never>)?
     @ObservationIgnored private var pending = [URLSessionWebSocketTask.Message]()
     @ObservationIgnored private var pendingBytes = 0
     @ObservationIgnored private var nextSize: String?
     @ObservationIgnored private var lastSize: String?
 
-    init(profile: Host, number: Int) {
+    init(profile: Host, number: Int, files: TerminalFiles? = nil,
+         clipboardWindowReady: @escaping (TerminalInputView, Bool) -> Bool = { view, receiving in
+        NSApp.isActive && (receiving ? view.isFocused : view.window?.isKeyWindow == true)
+    }) {
+        self.clipboardWindowReady = clipboardWindowReady
+        self.files = files ?? TerminalFiles()
         self.profile = profile
         self.number = number
         view = TerminalInputView(frame: CGRect(x: 0, y: 0, width: 650, height: 420))
         view.setAccessibilityLabel(L("SSH 终端 \(title)"))
+        view.clipboardWindowLost = { [weak self] in self?.discardClipboardRequest() }
         view.sendUserInput = { [weak self] data in
             guard let self, visible else { return }
             if enqueue(data) {
@@ -172,11 +254,11 @@ final class TerminalSession: Identifiable {
 
     func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = [],
                expectedFileRoute: RemoteEditorRoutePayload? = nil, restoredRoute: RemoteEditorRoutePayload? = nil,
-               streamRecoveryScope: StreamRecoveryScope? = nil) {
+               streamRecoveryScope: StreamRecoveryScope? = nil, container: ContainerCaptureTarget? = nil) {
         receiveTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let request = try await daemon.terminalRequest(host: self.host, revision: revision, restoredRoute: restoredRoute)
+                let request = try await daemon.terminalRequest(host: self.host, revision: revision, restoredRoute: restoredRoute, container: container)
                 guard !Task.isCancelled else { return }
                 let network = Daemon.session(requestTimeout: 30)
                 let socket = network.webSocketTask(with: request)
@@ -188,9 +270,7 @@ final class TerminalSession: Identifiable {
                     guard !Task.isCancelled, self.phase != .closed else { return }
                     switch message {
                     case let .data(data):
-                        if let path = directoryParser.consume(data) { cwd = path }
-                        self.view.feed(data)
-                        if !visible && !hasNewOutput && !data.isEmpty { hasNewOutput = true }
+                        self.receiveOutput(data)
                     case let .string(json):
                         self.handleControl(json, daemon: daemon, revision: revision, capabilities: capabilities,
                                            expectedFileRoute: expectedFileRoute, streamRecoveryScope: streamRecoveryScope)
@@ -235,13 +315,14 @@ final class TerminalSession: Identifiable {
             updateCommands()
             status = L("SSH 已连接")
             terminalId = control.terminalId
-            if let revision, let id = control.terminalId.flatMap(UUID.init(uuidString:)) {
+            if capabilities.contains("sftp.terminal"), let revision, let id = control.terminalId.flatMap(UUID.init(uuidString:)) {
                 // The capabilities travel with the attachment so a preview or a
                 // resume is always gated by the instance that will answer it.
                 files.bind(TerminalFileAPI(daemon: daemon, revision: revision, terminal: id,
                                            capabilities: capabilities,
                                            remoteHost: daemon.remoteWorkflow == nil ? nil : host,
-                                           expectedRoute: expectedFileRoute, recoveryScope: streamRecoveryScope))
+                                           expectedRoute: expectedFileRoute, recoveryScope: streamRecoveryScope),
+                           hostKey: control.fingerprintSha256)
             }
             recordingId = control.recordingId
             fingerprintSha256 = control.fingerprintSha256
@@ -251,6 +332,7 @@ final class TerminalSession: Identifiable {
             error = control.error ?? L("终端错误")
         case "shutdown":
             phase = .draining
+            discardClipboardRequest()
             updateCommands()
             files.disconnect()
             status = control.message ?? L("daemon 正在关闭…")
@@ -323,6 +405,32 @@ final class TerminalSession: Identifiable {
         }
     }
 
+    /// The pong verifies only the daemon WebSocket. SSH still reports its own
+    /// keepalive/closure through terminal events. No shell input is involved.
+    func probeAfterSystemChange() {
+        guard isAttached, recoveryProbe == nil, let socket else { return }
+        let id = UUID()
+        let timeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.finishRecoveryProbe(id, failed: true)
+        }
+        recoveryProbe = (id, timeout)
+        socket.sendPing { [weak self] error in
+            let failed = error != nil
+            Task { @MainActor in self?.finishRecoveryProbe(id, failed: failed) }
+        }
+    }
+
+    private func finishRecoveryProbe(_ id: UUID, failed: Bool) {
+        guard let probe = recoveryProbe, probe.id == id else { return }
+        probe.timeout.cancel()
+        recoveryProbe = nil
+        if failed {
+            error = L("系统连接变化后，终端连接未响应。可手动重新连接。")
+            close()
+        }
+    }
+
     func close() {
         guard phase != .closed else { return }
         visible = false
@@ -336,6 +444,8 @@ final class TerminalSession: Identifiable {
         receiveTask = nil
         sendTask?.cancel()
         sendTask = nil
+        recoveryProbe?.timeout.cancel()
+        recoveryProbe = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         network?.invalidateAndCancel()

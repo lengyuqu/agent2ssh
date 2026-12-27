@@ -1787,15 +1787,15 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.client_stream_recovery", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error", "sftp.terminal.editor", "sftp.batch.bound_route",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.client_stream_recovery", "sftp.terminal.resume", "sftp.terminal.large_download", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.managed_exchange_tree", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error", "sftp.terminal.editor", "sftp.batch.bound_route",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
-                         "playbooks.dry_run_expected", "redact.clipboard",
+                         "playbooks.dry_run_expected", "redact.clipboard", "sftp.terminal.directory_copy",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "containers.capture-target", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file",
-                         remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY],
+                         "remote.workflow.container_actions", remote_workflow::service_settings::CAPABILITY, remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -3868,7 +3868,10 @@ async fn terminal_sftp_operation(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<Uuid>,
-    Json(body): Json<terminal_sftp::Operation>,
+    Json(terminal_sftp::TerminalOperationBody {
+        body,
+        directory_copy,
+    }): Json<terminal_sftp::TerminalOperationBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
@@ -3932,10 +3935,11 @@ async fn terminal_sftp_operation(
     };
     tokio::spawn(async move {
         let started = Instant::now();
-        let outcome = tokio::task::spawn_blocking(move || attachment.run(body, reservation))
-            .await
-            .context("terminal transfer worker failed")
-            .and_then(|result| result);
+        let outcome =
+            tokio::task::spawn_blocking(move || attachment.run(body, reservation, directory_copy))
+                .await
+                .context("terminal transfer worker failed")
+                .and_then(|result| result);
         let failure = outcome.as_ref().err().map(|e| format!("{e:#}"));
         let reason = tracked
             .as_ref()
@@ -4069,24 +4073,28 @@ async fn sftp_entries(
 ) -> Result<Json<SftpListPage>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let req = body.request;
-    let command = format!("sftp ls {}", req.path);
-    let pf = preflight_guarded_request(
-        &s,
-        &auth,
-        &req.host,
-        host_tags(&req.host),
-        source_or_env_for_request(body.source, "daemon")?,
-        &command,
-        None,
-        false,
-        None,
-        None,
-    )
-    .await?;
-    sftp_list_metadata(req, Some(pf.source))
-        .await
-        .map(Json)
-        .map_err(sftp_err)
+    let bind_host = req.host.clone();
+    sftp_batch::with_bound_route(&bind_host, body.expected_route, async {
+        let command = format!("sftp ls {}", req.path);
+        let pf = preflight_guarded_request(
+            &s,
+            &auth,
+            &req.host,
+            host_tags(&req.host),
+            source_or_env_for_request(body.source, "daemon")?,
+            &command,
+            None,
+            false,
+            None,
+            None,
+        )
+        .await?;
+        sftp_list_metadata(req, Some(pf.source))
+            .await
+            .map(Json)
+            .map_err(sftp_err)
+    })
+    .await
 }
 async fn sftp_metadata(
     State(s): State<AppState>,
@@ -4332,23 +4340,27 @@ async fn sftp_file_operation(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let req = body.request;
-    let pf = preflight_guarded_request(
-        &s,
-        &auth,
-        &req.host,
-        host_tags(&req.host),
-        source_or_env_for_request(body.source, "daemon")?,
-        &req.command(),
-        None,
-        false,
-        None,
-        None,
-    )
-    .await?;
-    agent2ssh::core::sftp_file_operation_core(req, Some(pf.source))
-        .await
-        .map(Json)
-        .map_err(sftp_err)
+    let bind_host = req.host.clone();
+    sftp_batch::with_bound_route(&bind_host, body.expected_route, async {
+        let pf = preflight_guarded_request(
+            &s,
+            &auth,
+            &req.host,
+            host_tags(&req.host),
+            source_or_env_for_request(body.source, "daemon")?,
+            &req.command(),
+            None,
+            false,
+            None,
+            None,
+        )
+        .await?;
+        agent2ssh::core::sftp_file_operation_core(req, Some(pf.source))
+            .await
+            .map(Json)
+            .map_err(sftp_err)
+    })
+    .await
 }
 
 async fn sftp_upload(
@@ -4462,6 +4474,8 @@ struct SftpMkdirBody {
     source: Option<String>,
     #[serde(default)]
     exclusive: bool,
+    #[serde(default)]
+    expected_route: Option<agent2ssh::route_binding::ExpectedRoute>,
 }
 
 async fn sftp_mkdir(
@@ -4470,33 +4484,38 @@ async fn sftp_mkdir(
     Json(body): Json<SftpMkdirBody>,
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    let command = format!("sftp mkdir {}", body.path);
-    let PreflightResult { source, .. } = preflight_guarded_request(
-        &s,
-        &auth,
-        &body.host,
-        host_tags(&body.host),
-        source_or_env_for_request(body.source.clone(), "daemon")?,
-        &command,
-        None,
-        false,
-        None,
-        None,
-    )
-    .await
-    .map_err(terminal_sftp::managed_preflight_error)?;
-    let outcome = if body.exclusive {
-        agent2ssh::core::sftp_mkdir_exclusive_core_with_source(
+    let bind_host = body.host.clone();
+    sftp_batch::with_bound_route(&bind_host, body.expected_route, async {
+        let command = format!("sftp mkdir {}", body.path);
+        let PreflightResult { source, .. } = preflight_guarded_request(
+            &s,
+            &auth,
             &body.host,
-            &body.path,
-            body.timeout_secs,
-            Some(source),
+            host_tags(&body.host),
+            source_or_env_for_request(body.source.clone(), "daemon")?,
+            &command,
+            None,
+            false,
+            None,
+            None,
         )
         .await
-    } else {
-        sftp_mkdir_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source)).await
-    };
-    finish_sftp_operation(outcome)
+        .map_err(terminal_sftp::managed_preflight_error)?;
+        let outcome = if body.exclusive {
+            agent2ssh::core::sftp_mkdir_exclusive_core_with_source(
+                &body.host,
+                &body.path,
+                body.timeout_secs,
+                Some(source),
+            )
+            .await
+        } else {
+            sftp_mkdir_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source))
+                .await
+        };
+        finish_sftp_operation(outcome)
+    })
+    .await
 }
 
 /// Shared body of the four destructive SFTP handlers below.
@@ -6511,17 +6530,21 @@ async fn webdav_config_put(
 async fn webdav_test(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    body: axum::body::Bytes,
 ) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavStatus>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    agent2ssh::desktop_webdav::desktop_test_connection()
-        .await
-        .map(Json)
-        .map_err(webdav_error)
+    let request = optional_webdav_body::<WebDavTargetBody>(&body)?;
+    agent2ssh::desktop_webdav::desktop_test_connection(
+        request.as_ref().and_then(|b| b.expected_target.as_ref()),
+    )
+    .await
+    .map(Json)
+    .map_err(webdav_error)
 }
 
 #[derive(Deserialize)]
-struct WebDavPushBody {
+struct WebDavTargetBody {
     expected_target: Option<agent2ssh::desktop_webdav::ExpectedWebDavTarget>,
 }
 
@@ -6532,7 +6555,7 @@ async fn webdav_push_handler(
 ) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavStatus>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    let request = optional_webdav_body::<WebDavPushBody>(&body)?;
+    let request = optional_webdav_body::<WebDavTargetBody>(&body)?;
     agent2ssh::desktop_webdav::desktop_push(
         request.as_ref().and_then(|b| b.expected_target.as_ref()),
     )
@@ -6544,14 +6567,18 @@ async fn webdav_push_handler(
 async fn webdav_pull_handler(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    body: axum::body::Bytes,
 ) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavPullResult>, (StatusCode, Json<ErrorBody>)>
 {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    agent2ssh::desktop_webdav::desktop_pull()
-        .await
-        .map(Json)
-        .map_err(webdav_error)
+    let request = optional_webdav_body::<WebDavTargetBody>(&body)?;
+    agent2ssh::desktop_webdav::desktop_pull(
+        request.as_ref().and_then(|b| b.expected_target.as_ref()),
+    )
+    .await
+    .map(Json)
+    .map_err(webdav_error)
 }
 
 #[derive(Deserialize, Default)]
@@ -6606,24 +6633,82 @@ async fn webdav_restore_handler(
 
 // ── Webhook config ───────────────────────────────────────────────────────────
 
+fn webhook_settings_reply(config: &WebhookConfig, bound: bool) -> WebhookConfigView {
+    let mut view = webhook_config_view(config);
+    if bound {
+        view.secret_configured = Some(
+            view.config
+                .secret
+                .take()
+                .is_some_and(|secret| !secret.is_empty()),
+        );
+    }
+    view
+}
+
 async fn get_webhook_config(
     State(_s): State<AppState>,
     Extension(_auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<WebhookConfigView>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let config = load_webhook_config().unwrap_or_default();
-    Ok(Json(webhook_config_view(&config)))
+    Ok(Json(webhook_settings_reply(
+        &config,
+        headers.contains_key(remote_workflow::INSTANCE_HEADER),
+    )))
+}
+
+#[derive(Deserialize)]
+struct WebhookConfigPutBody {
+    #[serde(flatten)]
+    config: WebhookConfig,
+    expected_revision: Option<String>,
+    #[serde(default)]
+    retain_secret: bool,
 }
 
 async fn set_webhook_config(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(config): Json<WebhookConfig>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<WebhookConfigPutBody>,
 ) -> Result<Json<WebhookConfigView>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    save_webhook_config(&config).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(webhook_config_view(&config)))
+    let bound = headers.contains_key(remote_workflow::INSTANCE_HEADER);
+    run_management(move || {
+        // Snapshot and backup restores also write webhook.toml under this lock.
+        let _write = agent2ssh::store::hosts_file_lock()
+            .map_err(|error| err(StatusCode::CONFLICT, error))?;
+        let mut config = body.config;
+        if bound {
+            let current = load_webhook_config().unwrap_or_default();
+            if body.expected_revision.as_deref()
+                != Some(&agent2ssh::notify::webhook_config_revision(&current))
+            {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(ErrorBody::coded(
+                        "webhook_config_changed",
+                        "Webhook configuration changed. Reload it before saving.",
+                    )),
+                ));
+            }
+            if body.retain_secret {
+                if config.secret.is_some() {
+                    return Err(err(
+                        StatusCode::BAD_REQUEST,
+                        "Choose whether to retain or replace the signing secret",
+                    ));
+                }
+                config.secret = current.secret;
+            }
+        }
+        save_webhook_config(&config).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok(Json(webhook_settings_reply(&config, bound)))
+    })
+    .await
 }
 
 #[derive(Deserialize, Default)]
@@ -8611,14 +8696,39 @@ async fn terminal_attach(
         });
     })
     .on_upgrade(move |socket| {
-        handle_terminal(socket, host, snapshot, auth, tags, source, s, terminal_id)
+        handle_terminal(
+            socket,
+            host,
+            TerminalBackend::Ssh(snapshot),
+            auth,
+            tags,
+            source,
+            s,
+            terminal_id,
+        )
     })
+}
+
+#[cfg(unix)]
+use remote_workflow::container_pty::attach as container_terminal_attach;
+#[cfg(not(unix))]
+async fn container_terminal_attach() -> (StatusCode, Json<ErrorBody>) {
+    err(
+        StatusCode::NOT_IMPLEMENTED,
+        "This service has no interactive container PTY",
+    )
+}
+
+enum TerminalBackend {
+    Ssh(Option<agent2ssh::types::AppConfig>),
+    #[cfg(unix)]
+    Container(agent2ssh::container_discovery::ContainerDiscoveryTarget),
 }
 
 async fn handle_terminal(
     socket: axum::extract::ws::WebSocket,
     host: agent2ssh::HostProfile,
-    snapshot: Option<agent2ssh::types::AppConfig>,
+    backend: TerminalBackend,
     auth: AuthContext,
     tags: Vec<String>,
     source: String,
@@ -8630,8 +8740,15 @@ async fn handle_terminal(
     use futures_util::{SinkExt, StreamExt};
     let host_name = host.name.clone();
     let (attachment_tx, mut attachment_rx) = tokio::sync::oneshot::channel();
-    let (terminal_tx, terminal_rx) =
-        spawn_terminal_bound(host.clone(), 80, 24, Some(attachment_tx), snapshot);
+    let (terminal_tx, terminal_rx) = match backend {
+        TerminalBackend::Ssh(snapshot) => {
+            spawn_terminal_bound(host.clone(), 80, 24, Some(attachment_tx), snapshot)
+        }
+        #[cfg(unix)]
+        TerminalBackend::Container(target) => {
+            remote_workflow::container_pty::spawn(target, host_name.clone())
+        }
+    };
     let mut recorder = if agent2ssh::load_recording_config().enabled {
         match agent2ssh::Recorder::new(&host_name, 80, 24) {
             Ok(recorder) => Some(recorder),
@@ -9985,6 +10102,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/tasks/{id}/output", post(task_poll))
         .route("/tasks/{id}/result", get(task_result))
         .route("/tasks/{id}/stop", post(task_stop))
+        .route(
+            "/remote-service/container-terminal",
+            get(container_terminal_attach),
+        )
         .route("/terminal", get(terminal_attach))
         .route(
             "/terminal/broadcast/preview",

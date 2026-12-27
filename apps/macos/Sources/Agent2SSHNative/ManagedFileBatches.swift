@@ -34,6 +34,7 @@ final class ManagedFileBatchRun {
     let concurrency: Int
     private(set) var rows: [ManagedFileRow]
     private(set) var createdDirectories = 0
+    private(set) var dispatchGroup = 0
     private(set) var running = false
     private(set) var pauseRequested = false
     private(set) var error: String?
@@ -119,13 +120,18 @@ final class ManagedFileBatchRun {
                 if try await createNextDirectory(workspace: workspace) { createdDirectories += 1 }
                 else { return }
             }
-            repeat {
-                let workers = (0..<min(concurrency, rows.count)).map { _ in
-                    Task { @MainActor in await worker(workspace: workspace) }
+            while !pauseRequested && !cancelRequested && !abandoned && !hasUnknown,
+                  workspace.hostRevision == plan.revision,
+                  let first = rows.firstIndex(where: { $0.state == .waiting }) {
+                let size = ManagedFileBatchPlan.dispatchGroupSize
+                let start = first / size * size
+                let group = start ..< min(start + size, rows.count)
+                dispatchGroup = first / size + 1
+                let workers = (0..<min(concurrency, group.count)).map { _ in
+                    Task { @MainActor in await worker(group: group, workspace: workspace) }
                 }
                 for worker in workers { await worker.value }
-            } while !pauseRequested && !cancelRequested && !abandoned && !hasUnknown &&
-                workspace.hostRevision == plan.revision && rows.contains { $0.state == .waiting }
+            }
             if workspace.hostRevision != plan.revision { error = L("服务实例已变化，结果待确认。") }
         } catch {
             self.error = error.localizedDescription
@@ -166,9 +172,9 @@ final class ManagedFileBatchRun {
             (fileId.map { !pausingFiles.contains($0) } ?? true)
     }
 
-    private func worker(workspace: Workspace) async {
+    private func worker(group: Range<Int>, workspace: Workspace) async {
         while !pauseRequested && !cancelRequested && !abandoned && !hasUnknown && workspace.hostRevision == plan.revision {
-            guard let index = rows.firstIndex(where: { $0.state == .waiting }) else { return }
+            guard let index = group.first(where: { rows[$0].state == .waiting }) else { return }
             let previous = rows[index].transfer
             rows[index].state = .submitting
             let unit = rows[index].unit

@@ -35,6 +35,34 @@ struct RemoteDaemonPanelTests {
         #expect(model.host == nil)
     }
 
+    @Test func versionNavigationAndCheckUseStructuredHelperOutcome() async throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        await model.locateVersion(alias: "missing")
+        #expect(model.service == nil)
+        #expect(model.versionLocationError != nil)
+        await model.locateVersion(alias: "west")
+        #expect(model.service?.alias == "west")
+        #expect(model.versionLocationError == nil)
+        #expect(fixture.calls.last == ["daemon", "list", "--json"])
+
+        await model.read(.hosts)
+        model.selectHost("same-host")
+        model.command = "printf confirmed"
+        model.preview()
+        #expect(model.pending != nil)
+        await model.read(.version)
+        #expect(fixture.calls.last == ["daemon", "version-check", "--alias=west", "--json"])
+        let report = try #require(model.service?.versionCompatibility)
+        #expect(report.outcome == .majorMismatch)
+        #expect(report.localVersion == "0.6.0" && report.remoteVersion == "2.0.0")
+        #expect(!report.difference.isEmpty && !report.nextStep.isEmpty)
+        #expect(model.pending == nil)
+        #expect(model.host?.name == "same-host")
+        #expect(!model.canPreview)
+        #expect(fixture.execCalls.isEmpty)
+    }
+
     @Test func confirmsOnceWithExactArgumentsAndRetainsPreviousTarget() async throws {
         let fixture = try Fixture()
         let model = fixture.model
@@ -287,6 +315,12 @@ struct RemoteDaemonPanelTests {
             if args == ["daemon", "list", "--json"] { return catalogResult }
             if args == ["daemon", "view", "--json"] {
                 return Self.result(0, #"{"daemons":[{"alias":"west","connected":true,"host_count":2}]}"#)
+            }
+            if args == ["daemon", "version-check", "--alias=west", "--json"] {
+                return Self.result(0, """
+                    {"local_version":"0.6.0","remote_version":"2.0.0","compatible":false,
+                     "status":"major_mismatch","message":"Major version mismatch"}
+                    """)
             }
             if args.first == "doctor" {
                 return Self.result(0, """

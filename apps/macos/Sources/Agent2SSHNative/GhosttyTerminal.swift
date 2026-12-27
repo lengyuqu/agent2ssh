@@ -43,6 +43,7 @@ final class GhosttyTerminalModel {
     let commands = TerminalCommandJournal()
     private let trackCommands: Bool
     private var foldedCommands: Set<UUID> = []
+    private var clipboardOSC = TerminalClipboardOSC()
 
     init(cols: UInt16, rows height: UInt16, trackCommands: Bool = false) {
         self.trackCommands = trackCommands
@@ -108,7 +109,13 @@ final class GhosttyTerminalModel {
         ghostty_terminal_free(terminal)
     }
 
-    func feed(_ bytes: Data) {
+    func discardClipboardOSC() { clipboardOSC.discard() }
+
+    func feed(_ bytes: Data, offerClipboard: ((String) -> Void)? = nil) {
+        if offerClipboard == nil { clipboardOSC.discard() }
+        let oscEnd = UInt32(GHOSTTY_TERMINAL_BOUNDARY_OSC_END.rawValue)
+        let oscStart = UInt32(GHOSTTY_TERMINAL_BOUNDARY_OSC_START.rawValue)
+        let boundaries = offerClipboard == nil ? oscEnd : oscEnd | oscStart
         bytes.withUnsafeBytes { (ptr: UnsafeRawBufferPointer) in
             guard let start = ptr.bindMemory(to: UInt8.self).baseAddress else { return }
             guard trackCommands else {
@@ -117,14 +124,29 @@ final class GhosttyTerminalModel {
             }
             var offset = 0
             while offset < ptr.count {
+                if let offerClipboard, let text = clipboardOSC.completeTerminator(nextByte: start[offset]) {
+                    offerClipboard(text)
+                }
                 var stop = GhosttyTerminalWriteStop()
                 ghostty_sized_init(&stop, MemoryLayout<GhosttyTerminalWriteStop>.size)
                 let result = ghostty_terminal_vt_write_until(terminal, start.advanced(by: offset),
-                    ptr.count - offset, UInt32(GHOSTTY_TERMINAL_BOUNDARY_OSC_END.rawValue), &stop)
+                    ptr.count - offset, boundaries, &stop)
                 if (result != GHOSTTY_SUCCESS && result != GHOSTTY_NO_VALUE) || stop.consumed == 0 {
+                    clipboardOSC.discard()
                     ghostty_terminal_vt_write(terminal, start.advanced(by: offset), ptr.count - offset)
                     commands.afterWrite(terminal)
                     break
+                }
+                if let offerClipboard {
+                    let end = stop.reached & oscEnd != 0
+                    let began = stop.reached & oscStart != 0
+                    let count = stop.consumed - (end || began ? 1 : 0)
+                    clipboardOSC.consume(UnsafeBufferPointer(start: start.advanced(by: offset), count: count))
+                    if end, let text = clipboardOSC.end(bell: stop.end == GHOSTTY_TERMINAL_STRING_END_BEL,
+                                                       escape: stop.end == GHOSTTY_TERMINAL_STRING_END_ST_ESC) {
+                        offerClipboard(text)
+                    }
+                    if began { clipboardOSC.start() }
                 }
                 offset += stop.consumed
                 // Capture screen anchors outside the callback, before the next

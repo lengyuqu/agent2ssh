@@ -212,6 +212,12 @@ struct TerminalFilesView: View {
         .sheet(isPresented: Bindable(files).recoveryPresented) {
             savedTransfers
         }
+        .sheet(item: Binding(get: { files.directoryPreview }, set: { preview in
+            if preview == nil { files.cancelDirectoryPreview() }
+        })) { preview in
+            DirectoryTransferPreviewView(preview: preview, confirm: files.confirmDirectoryTransfer,
+                                         cancel: files.cancelDirectoryPreview)
+        }
         .onChange(of: advancedScope) { _, current in
             if let frozen = advanced.scope, frozen != current { advanced.close() }
         }
@@ -269,15 +275,20 @@ struct TerminalFilesView: View {
               let revision = workspace.hostRevision, let route = workspace.sharedHostRoute(session.host),
               workspace.supportsShared("sftp.managed_exchange") else { return }
         let chosen = entries ?? files.remote.selected
-        guard !chosen.isEmpty, chosen.allSatisfy(\.transferable) else { return }
+        guard canExchange(chosen) else { return }
         let source = ManagedFileBatchSource(endpoint: .remote(route), directory: files.remote.path,
                                             entries: chosen, revision: revision)
         if workspace.remoteServiceName != nil {
-            guard chosen.allSatisfy({ $0.kind == .regular }) else { return }
             workspace.sharedFiles.openTransferHistory(workspace: workspace, remoteSource: source)
         } else {
             workspace.sharedFiles.openExchange(workspace: workspace, source: source)
         }
+    }
+
+    private func canExchange(_ entries: [FileEntry]) -> Bool {
+        guard !entries.isEmpty, entries.allSatisfy(\.transferable) else { return false }
+        return workspace.remoteServiceName == nil || workspace.supportsShared(ManagedFilePlanner.remoteTreeCapability) ||
+            (entries.count <= 32 && entries.allSatisfy { $0.kind == .regular })
     }
 
     private var hasPrompt: Bool { naming != nil || deleting != nil || replacing != nil || restarting != nil }
@@ -316,10 +327,7 @@ struct TerminalFilesView: View {
                     }
                     if workspace.supportsShared("sftp.managed_exchange") {
                         Button(L("复制到其他主机…")) { prepareExchange() }
-                            .disabled(!canUseSharedFiles || files.remote.selected.isEmpty ||
-                                !files.remote.selected.allSatisfy {
-                                    workspace.remoteServiceName == nil ? $0.transferable : $0.kind == .regular
-                                })
+                            .disabled(!canUseSharedFiles || !files.remote.settled || !canExchange(files.remote.selected))
                             .accessibilityIdentifier("file-cross-host-copy")
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
@@ -765,7 +773,7 @@ struct TerminalFilesView: View {
                     .disabled(!enabled || advancedScope == nil)
                 if workspace.supportsShared("sftp.managed_exchange"), entry.transferable {
                     Button(L("复制到其他主机…")) { prepareExchange(entries: [entry]) }
-                        .disabled(!canUseSharedFiles || !browser.settled)
+                        .disabled(!canUseSharedFiles || !browser.settled || !canExchange([entry]))
                 }
                 Button(L("插入路径到终端")) { session.insertRemotePath(path) }
                     .disabled(!enabled || FilePath.shellQuoted(path) == nil)
@@ -925,7 +933,9 @@ struct TerminalFilesView: View {
     /// Continue / restart / explain. Only offered for a record that really can
     /// be continued, and never while something is already running on this pane.
     @ViewBuilder private func resumeControls(_ task: TransferTask) -> some View {
-        if !files.transferring, task.continuableCount > 0,
+        if let remaining = task.directoryRemaining {
+            directoryResumeControls(remaining)
+        } else if !files.transferring, task.continuableCount > 0,
            let file = task.files.first(where: { $0.canContinue || $0.state == .waiting }) {
             Button(task.continuableCount > 1 ? L("继续传输 \(task.continuableCount) 项") : L("继续传输")) {
                 files.continueResumable()
@@ -963,11 +973,29 @@ struct TerminalFilesView: View {
     /// stays a short, readable row — the cancel and fold controls must remain
     /// easy to see and to audit.
     @ViewBuilder private func foldedResumeButton(_ task: TransferTask) -> some View {
-        if !files.transferring, task.continuableCount > 0 {
+        if let remaining = task.directoryRemaining {
+            directoryResumeControls(remaining)
+        } else if !files.transferring, task.continuableCount > 0 {
             Button(L("继续")) { files.continueResumable() }
                 .buttonStyle(.borderless).font(.caption2)
                 .help(L("用原来的 transfer_id 继续传输"))
                 .accessibilityIdentifier("file-continue-transfer-folded")
+        }
+    }
+
+    @ViewBuilder private func directoryResumeControls(_ remaining: Int) -> some View {
+        Text(L("剩余 \(remaining) 项"))
+            .font(.caption).foregroundStyle(.secondary)
+            .accessibilityIdentifier("file-directory-remaining")
+        if let status = files.status, !files.transferring {
+            Text(status)
+                .font(.caption).lineLimit(1).truncationMode(.middle).help(status)
+                .accessibilityIdentifier("file-directory-status")
+        }
+        if files.canContinueDirectory, remoteEnabled {
+            Button(L("核对并继续")) { files.continueDirectoryTransfer() }
+                .buttonStyle(.borderless).font(.caption)
+                .accessibilityIdentifier("file-directory-continue")
         }
     }
 
@@ -1206,7 +1234,9 @@ struct TerminalFilesView: View {
     /// column must never be used as the source of a second plan.
     private func dispatchTransfer(_ plan: FileTransferPlan, managed: Bool = false) {
         guard !preparingManagedBatch else { return }
-        if workspace.remoteServiceName == nil && (managed || (parallelTransfers && workspace.supportsShared("sftp.managed_transfers"))) {
+        if !managed, files.canMergeDirectories, plan.entries.contains(where: \.isDirectory) {
+            files.transfer(plan, host: session.host)
+        } else if workspace.remoteServiceName == nil && (managed || (parallelTransfers && workspace.supportsShared("sftp.managed_transfers"))) {
             prepareManaged(plan)
         } else if plan.replacing.isEmpty {
             files.transfer(plan, host: session.host)

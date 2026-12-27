@@ -11,6 +11,7 @@ pub(super) enum Operation {
     EnvironmentWrite,
     ContainerRead,
     RuntimeRead,
+    RuntimeStart,
     Netcatty,
 }
 
@@ -20,6 +21,7 @@ impl Operation {
             (&Method::GET, "local-environments/editor") => Self::EnvironmentRead,
             (&Method::POST, "local-environments/editor/preview") => Self::EnvironmentPreview,
             (&Method::PUT, "local-environments/editor") => Self::EnvironmentWrite,
+            (&Method::POST, "containers/start-service") => Self::RuntimeStart,
             (&Method::GET, "containers") => Self::ContainerRead,
             (&Method::GET, "containers/runtimes") => Self::RuntimeRead,
             (&Method::POST, "hosts/import-netcatty") => Self::Netcatty,
@@ -82,6 +84,18 @@ pub(super) async fn dispatch(
     check_access(&target, instance).await?;
     let data = parse_body(bytes)?;
     let is_write = match operation {
+        Operation::RuntimeStart => {
+            if !trusted_transport(&target) {
+                return Err(trust_required());
+            }
+            if !matches!(data["runtime"].as_str(), Some("docker" | "apple" | "wslc")) {
+                return Err(err(
+                    StatusCode::BAD_REQUEST,
+                    "Choose an installed container runtime",
+                ));
+            }
+            true
+        }
         Operation::EnvironmentWrite => true,
         Operation::Netcatty => {
             let body: super::super::NetcattyImportBody = serde_json::from_value(data.clone())
@@ -168,7 +182,7 @@ fn trust_required() -> Failure {
           "Use HTTPS, a loopback connection, or manage credentials and environments on the service device.")
 }
 
-fn require_bound_admin(auth: &AuthContext, headers: &HeaderMap) -> Result<(), Failure> {
+pub(super) fn require_bound_admin(auth: &AuthContext, headers: &HeaderMap) -> Result<(), Failure> {
     require_admin(auth)?;
     if headers
         .get(INSTANCE_HEADER)

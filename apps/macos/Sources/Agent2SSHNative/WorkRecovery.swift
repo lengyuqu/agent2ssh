@@ -103,6 +103,7 @@ struct SingleWorkDraft: Codable, Equatable, Sendable {
     var targetHint: String?
     var timeout: String
     var maxOutputMiB: String
+    var maxOutputBytes: String? = nil
 }
 
 struct BatchWorkDraft: Codable, Equatable, Sendable {
