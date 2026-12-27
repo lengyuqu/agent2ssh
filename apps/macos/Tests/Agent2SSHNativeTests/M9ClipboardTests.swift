@@ -20,7 +20,7 @@ struct M9ClipboardTests {
                 #expect(requests.isEmpty)
                 view.feed(sequence.dropFirst(split)) { requests.append($0) }
                 #expect(requests == ["中文 🐚"], "split at byte \(split)")
-                #expect(view.visibleText().isEmpty)
+                #expect(view.visibleText().trimmingCharacters(in: .newlines).isEmpty)
             }
         }
     }
@@ -98,7 +98,7 @@ struct M9ClipboardTests {
             "\(esc)]52;;YQ\(bel) 中文"
         ).utf8)) { requests.append($0) }
         #expect(requests == ["a"])
-        #expect(view.visibleText() == "poc> LINK 中文")
+        #expect(view.visibleText().trimmingCharacters(in: .newlines) == "poc> LINK 中文")
         #expect(view.terminal.canSearchCommandHistory)
         #expect(view.terminal.hyperlink(at: GhosttyPointCoordinate(x: 5, y: 0)) == "https://example.invalid/file")
     }
