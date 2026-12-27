@@ -64,6 +64,7 @@ struct DirectoryTransferPreviewView: View {
         }
         .padding(20)
         .frame(width: 565)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-directory-preview")
     }
 
