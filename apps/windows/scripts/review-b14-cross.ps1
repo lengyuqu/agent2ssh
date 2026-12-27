@@ -67,6 +67,18 @@ function Choose-Item([string]$id, [string]$text, [switch]$drop) {
     $choice.row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     if ($drop -and $expand.Current.ExpandCollapseState -eq 'Expanded') { $expand.Collapse() }
 }
+function B16-Pick([string]$id, [string]$text) {
+    # WinUI may disable a ComboBox as soon as the selection starts an asynchronous load.
+    # Its peer can report a stale Select call even though the requested row was selected.
+    try { Choose-Item $id $text -drop }
+    catch {
+        $errorRecord = $_
+        $picker = Ui $id -popup
+        if (!$picker) { throw $errorRecord }
+        $selection = $picker.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        if ($selection.Count -ne 1 -or $selection[0].Current.Name -cne $text) { throw $errorRecord }
+    }
+}
 function Is-PeerTarget {
     $list = Ui RegisteredConnectionsHostList -popup
     if (!$list) { return $false }

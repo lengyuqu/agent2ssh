@@ -6,7 +6,7 @@ $tools = [regex]::Matches($catalog, '(?m)^\s*\("(\w+)",\s*(\w+),') | ForEach-Obj
 Check ($tools.Count -eq 95 -and @($tools | Sort-Object -Unique).Count -eq 95) 'Unexpected MCP tool catalog'
 Tool-Menu MenuRegisteredPalette
 Wait-Until { Visible RegisteredPaletteService } 'Missing palette window'
-Choose-Item RegisteredPaletteService $peerAlias -drop
+B16-Pick RegisteredPaletteService $peerAlias
 $surface = Tool-Window RegisteredPaletteService
 function Element([string]$part) {
     $surface.FindFirst([Windows.Automation.TreeScope]::Descendants,

@@ -31,8 +31,8 @@ Foreground
 Choose-Navigation '登记服务管理' 'nav-registered-management'
 Wait-Until { Visible RegisteredManagementService } 'No registered management service picker'
 $managementHandle = (Tool-Window RegisteredManagementService).Current.NativeWindowHandle
-Choose-Item RegisteredManagementService $peerAlias -drop
-Choose-Item RegisteredManagementHosts stage-worker -drop
+B16-Pick RegisteredManagementService $peerAlias
+B16-Pick RegisteredManagementHosts stage-worker
 B16-Click Snapshots
 Wait-Until {
     (Label RegisteredSettingsSource) -like "*$peerAlias*" -and (Label RegisteredSettingsStatus) -like '*配置快照*'
