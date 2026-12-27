@@ -67,6 +67,7 @@ final class RemoteWorkflowStore {
             local.tabs.displayed = false
             self.active = workspace
             needsReselection = false
+            workspace.updateRemoteEventStream()
             connectionError = nil
         } catch {
             selectionError = Self.message(error)

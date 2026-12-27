@@ -431,6 +431,8 @@ final class Workspace {
     var terminal: TerminalSession? { tabs.current }
     private(set) var available = false
     private(set) var daemonHealth: Health?
+    private var remoteEventProxy = false
+    @ObservationIgnored private var remoteEventTask: Task<Void, Never>?
     private(set) var eventStreamOnline = false
     private var systemConnectionRecovery: SystemConnectionRecovery<Section>?
     var systemConnectionRecoveryTitle: String? { systemConnectionRecovery?.title }
@@ -573,6 +575,7 @@ final class Workspace {
         workspace.parentWorkflow = remoteWorkflow
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
+        workspace.remoteEventProxy = hostCapabilities.contains("remote.workflow.events")
         workspace.remoteContainerPTY = binding.containerTerminal == true
         workspace.remoteContainerProxy = hostCapabilities.contains("remote.workflow.container_actions")
         workspace.remoteApprovalRewriteProxy = hostCapabilities.contains("remote.workflow.approval_rewrite")
@@ -809,8 +812,12 @@ final class Workspace {
         let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
         guard self.revision == revision, !Task.isCancelled else { throw CancellationError() }
         try adoptRemoteInventory(inventory)
+        var updated = current
+        updated.revision = revision
+        daemonHealth = updated
         available = true
         configureRemoteOperations(inventory.nonFile == true)
+        updateRemoteEventStream()
         configureAdvancedWorkflow(inventory.advanced == true)
         configureRemoteManagement(inventory.management, sensitive: inventory.privateManagement == true, health: current)
         configureRemoteServiceManagement(inventory.serviceManagement == true,
@@ -841,9 +848,73 @@ final class Workspace {
         hostsLoaded = true
     }
 
+    var remoteEventsSupported: Bool {
+        remoteServiceName != nil && available && remoteEventProxy && remoteOperationsSupported
+    }
+
+    // A peer's events belong only to its review store. Do not route them through
+    // the local system notifier or refresh local service state.
+    func updateRemoteEventStream() {
+        guard remoteEventsSupported, let daemon, daemon.remoteWorkflow != nil,
+              parentWorkflow?.active === self else {
+            stopRemoteEventStream()
+            return
+        }
+        guard remoteEventTask == nil else { return }
+        remoteEventTask = Task { [weak self] in
+            var delay = 500
+            while !Task.isCancelled, self?.remoteEventsSupported == true {
+                do {
+                    let bytes = try await daemon.eventBytes()
+                    defer { bytes.task.cancel() }
+                    var parser = EventStreamParser()
+                    for try await byte in bytes {
+                        guard !Task.isCancelled else { return }
+                        if let event = try parser.consume(byte) {
+                            guard let self, self.remoteEventsSupported,
+                                  self.parentWorkflow?.active === self else { return }
+                            if event.eventType == "stream_connected" { delay = 500 }
+                            self.recordRemoteEvent(event)
+                        }
+                    }
+                    throw DaemonError(message: L("事件流已断开。"))
+                } catch {
+                    guard !Task.isCancelled, let self else { return }
+                    if self.eventStreamOnline { self.review.markGap() }
+                    self.eventStreamOnline = false
+                    self.eventError = error.localizedDescription
+                }
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                delay = min(delay * 2, 8_000)
+            }
+        }
+    }
+
+    private func recordRemoteEvent(_ event: DaemonEvent) {
+        guard review.record(event) else { return }
+        switch event.eventType {
+        case "stream_connected":
+            eventStreamOnline = true
+            eventError = nil
+            refresh([.approvals, .gate])
+        case "event_bus_lagged", "approval_requested", "approval_responded", "gate_changed":
+            refresh([.approvals, .gate])
+        default: break
+        }
+    }
+
+    private func stopRemoteEventStream() {
+        remoteEventTask?.cancel()
+        remoteEventTask = nil
+        if eventStreamOnline { review.markGap() }
+        eventStreamOnline = false
+        eventError = nil
+    }
+
     func markRemoteOffline(preserveTerminals: Bool) {
         guard remoteServiceName != nil else { return }
         available = false
+        stopRemoteEventStream()
         invalidateRemoteConnections()
         connections.removeAll()
         if !preserveTerminals {
@@ -1044,6 +1115,7 @@ final class Workspace {
         closeContainerTerminal()
         systemConnectionRecovery = nil
         if remoteServiceName != nil {
+            stopRemoteEventStream()
             playbooks.closeWindow()
             available = false
             revision = nil
